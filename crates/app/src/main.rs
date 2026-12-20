@@ -22,6 +22,8 @@ fn main() -> eframe::Result {
         Ok(player) => (Some(player), None),
         Err(error) => (None, Some(error)),
     };
+    // `--autoplay` starts playback at launch, for measuring resource use.
+    let autoplay = std::env::args().any(|argument| argument == "--autoplay");
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 560.0])
@@ -31,6 +33,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "drumapp",
         options,
-        Box::new(|_creation_context| Ok(Box::new(DrumApp::new(player, audio_error)))),
+        Box::new(move |_creation_context| {
+            Ok(Box::new(
+                DrumApp::new(player, audio_error).with_autoplay(autoplay),
+            ))
+        }),
     )
 }

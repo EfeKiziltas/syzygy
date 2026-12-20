@@ -54,6 +54,18 @@ impl DrumApp {
         }
     }
 
+    /// Starts playback right away, as `--autoplay` asks.
+    ///
+    /// This exists so resource use while playing can be measured without
+    /// anyone clicking Play.
+    #[must_use]
+    pub fn with_autoplay(mut self, autoplay: bool) -> Self {
+        if autoplay {
+            self.toggle_play();
+        }
+        self
+    }
+
     /// Draws one frame and handles everything it triggers.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let pattern_before = self.model.pattern();
