@@ -2,13 +2,17 @@ use std::io::Cursor;
 
 use hound::{SampleFormat, WavSpec, WavWriter};
 use num_traits::ToPrimitive;
-use syzygy_audio::{Arrangement, ChannelStrip, Sequencer, StripSettings};
+use syzygy_audio::{Arrangement, ChannelStrip, MAX_SOUND_SECONDS, Sequencer, StripSettings};
 use syzygy_engine::{Beats, Tempo, frame_at};
 
 use crate::error::ExportError;
 
-/// Seconds rendered after the span, so the last hits can decay.
+/// The least number of seconds rendered after the span, so the last hits can decay.
 pub const TAIL_SECONDS: u32 = 1;
+
+/// The most seconds rendered after the span: the longest sound the app loads
+/// ([`MAX_SOUND_SECONDS`]).
+pub const MAX_TAIL_SECONDS: u32 = MAX_SOUND_SECONDS;
 
 /// The longest WAV file that will be rendered, in seconds (30 minutes).
 pub const MAX_WAV_SECONDS: u64 = 1800;
@@ -47,17 +51,34 @@ fn render_into(
     Ok(())
 }
 
+/// How many frames are rendered after the span: the longest sound of the
+/// arrangement, kept between [`TAIL_SECONDS`] and [`MAX_TAIL_SECONDS`].
+fn tail_frames(arrangement: &Arrangement, sample_rate: u32) -> u64 {
+    let rate = u64::from(sample_rate);
+    let longest = arrangement
+        .sounds()
+        .iter()
+        .map(|sound| u64::try_from(sound.len()).unwrap_or(u64::MAX))
+        .max()
+        .unwrap_or(0);
+    longest.clamp(
+        rate * u64::from(TAIL_SECONDS),
+        rate * u64::from(MAX_TAIL_SECONDS),
+    )
+}
+
 /// Renders the first `span` beats of an arrangement to a mono, 16-bit WAV file.
 ///
 /// The audio comes from the same [`Sequencer`] that plays the pattern live,
 /// with the sounds the arrangement holds for each track. Those sounds must
-/// already be at `sample_rate`. After the span, scheduling stops and [`TAIL_SECONDS`] more
-/// are rendered so the last hits ring out. The volume and equalizer of each
+/// already be at `sample_rate`. After the span, scheduling stops and the tail
+/// is rendered so the last hits ring out: as long as the longest sound of the
+/// arrangement, but at least [`TAIL_SECONDS`] and at most [`MAX_TAIL_SECONDS`]. The volume and equalizer of each
 /// track come from the arrangement; the `master` strip then shapes the whole
 /// mix, tail included, as in live playback. All of them take effect from the
 /// first sample, with no fade-in, and [`StripSettings::NEUTRAL`] leaves the
 /// audio exactly as it was. The file therefore has
-/// `frame_at(span, tempo, sample_rate) + sample_rate * TAIL_SECONDS` samples.
+/// `frame_at(span, tempo, sample_rate) + tail_frames(arrangement, sample_rate)` samples.
 ///
 /// # Errors
 ///
@@ -79,7 +100,7 @@ pub fn wav_bytes(
         return Err(ExportError::InvalidSampleRate);
     }
     let span_frames = frame_at(span, tempo, sample_rate).ok_or(ExportError::TooLong)?;
-    let tail_frames = u64::from(sample_rate) * u64::from(TAIL_SECONDS);
+    let tail_frames = tail_frames(arrangement, sample_rate);
     // Within the cap the frame counts are far below `u64::MAX`, so nothing below overflows.
     if span_frames > u64::from(sample_rate) * MAX_WAV_SECONDS {
         return Err(ExportError::TooLong);
@@ -177,6 +198,33 @@ mod tests {
         Ok(())
     }
 
+    /// A sound longer than the tail of one second used to be cut off at it.
+    #[test]
+    fn the_tail_is_as_long_as_the_longest_sound() -> TestResult {
+        let (tempo, span) = (Tempo::new(120)?, Beats::from_integer(4));
+        let span_frames = frame_at(span, tempo, RATE).ok_or("frame overflow")?;
+        let rate = usize::try_from(RATE)?;
+        // A three second sound: the file is three seconds longer than the span.
+        let sound: Sound = Arc::from(vec![0.5; 3 * rate]);
+        let (_, samples) = read(four_beats(&with_sound("X...", sound)?)?)?;
+        assert_eq!(
+            u64::try_from(samples.len())?,
+            span_frames + 3 * u64::from(RATE)
+        );
+        // The last stroke is on beat 0 only, so the whole sound sounds.
+        assert_eq!(
+            samples.iter().filter(|sample| **sample != 0).count(),
+            3 * rate
+        );
+
+        // A longer sound than any the app loads is cut at the cap.
+        let long: Sound = Arc::from(vec![0.5; 20 * rate]);
+        let (_, samples) = read(four_beats(&with_sound("X...", long)?)?)?;
+        let cap = u64::from(MAX_TAIL_SECONDS) * u64::from(RATE);
+        assert_eq!(u64::try_from(samples.len())?, span_frames + cap);
+        Ok(())
+    }
+
     #[test]
     fn the_kick_sounds_at_the_start() -> TestResult {
         let bytes = four_beats(&kick("X...")?)?;
@@ -259,7 +307,7 @@ mod tests {
         let mut samples = vec![0.0_f32; span_frames];
         sequencer.render(&mut samples);
         sequencer.stop();
-        let mut tail = vec![0.0_f32; usize::try_from(RATE * TAIL_SECONDS)?];
+        let mut tail = vec![0.0_f32; usize::try_from(tail_frames(arrangement, RATE))?];
         sequencer.render(&mut tail);
         Ok(samples.into_iter().chain(tail).map(to_pcm).collect())
     }

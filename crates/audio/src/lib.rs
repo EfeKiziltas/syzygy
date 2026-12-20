@@ -29,10 +29,10 @@ mod sequencer;
 mod strip;
 mod synth;
 
-pub use arrangement::{Arrangement, ArrangementError, Sound};
+pub use arrangement::{Arrangement, ArrangementError, MIN_STEP, Sound};
 pub use decode::{MAX_SOUND_SECONDS, MAX_SOURCE_SAMPLE_RATE, SoundError, decode_wav};
 pub use eq::{EqSettings, Equalizer, MAX_GAIN_DB};
-pub use player::{AudioError, Player};
+pub use player::{AudioError, Notifier, Player};
 pub use sequencer::{MAX_TRACKS, Sequencer};
 pub use strip::{ChannelStrip, StripSettings};
 pub use synth::{VARIANTS, gain, synthesise, variant_name};

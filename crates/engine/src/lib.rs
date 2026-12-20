@@ -7,27 +7,33 @@
 //! # Example
 //!
 //! ```
-//! use syzygy_engine::{Cell, cycle_length};
+//! use syzygy_engine::{Beats, Cell, Instrument, Pattern, StepDuration, Track};
 //!
-//! # fn main() -> Result<(), syzygy_engine::CellError> {
-//! let cells = ["X...", "X..", "X.xx."]
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let tracks = ["X...", "X..", "X.xx."]
 //!     .iter()
-//!     .map(|text| text.parse::<Cell>())
-//!     .collect::<Result<Vec<_>, _>>()?;
-//! assert_eq!(cycle_length(&cells), Some(60));
+//!     .map(|text| {
+//!         Ok(Track {
+//!             instrument: Instrument::Ride,
+//!             cell: text.parse::<Cell>()?,
+//!             step: StepDuration::SIXTEENTH,
+//!         })
+//!     })
+//!     .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+//! assert_eq!(Pattern { tracks }.cycle(), Some(Beats::from_integer(15)));
 //! # Ok(())
 //! # }
 //! ```
 
+mod arith;
 mod cell;
-mod cycle;
 mod pattern;
 mod step;
 mod time;
 mod track;
 
+pub use arith::lcm;
 pub use cell::{Cell, CellError};
-pub use cycle::cycle_length;
 pub use pattern::{Event, Pattern};
 pub use step::{ParseStepError, Step};
 pub use time::{Beats, StepDuration, Tempo, TimeError, frame_at};

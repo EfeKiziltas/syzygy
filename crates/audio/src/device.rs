@@ -11,7 +11,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, Device, OutputCallbackInfo, SampleFormat, StreamConfig};
 use syzygy_engine::Tempo;
 
-use crate::player::{AudioError, Player, connect, requested_buffer_size};
+use crate::player::{AudioError, Notifier, Player, connect, requested_buffer_size};
 
 impl Player {
     /// Opens the default output device and starts a silent, stopped stream.
@@ -26,6 +26,24 @@ impl Player {
     /// and [`AudioError::Backend`] when the audio system refuses to open or
     /// start the stream.
     pub fn new(tempo: Tempo) -> Result<Self, AudioError> {
+        Self::open_default(tempo, None)
+    }
+
+    /// Like [`Player::new`], and calls `notifier` when the audio system
+    /// reports that the output can no longer be used, so the caller can wake
+    /// up and look at [`Player::has_failed`].
+    ///
+    /// The notifier runs on a thread of the audio system, never on the thread
+    /// that renders sound, and never for a buffer underrun.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Player::new`].
+    pub fn with_notifier(tempo: Tempo, notifier: Notifier) -> Result<Self, AudioError> {
+        Self::open_default(tempo, Some(notifier))
+    }
+
+    fn open_default(tempo: Tempo, notifier: Option<Notifier>) -> Result<Self, AudioError> {
         let device = cpal::default_host()
             .default_output_device()
             .ok_or(AudioError::NoOutputDevice)?;
@@ -39,20 +57,26 @@ impl Player {
             ..default
         };
         // The callback is moved into the stream, so a second try needs a new one.
-        let player = open(&device, small, tempo).or_else(|_| {
+        let player = open(&device, small, tempo, notifier.clone()).or_else(|_| {
             let default = StreamConfig {
                 buffer_size: BufferSize::Default,
                 ..default
             };
-            open(&device, default, tempo)
+            open(&device, default, tempo, notifier)
         })?;
         Ok(player)
     }
 }
 
 /// Builds and starts a stream with `config`.
-fn open(device: &Device, config: StreamConfig, tempo: Tempo) -> Result<Player, AudioError> {
-    let (mut callback, player) = connect(config.sample_rate, usize::from(config.channels), tempo);
+fn open(
+    device: &Device,
+    config: StreamConfig,
+    tempo: Tempo,
+    notifier: Option<Notifier>,
+) -> Result<Player, AudioError> {
+    let channels = usize::from(config.channels);
+    let (mut callback, player) = connect(config.sample_rate, channels, tempo, notifier);
     let shared = Arc::clone(&callback.shared);
     let stream = device.build_output_stream(
         config,
@@ -61,11 +85,9 @@ fn open(device: &Device, config: StreamConfig, tempo: Tempo) -> Result<Player, A
             let latency = time.playback.checked_duration_since(time.callback);
             callback.process_with_latency(data, latency);
         },
-        // Not the audio thread, so printing is fine here.
-        move |error| {
-            eprintln!("audio stream error: {error}");
-            shared.record_error(&error);
-        },
+        // Some hosts call this on the real-time thread (an overload is reported
+        // there), so it does no I/O and no allocation: see `record_error`.
+        move |error| shared.record_error(&error),
         None,
     )?;
     stream.play()?;

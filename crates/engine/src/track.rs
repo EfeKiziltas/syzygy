@@ -75,21 +75,13 @@ impl Track {
     /// The start time of the step with the given absolute `index`, or `None` on overflow.
     #[must_use]
     pub fn step_time(&self, index: u64) -> Option<Beats> {
-        self.step.beats().checked_mul(&Ratio::from_integer(index))
+        self.step.time_of(index)
     }
 
     /// The smallest step index that starts at or after `time`, or `None` on overflow.
     #[must_use]
     pub fn first_step_at_or_after(&self, time: Beats) -> Option<u64> {
-        // ceil(time / step) = ceil((time.numer * step.denom) / (time.denom * step.numer)),
-        // worked out in u128 where the products cannot overflow.
-        let step = self.step.beats();
-        let numerator = u128::from(*time.numer()) * u128::from(*step.denom());
-        let denominator = u128::from(*time.denom()) * u128::from(*step.numer());
-        if denominator == 0 {
-            return None;
-        }
-        u64::try_from(numerator.div_ceil(denominator)).ok()
+        self.step.first_index_at_or_after(time)
     }
 }
 
@@ -130,14 +122,6 @@ mod tests {
     fn step_time_overflow_is_none() -> Result<(), Box<dyn std::error::Error>> {
         let ride = track("X", StepDuration::new(2, 1)?)?;
         assert_eq!(ride.step_time(u64::MAX), None);
-        Ok(())
-    }
-
-    #[test]
-    fn a_malformed_time_has_no_step_index() -> Result<(), crate::CellError> {
-        let ride = track("X", StepDuration::SIXTEENTH)?;
-        // A time whose denominator is zero is not a time at all.
-        assert_eq!(ride.first_step_at_or_after(Beats::new_raw(1, 0)), None);
         Ok(())
     }
 

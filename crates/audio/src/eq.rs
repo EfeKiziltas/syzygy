@@ -1,4 +1,4 @@
-//! A three-band master equalizer: bass, mid and treble.
+//! A three-band equalizer: bass, mid and treble, for every track and for the master.
 //!
 //! Each band is a "biquad", a tiny filter that needs only two past values to
 //! work. The three run one after the other on the mono signal. The formulas

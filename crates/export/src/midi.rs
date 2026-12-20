@@ -3,7 +3,7 @@ use midly::{
     Format, Header, MetaMessage, MidiMessage, Smf, Timing, Track as MidiTrack, TrackEvent,
     TrackEventKind,
 };
-use syzygy_engine::{Beats, Event, Instrument, Pattern, Step, Tempo};
+use syzygy_engine::{Beats, Event, Instrument, Pattern, Step, Tempo, lcm};
 
 use crate::error::ExportError;
 
@@ -51,15 +51,6 @@ pub const fn midi_velocity(step: Step) -> u8 {
         Step::Stroke => 80,
         Step::Accent => 120,
     }
-}
-
-/// Least common multiple, or `None` on overflow.
-fn lcm(a: u64, b: u64) -> Option<u64> {
-    let (mut x, mut y) = (a, b);
-    while y != 0 {
-        (x, y) = (y, x % y);
-    }
-    (a / x).checked_mul(b)
 }
 
 /// How many MIDI ticks make up one beat for this pattern.

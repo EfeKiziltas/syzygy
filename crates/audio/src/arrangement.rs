@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use syzygy_engine::{Pattern, Tempo, Track};
+use syzygy_engine::{Beats, Pattern, Tempo, Track};
 use thiserror::Error;
 
 use crate::strip::StripSettings;
@@ -11,6 +11,17 @@ use crate::strip::StripSettings;
 /// Sounds are shared, not copied: the UI keeps one in a cache while the audio
 /// thread plays it, and cloning an `Arc` only counts a reference.
 pub type Sound = Arc<[f32]>;
+
+/// The shortest step an [`Arrangement`] accepts: 1/1024 of a beat.
+///
+/// It comfortably allows a 32-tuplet over a beat, even for a track whose own
+/// tempo of 400 bpm runs under a master of 20 bpm (1/640 of a master beat).
+/// It also bounds the work of one audio block by construction. A step is
+/// timed in master beats, so at the fastest tempo of 400 bpm (150 ms a beat)
+/// it lasts at least 146 microseconds: seven frames at 48 kHz, and 1.2 frames
+/// at 8 kHz. A track therefore starts at most 19 strokes in one chunk of 128
+/// frames at 48 kHz, and at most 110 at 8 kHz.
+pub const MIN_STEP: Beats = Beats::new_raw(1, 1024);
 
 /// Why an [`Arrangement`] could not be built.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -25,6 +36,12 @@ pub enum ArrangementError {
         /// How many sounds were given.
         sounds: usize,
     },
+    /// A track has a step shorter than [`MIN_STEP`].
+    #[error("track {track} has a step shorter than 1/1024 of a beat")]
+    StepTooShort {
+        /// The track, counted from 0.
+        track: usize,
+    },
 }
 
 /// A [`Pattern`] together with the [`Sound`] each of its tracks plays.
@@ -36,8 +53,8 @@ pub struct Arrangement {
     pattern: Pattern,
     /// One per track, in track order.
     sounds: Vec<Sound>,
-    /// Which tracks keep their own tempo, in track order (missing means none).
-    own_tempo: Vec<bool>,
+    /// The own tempo of each track that has one, in track order (missing means none).
+    own_tempo: Vec<Option<Tempo>>,
     /// The master tempo the own-tempo tracks' steps were converted for.
     converted_for: Option<Tempo>,
     /// The volume and equalizer of each track, in track order (missing means neutral).
@@ -52,7 +69,8 @@ impl Arrangement {
     /// # Errors
     ///
     /// Returns [`ArrangementError::LengthMismatch`] when `sounds` does not
-    /// have exactly one entry per track of `pattern`.
+    /// have exactly one entry per track of `pattern`, and
+    /// [`ArrangementError::StepTooShort`] when a step is shorter than [`MIN_STEP`].
     pub fn new(pattern: Pattern, sounds: Vec<Sound>) -> Result<Self, ArrangementError> {
         if pattern.tracks.len() != sounds.len() {
             return Err(ArrangementError::LengthMismatch {
@@ -60,6 +78,7 @@ impl Arrangement {
                 sounds: sounds.len(),
             });
         }
+        check_steps(&pattern)?;
         Ok(Self {
             pattern,
             sounds,
@@ -71,18 +90,25 @@ impl Arrangement {
 
     /// Pairs every track with its own sound.
     ///
-    /// Unlike [`Arrangement::new`] this cannot fail: there is exactly one sound
-    /// per track because they are given together.
-    #[must_use]
-    pub fn from_tracks(tracks: impl IntoIterator<Item = (Track, Sound)>) -> Self {
+    /// Unlike [`Arrangement::new`] there is no length to get wrong: there is
+    /// exactly one sound per track because they are given together.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ArrangementError::StepTooShort`] when a step is shorter than [`MIN_STEP`].
+    pub fn from_tracks(
+        tracks: impl IntoIterator<Item = (Track, Sound)>,
+    ) -> Result<Self, ArrangementError> {
         let (tracks, sounds) = tracks.into_iter().unzip();
-        Self {
-            pattern: Pattern { tracks },
+        let pattern = Pattern { tracks };
+        check_steps(&pattern)?;
+        Ok(Self {
+            pattern,
             sounds,
             own_tempo: Vec::new(),
             converted_for: None,
             strips: Vec::new(),
-        }
+        })
     }
 
     /// Says which tracks keep their own tempo.
@@ -92,9 +118,13 @@ impl Arrangement {
     /// tempo. The sequencer then times those tracks by the clock alone, not
     /// by master beats, so that changing the master tempo (which comes with
     /// a new arrangement converted for the new tempo) does not move them.
-    /// `own_tempo` has one entry per track; missing entries mean `false`.
+    /// `own_tempo` has one entry per track: the tempo of a track that keeps
+    /// its own, `None` for one that follows the master. Missing entries mean `None`.
+    ///
+    /// The own tempo is what lets the sequencer keep a track's musical
+    /// position when that tempo changes: only its speed changes.
     #[must_use]
-    pub fn with_own_tempo_tracks(mut self, master: Tempo, own_tempo: Vec<bool>) -> Self {
+    pub fn with_own_tempo_tracks(mut self, master: Tempo, own_tempo: Vec<Option<Tempo>>) -> Self {
         self.own_tempo = own_tempo;
         self.converted_for = Some(master);
         self
@@ -123,12 +153,12 @@ impl Arrangement {
         &self.sounds
     }
 
-    /// For a track with its own tempo, the master tempo its steps were
-    /// converted for; `None` for a track that follows the master tempo.
+    /// For a track with its own tempo, that tempo and the master tempo its
+    /// steps were converted for; `None` for a track that follows the master tempo.
     #[must_use]
-    pub(crate) fn converted_for(&self, track: usize) -> Option<Tempo> {
-        let own = self.own_tempo.get(track).copied().unwrap_or(false);
-        self.converted_for.filter(|_| own)
+    pub(crate) fn own_tempo(&self, track: usize) -> Option<(Tempo, Tempo)> {
+        let own = self.own_tempo.get(track).copied().flatten()?;
+        Some((own, self.converted_for?))
     }
 
     /// The volume and equalizer of one track; neutral if there is no such track.
@@ -141,6 +171,18 @@ impl Arrangement {
     #[must_use]
     pub fn sound(&self, track: usize) -> Option<&Sound> {
         self.sounds.get(track)
+    }
+}
+
+/// Refuses a pattern with a step shorter than [`MIN_STEP`].
+fn check_steps(pattern: &Pattern) -> Result<(), ArrangementError> {
+    match pattern
+        .tracks
+        .iter()
+        .position(|track| track.step.beats() < MIN_STEP)
+    {
+        Some(track) => Err(ArrangementError::StepTooShort { track }),
+        None => Ok(()),
     }
 }
 
@@ -215,14 +257,64 @@ mod tests {
             ..kick.first().cloned().ok_or("no track")?
         };
         let (a, b) = (sound(1.0), sound(0.5));
-        let arrangement = Arrangement::from_tracks([
+        let tracks = [
             (kick.first().cloned().ok_or("no track")?, Arc::clone(&a)),
             (snare.clone(), Arc::clone(&b)),
-        ]);
+        ];
+        let arrangement = Arrangement::from_tracks(tracks)?;
         assert_eq!(arrangement.pattern().tracks.get(1), Some(&snare));
         assert!(arrangement.sound(0).is_some_and(|s| Arc::ptr_eq(s, &a)));
         assert!(arrangement.sound(1).is_some_and(|s| Arc::ptr_eq(s, &b)));
-        assert_eq!(Arrangement::from_tracks([]), Arrangement::default());
+        assert_eq!(Arrangement::from_tracks([])?, Arrangement::default());
+        Ok(())
+    }
+
+    fn fast(step: StepDuration) -> Result<Pattern, Box<dyn Error>> {
+        let slow = pattern(1)?.tracks;
+        let track = Track {
+            step,
+            ..slow.first().cloned().ok_or("no track")?
+        };
+        Ok(Pattern {
+            tracks: vec![slow.first().cloned().ok_or("no track")?, track],
+        })
+    }
+
+    #[test]
+    fn a_step_shorter_than_the_minimum_is_refused() -> Result<(), Box<dyn Error>> {
+        // Two million strokes in a beat: 21 ms of work for every 256 frames.
+        let tiny = fast(StepDuration::new(1, 2_000_000)?)?;
+        let sounds = vec![sound(1.0), sound(1.0)];
+        assert_eq!(
+            Arrangement::new(tiny.clone(), sounds),
+            Err(ArrangementError::StepTooShort { track: 1 })
+        );
+        let tracks = tiny.tracks.into_iter().zip([sound(1.0), sound(1.0)]);
+        assert_eq!(
+            Arrangement::from_tracks(tracks),
+            Err(ArrangementError::StepTooShort { track: 1 })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_shortest_step_and_a_32_tuplet_are_accepted() -> Result<(), Box<dyn Error>> {
+        let at_the_minimum = fast(StepDuration::new(1, 1024)?)?;
+        assert!(Arrangement::new(at_the_minimum, vec![sound(1.0), sound(1.0)]).is_ok());
+        let tuplet = fast(StepDuration::tuplet(32, 1)?)?;
+        assert!(Arrangement::new(tuplet, vec![sound(1.0), sound(1.0)]).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn own_tempos_are_kept_per_track() -> Result<(), Box<dyn Error>> {
+        let (own, master) = (Tempo::new(90)?, Tempo::new(120)?);
+        let arrangement = Arrangement::new(pattern(2)?, vec![sound(1.0), sound(1.0)])?
+            .with_own_tempo_tracks(master, vec![None, Some(own)]);
+        assert_eq!(arrangement.own_tempo(0), None);
+        assert_eq!(arrangement.own_tempo(1), Some((own, master)));
+        // A track past the end follows the master.
+        assert_eq!(arrangement.own_tempo(2), None);
         Ok(())
     }
 

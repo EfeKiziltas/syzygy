@@ -61,6 +61,30 @@ impl StepDuration {
         self.0
     }
 
+    /// The start time of the step with the given absolute `index`, or `None` on overflow.
+    #[must_use]
+    pub fn time_of(self, index: u64) -> Option<Beats> {
+        use num_traits::CheckedMul;
+        self.0.checked_mul(&Ratio::from_integer(index))
+    }
+
+    /// The smallest step index that starts at or after `time`, or `None` on overflow.
+    ///
+    /// Also `None` for a `time` whose denominator is zero, which is not a time
+    /// at all (only [`Ratio::new_raw`] can build one).
+    #[must_use]
+    pub fn first_index_at_or_after(self, time: Beats) -> Option<u64> {
+        // ceil(time / step) = ceil((time.numer * step.denom) / (time.denom * step.numer)),
+        // worked out in u128 where the products cannot overflow.
+        let numerator = u128::from(*time.numer()) * u128::from(*self.0.denom());
+        let denominator = u128::from(*time.denom()) * u128::from(*self.0.numer());
+        // The step is never zero, so only a malformed `time` makes this zero.
+        if denominator == 0 {
+            return None;
+        }
+        u64::try_from(numerator.div_ceil(denominator)).ok()
+    }
+
     /// This step's length in master beats, when it is played at its own tempo.
     ///
     /// A track that runs at `own` BPM while the master runs at `master` BPM
@@ -154,6 +178,36 @@ mod tests {
         assert_eq!(StepDuration::EIGHTH.beats(), Beats::new(1, 2));
         assert_eq!(StepDuration::EIGHTH_TRIPLET.beats(), Beats::new(1, 3));
         assert_eq!(StepDuration::SIXTEENTH.beats(), Beats::new(1, 4));
+    }
+
+    #[test]
+    fn steps_are_counted_from_exact_times() -> Result<(), TimeError> {
+        let triplet = StepDuration::EIGHTH_TRIPLET;
+        assert_eq!(triplet.time_of(6), Some(Beats::from_integer(2)));
+        assert_eq!(triplet.time_of(1), Some(Beats::new(1, 3)));
+        // Exact hit, between two steps, and the start.
+        assert_eq!(
+            triplet.first_index_at_or_after(Beats::from_integer(2)),
+            Some(6)
+        );
+        assert_eq!(triplet.first_index_at_or_after(Beats::new(1, 2)), Some(2));
+        assert_eq!(
+            triplet.first_index_at_or_after(Beats::from_integer(0)),
+            Some(0)
+        );
+        assert_eq!(StepDuration::new(2, 1)?.time_of(u64::MAX), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_malformed_time_has_no_step_index_and_no_frame() {
+        // A fraction whose denominator is zero is not a time at all.
+        let malformed = Beats::new_raw(1, 0);
+        assert_eq!(
+            StepDuration::SIXTEENTH.first_index_at_or_after(malformed),
+            None
+        );
+        assert_eq!(frame_at(malformed, Tempo(120), 48_000), None);
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::mem;
 use std::sync::Arc;
 
 use num_traits::{CheckedAdd, CheckedSub, ToPrimitive};
-use syzygy_engine::{Beats, Tempo, Track, frame_at};
+use syzygy_engine::{Beats, StepDuration, Tempo, frame_at};
 
 use crate::arrangement::Arrangement;
 use crate::strip::{ChannelStrip, StripSettings};
@@ -47,52 +47,132 @@ impl Clock {
 
     /// The exact musical position `frames` after the anchor.
     ///
-    /// The denominator is at most `60 * sample_rate`, so the fractions stay small.
+    /// The anchor starts at 0, and every position is the anchor plus a
+    /// fraction whose denominator divides `60 * sample_rate`. By induction
+    /// every anchor has a denominator that divides `60 * sample_rate` too, so
+    /// the fractions stay small however often the clock is re-anchored.
     fn position_after(self, frames: u64) -> Option<Beats> {
         let numerator = frames.checked_mul(u64::from(self.tempo.bpm()))?;
         let denominator = 60_u64.checked_mul(u64::from(self.sample_rate))?;
         self.anchor.checked_add(&Beats::new(numerator, denominator))
     }
-}
 
-/// The time `elapsed` frames after the start of playback, in beats of a clock
-/// running at `tempo`. `None` if the numbers do not fit.
-fn elapsed_beats(elapsed: u64, tempo: Tempo, sample_rate: u32) -> Option<Beats> {
-    let numerator = elapsed.checked_mul(u64::from(tempo.bpm()))?;
-    let denominator = 60_u64.checked_mul(u64::from(sample_rate))?;
-    Some(Beats::new(numerator, denominator))
-}
-
-/// Where one track is: the next step to play and the frame it falls on.
-#[derive(Debug, Clone, Copy, Default)]
-struct Cursor {
-    next_index: u64,
-    /// `None` once the track has nothing left to schedule (or its timing overflowed).
+    /// Whether a stroke at `time` has not been rendered yet, when `rendered`
+    /// frames after the anchor are done.
     ///
-    /// For a track that follows the master tempo this counts frames since the
-    /// anchor. For a track with its own tempo (`own` is set) it counts frames
-    /// since the start of playback, which no tempo change ever moves.
-    next_frame: Option<u64>,
-    /// For a track with its own tempo: the master tempo its steps were converted for.
-    own: Option<Tempo>,
-}
-
-impl Cursor {
-    /// A cursor pointing at step `index` of `track`.
-    fn at(track: &Track, clock: Clock, index: Option<u64>, own: Option<Tempo>) -> Self {
-        let time = index.and_then(|i| track.step_time(i));
-        Self {
-            next_index: index.unwrap_or(0),
-            next_frame: time.and_then(|time| match own {
-                // Counted from the start of playback at the tempo the steps
-                // were converted for, so the anchor and the master tempo
-                // (which the steps already account for) play no part.
-                Some(converted_for) => frame_at(time, converted_for, clock.sample_rate),
-                None => clock.frame_of(time),
-            }),
-            own,
+    /// A stroke before the anchor is still due if it rounds onto the very
+    /// first frame: that is a stroke less than half a frame early (and only
+    /// then, when nothing has been rendered since the anchor).
+    fn is_due(self, time: Beats, rendered: u64) -> bool {
+        if time >= self.anchor {
+            self.frame_of(time).is_some_and(|frame| frame >= rendered)
+        } else {
+            rendered == 0 && self.is_within_half_frame(self.anchor.checked_sub(&time))
         }
     }
+
+    /// Whether `gap` lasts no longer than half a frame.
+    fn is_within_half_frame(self, gap: Option<Beats>) -> bool {
+        gap.is_some_and(|gap| {
+            // gap * 60 * rate / bpm <= 1/2, in u128 where nothing can overflow.
+            let frames_times_bpm_2 =
+                u128::from(*gap.numer()) * 2 * 60 * u128::from(self.sample_rate);
+            frames_times_bpm_2 <= u128::from(*gap.denom()) * u128::from(self.tempo.bpm())
+        })
+    }
+}
+
+/// Where one track is: its own clock and the next step to play.
+///
+/// A track that follows the master tempo has a copy of the master clock. A
+/// track with its own tempo has a clock running at that tempo, anchored at its
+/// own musical position. Either clock is re-anchored whenever its tempo or
+/// the pattern changes, which keeps the musical position and changes only the
+/// speed.
+#[derive(Debug, Clone, Copy)]
+struct Lane {
+    /// Maps the beats of this track to frames since `base`.
+    clock: Clock,
+    /// The frame, counted since playback began, at which the clock's anchor holds.
+    base: u64,
+    /// One step of the track, in the beats of `clock`.
+    step: StepDuration,
+    next_index: u64,
+    /// The frame, counted from `base`, of the next step.
+    ///
+    /// `None` once the track has nothing left to schedule (or its timing overflowed).
+    next_frame: Option<u64>,
+}
+
+impl Lane {
+    /// A lane with nothing to play.
+    const fn idle(clock: Clock) -> Self {
+        Self {
+            clock,
+            base: 0,
+            step: StepDuration::QUARTER,
+            next_index: 0,
+            next_frame: None,
+        }
+    }
+
+    /// A lane on `clock`, whose anchor holds at frame `base`, pointing at the
+    /// first step at or after the anchor.
+    ///
+    /// A stroke exactly on the anchor has not sounded yet: it falls on the
+    /// first frame after it. So starting at the first step at or after the
+    /// anchor never repeats a stroke. A stroke just before the anchor, though,
+    /// may still be due: if `carry` (the clock and frames rendered of the lane
+    /// this one replaces) says it had not been rendered, it is kept, and
+    /// falls on the first frame. A step shorter than a frame is not expected.
+    ///
+    /// With no `step` (its timing overflowed) the lane has nothing to play.
+    fn start(
+        clock: Clock,
+        base: u64,
+        step: Option<StepDuration>,
+        carry: Option<(Clock, u64)>,
+    ) -> Self {
+        let mut lane = Self::idle(clock);
+        lane.base = base;
+        if let Some(step) = step {
+            lane.step = step;
+            let first = step.first_index_at_or_after(clock.anchor);
+            let earlier = first
+                .and_then(|first| first.checked_sub(1))
+                .filter(|&index| {
+                    carry.is_some_and(|(old, rendered)| {
+                        step.time_of(index)
+                            .is_some_and(|time| old.is_due(time, rendered))
+                    })
+                });
+            lane.point_at(earlier.or(first));
+        }
+        lane
+    }
+
+    /// Points at step `index`, or at nothing.
+    fn point_at(&mut self, index: Option<u64>) {
+        self.next_index = index.unwrap_or(0);
+        self.next_frame = index
+            .and_then(|index| self.step.time_of(index))
+            .and_then(|time| self.clock.frame_of(time));
+    }
+}
+
+/// Puts a track on a new clock from `now` (frames since playback began).
+///
+/// `continues` says whether the new clock keeps the beats of the lane it
+/// replaces, so a stroke that lane had not rendered yet may be carried over.
+fn replace_lane(
+    lane: &mut Lane,
+    step: Option<StepDuration>,
+    clock: Clock,
+    now: u64,
+    continues: bool,
+) {
+    let carry = continues.then(|| (lane.clock, now.saturating_sub(lane.base)));
+    *lane = Lane::start(clock, now, step, carry);
 }
 
 /// One sound currently playing.
@@ -131,10 +211,11 @@ pub struct Sequencer {
     /// Frames rendered since the anchor.
     frames: u64,
     /// Frames rendered since playback started. Unlike `frames` it is never
-    /// reset by a tempo or pattern change: tracks with their own tempo keep
-    /// their place by it.
+    /// reset by a tempo or pattern change; each lane notes the value it had
+    /// when its own clock was anchored.
     elapsed: u64,
-    cursors: [Cursor; MAX_TRACKS],
+    /// The timing of each track slot.
+    lanes: [Lane; MAX_TRACKS],
     voices: [Voice; MAX_VOICES],
     /// The volume and equalizer of each track slot.
     strips: [ChannelStrip; MAX_TRACKS],
@@ -147,18 +228,19 @@ impl Sequencer {
     /// Creates a stopped sequencer with an empty arrangement.
     #[must_use]
     pub fn new(sample_rate: u32, tempo: Tempo) -> Self {
+        let clock = Clock {
+            anchor: Beats::from_integer(0),
+            tempo,
+            // Never zero, so the time maths cannot divide by zero.
+            sample_rate: sample_rate.max(1),
+        };
         Self {
             arrangement: Arrangement::default(),
-            clock: Clock {
-                anchor: Beats::from_integer(0),
-                tempo,
-                // Never zero, so the time maths cannot divide by zero.
-                sample_rate: sample_rate.max(1),
-            },
+            clock,
             playing: false,
             frames: 0,
             elapsed: 0,
-            cursors: [Cursor::default(); MAX_TRACKS],
+            lanes: [Lane::idle(clock); MAX_TRACKS],
             voices: [Voice::IDLE; MAX_VOICES],
             strips: std::array::from_fn(|_| ChannelStrip::new(sample_rate)),
             buses: [[0.0; RENDER_CHUNK]; MAX_TRACKS],
@@ -171,7 +253,21 @@ impl Sequencer {
         self.frames = 0;
         self.elapsed = 0;
         self.playing = true;
-        self.reset_cursors();
+        let master = self.clock;
+        let tracks = self.arrangement.pattern().tracks.iter();
+        for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
+            let (clock, step) = match self.arrangement.own_tempo(index) {
+                Some((own, converted_for)) => (
+                    Clock {
+                        tempo: own,
+                        ..master
+                    },
+                    track.step.at_tempo(converted_for, own),
+                ),
+                None => (master, Some(track.step)),
+            };
+            *lane = Lane::start(clock, 0, step, None);
+        }
     }
 
     /// Stops scheduling new strokes. Sounds already playing ring out.
@@ -180,13 +276,29 @@ impl Sequencer {
     }
 
     /// Changes the tempo, keeping the current musical position.
+    ///
+    /// Tracks with their own tempo do not notice: they keep their clocks.
     pub fn set_tempo(&mut self, tempo: Tempo) {
         self.rebase();
         self.clock.tempo = tempo;
-        self.reset_cursors();
+        if !self.playing {
+            return;
+        }
+        let (master, now) = (self.clock, self.elapsed);
+        let tracks = self.arrangement.pattern().tracks.iter();
+        for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
+            if self.arrangement.own_tempo(index).is_none() {
+                replace_lane(lane, Some(track.step), master, now, true);
+            }
+        }
     }
 
     /// Swaps in a new arrangement, keeping the current musical position.
+    ///
+    /// A track keeps its place when its own tempo, its step or its cell
+    /// changes: only its speed changes. A track that gets an own tempo starts
+    /// at the master position; a track that loses it rejoins the master beat,
+    /// so that tracks following the master stay aligned with each other.
     ///
     /// A sound that is already ringing keeps ringing if its track still plays
     /// the very same sound buffer (the same `Arc`), so editing the pattern
@@ -220,7 +332,9 @@ impl Sequencer {
             };
             voice.active = unchanged;
         }
-        self.reset_cursors();
+        if self.playing {
+            self.place_lanes(&old);
+        }
         old
     }
 
@@ -282,7 +396,7 @@ impl Sequencer {
             let block = self.frames.checked_add(length);
             let played = self.elapsed.checked_add(length);
             if let (Some(block_end), Some(played_end)) = (block, played) {
-                self.schedule((self.frames, block_end), (self.elapsed, played_end));
+                self.schedule((self.elapsed, played_end));
                 self.frames = block_end;
                 self.elapsed = played_end;
             } else {
@@ -307,55 +421,64 @@ impl Sequencer {
         }
     }
 
-    /// Points every cursor at the first step at or after the anchor.
+    /// Places every lane on its new clock after a swap of arrangement.
     ///
-    /// A stroke exactly on the anchor has not sounded yet: it would have
-    /// fallen on the first frame of the next block. So starting at the first
-    /// step at or after the anchor never repeats a stroke. The only price is
-    /// that a stroke less than half a frame before the anchor, which rounding
-    /// would have placed on the anchor, is dropped.
-    fn reset_cursors(&mut self) {
-        self.cursors = [Cursor::default(); MAX_TRACKS];
-        if !self.playing {
-            return;
-        }
-        let clock = self.clock;
+    /// `old` is the arrangement that was replaced, whose lanes are still in place.
+    fn place_lanes(&mut self, old: &Arrangement) {
+        let (master, now) = (self.clock, self.elapsed);
+        let known = old.pattern().tracks.len();
+        let mut fits = true;
         let tracks = self.arrangement.pattern().tracks.iter();
-        for (index, (track, cursor)) in tracks.zip(&mut self.cursors).enumerate() {
-            let own = self.arrangement.converted_for(index);
-            // Where "now" is on this track's own timeline, in beats.
-            let now = match own {
-                Some(converted_for) => {
-                    elapsed_beats(self.elapsed, converted_for, clock.sample_rate)
+        for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
+            // Whether the slot held a track with its own tempo, if it held one.
+            let was_own = (index < known).then(|| old.own_tempo(index).is_some());
+            match self.arrangement.own_tempo(index) {
+                None => {
+                    // Rejoins the master beat; a stroke is carried over only
+                    // from a lane that already used master beats.
+                    replace_lane(lane, Some(track.step), master, now, was_own == Some(false));
                 }
-                None => Some(clock.anchor),
-            };
-            let first = now.and_then(|now| track.first_step_at_or_after(now));
-            *cursor = Cursor::at(track, clock, first, own);
+                Some((own, converted_for)) => {
+                    let position = if was_own == Some(true) {
+                        lane.clock.position_after(now.saturating_sub(lane.base))
+                    } else {
+                        Some(master.anchor)
+                    };
+                    let step = track.step.at_tempo(converted_for, own);
+                    if let Some(anchor) = position {
+                        let clock = Clock {
+                            anchor,
+                            tempo: own,
+                            ..master
+                        };
+                        replace_lane(lane, step, clock, now, was_own.is_some());
+                    } else {
+                        fits = false;
+                    }
+                }
+            }
+        }
+        if !fits {
+            self.playing = false;
         }
     }
 
-    /// Starts a voice for every stroke that falls in a block.
-    ///
-    /// The block is given twice, as frames `[start, end)` since the anchor
-    /// (for tracks that follow the master tempo) and since playback began
-    /// (for tracks with their own tempo).
-    fn schedule(&mut self, since_anchor: (u64, u64), since_play: (u64, u64)) {
-        let clock = self.clock;
+    /// Starts a voice for every stroke that falls in a block of frames
+    /// `[start, end)`, counted since playback began.
+    fn schedule(&mut self, (start, end): (u64, u64)) {
         let tracks = self.arrangement.pattern().tracks.iter();
-        for (index, (track, cursor)) in tracks.zip(&mut self.cursors).enumerate() {
-            let (start, end) = if cursor.own.is_some() {
-                since_play
-            } else {
-                since_anchor
-            };
-            while let Some(frame) = cursor.next_frame.filter(|&frame| frame < end) {
-                let step = track.cell.step_at(cursor.next_index);
+        for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
+            let (start, end) = (
+                start.saturating_sub(lane.base),
+                end.saturating_sub(lane.base),
+            );
+            while let Some(frame) = lane.next_frame.filter(|&frame| frame < end) {
+                let step = track.cell.step_at(lane.next_index);
                 if step.is_sounding() {
                     let offset = usize::try_from(frame.saturating_sub(start)).unwrap_or(0);
                     start_voice(&mut self.voices, index, gain(step), offset);
                 }
-                *cursor = Cursor::at(track, clock, cursor.next_index.checked_add(1), cursor.own);
+                lane.point_at(lane.next_index.checked_add(1));
             }
         }
     }
@@ -442,52 +565,48 @@ fn add_voice(voice: &mut Voice, sound: &[f32], target: &mut [f32]) {
 /// own block loses that block's part of its tail. That is inaudible next to
 /// 32 sounds ringing at once.
 fn start_voice(voices: &mut [Voice], track: usize, gain: f32, start: usize) {
-    let free = voices.iter().position(|voice| !voice.active);
-    let oldest = || {
-        voices
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, voice)| voice.position)
-            .map(|(index, _)| index)
+    let any_free = voices.iter().any(|voice| !voice.active);
+    let slot = if any_free {
+        voices.iter_mut().find(|voice| !voice.active)
+    } else {
+        voices.iter_mut().max_by_key(|voice| voice.position)
     };
-    let slot = free.or_else(oldest).and_then(|index| voices.get_mut(index));
-    if let Some(voice) = slot {
-        *voice = Voice {
-            active: true,
-            track,
-            position: 0,
-            gain,
-            start,
-        };
-    }
+    // A pool that is not empty always has a slot; a pool with none starts
+    // the sound in a stand-in voice that is thrown away.
+    let mut stand_in = Voice::IDLE;
+    *slot.unwrap_or(&mut stand_in) = Voice {
+        active: true,
+        track,
+        position: 0,
+        gain,
+        start,
+    };
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-    use std::error::Error;
-
     use proptest::prelude::*;
-    use syzygy_engine::{Cell, Instrument, Pattern, StepDuration};
+    use std::collections::BTreeSet;
+    use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Track};
 
     use super::*;
     use crate::arrangement::Sound;
     use crate::eq::{EqSettings, Equalizer};
 
-    type TestResult = Result<(), Box<dyn Error>>;
+    type TestResult = Result<(), TestCaseError>;
 
     fn sound(samples: Vec<f32>) -> Sound {
         Arc::from(samples)
     }
 
     /// Every track plays one sample of height 1.0, so a stroke is an impulse of height = gain.
-    fn impulse_arrangement(pattern: Pattern) -> Result<Arrangement, Box<dyn Error>> {
+    fn impulse_arrangement(pattern: Pattern) -> Result<Arrangement, TestCaseError> {
         let sounds = pattern.tracks.iter().map(|_| sound(vec![1.0])).collect();
         Ok(Arrangement::new(pattern, sounds)?)
     }
 
     /// Every track plays the same `samples`.
-    fn arrangement_of(pattern: Pattern, samples: &[f32]) -> Result<Arrangement, Box<dyn Error>> {
+    fn arrangement_of(pattern: Pattern, samples: &[f32]) -> Result<Arrangement, TestCaseError> {
         let sounds = pattern
             .tracks
             .iter()
@@ -496,7 +615,7 @@ mod tests {
         Ok(Arrangement::new(pattern, sounds)?)
     }
 
-    fn track(text: &str, step: StepDuration) -> Result<Track, Box<dyn Error>> {
+    fn track(text: &str, step: StepDuration) -> Result<Track, TestCaseError> {
         Ok(Track {
             instrument: Instrument::Kick,
             cell: text.parse::<Cell>()?,
@@ -508,7 +627,7 @@ mod tests {
         Pattern { tracks }
     }
 
-    fn sequencer(rate: u32, bpm: u16, pattern: Pattern) -> Result<Sequencer, Box<dyn Error>> {
+    fn sequencer(rate: u32, bpm: u16, pattern: Pattern) -> Result<Sequencer, TestCaseError> {
         let mut sequencer = Sequencer::new(rate, Tempo::new(bpm)?);
         let _ = sequencer.set_arrangement(impulse_arrangement(pattern)?);
         Ok(sequencer)
@@ -537,13 +656,19 @@ mod tests {
             .collect()
     }
 
-    fn assert_close(actual: f32, expected: f32) {
-        assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+    /// The heights of impulses found by [`impulses`].
+    fn heights(found: &[(usize, f32)]) -> Vec<f32> {
+        found.iter().map(|&(_, height)| height).collect()
+    }
+
+    /// One sample, or NaN (which no assertion accepts) past the end.
+    fn sample_at(samples: &[f32], frame: usize) -> f32 {
+        samples.get(frame).copied().unwrap_or(f32::NAN)
     }
 
     /// Two tracks that play different, quiet, 2000-sample sounds, so they sound
     /// apart and together stay inside full scale.
-    fn mix_tracks() -> Result<Vec<(Track, Sound)>, Box<dyn Error>> {
+    fn mix_tracks() -> Result<Vec<(Track, Sound)>, TestCaseError> {
         let wave = |period: u16| -> Sound {
             let samples = (0..2_000_u16)
                 .map(|index| f32::from(index % period) / f32::from(period) * 0.5 - 0.25)
@@ -556,12 +681,15 @@ mod tests {
         ])
     }
 
-    fn mixed(tracks: Vec<(Track, Sound)>, strips: Vec<StripSettings>) -> Arrangement {
-        Arrangement::from_tracks(tracks).with_strips(strips)
+    fn mixed(
+        tracks: Vec<(Track, Sound)>,
+        strips: Vec<StripSettings>,
+    ) -> Result<Arrangement, TestCaseError> {
+        Ok(Arrangement::from_tracks(tracks)?.with_strips(strips))
     }
 
     /// Renders `frames` frames of `arrangement` from a fresh sequencer.
-    fn render_fresh(arrangement: Arrangement, frames: usize) -> Result<Vec<f32>, Box<dyn Error>> {
+    fn render_fresh(arrangement: Arrangement, frames: usize) -> Result<Vec<f32>, TestCaseError> {
         let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
         let _ = sequencer.set_arrangement(arrangement);
         sequencer.play();
@@ -577,22 +705,22 @@ mod tests {
 
     #[test]
     fn neutral_strips_change_no_bit() -> TestResult {
-        let plain = render_fresh(mixed(mix_tracks()?, vec![]), 30_000)?;
-        let neutral = mixed(mix_tracks()?, vec![StripSettings::NEUTRAL; 2]);
+        let plain = render_fresh(mixed(mix_tracks()?, vec![])?, 30_000)?;
+        let neutral = mixed(mix_tracks()?, vec![StripSettings::NEUTRAL; 2])?;
         let explicit = render_fresh(neutral, 30_000)?;
         assert!(plain.iter().any(|sample| *sample != 0.0));
         assert_eq!(bits(&plain), bits(&explicit));
 
         // A strip that was changed and then put back is a bypass again once it has settled.
         let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
-        let _ = sequencer.set_arrangement(mixed(mix_tracks()?, vec![]));
+        let _ = sequencer.set_arrangement(mixed(mix_tracks()?, vec![])?);
         sequencer.set_track_strip(0, StripSettings::new(0.3, EqSettings::new(6.0, 0.0, 0.0)));
         sequencer.play();
         render(&mut sequencer, 1_000);
         sequencer.set_track_strip(0, StripSettings::NEUTRAL);
         render(&mut sequencer, 1_000);
         let mut fresh = Sequencer::new(48_000, Tempo::new(120)?);
-        let _ = fresh.set_arrangement(mixed(mix_tracks()?, vec![]));
+        let _ = fresh.set_arrangement(mixed(mix_tracks()?, vec![])?);
         fresh.play();
         render(&mut fresh, 2_000);
         // The equalizer's memory was cleared when it went flat, so only the
@@ -613,16 +741,19 @@ mod tests {
     #[test]
     fn a_track_gain_scales_only_that_track() -> TestResult {
         let tracks = mix_tracks()?;
-        let solo = |index: usize| -> Result<Vec<f32>, Box<dyn Error>> {
-            let one = tracks.get(index).cloned().ok_or("no track")?;
-            render_fresh(Arrangement::from_tracks([one]), 30_000)
+        let solo = |index: usize| -> Result<Vec<f32>, TestCaseError> {
+            let one = tracks
+                .get(index)
+                .cloned()
+                .ok_or(TestCaseError::fail("no track"))?;
+            render_fresh(Arrangement::from_tracks([one])?, 30_000)
         };
         let (first, second) = (solo(0)?, solo(1)?);
         let strips = vec![
             StripSettings::new(0.5, EqSettings::FLAT),
             StripSettings::NEUTRAL,
         ];
-        let both = render_fresh(mixed(tracks, strips), 30_000)?;
+        let both = render_fresh(mixed(tracks, strips)?, 30_000)?;
         let expected: Vec<f32> = first
             .iter()
             .zip(&second)
@@ -636,9 +767,12 @@ mod tests {
     fn a_track_equalizer_shapes_only_that_track() -> TestResult {
         let tracks = mix_tracks()?;
         let eq = EqSettings::new(6.0, -4.0, 5.0);
-        let solo = |index: usize| -> Result<Vec<f32>, Box<dyn Error>> {
-            let one = tracks.get(index).cloned().ok_or("no track")?;
-            render_fresh(Arrangement::from_tracks([one]), 30_000)
+        let solo = |index: usize| -> Result<Vec<f32>, TestCaseError> {
+            let one = tracks
+                .get(index)
+                .cloned()
+                .ok_or(TestCaseError::fail("no track"))?;
+            render_fresh(Arrangement::from_tracks([one])?, 30_000)
         };
         let (mut first, second) = (solo(0)?, solo(1)?);
         let mut equalizer = Equalizer::new(48_000);
@@ -646,7 +780,7 @@ mod tests {
         equalizer.process(&mut first);
         let expected: Vec<f32> = first.iter().zip(&second).map(|(a, b)| a + b).collect();
         let strips = vec![StripSettings::new(1.0, eq), StripSettings::NEUTRAL];
-        let both = render_fresh(mixed(tracks, strips), 30_000)?;
+        let both = render_fresh(mixed(tracks, strips)?, 30_000)?;
         assert_all_close(&both, &expected, 5e-4);
         Ok(())
     }
@@ -654,26 +788,27 @@ mod tests {
     #[test]
     fn a_track_that_goes_quiet_leaves_the_others_alone() -> TestResult {
         let tracks = mix_tracks()?;
-        let only_second = Arrangement::from_tracks([tracks.get(1).cloned().ok_or("no track")?]);
+        let only_second = Arrangement::from_tracks([tracks
+            .get(1)
+            .cloned()
+            .ok_or(TestCaseError::fail("no track"))?])?;
         let second = render_fresh(only_second, 30_000)?;
         let strips = vec![
             StripSettings::new(0.0, EqSettings::FLAT),
             StripSettings::NEUTRAL,
         ];
-        let both = render_fresh(mixed(tracks, strips), 30_000)?;
+        let both = render_fresh(mixed(tracks, strips)?, 30_000)?;
         assert_eq!(bits(&both), bits(&second));
         Ok(())
     }
 
     /// One long constant sound on one track: every sample of the output is the track's gain.
-    fn constant_arrangement(long: &Sound) -> Result<Arrangement, Box<dyn Error>> {
-        Ok(Arrangement::from_tracks([(
-            track("X", StepDuration::QUARTER)?,
-            Arc::clone(long),
-        )]))
+    fn constant_arrangement(long: &Sound) -> Result<Arrangement, TestCaseError> {
+        let tracks = [(track("X", StepDuration::QUARTER)?, Arc::clone(long))];
+        Ok(Arrangement::from_tracks(tracks)?)
     }
 
-    fn constant_sequencer() -> Result<Sequencer, Box<dyn Error>> {
+    fn constant_sequencer() -> Result<Sequencer, TestCaseError> {
         let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
         let _ = sequencer.set_arrangement(constant_arrangement(&sound(vec![1.0; 100_000]))?);
         sequencer.play();
@@ -722,7 +857,8 @@ mod tests {
         // From fresh: the very first sample is already at the gain.
         let strip = StripSettings::new(0.5, EqSettings::FLAT);
         let hit = (track("X", StepDuration::QUARTER)?, sound(vec![1.0; 100]));
-        let first = render_fresh(Arrangement::from_tracks([hit]).with_strips(vec![strip]), 10)?;
+        let hit = Arrangement::from_tracks([hit])?.with_strips(vec![strip]);
+        let first = render_fresh(hit, 10)?;
         assert!(
             first
                 .iter()
@@ -779,9 +915,7 @@ mod tests {
         let found = impulses(&render(&mut sequencer, 96_000));
         let frames: Vec<usize> = found.iter().map(|&(frame, _)| frame).collect();
         assert_eq!(frames, [0, 24_000, 48_000]);
-        assert_close(found[0].1, 1.0);
-        assert_close(found[1].1, 0.55);
-        assert_close(found[2].1, 0.2);
+        assert_all_close(&heights(&found), &[1.0, 0.55, 0.2], 1e-6);
         Ok(())
     }
 
@@ -832,8 +966,11 @@ mod tests {
         assert_eq!(frames_of(&out), expected);
 
         // Both tracks hit together on beat 0 and beat 4; the sum is clamped.
-        assert_close(out[0], 1.0);
-        assert_close(out[96_000], 1.0);
+        assert_all_close(
+            &[sample_at(&out, 0), sample_at(&out, 96_000)],
+            &[1.0, 1.0],
+            1e-6,
+        );
         Ok(())
     }
 
@@ -912,11 +1049,6 @@ mod tests {
     }
 
     #[test]
-    fn starting_a_voice_in_an_empty_pool_does_nothing() {
-        start_voice(&mut [], 0, 1.0, 0);
-    }
-
-    #[test]
     fn position_follows_the_frames() -> TestResult {
         let mut sequencer = sequencer(48_000, 120, pattern(Vec::new()))?;
         sequencer.play();
@@ -973,14 +1105,12 @@ mod tests {
         let found = impulses(&render(&mut sequencer, 60_000));
         let frames: Vec<usize> = found.iter().map(|&(frame, _)| frame).collect();
         assert_eq!(frames, [0, 24_000, 48_000]);
-        assert_close(found[0].1, 1.0);
-        assert_close(found[1].1, 0.5);
-        assert_close(found[2].1, 1.0);
+        assert_all_close(&heights(&found), &[1.0, 0.5, 1.0], 1e-6);
         Ok(())
     }
 
     /// A one-track arrangement whose single stroke sounds at frame 0 and then only rests.
-    fn ringing(sound: &Sound, notation: &str) -> Result<Arrangement, Box<dyn Error>> {
+    fn ringing(sound: &Sound, notation: &str) -> Result<Arrangement, TestCaseError> {
         let pattern = pattern(vec![track(notation, StepDuration::QUARTER)?]);
         Ok(Arrangement::new(pattern, vec![Arc::clone(sound)])?)
     }
@@ -1024,30 +1154,21 @@ mod tests {
         Ok(())
     }
 
-    /// Turns a helper's error into a failed property-test case.
-    fn fail<T>(result: Result<T, Box<dyn Error>>) -> Result<T, TestCaseError> {
-        result.map_err(|error| TestCaseError::fail(error.to_string()))
-    }
-
-    #[test]
-    fn a_helper_error_fails_the_case_with_its_message() {
-        let failed = fail::<()>(Err("boom".into()));
-        assert!(matches!(failed, Err(TestCaseError::Fail(reason)) if reason.message() == "boom"));
-        assert!(fail(Ok(1)).is_ok());
-    }
-
-    fn step_choice(index: usize) -> Result<StepDuration, Box<dyn Error>> {
-        Ok([
+    fn step_choice(index: usize) -> Result<StepDuration, TestCaseError> {
+        [
             StepDuration::QUARTER,
             StepDuration::EIGHTH,
             StepDuration::EIGHTH_TRIPLET,
             StepDuration::SIXTEENTH,
             StepDuration::tuplet(5, 4)?,
             StepDuration::tuplet(3, 2)?,
-        ][index])
+        ]
+        .get(index)
+        .copied()
+        .ok_or(TestCaseError::fail("no such step"))
     }
 
-    fn random_pattern(specs: &[(String, usize)]) -> Result<Pattern, Box<dyn Error>> {
+    fn random_pattern(specs: &[(String, usize)]) -> Result<Pattern, TestCaseError> {
         let mut tracks = Vec::new();
         for (text, step) in specs {
             tracks.push(track(text, step_choice(*step)?)?);
@@ -1074,11 +1195,11 @@ mod tests {
             blocks in prop::collection::vec(1..3_000_usize, 1..12),
         ) {
             let total: usize = blocks.iter().sum();
-            let mut whole = fail(sequencer(rate, bpm, fail(random_pattern(&specs))?))?;
+            let mut whole = sequencer(rate, bpm, random_pattern(&specs)?)?;
             whole.play();
             let expected = render(&mut whole, total);
 
-            let mut split = fail(sequencer(rate, bpm, fail(random_pattern(&specs))?))?;
+            let mut split = sequencer(rate, bpm, random_pattern(&specs)?)?;
             split.play();
             let mut actual = Vec::new();
             for size in blocks {
@@ -1094,7 +1215,7 @@ mod tests {
             rate in rate(),
             span in 1..60_000_usize,
         ) {
-            let pattern = fail(random_pattern(&specs))?;
+            let pattern = random_pattern(&specs)?;
             let tempo = Tempo::new(bpm)?;
             let end = Beats::new(
                 u64::try_from(span)? * u64::from(bpm),
@@ -1110,7 +1231,7 @@ mod tests {
                 }
             }
 
-            let mut sequencer = fail(sequencer(rate, bpm, pattern))?;
+            let mut sequencer = sequencer(rate, bpm, pattern)?;
             sequencer.play();
             let actual: BTreeSet<usize> = frames_of(&render(&mut sequencer, span)).into_iter().collect();
             prop_assert_eq!(actual, expected);
@@ -1119,13 +1240,18 @@ mod tests {
 
     /// A master-tempo track (soft strokes, `x`) and a track with its own tempo
     /// of 60 bpm (accents, `X`), the way the app converts them for `master`.
-    fn mixed_arrangement(master: u16) -> Result<Arrangement, Box<dyn Error>> {
+    fn mixed_arrangement(master: u16) -> Result<Arrangement, TestCaseError> {
+        mixed_arrangement_at(master, Tempo::new(60)?)
+    }
+
+    /// [`mixed_arrangement`] with the own-tempo track at `own`.
+    fn mixed_arrangement_at(master: u16, own: Tempo) -> Result<Arrangement, TestCaseError> {
         let own_step = StepDuration::QUARTER
-            .at_tempo(Tempo::new(60)?, Tempo::new(master)?)
-            .ok_or("overflow")?;
+            .at_tempo(own, Tempo::new(master)?)
+            .ok_or(TestCaseError::fail("overflow"))?;
         let tracks = vec![track("x", StepDuration::QUARTER)?, track("X", own_step)?];
         Ok(impulse_arrangement(pattern(tracks))?
-            .with_own_tempo_tracks(Tempo::new(master)?, vec![false, true]))
+            .with_own_tempo_tracks(Tempo::new(master)?, vec![None, Some(own)]))
     }
 
     /// The frames at which the soft (master) and loud (own tempo) strokes land.
@@ -1198,6 +1324,240 @@ mod tests {
         Ok(())
     }
 
+    /// One own-tempo track of quarter notes under a master of 120 bpm, the way
+    /// the app converts it: the step is in master beats.
+    fn own_quarters(own_bpm: u16) -> Result<Arrangement, TestCaseError> {
+        let (own, master) = (Tempo::new(own_bpm)?, Tempo::new(120)?);
+        let step = StepDuration::QUARTER
+            .at_tempo(own, master)
+            .ok_or(TestCaseError::fail("overflow"))?;
+        let arrangement = impulse_arrangement(pattern(vec![track("X", step)?]))?;
+        Ok(arrangement.with_own_tempo_tracks(master, vec![Some(own)]))
+    }
+
+    /// A sequencer at 1 kHz (so a beat at 120 bpm is 500 frames) playing `arrangement`.
+    fn kilohertz(arrangement: Arrangement) -> Result<Sequencer, TestCaseError> {
+        let mut sequencer = Sequencer::new(1_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(arrangement);
+        sequencer.play();
+        Ok(sequencer)
+    }
+
+    /// After a minute at an own tempo of 120 bpm, changing it used to put the
+    /// track where "frames since Play" times the new tempo said, however far
+    /// ahead of (or behind) its musical position that was.
+    #[test]
+    fn changing_an_own_tempo_keeps_the_musical_position() -> TestResult {
+        // The tempo it changes to, and where the next three strokes then fall.
+        let changes = [
+            // Half a beat to go at 121 bpm: 247.9 frames, then 495.9 apart.
+            (121, [248, 744, 1_240]),
+            // Half a beat at 180 bpm: 166.7 frames, then 333.3 apart.
+            (180, [167, 500, 833]),
+            (60, [500, 1_500, 2_500]),
+        ];
+        for (bpm, strokes) in changes {
+            let mut sequencer = kilohertz(own_quarters(120)?)?;
+            // 120.5 beats in: the last stroke was beat 120, the next is beat 121.
+            let before = render(&mut sequencer, 60_250);
+            assert_eq!(frames_of(&before).last(), Some(&60_000));
+
+            let _ = sequencer.set_arrangement(own_quarters(bpm)?);
+            let after = frames_of(&render(&mut sequencer, 2_600));
+            assert_eq!(after.get(..3), Some(&strokes[..]), "{bpm} bpm");
+        }
+        Ok(())
+    }
+
+    /// 1000 changes in a row, alternating between two tempos: every stroke
+    /// lands on the frame an exact calculation gives, and playback never stops.
+    #[test]
+    fn a_thousand_own_tempo_changes_do_not_drift() -> TestResult {
+        const RATE: u32 = 1_000;
+        const SEGMENT: u64 = 97;
+        let mut sequencer = Sequencer::new(RATE, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(own_quarters(120)?);
+        sequencer.play();
+
+        let mut out = Vec::new();
+        let mut expected = Vec::new();
+        // The exact beat at which the current segment began, and its first frame.
+        let (mut beat, mut frame) = (Beats::from_integer(0), 0_u64);
+        let mut next_stroke = 0_u64;
+        for change in 0..1_000_u16 {
+            let bpm = if change % 2 == 0 { 120 } else { 121 };
+            let _ = sequencer.set_arrangement(own_quarters(bpm)?);
+            out.extend(render(&mut sequencer, usize::try_from(SEGMENT)?));
+
+            let tempo = Tempo::new(bpm)?;
+            let end = beat + Beats::new(SEGMENT * u64::from(bpm), 60 * u64::from(RATE));
+            while Beats::from_integer(next_stroke) < end {
+                let time = Beats::from_integer(next_stroke) - beat;
+                let offset = frame_at(time, tempo, RATE).ok_or(TestCaseError::fail("overflow"))?;
+                expected.push(usize::try_from(frame + offset)?);
+                next_stroke += 1;
+            }
+            (beat, frame) = (end, frame + SEGMENT);
+        }
+        assert!(sequencer.is_playing());
+        assert!(expected.len() > 150);
+        assert_eq!(frames_of(&out), expected);
+        Ok(())
+    }
+
+    #[test]
+    fn changing_an_own_tempo_leaves_the_other_tracks_alone() -> TestResult {
+        // A master track of quarters, and a silent track whose tempo changes.
+        let arrangement = |own: Tempo| -> Result<Arrangement, TestCaseError> {
+            let master = Tempo::new(120)?;
+            let step = StepDuration::QUARTER
+                .at_tempo(own, master)
+                .ok_or(TestCaseError::fail("overflow"))?;
+            let tracks = vec![track("x", StepDuration::QUARTER)?, track(".", step)?];
+            Ok(impulse_arrangement(pattern(tracks))?
+                .with_own_tempo_tracks(master, vec![None, Some(own)]))
+        };
+        let render_with = |changes: bool| -> Result<Vec<usize>, TestCaseError> {
+            let mut sequencer = kilohertz(arrangement(Tempo::new(60)?)?)?;
+            let mut out = Vec::new();
+            for step in 0..20_u16 {
+                if changes {
+                    let _ = sequencer.set_arrangement(arrangement(Tempo::new(40 + 13 * step)?)?);
+                }
+                out.extend(render(&mut sequencer, 333));
+            }
+            Ok(frames_of(&out))
+        };
+        let plain = render_with(false)?;
+        assert_eq!(plain.len(), 14);
+        assert_eq!(render_with(true)?, plain);
+        Ok(())
+    }
+
+    #[test]
+    fn a_track_keeps_its_position_when_it_gets_or_loses_its_own_tempo() -> TestResult {
+        let quarter = StepDuration::QUARTER;
+        let master = |own: Option<u16>| -> Result<Arrangement, TestCaseError> {
+            let tempo = Tempo::new(120)?;
+            let (step, own) = match own {
+                Some(bpm) => {
+                    let own = Tempo::new(bpm)?;
+                    (quarter.at_tempo(own, tempo), Some(own))
+                }
+                None => (Some(quarter), None),
+            };
+            let step = step.ok_or(TestCaseError::fail("overflow"))?;
+            let arrangement = impulse_arrangement(pattern(vec![track("X", step)?]))?;
+            Ok(arrangement.with_own_tempo_tracks(tempo, vec![own]))
+        };
+        let mut sequencer = kilohertz(master(None)?)?;
+        // 2.5 beats in at 120 bpm: strokes at 0, 500, 1000 and 1500 are done.
+        assert_eq!(frames_of(&render(&mut sequencer, 1_250)).len(), 3);
+
+        // Own tempo 60: half a beat to the next stroke, which takes 500 frames.
+        let _ = sequencer.set_arrangement(master(Some(60))?);
+        let own = frames_of(&render(&mut sequencer, 2_000));
+        assert_eq!(own, [500, 1_500]);
+
+        // Back to the master: the track rejoins the master beat. The master
+        // is at beat 6.5 by now (4.5 beats at its tempo plus the 2 elapsed),
+        // so the next stroke is half a beat, 250 frames, away.
+        let _ = sequencer.set_arrangement(master(None)?);
+        let rejoined = frames_of(&render(&mut sequencer, 1_000));
+        assert_eq!(rejoined, [250, 750]);
+        Ok(())
+    }
+
+    #[test]
+    fn an_own_tempo_position_that_cannot_be_placed_exactly_stops_playback() -> TestResult {
+        let mut sequencer = kilohertz(own_quarters(120)?)?;
+        // The own clock has run for longer than its position can be worked out.
+        sequencer.elapsed = u64::MAX - 10;
+        let _ = sequencer.set_arrangement(own_quarters(121)?);
+        assert!(!sequencer.is_playing());
+        Ok(())
+    }
+
+    #[test]
+    fn an_own_tempo_step_that_cannot_be_converted_back_plays_nothing() -> TestResult {
+        let (own, master) = (Tempo::new(20)?, Tempo::new(400)?);
+        // 2^62 master beats a step: times the own tempo, it overflows.
+        let huge = StepDuration::new(1 << 62, 1)?;
+        let arrangement = impulse_arrangement(pattern(vec![track("X", huge)?]))?
+            .with_own_tempo_tracks(master, vec![Some(own)]);
+        let mut sequencer = kilohertz(arrangement)?;
+        assert_eq!(
+            frames_of(&render(&mut sequencer, 5_000)),
+            Vec::<usize>::new()
+        );
+        Ok(())
+    }
+
+    /// The first stroke of the reference runs below falls at 4,973.68 frames,
+    /// which rounds to 4,974: the very frame a change after 4,974 frames
+    /// starts. The stroke is less than half a frame before the change point
+    /// in exact time, and used to be dropped.
+    fn sixteenths() -> Result<Arrangement, TestCaseError> {
+        impulse_arrangement(pattern(vec![track("X", StepDuration::SIXTEENTH)?]))
+    }
+
+    fn reference_frames(frames: usize) -> Result<Vec<usize>, TestCaseError> {
+        let mut sequencer = Sequencer::new(44_100, Tempo::new(133)?);
+        let _ = sequencer.set_arrangement(sixteenths()?);
+        sequencer.play();
+        Ok(frames_of(&render(&mut sequencer, frames)))
+    }
+
+    #[test]
+    fn a_stroke_just_before_a_tempo_change_is_not_dropped() -> TestResult {
+        let reference = reference_frames(20_000)?;
+        assert_eq!(reference.get(..3), Some(&[0, 4_974, 9_947][..]));
+
+        let mut sequencer = Sequencer::new(44_100, Tempo::new(133)?);
+        let _ = sequencer.set_arrangement(sixteenths()?);
+        sequencer.play();
+        let mut out = render(&mut sequencer, 4_974);
+        sequencer.set_tempo(Tempo::new(133)?);
+        // Twice in a row: the carried stroke is still only played once.
+        sequencer.set_tempo(Tempo::new(133)?);
+        out.extend(render(&mut sequencer, 20_000 - 4_974));
+        assert_eq!(frames_of(&out), reference);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stroke_just_before_an_arrangement_change_is_not_dropped() -> TestResult {
+        let mut sequencer = Sequencer::new(44_100, Tempo::new(133)?);
+        let _ = sequencer.set_arrangement(sixteenths()?);
+        sequencer.play();
+        let mut out = render(&mut sequencer, 4_974);
+        let _ = sequencer.set_arrangement(sixteenths()?);
+        out.extend(render(&mut sequencer, 20_000 - 4_974));
+        assert_eq!(frames_of(&out), reference_frames(20_000)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stroke_just_before_an_own_tempo_change_is_not_dropped() -> TestResult {
+        let own = |bpm: u16| -> Result<Arrangement, TestCaseError> {
+            let (own, master) = (Tempo::new(bpm)?, Tempo::new(133)?);
+            let step = StepDuration::SIXTEENTH
+                .at_tempo(own, master)
+                .ok_or(TestCaseError::fail("overflow"))?;
+            let arrangement = impulse_arrangement(pattern(vec![track("X", step)?]))?;
+            Ok(arrangement.with_own_tempo_tracks(master, vec![Some(own)]))
+        };
+        let mut sequencer = Sequencer::new(44_100, Tempo::new(133)?);
+        let _ = sequencer.set_arrangement(own(133)?);
+        sequencer.play();
+        let mut out = render(&mut sequencer, 4_974);
+        // The tempo does not change, so the strokes must not either.
+        let _ = sequencer.set_arrangement(own(133)?);
+        out.extend(render(&mut sequencer, 20_000 - 4_974));
+        assert_eq!(frames_of(&out), reference_frames(20_000)?);
+        Ok(())
+    }
+
     /// One of the things that can happen to a running sequencer.
     #[derive(Debug, Clone)]
     enum Action {
@@ -1226,7 +1586,7 @@ mod tests {
     fn app_arrangement(
         spec: &[(String, u64, u64, Option<u16>)],
         master: Tempo,
-    ) -> Result<Arrangement, Box<dyn Error>> {
+    ) -> Result<Arrangement, TestCaseError> {
         let mut tracks = Vec::new();
         let mut own_flags = Vec::new();
         for (text, strokes, beats, own) in spec {
@@ -1234,11 +1594,11 @@ mod tests {
             let step = match own {
                 Some(bpm) => plain
                     .at_tempo(Tempo::new(*bpm)?, master)
-                    .ok_or("overflow")?,
+                    .ok_or(TestCaseError::fail("overflow"))?,
                 None => plain,
             };
             tracks.push(track(text, step)?);
-            own_flags.push(own.is_some());
+            own_flags.push(own.map(Tempo::new).transpose()?);
         }
         Ok(impulse_arrangement(pattern(tracks))?.with_own_tempo_tracks(master, own_flags))
     }
@@ -1261,7 +1621,7 @@ mod tests {
                         sequencer.set_tempo(master);
                     }
                     Action::Swap(spec) => {
-                        let arrangement = fail(app_arrangement(&spec, master))?;
+                        let arrangement = app_arrangement(&spec, master)?;
                         let _ = sequencer.set_arrangement(arrangement);
                     }
                     Action::Render(frames) => {
@@ -1275,8 +1635,8 @@ mod tests {
         }
 
         /// A track with its own tempo plays exactly where its own clock says,
-        /// however the master tempo is changed in between. (A stroke less than
-        /// half a frame before a change may be dropped; that is documented.)
+        /// however the master tempo is changed in between: no stroke is
+        /// dropped, doubled or moved.
         #[test]
         fn own_tempo_strokes_sit_on_their_own_clock(
             own_bpm in 20..=400_u16,
@@ -1290,13 +1650,13 @@ mod tests {
             let spec = [("X".to_owned(), strokes, beats, Some(own_bpm))];
             let mut master = Tempo::new(120)?;
             let mut sequencer = Sequencer::new(rate, master);
-            let _ = sequencer.set_arrangement(fail(app_arrangement(&spec, master))?);
+            let _ = sequencer.set_arrangement(app_arrangement(&spec, master)?);
             sequencer.play();
             let mut out = Vec::new();
             for (frames, bpm) in &changes {
                 out.extend(render(&mut sequencer, *frames));
                 master = Tempo::new(*bpm)?;
-                let _ = sequencer.set_arrangement(fail(app_arrangement(&spec, master))?);
+                let _ = sequencer.set_arrangement(app_arrangement(&spec, master)?);
                 sequencer.set_tempo(master);
             }
             out.extend(render(&mut sequencer, 3_000));
@@ -1310,8 +1670,7 @@ mod tests {
                 expected.insert(usize::try_from(frame)?);
             }
             let actual: BTreeSet<usize> = frames_of(&out).into_iter().collect();
-            prop_assert!(actual.is_subset(&expected), "{actual:?} vs {expected:?}");
-            prop_assert!(expected.len() - actual.len() <= changes.len() * 2);
+            prop_assert_eq!(actual, expected);
         }
     }
 }

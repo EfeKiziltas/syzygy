@@ -37,4 +37,4 @@ mod wav;
 pub use error::ExportError;
 pub use midi::{MAX_MIDI_STROKES, midi_bytes, midi_note, midi_velocity, ticks_per_beat};
 pub use span::{FALLBACK_BEATS, MAX_CYCLE_BEATS, export_span};
-pub use wav::{MAX_WAV_SECONDS, TAIL_SECONDS, wav_bytes};
+pub use wav::{MAX_TAIL_SECONDS, MAX_WAV_SECONDS, TAIL_SECONDS, wav_bytes};

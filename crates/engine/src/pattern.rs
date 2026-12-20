@@ -1,6 +1,6 @@
 use num_rational::Ratio;
 
-use crate::cycle::{gcd, lcm};
+use crate::arith::{gcd, lcm};
 use crate::step::Step;
 use crate::time::Beats;
 use crate::track::{Instrument, Track};
@@ -53,12 +53,17 @@ impl Pattern {
 
     /// Every sounding step with `from <= time < to`, sorted by time, then by track.
     ///
-    /// Rests are skipped. If a step time cannot be computed because of
+    /// Rests are skipped. A `from` or `to` whose denominator is zero (only
+    /// [`Ratio::new_raw`] can build one) is not a time, and gives no events. If a step time cannot be computed because of
     /// overflow, that track's output simply ends there. This allocates, so it
     /// is meant for export, tests and the UI, not for the audio thread.
     #[must_use]
     pub fn events(&self, from: Beats, to: Beats) -> Vec<Event> {
         let mut events = Vec::new();
+        // Comparing a malformed fraction would divide by zero.
+        if *from.denom() == 0 || *to.denom() == 0 {
+            return events;
+        }
         for (track_index, track) in self.tracks.iter().enumerate() {
             let mut index = track.first_step_at_or_after(from);
             while let Some(i) = index {
@@ -218,6 +223,19 @@ mod tests {
         let malformed = Beats::new_raw(1, 0);
         assert_eq!(lcm_beats(malformed, malformed), None);
         assert_eq!(lcm_beats(Beats::new(1, 2), Beats::new(1, 3)), Some(one));
+    }
+
+    #[test]
+    fn a_malformed_time_gives_no_events_instead_of_a_panic() -> Result<(), Box<dyn Error>> {
+        let pattern = five_over_four()?;
+        let (zero, malformed) = (Beats::from_integer(0), Beats::new_raw(1, 0));
+        assert_eq!(pattern.events(zero, malformed), Vec::new());
+        assert_eq!(
+            pattern.events(malformed, Beats::from_integer(4)),
+            Vec::new()
+        );
+        assert_eq!(pattern.events(malformed, malformed), Vec::new());
+        Ok(())
     }
 
     #[test]

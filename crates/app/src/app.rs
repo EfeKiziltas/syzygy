@@ -513,7 +513,11 @@ impl DrumApp {
             .iter()
             .map(|row| row.strip.to_settings())
             .collect();
-        let arrangement = Arrangement::from_tracks(tracks).with_strips(strips);
+        // No step the model can make is shorter than 1/640 of a beat, well
+        // above the audio's minimum, so this never falls back to silence.
+        let arrangement = Arrangement::from_tracks(tracks)
+            .unwrap_or_default()
+            .with_strips(strips);
         // Tell the audio which tracks keep their own tempo, so a change of the
         // master tempo does not move them (the pattern holds their steps
         // converted for the current master tempo). Without a valid master
@@ -524,7 +528,7 @@ impl DrumApp {
                 self.model
                     .rows
                     .iter()
-                    .map(|row| row.own_bpm.is_some())
+                    .map(|row| row.own_bpm.and_then(|bpm| Tempo::new(bpm).ok()))
                     .collect(),
             ),
             Err(_) => arrangement,
