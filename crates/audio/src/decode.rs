@@ -1,0 +1,414 @@
+use hound::{SampleFormat, WavReader};
+use num_traits::ToPrimitive;
+use thiserror::Error;
+
+/// The longest sound that is kept, in seconds. Anything longer is cut off.
+pub const MAX_SOUND_SECONDS: u32 = 10;
+
+/// Every decoded sample is multiplied by this.
+///
+/// The built-in sounds peak at 0.45, so a recording that peaks near full scale
+/// gets about the same headroom and two loud strokes together do not clip.
+const GAIN: f32 = 0.5;
+
+/// A cut-off sound fades out over `1 / FADE_DIVISOR` of a second, so the cut does not click.
+const FADE_DIVISOR: u32 = 20;
+
+/// Reasons a WAV file cannot be turned into a sound.
+#[derive(Debug, Error)]
+pub enum SoundError {
+    /// The bytes are not a WAV file this decoder understands.
+    #[error("not a readable WAV file: {0}")]
+    Wav(#[from] hound::Error),
+    /// The file holds no audio at all.
+    #[error("the sound is empty")]
+    Empty,
+    /// The file claims a sample rate of zero.
+    #[error("the sound's sample rate is zero")]
+    ZeroSampleRate,
+    /// The file claims to have no channels.
+    #[error("the sound has no channels")]
+    NoChannels,
+    /// The rate to convert to is zero.
+    #[error("the target sample rate must be greater than zero")]
+    ZeroTargetRate,
+}
+
+/// The first part of a file, folded down to one channel, before resampling.
+struct Mono {
+    samples: Vec<f32>,
+    /// More audio followed than [`MAX_SOUND_SECONDS`] allows.
+    truncated: bool,
+}
+
+/// Turns the bytes of a WAV file into a mono sound at `target_sample_rate`.
+///
+/// Understands 8, 16, 24 and 32-bit integer PCM and 32-bit float PCM with any
+/// number of channels. Several channels are averaged into one, the audio is
+/// resampled with linear interpolation, and a fixed gain of 0.5 matches the
+/// headroom of the built-in sounds. Anything longer than [`MAX_SOUND_SECONDS`]
+/// is cut off with a short fade-out.
+///
+/// The file is untrusted. The length it declares is never used to reserve
+/// memory: samples are read one by one and reading stops at the limit.
+///
+/// # Errors
+///
+/// Returns [`SoundError::Wav`] for bytes that are not a supported WAV file
+/// (including one that ends early), [`SoundError::Empty`] when there is no
+/// audio, [`SoundError::ZeroSampleRate`] or [`SoundError::NoChannels`] for a
+/// header that says so, and [`SoundError::ZeroTargetRate`] when
+/// `target_sample_rate` is zero.
+pub fn decode_wav(bytes: &[u8], target_sample_rate: u32) -> Result<Vec<f32>, SoundError> {
+    if target_sample_rate == 0 {
+        return Err(SoundError::ZeroTargetRate);
+    }
+    let mut reader = WavReader::new(bytes)?;
+    let spec = reader.spec();
+    if spec.sample_rate == 0 {
+        return Err(SoundError::ZeroSampleRate);
+    }
+    if spec.channels == 0 {
+        return Err(SoundError::NoChannels);
+    }
+    let channels = usize::from(spec.channels);
+    let max_frames = u64::from(spec.sample_rate) * u64::from(MAX_SOUND_SECONDS);
+    let max_frames = usize::try_from(max_frames).unwrap_or(usize::MAX);
+
+    let mono = match spec.sample_format {
+        SampleFormat::Float => read_mono(reader.samples::<f32>(), channels, max_frames, |s| s)?,
+        SampleFormat::Int => {
+            // The largest value of a signed integer with this many bits.
+            let bits = u32::from(spec.bits_per_sample);
+            let full_scale = f64::from(1_u32.checked_shl(bits.saturating_sub(1)).unwrap_or(1));
+            read_mono(reader.samples::<i32>(), channels, max_frames, |sample| {
+                (f64::from(sample) / full_scale).to_f32().unwrap_or(0.0)
+            })?
+        }
+    };
+
+    let max_output = usize::try_from(u64::from(target_sample_rate) * u64::from(MAX_SOUND_SECONDS))
+        .unwrap_or(usize::MAX);
+    let mut sound = resample(
+        &mono.samples,
+        spec.sample_rate,
+        target_sample_rate,
+        max_output,
+    );
+    if sound.is_empty() {
+        return Err(SoundError::Empty);
+    }
+    for sample in &mut sound {
+        *sample *= GAIN;
+    }
+    if mono.truncated {
+        let fade = usize::try_from(target_sample_rate / FADE_DIVISOR).unwrap_or(0);
+        fade_out(&mut sound, fade);
+    }
+    Ok(sound)
+}
+
+/// Reads up to `max_frames` frames and averages each frame's channels.
+///
+/// Values that are not finite (a float file can hold NaN) become silence, and
+/// everything is limited to `-1.0..=1.0`, so a bad file cannot poison the mix.
+fn read_mono<S>(
+    mut samples: impl Iterator<Item = Result<S, hound::Error>>,
+    channels: usize,
+    max_frames: usize,
+    to_f32: impl Fn(S) -> f32,
+) -> Result<Mono, SoundError> {
+    let divisor = channels.to_f32().unwrap_or(1.0);
+    // Deliberately no `with_capacity`: the header's length cannot be trusted.
+    let mut mono = Vec::new();
+    let mut sum = 0.0_f32;
+    let mut filled = 0_usize;
+    while mono.len() < max_frames {
+        let Some(sample) = samples.next() else {
+            return Ok(Mono {
+                samples: mono,
+                truncated: false,
+            });
+        };
+        let value = to_f32(sample?);
+        sum += if value.is_finite() {
+            value.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        filled += 1;
+        if filled == channels {
+            mono.push(sum / divisor);
+            sum = 0.0;
+            filled = 0;
+        }
+    }
+    Ok(Mono {
+        samples: mono,
+        truncated: samples.next().is_some(),
+    })
+}
+
+/// Converts `input` from `from` Hz to `to` Hz by linear interpolation.
+///
+/// Never returns more than `max_len` samples. The maths is done on integers so
+/// positions stay exact however long the sound is.
+fn resample(input: &[f32], from: u32, to: u32, max_len: usize) -> Vec<f32> {
+    if from == to {
+        return input.to_vec();
+    }
+    let (from, to) = (u128::from(from), u128::from(to));
+    let frames = u128::try_from(input.len()).unwrap_or(0);
+    let length = usize::try_from(frames * to / from)
+        .unwrap_or(usize::MAX)
+        .min(max_len);
+    let to_f32 = to.to_f32().unwrap_or(1.0);
+    (0..length)
+        .map(|output_index| {
+            // Where output sample `output_index` falls in the input, as
+            // `index + remainder / to`.
+            let position = u128::try_from(output_index).unwrap_or(0) * from;
+            let index = usize::try_from(position / to).unwrap_or(0);
+            let fraction = (position % to).to_f32().unwrap_or(0.0) / to_f32;
+            let before = input.get(index).copied().unwrap_or(0.0);
+            let after = input
+                .get(index.saturating_add(1))
+                .copied()
+                .unwrap_or(before);
+            before + (after - before) * fraction
+        })
+        .collect()
+}
+
+/// Fades the last `frames` samples down to silence.
+fn fade_out(sound: &mut [f32], frames: usize) {
+    let frames = frames.min(sound.len());
+    let length = frames.to_f32().unwrap_or(1.0);
+    // Walking backwards from the end: the last sample is silent and the
+    // sample `frames` from the end is almost untouched.
+    for (from_end, sample) in sound.iter_mut().rev().take(frames).enumerate() {
+        *sample *= from_end.to_f32().unwrap_or(0.0) / length;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+    use std::io::Cursor;
+
+    use hound::{WavSpec, WavWriter};
+    use proptest::prelude::*;
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    fn spec(channels: u16, sample_rate: u32, bits: u16, format: SampleFormat) -> WavSpec {
+        WavSpec {
+            channels,
+            sample_rate,
+            bits_per_sample: bits,
+            sample_format: format,
+        }
+    }
+
+    /// A WAV file of integer samples, written the same way any other program would.
+    fn int_wav(spec: WavSpec, samples: &[i32]) -> Result<Vec<u8>, Box<dyn Error>> {
+        let mut bytes = Cursor::new(Vec::new());
+        let mut writer = WavWriter::new(&mut bytes, spec)?;
+        for &sample in samples {
+            writer.write_sample(sample)?;
+        }
+        writer.finalize()?;
+        Ok(bytes.into_inner())
+    }
+
+    fn wav16(channels: u16, rate: u32, samples: &[i32]) -> Result<Vec<u8>, Box<dyn Error>> {
+        int_wav(spec(channels, rate, 16, SampleFormat::Int), samples)
+    }
+
+    fn assert_close(actual: &[f32], expected: &[f32]) {
+        assert_eq!(actual.len(), expected.len(), "{actual:?}");
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-4, "{actual:?} != {expected:?}");
+        }
+    }
+
+    #[test]
+    fn sixteen_bit_mono_round_trips_with_half_gain() -> TestResult {
+        let bytes = wav16(1, 44_100, &[16_384, -16_384, 0, -32_768])?;
+        let sound = decode_wav(&bytes, 44_100)?;
+        assert_close(&sound, &[0.25, -0.25, 0.0, -0.5]);
+        Ok(())
+    }
+
+    #[test]
+    fn other_integer_widths_are_scaled_to_full_scale() -> TestResult {
+        // Half of full scale in each width, so each gives 0.25 after the gain.
+        for (bits, half) in [(8, 64), (16, 16_384), (24, 4_194_304), (32, 1_073_741_824)] {
+            let bytes = int_wav(spec(1, 8_000, bits, SampleFormat::Int), &[half])?;
+            assert_close(&decode_wav(&bytes, 8_000)?, &[0.25]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn float_samples_are_read_and_cleaned() -> TestResult {
+        let mut bytes = Cursor::new(Vec::new());
+        let mut writer = WavWriter::new(&mut bytes, spec(1, 8_000, 32, SampleFormat::Float))?;
+        for sample in [0.5_f32, -0.25, f32::NAN, 4.0] {
+            writer.write_sample(sample)?;
+        }
+        writer.finalize()?;
+        let sound = decode_wav(&bytes.into_inner(), 8_000)?;
+        // NaN becomes silence and 4.0 is limited to full scale.
+        assert_close(&sound, &[0.25, -0.125, 0.0, 0.5]);
+        Ok(())
+    }
+
+    #[test]
+    fn channels_are_averaged() -> TestResult {
+        let bytes = wav16(2, 8_000, &[16_384, 0, -16_384, -16_384, 32_767, 32_767])?;
+        let sound = decode_wav(&bytes, 8_000)?;
+        assert_close(&sound, &[0.125, -0.25, 0.5]);
+        Ok(())
+    }
+
+    #[test]
+    fn upsampling_doubles_the_length_and_interpolates() -> TestResult {
+        let bytes = wav16(1, 22_050, &[0, 32_768 - 1, 0, 0])?;
+        let sound = decode_wav(&bytes, 44_100)?;
+        assert!(sound.len().abs_diff(8) <= 1, "{}", sound.len());
+        // Halfway between 0 and (almost) full scale, then the peak itself.
+        assert!((sound[1] - 0.25).abs() < 1e-3, "{sound:?}");
+        assert!((sound[2] - 0.5).abs() < 1e-3, "{sound:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn downsampling_halves_the_length() -> TestResult {
+        let bytes = wav16(1, 48_000, &[1_000; 480])?;
+        let sound = decode_wav(&bytes, 24_000)?;
+        assert!(sound.len().abs_diff(240) <= 1, "{}", sound.len());
+        Ok(())
+    }
+
+    #[test]
+    fn long_sounds_are_cut_at_ten_seconds_with_a_fade() -> TestResult {
+        let seconds = MAX_SOUND_SECONDS + 1;
+        let samples = vec![16_384; usize::try_from(seconds * 8_000)?];
+        let sound = decode_wav(&wav16(1, 8_000, &samples)?, 8_000)?;
+        assert_eq!(sound.len(), usize::try_from(MAX_SOUND_SECONDS * 8_000)?);
+        assert!((sound[0] - 0.25).abs() < 1e-4);
+        // Far from the end it is untouched; at the very end it is silent.
+        assert!((sound[sound.len() / 2] - 0.25).abs() < 1e-4);
+        assert!(sound[sound.len() - 1].abs() < 1e-6);
+        assert!(sound[sound.len() - 100] < 0.25);
+        Ok(())
+    }
+
+    #[test]
+    fn a_sound_of_exactly_ten_seconds_is_not_faded() -> TestResult {
+        let samples = vec![16_384; usize::try_from(MAX_SOUND_SECONDS * 8_000)?];
+        let sound = decode_wav(&wav16(1, 8_000, &samples)?, 8_000)?;
+        assert!((sound[sound.len() - 1] - 0.25).abs() < 1e-4);
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_file_is_an_error() -> TestResult {
+        let bytes = wav16(1, 8_000, &[])?;
+        assert!(matches!(decode_wav(&bytes, 8_000), Err(SoundError::Empty)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_zero_target_rate_is_an_error() -> TestResult {
+        let bytes = wav16(1, 8_000, &[1])?;
+        assert!(matches!(
+            decode_wav(&bytes, 0),
+            Err(SoundError::ZeroTargetRate)
+        ));
+        Ok(())
+    }
+
+    /// Overwrites bytes of a file, to say things the WAV writer refuses to write.
+    fn patched(mut bytes: Vec<u8>, offset: usize, with: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
+        for (index, byte) in with.iter().enumerate() {
+            *bytes.get_mut(offset + index).ok_or("file too short")? = *byte;
+        }
+        Ok(bytes)
+    }
+
+    #[test]
+    fn a_header_without_rate_or_channels_is_an_error() -> TestResult {
+        // The format chunk keeps the channel count at byte 22 and the rate at byte 24.
+        // Whether the WAV library or this decoder notices first does not matter.
+        let valid = wav16(1, 8_000, &[1, 2])?;
+        let silent_rate = patched(valid.clone(), 24, &[0; 4])?;
+        assert!(matches!(
+            decode_wav(&silent_rate, 8_000),
+            Err(SoundError::ZeroSampleRate | SoundError::Wav(_))
+        ));
+        let no_channels = patched(valid, 22, &[0; 2])?;
+        assert!(matches!(
+            decode_wav(&no_channels, 8_000),
+            Err(SoundError::NoChannels | SoundError::Wav(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn garbage_and_truncated_files_are_errors() -> TestResult {
+        assert!(decode_wav(&[], 8_000).is_err());
+        assert!(decode_wav(b"this is not a WAV file at all", 8_000).is_err());
+        let valid = wav16(1, 8_000, &[1, 2, 3, 4])?;
+        for length in [4, 12, 20, 30, valid.len() - 2] {
+            assert!(
+                decode_wav(valid.get(..length).ok_or("short")?, 8_000).is_err(),
+                "{length}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_huge_declared_length_does_not_reserve_memory() -> TestResult {
+        // Claim 4 GB of audio in a file that holds four samples.
+        let mut bytes = wav16(1, 8_000, &[1, 2, 3, 4])?;
+        for (offset, byte) in (40..44).zip([0xFF; 4]) {
+            *bytes.get_mut(offset).ok_or("short")? = byte;
+        }
+        // Reading ends with an error because the data is missing; it must not abort.
+        assert!(decode_wav(&bytes, 8_000).is_err());
+        Ok(())
+    }
+
+    proptest! {
+        #[test]
+        fn random_bytes_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..2_048)) {
+            let _ = decode_wav(&bytes, 48_000);
+        }
+
+        #[test]
+        fn a_damaged_valid_file_never_panics(
+            channels in 1..=3_u16,
+            edits in prop::collection::vec((0..120_usize, any::<u8>()), 1..6),
+            target in prop_oneof![Just(8_000_u32), Just(44_100), Just(48_000)],
+        ) {
+            let samples: Vec<i32> = (0..60).map(|i| i * 500 - 15_000).collect();
+            let mut bytes = wav16(channels, 22_050, &samples)
+                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            for (offset, value) in edits {
+                if let Some(byte) = bytes.get_mut(offset) {
+                    *byte = value;
+                }
+            }
+            if let Ok(sound) = decode_wav(&bytes, target) {
+                let limit = usize::try_from(target * MAX_SOUND_SECONDS)?;
+                prop_assert!(sound.len() <= limit);
+                prop_assert!(sound.iter().all(|sample| sample.is_finite()));
+            }
+        }
+    }
+}

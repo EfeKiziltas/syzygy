@@ -3,17 +3,24 @@
 //! Turns the strokes scheduled by `drumapp-engine` into sound. The audio
 //! callback must stay real-time safe: no allocation, no locks and no I/O.
 //!
-//! The work is split in two so most of it can be tested without a sound card:
+//! The work is split so most of it can be tested without a sound card:
 //!
-//! - [`Sequencer`] renders a pattern into mono samples. It knows nothing about
-//!   devices.
+//! - [`synthesise`] makes the built-in sounds and [`decode_wav`] turns a WAV
+//!   file into a user's own sound. Both give a [`Sound`].
+//! - An [`Arrangement`] is a pattern plus one sound per track.
+//! - [`Sequencer`] renders an arrangement into mono samples. It knows nothing
+//!   about devices.
 //! - [`Player`] connects a sequencer to the default output device and lets the
 //!   UI control it through a lock-free queue.
 
-mod kit;
+mod arrangement;
+mod decode;
 mod player;
 mod sequencer;
+mod synth;
 
-pub use kit::{Kit, gain};
+pub use arrangement::{Arrangement, ArrangementError, Sound};
+pub use decode::{MAX_SOUND_SECONDS, SoundError, decode_wav};
 pub use player::{AudioError, Player};
 pub use sequencer::{MAX_TRACKS, Sequencer};
+pub use synth::{VARIANTS, gain, synthesise, variant_name};

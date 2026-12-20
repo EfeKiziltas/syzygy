@@ -9,19 +9,29 @@
 //!   "version": 1,
 //!   "bpm": 100,
 //!   "tracks": [
-//!     { "instrument": "kick", "cell": "X...", "step": "sixteenth", "own_bpm": null }
+//!     {
+//!       "instrument": "kick",
+//!       "cell": "X...",
+//!       "step": "sixteenth",
+//!       "own_bpm": null,
+//!       "sound": { "builtin": 0 }
+//!     }
 //!   ]
 //! }
 //! ```
+//!
+//! A track's `"sound"` is `{ "builtin": 1 }` (a number from 0 to 2) or
+//! `{ "file": "/path/to/sound.wav" }`. Files from before sounds existed have
+//! no `"sound"` and get `{ "builtin": 0 }`, so they still load.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use drumapp_audio::MAX_TRACKS;
+use drumapp_audio::{MAX_TRACKS, VARIANTS};
 use drumapp_engine::{Cell, Instrument, Tempo};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::model::{MAX_CELL_LEN, Model, StepChoice, TrackRow};
+use crate::model::{MAX_CELL_LEN, Model, SoundChoice, StepChoice, TrackRow};
 
 /// The only file format version this app can read and write.
 const FORMAT_VERSION: u32 = 1;
@@ -66,6 +76,44 @@ struct TrackDto {
     /// Left out or `null` when the track follows the master tempo.
     #[serde(default)]
     own_bpm: Option<u16>,
+    /// Left out in files from before sounds existed.
+    #[serde(default)]
+    sound: SoundDto,
+}
+
+/// A track's sound in the file: `{ "builtin": 1 }` or `{ "file": "/a/b.wav" }`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum SoundDto {
+    Builtin(usize),
+    File(PathBuf),
+}
+
+impl Default for SoundDto {
+    fn default() -> Self {
+        Self::Builtin(0)
+    }
+}
+
+impl From<&SoundChoice> for SoundDto {
+    fn from(sound: &SoundChoice) -> Self {
+        match sound {
+            SoundChoice::Builtin(variant) => Self::Builtin(*variant),
+            SoundChoice::Custom(path) => Self::File(path.clone()),
+        }
+    }
+}
+
+/// Checks a sound from the file and turns it into the model's choice.
+fn sound_choice(sound: &SoundDto) -> Result<SoundChoice, String> {
+    match sound {
+        SoundDto::Builtin(variant) if *variant < VARIANTS => Ok(SoundChoice::Builtin(*variant)),
+        SoundDto::Builtin(variant) => Err(format!(
+            "built-in sound {variant} is not between 0 and {}",
+            VARIANTS - 1
+        )),
+        SoundDto::File(path) => Ok(SoundChoice::Custom(path.clone())),
+    }
 }
 
 /// An instrument's name in the file.
@@ -166,6 +214,7 @@ fn row_from_dto(dto: &TrackDto) -> Result<TrackRow, String> {
     let mut row = TrackRow::from_notation(dto.instrument.into(), &cell.to_string(), step)
         .ok_or("the cell could not be read")?;
     row.own_bpm = dto.own_bpm;
+    row.sound = sound_choice(&dto.sound)?;
     Ok(row)
 }
 
@@ -188,6 +237,7 @@ pub fn to_json(model: &Model) -> Result<String, StorageError> {
                 cell: row.cell.to_string(),
                 step: row.step.into(),
                 own_bpm: row.own_bpm,
+                sound: (&row.sound).into(),
             })
             .collect(),
     };
@@ -203,7 +253,7 @@ pub fn to_json(model: &Model) -> Result<String, StorageError> {
 /// Returns [`StorageError::Json`] for text that is not a pattern file,
 /// [`StorageError::UnsupportedVersion`] for a version other than 1, and
 /// [`StorageError::Invalid`] (naming the track, counted from 1) for a tempo,
-/// track count, cell or tuplet that is out of range.
+/// track count, cell, tuplet or built-in sound number that is out of range.
 pub fn from_json(text: &str) -> Result<Model, StorageError> {
     /// Just the version, so a newer file is reported as such instead of as unknown fields.
     #[derive(Deserialize)]
@@ -301,6 +351,7 @@ mod tests {
         )
         .ok_or("bad notation")?;
         bell.own_bpm = Some(133);
+        bell.sound = SoundChoice::Custom(PathBuf::from("/sounds/bell.wav"));
         Ok(Model {
             rows: vec![kick, bell],
             bpm: 90,
@@ -331,7 +382,10 @@ mod tests {
       "instrument": "kick",
       "cell": "X...",
       "step": "sixteenth",
-      "own_bpm": null
+      "own_bpm": null,
+      "sound": {
+        "builtin": 0
+      }
     },
     {
       "instrument": "ride_bell",
@@ -342,7 +396,10 @@ mod tests {
           "beats": 4
         }
       },
-      "own_bpm": 133
+      "own_bpm": 133,
+      "sound": {
+        "file": "/sounds/bell.wav"
+      }
     }
   ]
 }
@@ -376,6 +433,64 @@ mod tests {
         let model = from_json(&text)?;
         assert_eq!(model.rows.first().ok_or("no row")?.own_bpm, None);
         Ok(())
+    }
+
+    #[test]
+    fn a_file_without_sounds_gets_the_first_builtin() -> Result<(), Box<dyn Error>> {
+        // The shape of a file saved before sounds existed.
+        let text = file_with(100, &track("X", r#""eighth""#, "null"));
+        assert!(!text.contains("sound"));
+        let model = from_json(&text)?;
+        assert_eq!(
+            model.rows.first().ok_or("no row")?.sound,
+            SoundChoice::Builtin(0)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn builtin_and_file_sounds_round_trip() -> Result<(), Box<dyn Error>> {
+        let mut model = tuplet_model()?;
+        model.rows.first_mut().ok_or("no row")?.sound = SoundChoice::Builtin(VARIANTS - 1);
+        let text = to_json(&model)?;
+        assert!(text.contains(r#""builtin": 2"#), "{text}");
+        assert_eq!(from_json(&text)?, model);
+        Ok(())
+    }
+
+    /// A track line with the given `"sound"` JSON.
+    fn with_sound(sound: &str) -> String {
+        format!(r#"{{ "instrument": "kick", "cell": "X", "step": "eighth", "sound": {sound} }}"#)
+    }
+
+    #[test]
+    fn a_builtin_sound_number_out_of_range_names_the_track() -> Result<(), Box<dyn Error>> {
+        let message = invalid_message(&file_with(100, &with_sound(r#"{ "builtin": 3 }"#)))?;
+        assert!(message.starts_with("track 1:"), "{message}");
+        assert!(message.contains("built-in sound 3"), "{message}");
+        // The last valid number loads.
+        from_json(&file_with(100, &with_sound(r#"{ "builtin": 2 }"#)))?;
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_sounds_are_refused() {
+        for sound in [
+            r#"{ "builtin": -1 }"#,
+            r#"{ "builtin": "deep" }"#,
+            r#"{ "wave": "/a.wav" }"#,
+            r#"{ "file": 7 }"#,
+            r#"{ "builtin": 1, "file": "/a.wav" }"#,
+            r#""deep""#,
+        ] {
+            assert!(
+                matches!(
+                    from_json(&file_with(100, &with_sound(sound))),
+                    Err(StorageError::Json(_))
+                ),
+                "{sound}"
+            );
+        }
     }
 
     #[test]

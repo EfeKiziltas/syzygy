@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
-use drumapp_audio::{Kit, Sequencer};
-use drumapp_engine::{Beats, Pattern, Tempo, frame_at};
+use drumapp_audio::{Arrangement, Sequencer};
+use drumapp_engine::{Beats, Tempo, frame_at};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use num_traits::ToPrimitive;
 
@@ -46,26 +46,27 @@ fn render_into(
     Ok(())
 }
 
-/// Renders the first `span` beats of a pattern to a mono, 16-bit WAV file.
+/// Renders the first `span` beats of an arrangement to a mono, 16-bit WAV file.
 ///
-/// The audio comes from the same [`Sequencer`] and synthesised kit that play
-/// the pattern live. After the span, scheduling stops and [`TAIL_SECONDS`] more
+/// The audio comes from the same [`Sequencer`] that plays the pattern live,
+/// with the sounds the arrangement holds for each track. Those sounds must
+/// already be at `sample_rate`. After the span, scheduling stops and [`TAIL_SECONDS`] more
 /// are rendered so the last hits ring out. The file therefore has
 /// `frame_at(span, tempo, sample_rate) + sample_rate * TAIL_SECONDS` samples.
 ///
 /// # Errors
 ///
-/// Returns [`ExportError::EmptyPattern`] when the pattern has no tracks,
+/// Returns [`ExportError::EmptyPattern`] when the arrangement has no tracks,
 /// [`ExportError::InvalidSampleRate`] when `sample_rate` is zero,
 /// [`ExportError::TooLong`] when the audio would overflow or exceed
 /// [`MAX_WAV_SECONDS`], and [`ExportError::Wav`] if the file cannot be written.
 pub fn wav_bytes(
-    pattern: &Pattern,
+    arrangement: &Arrangement,
     tempo: Tempo,
     span: Beats,
     sample_rate: u32,
 ) -> Result<Vec<u8>, ExportError> {
-    if pattern.tracks.is_empty() {
+    if arrangement.pattern().tracks.is_empty() {
         return Err(ExportError::EmptyPattern);
     }
     if sample_rate == 0 {
@@ -78,8 +79,8 @@ pub fn wav_bytes(
         return Err(ExportError::TooLong);
     }
 
-    let mut sequencer = Sequencer::new(Kit::synthesised(sample_rate), sample_rate, tempo);
-    let _ = sequencer.set_pattern(pattern.clone());
+    let mut sequencer = Sequencer::new(sample_rate, tempo);
+    let _ = sequencer.set_arrangement(arrangement.clone());
     sequencer.play();
 
     let spec = WavSpec {
@@ -102,22 +103,31 @@ pub fn wav_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use drumapp_engine::{Instrument, StepDuration, Track};
+    use drumapp_audio::{Sound, synthesise};
+    use drumapp_engine::{Instrument, Pattern, StepDuration, Track};
     use hound::WavReader;
     use std::error::Error;
+    use std::sync::Arc;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
     const RATE: u32 = 44_100;
 
-    fn kick(text: &str) -> Result<Pattern, Box<dyn Error>> {
-        Ok(Pattern {
+    /// One kick track playing the built-in kick.
+    fn kick(text: &str) -> Result<Arrangement, Box<dyn Error>> {
+        with_sound(text, Arc::from(synthesise(Instrument::Kick, 0, RATE)))
+    }
+
+    /// One kick track that plays `sound` instead of the built-in kick.
+    fn with_sound(text: &str, sound: Sound) -> Result<Arrangement, Box<dyn Error>> {
+        let pattern = Pattern {
             tracks: vec![Track {
                 instrument: Instrument::Kick,
                 cell: text.parse()?,
                 step: StepDuration::QUARTER,
             }],
-        })
+        };
+        Ok(Arrangement::new(pattern, vec![sound])?)
     }
 
     fn read(bytes: Vec<u8>) -> Result<(WavSpec, Vec<i16>), Box<dyn Error>> {
@@ -166,6 +176,23 @@ mod tests {
     }
 
     #[test]
+    fn the_tracks_own_sound_is_what_is_rendered() -> TestResult {
+        // A flat 0.5 for ten samples: an accent at full gain gives 0.5 in 16 bits.
+        let flat: Sound = Arc::from(vec![0.5; 10]);
+        let bytes = wav_bytes(
+            &with_sound("X...", flat)?,
+            Tempo::new(120)?,
+            Beats::from_integer(4),
+            RATE,
+        )?;
+        let (_, samples) = read(bytes)?;
+        let start = samples.get(..11).ok_or("too short")?;
+        assert_eq!(start.iter().filter(|&&sample| sample == 16_384).count(), 10);
+        assert_eq!(start.last(), Some(&0));
+        Ok(())
+    }
+
+    #[test]
     fn rests_are_silent() -> TestResult {
         let bytes = wav_bytes(
             &kick("....")?,
@@ -181,7 +208,7 @@ mod tests {
     #[test]
     fn empty_pattern_is_an_error() -> TestResult {
         let result = wav_bytes(
-            &Pattern::default(),
+            &Arrangement::default(),
             Tempo::new(120)?,
             Beats::from_integer(4),
             RATE,

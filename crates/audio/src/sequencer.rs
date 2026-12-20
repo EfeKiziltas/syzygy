@@ -1,9 +1,11 @@
 use std::mem;
+use std::sync::Arc;
 
-use drumapp_engine::{Beats, Instrument, Pattern, Tempo, Track, frame_at};
+use drumapp_engine::{Beats, Tempo, Track, frame_at};
 use num_traits::{CheckedAdd, CheckedSub, ToPrimitive};
 
-use crate::kit::{Kit, gain};
+use crate::arrangement::Arrangement;
+use crate::synth::gain;
 
 /// How many tracks play at once; further tracks are ignored.
 pub const MAX_TRACKS: usize = 16;
@@ -17,7 +19,7 @@ const RENDER_CHUNK: usize = 128;
 // Real-time rules for everything in this file: no allocation, no locking, no
 // I/O and no panics. That is why the pools below are fixed-size arrays, why
 // arithmetic is checked with a quiet fallback, and why nothing is ever dropped
-// here (a replaced `Pattern` is handed back to the caller instead).
+// here (a replaced `Arrangement` is handed back to the caller instead).
 
 /// Maps musical time to frames since the last anchor.
 #[derive(Debug, Clone, Copy)]
@@ -76,7 +78,9 @@ impl Cursor {
 #[derive(Debug, Clone, Copy)]
 struct Voice {
     active: bool,
-    instrument: Instrument,
+    /// The track whose sound this is. A track number, not the sound itself,
+    /// so a voice owns nothing that would have to be freed.
+    track: usize,
     /// How many samples of the sound have been played; also its age.
     position: usize,
     gain: f32,
@@ -87,21 +91,20 @@ struct Voice {
 impl Voice {
     const IDLE: Self = Self {
         active: false,
-        instrument: Instrument::Kick,
+        track: 0,
         position: 0,
         gain: 0.0,
         start: 0,
     };
 }
 
-/// Turns a [`Pattern`] into audio, one block at a time.
+/// Turns an [`Arrangement`] into audio, one block at a time.
 ///
 /// This type knows nothing about audio devices, so it can be tested offline.
 /// Everything it does in [`render`](Self::render) is real-time safe.
 #[derive(Debug)]
 pub struct Sequencer {
-    kit: Kit,
-    pattern: Pattern,
+    arrangement: Arrangement,
     clock: Clock,
     playing: bool,
     /// Frames rendered since the anchor.
@@ -111,12 +114,11 @@ pub struct Sequencer {
 }
 
 impl Sequencer {
-    /// Creates a stopped sequencer with an empty pattern.
+    /// Creates a stopped sequencer with an empty arrangement.
     #[must_use]
-    pub fn new(kit: Kit, sample_rate: u32, tempo: Tempo) -> Self {
+    pub fn new(sample_rate: u32, tempo: Tempo) -> Self {
         Self {
-            kit,
-            pattern: Pattern::default(),
+            arrangement: Arrangement::default(),
             clock: Clock {
                 anchor: Beats::from_integer(0),
                 tempo,
@@ -150,14 +152,27 @@ impl Sequencer {
         self.reset_cursors();
     }
 
-    /// Swaps in a new pattern, keeping the current musical position.
+    /// Swaps in a new arrangement, keeping the current musical position.
     ///
-    /// Returns the old pattern instead of dropping it, because freeing memory
-    /// is not allowed on the audio thread. The caller should drop it elsewhere.
-    #[must_use = "drop the old pattern off the audio thread"]
-    pub fn set_pattern(&mut self, pattern: Pattern) -> Pattern {
+    /// A sound that is already ringing keeps ringing if its track still plays
+    /// the very same sound buffer (the same `Arc`), so editing the pattern
+    /// does not cut off the tails. A sound whose track now has a different
+    /// buffer is stopped: the old buffer is about to leave the audio thread
+    /// and must not be read from again.
+    ///
+    /// Returns the old arrangement instead of dropping it, because freeing
+    /// memory is not allowed on the audio thread. The caller should drop it elsewhere.
+    #[must_use = "drop the old arrangement off the audio thread"]
+    pub fn set_arrangement(&mut self, arrangement: Arrangement) -> Arrangement {
         self.rebase();
-        let old = mem::replace(&mut self.pattern, pattern);
+        let old = mem::replace(&mut self.arrangement, arrangement);
+        for voice in self.voices.iter_mut().filter(|voice| voice.active) {
+            let unchanged = match (old.sound(voice.track), self.arrangement.sound(voice.track)) {
+                (Some(before), Some(after)) => Arc::ptr_eq(before, after),
+                _ => false,
+            };
+            voice.active = unchanged;
+        }
         self.reset_cursors();
         old
     }
@@ -238,7 +253,8 @@ impl Sequencer {
             return;
         }
         let clock = self.clock;
-        for (track, cursor) in self.pattern.tracks.iter().zip(&mut self.cursors) {
+        let tracks = self.arrangement.pattern().tracks.iter();
+        for (track, cursor) in tracks.zip(&mut self.cursors) {
             *cursor = Cursor::at(track, clock, track.first_step_at_or_after(clock.anchor));
         }
     }
@@ -246,12 +262,13 @@ impl Sequencer {
     /// Starts a voice for every stroke that falls in frames `[start, end)`.
     fn schedule(&mut self, start: u64, end: u64) {
         let clock = self.clock;
-        for (track, cursor) in self.pattern.tracks.iter().zip(&mut self.cursors) {
+        let tracks = self.arrangement.pattern().tracks.iter();
+        for (index, (track, cursor)) in tracks.zip(&mut self.cursors).enumerate() {
             while let Some(frame) = cursor.next_frame.filter(|&frame| frame < end) {
                 let step = track.cell.step_at(cursor.next_index);
                 if step.is_sounding() {
                     let offset = usize::try_from(frame.saturating_sub(start)).unwrap_or(0);
-                    start_voice(&mut self.voices, track.instrument, gain(step), offset);
+                    start_voice(&mut self.voices, index, gain(step), offset);
                 }
                 *cursor = Cursor::at(track, clock, cursor.next_index.checked_add(1));
             }
@@ -261,7 +278,10 @@ impl Sequencer {
     /// Adds every active voice to `out`.
     fn mix(&mut self, out: &mut [f32]) {
         for voice in self.voices.iter_mut().filter(|voice| voice.active) {
-            let sound = self.kit.sound(voice.instrument);
+            let sound: &[f32] = self
+                .arrangement
+                .sound(voice.track)
+                .map_or(&[][..], AsRef::as_ref);
             let heard = sound.get(voice.position..).unwrap_or_default();
             let audible = out.iter_mut().skip(voice.start);
             for (slot, sample) in audible.zip(heard) {
@@ -279,7 +299,7 @@ impl Sequencer {
 /// Stealing happens before the block is mixed, so a voice stolen within its
 /// own block loses that block's part of its tail. That is inaudible next to
 /// 32 sounds ringing at once.
-fn start_voice(voices: &mut [Voice; MAX_VOICES], instrument: Instrument, gain: f32, start: usize) {
+fn start_voice(voices: &mut [Voice; MAX_VOICES], track: usize, gain: f32, start: usize) {
     let free = voices.iter().position(|voice| !voice.active);
     let oldest = || {
         voices
@@ -292,7 +312,7 @@ fn start_voice(voices: &mut [Voice; MAX_VOICES], instrument: Instrument, gain: f
     if let Some(voice) = slot {
         *voice = Voice {
             active: true,
-            instrument,
+            track,
             position: 0,
             gain,
             start,
@@ -305,16 +325,32 @@ mod tests {
     use std::collections::BTreeSet;
     use std::error::Error;
 
-    use drumapp_engine::{Cell, StepDuration};
+    use drumapp_engine::{Cell, Instrument, Pattern, StepDuration};
     use proptest::prelude::*;
 
     use super::*;
+    use crate::arrangement::Sound;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
-    /// Every sound is one sample of height 1.0, so a stroke is an impulse of height = gain.
-    fn impulse_kit() -> Kit {
-        Kit::from_sounds(std::array::from_fn(|_| vec![1.0]))
+    fn sound(samples: Vec<f32>) -> Sound {
+        Arc::from(samples)
+    }
+
+    /// Every track plays one sample of height 1.0, so a stroke is an impulse of height = gain.
+    fn impulse_arrangement(pattern: Pattern) -> Result<Arrangement, Box<dyn Error>> {
+        let sounds = pattern.tracks.iter().map(|_| sound(vec![1.0])).collect();
+        Ok(Arrangement::new(pattern, sounds)?)
+    }
+
+    /// Every track plays the same `samples`.
+    fn arrangement_of(pattern: Pattern, samples: &[f32]) -> Result<Arrangement, Box<dyn Error>> {
+        let sounds = pattern
+            .tracks
+            .iter()
+            .map(|_| sound(samples.to_vec()))
+            .collect();
+        Ok(Arrangement::new(pattern, sounds)?)
     }
 
     fn track(text: &str, step: StepDuration) -> Result<Track, Box<dyn Error>> {
@@ -330,8 +366,8 @@ mod tests {
     }
 
     fn sequencer(rate: u32, bpm: u16, pattern: Pattern) -> Result<Sequencer, Box<dyn Error>> {
-        let mut sequencer = Sequencer::new(impulse_kit(), rate, Tempo::new(bpm)?);
-        let _ = sequencer.set_pattern(pattern);
+        let mut sequencer = Sequencer::new(rate, Tempo::new(bpm)?);
+        let _ = sequencer.set_arrangement(impulse_arrangement(pattern)?);
         Ok(sequencer)
     }
 
@@ -448,16 +484,16 @@ mod tests {
     }
 
     #[test]
-    fn set_pattern_returns_the_old_one_and_keeps_the_position() -> TestResult {
+    fn set_arrangement_returns_the_old_one_and_keeps_the_position() -> TestResult {
         let quarters = pattern(vec![track("X", StepDuration::QUARTER)?]);
-        let eighths = pattern(vec![track("X", StepDuration::EIGHTH)?]);
+        let eighths = impulse_arrangement(pattern(vec![track("X", StepDuration::EIGHTH)?]))?;
         let mut sequencer = sequencer(48_000, 120, quarters.clone())?;
         sequencer.play();
         // 30,000 frames is beat 1.25.
         let _ = render(&mut sequencer, 30_000);
 
-        let old = sequencer.set_pattern(eighths);
-        assert_eq!(old, quarters);
+        let old = sequencer.set_arrangement(eighths);
+        assert_eq!(old.pattern(), &quarters);
         assert_eq!(sequencer.position(), Beats::new(5, 4));
 
         // The next eighth note after beat 1.25 is beat 1.5, then 2.0.
@@ -516,9 +552,12 @@ mod tests {
 
     #[test]
     fn long_sounds_continue_across_blocks() -> TestResult {
-        let kit = Kit::from_sounds(std::array::from_fn(|_| vec![1.0, 0.5, 0.25]));
-        let mut sequencer = Sequencer::new(kit, 48_000, Tempo::new(120)?);
-        let _ = sequencer.set_pattern(pattern(vec![track("X", StepDuration::QUARTER)?]));
+        let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
+        let long = arrangement_of(
+            pattern(vec![track("X", StepDuration::QUARTER)?]),
+            &[1.0, 0.5, 0.25],
+        )?;
+        let _ = sequencer.set_arrangement(long);
         sequencer.play();
         // The block boundary falls inside the second stroke's sound.
         let _ = render(&mut sequencer, 24_001);
@@ -529,19 +568,83 @@ mod tests {
 
     #[test]
     fn stealing_voices_never_panics() -> TestResult {
-        let kit = Kit::from_sounds(std::array::from_fn(|_| vec![0.01; 100_000]));
-        let mut sequencer = Sequencer::new(kit, 48_000, Tempo::new(400)?);
+        let mut sequencer = Sequencer::new(48_000, Tempo::new(400)?);
         // 20 tracks (four more than MAX_TRACKS) of very fast strokes.
         let fast = StepDuration::new(1, 64)?;
         let tracks = (0..20)
             .map(|_| track("X", fast))
             .collect::<Result<_, _>>()?;
-        let _ = sequencer.set_pattern(pattern(tracks));
+        let _ = sequencer.set_arrangement(arrangement_of(pattern(tracks), &vec![0.01; 100_000])?);
         sequencer.play();
         for _ in 0..10 {
             let out = render(&mut sequencer, 2_000);
             assert!(out.iter().all(|sample| (-1.0..=1.0).contains(sample)));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn each_track_plays_its_own_sound() -> TestResult {
+        // The first track hits on beats 0 and 2, the second on beat 1.
+        let pattern = pattern(vec![
+            track("X.", StepDuration::QUARTER)?,
+            track(".X", StepDuration::QUARTER)?,
+        ]);
+        let arrangement = Arrangement::new(pattern, vec![sound(vec![1.0]), sound(vec![0.5])])?;
+        let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(arrangement);
+        sequencer.play();
+        let found = impulses(&render(&mut sequencer, 60_000));
+        let frames: Vec<usize> = found.iter().map(|&(frame, _)| frame).collect();
+        assert_eq!(frames, [0, 24_000, 48_000]);
+        assert_close(found[0].1, 1.0);
+        assert_close(found[1].1, 0.5);
+        assert_close(found[2].1, 1.0);
+        Ok(())
+    }
+
+    /// A one-track arrangement whose single stroke sounds at frame 0 and then only rests.
+    fn ringing(sound: &Sound, notation: &str) -> Result<Arrangement, Box<dyn Error>> {
+        let pattern = pattern(vec![track(notation, StepDuration::QUARTER)?]);
+        Ok(Arrangement::new(pattern, vec![Arc::clone(sound)])?)
+    }
+
+    #[test]
+    fn the_same_sound_keeps_ringing_after_a_swap() -> TestResult {
+        let long = sound(vec![1.0, 0.5, 0.25, 0.125]);
+        let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(ringing(&long, "X.")?);
+        sequencer.play();
+        let _ = render(&mut sequencer, 2);
+        // A new pattern, but the track still plays the same buffer.
+        let _ = sequencer.set_arrangement(ringing(&long, ".")?);
+        assert_eq!(render(&mut sequencer, 4), [0.25, 0.125, 0.0, 0.0]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_different_sound_stops_the_ringing_voice() -> TestResult {
+        let long = sound(vec![1.0, 0.5, 0.25, 0.125]);
+        let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(ringing(&long, "X.")?);
+        sequencer.play();
+        let _ = render(&mut sequencer, 2);
+        // Equal samples in a different buffer: the old voice must still stop.
+        let other = sound(vec![1.0, 0.5, 0.25, 0.125]);
+        let _ = sequencer.set_arrangement(ringing(&other, ".")?);
+        assert_eq!(render(&mut sequencer, 4), [0.0; 4]);
+        Ok(())
+    }
+
+    #[test]
+    fn removing_a_track_stops_its_voice() -> TestResult {
+        let long = sound(vec![1.0, 0.5, 0.25, 0.125]);
+        let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(ringing(&long, "X.")?);
+        sequencer.play();
+        let _ = render(&mut sequencer, 2);
+        let _ = sequencer.set_arrangement(Arrangement::default());
+        assert_eq!(render(&mut sequencer, 4), [0.0; 4]);
         Ok(())
     }
 

@@ -2,6 +2,7 @@
 
 mod app;
 mod model;
+mod sound_library;
 mod storage;
 mod ui;
 

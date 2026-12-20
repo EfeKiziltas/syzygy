@@ -3,16 +3,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{OutputCallbackInfo, SampleFormat, Stream};
-use drumapp_engine::{Pattern, Tempo};
+use drumapp_engine::Tempo;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use thiserror::Error;
 
-use crate::kit::Kit;
+use crate::arrangement::Arrangement;
 use crate::sequencer::Sequencer;
 
 /// How many commands can wait for the audio thread.
 const COMMAND_CAPACITY: usize = 64;
-/// How many replaced patterns can wait to be dropped on the UI thread.
+/// How many replaced arrangements can wait to be dropped on the UI thread.
 const RETIRED_CAPACITY: usize = 8;
 /// Frames rendered at a time; bigger device buffers are processed in chunks.
 const SCRATCH_FRAMES: usize = 4096;
@@ -39,7 +39,7 @@ enum Command {
     Play,
     Stop,
     SetTempo(Tempo),
-    SetPattern(Pattern),
+    SetArrangement(Arrangement),
 }
 
 /// Values the audio thread publishes for the UI to read without locking.
@@ -53,10 +53,10 @@ struct Shared {
 struct Callback {
     sequencer: Sequencer,
     commands: Consumer<Command>,
-    retired: Producer<Pattern>,
-    /// A replaced pattern that did not fit in `retired`. Keeping it here means
-    /// it is never dropped on the audio thread.
-    spare: Option<Pattern>,
+    retired: Producer<Arrangement>,
+    /// A replaced arrangement that did not fit in `retired`. Keeping it here
+    /// means it is never dropped on the audio thread.
+    spare: Option<Arrangement>,
     shared: Arc<Shared>,
     scratch: Vec<f32>,
     channels: usize,
@@ -89,8 +89,8 @@ impl Callback {
     fn handle_commands(&mut self) {
         loop {
             self.flush_spare();
-            // While a retired pattern is stuck, leave further commands queued
-            // (a new pattern would retire yet another one).
+            // While a retired arrangement is stuck, leave further commands queued
+            // (a new arrangement would retire yet another one).
             if self.spare.is_some() {
                 break;
             }
@@ -101,29 +101,29 @@ impl Callback {
                 Command::Play => self.sequencer.play(),
                 Command::Stop => self.sequencer.stop(),
                 Command::SetTempo(tempo) => self.sequencer.set_tempo(tempo),
-                Command::SetPattern(pattern) => {
-                    let old = self.sequencer.set_pattern(pattern);
+                Command::SetArrangement(arrangement) => {
+                    let old = self.sequencer.set_arrangement(arrangement);
                     self.retire(old);
                 }
             }
         }
     }
 
-    /// Hands a replaced pattern back to the UI thread, or parks it in `spare`.
-    fn retire(&mut self, pattern: Pattern) {
-        if let Err(PushError::Full(pattern)) = self.retired.push(pattern) {
-            self.spare = Some(pattern);
+    /// Hands a replaced arrangement back to the UI thread, or parks it in `spare`.
+    fn retire(&mut self, arrangement: Arrangement) {
+        if let Err(PushError::Full(arrangement)) = self.retired.push(arrangement) {
+            self.spare = Some(arrangement);
         }
     }
 
     fn flush_spare(&mut self) {
-        if let Some(pattern) = self.spare.take() {
-            self.retire(pattern);
+        if let Some(arrangement) = self.spare.take() {
+            self.retire(arrangement);
         }
     }
 }
 
-/// Plays a [`Pattern`] through the default audio output.
+/// Plays an [`Arrangement`] through the default audio output.
 ///
 /// All methods are meant for the UI thread. They talk to the audio thread
 /// through a lock-free queue, so they never block it.
@@ -131,7 +131,7 @@ pub struct Player {
     /// Keeps the audio stream alive; dropping the player stops the sound.
     _stream: Stream,
     commands: Producer<Command>,
-    retired: Consumer<Pattern>,
+    retired: Consumer<Arrangement>,
     shared: Arc<Shared>,
     sample_rate: u32,
 }
@@ -165,7 +165,7 @@ impl Player {
             playing: AtomicBool::new(false),
         });
         let mut callback = Callback {
-            sequencer: Sequencer::new(Kit::synthesised(sample_rate), sample_rate, tempo),
+            sequencer: Sequencer::new(sample_rate, tempo),
             commands: command_rx,
             retired: retired_tx,
             spare: None,
@@ -219,15 +219,18 @@ impl Player {
         self.send(Command::SetTempo(tempo))
     }
 
-    /// Swaps the pattern without losing the musical position.
+    /// Swaps the pattern and its sounds without losing the musical position.
+    ///
+    /// The sounds must be at [`sample_rate`](Self::sample_rate). Sounds that
+    /// are still ringing keep ringing if their track keeps the same buffer.
     ///
     /// # Errors
     ///
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
-    pub fn set_pattern(&mut self, pattern: Pattern) -> Result<(), AudioError> {
-        // Old patterns come back from the audio thread so they are freed here.
+    pub fn set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), AudioError> {
+        // Old arrangements come back from the audio thread so they are freed here.
         while self.retired.pop().is_ok() {}
-        self.send(Command::SetPattern(pattern))
+        self.send(Command::SetArrangement(arrangement))
     }
 
     /// The current position in beats, for display.

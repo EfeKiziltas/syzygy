@@ -3,7 +3,9 @@
 //! The UI shows a [`Model`] and asks it to change. Everything here is plain
 //! data, so it can be tested without opening a window.
 
-use drumapp_audio::MAX_TRACKS;
+use std::path::PathBuf;
+
+use drumapp_audio::{MAX_TRACKS, VARIANTS, variant_name};
 use drumapp_engine::{Beats, Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
 
 /// The longest cell a track can have when it is resized with the buttons.
@@ -81,6 +83,40 @@ impl StepChoice {
     }
 }
 
+/// Which sound a track plays.
+///
+/// It belongs to the track, not to the instrument: changing a row's
+/// instrument keeps the choice, so "variant 2" simply becomes the new
+/// instrument's third sound and a loaded file stays loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SoundChoice {
+    /// One of the instrument's synthesised sounds, counted from 0 (below `VARIANTS`).
+    Builtin(usize),
+    /// A WAV file the user picked.
+    Custom(PathBuf),
+}
+
+impl Default for SoundChoice {
+    /// The instrument's original built-in sound.
+    fn default() -> Self {
+        Self::Builtin(0)
+    }
+}
+
+impl SoundChoice {
+    /// The text shown for this choice: a built-in's name such as "Deep", or a file's name.
+    #[must_use]
+    pub fn label(&self, instrument: Instrument) -> String {
+        match self {
+            Self::Builtin(variant) => variant_name(instrument, *variant).to_owned(),
+            Self::Custom(path) => path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+        }
+    }
+}
+
 /// One limb in the editor: what the engine needs, plus the text being typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackRow {
@@ -96,6 +132,8 @@ pub struct TrackRow {
     pub notation_error: Option<String>,
     /// This track's own tempo in beats per minute, or `None` to follow the master tempo.
     pub own_bpm: Option<u16>,
+    /// The sound this track plays.
+    pub sound: SoundChoice,
 }
 
 impl TrackRow {
@@ -110,7 +148,14 @@ impl TrackRow {
             step,
             notation_error: None,
             own_bpm: None,
+            sound: SoundChoice::default(),
         })
+    }
+
+    /// The name of this row's sound, as shown in its drop-down.
+    #[must_use]
+    pub fn sound_label(&self) -> String {
+        self.sound.label(self.instrument)
     }
 
     /// How long one step lasts, in master beats.
@@ -258,6 +303,16 @@ impl Model {
     pub fn set_own_bpm(&mut self, row: usize, own_bpm: Option<u16>) {
         if let Some(row) = self.rows.get_mut(row) {
             row.own_bpm = own_bpm.map(|bpm| bpm.clamp(Tempo::MIN_BPM, Tempo::MAX_BPM));
+        }
+    }
+
+    /// Chooses the sound a track plays. A built-in variant past the last one becomes the last.
+    pub fn set_sound(&mut self, row: usize, sound: SoundChoice) {
+        if let Some(row) = self.rows.get_mut(row) {
+            row.sound = match sound {
+                SoundChoice::Builtin(variant) => SoundChoice::Builtin(variant.min(VARIANTS - 1)),
+                custom @ SoundChoice::Custom(_) => custom,
+            };
         }
     }
 
@@ -427,6 +482,65 @@ mod tests {
             realignment_text(&pattern),
             "Realigns every 30 beats (7½ bars of 4/4)"
         );
+    }
+
+    #[test]
+    fn rows_start_with_the_first_builtin_sound() {
+        let model = Model::default();
+        assert!(
+            model
+                .rows
+                .iter()
+                .all(|row| row.sound == SoundChoice::Builtin(0))
+        );
+        assert_eq!(model.rows[0].sound_label(), "Deep");
+        assert_eq!(model.rows[1].sound_label(), "Crack");
+    }
+
+    #[test]
+    fn set_sound_changes_one_row() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.set_sound(1, SoundChoice::Builtin(2));
+        assert_eq!(row(&model, 1)?.sound, SoundChoice::Builtin(2));
+        assert_eq!(row(&model, 1)?.sound_label(), "Rim");
+        assert_eq!(row(&model, 0)?.sound, SoundChoice::Builtin(0));
+        // Too big a variant is the last one; a missing row is ignored.
+        model.set_sound(1, SoundChoice::Builtin(99));
+        assert_eq!(row(&model, 1)?.sound, SoundChoice::Builtin(VARIANTS - 1));
+        let before = model.clone();
+        model.set_sound(99, SoundChoice::Builtin(1));
+        assert_eq!(model, before);
+        Ok(())
+    }
+
+    #[test]
+    fn a_custom_sound_is_labelled_with_its_file_name() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.set_sound(
+            0,
+            SoundChoice::Custom(PathBuf::from("/samples/big kick.wav")),
+        );
+        assert_eq!(row(&model, 0)?.sound_label(), "big kick.wav");
+        // A path without a file name falls back to the whole path.
+        assert_eq!(
+            SoundChoice::Custom(PathBuf::from("/")).label(Instrument::Kick),
+            "/"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn changing_the_instrument_keeps_the_sound() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.set_sound(0, SoundChoice::Builtin(1));
+        model.set_sound(1, SoundChoice::Custom(PathBuf::from("/a/snare.wav")));
+        for row in &mut model.rows {
+            row.instrument = Instrument::Ride;
+        }
+        assert_eq!(row(&model, 0)?.sound, SoundChoice::Builtin(1));
+        assert_eq!(row(&model, 0)?.sound_label(), "Dark");
+        assert_eq!(row(&model, 1)?.sound_label(), "snare.wav");
+        Ok(())
     }
 
     #[test]

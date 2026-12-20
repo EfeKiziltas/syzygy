@@ -1,20 +1,23 @@
 //! The application: ties the editable [`Model`] to the audio [`Player`].
 
 use std::error::Error;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use drumapp_audio::{AudioError, Player};
+use drumapp_audio::{Arrangement, AudioError, Player, Sound};
 use drumapp_engine::{Beats, Pattern, Tempo};
 use drumapp_export::{ExportError, export_span, midi_bytes, wav_bytes};
 use eframe::egui;
 use rfd::FileDialog;
 
-use crate::model::{Model, mixed_number, realignment_text, unit};
+use crate::model::{Model, SoundChoice, mixed_number, realignment_text, unit};
+use crate::sound_library::SoundLibrary;
 use crate::storage;
 use crate::ui::{self, FileAction, Status};
 
 /// The sample rate of exported WAV files, in frames per second.
 const EXPORT_SAMPLE_RATE: u32 = 48_000;
+/// The rate sounds are made at when there is no audio device, so the arrangement can still be built.
+const FALLBACK_SAMPLE_RATE: u32 = 48_000;
 
 /// The drumapp window.
 pub struct DrumApp {
@@ -24,8 +27,10 @@ pub struct DrumApp {
     player: Option<Player>,
     /// Why there is no sound, or the last audio problem, for the banner.
     audio_error: Option<String>,
-    /// The audio thread has not yet been given the latest pattern.
-    pattern_dirty: bool,
+    /// Ready-made sounds, shared between playback and export.
+    library: SoundLibrary,
+    /// The audio thread has not yet been given the latest pattern or sounds.
+    arrangement_dirty: bool,
     /// The audio thread has not yet been given the latest tempo.
     tempo_dirty: bool,
     /// The result of the last open, save or export, for the top bar.
@@ -39,7 +44,8 @@ impl DrumApp {
             model: Model::default(),
             player,
             audio_error,
-            pattern_dirty: true,
+            library: SoundLibrary::new(),
+            arrangement_dirty: true,
             tempo_dirty: true,
             status: None,
         }
@@ -48,6 +54,7 @@ impl DrumApp {
     /// Draws one frame and handles everything it triggers.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let pattern_before = self.model.pattern();
+        let sounds_before = sound_choices(&self.model);
         let bpm_before = self.model.bpm;
 
         let playing = self.player.as_ref().is_some_and(Player::is_playing);
@@ -64,17 +71,21 @@ impl DrumApp {
             self.audio_error.as_deref(),
             self.status.as_ref(),
         );
-        ui::track_list(ui, &mut self.model, position.filter(|_| playing));
+        let wants_file = ui::track_list(ui, &mut self.model, position.filter(|_| playing));
 
         if top_bar.play_clicked || space_pressed {
             self.toggle_play();
+        }
+        if let Some(row) = wants_file {
+            self.run_sound_dialog(row);
         }
         if let Some(action) = top_bar.file_action {
             self.run_file_action(action);
             // Show the new status and pattern straight away.
             ui.ctx().request_repaint();
         }
-        self.pattern_dirty |= self.model.pattern() != pattern_before;
+        self.arrangement_dirty |=
+            self.model.pattern() != pattern_before || sound_choices(&self.model) != sounds_before;
         self.tempo_dirty |= self.model.bpm != bpm_before;
         self.send_changes();
 
@@ -128,6 +139,31 @@ impl DrumApp {
         }
     }
 
+    /// Asks for a WAV file with a native dialog and gives it to `row`.
+    ///
+    /// Nothing happens if the dialog is cancelled. The work itself is in
+    /// [`set_custom_sound`](Self::set_custom_sound), which needs no dialog.
+    fn run_sound_dialog(&mut self, row: usize) {
+        let picked = FileDialog::new()
+            .add_filter("WAV audio", &["wav"])
+            .pick_file();
+        if let Some(path) = picked {
+            self.set_custom_sound(row, path);
+        }
+    }
+
+    /// Makes `row` play the WAV file at `path`.
+    ///
+    /// The file is not read here: that happens when the arrangement is built,
+    /// where a problem falls back to the built-in sound and shows in the status line.
+    fn set_custom_sound(&mut self, row: usize, path: PathBuf) {
+        // Picking a file again usually means it changed, so read it afresh.
+        self.library.forget(&path);
+        self.model.set_sound(row, SoundChoice::Custom(path));
+        // The comparison in `show` would catch this too, but the dialog runs after it.
+        self.arrangement_dirty = true;
+    }
+
     /// Replaces the model with the pattern in the file at `path` and tells the status line.
     ///
     /// On failure the current model is left as it was.
@@ -136,7 +172,7 @@ impl DrumApp {
             Ok(model) => {
                 self.model = model;
                 // The comparison in `show` cannot see a replaced model, so say so explicitly.
-                self.pattern_dirty = true;
+                self.arrangement_dirty = true;
                 self.tempo_dirty = true;
                 self.set_status(Ok(format!("Opened {}", file_name(path))));
             }
@@ -161,9 +197,19 @@ impl DrumApp {
     }
 
     /// Exports one realignment cycle as a WAV file at `path` and tells the status line.
+    ///
+    /// The sounds are the ones the tracks play, made at the export's own sample rate.
+    /// A sound that cannot be loaded stops the export, so a file is never
+    /// written with a sound the user did not choose.
     fn export_wav_to(&mut self, path: &Path) {
-        self.export_to(path, |pattern, tempo, span| {
-            wav_bytes(pattern, tempo, span, EXPORT_SAMPLE_RATE)
+        let (arrangement, problems) = self.resolve_arrangement(EXPORT_SAMPLE_RATE);
+        if let Some(problem) = problems.first() {
+            let text = format!("Could not export {}: {problem}", file_name(path));
+            self.set_status(Err(text));
+            return;
+        }
+        self.export_to(path, |_, tempo, span| {
+            wav_bytes(&arrangement, tempo, span, EXPORT_SAMPLE_RATE)
         });
     }
 
@@ -225,18 +271,75 @@ impl DrumApp {
         self.report(result);
     }
 
-    /// Gives the audio thread any pattern or tempo it has not seen yet.
+    /// The pattern with the sound of every track at `sample_rate`.
+    ///
+    /// A custom sound that cannot be loaded is replaced by the instrument's
+    /// first built-in sound, so playback always works. Each such problem is
+    /// also returned as a sentence.
+    fn resolve_arrangement(&mut self, sample_rate: u32) -> (Arrangement, Vec<String>) {
+        let mut problems = Vec::new();
+        let sounds: Vec<Sound> = self
+            .model
+            .rows
+            .iter()
+            .map(|row| {
+                self.library
+                    .sound_for(row, sample_rate)
+                    .unwrap_or_else(|problem| {
+                        problems.push(problem);
+                        self.library.builtin(row.instrument, 0, sample_rate)
+                    })
+            })
+            .collect();
+        // One sound per row, so this cannot fail; if it somehow did, the
+        // empty arrangement is silent but safe, and the problem is shown.
+        let arrangement = Arrangement::new(self.model.pattern(), sounds).unwrap_or_else(|error| {
+            problems.push(error.to_string());
+            Arrangement::default()
+        });
+        (arrangement, problems)
+    }
+
+    /// Like [`resolve_arrangement`](Self::resolve_arrangement), and shows any
+    /// sound problem in the status line.
+    fn build_arrangement(&mut self, sample_rate: u32) -> Arrangement {
+        let (arrangement, problems) = self.resolve_arrangement(sample_rate);
+        if !problems.is_empty() {
+            self.set_status(Err(format!(
+                "{}; using the default sound instead",
+                problems.join("; ")
+            )));
+        }
+        arrangement
+    }
+
+    /// The rate sounds are made at: the sound device's, or a fixed one without a device.
+    fn sample_rate(&self) -> u32 {
+        self.player
+            .as_ref()
+            .map_or(FALLBACK_SAMPLE_RATE, Player::sample_rate)
+    }
+
+    /// Gives the audio thread any pattern, sounds or tempo it has not seen yet.
     ///
     /// A flag is only cleared once the command was accepted, so a full queue
     /// just means trying again on the next frame.
     fn send_changes(&mut self) {
+        if self.player.is_none() {
+            return;
+        }
+        let sample_rate = self.sample_rate();
+        // Built before borrowing the player, because it needs `self` as a whole.
+        let arrangement = self
+            .arrangement_dirty
+            .then(|| self.build_arrangement(sample_rate));
         let Some(player) = self.player.as_mut() else {
             return;
         };
         let mut result = Ok(());
-        if self.pattern_dirty {
-            result = player.set_pattern(self.model.pattern());
-            self.pattern_dirty = result.is_err();
+        if let Some(arrangement) = arrangement {
+            result = player.set_arrangement(arrangement);
+            self.arrangement_dirty = result.is_err();
         }
         if self.tempo_dirty && result.is_ok() {
             // The tempo control keeps the value in range, so this only fails
@@ -259,6 +362,11 @@ impl DrumApp {
     }
 }
 
+/// Every row's sound choice, to notice when one changes.
+fn sound_choices(model: &Model) -> Vec<SoundChoice> {
+    model.rows.iter().map(|row| row.sound.clone()).collect()
+}
+
 /// The last part of a path, for messages. Falls back to the whole path.
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(
@@ -276,9 +384,11 @@ impl eframe::App for DrumApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use drumapp_engine::Instrument;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
     use std::error::Error;
+    use std::sync::Arc;
 
     fn harness() -> Harness<'static, DrumApp> {
         Harness::builder()
@@ -331,6 +441,29 @@ mod tests {
         let kick = harness.state().model.rows.first().ok_or("no kick row")?;
         assert_eq!(kick.own_bpm, Some(100));
         harness.get_by_label("Track 1 own tempo BPM");
+        Ok(())
+    }
+
+    #[test]
+    fn every_track_has_a_sound_drop_down() {
+        let harness = harness();
+        harness.get_by_label("Track 1 sound");
+        harness.get_by_label("Track 4 sound");
+    }
+
+    #[test]
+    fn choosing_a_builtin_sound_changes_the_model_and_marks_it_dirty() -> Result<(), Box<dyn Error>>
+    {
+        let mut harness = harness();
+        harness.run();
+        harness.state_mut().arrangement_dirty = false;
+        harness.get_by_label("Track 1 sound").click();
+        harness.run();
+        harness.get_by_label("Punchy").click();
+        harness.run();
+        let kick = harness.state().model.rows.first().ok_or("no kick row")?;
+        assert_eq!(kick.sound, SoundChoice::Builtin(1));
+        assert!(harness.state().arrangement_dirty);
         Ok(())
     }
 
@@ -394,11 +527,11 @@ mod tests {
         assert_eq!(status_text(&saver)?, "Saved pattern.json");
 
         let mut opener = DrumApp::new(None, None);
-        opener.pattern_dirty = false;
+        opener.arrangement_dirty = false;
         opener.tempo_dirty = false;
         opener.open_from(&path);
         assert_eq!(opener.model, saver.model);
-        assert!(opener.pattern_dirty && opener.tempo_dirty);
+        assert!(opener.arrangement_dirty && opener.tempo_dirty);
         assert_eq!(status_text(&opener)?, "Opened pattern.json");
         assert_eq!(opener.status.as_ref().map(|s| s.is_error), Some(false));
         Ok(())
@@ -408,11 +541,11 @@ mod tests {
     fn opening_a_missing_file_keeps_the_model() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let mut app = DrumApp::new(None, None);
-        app.pattern_dirty = false;
+        app.arrangement_dirty = false;
         app.tempo_dirty = false;
         app.open_from(&directory.path().join("missing.json"));
         assert_eq!(app.model, Model::default());
-        assert!(!app.pattern_dirty && !app.tempo_dirty);
+        assert!(!app.arrangement_dirty && !app.tempo_dirty);
         assert!(status_text(&app)?.starts_with("Could not open missing.json"));
         assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
         Ok(())
@@ -456,6 +589,100 @@ mod tests {
             assert!(status_text(&app)?.starts_with("Could not export"));
             assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
         }
+        Ok(())
+    }
+
+    /// A short mono WAV file whose samples no built-in sound shares.
+    fn write_wav(directory: &Path, name: &str) -> Result<PathBuf, Box<dyn Error>> {
+        let path = directory.join(name);
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&path, spec)?;
+        for sample in [0_i16, 12_000, -12_000, 6_000, 0] {
+            writer.write_sample(sample)?;
+        }
+        writer.finalize()?;
+        Ok(path)
+    }
+
+    #[test]
+    fn a_custom_wav_replaces_the_builtin_sound_of_its_track() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = write_wav(directory.path(), "hit.wav")?;
+        let mut app = DrumApp::new(None, None);
+        let (before, problems) = app.resolve_arrangement(app.sample_rate());
+        assert_eq!(problems, Vec::<String>::new());
+
+        app.arrangement_dirty = false;
+        app.set_custom_sound(0, path.clone());
+        assert!(app.arrangement_dirty);
+        assert_eq!(
+            app.model.rows.first().map(|row| row.sound.clone()),
+            Some(SoundChoice::Custom(path))
+        );
+        let (after, problems) = app.resolve_arrangement(app.sample_rate());
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(after.sounds().len(), 4);
+        let first = after.sound(0).ok_or("no sound")?;
+        assert_eq!(first.len(), 5);
+        assert_ne!(Some(first), before.sound(0));
+        // The other tracks keep their sounds, and keep the same buffers.
+        for track in 1..4 {
+            let (old, new) = (before.sound(track), after.sound(track));
+            assert!(old.zip(new).is_some_and(|(a, b)| Arc::ptr_eq(a, b)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_custom_sound_falls_back_and_says_so() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut app = DrumApp::new(None, None);
+        app.set_custom_sound(0, directory.path().join("gone.wav"));
+        let arrangement = app.build_arrangement(app.sample_rate());
+        // Playback still works, with the instrument's first built-in sound.
+        let expected = app
+            .library
+            .builtin(Instrument::Kick, 0, FALLBACK_SAMPLE_RATE);
+        assert!(Arc::ptr_eq(
+            arrangement.sound(0).ok_or("no sound")?,
+            &expected
+        ));
+        assert_eq!(arrangement.sounds().len(), 4);
+        assert!(status_text(&app)?.starts_with("could not read gone.wav"));
+        assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn exporting_wav_with_a_custom_sound_works() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let sound = write_wav(directory.path(), "hit.wav")?;
+        let path = directory.path().join("groove.wav");
+        let mut app = DrumApp::new(None, None);
+        app.set_custom_sound(0, sound);
+        app.export_wav_to(&path);
+        assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
+        assert_eq!(status_text(&app)?, "Exported 30 beats to groove.wav");
+        Ok(())
+    }
+
+    #[test]
+    fn exporting_wav_with_a_missing_custom_sound_is_refused() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("groove.wav");
+        let mut app = DrumApp::new(None, None);
+        app.set_custom_sound(0, directory.path().join("gone.wav"));
+        app.export_wav_to(&path);
+        assert!(!path.exists());
+        assert!(
+            status_text(&app)?.starts_with("Could not export groove.wav: could not read gone.wav")
+        );
+        assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
         Ok(())
     }
 

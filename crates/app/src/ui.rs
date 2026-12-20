@@ -3,14 +3,16 @@
 //! These functions only draw and report what the user did. Changes to the
 //! cells go through [`Model`] methods, which keeps the rules in one place.
 
-use drumapp_audio::MAX_TRACKS;
+use drumapp_audio::{MAX_TRACKS, VARIANTS, variant_name};
 use drumapp_engine::{Instrument, Step, StepDuration};
 use eframe::egui::{
     self, Align2, Color32, ComboBox, DragValue, FontId, Role, ScrollArea, Sense, Stroke,
     StrokeKind, TextEdit, TextStyle, Visuals, WidgetInfo,
 };
 
-use crate::model::{MAX_CELL_LEN, Model, StepChoice, TrackRow, playhead_step, step_beats};
+use crate::model::{
+    MAX_CELL_LEN, Model, SoundChoice, StepChoice, TrackRow, playhead_step, step_beats,
+};
 
 /// Width of one beat on screen. Step squares are sized from this, so tracks line up in time.
 const PIXELS_PER_BEAT: f32 = 96.0;
@@ -35,6 +37,10 @@ enum RowEdit {
     SetNotation(String),
     /// A new own tempo, or `None` to follow the master tempo again.
     SetOwnBpm(Option<u16>),
+    /// A different sound was chosen from the list.
+    SetSound(SoundChoice),
+    /// "Load WAV…" was chosen. The app opens the file dialog, not the drawing code.
+    PickSoundFile,
     /// The remove button.
     Remove,
 }
@@ -144,29 +150,39 @@ fn file_bar(ui: &mut egui::Ui, status: Option<&Status>) -> Option<FileAction> {
 /// Draws one row per track plus the "Add track" button.
 ///
 /// `position` is the playback position in beats while playing, `None` otherwise.
-pub fn track_list(ui: &mut egui::Ui, model: &mut Model, position: Option<f64>) {
-    egui::CentralPanel::default().show(ui, |ui| {
-        ScrollArea::vertical().show(ui, |ui| {
-            let mut pending = None;
-            let master_bpm = model.bpm;
-            for (index, row) in model.rows.iter_mut().enumerate() {
-                let playhead = position.map(|beats| playhead_step(beats, row, master_bpm));
-                if let Some(edit) = row_ui(ui, index, row, master_bpm, playhead) {
-                    pending = Some((index, edit));
-                }
-            }
-            if let Some((index, edit)) = pending {
-                apply(model, index, edit);
-            }
-            let has_room = model.rows.len() < MAX_TRACKS;
-            if ui
-                .add_enabled(has_room, egui::Button::new("Add track"))
-                .clicked()
-            {
-                model.add_row();
-            }
-        });
-    });
+/// Returns the index of the row whose "Load WAV…" entry was chosen, if any, so
+/// the app can ask for a file.
+pub fn track_list(ui: &mut egui::Ui, model: &mut Model, position: Option<f64>) -> Option<usize> {
+    egui::CentralPanel::default()
+        .show(ui, |ui| {
+            ScrollArea::vertical()
+                .show(ui, |ui| {
+                    let mut pending = None;
+                    let mut wants_file = None;
+                    let master_bpm = model.bpm;
+                    for (index, row) in model.rows.iter_mut().enumerate() {
+                        let playhead = position.map(|beats| playhead_step(beats, row, master_bpm));
+                        match row_ui(ui, index, row, master_bpm, playhead) {
+                            Some(RowEdit::PickSoundFile) => wants_file = Some(index),
+                            Some(edit) => pending = Some((index, edit)),
+                            None => {}
+                        }
+                    }
+                    if let Some((index, edit)) = pending {
+                        apply(model, index, edit);
+                    }
+                    let has_room = model.rows.len() < MAX_TRACKS;
+                    if ui
+                        .add_enabled(has_room, egui::Button::new("Add track"))
+                        .clicked()
+                    {
+                        model.add_row();
+                    }
+                    wants_file
+                })
+                .inner
+        })
+        .inner
 }
 
 /// Hands a row edit to the model.
@@ -177,6 +193,9 @@ fn apply(model: &mut Model, row: usize, edit: RowEdit) {
         RowEdit::SetLength(length) => model.set_length(row, length),
         RowEdit::SetNotation(text) => model.set_notation(row, &text),
         RowEdit::SetOwnBpm(own_bpm) => model.set_own_bpm(row, own_bpm),
+        RowEdit::SetSound(sound) => model.set_sound(row, sound),
+        // Needs a file dialog, which `track_list` hands to the app instead.
+        RowEdit::PickSoundFile => {}
         RowEdit::Remove => model.remove_row(row),
     }
 }
@@ -195,6 +214,9 @@ fn row_ui(
         // Wraps onto a second line when the window is too narrow for every control.
         ui.horizontal_wrapped(|ui| {
             instrument_picker(ui, index, row);
+            if let Some(sound_edit) = sound_picker(ui, index, row) {
+                edit = Some(sound_edit);
+            }
             step_picker(ui, index, row);
             if let Some(tempo_edit) = own_tempo_controls(ui, index, row.own_bpm, master_bpm) {
                 edit = Some(tempo_edit);
@@ -243,6 +265,34 @@ fn instrument_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
     combo
         .response
         .accessible_name(format!("Track {} instrument", index + 1));
+}
+
+/// The sound drop-down: the built-in sounds, the loaded file if any, and "Load WAV…".
+fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<RowEdit> {
+    let mut edit = None;
+    let combo = ComboBox::from_id_salt(("sound", index))
+        .selected_text(row.sound_label())
+        .width(110.0)
+        .show_ui(ui, |ui| {
+            for variant in 0..VARIANTS {
+                let selected = row.sound == SoundChoice::Builtin(variant);
+                let name = variant_name(row.instrument, variant);
+                if ui.selectable_label(selected, name).clicked() {
+                    edit = Some(RowEdit::SetSound(SoundChoice::Builtin(variant)));
+                }
+            }
+            if matches!(row.sound, SoundChoice::Custom(_)) {
+                // The current file, shown as chosen; clicking it changes nothing.
+                let _ = ui.selectable_label(true, row.sound_label());
+            }
+            if ui.selectable_label(false, "Load WAV…").clicked() {
+                edit = Some(RowEdit::PickSoundFile);
+            }
+        });
+    combo
+        .response
+        .accessible_name(format!("Track {} sound", index + 1));
+    edit
 }
 
 /// The step-duration drop-down, plus the two numbers when a tuplet is chosen.
