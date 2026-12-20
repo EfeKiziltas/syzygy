@@ -5,6 +5,7 @@ use drumapp_engine::{Beats, Tempo, Track, frame_at};
 use num_traits::{CheckedAdd, CheckedSub, ToPrimitive};
 
 use crate::arrangement::Arrangement;
+use crate::strip::{ChannelStrip, StripSettings};
 use crate::synth::gain;
 
 /// How many tracks play at once; further tracks are ignored.
@@ -135,6 +136,11 @@ pub struct Sequencer {
     elapsed: u64,
     cursors: [Cursor; MAX_TRACKS],
     voices: [Voice; MAX_VOICES],
+    /// The volume and equalizer of each track slot.
+    strips: [ChannelStrip; MAX_TRACKS],
+    /// Where the voices of a track with an active strip are mixed before
+    /// that strip, one block per track slot.
+    buses: [[f32; RENDER_CHUNK]; MAX_TRACKS],
 }
 
 impl Sequencer {
@@ -154,6 +160,8 @@ impl Sequencer {
             elapsed: 0,
             cursors: [Cursor::default(); MAX_TRACKS],
             voices: [Voice::IDLE; MAX_VOICES],
+            strips: std::array::from_fn(|_| ChannelStrip::new(sample_rate)),
+            buses: [[0.0; RENDER_CHUNK]; MAX_TRACKS],
         }
     }
 
@@ -186,12 +194,25 @@ impl Sequencer {
     /// buffer is stopped: the old buffer is about to leave the audio thread
     /// and must not be read from again.
     ///
+    /// The strips of the tracks take their settings from the new arrangement:
+    /// by a short slide for a track that was already there, and at once for a
+    /// track that is new, so a freshly built sequencer starts with no fade-in.
+    ///
     /// Returns the old arrangement instead of dropping it, because freeing
     /// memory is not allowed on the audio thread. The caller should drop it elsewhere.
     #[must_use = "drop the old arrangement off the audio thread"]
     pub fn set_arrangement(&mut self, arrangement: Arrangement) -> Arrangement {
         self.rebase();
         let old = mem::replace(&mut self.arrangement, arrangement);
+        let known = old.pattern().tracks.len();
+        for (index, strip) in self.strips.iter_mut().enumerate() {
+            let settings = self.arrangement.strip(index);
+            if index < known {
+                strip.set(settings);
+            } else {
+                strip.snap(settings);
+            }
+        }
         for voice in self.voices.iter_mut().filter(|voice| voice.active) {
             let unchanged = match (old.sound(voice.track), self.arrangement.sound(voice.track)) {
                 (Some(before), Some(after)) => Arc::ptr_eq(before, after),
@@ -201,6 +222,17 @@ impl Sequencer {
         }
         self.reset_cursors();
         old
+    }
+
+    /// Changes the volume and equalizer of one track, sliding to the new volume.
+    ///
+    /// Does nothing for a track number past [`MAX_TRACKS`]. The change lasts
+    /// until the next [`set_arrangement`](Self::set_arrangement), which brings
+    /// the strips of its own arrangement.
+    pub fn set_track_strip(&mut self, track: usize, settings: StripSettings) {
+        if let Some(strip) = self.strips.get_mut(track) {
+            strip.set(settings);
+        }
     }
 
     /// The exact musical position, in beats from the start.
@@ -329,27 +361,79 @@ impl Sequencer {
     }
 
     /// Adds every active voice to `out`.
+    ///
+    /// A voice of a track whose strip does nothing goes straight into `out`.
+    /// The voices of any other track are first added up in that track's own
+    /// bus, which then goes through the strip and into `out`.
     fn mix(&mut self, out: &mut [f32]) {
-        for voice in self.voices.iter_mut().filter(|voice| voice.active) {
-            let sound: &[f32] = self
-                .arrangement
-                .sound(voice.track)
-                .map_or(&[][..], AsRef::as_ref);
-            let heard = sound.get(voice.position..).unwrap_or_default();
-            let audible = out.get_mut(voice.start..).unwrap_or_default();
-            // Count first, add second: a loop whose body only touches the two
-            // slices (no counter to bump) is one the compiler turns into SIMD
-            // code, whatever the build profile inlines around it.
-            let played = audible.len().min(heard.len());
-            let gain = voice.gain;
-            for (slot, sample) in audible.iter_mut().zip(heard) {
-                *slot += sample * gain;
+        // Only the slots of tracks that exist can have a voice.
+        let tracks = self.arrangement.pattern().tracks.len().min(MAX_TRACKS);
+        let all_direct = self
+            .strips
+            .iter()
+            .take(tracks)
+            .all(ChannelStrip::is_bypassed);
+        if all_direct {
+            for voice in self.voices.iter_mut().filter(|voice| voice.active) {
+                let sound = sound_of(&self.arrangement, voice.track);
+                add_voice(voice, sound, out);
             }
-            voice.position += played;
-            voice.start = 0;
-            voice.active = voice.position < sound.len();
+        } else {
+            self.mix_through_strips(out);
         }
     }
+
+    /// [`mix`](Self::mix) when at least one strip has something to do.
+    fn mix_through_strips(&mut self, out: &mut [f32]) {
+        let frames = out.len();
+        let mut direct = [true; MAX_TRACKS];
+        for ((strip, bus), direct) in self.strips.iter().zip(&mut self.buses).zip(&mut direct) {
+            *direct = strip.is_bypassed();
+            if !*direct {
+                bus.get_mut(..frames).unwrap_or_default().fill(0.0);
+            }
+        }
+        for voice in self.voices.iter_mut().filter(|voice| voice.active) {
+            let sound = sound_of(&self.arrangement, voice.track);
+            let is_direct = direct.get(voice.track).copied().unwrap_or(true);
+            let target = match self.buses.get_mut(voice.track) {
+                Some(bus) if !is_direct => bus.get_mut(..frames).unwrap_or_default(),
+                _ => &mut *out,
+            };
+            add_voice(voice, sound, target);
+        }
+        for ((strip, bus), direct) in self.strips.iter_mut().zip(&mut self.buses).zip(direct) {
+            if !direct {
+                let bus = bus.get_mut(..frames).unwrap_or_default();
+                strip.process(bus);
+                for (slot, sample) in out.iter_mut().zip(bus.iter()) {
+                    *slot += sample;
+                }
+            }
+        }
+    }
+}
+
+/// The samples of one track's sound; empty if the track has none.
+fn sound_of(arrangement: &Arrangement, track: usize) -> &[f32] {
+    arrangement.sound(track).map_or(&[][..], AsRef::as_ref)
+}
+
+/// Adds the rest of `sound` that `voice` has not played to `target`, and moves the voice on.
+fn add_voice(voice: &mut Voice, sound: &[f32], target: &mut [f32]) {
+    let heard = sound.get(voice.position..).unwrap_or_default();
+    let audible = target.get_mut(voice.start..).unwrap_or_default();
+    // Count first, add second: a loop whose body only touches the two
+    // slices (no counter to bump) is one the compiler turns into SIMD
+    // code, whatever the build profile inlines around it.
+    let played = audible.len().min(heard.len());
+    let gain = voice.gain;
+    for (slot, sample) in audible.iter_mut().zip(heard) {
+        *slot += sample * gain;
+    }
+    voice.position += played;
+    voice.start = 0;
+    voice.active = voice.position < sound.len();
 }
 
 /// Starts a sound in a free voice, or cuts off the one that has played longest.
@@ -388,6 +472,7 @@ mod tests {
 
     use super::*;
     use crate::arrangement::Sound;
+    use crate::eq::{EqSettings, Equalizer};
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -454,6 +539,226 @@ mod tests {
 
     fn assert_close(actual: f32, expected: f32) {
         assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+    }
+
+    /// Two tracks that play different, quiet, 2000-sample sounds, so they sound
+    /// apart and together stay inside full scale.
+    fn mix_tracks() -> Result<Vec<(Track, Sound)>, Box<dyn Error>> {
+        let wave = |period: u16| -> Sound {
+            let samples = (0..2_000_u16)
+                .map(|index| f32::from(index % period) / f32::from(period) * 0.5 - 0.25)
+                .collect();
+            sound(samples)
+        };
+        Ok(vec![
+            (track("X.x.", StepDuration::EIGHTH)?, wave(37)),
+            (track("xXg", StepDuration::SIXTEENTH)?, wave(91)),
+        ])
+    }
+
+    fn mixed(tracks: Vec<(Track, Sound)>, strips: Vec<StripSettings>) -> Arrangement {
+        Arrangement::from_tracks(tracks).with_strips(strips)
+    }
+
+    /// Renders `frames` frames of `arrangement` from a fresh sequencer.
+    fn render_fresh(arrangement: Arrangement, frames: usize) -> Result<Vec<f32>, Box<dyn Error>> {
+        let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(arrangement);
+        sequencer.play();
+        Ok(render(&mut sequencer, frames))
+    }
+
+    fn assert_all_close(actual: &[f32], expected: &[f32], tolerance: f32) {
+        assert_eq!(actual.len(), expected.len());
+        for (index, (a, e)) in actual.iter().zip(expected).enumerate() {
+            assert!((a - e).abs() <= tolerance, "sample {index}: {a} vs {e}");
+        }
+    }
+
+    #[test]
+    fn neutral_strips_change_no_bit() -> TestResult {
+        let plain = render_fresh(mixed(mix_tracks()?, vec![]), 30_000)?;
+        let neutral = mixed(mix_tracks()?, vec![StripSettings::NEUTRAL; 2]);
+        let explicit = render_fresh(neutral, 30_000)?;
+        assert!(plain.iter().any(|sample| *sample != 0.0));
+        assert_eq!(bits(&plain), bits(&explicit));
+
+        // A strip that was changed and then put back is a bypass again once it has settled.
+        let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(mixed(mix_tracks()?, vec![]));
+        sequencer.set_track_strip(0, StripSettings::new(0.3, EqSettings::new(6.0, 0.0, 0.0)));
+        sequencer.play();
+        render(&mut sequencer, 1_000);
+        sequencer.set_track_strip(0, StripSettings::NEUTRAL);
+        render(&mut sequencer, 1_000);
+        let mut fresh = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = fresh.set_arrangement(mixed(mix_tracks()?, vec![]));
+        fresh.play();
+        render(&mut fresh, 2_000);
+        // The equalizer's memory was cleared when it went flat, so only the
+        // voices that started before the change differ; later strokes agree.
+        let after = render(&mut sequencer, 30_000);
+        let reference = render(&mut fresh, 30_000);
+        assert_eq!(
+            bits(after.get(12_000..).unwrap_or_default()),
+            bits(reference.get(12_000..).unwrap_or_default())
+        );
+        Ok(())
+    }
+
+    fn bits(samples: &[f32]) -> Vec<u32> {
+        samples.iter().map(|sample| sample.to_bits()).collect()
+    }
+
+    #[test]
+    fn a_track_gain_scales_only_that_track() -> TestResult {
+        let tracks = mix_tracks()?;
+        let solo = |index: usize| -> Result<Vec<f32>, Box<dyn Error>> {
+            let one = tracks.get(index).cloned().ok_or("no track")?;
+            render_fresh(Arrangement::from_tracks([one]), 30_000)
+        };
+        let (first, second) = (solo(0)?, solo(1)?);
+        let strips = vec![
+            StripSettings::new(0.5, EqSettings::FLAT),
+            StripSettings::NEUTRAL,
+        ];
+        let both = render_fresh(mixed(tracks, strips), 30_000)?;
+        let expected: Vec<f32> = first
+            .iter()
+            .zip(&second)
+            .map(|(a, b)| a * 0.5 + b)
+            .collect();
+        assert_all_close(&both, &expected, 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn a_track_equalizer_shapes_only_that_track() -> TestResult {
+        let tracks = mix_tracks()?;
+        let eq = EqSettings::new(6.0, -4.0, 5.0);
+        let solo = |index: usize| -> Result<Vec<f32>, Box<dyn Error>> {
+            let one = tracks.get(index).cloned().ok_or("no track")?;
+            render_fresh(Arrangement::from_tracks([one]), 30_000)
+        };
+        let (mut first, second) = (solo(0)?, solo(1)?);
+        let mut equalizer = Equalizer::new(48_000);
+        equalizer.set(eq);
+        equalizer.process(&mut first);
+        let expected: Vec<f32> = first.iter().zip(&second).map(|(a, b)| a + b).collect();
+        let strips = vec![StripSettings::new(1.0, eq), StripSettings::NEUTRAL];
+        let both = render_fresh(mixed(tracks, strips), 30_000)?;
+        assert_all_close(&both, &expected, 5e-4);
+        Ok(())
+    }
+
+    #[test]
+    fn a_track_that_goes_quiet_leaves_the_others_alone() -> TestResult {
+        let tracks = mix_tracks()?;
+        let only_second = Arrangement::from_tracks([tracks.get(1).cloned().ok_or("no track")?]);
+        let second = render_fresh(only_second, 30_000)?;
+        let strips = vec![
+            StripSettings::new(0.0, EqSettings::FLAT),
+            StripSettings::NEUTRAL,
+        ];
+        let both = render_fresh(mixed(tracks, strips), 30_000)?;
+        assert_eq!(bits(&both), bits(&second));
+        Ok(())
+    }
+
+    /// One long constant sound on one track: every sample of the output is the track's gain.
+    fn constant_arrangement(long: &Sound) -> Result<Arrangement, Box<dyn Error>> {
+        Ok(Arrangement::from_tracks([(
+            track("X", StepDuration::QUARTER)?,
+            Arc::clone(long),
+        )]))
+    }
+
+    fn constant_sequencer() -> Result<Sequencer, Box<dyn Error>> {
+        let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(constant_arrangement(&sound(vec![1.0; 100_000]))?);
+        sequencer.play();
+        Ok(sequencer)
+    }
+
+    #[test]
+    fn a_gain_change_slides_to_the_target_and_holds_it() -> TestResult {
+        let mut sequencer = constant_sequencer()?;
+        let first = render(&mut sequencer, 100);
+        assert!(
+            first
+                .iter()
+                .all(|sample| sample.to_bits() == 1.0_f32.to_bits())
+        );
+
+        sequencer.set_track_strip(0, StripSettings::new(0.25, EqSettings::FLAT));
+        let sliding = render(&mut sequencer, 500);
+        let mut previous = 1.0_f32;
+        for sample in &sliding {
+            // 5 ms at 48 kHz is 240 samples for a change from 0 to 1.
+            assert!(previous - sample <= 1.0 / 240.0 + 1e-6);
+            assert!(*sample <= previous);
+            previous = *sample;
+        }
+        assert!(sliding.get(100).is_some_and(|sample| *sample > 0.25));
+        assert!(
+            sliding
+                .iter()
+                .skip(200)
+                .all(|sample| sample.to_bits() == 0.25_f32.to_bits())
+        );
+
+        sequencer.set_track_strip(0, StripSettings::new(0.0, EqSettings::FLAT));
+        render(&mut sequencer, 500);
+        assert!(
+            render(&mut sequencer, 1_000)
+                .iter()
+                .all(|sample| *sample == 0.0)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_arrangement_brings_its_strips_without_a_fade_in() -> TestResult {
+        // From fresh: the very first sample is already at the gain.
+        let strip = StripSettings::new(0.5, EqSettings::FLAT);
+        let hit = (track("X", StepDuration::QUARTER)?, sound(vec![1.0; 100]));
+        let first = render_fresh(Arrangement::from_tracks([hit]).with_strips(vec![strip]), 10)?;
+        assert!(
+            first
+                .iter()
+                .all(|sample| sample.to_bits() == 0.5_f32.to_bits())
+        );
+
+        // A track that was already there slides to its new setting instead.
+        let long = sound(vec![1.0; 100_000]);
+        let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(constant_arrangement(&long)?);
+        sequencer.play();
+        render(&mut sequencer, 10);
+        let strip = StripSettings::new(0.5, EqSettings::FLAT);
+        let again = constant_arrangement(&long)?.with_strips(vec![strip]);
+        let _ = sequencer.set_arrangement(again);
+        let sliding = render(&mut sequencer, 400);
+        assert!(sliding.first().is_some_and(|sample| *sample > 0.9));
+        assert!(
+            sliding
+                .last()
+                .is_some_and(|sample| sample.to_bits() == 0.5_f32.to_bits())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_strip_for_a_track_that_does_not_exist_is_ignored() -> TestResult {
+        let mut sequencer = constant_sequencer()?;
+        sequencer.set_track_strip(MAX_TRACKS, StripSettings::new(0.0, EqSettings::FLAT));
+        sequencer.set_track_strip(usize::MAX, StripSettings::new(0.0, EqSettings::FLAT));
+        assert!(
+            render(&mut sequencer, 500)
+                .iter()
+                .all(|sample| sample.to_bits() == 1.0_f32.to_bits())
+        );
+        Ok(())
     }
 
     #[test]

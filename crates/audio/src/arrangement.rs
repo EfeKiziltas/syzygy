@@ -4,6 +4,8 @@ use std::sync::Arc;
 use drumapp_engine::{Pattern, Tempo, Track};
 use thiserror::Error;
 
+use crate::strip::StripSettings;
+
 /// One sound as mono samples at the output sample rate.
 ///
 /// Sounds are shared, not copied: the UI keeps one in a cache while the audio
@@ -38,6 +40,8 @@ pub struct Arrangement {
     own_tempo: Vec<bool>,
     /// The master tempo the own-tempo tracks' steps were converted for.
     converted_for: Option<Tempo>,
+    /// The volume and equalizer of each track, in track order (missing means neutral).
+    strips: Vec<StripSettings>,
 }
 
 impl Arrangement {
@@ -61,6 +65,7 @@ impl Arrangement {
             sounds,
             own_tempo: Vec::new(),
             converted_for: None,
+            strips: Vec::new(),
         })
     }
 
@@ -76,6 +81,7 @@ impl Arrangement {
             sounds,
             own_tempo: Vec::new(),
             converted_for: None,
+            strips: Vec::new(),
         }
     }
 
@@ -91,6 +97,17 @@ impl Arrangement {
     pub fn with_own_tempo_tracks(mut self, master: Tempo, own_tempo: Vec<bool>) -> Self {
         self.own_tempo = own_tempo;
         self.converted_for = Some(master);
+        self
+    }
+
+    /// Sets the volume and equalizer of each track, in track order.
+    ///
+    /// A track without an entry stays neutral. The sequencer takes these as
+    /// the starting point; [`Player::set_track_strip`](crate::Player::set_track_strip)
+    /// changes a strip later without a new arrangement.
+    #[must_use]
+    pub fn with_strips(mut self, strips: Vec<StripSettings>) -> Self {
+        self.strips = strips;
         self
     }
 
@@ -114,6 +131,12 @@ impl Arrangement {
         self.converted_for.filter(|_| own)
     }
 
+    /// The volume and equalizer of one track; neutral if there is no such track.
+    #[must_use]
+    pub fn strip(&self, track: usize) -> StripSettings {
+        self.strips.get(track).copied().unwrap_or_default()
+    }
+
     /// The sound of one track, or `None` if there is no such track.
     #[must_use]
     pub fn sound(&self, track: usize) -> Option<&Sound> {
@@ -130,6 +153,7 @@ impl fmt::Debug for Arrangement {
             .field("sound_lengths", &lengths)
             .field("own_tempo", &self.own_tempo)
             .field("converted_for", &self.converted_for)
+            .field("strips", &self.strips)
             .finish()
     }
 }
@@ -141,6 +165,7 @@ mod tests {
     use drumapp_engine::{Instrument, StepDuration, Track};
 
     use super::*;
+    use crate::eq::EqSettings;
 
     fn pattern(tracks: usize) -> Result<Pattern, Box<dyn Error>> {
         let track = Track {
@@ -206,6 +231,20 @@ mod tests {
         let arrangement = Arrangement::default();
         assert_eq!(arrangement.pattern().tracks.len(), 0);
         assert_eq!(arrangement.sounds().len(), 0);
+    }
+
+    #[test]
+    fn strips_default_to_neutral_and_are_kept_per_track() -> Result<(), Box<dyn Error>> {
+        let plain = Arrangement::new(pattern(2)?, vec![sound(1.0), sound(1.0)])?;
+        assert_eq!(plain.strip(0), StripSettings::NEUTRAL);
+        let quiet = StripSettings::new(0.5, EqSettings::new(3.0, 0.0, 0.0));
+        let mixed = plain.clone().with_strips(vec![quiet]);
+        assert_eq!(mixed.strip(0), quiet);
+        // A track without an entry, or past the end, is neutral.
+        assert_eq!(mixed.strip(1), StripSettings::NEUTRAL);
+        assert_eq!(mixed.strip(9), StripSettings::NEUTRAL);
+        assert_ne!(mixed, plain);
+        Ok(())
     }
 
     #[test]

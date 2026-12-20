@@ -14,7 +14,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use drumapp_audio::{Arrangement, AudioError, EqSettings};
+use drumapp_audio::{Arrangement, AudioError, StripSettings};
 use drumapp_engine::Tempo;
 
 /// The sound output, as far as the window is concerned.
@@ -50,12 +50,19 @@ pub trait AudioOutput {
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
     fn set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), AudioError>;
 
-    /// Changes the master equalizer.
+    /// Changes the volume and equalizer of the whole mix.
     ///
     /// # Errors
     ///
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
-    fn set_eq(&mut self, settings: EqSettings) -> Result<(), AudioError>;
+    fn set_master(&mut self, settings: StripSettings) -> Result<(), AudioError>;
+
+    /// Changes the volume and equalizer of one track, without a new arrangement.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    fn set_track_strip(&mut self, track: usize, settings: StripSettings) -> Result<(), AudioError>;
 
     /// The current position in beats, for display.
     fn position_beats(&self) -> f64;

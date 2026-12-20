@@ -1,11 +1,13 @@
-//! Benchmarks for the audio path: sequencer, equalizer and WAV decoding.
+//! Benchmarks for the audio path: sequencer, channel strips, equalizer and WAV decoding.
 
 use std::error::Error;
 use std::hint::black_box;
 use std::io::Cursor;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use drumapp_audio::{Arrangement, EqSettings, Equalizer, Sequencer, Sound, decode_wav, synthesise};
+use drumapp_audio::{
+    Arrangement, EqSettings, Equalizer, Sequencer, Sound, StripSettings, decode_wav, synthesise,
+};
 use drumapp_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
 
 const RATE: u32 = 48_000;
@@ -68,6 +70,16 @@ fn benches(criterion: &mut Criterion) -> Result<(), Box<dyn Error>> {
             bencher.iter(|| render_one_second(&mut sequencer, &mut out));
         });
     }
+
+    // Every track has a volume and an equalizer in force: the busiest the mixer gets.
+    let strip = StripSettings::new(0.8, EqSettings::new(6.0, -4.0, 3.0));
+    let mut sequencer = Sequencer::new(RATE, Tempo::new(120)?);
+    let _ = sequencer.set_arrangement(arrangement(16)?.with_strips(vec![strip; 16]));
+    sequencer.play();
+    let mut out = vec![0.0_f32; BLOCK];
+    criterion.bench_function("sequencer_render_1s_16_tracks_with_strips", |bencher| {
+        bencher.iter(|| render_one_second(&mut sequencer, &mut out));
+    });
 
     let mut equalizer = Equalizer::new(RATE);
     equalizer.set(EqSettings::new(6.0, -4.0, 3.0));

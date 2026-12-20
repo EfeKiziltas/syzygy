@@ -9,8 +9,8 @@ use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use thiserror::Error;
 
 use crate::arrangement::Arrangement;
-use crate::eq::{EqSettings, Equalizer};
 use crate::sequencer::Sequencer;
+use crate::strip::{ChannelStrip, StripSettings};
 
 /// How many commands can wait for the audio thread.
 const COMMAND_CAPACITY: usize = 64;
@@ -71,7 +71,8 @@ enum Command {
     Play,
     Stop,
     SetTempo(Tempo),
-    SetEq(EqSettings),
+    SetTrackStrip(usize, StripSettings),
+    SetMaster(StripSettings),
     SetArrangement(Arrangement),
 }
 
@@ -127,8 +128,9 @@ impl Shared {
 /// Everything the audio callback owns. It is moved onto the audio thread.
 pub(crate) struct Callback {
     sequencer: Sequencer,
-    /// Tone control for the mono mix; a true bypass while flat.
-    equalizer: Equalizer,
+    /// Volume and tone control for the mono mix, after every track's own;
+    /// a true bypass while neutral.
+    master: ChannelStrip,
     commands: Consumer<Command>,
     retired: Producer<Arrangement>,
     /// A replaced arrangement that did not fit in `retired`. Keeping it here
@@ -160,7 +162,7 @@ impl Callback {
             };
             self.sequencer.render(mono);
             // After the mix, before it is copied to every channel.
-            self.equalizer.process(mono);
+            self.master.process(mono);
             for (frame, sample) in chunk.chunks_exact_mut(self.channels).zip(mono.iter()) {
                 frame.fill(*sample);
             }
@@ -193,7 +195,10 @@ impl Callback {
                 Command::Play => self.sequencer.play(),
                 Command::Stop => self.sequencer.stop(),
                 Command::SetTempo(tempo) => self.sequencer.set_tempo(tempo),
-                Command::SetEq(settings) => self.equalizer.set(settings),
+                Command::SetTrackStrip(track, settings) => {
+                    self.sequencer.set_track_strip(track, settings);
+                }
+                Command::SetMaster(settings) => self.master.set(settings),
                 Command::SetArrangement(arrangement) => {
                     let old = self.sequencer.set_arrangement(arrangement);
                     self.retire(old);
@@ -266,13 +271,32 @@ impl Player {
         self.send(Command::SetTempo(tempo))
     }
 
-    /// Changes the master equalizer. Flat settings leave the sound untouched.
+    /// Changes the volume and equalizer of the whole mix, after the tracks'
+    /// own. Neutral settings leave the sound untouched.
     ///
     /// # Errors
     ///
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
-    pub fn set_eq(&mut self, settings: EqSettings) -> Result<(), AudioError> {
-        self.send(Command::SetEq(settings))
+    pub fn set_master(&mut self, settings: StripSettings) -> Result<(), AudioError> {
+        self.send(Command::SetMaster(settings))
+    }
+
+    /// Changes the volume and equalizer of one track, without a new
+    /// arrangement. The volume slides to its new value, so a slider can be
+    /// dragged without clicks.
+    ///
+    /// A track number past [`MAX_TRACKS`](crate::MAX_TRACKS) is ignored. The
+    /// next arrangement brings the strips it carries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    pub fn set_track_strip(
+        &mut self,
+        track: usize,
+        settings: StripSettings,
+    ) -> Result<(), AudioError> {
+        self.send(Command::SetTrackStrip(track, settings))
     }
 
     /// Swaps the pattern and its sounds without losing the musical position.
@@ -352,7 +376,7 @@ pub(crate) fn connect(sample_rate: u32, channels: usize, tempo: Tempo) -> (Callb
     let shared = Arc::new(Shared::new());
     let callback = Callback {
         sequencer: Sequencer::new(sample_rate, tempo),
-        equalizer: Equalizer::new(sample_rate),
+        master: ChannelStrip::new(sample_rate),
         commands: command_rx,
         retired: retired_tx,
         spare: None,
@@ -379,6 +403,8 @@ mod tests {
     use drumapp_engine::{Cell, Instrument, Pattern, StepDuration, Track};
 
     use super::*;
+    use crate::eq::EqSettings;
+    use crate::sequencer::MAX_TRACKS;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -492,7 +518,11 @@ mod tests {
             Err(AudioError::QueueFull)
         ));
         assert!(matches!(
-            player.set_eq(EqSettings::default()),
+            player.set_master(StripSettings::NEUTRAL),
+            Err(AudioError::QueueFull)
+        ));
+        assert!(matches!(
+            player.set_track_strip(0, StripSettings::NEUTRAL),
             Err(AudioError::QueueFull)
         ));
         assert!(matches!(
@@ -587,21 +617,76 @@ mod tests {
     }
 
     #[test]
-    fn the_equalizer_command_changes_the_sound() -> TestResult {
-        let strokes = |settings: Option<EqSettings>| -> Result<Vec<f32>, Box<dyn Error>> {
+    fn the_master_command_changes_the_sound() -> TestResult {
+        let strokes = |settings: Option<StripSettings>| -> Result<Vec<f32>, Box<dyn Error>> {
             let (mut callback, mut player) = wired()?;
             if let Some(settings) = settings {
-                player.set_eq(settings)?;
+                player.set_master(settings)?;
             }
             player.set_arrangement(arrangement()?)?;
             player.play()?;
             Ok(render(&mut callback, 512))
         };
-        let flat = strokes(None)?;
-        let boosted = strokes(Some(EqSettings::new(12.0, -12.0, 12.0)))?;
-        let still_flat = strokes(Some(EqSettings::default()))?;
-        assert_ne!(flat, boosted);
-        assert_eq!(flat, still_flat);
+        let plain = strokes(None)?;
+        let boosted = strokes(Some(StripSettings::new(
+            1.0,
+            EqSettings::new(12.0, -12.0, 12.0),
+        )))?;
+        let neutral = strokes(Some(StripSettings::NEUTRAL))?;
+        assert_ne!(plain, boosted);
+        assert_eq!(plain, neutral);
+
+        // A volume alone changes it too.
+        let quiet = strokes(Some(StripSettings::new(0.5, EqSettings::FLAT)))?;
+        assert_ne!(plain, quiet);
+        Ok(())
+    }
+
+    #[test]
+    fn a_settled_master_gain_scales_every_sample() -> TestResult {
+        let run = |gain: Option<f32>| -> Result<Vec<f32>, Box<dyn Error>> {
+            let (mut callback, mut player) = wired()?;
+            let track = Track {
+                instrument: Instrument::Kick,
+                cell: "X".parse::<Cell>()?,
+                step: StepDuration::QUARTER,
+            };
+            let long: Vec<f32> = (0..20_000_u16)
+                .map(|index| f32::from(index % 100) / 200.0)
+                .collect();
+            player.set_arrangement(Arrangement::from_tracks([(track, Arc::from(long))]))?;
+            if let Some(gain) = gain {
+                player.set_master(StripSettings::new(gain, EqSettings::FLAT))?;
+            }
+            player.play()?;
+            Ok(render(&mut callback, 5_000))
+        };
+        let plain = run(None)?;
+        let quiet = run(Some(0.5))?;
+        // After the slide (240 frames, two samples each), every sample is exactly half.
+        for (index, (a, b)) in plain.iter().zip(&quiet).enumerate().skip(2 * 300) {
+            assert_eq!(b.to_bits(), (a * 0.5).to_bits(), "sample {index}");
+        }
+        assert!(plain.iter().skip(600).any(|sample| *sample > 0.1));
+        Ok(())
+    }
+
+    #[test]
+    fn the_track_command_changes_only_that_track_without_a_new_arrangement() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(arrangement()?)?;
+        player.play()?;
+        let before = render(&mut callback, 2);
+        assert!(before.first().is_some_and(|sample| *sample > 0.1));
+
+        player.set_track_strip(0, StripSettings::new(0.0, EqSettings::FLAT))?;
+        // A track that does not exist is ignored.
+        player.set_track_strip(MAX_TRACKS + 3, StripSettings::new(0.0, EqSettings::FLAT))?;
+        // The kick sounds on every beat: half a second at 120 bpm. After the
+        // slide it is silent.
+        render(&mut callback, 24_000 - 2);
+        let silent = render(&mut callback, 64);
+        assert!(silent.iter().all(|sample| *sample == 0.0));
         Ok(())
     }
 
@@ -661,7 +746,7 @@ mod tests {
 
     /// A busy pattern must render far inside the time the device allows per
     /// buffer, or the sound would drop out. Runs the same path as the device
-    /// callback: sequencer, then a non-flat equalizer.
+    /// callback: sequencer with every track strip active, then an active master strip.
     #[test]
     fn a_busy_buffer_renders_well_inside_its_deadline() -> TestResult {
         let (mut callback, mut player) = wired()?;
@@ -684,9 +769,16 @@ mod tests {
                 Arc::from(tail)
             })
             .collect();
-        player.set_arrangement(Arrangement::new(Pattern { tracks }, sounds)?)?;
+        // Every track and the master have a volume and a tone setting.
+        let strips = (0..16_u8)
+            .map(|index| {
+                StripSettings::new(0.9, EqSettings::new(3.0, f32::from(index) - 8.0, -4.0))
+            })
+            .collect();
+        let arrangement = Arrangement::new(Pattern { tracks }, sounds)?.with_strips(strips);
+        player.set_arrangement(arrangement)?;
         player.set_tempo(Tempo::new(300)?)?;
-        player.set_eq(EqSettings::new(6.0, -4.0, 8.0))?;
+        player.set_master(StripSettings::new(0.8, EqSettings::new(6.0, -4.0, 8.0)))?;
         player.play()?;
 
         let mut out = vec![0.0_f32; BUFFER_FRAMES * 2];

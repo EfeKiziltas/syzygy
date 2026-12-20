@@ -6,14 +6,14 @@
 use drumapp_audio::{MAX_TRACKS, VARIANTS, variant_name};
 use drumapp_engine::{Instrument, Step, StepDuration};
 use eframe::egui::{
-    self, Align, Align2, ComboBox, DragValue, FontId, Layout, Pos2, Rect, RichText, Role,
+    self, Align, Align2, Color32, ComboBox, DragValue, FontId, Layout, Pos2, Rect, RichText, Role,
     ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, TextStyle, Theme, WidgetInfo,
 };
 
 use crate::theme;
 use drumapp::model::{
-    EqChoice, MAX_CELL_LEN, Model, Position, SoundChoice, StepChoice, TrackRow, playhead_step,
-    step_beats,
+    EqChoice, MAX_CELL_LEN, Model, Position, SoundChoice, StepChoice, StripChoice, TrackRow,
+    playhead_step, step_beats,
 };
 
 /// Width of one beat on screen. Step squares are sized from this, so tracks line up in time.
@@ -26,6 +26,17 @@ const MIN_WIDTH_FOR_SYMBOL: f32 = 16.0;
 const STEP_GAP: f32 = 2.0;
 /// The top bar puts everything on one line when its cards are at least this wide.
 const WIDE_TOP_BAR: f32 = 900.0;
+/// The master card puts everything on one line when it is at least this wide.
+const WIDE_MASTER_CARD: f32 = 910.0;
+/// The width a track row keeps free at its right edge for the volume slider,
+/// the equalizer button and the remove button.
+const ROW_TOOLS_WIDTH: f32 = ROW_VOLUME_SLOT + ROW_EQ_BUTTON_WIDTH + theme::CONTROL_HEIGHT + 16.0;
+/// The room for a track's volume slider and the number beside it.
+const ROW_VOLUME_SLOT: f32 = 124.0;
+/// The width of the button that opens a track's equalizer.
+const ROW_EQ_BUTTON_WIDTH: f32 = 44.0;
+/// The width of a track's compact volume slider.
+const ROW_VOLUME_WIDTH: f32 = 56.0;
 /// The tempo range of the tempo control; the same as the engine's.
 const BPM_RANGE: std::ops::RangeInclusive<u16> = 20..=400;
 
@@ -99,8 +110,6 @@ pub struct Readouts<'a> {
 pub struct TopBarOutput {
     /// The Play/Stop button was clicked.
     pub play_clicked: bool,
-    /// The equalizer's Reset button was clicked.
-    pub reset_eq: bool,
     /// A file button was clicked.
     pub file_action: Option<FileAction>,
 }
@@ -113,7 +122,7 @@ pub struct TopBarOutput {
 pub fn top_bar(
     ui: &mut egui::Ui,
     bpm: &mut u16,
-    eq: &mut EqChoice,
+    master: &mut StripChoice,
     beat: Option<f64>,
     readouts: Readouts<'_>,
     audio_notice: Option<&str>,
@@ -131,7 +140,7 @@ pub fn top_bar(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = theme::GRID;
             let (play_clicked, file_action) = transport_card(ui, theme, bpm, beat, readouts);
-            let reset_eq = equalizer_card(ui, theme, eq);
+            master_card(ui, theme, master);
             if let Some(notice) = audio_notice {
                 chip(ui, theme, true, notice);
             }
@@ -142,7 +151,6 @@ pub fn top_bar(
             ui.add_space(theme::GRID);
             TopBarOutput {
                 play_clicked,
-                reset_eq,
                 file_action,
             }
         })
@@ -292,42 +300,94 @@ fn play_button(ui: &mut egui::Ui, theme: Theme, playing: bool) -> bool {
     response.clicked()
 }
 
-/// The equalizer card: three sliders in whole decibels and a reset button.
+/// The master card: the master volume and equalizer, drawn like a track's.
 ///
-/// Returns whether Reset was clicked. `eq` is a copy for the sliders to edit;
-/// the app hands it to the model, which keeps it in range.
-fn equalizer_card(ui: &mut egui::Ui, theme: Theme, eq: &mut EqChoice) -> bool {
+/// On a narrow window the volume and the equalizer take a line each.
+fn master_card(ui: &mut egui::Ui, theme: Theme, master: &mut StripChoice) {
     glass_card(ui, theme, |ui| {
-        // Slider handles must hide the rail behind them, so they get opaque fills.
-        let [rest, hovered, pressed] = theme::slider_fills(theme);
-        let widgets = &mut ui.visuals_mut().widgets;
-        widgets.inactive.bg_fill = rest;
-        widgets.hovered.bg_fill = hovered;
-        widgets.active.bg_fill = pressed;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Equalizer").strong());
-            for (label, name, value) in [
-                ("Low", "Equalizer low", &mut eq.low),
-                ("Mid", "Equalizer mid", &mut eq.mid),
-                ("High", "Equalizer high", &mut eq.high),
-            ] {
-                ui.label(RichText::new(label).weak());
-                ui.add(
-                    egui::Slider::new(value, EqChoice::RANGE)
-                        .suffix(" dB")
-                        .integer()
-                        .handle_shape(egui::style::HandleShape::Circle),
-                )
-                .accessible_name(name);
-            }
-            let reset_button = ui
-                .add_enabled(!eq.is_flat(), egui::Button::new("Reset"))
-                .accessible_name("Reset equalizer");
-            // The model does the resetting, like every other change.
-            reset_button.clicked()
-        })
-        .inner
-    })
+        if ui.available_width() >= WIDE_MASTER_CARD {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Master").strong());
+                channel_strip(ui, theme, master, "Master", None, StripPart::Both);
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Master").strong());
+                channel_strip(ui, theme, master, "Master", None, StripPart::Volume);
+            });
+            ui.horizontal(|ui| {
+                channel_strip(ui, theme, master, "Master", None, StripPart::Equalizer);
+            });
+        }
+    });
+}
+
+/// Which controls of a channel strip [`channel_strip`] draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StripPart {
+    /// Just the volume slider.
+    Volume,
+    /// The three equalizer sliders and the reset button.
+    Equalizer,
+    /// Both, one after the other.
+    Both,
+}
+
+/// Draws the controls of one channel strip, for the master and for every track alike.
+///
+/// The sliders edit `strip` directly; their ranges keep it valid. `scope` says
+/// whose strip it is ("Master", "Track 3") and names the controls for screen
+/// readers. `accent` colours the filled part of the sliders; `None` keeps the
+/// theme's colour. Volume is in percent and the bands in whole decibels.
+fn channel_strip(
+    ui: &mut egui::Ui,
+    theme: Theme,
+    strip: &mut StripChoice,
+    scope: &str,
+    accent: Option<Color32>,
+    part: StripPart,
+) {
+    // Slider handles must hide the rail behind them, so they get opaque fills.
+    let [rest, hovered, pressed] = theme::slider_fills(theme);
+    let visuals = ui.visuals_mut();
+    visuals.widgets.inactive.bg_fill = rest;
+    visuals.widgets.hovered.bg_fill = hovered;
+    visuals.widgets.active.bg_fill = pressed;
+    if let Some(accent) = accent {
+        visuals.selection.bg_fill = accent;
+    }
+    if part != StripPart::Equalizer {
+        ui.add(
+            egui::Slider::new(&mut strip.volume, StripChoice::VOLUME_RANGE)
+                .suffix("%")
+                .trailing_fill(true)
+                .handle_shape(egui::style::HandleShape::Circle),
+        )
+        .on_hover_text("Volume")
+        .accessible_name(format!("{scope} volume"));
+    }
+    if part != StripPart::Volume {
+        for (label, name, value) in [
+            ("Low", "low", &mut strip.eq.low),
+            ("Mid", "mid", &mut strip.eq.mid),
+            ("High", "high", &mut strip.eq.high),
+        ] {
+            ui.label(RichText::new(label).weak());
+            ui.add(
+                egui::Slider::new(value, EqChoice::RANGE)
+                    .suffix(" dB")
+                    .integer()
+                    .handle_shape(egui::style::HandleShape::Circle),
+            )
+            .accessible_name(format!("{scope} equalizer {name}"));
+        }
+        let clear = ui
+            .add_enabled(!strip.eq.is_flat(), egui::Button::new("Reset"))
+            .accessible_name(format!("Reset {} equalizer", scope.to_lowercase()));
+        if clear.clicked() {
+            strip.reset_eq();
+        }
+    }
 }
 
 /// Draws one row per track plus the "Add track" button.
@@ -403,14 +463,18 @@ fn row_ui(
     let mut edit = None;
     let mut wants_file = false;
     let theme = theme::theme_of(ui);
+    let accent = theme::instrument_accent(row.instrument, theme);
     glass_card(ui, theme, |ui| {
         ui.spacing_mut().item_spacing.y = theme::GRID;
-        // The remove button sits at the card's right edge, on the first line,
-        // and the controls wrap in the room that is left, so neither can end up
-        // alone on a line of its own.
+        let eq_open_id = ui.make_persistent_id(("equalizer open", index));
+        let eq_open = ui
+            .data(|data| data.get_temp::<bool>(eq_open_id))
+            .unwrap_or(false);
+        // The volume, equalizer and remove buttons sit at the card's right
+        // edge, on the first line, and the controls wrap in the room that is
+        // left, so none of them can end up alone on a line of its own.
         ui.horizontal_top(|ui| {
-            let remove_width = theme::CONTROL_HEIGHT + ui.spacing().item_spacing.x;
-            let controls_width = (ui.available_width() - remove_width).max(0.0);
+            let controls_width = (ui.available_width() - ROW_TOOLS_WIDTH).max(0.0);
             ui.allocate_ui_with_layout(
                 egui::vec2(controls_width, 0.0),
                 Layout::left_to_right(Align::Center).with_main_wrap(true),
@@ -444,8 +508,34 @@ fn row_ui(
                     response.accessible_name(format!("Track {} notation", index + 1));
                 },
             );
-            // Push the button to the card's right edge, so it lines up from row to row.
-            ui.add_space((ui.available_width() - theme::CONTROL_HEIGHT).max(0.0));
+            // Push the tools to the card's right edge, so they line up from row to row.
+            ui.add_space((ui.available_width() - ROW_TOOLS_WIDTH).max(0.0));
+            // The volume gets a slot of its own, so the buttons after it do not
+            // move when the number beside the slider gets longer or shorter.
+            let slot = egui::vec2(ROW_VOLUME_SLOT, theme::CONTROL_HEIGHT);
+            ui.allocate_ui_with_layout(slot, Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().slider_width = ROW_VOLUME_WIDTH;
+                let scope = format!("Track {}", index + 1);
+                let part = StripPart::Volume;
+                channel_strip(ui, theme, &mut row.strip, &scope, Some(accent), part);
+            });
+            // Something set behind the closed section is shown in bold.
+            let label = RichText::new("EQ");
+            let label = if row.strip.eq.is_flat() {
+                label
+            } else {
+                label.strong()
+            };
+            let toggle = ui
+                .add_sized(
+                    [ROW_EQ_BUTTON_WIDTH, theme::CONTROL_HEIGHT],
+                    egui::Button::selectable(eq_open, label).frame_when_inactive(true),
+                )
+                .on_hover_text("Show the equalizer")
+                .accessible_name(format!("Track {} equalizer", index + 1));
+            if toggle.clicked() {
+                ui.data_mut(|data| data.insert_temp(eq_open_id, !eq_open));
+            }
             let remove = ui
                 .add(
                     egui::Button::new("×")
@@ -457,6 +547,19 @@ fn row_ui(
                 edit = Some(RowEdit::Remove);
             }
         });
+        if eq_open {
+            ui.horizontal_wrapped(|ui| {
+                let scope = format!("Track {}", index + 1);
+                channel_strip(
+                    ui,
+                    theme,
+                    &mut row.strip,
+                    &scope,
+                    Some(accent),
+                    StripPart::Equalizer,
+                );
+            });
+        }
         if let Some(error) = &row.notation_error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }

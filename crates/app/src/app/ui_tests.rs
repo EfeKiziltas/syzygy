@@ -81,25 +81,113 @@ fn the_tempo_control_changes_the_tempo() {
 }
 
 #[test]
-fn the_equalizer_sliders_change_the_bands() {
+fn the_master_equalizer_sliders_change_the_bands() {
     let mut harness = dark();
     harness
-        .get_by_label("Equalizer low")
+        .get_by_label("Master equalizer low")
         .set_value_accesskit(6.0);
     harness
-        .get_by_label("Equalizer mid")
+        .get_by_label("Master equalizer mid")
         .set_value_accesskit(-3.0);
     harness
-        .get_by_label("Equalizer high")
+        .get_by_label("Master equalizer high")
         .set_value_accesskit(12.0);
     harness.run();
-    let eq = harness.state().model.eq;
+    let eq = harness.state().model.master.eq;
     assert_eq!((eq.low, eq.mid, eq.high), (6, -3, 12));
-    assert!(harness.state().eq_dirty);
+    assert!(harness.state().master_dirty);
     // Reset is only enabled while something is changed, and puts everything back.
-    harness.get_by_label("Reset equalizer").click();
+    harness.get_by_label("Reset master equalizer").click();
     harness.run();
-    assert!(harness.state().model.eq.is_flat());
+    assert!(harness.state().model.master.eq.is_flat());
+}
+
+#[test]
+fn the_master_volume_slider_changes_the_volume() {
+    let mut harness = dark();
+    harness
+        .get_by_label("Master volume")
+        .set_value_accesskit(40.0);
+    harness.run();
+    assert_eq!(harness.state().model.master.volume, 40);
+    assert!(harness.state().master_dirty);
+    // The slider does not go past its ends.
+    harness
+        .get_by_label("Master volume")
+        .set_value_accesskit(400.0);
+    harness.run();
+    assert_eq!(harness.state().model.master.volume, 100);
+}
+
+#[test]
+fn every_track_has_a_volume_slider() -> TestResult {
+    let mut harness = dark();
+    for track in 1..=4 {
+        harness.get_by_label(&format!("Track {track} volume"));
+    }
+    harness
+        .get_by_label("Track 2 volume")
+        .set_value_accesskit(35.0);
+    harness.run();
+    assert_eq!(row(&harness, 1)?.strip.volume, 35);
+    // Only that track, and only its strip, is marked.
+    assert_eq!(harness.state().strips_dirty, {
+        let mut expected = [false; MAX_TRACKS];
+        if let Some(flag) = expected.get_mut(1) {
+            *flag = true;
+        }
+        expected
+    });
+    assert_eq!(row(&harness, 0)?.strip.volume, 100);
+    Ok(())
+}
+
+#[test]
+fn a_tracks_equalizer_is_folded_away_until_it_is_opened() -> TestResult {
+    let mut harness = dark();
+    assert!(harness.query_by_label("Track 1 equalizer low").is_none());
+    harness.get_by_label("Track 1 equalizer").click();
+    harness.run();
+    // Open for that track only.
+    harness.get_by_label("Track 1 equalizer low");
+    assert!(harness.query_by_label("Track 2 equalizer low").is_none());
+
+    harness
+        .get_by_label("Track 1 equalizer low")
+        .set_value_accesskit(-6.0);
+    harness
+        .get_by_label("Track 1 equalizer mid")
+        .set_value_accesskit(3.0);
+    harness
+        .get_by_label("Track 1 equalizer high")
+        .set_value_accesskit(9.0);
+    harness.run();
+    let eq = row(&harness, 0)?.strip.eq;
+    assert_eq!((eq.low, eq.mid, eq.high), (-6, 3, 9));
+    assert!(
+        harness
+            .state()
+            .strips_dirty
+            .first()
+            .copied()
+            .unwrap_or(false)
+    );
+    assert!(row(&harness, 1)?.strip.eq.is_flat());
+
+    harness.get_by_label("Reset track 1 equalizer").click();
+    harness.run();
+    assert!(row(&harness, 0)?.strip.eq.is_flat());
+
+    // Closing it again hides the sliders but keeps the setting.
+    harness
+        .get_by_label("Track 1 equalizer low")
+        .set_value_accesskit(2.0);
+    harness.run();
+    harness.get_by_label("Track 1 equalizer").click();
+    harness.run();
+    assert!(harness.query_by_label("Track 1 equalizer low").is_none());
+    assert_eq!(row(&harness, 0)?.strip.eq.low, 2);
+    Ok(())
 }
 
 #[test]

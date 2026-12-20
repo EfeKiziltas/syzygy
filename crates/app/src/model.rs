@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::files::display_name;
-use drumapp_audio::{EqSettings, MAX_TRACKS, VARIANTS, variant_name};
+use drumapp_audio::{EqSettings, MAX_TRACKS, StripSettings, VARIANTS, variant_name};
 use drumapp_engine::{Beats, Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
 
 /// The longest cell a track can have when it is resized with the buttons.
@@ -133,6 +133,8 @@ pub struct TrackRow {
     pub own_bpm: Option<u16>,
     /// The sound this track plays.
     pub sound: SoundChoice,
+    /// This track's volume and equalizer.
+    pub strip: StripChoice,
 }
 
 impl TrackRow {
@@ -148,6 +150,7 @@ impl TrackRow {
             notation_error: None,
             own_bpm: None,
             sound: SoundChoice::default(),
+            strip: StripChoice::default(),
         })
     }
 
@@ -257,6 +260,73 @@ impl EqChoice {
     }
 }
 
+/// One channel strip as the user sets it: a volume and an equalizer.
+///
+/// Every track has one and so does the master output. The volume is a whole
+/// number from 0 to 100 on a slider; [`StripChoice::to_settings`] turns it
+/// into the audio side's linear gain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StripChoice {
+    /// The volume in percent of the slider, `0..=100`.
+    pub volume: u8,
+    /// The three-band equalizer.
+    pub eq: EqChoice,
+}
+
+impl StripChoice {
+    /// The slider's full volume, which leaves the level as it is.
+    pub const MAX_VOLUME: u8 = 100;
+
+    /// The allowed volumes, for sliders and for checking files.
+    pub const VOLUME_RANGE: std::ops::RangeInclusive<u8> = 0..=Self::MAX_VOLUME;
+
+    /// A strip with its volume clamped into [`StripChoice::VOLUME_RANGE`].
+    #[must_use]
+    pub fn new(volume: u8, eq: EqChoice) -> Self {
+        Self {
+            volume: volume.min(Self::MAX_VOLUME),
+            eq,
+        }
+    }
+
+    /// Sets the equalizer bands in decibels, each clamped to `-12..=12`.
+    pub fn set_eq(&mut self, low: i8, mid: i8, high: i8) {
+        self.eq = EqChoice::new(low, mid, high);
+    }
+
+    /// Makes the equalizer flat again.
+    pub fn reset_eq(&mut self) {
+        self.eq = EqChoice::default();
+    }
+
+    /// Whether the strip leaves the sound alone: full volume and a flat equalizer.
+    #[must_use]
+    pub const fn is_neutral(self) -> bool {
+        self.volume == Self::MAX_VOLUME && self.eq.is_flat()
+    }
+
+    /// The settings the audio side understands.
+    ///
+    /// The gain is the square of the slider position, so the lower half of the
+    /// slider is gentler than a straight line would be. Full volume is
+    /// exactly 1, which keeps the sound bit for bit as it was.
+    #[must_use]
+    pub fn to_settings(self) -> StripSettings {
+        let position = f32::from(self.volume.min(Self::MAX_VOLUME)) / f32::from(Self::MAX_VOLUME);
+        StripSettings::new(position * position, self.eq.to_settings())
+    }
+}
+
+impl Default for StripChoice {
+    /// Full volume and a flat equalizer.
+    fn default() -> Self {
+        Self {
+            volume: Self::MAX_VOLUME,
+            eq: EqChoice::default(),
+        }
+    }
+}
+
 /// Everything the user can edit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
@@ -264,8 +334,8 @@ pub struct Model {
     pub rows: Vec<TrackRow>,
     /// The tempo in beats per minute.
     pub bpm: u16,
-    /// The master equalizer.
-    pub eq: EqChoice,
+    /// The master volume and equalizer, applied to the whole mix.
+    pub master: StripChoice,
 }
 
 impl Default for Model {
@@ -285,7 +355,7 @@ impl Default for Model {
         Self {
             rows,
             bpm: DEFAULT_BPM,
-            eq: EqChoice::default(),
+            master: StripChoice::default(),
         }
     }
 }
@@ -300,16 +370,6 @@ impl Model {
         Pattern {
             tracks: self.rows.iter().map(|row| row.to_track(self.bpm)).collect(),
         }
-    }
-
-    /// Sets the equalizer bands in decibels, each clamped to `-12..=12`.
-    pub fn set_eq(&mut self, low: i8, mid: i8, high: i8) {
-        self.eq = EqChoice::new(low, mid, high);
-    }
-
-    /// Makes the equalizer flat again.
-    pub fn reset_eq(&mut self) {
-        self.eq = EqChoice::default();
     }
 
     /// Appends a track, unless there are already [`MAX_TRACKS`] of them.
@@ -1018,7 +1078,7 @@ mod tests {
         let model = Model {
             rows,
             bpm: DEFAULT_BPM,
-            eq: EqChoice::default(),
+            master: StripChoice::default(),
         };
         realignment_text(&model.pattern())
     }
@@ -1120,7 +1180,7 @@ mod tests {
         let mut model = Model {
             rows,
             bpm: 100,
-            eq: EqChoice::default(),
+            master: StripChoice::default(),
         };
         assert_eq!(
             realignment_text(&model.pattern()),
@@ -1230,19 +1290,23 @@ mod tests {
     }
 
     #[test]
-    fn the_equalizer_starts_flat() {
-        assert!(Model::default().eq.is_flat());
-        assert!(Model::default().eq.to_settings().is_flat());
+    fn every_strip_starts_neutral() {
+        let model = Model::default();
+        assert!(model.master.is_neutral());
+        assert!(model.master.eq.is_flat());
+        assert!(model.master.to_settings().is_neutral());
+        assert!(model.rows.iter().all(|row| row.strip.is_neutral()));
+        assert!(model.rows.iter().all(|row| row.strip.volume == 100));
     }
 
     #[test]
     fn eq_values_are_clamped() {
-        let mut model = Model::default();
-        model.set_eq(100, -100, 5);
-        assert_eq!(model.eq, EqChoice::new(12, -12, 5));
-        assert_eq!((model.eq.low, model.eq.mid, model.eq.high), (12, -12, 5));
-        model.set_eq(i8::MIN, i8::MAX, 0);
-        assert_eq!(model.eq, EqChoice::new(-12, 12, 0));
+        let mut strip = StripChoice::default();
+        strip.set_eq(100, -100, 5);
+        assert_eq!(strip.eq, EqChoice::new(12, -12, 5));
+        assert_eq!((strip.eq.low, strip.eq.mid, strip.eq.high), (12, -12, 5));
+        strip.set_eq(i8::MIN, i8::MAX, 0);
+        assert_eq!(strip.eq, EqChoice::new(-12, 12, 0));
     }
 
     #[test]
@@ -1257,12 +1321,14 @@ mod tests {
 
     #[test]
     fn reset_eq_makes_it_flat() {
-        let mut model = Model::default();
-        model.set_eq(3, -4, 5);
-        assert!(!model.eq.is_flat());
-        model.reset_eq();
-        assert!(model.eq.is_flat());
-        assert_eq!(model.eq, EqChoice::default());
+        let mut strip = StripChoice::default();
+        strip.set_eq(3, -4, 5);
+        assert!(!strip.eq.is_flat());
+        assert!(!strip.is_neutral());
+        strip.reset_eq();
+        assert!(strip.eq.is_flat());
+        assert_eq!(strip.eq, EqChoice::default());
+        assert!(strip.is_neutral());
     }
 
     #[test]
@@ -1271,6 +1337,47 @@ mod tests {
         assert_eq!(settings, EqSettings::new(-12.0, 0.0, 7.0));
         assert!(!settings.is_flat());
         assert!(!EqChoice::new(0, 1, 0).is_flat());
+    }
+
+    #[test]
+    fn full_volume_is_exactly_one_and_the_rest_is_a_square() {
+        assert_eq!(
+            StripChoice::default().to_settings().gain().to_bits(),
+            1.0_f32.to_bits()
+        );
+        assert_eq!(
+            StripChoice::new(0, EqChoice::default())
+                .to_settings()
+                .gain()
+                .to_bits(),
+            0.0_f32.to_bits()
+        );
+        let half = StripChoice::new(50, EqChoice::default()).to_settings();
+        assert_eq!(half.gain().to_bits(), 0.25_f32.to_bits());
+        // Past the top is held at the top, in the constructor and in the conversion.
+        assert_eq!(StripChoice::new(250, EqChoice::default()).volume, 100);
+        let unchecked = StripChoice {
+            volume: 250,
+            eq: EqChoice::default(),
+        };
+        assert_eq!(unchecked.to_settings().gain().to_bits(), 1.0_f32.to_bits());
+        // The volume rises with the slider, and the equalizer travels along.
+        let gains: Vec<f32> = (0..=100)
+            .map(|volume| {
+                StripChoice::new(volume, EqChoice::default())
+                    .to_settings()
+                    .gain()
+            })
+            .collect();
+        assert!(gains.is_sorted_by(|a, b| a < b));
+        let shaped = StripChoice::new(80, EqChoice::new(1, 2, 3)).to_settings();
+        assert_eq!(shaped.eq(), EqSettings::new(1.0, 2.0, 3.0));
+    }
+
+    #[test]
+    fn a_neutral_strip_is_full_volume_and_flat() {
+        assert!(!StripChoice::new(99, EqChoice::default()).is_neutral());
+        assert!(!StripChoice::new(100, EqChoice::new(0, 0, 1)).is_neutral());
     }
 
     fn assert_seconds(actual: Option<f64>, expected: f64) -> Result<(), Box<dyn Error>> {
@@ -1356,14 +1463,17 @@ mod tests {
         SetSound(usize, usize),
         SetNotation(usize, String),
         SetBpm(u16),
-        SetEq(i8, i8, i8),
-        ResetEq,
+        SetEq(Option<usize>, i8, i8, i8),
+        ResetEq(Option<usize>),
+        SetVolume(Option<usize>, u8),
         SetStep(usize, u64, u64),
     }
 
     fn operation() -> impl Strategy<Value = Operation> {
         use proptest::prelude::{Just, any, prop_oneof};
         let row = 0_usize..20;
+        // `None` is the master strip.
+        let strip = proptest::option::of(row.clone());
         prop_oneof![
             Just(Operation::AddRow),
             row.clone().prop_map(Operation::RemoveRow),
@@ -1379,10 +1489,20 @@ mod tests {
             )
                 .prop_map(|(r, t)| Operation::SetNotation(r, t)),
             (20_u16..=400).prop_map(Operation::SetBpm),
-            (any::<i8>(), any::<i8>(), any::<i8>()).prop_map(|(a, b, c)| Operation::SetEq(a, b, c)),
-            Just(Operation::ResetEq),
+            (strip.clone(), any::<i8>(), any::<i8>(), any::<i8>())
+                .prop_map(|(s, a, b, c)| Operation::SetEq(s, a, b, c)),
+            strip.clone().prop_map(Operation::ResetEq),
+            (strip, any::<u8>()).prop_map(|(s, v)| Operation::SetVolume(s, v)),
             (row, 0_u64..40, 0_u64..40).prop_map(|(r, a, b)| Operation::SetStep(r, a, b)),
         ]
+    }
+
+    /// The master strip for `None`, else that row's strip, if the row exists.
+    fn strip_of(model: &mut Model, row: Option<usize>) -> Option<&mut StripChoice> {
+        match row {
+            None => Some(&mut model.master),
+            Some(row) => model.rows.get_mut(row).map(|row| &mut row.strip),
+        }
     }
 
     fn apply(model: &mut Model, operation: &Operation) {
@@ -1398,8 +1518,21 @@ mod tests {
             }
             Operation::SetNotation(row, text) => model.set_notation(*row, text),
             Operation::SetBpm(bpm) => model.bpm = *bpm,
-            Operation::SetEq(low, mid, high) => model.set_eq(*low, *mid, *high),
-            Operation::ResetEq => model.reset_eq(),
+            Operation::SetEq(strip, low, mid, high) => {
+                if let Some(strip) = strip_of(model, *strip) {
+                    strip.set_eq(*low, *mid, *high);
+                }
+            }
+            Operation::ResetEq(strip) => {
+                if let Some(strip) = strip_of(model, *strip) {
+                    strip.reset_eq();
+                }
+            }
+            Operation::SetVolume(strip, volume) => {
+                if let Some(strip) = strip_of(model, *strip) {
+                    *strip = StripChoice::new(*volume, strip.eq);
+                }
+            }
             Operation::SetStep(row, strokes, beats) => {
                 if let Some(row) = model.rows.get_mut(*row) {
                     row.step = StepChoice::Tuplet {
@@ -1423,9 +1556,13 @@ mod tests {
             for operation in &operations {
                 apply(&mut model, operation);
                 prop_assert!(model.rows.len() <= MAX_TRACKS);
-                prop_assert!(EqChoice::RANGE.contains(&model.eq.low));
-                prop_assert!(EqChoice::RANGE.contains(&model.eq.mid));
-                prop_assert!(EqChoice::RANGE.contains(&model.eq.high));
+                let strips = model.rows.iter().map(|row| row.strip).chain([model.master]);
+                for strip in strips {
+                    prop_assert!(StripChoice::VOLUME_RANGE.contains(&strip.volume));
+                    prop_assert!(EqChoice::RANGE.contains(&strip.eq.low));
+                    prop_assert!(EqChoice::RANGE.contains(&strip.eq.mid));
+                    prop_assert!(EqChoice::RANGE.contains(&strip.eq.high));
+                }
                 for row in &model.rows {
                     prop_assert!((1..=MAX_CELL_LEN).contains(&row.cell.len().get()));
                     if row.notation_error.is_none() {

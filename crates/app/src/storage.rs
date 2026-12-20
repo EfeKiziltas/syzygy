@@ -9,13 +9,16 @@
 //!   "version": 1,
 //!   "bpm": 100,
 //!   "eq": { "low": 0, "mid": 0, "high": 0 },
+//!   "volume": 100,
 //!   "tracks": [
 //!     {
 //!       "instrument": "kick",
 //!       "cell": "X...",
 //!       "step": "sixteenth",
 //!       "own_bpm": null,
-//!       "sound": { "builtin": 0 }
+//!       "sound": { "builtin": 0 },
+//!       "volume": 100,
+//!       "eq": { "low": 0, "mid": 0, "high": 0 }
 //!     }
 //!   ]
 //! }
@@ -26,7 +29,9 @@
 //! no `"sound"` and get `{ "builtin": 0 }`, so they still load.
 //!
 //! The optional `"eq"` holds the master equalizer in whole decibels, each from
-//! -12 to 12. Files without it load with a flat equalizer.
+//! -12 to 12, and the optional `"volume"` the master volume from 0 to 100.
+//! A track has the same two optional fields for its own channel strip. Files
+//! without them load with a flat equalizer and full volume.
 
 use std::path::{Path, PathBuf};
 
@@ -36,7 +41,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use drumapp::files::{ReadError, read_limited};
-use drumapp::model::{EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, TrackRow};
+use drumapp::model::{
+    EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, StripChoice, TrackRow,
+};
 
 /// The only file format version this app can read and write.
 const FORMAT_VERSION: u32 = 1;
@@ -79,7 +86,15 @@ struct FileDto {
     /// Left out in files from before the equalizer existed.
     #[serde(default)]
     eq: EqDto,
+    /// The master volume; left out in files from before volumes existed.
+    #[serde(default = "full_volume")]
+    volume: i64,
     tracks: Vec<TrackDto>,
+}
+
+/// The volume of a file that has none: full.
+fn full_volume() -> i64 {
+    i64::from(StripChoice::MAX_VOLUME)
 }
 
 /// The equalizer in the file: whole decibels per band.
@@ -126,6 +141,26 @@ fn eq_choice(eq: EqDto) -> Result<EqChoice, String> {
     })
 }
 
+/// Checks the volume and equalizer from the file and turns them into the model's choice.
+///
+/// `owner` says whose strip it is, for the message: "master" or "track".
+fn strip_choice(owner: &str, volume: i64, eq: EqDto) -> Result<StripChoice, String> {
+    let volume = u8::try_from(volume)
+        .ok()
+        .filter(|volume| StripChoice::VOLUME_RANGE.contains(volume))
+        .ok_or_else(|| {
+            format!(
+                "{owner} volume {volume} is not between {} and {}",
+                StripChoice::VOLUME_RANGE.start(),
+                StripChoice::VOLUME_RANGE.end()
+            )
+        })?;
+    Ok(StripChoice {
+        volume,
+        eq: eq_choice(eq)?,
+    })
+}
+
 /// One track in the file.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,6 +174,12 @@ struct TrackDto {
     /// Left out in files from before sounds existed.
     #[serde(default)]
     sound: SoundDto,
+    /// Left out in files from before track volumes existed.
+    #[serde(default = "full_volume")]
+    volume: i64,
+    /// Left out in files from before track equalizers existed.
+    #[serde(default)]
+    eq: EqDto,
 }
 
 /// A track's sound in the file: `{ "builtin": 1 }` or `{ "file": "/a/b.wav" }`.
@@ -275,6 +316,7 @@ fn row_from_dto(dto: &TrackDto) -> Result<TrackRow, String> {
         .ok_or("the cell could not be read")?;
     row.own_bpm = dto.own_bpm;
     row.sound = sound_choice(&dto.sound)?;
+    row.strip = strip_choice("track", dto.volume, dto.eq)?;
     Ok(row)
 }
 
@@ -288,7 +330,8 @@ pub fn to_json(model: &Model) -> Result<String, StorageError> {
     let file = FileDto {
         version: FORMAT_VERSION,
         bpm: model.bpm,
-        eq: model.eq.into(),
+        eq: model.master.eq.into(),
+        volume: i64::from(model.master.volume),
         tracks: model
             .rows
             .iter()
@@ -299,6 +342,8 @@ pub fn to_json(model: &Model) -> Result<String, StorageError> {
                 step: row.step.into(),
                 own_bpm: row.own_bpm,
                 sound: (&row.sound).into(),
+                volume: i64::from(row.strip.volume),
+                eq: row.strip.eq.into(),
             })
             .collect(),
     };
@@ -314,7 +359,7 @@ pub fn to_json(model: &Model) -> Result<String, StorageError> {
 /// Returns [`StorageError::Json`] for text that is not a pattern file,
 /// [`StorageError::UnsupportedVersion`] for a version other than 1, and
 /// [`StorageError::Invalid`] (naming the track, counted from 1) for a tempo,
-/// equalizer band outside -12 to 12 dB, track count, cell, tuplet or built-in sound number that is out of range.
+/// equalizer band outside -12 to 12 dB, volume outside 0 to 100, track count, cell, tuplet or built-in sound number that is out of range.
 pub fn from_json(text: &str) -> Result<Model, StorageError> {
     /// Just the version, so a newer file is reported as such instead of as unknown fields.
     #[derive(Deserialize)]
@@ -334,7 +379,7 @@ pub fn from_json(text: &str) -> Result<Model, StorageError> {
             BPM_RANGE.end()
         )));
     }
-    let eq = eq_choice(file.eq).map_err(StorageError::Invalid)?;
+    let master = strip_choice("master", file.volume, file.eq).map_err(StorageError::Invalid)?;
     if file.tracks.len() > MAX_TRACKS {
         return Err(StorageError::Invalid(format!(
             "there are more than {MAX_TRACKS} tracks"
@@ -352,7 +397,7 @@ pub fn from_json(text: &str) -> Result<Model, StorageError> {
     Ok(Model {
         rows,
         bpm: file.bpm,
-        eq,
+        master,
     })
 }
 
@@ -424,10 +469,11 @@ mod tests {
         .ok_or("bad notation")?;
         bell.own_bpm = Some(133);
         bell.sound = SoundChoice::Custom(PathBuf::from("/sounds/bell.wav"));
+        bell.strip = StripChoice::new(25, EqChoice::new(2, -5, 12));
         Ok(Model {
             rows: vec![kick, bell],
             bpm: 90,
-            eq: EqChoice::new(-3, 0, 6),
+            master: StripChoice::new(70, EqChoice::new(-3, 0, 6)),
         })
     }
 
@@ -455,6 +501,7 @@ mod tests {
     "mid": 0,
     "high": 6
   },
+  "volume": 70,
   "tracks": [
     {
       "instrument": "kick",
@@ -463,6 +510,12 @@ mod tests {
       "own_bpm": null,
       "sound": {
         "builtin": 0
+      },
+      "volume": 100,
+      "eq": {
+        "low": 0,
+        "mid": 0,
+        "high": 0
       }
     },
     {
@@ -477,6 +530,12 @@ mod tests {
       "own_bpm": 133,
       "sound": {
         "file": "/sounds/bell.wav"
+      },
+      "volume": 25,
+      "eq": {
+        "low": 2,
+        "mid": -5,
+        "high": 12
       }
     }
   ]
@@ -656,7 +715,7 @@ mod tests {
     fn unknown_fields_and_malformed_json_are_refused() {
         let extra = file_with(
             100,
-            r#"{ "instrument": "kick", "cell": "X", "step": "eighth", "volume": 3 }"#,
+            r#"{ "instrument": "kick", "cell": "X", "step": "eighth", "pitch": 3 }"#,
         );
         assert!(matches!(from_json(&extra), Err(StorageError::Json(_))));
         assert!(matches!(
@@ -738,14 +797,14 @@ mod tests {
     fn a_file_without_an_equalizer_is_flat() -> Result<(), Box<dyn Error>> {
         let text = file_with(100, &track("X", r#""eighth""#, "null"));
         assert!(!text.contains("eq"));
-        assert!(from_json(&text)?.eq.is_flat());
+        assert!(from_json(&text)?.master.eq.is_flat());
         Ok(())
     }
 
     #[test]
     fn a_partial_equalizer_fills_in_flat_bands() -> Result<(), Box<dyn Error>> {
         let text = r#"{ "version": 1, "bpm": 100, "eq": { "mid": 4 }, "tracks": [] }"#;
-        assert_eq!(from_json(text)?.eq, EqChoice::new(0, 4, 0));
+        assert_eq!(from_json(text)?.master.eq, EqChoice::new(0, 4, 0));
         Ok(())
     }
 
@@ -756,7 +815,10 @@ mod tests {
                 r#"{{ "version": 1, "bpm": 100, "eq": {{ "low": {low}, "mid": 0, "high": {high} }}, "tracks": [] }}"#
             )
         };
-        assert_eq!(from_json(&with(-12, 12))?.eq, EqChoice::new(-12, 0, 12));
+        assert_eq!(
+            from_json(&with(-12, 12))?.master.eq,
+            EqChoice::new(-12, 0, 12)
+        );
         for text in [
             with(13, 0),
             with(0, -13),
@@ -769,12 +831,83 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_file_from_before_volumes_loads_at_full_volume_and_flat() -> Result<(), Box<dyn Error>> {
+        // The format as it was when only the master had an equalizer.
+        let text = r#"{
+  "version": 1,
+  "bpm": 90,
+  "eq": { "low": -3, "mid": 0, "high": 6 },
+  "tracks": [
+    {
+      "instrument": "kick",
+      "cell": "X...",
+      "step": "sixteenth",
+      "own_bpm": null,
+      "sound": { "builtin": 1 }
+    }
+  ]
+}"#;
+        let model = from_json(text)?;
+        assert_eq!(model.master, StripChoice::new(100, EqChoice::new(-3, 0, 6)));
+        let row = model.rows.first().ok_or("no track")?;
+        assert_eq!(row.strip, StripChoice::default());
+        assert!(row.strip.is_neutral());
+        assert_eq!(row.sound, SoundChoice::Builtin(1));
+        Ok(())
+    }
+
+    #[test]
+    fn volumes_and_track_equalizers_load_and_are_checked() -> Result<(), Box<dyn Error>> {
+        let track = |extra: &str| {
+            format!(r#"{{ "instrument": "kick", "cell": "X", "step": "eighth", {extra} }}"#)
+        };
+        let with_track = |extra: &str| {
+            format!(
+                r#"{{ "version": 1, "bpm": 100, "tracks": [{}] }}"#,
+                track(extra)
+            )
+        };
+        let model = from_json(&with_track(r#""volume": 0, "eq": { "high": -12 }"#))?;
+        let strip = model.rows.first().ok_or("no track")?.strip;
+        assert_eq!(strip, StripChoice::new(0, EqChoice::new(0, 0, -12)));
+
+        for (text, wanted) in [
+            (with_track(r#""volume": 101"#), "track 1: track volume 101"),
+            (with_track(r#""volume": -1"#), "track volume -1"),
+            (
+                with_track(r#""volume": 3000000000"#),
+                "track volume 3000000000",
+            ),
+            (
+                with_track(r#""eq": { "mid": 13 }"#),
+                "track 1: equalizer mid 13",
+            ),
+            (
+                r#"{ "version": 1, "bpm": 100, "volume": 101, "tracks": [] }"#.to_owned(),
+                "master volume 101 is not between 0 and 100",
+            ),
+            (
+                r#"{ "version": 1, "bpm": 100, "volume": -5, "tracks": [] }"#.to_owned(),
+                "master volume -5",
+            ),
+        ] {
+            let message = invalid_message(&text)?;
+            assert!(message.contains(wanted), "{message}");
+        }
+        let full = r#"{ "version": 1, "bpm": 100, "volume": 100, "tracks": [] }"#;
+        assert_eq!(from_json(full)?.master.volume, 100);
+        Ok(())
+    }
+
     /// What every model that `from_json` hands out must satisfy.
     fn assert_valid(model: &Model) -> Result<(), proptest::test_runner::TestCaseError> {
         use proptest::prop_assert;
         prop_assert!(BPM_RANGE.contains(&model.bpm));
         prop_assert!(model.rows.len() <= MAX_TRACKS);
+        prop_assert!(StripChoice::VOLUME_RANGE.contains(&model.master.volume));
         for row in &model.rows {
+            prop_assert!(StripChoice::VOLUME_RANGE.contains(&row.strip.volume));
             prop_assert!(row.cell.len().get() <= MAX_CELL_LEN);
             prop_assert!(row.own_bpm.is_none_or(|bpm| BPM_RANGE.contains(&bpm)));
             if let SoundChoice::Builtin(variant) = row.sound {
@@ -802,6 +935,14 @@ mod tests {
         assert!(fail(Ok(1)).is_ok());
     }
 
+    /// A random valid channel strip.
+    fn any_strip() -> impl proptest::strategy::Strategy<Value = StripChoice> {
+        use proptest::prelude::Strategy;
+        (0_u8..=100, -12_i8..=12, -12_i8..=12, -12_i8..=12).prop_map(|(volume, low, mid, high)| {
+            StripChoice::new(volume, EqChoice::new(low, mid, high))
+        })
+    }
+
     /// A random valid row.
     fn any_row() -> impl proptest::strategy::Strategy<Value = TrackRow> {
         use proptest::prelude::{Just, Strategy, prop_oneof};
@@ -823,14 +964,19 @@ mod tests {
             step,
             proptest::option::of(20_u16..=400),
             sound,
+            any_strip(),
         )
-            .prop_filter_map("a valid row", |(instrument, cell, step, own_bpm, sound)| {
-                let mut row =
-                    TrackRow::from_notation(*Instrument::ALL.get(instrument)?, &cell, step)?;
-                row.own_bpm = own_bpm;
-                row.sound = sound;
-                Some(row)
-            })
+            .prop_filter_map(
+                "a valid row",
+                |(instrument, cell, step, own_bpm, sound, strip)| {
+                    let mut row =
+                        TrackRow::from_notation(*Instrument::ALL.get(instrument)?, &cell, step)?;
+                    row.own_bpm = own_bpm;
+                    row.sound = sound;
+                    row.strip = strip;
+                    Some(row)
+                },
+            )
     }
 
     proptest::proptest! {
@@ -839,9 +985,9 @@ mod tests {
         fn every_valid_model_round_trips(
             rows in proptest::collection::vec(any_row(), 0..=MAX_TRACKS),
             bpm in 20_u16..=400,
-            eq in (-12_i8..=12, -12_i8..=12, -12_i8..=12),
+            master in any_strip(),
         ) {
-            let model = Model { rows, bpm, eq: EqChoice::new(eq.0, eq.1, eq.2) };
+            let model = Model { rows, bpm, master };
             let text = to_json(&model)?;
             proptest::prop_assert_eq!(from_json(&text)?, model);
         }

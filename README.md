@@ -35,8 +35,9 @@ cargo run --release
   uses a file of your own (up to 10 seconds).
 - **Own tempo**: tick it to give a track its own BPM, so it drifts against
   the others. Changing the master tempo does not disturb it.
-- **Equalizer**: low, mid and high bands of ±12 dB on the master output. It is
-  also applied to WAV export.
+- **Volume and equalizer**: every track has a volume slider and, behind its
+  "EQ" button, low, mid and high bands of ±12 dB. The master card has the same
+  controls for the whole mix. Both are also applied to WAV export.
 - **Realignment**: the top bar shows after how many beats every track is back
   at its first step together.
 - **Open / Save as**: patterns are stored as readable JSON.
@@ -70,13 +71,33 @@ four-track pattern:
 
 | State | CPU | Memory footprint |
 |---|---|---|
-| Idle | 0.1% | 38 MB |
-| Playing | 1.9% | 116 MB |
+| Idle | 0.1% | 40–60 MB |
+| Playing | 2–3.5% | 70–270 MB |
+
+The ranges are what repeated runs of the same build gave; the memory while
+playing is mostly graphics memory that macOS holds while frames are presented,
+and it varies from run to run.
 
 The window is only redrawn when something visible changes: while playing, at
-the next moment a playhead square or the beat readout moves on. The extra
-memory while playing is graphics memory held while frames are presented.
-Rendering one second of audio for 16 tracks takes about 0.13 ms.
+the next moment a playhead square or the beat readout moves on. Rendering one
+second of audio takes about 0.13 ms for 16 tracks, and about 2.2 ms when all
+16 tracks also use their volume and equalizer.
+
+### Latency
+
+The app asks the audio device for a 256-frame buffer (5.3 ms at 48 kHz) and
+falls back to the device's default if that is refused. The measured output
+latency is shown in the top bar (7.6 ms on the built-in output of the test
+machine), and the playhead is delayed by it so it matches what is heard.
+Bluetooth output adds its own delay, typically 100 ms or more.
+
+Two tests guard this: one fails if rendering a worst-case buffer takes more
+than a quarter of its deadline, and a hardware test (not run in CI) fails if
+the reported output latency exceeds 20 ms:
+
+```bash
+cargo test -p drumapp -- --ignored real_output
+```
 
 ```bash
 cargo bench --workspace

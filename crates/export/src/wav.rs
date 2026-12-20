@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use drumapp_audio::{Arrangement, EqSettings, Equalizer, Sequencer};
+use drumapp_audio::{Arrangement, ChannelStrip, Sequencer, StripSettings};
 use drumapp_engine::{Beats, Tempo, frame_at};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use num_traits::ToPrimitive;
@@ -26,7 +26,7 @@ fn to_pcm(sample: f32) -> i16 {
 /// Renders `frames` frames in fixed-size chunks and appends them to the WAV writer.
 fn render_into(
     sequencer: &mut Sequencer,
-    equalizer: &mut Equalizer,
+    master: &mut ChannelStrip,
     writer: &mut WavWriter<&mut Cursor<Vec<u8>>>,
     frames: u64,
 ) -> Result<(), ExportError> {
@@ -38,7 +38,7 @@ fn render_into(
         let chunk = buffer.get_mut(..wanted).unwrap_or_default();
         sequencer.render(chunk);
         // The same place the live player applies it, so the file matches what is heard.
-        equalizer.process(chunk);
+        master.process(chunk);
         for sample in chunk.iter() {
             writer.write_sample(to_pcm(*sample))?;
         }
@@ -52,9 +52,11 @@ fn render_into(
 /// The audio comes from the same [`Sequencer`] that plays the pattern live,
 /// with the sounds the arrangement holds for each track. Those sounds must
 /// already be at `sample_rate`. After the span, scheduling stops and [`TAIL_SECONDS`] more
-/// are rendered so the last hits ring out. The master equalizer `eq` shapes the
-/// whole mix, tail included, as it does in live playback; [`EqSettings::FLAT`]
-/// leaves the audio exactly as the sequencer made it. The file therefore has
+/// are rendered so the last hits ring out. The volume and equalizer of each
+/// track come from the arrangement; the `master` strip then shapes the whole
+/// mix, tail included, as in live playback. All of them take effect from the
+/// first sample, with no fade-in, and [`StripSettings::NEUTRAL`] leaves the
+/// audio exactly as it was. The file therefore has
 /// `frame_at(span, tempo, sample_rate) + sample_rate * TAIL_SECONDS` samples.
 ///
 /// # Errors
@@ -68,7 +70,7 @@ pub fn wav_bytes(
     tempo: Tempo,
     span: Beats,
     sample_rate: u32,
-    eq: EqSettings,
+    master: StripSettings,
 ) -> Result<Vec<u8>, ExportError> {
     if arrangement.pattern().tracks.is_empty() {
         return Err(ExportError::EmptyPattern);
@@ -86,8 +88,8 @@ pub fn wav_bytes(
     let mut sequencer = Sequencer::new(sample_rate, tempo);
     let _ = sequencer.set_arrangement(arrangement.clone());
     sequencer.play();
-    let mut equalizer = Equalizer::new(sample_rate);
-    equalizer.set(eq);
+    let mut master_strip = ChannelStrip::new(sample_rate);
+    master_strip.snap(master);
 
     let spec = WavSpec {
         channels: 1,
@@ -98,9 +100,9 @@ pub fn wav_bytes(
     let mut bytes = Cursor::new(Vec::new());
     {
         let mut writer = WavWriter::new(&mut bytes, spec)?;
-        render_into(&mut sequencer, &mut equalizer, &mut writer, span_frames)?;
+        render_into(&mut sequencer, &mut master_strip, &mut writer, span_frames)?;
         sequencer.stop();
-        render_into(&mut sequencer, &mut equalizer, &mut writer, tail_frames)?;
+        render_into(&mut sequencer, &mut master_strip, &mut writer, tail_frames)?;
         writer.finalize()?;
     }
     Ok(bytes.into_inner())
@@ -109,7 +111,7 @@ pub fn wav_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use drumapp_audio::{Sound, synthesise};
+    use drumapp_audio::{EqSettings, Sound, synthesise};
     use drumapp_engine::{Instrument, Pattern, StepDuration, Track};
     use hound::WavReader;
     use std::error::Error;
@@ -136,11 +138,11 @@ mod tests {
         Ok(Arrangement::new(pattern, vec![sound])?)
     }
 
-    /// Four beats at 120 bpm with a flat equalizer: what most tests render.
+    /// Four beats at 120 bpm with a neutral master: what most tests render.
     fn four_beats(arrangement: &Arrangement) -> Result<Vec<u8>, Box<dyn Error>> {
         let tempo = Tempo::new(120)?;
         let span = Beats::from_integer(4);
-        let bytes = wav_bytes(arrangement, tempo, span, RATE, EqSettings::FLAT)?;
+        let bytes = wav_bytes(arrangement, tempo, span, RATE, StripSettings::NEUTRAL)?;
         Ok(bytes)
     }
 
@@ -164,7 +166,7 @@ mod tests {
     fn spec_and_length() -> TestResult {
         let tempo = Tempo::new(120)?;
         let span = Beats::from_integer(4);
-        let bytes = wav_bytes(&kick("X...")?, tempo, span, RATE, EqSettings::FLAT)?;
+        let bytes = wav_bytes(&kick("X...")?, tempo, span, RATE, StripSettings::NEUTRAL)?;
         let (spec, samples) = read(bytes)?;
         assert_eq!(spec.channels, 1);
         assert_eq!(spec.bits_per_sample, 16);
@@ -211,7 +213,7 @@ mod tests {
             Tempo::new(120)?,
             Beats::from_integer(4),
             RATE,
-            EqSettings::FLAT,
+            StripSettings::NEUTRAL,
         );
         assert!(matches!(result, Err(ExportError::EmptyPattern)));
         Ok(())
@@ -224,7 +226,7 @@ mod tests {
             Tempo::new(120)?,
             Beats::from_integer(4),
             0,
-            EqSettings::FLAT,
+            StripSettings::NEUTRAL,
         );
         assert!(matches!(result, Err(ExportError::InvalidSampleRate)));
         Ok(())
@@ -238,14 +240,14 @@ mod tests {
             Tempo::new(120)?,
             Beats::from_integer(4_000),
             8_000,
-            EqSettings::FLAT,
+            StripSettings::NEUTRAL,
         );
         assert!(matches!(result, Err(ExportError::TooLong)));
         Ok(())
     }
 
-    /// What the sequencer alone renders, with no equalizer in the path at all.
-    fn without_eq(
+    /// What the sequencer alone renders, with no strip in the path at all.
+    fn without_strips(
         arrangement: &Arrangement,
         tempo: Tempo,
         span: Beats,
@@ -263,29 +265,92 @@ mod tests {
     }
 
     #[test]
-    fn a_flat_equalizer_changes_nothing() -> TestResult {
-        let arrangement = kick("X.x.")?;
+    fn a_neutral_mix_changes_nothing() -> TestResult {
+        let arrangement = kick("X.x.")?.with_strips(vec![StripSettings::NEUTRAL]);
         let (tempo, span) = (Tempo::new(120)?, Beats::from_integer(4));
         let (_, rendered) = read(wav_bytes(
             &arrangement,
             tempo,
             span,
             RATE,
-            EqSettings::FLAT,
+            StripSettings::NEUTRAL,
         )?)?;
-        assert_eq!(rendered, without_eq(&arrangement, tempo, span)?);
+        assert_eq!(rendered, without_strips(&arrangement, tempo, span)?);
         Ok(())
     }
 
     #[test]
-    fn a_non_flat_equalizer_changes_the_audio() -> TestResult {
+    fn a_master_equalizer_changes_the_audio() -> TestResult {
         let arrangement = kick("X.x.")?;
         let (tempo, span) = (Tempo::new(120)?, Beats::from_integer(4));
-        let boosted = EqSettings::new(12.0, 0.0, -12.0);
+        let boosted = StripSettings::new(1.0, EqSettings::new(12.0, 0.0, -12.0));
         let (_, rendered) = read(wav_bytes(&arrangement, tempo, span, RATE, boosted)?)?;
-        let plain = without_eq(&arrangement, tempo, span)?;
+        let plain = without_strips(&arrangement, tempo, span)?;
         assert_eq!(rendered.len(), plain.len());
         assert_ne!(rendered, plain);
+        Ok(())
+    }
+
+    /// A flat 0.5 for 10 samples at an accent: 16 384 in 16 bits.
+    fn flat_hit() -> Result<Arrangement, Box<dyn Error>> {
+        with_sound("X...", Arc::from(vec![0.5; 10]))
+    }
+
+    #[test]
+    fn the_master_volume_applies_from_the_first_sample() -> TestResult {
+        let (tempo, span) = (Tempo::new(120)?, Beats::from_integer(4));
+        let half = StripSettings::new(0.5, EqSettings::FLAT);
+        let (_, samples) = read(wav_bytes(&flat_hit()?, tempo, span, RATE, half)?)?;
+        // No fade-in: the very first sample is already at half.
+        assert_eq!(samples.first(), Some(&8_192));
+        assert_eq!(samples.get(9), Some(&8_192));
+        assert_eq!(samples.get(10), Some(&0));
+        Ok(())
+    }
+
+    #[test]
+    fn a_track_volume_applies_from_the_first_sample_and_stacks_with_the_master() -> TestResult {
+        let (tempo, span) = (Tempo::new(120)?, Beats::from_integer(4));
+        let arrangement = flat_hit()?.with_strips(vec![StripSettings::new(0.5, EqSettings::FLAT)]);
+        let (_, alone) = read(wav_bytes(
+            &arrangement,
+            tempo,
+            span,
+            RATE,
+            StripSettings::NEUTRAL,
+        )?)?;
+        assert_eq!(alone.first(), Some(&8_192));
+        let half = StripSettings::new(0.5, EqSettings::FLAT);
+        let (_, both) = read(wav_bytes(&arrangement, tempo, span, RATE, half)?)?;
+        assert_eq!(both.first(), Some(&4_096));
+        Ok(())
+    }
+
+    #[test]
+    fn a_track_equalizer_changes_the_audio() -> TestResult {
+        let (tempo, span) = (Tempo::new(120)?, Beats::from_integer(4));
+        let arrangement = kick("X.x.")?;
+        let shaped = arrangement.clone().with_strips(vec![StripSettings::new(
+            1.0,
+            EqSettings::new(12.0, 0.0, 0.0),
+        )]);
+        let plain = read(wav_bytes(
+            &arrangement,
+            tempo,
+            span,
+            RATE,
+            StripSettings::NEUTRAL,
+        )?)?
+        .1;
+        let boosted = read(wav_bytes(
+            &shaped,
+            tempo,
+            span,
+            RATE,
+            StripSettings::NEUTRAL,
+        )?)?
+        .1;
+        assert_ne!(plain, boosted);
         Ok(())
     }
 }

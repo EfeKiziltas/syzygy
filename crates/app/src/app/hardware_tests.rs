@@ -2,7 +2,7 @@
 //! `cargo test` skips them, and this file is left out of the coverage
 //! measurement (see `COVERAGE.md`).
 
-use drumapp::model::{EqChoice, Model, Position, StepChoice, realignment_text};
+use drumapp::model::{EqChoice, Model, Position, StepChoice, StripChoice, realignment_text};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
@@ -92,14 +92,18 @@ fn snapshot_of(app: DrumApp, theme: egui::Theme, size: egui::Vec2, name: &str) {
 }
 
 /// An app in a busier state, to judge the design: a tuplet track, a track with
-/// its own tempo, a boosted equalizer, a status message and a notation error.
+/// its own tempo, a boosted master equalizer, a quieter track with its own
+/// equalizer, a status message and a notation error.
 fn busy_app() -> DrumApp {
     let mut app = silent();
     if let Some(row) = app.model.rows.get_mut(1) {
         row.step = StepChoice::DEFAULT_TUPLET;
     }
     app.model.set_own_bpm(2, Some(133));
-    app.model.set_eq(4, -3, 6);
+    app.model.master.set_eq(4, -3, 6);
+    if let Some(row) = app.model.rows.get_mut(1) {
+        row.strip = StripChoice::new(60, EqChoice::new(-4, 2, 5));
+    }
     app.model.set_notation(3, "X.x?");
     app.set_status(Ok("Saved groove.json".to_owned()));
     app
@@ -134,7 +138,7 @@ fn snapshot_playing(theme: egui::Theme, name: &str) {
         .with_theme(theme)
         .wgpu()
         .build_ui_state(
-            |ui, (model, eq): &mut (Model, EqChoice)| {
+            |ui, model: &mut Model| {
                 theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
                 let mut bpm = model.bpm;
                 let realignment = realignment_text(&model.pattern());
@@ -142,10 +146,18 @@ fn snapshot_playing(theme: egui::Theme, name: &str) {
                     realignment: &realignment,
                     latency: None,
                 };
-                ui::top_bar(ui, &mut bpm, eq, Some(1.3), readouts, None, None);
+                ui::top_bar(
+                    ui,
+                    &mut bpm,
+                    &mut model.master,
+                    Some(1.3),
+                    readouts,
+                    None,
+                    None,
+                );
                 ui::track_list(ui, model, Some(steady(1.3)));
             },
-            (Model::default(), EqChoice::default()),
+            Model::default(),
         );
     theme::install(&harness.ctx);
     harness.run();
@@ -164,6 +176,27 @@ fn snapshot_while_playing() {
 #[ignore = "needs a GPU and its pixels differ between machines"]
 fn snapshot_while_playing_light() {
     snapshot_playing(egui::Theme::Light, "playing_ui_light");
+}
+
+/// A track with its equalizer section open, in the dark theme; see
+/// [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_an_open_track_equalizer() {
+    let mut app = silent();
+    if let Some(row) = app.model.rows.get_mut(1) {
+        row.strip = StripChoice::new(60, EqChoice::new(-4, 2, 5));
+    }
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1000.0, 560.0))
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
+    theme::install(&harness.ctx);
+    harness.run();
+    harness.get_by_label("Track 2 equalizer").click();
+    harness.run();
+    harness.snapshot("open_equalizer_ui");
 }
 
 /// A busier state in the dark theme; see [`snapshot_of_the_default_ui`].

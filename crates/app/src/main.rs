@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use app::DrumApp;
-use drumapp_audio::{Arrangement, AudioError, EqSettings, Player};
+use drumapp_audio::{Arrangement, AudioError, Player, StripSettings};
 use drumapp_engine::Tempo;
 use host::{AudioOutput, FileRequest, Host};
 
@@ -35,8 +35,11 @@ impl AudioOutput for Player {
     fn set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), AudioError> {
         Self::set_arrangement(self, arrangement)
     }
-    fn set_eq(&mut self, settings: EqSettings) -> Result<(), AudioError> {
-        Self::set_eq(self, settings)
+    fn set_master(&mut self, settings: StripSettings) -> Result<(), AudioError> {
+        Self::set_master(self, settings)
+    }
+    fn set_track_strip(&mut self, track: usize, settings: StripSettings) -> Result<(), AudioError> {
+        Self::set_track_strip(self, track, settings)
     }
     fn position_beats(&self) -> f64 {
         Self::position_beats(self)

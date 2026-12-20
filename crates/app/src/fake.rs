@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use drumapp_audio::{Arrangement, AudioError, EqSettings};
+use drumapp_audio::{Arrangement, AudioError, StripSettings};
 use drumapp_engine::Tempo;
 
 use crate::host::{AudioOutput, FileRequest, Host};
@@ -20,7 +20,8 @@ pub enum Call {
     Stop,
     Tempo(u16),
     Arrangement(Arrangement),
-    Eq(EqSettings),
+    Master(StripSettings),
+    TrackStrip(usize, StripSettings),
 }
 
 impl Call {
@@ -115,8 +116,11 @@ impl AudioOutput for FakeOutput {
     fn set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), AudioError> {
         self.accept(Call::Arrangement(arrangement))
     }
-    fn set_eq(&mut self, settings: EqSettings) -> Result<(), AudioError> {
-        self.accept(Call::Eq(settings))
+    fn set_master(&mut self, settings: StripSettings) -> Result<(), AudioError> {
+        self.accept(Call::Master(settings))
+    }
+    fn set_track_strip(&mut self, track: usize, settings: StripSettings) -> Result<(), AudioError> {
+        self.accept(Call::TrackStrip(track, settings))
     }
     fn position_beats(&self) -> f64 {
         self.0.borrow().position

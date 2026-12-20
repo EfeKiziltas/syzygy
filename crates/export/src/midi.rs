@@ -193,6 +193,8 @@ fn track_notes(
 /// Track 0 holds the tempo and a 4/4 time signature. Each pattern track then
 /// gets one MIDI track, named after its instrument, with all notes on channel
 /// 10 (General MIDI drums). See [`ticks_per_beat`] for the timing resolution.
+/// Track and master volume and equalizer are not part of a MIDI file; only
+/// the WAV export applies them.
 ///
 /// # Errors
 ///

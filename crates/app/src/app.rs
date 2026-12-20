@@ -4,7 +4,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use drumapp_audio::{Arrangement, AudioError, Sound};
+use drumapp_audio::{Arrangement, AudioError, MAX_TRACKS, Sound};
 use drumapp_engine::{Beats, Pattern, Tempo};
 use drumapp_export::{ExportError, export_span, midi_bytes, wav_bytes};
 use eframe::egui;
@@ -15,7 +15,7 @@ use crate::theme;
 use crate::ui::{self, FileAction, Status};
 use drumapp::files::display_name;
 use drumapp::model::{
-    Model, Position, SoundChoice, latency_text, mixed_number, realignment_text,
+    Model, Position, SoundChoice, StripChoice, latency_text, mixed_number, realignment_text,
     seconds_until_visible_change, unit,
 };
 use drumapp::sound_library::SoundLibrary;
@@ -54,8 +54,12 @@ pub struct DrumApp {
     arrangement_dirty: bool,
     /// The audio thread has not yet been given the latest tempo.
     tempo_dirty: bool,
-    /// The audio thread has not yet been given the latest equalizer settings.
-    eq_dirty: bool,
+    /// The audio thread has not yet been given the latest master volume and equalizer.
+    master_dirty: bool,
+    /// Per track: the audio thread has not yet been given its latest volume and
+    /// equalizer. Only set by a change of the strip alone: a new arrangement
+    /// carries every strip, so sending one clears these.
+    strips_dirty: [bool; MAX_TRACKS],
     /// The result of the last open, save or export, for the top bar.
     status: Option<Status>,
     /// Until when the window keeps redrawing to see Play or Stop take effect.
@@ -82,7 +86,8 @@ impl DrumApp {
             library: SoundLibrary::new(),
             arrangement_dirty: true,
             tempo_dirty: true,
-            eq_dirty: true,
+            master_dirty: true,
+            strips_dirty: [false; MAX_TRACKS],
             status: None,
             settle_until: None,
         }
@@ -108,7 +113,8 @@ impl DrumApp {
         let pattern_before = self.model.pattern();
         let sounds_before = sound_choices(&self.model);
         let bpm_before = self.model.bpm;
-        let eq_before = self.model.eq;
+        let master_before = self.model.master;
+        let strips_before = strips_of(&self.model);
 
         // A lost output still says "playing", so it is ignored until replaced.
         let lost = self.output_lost();
@@ -137,13 +143,11 @@ impl DrumApp {
         let space_pressed = ui.input(|input| input.key_pressed(egui::Key::Space))
             && !ui.ctx().egui_wants_keyboard_input();
         let realignment = realignment_text(&pattern_before);
-        // The sliders edit a copy; the model gets it back through its own setter.
-        let mut eq = self.model.eq;
         let notice = self.audio_notice();
         let top_bar = ui::top_bar(
             ui,
             &mut self.model.bpm,
-            &mut eq,
+            &mut self.model.master,
             position.filter(|_| playing).map(|position| position.beats),
             ui::Readouts {
                 realignment: &realignment,
@@ -152,10 +156,6 @@ impl DrumApp {
             notice.as_deref(),
             self.status.as_ref(),
         );
-        self.model.set_eq(eq.low, eq.mid, eq.high);
-        if top_bar.reset_eq {
-            self.model.reset_eq();
-        }
         let wants_file = ui::track_list(ui, &mut self.model, position.filter(|_| playing));
 
         if top_bar.play_clicked || space_pressed {
@@ -173,7 +173,8 @@ impl DrumApp {
         self.arrangement_dirty |=
             self.model.pattern() != pattern_before || sound_choices(&self.model) != sounds_before;
         self.tempo_dirty |= self.model.bpm != bpm_before;
-        self.eq_dirty |= self.model.eq != eq_before;
+        self.master_dirty |= self.model.master != master_before;
+        self.mark_changed_strips(&strips_before);
         self.send_changes();
 
         self.schedule_repaint(ui.ctx(), now, playing, lost, position);
@@ -222,7 +223,19 @@ impl DrumApp {
             self.audio_error = None;
             self.arrangement_dirty = true;
             self.tempo_dirty = true;
-            self.eq_dirty = true;
+            self.master_dirty = true;
+        }
+    }
+
+    /// Marks every track whose strip differs from the one in `before`.
+    fn mark_changed_strips(&mut self, before: &[StripChoice]) {
+        let rows = self.model.rows.iter().enumerate();
+        for (index, row) in rows {
+            if before.get(index) != Some(&row.strip)
+                && let Some(dirty) = self.strips_dirty.get_mut(index)
+            {
+                *dirty = true;
+            }
         }
     }
 
@@ -330,7 +343,7 @@ impl DrumApp {
                 // The comparison in `show` cannot see a replaced model, so say so explicitly.
                 self.arrangement_dirty = true;
                 self.tempo_dirty = true;
-                self.eq_dirty = true;
+                self.master_dirty = true;
                 self.set_status(Ok(format!("Opened {}", file_name(path))));
             }
             Err(error) => {
@@ -359,7 +372,7 @@ impl DrumApp {
     /// A sound that cannot be loaded stops the export, so a file is never
     /// written with a sound the user did not choose.
     fn export_wav_to(&mut self, path: &Path) {
-        let eq = self.model.eq.to_settings();
+        let master = self.model.master.to_settings();
         let (arrangement, problems) = self.resolve_arrangement(EXPORT_SAMPLE_RATE);
         if let Some(problem) = problems.first() {
             let text = format!("Could not export {}: {problem}", file_name(path));
@@ -367,7 +380,7 @@ impl DrumApp {
             return;
         }
         self.export_to(path, |_, tempo, span| {
-            wav_bytes(&arrangement, tempo, span, EXPORT_SAMPLE_RATE, eq)
+            wav_bytes(&arrangement, tempo, span, EXPORT_SAMPLE_RATE, master)
         });
     }
 
@@ -458,7 +471,13 @@ impl DrumApp {
             .collect();
         // Sounds of tracks that were removed or changed are no longer needed.
         self.library.retain_used(&self.model.rows);
-        let arrangement = Arrangement::from_tracks(tracks);
+        let strips = self
+            .model
+            .rows
+            .iter()
+            .map(|row| row.strip.to_settings())
+            .collect();
+        let arrangement = Arrangement::from_tracks(tracks).with_strips(strips);
         // Tell the audio which tracks keep their own tempo, so a change of the
         // master tempo does not move them (the pattern holds their steps
         // converted for the current master tempo). Without a valid master
@@ -490,7 +509,7 @@ impl DrumApp {
         arrangement
     }
 
-    /// Gives the audio thread any pattern, sounds, tempo or equalizer it has not seen yet.
+    /// Gives the audio thread any pattern, sounds, tempo, volume or equalizer it has not seen yet.
     ///
     /// A flag is only cleared once the command was accepted, so a full queue
     /// just means trying again on the next frame. Nothing is sent to a lost
@@ -510,6 +529,10 @@ impl DrumApp {
         if let Some(arrangement) = arrangement {
             result = output.set_arrangement(arrangement);
             self.arrangement_dirty = result.is_err();
+            if result.is_ok() {
+                // The new arrangement carries every track's strip.
+                self.strips_dirty = [false; MAX_TRACKS];
+            }
         }
         if self.tempo_dirty && result.is_ok() {
             // The tempo control keeps the value in range, so this only fails
@@ -520,12 +543,33 @@ impl DrumApp {
             };
             self.tempo_dirty = result.is_err();
         }
-        if self.eq_dirty && result.is_ok() {
-            result = output.set_eq(self.model.eq.to_settings());
-            self.eq_dirty = result.is_err();
+        if self.master_dirty && result.is_ok() {
+            result = output.set_master(self.model.master.to_settings());
+            self.master_dirty = result.is_err();
+        }
+        if result.is_ok() {
+            result = self.send_track_strips(output.as_mut());
         }
         self.output = Some(output);
         self.report(result);
+    }
+
+    /// Gives `output` the strip of every track that changed on its own.
+    ///
+    /// Stops at the first refusal and keeps that track marked, so a full
+    /// queue just means trying again on the next frame.
+    fn send_track_strips(&mut self, output: &mut dyn AudioOutput) -> Result<(), AudioError> {
+        for (index, dirty) in self.strips_dirty.iter_mut().enumerate() {
+            if !*dirty {
+                continue;
+            }
+            // A track that is gone has nothing to send.
+            if let Some(row) = self.model.rows.get(index) {
+                output.set_track_strip(index, row.strip.to_settings())?;
+            }
+            *dirty = false;
+        }
+        Ok(())
     }
 
     /// Shows a real audio problem in the banner. A full queue is not one: it clears itself.
@@ -541,6 +585,11 @@ impl DrumApp {
 fn open_output(host: &mut dyn Host, bpm: u16) -> Result<Box<dyn AudioOutput>, String> {
     let tempo = Tempo::new(bpm).map_err(|error| error.to_string())?;
     host.open_audio(tempo)
+}
+
+/// Every row's strip, to notice when one changes.
+fn strips_of(model: &Model) -> Vec<StripChoice> {
+    model.rows.iter().map(|row| row.strip).collect()
 }
 
 /// Every row's sound choice, to notice when one changes.
@@ -571,7 +620,8 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use drumapp_audio::EqSettings;
+    use drumapp::model::StripChoice;
+    use drumapp_audio::{EqSettings, StripSettings};
     use drumapp_engine::Instrument;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
@@ -690,37 +740,38 @@ mod tests {
     }
 
     #[test]
-    fn the_equalizer_controls_exist() {
+    fn the_master_controls_exist() {
         let harness = harness();
-        harness.get_by_label("Equalizer low");
-        harness.get_by_label("Equalizer mid");
-        harness.get_by_label("Equalizer high");
-        harness.get_by_label("Reset equalizer");
+        harness.get_by_label("Master volume");
+        harness.get_by_label("Master equalizer low");
+        harness.get_by_label("Master equalizer mid");
+        harness.get_by_label("Master equalizer high");
+        harness.get_by_label("Reset master equalizer");
     }
 
     #[test]
-    fn changing_the_equalizer_in_the_window_marks_it_dirty() {
+    fn changing_the_master_in_the_window_marks_it_dirty() {
         let mut harness = harness();
-        harness.state_mut().model.set_eq(3, 0, -3);
+        harness.state_mut().model.master.set_eq(3, 0, -3);
         harness.run();
-        harness.state_mut().eq_dirty = false;
+        harness.state_mut().master_dirty = false;
         harness.run();
-        assert!(!harness.state().eq_dirty);
+        assert!(!harness.state().master_dirty);
         // The Reset button is a change made through the window.
-        harness.get_by_label("Reset equalizer").click();
+        harness.get_by_label("Reset master equalizer").click();
         harness.run();
-        assert!(harness.state().eq_dirty);
+        assert!(harness.state().master_dirty);
     }
 
     #[test]
-    fn the_reset_button_makes_the_equalizer_flat() {
+    fn the_reset_button_makes_the_master_equalizer_flat() {
         let mut harness = harness();
-        harness.state_mut().model.set_eq(3, 0, -3);
+        harness.state_mut().model.master.set_eq(3, 0, -3);
         harness.run();
-        harness.get_by_label("Reset equalizer").click();
+        harness.get_by_label("Reset master equalizer").click();
         harness.run();
-        assert!(harness.state().model.eq.is_flat());
-        assert!(harness.state().eq_dirty);
+        assert!(harness.state().model.master.eq.is_flat());
+        assert!(harness.state().master_dirty);
     }
 
     #[test]
@@ -782,7 +833,7 @@ mod tests {
         opener.tempo_dirty = false;
         opener.open_from(&path);
         assert_eq!(opener.model, saver.model);
-        assert!(opener.arrangement_dirty && opener.tempo_dirty && opener.eq_dirty);
+        assert!(opener.arrangement_dirty && opener.tempo_dirty && opener.master_dirty);
         assert_eq!(status_text(&opener)?, "Opened pattern.json");
         assert_eq!(opener.status.as_ref().map(|s| s.is_error), Some(false));
         Ok(())
@@ -825,19 +876,32 @@ mod tests {
     }
 
     #[test]
-    fn exporting_wav_applies_the_equalizer() -> Result<(), Box<dyn Error>> {
+    fn exporting_wav_applies_the_master_and_track_strips() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let flat = directory.path().join("flat.wav");
         let boosted = directory.path().join("boosted.wav");
         let mut app = quiet();
         app.export_wav_to(&flat);
-        app.model.set_eq(12, -12, 12);
+        app.model.master.set_eq(12, -12, 12);
         app.export_wav_to(&boosted);
         assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
         // Back to flat gives the first file again.
-        app.model.reset_eq();
+        app.model.master.reset_eq();
         app.export_wav_to(&boosted);
         assert_eq!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
+        // So do a master volume and a track's volume.
+        app.model.master.volume = 50;
+        app.export_wav_to(&boosted);
+        assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
+        app.model.master.volume = 100;
+        app.model.rows.first_mut().ok_or("no row")?.strip.volume = 50;
+        app.export_wav_to(&boosted);
+        assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
+        app.model.rows.first_mut().ok_or("no row")?.strip.reset_eq();
+        app.model.rows.first_mut().ok_or("no row")?.strip.eq.low = 12;
+        app.model.rows.first_mut().ok_or("no row")?.strip.volume = 100;
+        app.export_wav_to(&boosted);
+        assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
         Ok(())
     }
 
@@ -1108,7 +1172,7 @@ mod tests {
             Some(Call::Arrangement(arrangement)) if *arrangement.pattern() == expected
         ));
         assert_eq!(sent.get(1), Some(&Call::Tempo(100)));
-        assert_eq!(sent.get(2), Some(&Call::Eq(EqSettings::FLAT)));
+        assert_eq!(sent.get(2), Some(&Call::Master(StripSettings::NEUTRAL)));
         // The sounds are made at the output's rate (44.1 kHz here).
         let arrangements: Vec<&Arrangement> = sent.iter().filter_map(Call::arrangement).collect();
         assert_eq!(arrangements.len(), 1);
@@ -1153,14 +1217,110 @@ mod tests {
         ));
         output.borrow_mut().calls.clear();
 
-        // An equalizer change sends the settings.
-        harness.state_mut().model.set_eq(3, 0, -3);
-        harness.state_mut().eq_dirty = true;
+        // A master change sends the master settings.
+        harness.state_mut().model.master.set_eq(3, 0, -3);
+        harness.state_mut().master_dirty = true;
         harness.step();
         assert_eq!(
             calls(&output),
-            vec![Call::Eq(EqSettings::new(3.0, 0.0, -3.0))]
+            vec![Call::Master(StripSettings::new(
+                1.0,
+                EqSettings::new(3.0, 0.0, -3.0)
+            ))]
         );
+    }
+
+    #[test]
+    fn a_strip_change_sends_only_that_strip_not_an_arrangement() {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        output.borrow_mut().calls.clear();
+
+        // A drag on a track's volume slider.
+        harness
+            .get_by_label("Track 2 volume")
+            .set_value_accesskit(50.0);
+        harness.step();
+        harness.step();
+        let expected = StripSettings::new(0.25, EqSettings::FLAT);
+        assert_eq!(calls(&output), vec![Call::TrackStrip(1, expected)]);
+        assert!(harness.state().strips_dirty.iter().all(|dirty| !dirty));
+        output.borrow_mut().calls.clear();
+
+        // The master's volume and equalizer too.
+        harness
+            .get_by_label("Master volume")
+            .set_value_accesskit(0.0);
+        harness.step();
+        harness.step();
+        assert_eq!(
+            calls(&output),
+            vec![Call::Master(StripSettings::new(0.0, EqSettings::FLAT))]
+        );
+        output.borrow_mut().calls.clear();
+
+        // A track's equalizer, set from the folded-away section.
+        harness.get_by_label("Track 1 equalizer").click();
+        harness.run();
+        output.borrow_mut().calls.clear();
+        harness
+            .get_by_label("Track 1 equalizer high")
+            .set_value_accesskit(-4.0);
+        harness.step();
+        harness.step();
+        let shaped = StripSettings::new(1.0, EqSettings::new(0.0, 0.0, -4.0));
+        assert_eq!(calls(&output), vec![Call::TrackStrip(0, shaped)]);
+    }
+
+    #[test]
+    fn a_new_arrangement_carries_every_strip_and_clears_the_pending_ones()
+    -> Result<(), Box<dyn Error>> {
+        let (mut app, output, _host) = with_sound();
+        app.model.rows.get_mut(2).ok_or("no row")?.strip =
+            StripChoice::new(60, drumapp::model::EqChoice::new(1, 2, 3));
+        let expected = StripSettings::new(0.36, EqSettings::new(1.0, 2.0, 3.0));
+        app.mark_changed_strips(&[]);
+        assert!(app.strips_dirty.iter().any(|dirty| *dirty));
+        app.send_changes();
+        let sent = calls(&output);
+        let arrangement = sent
+            .first()
+            .and_then(Call::arrangement)
+            .ok_or("no arrangement")?;
+        assert_eq!(arrangement.strip(2), expected);
+        assert_eq!(arrangement.strip(0), StripSettings::NEUTRAL);
+        // The arrangement made the separate strip command unnecessary.
+        assert!(
+            sent.iter()
+                .all(|call| !matches!(call, Call::TrackStrip(..)))
+        );
+        assert!(app.strips_dirty.iter().all(|dirty| !dirty));
+        Ok(())
+    }
+
+    #[test]
+    fn a_strip_of_a_track_that_is_gone_is_dropped_and_a_refusal_is_retried()
+    -> Result<(), Box<dyn Error>> {
+        let (mut app, output, _host) = with_sound();
+        app.send_changes();
+        output.borrow_mut().calls.clear();
+        // A pending strip for a track that no longer exists sends nothing.
+        *app.strips_dirty.get_mut(10).ok_or("no slot")? = true;
+        app.send_changes();
+        assert_eq!(calls(&output).len(), 0);
+        assert!(app.strips_dirty.iter().all(|dirty| !dirty));
+
+        // A full queue keeps the strip pending for the next frame.
+        app.model.rows.first_mut().ok_or("no row")?.strip.volume = 10;
+        *app.strips_dirty.get_mut(0).ok_or("no slot")? = true;
+        output.borrow_mut().queue = Queue::Full(1);
+        app.send_changes();
+        assert!(app.strips_dirty.first().copied().unwrap_or(false));
+        app.send_changes();
+        assert_eq!(calls(&output).len(), 1);
+        assert!(app.strips_dirty.iter().all(|dirty| !dirty));
+        Ok(())
     }
 
     #[test]
@@ -1195,15 +1355,18 @@ mod tests {
         assert_eq!(calls(&output), vec![Call::Tempo(90)]);
         output.borrow_mut().calls.clear();
 
-        harness.state_mut().model.set_eq(1, 1, 1);
-        harness.state_mut().eq_dirty = true;
+        harness.state_mut().model.master.set_eq(1, 1, 1);
+        harness.state_mut().master_dirty = true;
         output.borrow_mut().queue = Queue::Full(1);
         harness.step();
-        assert!(harness.state().eq_dirty);
+        assert!(harness.state().master_dirty);
         harness.step();
         assert_eq!(
             calls(&output),
-            vec![Call::Eq(EqSettings::new(1.0, 1.0, 1.0))]
+            vec![Call::Master(StripSettings::new(
+                1.0,
+                EqSettings::new(1.0, 1.0, 1.0)
+            ))]
         );
     }
 
@@ -1448,7 +1611,7 @@ mod tests {
         assert_eq!(sent.len(), 3, "{sent:?}");
         assert!(matches!(sent.first(), Some(Call::Arrangement(_))));
         assert_eq!(sent.get(1), Some(&Call::Tempo(133)));
-        assert!(matches!(sent.get(2), Some(Call::Eq(_))));
+        assert!(matches!(sent.get(2), Some(Call::Master(_))));
         assert!(harness.state().audio_error.is_none());
         // It starts stopped.
         harness.get_by_label("Play");

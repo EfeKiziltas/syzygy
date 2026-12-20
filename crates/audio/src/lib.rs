@@ -10,8 +10,11 @@
 //! - An [`Arrangement`] is a pattern plus one sound per track.
 //! - [`Sequencer`] renders an arrangement into mono samples. It knows nothing
 //!   about devices.
-//! - [`Equalizer`] is a three-band tone control for the master output. Flat
-//!   settings leave the sound bit-for-bit untouched.
+//! - [`Equalizer`] is a three-band tone control. Flat settings leave the sound
+//!   bit-for-bit untouched.
+//! - A [`ChannelStrip`] is an equalizer plus a volume control. Every track has
+//!   one, set by [`StripSettings`] in its [`Arrangement`], and so does the
+//!   master output. A neutral strip leaves the sound bit-for-bit untouched.
 //! - [`Player`] connects a sequencer to the default output device and lets the
 //!   UI control it through a lock-free queue. The few lines that touch the
 //!   device itself are in one small file, so everything else is tested
@@ -23,6 +26,7 @@ mod device;
 mod eq;
 mod player;
 mod sequencer;
+mod strip;
 mod synth;
 
 pub use arrangement::{Arrangement, ArrangementError, Sound};
@@ -30,4 +34,5 @@ pub use decode::{MAX_SOUND_SECONDS, MAX_SOURCE_SAMPLE_RATE, SoundError, decode_w
 pub use eq::{EqSettings, Equalizer, MAX_GAIN_DB};
 pub use player::{AudioError, Player};
 pub use sequencer::{MAX_TRACKS, Sequencer};
+pub use strip::{ChannelStrip, StripSettings};
 pub use synth::{VARIANTS, gain, synthesise, variant_name};
