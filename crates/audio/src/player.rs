@@ -1,8 +1,9 @@
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
-use cpal::{ErrorKind, SampleFormat};
+use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize};
 use drumapp_engine::Tempo;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use thiserror::Error;
@@ -24,6 +25,29 @@ const COMMAND_CAPACITY: usize = 64;
 const RETIRED_CAPACITY: usize = COMMAND_CAPACITY;
 /// Frames rendered at a time; bigger device buffers are processed in chunks.
 const SCRATCH_FRAMES: usize = 4096;
+/// The device buffer size asked for, in frames: about 5 ms at 48 kHz.
+///
+/// The default of some devices is several times bigger, which delays every
+/// sound by that much.
+pub(crate) const REQUESTED_BUFFER_FRAMES: u32 = 256;
+/// Stored in [`Shared::latency_micros`] until the first callback reports.
+const LATENCY_UNKNOWN: u64 = u64::MAX;
+
+/// The buffer size to request from a device that supports `supported`.
+///
+/// [`REQUESTED_BUFFER_FRAMES`], moved into the supported range when it is
+/// known. When the range is not known the request is made as it is, and the
+/// caller falls back to the default size if the device refuses it. A range
+/// that contradicts itself is not trusted: the default size is used.
+pub(crate) fn requested_buffer_size(supported: &SupportedBufferSize) -> BufferSize {
+    match *supported {
+        SupportedBufferSize::Range { min, max } if min <= max => {
+            BufferSize::Fixed(REQUESTED_BUFFER_FRAMES.clamp(min, max))
+        }
+        SupportedBufferSize::Range { .. } => BufferSize::Default,
+        SupportedBufferSize::Unknown => BufferSize::Fixed(REQUESTED_BUFFER_FRAMES),
+    }
+}
 
 /// Reasons audio playback cannot start or a command cannot be sent.
 #[derive(Debug, Error)]
@@ -60,6 +84,8 @@ pub(crate) struct Shared {
     playing: AtomicBool,
     /// The audio system reported that the stream can no longer be used.
     failed: AtomicBool,
+    /// The output latency in microseconds, or [`LATENCY_UNKNOWN`].
+    latency_micros: AtomicU64,
 }
 
 impl Shared {
@@ -69,7 +95,16 @@ impl Shared {
             elapsed_bits: AtomicU64::new(0.0_f64.to_bits()),
             playing: AtomicBool::new(false),
             failed: AtomicBool::new(false),
+            latency_micros: AtomicU64::new(LATENCY_UNKNOWN),
         }
+    }
+
+    /// Publishes how long the sound being rendered will take to be heard.
+    fn record_latency(&self, latency: Duration) {
+        let micros = u64::try_from(latency.as_micros())
+            .unwrap_or(LATENCY_UNKNOWN - 1)
+            .min(LATENCY_UNKNOWN - 1);
+        self.latency_micros.store(micros, Ordering::Relaxed);
     }
 
     /// Called by the audio system's error callback, which is not the audio
@@ -105,7 +140,16 @@ pub(crate) struct Callback {
 }
 
 impl Callback {
-    /// Fills one device buffer of interleaved frames.
+    /// Fills one device buffer, and publishes `latency` (the time from now
+    /// until the first frame is heard) when the audio system knows it.
+    pub(crate) fn process_with_latency(&mut self, data: &mut [f32], latency: Option<Duration>) {
+        if let Some(latency) = latency {
+            self.shared.record_latency(latency);
+        }
+        self.process(data);
+    }
+
+    /// Fills one device buffer of interleaved frames, of any length.
     pub(crate) fn process(&mut self, data: &mut [f32]) {
         self.handle_commands();
         for chunk in data.chunks_mut(SCRATCH_FRAMES * self.channels) {
@@ -273,6 +317,16 @@ impl Player {
         self.shared.failed.load(Ordering::Relaxed)
     }
 
+    /// How long a sound takes from being rendered to being heard, as last
+    /// reported by the audio system, or `None` until it has reported.
+    #[must_use]
+    pub fn output_latency(&self) -> Option<Duration> {
+        match self.shared.latency_micros.load(Ordering::Relaxed) {
+            LATENCY_UNKNOWN => None,
+            micros => Some(Duration::from_micros(micros)),
+        }
+    }
+
     /// The sample rate of the output device, in Hz.
     #[must_use]
     pub const fn sample_rate(&self) -> u32 {
@@ -320,6 +374,7 @@ pub(crate) fn connect(sample_rate: u32, channels: usize, tempo: Tempo) -> (Callb
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::time::Instant;
 
     use drumapp_engine::{Cell, Instrument, Pattern, StepDuration, Track};
 
@@ -328,6 +383,12 @@ mod tests {
     type TestResult = Result<(), Box<dyn Error>>;
 
     const RATE: u32 = 48_000;
+    /// The buffer size the app asks the device for.
+    const BUFFER_FRAMES: usize = REQUESTED_BUFFER_FRAMES as usize;
+    /// The most of its deadline a buffer may take (median). A busy buffer takes
+    /// about 1% in a debug build and under coverage, so this leaves a margin of
+    /// twenty for a slow machine, and still catches a serious regression.
+    const MAX_SHARE_OF_DEADLINE: f64 = 0.25;
 
     /// A callback and the player that controls it, with no device in between.
     fn wired() -> Result<(Callback, Player), Box<dyn Error>> {
@@ -541,6 +602,113 @@ mod tests {
         let still_flat = strokes(Some(EqSettings::default()))?;
         assert_ne!(flat, boosted);
         assert_eq!(flat, still_flat);
+        Ok(())
+    }
+
+    #[test]
+    fn the_output_latency_is_unknown_until_reported_then_follows_the_callback() -> TestResult {
+        let (mut callback, player) = wired()?;
+        assert_eq!(player.output_latency(), None);
+        // A callback without timestamps leaves it unknown.
+        callback.process_with_latency(&mut [0.0; 64], None);
+        assert_eq!(player.output_latency(), None);
+        callback.process_with_latency(&mut [0.0; 64], Some(Duration::from_micros(5_300)));
+        assert_eq!(player.output_latency(), Some(Duration::from_micros(5_300)));
+        // A later callback without timestamps keeps the last value.
+        callback.process_with_latency(&mut [0.0; 64], None);
+        assert_eq!(player.output_latency(), Some(Duration::from_micros(5_300)));
+        callback.process_with_latency(&mut [0.0; 64], Some(Duration::ZERO));
+        assert_eq!(player.output_latency(), Some(Duration::ZERO));
+        // An absurd value is kept apart from "unknown".
+        callback.process_with_latency(&mut [0.0; 64], Some(Duration::MAX));
+        assert!(player.output_latency().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn the_buffer_request_stays_inside_what_the_device_supports() {
+        let range = |min, max| SupportedBufferSize::Range { min, max };
+        let fixed = BufferSize::Fixed;
+        assert_eq!(requested_buffer_size(&range(16, 4096)), fixed(256));
+        assert_eq!(requested_buffer_size(&range(512, 4096)), fixed(512));
+        assert_eq!(requested_buffer_size(&range(16, 128)), fixed(128));
+        assert_eq!(requested_buffer_size(&range(256, 256)), fixed(256));
+        assert_eq!(
+            requested_buffer_size(&SupportedBufferSize::Unknown),
+            fixed(256)
+        );
+        assert_eq!(requested_buffer_size(&range(512, 16)), BufferSize::Default);
+    }
+
+    #[test]
+    fn any_buffer_length_is_filled_without_changing_the_clock_rate() -> TestResult {
+        for frames in [1_usize, 7, 64, 255, 256, 257, 480, 1000] {
+            let (mut callback, mut player) = wired()?;
+            player.set_arrangement(arrangement()?)?;
+            player.play()?;
+            let mut out = vec![-9.0_f32; frames * 2];
+            callback.process(&mut out);
+            assert!(
+                out.iter()
+                    .all(|sample| sample.to_bits() != (-9.0_f32).to_bits()),
+                "{frames} frames"
+            );
+            let expected = f64::from(u32::try_from(frames)?) / f64::from(RATE) * 2.0;
+            assert!((player.position_beats() - expected).abs() < 1e-9);
+        }
+        Ok(())
+    }
+
+    /// A busy pattern must render far inside the time the device allows per
+    /// buffer, or the sound would drop out. Runs the same path as the device
+    /// callback: sequencer, then a non-flat equalizer.
+    #[test]
+    fn a_busy_buffer_renders_well_inside_its_deadline() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        // Sixteen tracks of dense sixteenths at 300 bpm, each with a one second tail.
+        let cell = "XxXxXxXx".parse::<Cell>()?;
+        let tracks = (0..16)
+            .map(|_| Track {
+                instrument: Instrument::Snare,
+                cell: cell.clone(),
+                step: StepDuration::SIXTEENTH,
+            })
+            .collect();
+        let sounds = (0..16)
+            .map(|index| {
+                let tail: Vec<f32> = (0..RATE)
+                    .map(|i| {
+                        f32::from(u16::try_from((i + index * 7) % 100).unwrap_or(0)) / 100.0 - 0.5
+                    })
+                    .collect();
+                Arc::from(tail)
+            })
+            .collect();
+        player.set_arrangement(Arrangement::new(Pattern { tracks }, sounds)?)?;
+        player.set_tempo(Tempo::new(300)?)?;
+        player.set_eq(EqSettings::new(6.0, -4.0, 8.0))?;
+        player.play()?;
+
+        let mut out = vec![0.0_f32; BUFFER_FRAMES * 2];
+        // Let the voices build up before timing.
+        for _ in 0..200 {
+            callback.process(&mut out);
+        }
+        let mut times = Vec::with_capacity(2000);
+        for _ in 0..2000 {
+            let start = Instant::now();
+            callback.process(&mut out);
+            times.push(start.elapsed());
+        }
+        assert!(out.iter().any(|sample| *sample != 0.0));
+        times.sort_unstable();
+        let median = times.get(times.len() / 2).copied().ok_or("no timings")?;
+        let deadline = Duration::from_secs(1) * REQUESTED_BUFFER_FRAMES / RATE;
+        eprintln!("median {median:?} of a {deadline:?} deadline");
+        assert!(
+            median < deadline.mul_f64(MAX_SHARE_OF_DEADLINE),
+            "median {median:?} of a {deadline:?} deadline"
+        );
         Ok(())
     }
 

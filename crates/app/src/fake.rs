@@ -56,6 +56,8 @@ pub struct OutputState {
     /// The device was lost.
     pub failed: bool,
     pub sample_rate: u32,
+    /// What the output reports as its latency; `None` is not known yet.
+    pub latency: Option<Duration>,
     pub queue: Queue,
 }
 
@@ -71,6 +73,7 @@ pub fn output() -> SharedOutput {
         elapsed: 0.0,
         failed: false,
         sample_rate: 44_100,
+        latency: None,
         queue: Queue::Open,
     }))
 }
@@ -126,6 +129,9 @@ impl AudioOutput for FakeOutput {
     }
     fn has_failed(&self) -> bool {
         self.0.borrow().failed
+    }
+    fn output_latency(&self) -> Option<Duration> {
+        self.0.borrow().latency
     }
     fn sample_rate(&self) -> u32 {
         self.0.borrow().sample_rate

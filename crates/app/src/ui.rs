@@ -85,6 +85,15 @@ pub struct Status {
     pub is_error: bool,
 }
 
+/// The small readouts in the transport card.
+#[derive(Debug, Clone, Copy)]
+pub struct Readouts<'a> {
+    /// How the pattern lines up again, in words.
+    pub realignment: &'a str,
+    /// The output latency, in words, once known.
+    pub latency: Option<&'a str>,
+}
+
 /// What the user did in the top bar during one frame.
 #[derive(Debug, Default)]
 pub struct TopBarOutput {
@@ -99,14 +108,14 @@ pub struct TopBarOutput {
 /// Draws the top bar and reports what was clicked.
 ///
 /// `beat` is the playback position while playing, `None` otherwise.
-/// `audio_notice` is a sentence about a problem with the sound, drawn as a
+/// `readouts` are the small texts next to the beat. `audio_notice` is a sentence about a problem with the sound, drawn as a
 /// warning chip.
 pub fn top_bar(
     ui: &mut egui::Ui,
     bpm: &mut u16,
     eq: &mut EqChoice,
     beat: Option<f64>,
-    realignment: &str,
+    readouts: Readouts<'_>,
     audio_notice: Option<&str>,
     status: Option<&Status>,
 ) -> TopBarOutput {
@@ -121,7 +130,7 @@ pub fn top_bar(
         }))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = theme::GRID;
-            let (play_clicked, file_action) = transport_card(ui, theme, bpm, beat, realignment);
+            let (play_clicked, file_action) = transport_card(ui, theme, bpm, beat, readouts);
             let reset_eq = equalizer_card(ui, theme, eq);
             if let Some(notice) = audio_notice {
                 chip(ui, theme, true, notice);
@@ -177,7 +186,7 @@ fn transport_card(
     theme: Theme,
     bpm: &mut u16,
     beat: Option<f64>,
-    realignment: &str,
+    readouts: Readouts<'_>,
 ) -> (bool, Option<FileAction>) {
     glass_card(ui, theme, |ui| {
         let wide = ui.available_width() >= WIDE_TOP_BAR;
@@ -193,7 +202,10 @@ fn transport_card(
                     // changed every tenth would force ten redraws per beat.
                     ui.label(RichText::new(format!("Beat {:.0}", position.floor() + 1.0)).strong());
                 }
-                ui.label(RichText::new(realignment).small().weak());
+                ui.label(RichText::new(readouts.realignment).small().weak());
+                if let Some(latency) = readouts.latency {
+                    ui.label(RichText::new(latency).small().weak());
+                }
                 if wide {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         file_action = file_buttons(ui, true);

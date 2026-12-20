@@ -52,6 +52,33 @@ fn plays_through_the_real_output() {
     );
 }
 
+/// The most output latency accepted from the real output, for a built-in or
+/// wired device. A Bluetooth output adds well over this, so it fails the test.
+const MAX_OUTPUT_LATENCY: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Plays for half a second and checks the output reports a small latency.
+///
+/// Ignored for the same reasons as [`plays_through_the_real_output`], and
+/// meant for the built-in speakers or wired headphones.
+#[test]
+#[ignore = "needs an audio output device and is audible"]
+fn reports_a_small_latency_through_the_real_output() {
+    let mut app = DrumApp::new(Box::new(NativeHost));
+    assert!(app.audio_error.is_none(), "{:?}", app.audio_error);
+    app.toggle_play();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let latency = app
+        .output
+        .as_ref()
+        .and_then(|output| output.output_latency());
+    println!("measured output latency: {latency:?} (limit {MAX_OUTPUT_LATENCY:?})");
+    assert!(latency.is_some(), "the output reported no latency");
+    assert!(
+        latency.is_some_and(|latency| latency <= MAX_OUTPUT_LATENCY),
+        "output latency {latency:?} is above {MAX_OUTPUT_LATENCY:?}"
+    );
+}
+
 /// Renders `app` in `theme` at `size` and compares it with `tests/snapshots/{name}.png`.
 fn snapshot_of(app: DrumApp, theme: egui::Theme, size: egui::Vec2, name: &str) {
     let mut harness = Harness::builder()
@@ -111,7 +138,11 @@ fn snapshot_playing(theme: egui::Theme, name: &str) {
                 theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
                 let mut bpm = model.bpm;
                 let realignment = realignment_text(&model.pattern());
-                ui::top_bar(ui, &mut bpm, eq, Some(1.3), &realignment, None, None);
+                let readouts = ui::Readouts {
+                    realignment: &realignment,
+                    latency: None,
+                };
+                ui::top_bar(ui, &mut bpm, eq, Some(1.3), readouts, None, None);
                 ui::track_list(ui, model, Some(steady(1.3)));
             },
             (Model::default(), EqChoice::default()),

@@ -15,7 +15,7 @@ mod ui;
 mod fake;
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use app::DrumApp;
 use drumapp_audio::{Arrangement, AudioError, EqSettings, Player};
@@ -49,6 +49,9 @@ impl AudioOutput for Player {
     }
     fn has_failed(&self) -> bool {
         Self::has_failed(self)
+    }
+    fn output_latency(&self) -> Option<Duration> {
+        Self::output_latency(self)
     }
     fn sample_rate(&self) -> u32 {
         Self::sample_rate(self)

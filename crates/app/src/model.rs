@@ -4,6 +4,7 @@
 //! data, so it can be tested without opening a window.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::files::display_name;
 use drumapp_audio::{EqSettings, MAX_TRACKS, VARIANTS, variant_name};
@@ -522,6 +523,28 @@ impl Position {
     }
 }
 
+impl Position {
+    /// The position that is being heard when the audio thread has rendered
+    /// `self` and the sound takes `latency` to reach the listener.
+    ///
+    /// `bpm` is the master tempo, which turns the delay into beats. Neither
+    /// clock goes below zero: before the first sound is heard, nothing moved.
+    #[must_use]
+    pub fn delayed(self, latency: Duration, bpm: u16) -> Self {
+        let delay = latency.as_secs_f64();
+        Self {
+            beats: (self.beats - delay * f64::from(bpm) / 60.0).max(0.0),
+            seconds: (self.seconds - delay).max(0.0),
+        }
+    }
+}
+
+/// The text for the output latency in the window, or `None` while it is unknown.
+#[must_use]
+pub fn latency_text(latency: Option<Duration>) -> Option<String> {
+    latency.map(|latency| format!("Output latency {:.1} ms", latency.as_secs_f64() * 1000.0))
+}
+
 /// How many of its own steps a row has played, as a float.
 fn steps_played(position: Position, row: &TrackRow) -> f64 {
     let step = step_beats(row.step.duration());
@@ -608,6 +631,55 @@ mod tests {
 
     fn row(model: &Model, index: usize) -> Result<&TrackRow, &'static str> {
         model.rows.get(index).ok_or("row missing")
+    }
+
+    #[test]
+    fn a_delayed_position_is_the_rendered_one_minus_the_latency() {
+        let rendered = Position::steady(2.0, 120);
+        // 500 ms at 120 bpm is one beat.
+        let heard = rendered.delayed(Duration::from_millis(500), 120);
+        assert!((heard.beats - 1.0).abs() < 1e-9);
+        assert!((heard.seconds - 0.5).abs() < 1e-9);
+        assert_eq!(rendered.delayed(Duration::ZERO, 120), rendered);
+        // Saturates at the start.
+        let start = rendered.delayed(Duration::from_secs(10), 120);
+        assert_eq!(
+            start,
+            Position {
+                beats: 0.0,
+                seconds: 0.0
+            }
+        );
+    }
+
+    #[test]
+    fn the_playhead_and_the_wake_up_follow_the_delayed_position() -> Result<(), Box<dyn Error>> {
+        let model = Model::default();
+        let kick = row(&model, 0)?;
+        // 100 bpm, sixteenths of 0.25 beat = 150 ms. Rendered 0.30 s in
+        // (step 2); with 100 ms latency the listener hears 0.20 s (step 1).
+        let rendered = Position::steady(0.5, 100);
+        assert_eq!(playhead_step(rendered, kick), 2);
+        let heard = rendered.delayed(Duration::from_millis(100), 100);
+        assert_eq!(playhead_step(heard, kick), 1);
+        // The next change is 100 ms away for the delayed position (0.20 s -> 0.30 s),
+        // and the same step edge arrives 100 ms later than for the rendered one.
+        let wait = seconds_until_visible_change(heard, &model.rows, 100).ok_or("no wake-up")?;
+        assert!((wait - 0.1).abs() < 1e-9, "{wait}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_latency_reads_in_milliseconds_and_is_hidden_while_unknown() {
+        assert_eq!(latency_text(None), None);
+        assert_eq!(
+            latency_text(Some(Duration::from_micros(5_330))).as_deref(),
+            Some("Output latency 5.3 ms")
+        );
+        assert_eq!(
+            latency_text(Some(Duration::ZERO)).as_deref(),
+            Some("Output latency 0.0 ms")
+        );
     }
 
     #[test]

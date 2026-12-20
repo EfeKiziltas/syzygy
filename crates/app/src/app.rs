@@ -15,8 +15,8 @@ use crate::theme;
 use crate::ui::{self, FileAction, Status};
 use drumapp::files::display_name;
 use drumapp::model::{
-    Model, Position, SoundChoice, mixed_number, realignment_text, seconds_until_visible_change,
-    unit,
+    Model, Position, SoundChoice, latency_text, mixed_number, realignment_text,
+    seconds_until_visible_change, unit,
 };
 use drumapp::sound_library::SoundLibrary;
 
@@ -117,14 +117,22 @@ impl DrumApp {
                 .output
                 .as_ref()
                 .is_some_and(|output| output.is_playing());
-        let position = self
-            .output
-            .as_ref()
-            .filter(|_| !lost)
-            .map(|output| Position {
+        let position = self.output.as_ref().filter(|_| !lost).map(|output| {
+            let rendered = Position {
                 beats: output.position_beats(),
                 seconds: output.elapsed_seconds(),
-            });
+            };
+            // What is heard now was rendered one output latency ago.
+            output.output_latency().map_or(rendered, |latency| {
+                rendered.delayed(latency, self.model.bpm)
+            })
+        });
+        let latency = latency_text(
+            self.output
+                .as_ref()
+                .filter(|_| !lost)
+                .and_then(|output| output.output_latency()),
+        );
 
         let space_pressed = ui.input(|input| input.key_pressed(egui::Key::Space))
             && !ui.ctx().egui_wants_keyboard_input();
@@ -137,7 +145,10 @@ impl DrumApp {
             &mut self.model.bpm,
             &mut eq,
             position.filter(|_| playing).map(|position| position.beats),
-            &realignment,
+            ui::Readouts {
+                realignment: &realignment,
+                latency: latency.as_deref(),
+            },
             notice.as_deref(),
             self.status.as_ref(),
         );
@@ -1313,6 +1324,45 @@ mod tests {
         harness.step();
         harness.get_by_label("Play");
         assert!(harness.query_by_label_contains("Beat 6").is_none());
+    }
+
+    #[test]
+    fn the_beat_shown_is_the_one_heard_one_latency_ago() {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        {
+            let mut state = output.borrow_mut();
+            state.playing = true;
+            state.position = 5.3;
+            state.elapsed = 3.18;
+        }
+        harness.step();
+        harness.get_by_label_contains("Beat 6");
+        // One second at 100 bpm is 1.67 beats: what is heard is at beat 3.63.
+        output.borrow_mut().latency = Some(Duration::from_secs(1));
+        harness.step();
+        harness.get_by_label_contains("Beat 4");
+        assert!(harness.query_by_label_contains("Beat 6").is_none());
+        // More latency than playing time: still at the start, never negative.
+        output.borrow_mut().latency = Some(Duration::from_secs(60));
+        harness.step();
+        harness.get_by_label_contains("Beat 1");
+    }
+
+    #[test]
+    fn the_output_latency_is_shown_once_known() {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        assert!(harness.query_by_label_contains("Output latency").is_none());
+        output.borrow_mut().latency = Some(Duration::from_micros(5_300));
+        harness.step();
+        harness.get_by_label("Output latency 5.3 ms");
+        // A lost output no longer says anything about the latency.
+        output.borrow_mut().failed = true;
+        harness.step();
+        assert!(harness.query_by_label_contains("Output latency").is_none());
     }
 
     #[test]

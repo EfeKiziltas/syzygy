@@ -12,7 +12,7 @@
 //! small to measure.
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use drumapp_audio::{Arrangement, AudioError, EqSettings};
 use drumapp_engine::Tempo;
@@ -68,6 +68,9 @@ pub trait AudioOutput {
 
     /// Whether the output was lost (the device went away) and is of no further use.
     fn has_failed(&self) -> bool;
+
+    /// How long a sound takes from being rendered to being heard, once known.
+    fn output_latency(&self) -> Option<Duration>;
 
     /// The sample rate of the output device, in Hz.
     fn sample_rate(&self) -> u32;

@@ -8,13 +8,16 @@
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{OutputCallbackInfo, SampleFormat};
+use cpal::{BufferSize, Device, OutputCallbackInfo, SampleFormat, StreamConfig};
 use drumapp_engine::Tempo;
 
-use crate::player::{AudioError, Player, connect};
+use crate::player::{AudioError, Player, connect, requested_buffer_size};
 
 impl Player {
     /// Opens the default output device and starts a silent, stopped stream.
+    ///
+    /// A small fixed device buffer is requested to keep the delay down; if the
+    /// device refuses it, the device's default buffer size is used instead.
     ///
     /// # Errors
     ///
@@ -30,22 +33,41 @@ impl Player {
         if supported.sample_format() != SampleFormat::F32 {
             return Err(AudioError::UnsupportedFormat(supported.sample_format()));
         }
-        let config = supported.config();
-        let (mut callback, player) =
-            connect(config.sample_rate, usize::from(config.channels), tempo);
-        let shared = Arc::clone(&callback.shared);
-
-        let stream = device.build_output_stream(
-            config,
-            move |data: &mut [f32], _: &OutputCallbackInfo| callback.process(data),
-            // Not the audio thread, so printing is fine here.
-            move |error| {
-                eprintln!("audio stream error: {error}");
-                shared.record_error(&error);
-            },
-            None,
-        )?;
-        stream.play()?;
-        Ok(player.keep_alive(stream))
+        let default = supported.config();
+        let small = StreamConfig {
+            buffer_size: requested_buffer_size(supported.buffer_size()),
+            ..default
+        };
+        // The callback is moved into the stream, so a second try needs a new one.
+        let player = open(&device, small, tempo).or_else(|_| {
+            let default = StreamConfig {
+                buffer_size: BufferSize::Default,
+                ..default
+            };
+            open(&device, default, tempo)
+        })?;
+        Ok(player)
     }
+}
+
+/// Builds and starts a stream with `config`.
+fn open(device: &Device, config: StreamConfig, tempo: Tempo) -> Result<Player, AudioError> {
+    let (mut callback, player) = connect(config.sample_rate, usize::from(config.channels), tempo);
+    let shared = Arc::clone(&callback.shared);
+    let stream = device.build_output_stream(
+        config,
+        move |data: &mut [f32], info: &OutputCallbackInfo| {
+            let time = info.timestamp();
+            let latency = time.playback.checked_duration_since(time.callback);
+            callback.process_with_latency(data, latency);
+        },
+        // Not the audio thread, so printing is fine here.
+        move |error| {
+            eprintln!("audio stream error: {error}");
+            shared.record_error(&error);
+        },
+        None,
+    )?;
+    stream.play()?;
+    Ok(player.keep_alive(stream))
 }
