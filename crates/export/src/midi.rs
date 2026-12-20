@@ -1,0 +1,487 @@
+use drumapp_engine::{Beats, Event, Instrument, Pattern, Step, Tempo};
+use midly::num::{u7, u15, u24, u28};
+use midly::{
+    Format, Header, MetaMessage, MidiMessage, Smf, Timing, Track as MidiTrack, TrackEvent,
+    TrackEventKind,
+};
+
+use crate::error::ExportError;
+
+/// The General MIDI percussion channel, counted from zero (channel 10).
+const DRUM_CHANNEL: u8 = 9;
+
+/// The tick resolution used when no exact one fits in a MIDI file.
+const FALLBACK_TICKS_PER_BEAT: u16 = 30_240;
+
+/// The largest tick resolution a MIDI file can store (15 bits).
+const MAX_TICKS_PER_BEAT: u64 = 32_767;
+
+/// The smallest resolution we aim for, so that other software shows a fine grid.
+const MIN_TICKS_PER_BEAT: u64 = 96;
+
+/// The longest a note sounds: an eighth of a beat.
+const MAX_NOTE_BEATS: Beats = Beats::new_raw(1, 8);
+
+/// The General MIDI percussion key for an instrument.
+#[must_use]
+pub const fn midi_note(instrument: Instrument) -> u8 {
+    match instrument {
+        Instrument::Kick => 36,
+        Instrument::Snare => 38,
+        Instrument::HiHat => 42,
+        Instrument::Ride => 51,
+        Instrument::RideBell => 53,
+    }
+}
+
+/// The MIDI velocity for a step: ghost 30, stroke 80, accent 120, and 0 for a rest.
+#[must_use]
+pub const fn midi_velocity(step: Step) -> u8 {
+    match step {
+        Step::Rest => 0,
+        Step::Ghost => 30,
+        Step::Stroke => 80,
+        Step::Accent => 120,
+    }
+}
+
+/// Least common multiple, or `None` on overflow.
+fn lcm(a: u64, b: u64) -> Option<u64> {
+    let (mut x, mut y) = (a, b);
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    (a / x).checked_mul(b)
+}
+
+/// How many MIDI ticks make up one beat for this pattern.
+///
+/// The rule:
+///
+/// 1. Take the least common multiple of the denominators of every track's step
+///    duration. At that resolution every stroke lands on a whole tick.
+/// 2. Multiply it by the smallest whole number that brings it to at least 96,
+///    which keeps it exact and gives editors a finer grid.
+/// 3. If that does not fit in the 15 bits MIDI allows (32767), use 30240
+///    instead. Strokes are then rounded to the nearest tick.
+///
+/// 30240 is divisible by every number from 1 to 10, so common tuplets stay exact.
+#[must_use]
+pub fn ticks_per_beat(pattern: &Pattern) -> u16 {
+    exact_ticks_per_beat(pattern).unwrap_or(FALLBACK_TICKS_PER_BEAT)
+}
+
+fn exact_ticks_per_beat(pattern: &Pattern) -> Option<u16> {
+    let base = pattern
+        .tracks
+        .iter()
+        .try_fold(1, |acc, track| lcm(acc, *track.step.beats().denom()))?;
+    let scaled = base.checked_mul(MIN_TICKS_PER_BEAT.div_ceil(base))?;
+    if scaled <= MAX_TICKS_PER_BEAT {
+        u16::try_from(scaled).ok()
+    } else {
+        None
+    }
+}
+
+/// The tick at which `time` falls, rounded to the nearest, or `None` if it exceeds MIDI's range.
+fn tick_at(time: Beats, ticks_per_beat: u16) -> Option<u32> {
+    let numerator = u128::from(*time.numer()) * u128::from(ticks_per_beat);
+    let denominator = u128::from(*time.denom());
+    // Adding half the denominator before dividing rounds halves up.
+    let ticks = (numerator * 2 + denominator).checked_div(denominator * 2)?;
+    let ticks = u32::try_from(ticks).ok()?;
+    (ticks <= u28::max_value().as_int()).then_some(ticks)
+}
+
+/// A note-on or note-off at an absolute tick.
+#[derive(Debug, Clone, Copy)]
+struct Note {
+    tick: u32,
+    key: u7,
+    /// The velocity of a note-on, or `None` for a note-off.
+    velocity: Option<u7>,
+}
+
+/// Turns notes sorted by tick into events with delta times, then ends the track.
+fn with_deltas(
+    notes: &[Note],
+    end_tick: u32,
+    mut events: MidiTrack<'static>,
+) -> Result<MidiTrack<'static>, ExportError> {
+    let mut previous = 0;
+    for note in notes {
+        let message = match note.velocity {
+            Some(vel) => MidiMessage::NoteOn { key: note.key, vel },
+            None => MidiMessage::NoteOff {
+                key: note.key,
+                vel: u7::new(0),
+            },
+        };
+        events.push(TrackEvent {
+            delta: delta(previous, note.tick)?,
+            kind: TrackEventKind::Midi {
+                channel: DRUM_CHANNEL.into(),
+                message,
+            },
+        });
+        previous = note.tick;
+    }
+    // The track ends at the span's end, or at the last note if that is later.
+    let end = end_tick.max(previous);
+    events.push(TrackEvent {
+        delta: delta(previous, end)?,
+        kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+    });
+    Ok(events)
+}
+
+fn delta(from: u32, to: u32) -> Result<u28, ExportError> {
+    u28::try_from(to.saturating_sub(from)).ok_or(ExportError::TooLong)
+}
+
+/// The notes of one pattern track: every stroke with its note-off.
+fn track_notes(
+    strokes: &[Event],
+    track_index: usize,
+    step_beats: Beats,
+    ticks_per_beat: u16,
+) -> Result<Vec<Note>, ExportError> {
+    let length = tick_at(step_beats.min(MAX_NOTE_BEATS), ticks_per_beat)
+        .ok_or(ExportError::TooLong)?
+        .max(1);
+    let mut hits = Vec::new();
+    for event in strokes.iter().filter(|event| event.track == track_index) {
+        let tick = tick_at(event.time, ticks_per_beat).ok_or(ExportError::TooLong)?;
+        hits.push((tick, event));
+    }
+    // Only when rounding is needed can two strokes share a tick; keep the first.
+    hits.dedup_by_key(|(tick, _)| *tick);
+
+    let mut notes = Vec::new();
+    for (index, (tick, event)) in hits.iter().enumerate() {
+        let key = u7::new(midi_note(event.instrument));
+        // A note ends after its length, but never after the next stroke starts.
+        let next = hits.get(index + 1).map_or(u32::MAX, |(next, _)| *next);
+        let off = tick.saturating_add(length).min(next);
+        notes.push(Note {
+            tick: *tick,
+            key,
+            velocity: Some(u7::new(midi_velocity(event.step))),
+        });
+        notes.push(Note {
+            tick: off,
+            key,
+            velocity: None,
+        });
+    }
+    // At the same tick a note-off (`None`) must come before a note-on.
+    notes.sort_by_key(|note| (note.tick, note.velocity.is_some()));
+    Ok(notes)
+}
+
+/// Writes the first `span` beats of a pattern as a Standard MIDI File (format 1).
+///
+/// Track 0 holds the tempo and a 4/4 time signature. Each pattern track then
+/// gets one MIDI track, named after its instrument, with all notes on channel
+/// 10 (General MIDI drums). See [`ticks_per_beat`] for the timing resolution.
+///
+/// # Errors
+///
+/// Returns [`ExportError::EmptyPattern`] when the pattern has no tracks,
+/// [`ExportError::TooLong`] when a time does not fit in MIDI's 28-bit ticks,
+/// and [`ExportError::Midi`] if the file cannot be written.
+pub fn midi_bytes(pattern: &Pattern, tempo: Tempo, span: Beats) -> Result<Vec<u8>, ExportError> {
+    if pattern.tracks.is_empty() {
+        return Err(ExportError::EmptyPattern);
+    }
+    let resolution = ticks_per_beat(pattern);
+    let end_tick = tick_at(span, resolution).ok_or(ExportError::TooLong)?;
+    let timing = Timing::Metrical(u15::try_from(resolution).ok_or(ExportError::TooLong)?);
+    let mut smf = Smf::new(Header::new(Format::Parallel, timing));
+
+    // Microseconds per quarter note, rounded. At 20 to 400 bpm it fits in 24 bits.
+    let bpm = u32::from(tempo.bpm());
+    let micros = (60_000_000 + bpm / 2) / bpm;
+    let conductor = vec![
+        TrackEvent {
+            delta: u28::new(0),
+            kind: TrackEventKind::Meta(MetaMessage::Tempo(u24::new(micros))),
+        },
+        TrackEvent {
+            delta: u28::new(0),
+            kind: TrackEventKind::Meta(MetaMessage::TimeSignature(4, 2, 24, 8)),
+        },
+    ];
+    smf.tracks.push(with_deltas(&[], end_tick, conductor)?);
+
+    let strokes = pattern.events(Beats::from_integer(0), span);
+    for (index, track) in pattern.tracks.iter().enumerate() {
+        let name = vec![TrackEvent {
+            delta: u28::new(0),
+            kind: TrackEventKind::Meta(MetaMessage::TrackName(track.instrument.name().as_bytes())),
+        }];
+        let notes = track_notes(&strokes, index, track.step.beats(), resolution)?;
+        smf.tracks.push(with_deltas(&notes, end_tick, name)?);
+    }
+
+    let mut bytes = Vec::new();
+    smf.write_std(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drumapp_engine::{StepDuration, Track};
+    use std::error::Error;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    fn track(
+        instrument: Instrument,
+        text: &str,
+        step: StepDuration,
+    ) -> Result<Track, Box<dyn Error>> {
+        Ok(Track {
+            instrument,
+            cell: text.parse()?,
+            step,
+        })
+    }
+
+    fn kick(text: &str, step: StepDuration) -> Result<Pattern, Box<dyn Error>> {
+        Ok(Pattern {
+            tracks: vec![track(Instrument::Kick, text, step)?],
+        })
+    }
+
+    fn tempo(bpm: u16) -> Result<Tempo, Box<dyn Error>> {
+        Ok(Tempo::new(bpm)?)
+    }
+
+    /// One note event of a parsed file: absolute tick, key, velocity (0 for off), channel.
+    type Parsed = (u32, u8, u8, u8, bool);
+
+    fn notes_of(track: &[TrackEvent<'_>]) -> Vec<Parsed> {
+        let mut tick = 0;
+        let mut notes = Vec::new();
+        for event in track {
+            tick += event.delta.as_int();
+            if let TrackEventKind::Midi { channel, message } = event.kind {
+                match message {
+                    MidiMessage::NoteOn { key, vel } => {
+                        notes.push((tick, key.as_int(), vel.as_int(), channel.as_int(), true));
+                    }
+                    MidiMessage::NoteOff { key, vel } => {
+                        notes.push((tick, key.as_int(), vel.as_int(), channel.as_int(), false));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        notes
+    }
+
+    fn ons(notes: &[Parsed]) -> Vec<&Parsed> {
+        notes.iter().filter(|note| note.4).collect()
+    }
+
+    fn step(numer: u64, denom: u64) -> Result<StepDuration, Box<dyn Error>> {
+        Ok(StepDuration::new(numer, denom)?)
+    }
+
+    fn pattern_of(steps: &[StepDuration]) -> Result<Pattern, Box<dyn Error>> {
+        let tracks = steps
+            .iter()
+            .map(|duration| track(Instrument::Kick, "X", *duration))
+            .collect::<Result<_, _>>()?;
+        Ok(Pattern { tracks })
+    }
+
+    #[test]
+    fn sixteenths_use_96_ticks() -> TestResult {
+        assert_eq!(ticks_per_beat(&pattern_of(&[StepDuration::SIXTEENTH])?), 96);
+        Ok(())
+    }
+
+    #[test]
+    fn eighth_triplets_with_sixteenths_use_a_multiple_of_12() -> TestResult {
+        let ticks = ticks_per_beat(&pattern_of(&[
+            StepDuration::SIXTEENTH,
+            StepDuration::EIGHTH_TRIPLET,
+        ])?);
+        assert_eq!(ticks % 12, 0);
+        assert!(ticks >= 96);
+        Ok(())
+    }
+
+    #[test]
+    fn a_five_tuplet_uses_a_multiple_of_5() -> TestResult {
+        let ticks = ticks_per_beat(&pattern_of(&[StepDuration::tuplet(5, 4)?])?);
+        assert_eq!(ticks % 5, 0);
+        assert!(ticks >= 96);
+        Ok(())
+    }
+
+    #[test]
+    fn large_denominators_are_kept_when_they_fit() -> TestResult {
+        assert_eq!(ticks_per_beat(&pattern_of(&[step(1, 200)?])?), 200);
+        Ok(())
+    }
+
+    #[test]
+    fn an_impossible_resolution_falls_back() -> TestResult {
+        assert_eq!(ticks_per_beat(&pattern_of(&[step(1, 40_000)?])?), 30_240);
+        Ok(())
+    }
+
+    #[test]
+    fn instruments_and_velocities() {
+        assert_eq!(midi_note(Instrument::Kick), 36);
+        assert_eq!(midi_note(Instrument::Snare), 38);
+        assert_eq!(midi_note(Instrument::HiHat), 42);
+        assert_eq!(midi_note(Instrument::Ride), 51);
+        assert_eq!(midi_note(Instrument::RideBell), 53);
+        assert_eq!(midi_velocity(Step::Rest), 0);
+        assert_eq!(midi_velocity(Step::Ghost), 30);
+        assert_eq!(midi_velocity(Step::Stroke), 80);
+        assert_eq!(midi_velocity(Step::Accent), 120);
+    }
+
+    #[test]
+    fn header_and_conductor_track() -> TestResult {
+        let pattern = kick("X...", StepDuration::SIXTEENTH)?;
+        let bytes = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(4))?;
+        let smf = Smf::parse(&bytes)?;
+        assert_eq!(smf.header.format, Format::Parallel);
+        assert_eq!(smf.header.timing, Timing::Metrical(u15::new(96)));
+        assert_eq!(smf.tracks.len(), 2);
+
+        let conductor = &smf.tracks[0];
+        assert!(conductor.iter().any(|event| matches!(
+            event.kind,
+            TrackEventKind::Meta(MetaMessage::Tempo(micros)) if micros.as_int() == 500_000
+        )));
+        assert!(conductor.iter().any(|event| matches!(
+            event.kind,
+            TrackEventKind::Meta(MetaMessage::TimeSignature(4, 2, _, _))
+        )));
+        assert!(smf.tracks[1].iter().any(|event| matches!(
+            event.kind,
+            TrackEventKind::Meta(MetaMessage::TrackName(b"Kick"))
+        )));
+        Ok(())
+    }
+
+    #[test]
+    fn kick_on_every_beat() -> TestResult {
+        let pattern = kick("X...", StepDuration::SIXTEENTH)?;
+        let bytes = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(4))?;
+        let smf = Smf::parse(&bytes)?;
+        let notes = notes_of(&smf.tracks[1]);
+        let on = ons(&notes);
+        assert_eq!(on.len(), 4);
+        for (beat, note) in (0..).zip(&on) {
+            assert_eq!(**note, (beat * 96, 36, 120, 9, true));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn velocities_follow_the_steps() -> TestResult {
+        let pattern = kick("Xxg.", StepDuration::SIXTEENTH)?;
+        let bytes = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(1))?;
+        let smf = Smf::parse(&bytes)?;
+        let notes = notes_of(&smf.tracks[1]);
+        let velocities: Vec<u8> = ons(&notes).iter().map(|note| note.2).collect();
+        assert_eq!(velocities, vec![120, 80, 30]);
+        Ok(())
+    }
+
+    #[test]
+    fn notes_alternate_on_and_off_and_never_overlap() -> TestResult {
+        // Dense strokes: every note must end before the next one starts.
+        let pattern = kick("XxxxXxgx", StepDuration::new(1, 16)?)?;
+        let bytes = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(2))?;
+        let smf = Smf::parse(&bytes)?;
+        let notes = notes_of(&smf.tracks[1]);
+        assert_eq!(notes.len(), 64);
+        for (index, note) in notes.iter().enumerate() {
+            assert_eq!(note.4, index % 2 == 0, "on and off must alternate");
+        }
+        assert!(notes.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        Ok(())
+    }
+
+    #[test]
+    fn five_over_four_lands_on_exact_ticks() -> TestResult {
+        let pattern = Pattern {
+            tracks: vec![
+                track(Instrument::Kick, "X", StepDuration::QUARTER)?,
+                track(Instrument::Ride, "X", StepDuration::tuplet(5, 4)?)?,
+            ],
+        };
+        let resolution = u32::from(ticks_per_beat(&pattern));
+        assert_eq!(resolution % 5, 0);
+        let bytes = midi_bytes(&pattern, tempo(100)?, Beats::from_integer(4))?;
+        let smf = Smf::parse(&bytes)?;
+        assert_eq!(smf.tracks.len(), 3);
+
+        let kicks = notes_of(&smf.tracks[1]);
+        let rides = notes_of(&smf.tracks[2]);
+        assert_eq!(ons(&kicks).len(), 4);
+        assert_eq!(ons(&rides).len(), 5);
+        assert!(ons(&kicks).iter().all(|note| note.0 % resolution == 0));
+        let ride_step = resolution * 4 / 5;
+        for (index, note) in (0..).zip(ons(&rides)) {
+            assert_eq!(note.0, index * ride_step);
+            assert_eq!(note.1, 51);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rounded_strokes_never_collide() -> TestResult {
+        // 1/40000 beat steps force the 30240 fallback, so ticks are rounded and shared.
+        let pattern = kick("X", step(1, 40_000)?)?;
+        let bytes = midi_bytes(&pattern, tempo(120)?, Beats::new(1, 100))?;
+        let smf = Smf::parse(&bytes)?;
+        let notes = notes_of(&smf.tracks[1]);
+        for (index, note) in notes.iter().enumerate() {
+            assert_eq!(note.4, index % 2 == 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn track_ends_at_the_span() -> TestResult {
+        let pattern = kick("X...", StepDuration::SIXTEENTH)?;
+        let bytes = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(4))?;
+        let smf = Smf::parse(&bytes)?;
+        for track in &smf.tracks {
+            let length: u32 = track.iter().map(|event| event.delta.as_int()).sum();
+            assert_eq!(length, 4 * 96);
+            assert!(matches!(
+                track.last().map(|event| event.kind),
+                Some(TrackEventKind::Meta(MetaMessage::EndOfTrack))
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_pattern_is_an_error() -> TestResult {
+        let result = midi_bytes(&Pattern::default(), tempo(120)?, Beats::from_integer(4));
+        assert!(matches!(result, Err(ExportError::EmptyPattern)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_huge_span_is_too_long() -> TestResult {
+        let pattern = kick("X", StepDuration::QUARTER)?;
+        let result = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(u64::MAX));
+        assert!(matches!(result, Err(ExportError::TooLong)));
+        Ok(())
+    }
+}

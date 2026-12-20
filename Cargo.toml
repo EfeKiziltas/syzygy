@@ -19,6 +19,8 @@ cpal = "0.18.2"
 rtrb = "0.4.1"
 drumapp-engine = { path = "crates/engine" }
 drumapp-audio = { path = "crates/audio" }
+hound = "3.5.1"
+midly = "0.5.3"
 eframe = "0.38.1"
 egui_kittest = { version = "0.38.1", features = ["snapshot", "wgpu"] }
 

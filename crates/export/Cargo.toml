@@ -1,0 +1,19 @@
+[package]
+name = "drumapp-export"
+description = "Turns a pattern into MIDI and WAV file contents."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+drumapp-audio.workspace = true
+drumapp-engine.workspace = true
+hound.workspace = true
+midly.workspace = true
+num-traits.workspace = true
+thiserror.workspace = true
