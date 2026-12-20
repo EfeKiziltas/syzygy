@@ -27,11 +27,14 @@ const MIN_WIDTH_FOR_SYMBOL: f32 = 16.0;
 const STEP_GAP: f32 = 2.0;
 /// The master card puts everything on one line when it is at least this wide.
 const WIDE_MASTER_CARD: f32 = 910.0;
-/// The width a track row keeps free at its right edge for the volume slider,
-/// the equalizer button and the remove button.
-const ROW_TOOLS_WIDTH: f32 = ROW_VOLUME_SLOT + ROW_EQ_BUTTON_WIDTH + theme::CONTROL_HEIGHT + 16.0;
-/// The room for a track's volume slider and the number beside it.
-const ROW_VOLUME_SLOT: f32 = 124.0;
+/// The width a track row keeps free at its right edge for its tools: the
+/// volume slider, the Mute, Solo, equalizer and remove buttons, and the four
+/// gaps between them (the gap is 8 points).
+const ROW_TOOLS_WIDTH: f32 =
+    ROW_VOLUME_SLOT + ROW_EQ_BUTTON_WIDTH + 3.0 * theme::CONTROL_HEIGHT + 4.0 * theme::GRID;
+/// The room for a track's volume slider and the number beside it. Wide enough
+/// for "100%", the widest, or the row would grow and push the next rows' tools out.
+const ROW_VOLUME_SLOT: f32 = 128.0;
 /// The width of the button that opens a track's equalizer.
 const ROW_EQ_BUTTON_WIDTH: f32 = 44.0;
 /// The width of a track's compact volume slider.
@@ -93,6 +96,10 @@ pub struct TopBarInfo<'a> {
     pub status: Option<&'a Status>,
     /// A file is being exported, so the export buttons are off.
     pub exporting: bool,
+    /// There is a change to undo.
+    pub can_undo: bool,
+    /// There is an undone change to redo.
+    pub can_redo: bool,
 }
 
 /// What the user did in the top bar during one frame.
@@ -204,7 +211,7 @@ fn transport_card(
                 clicked
             })
             .inner;
-        let file_action = ui.horizontal(|ui| file_buttons(ui, info.exporting)).inner;
+        let file_action = ui.horizontal(|ui| file_buttons(ui, info)).inner;
         (play_clicked, file_action)
     })
 }
@@ -217,14 +224,18 @@ fn tempo_control(ui: &mut egui::Ui, tempo: &mut Tempo) -> egui::Response {
     response
 }
 
-/// The file buttons, in reading order. The exports wait while one is running.
-fn file_buttons(ui: &mut egui::Ui, exporting: bool) -> Option<MenuAction> {
+/// The file buttons, in reading order, then Undo and Redo. The exports wait
+/// while one is running, and Undo and Redo while there is nothing to do.
+fn file_buttons(ui: &mut egui::Ui, info: TopBarInfo<'_>) -> Option<MenuAction> {
+    let exporting = info.exporting;
     let buttons = [
         ("Open…", MenuAction::Open, true),
         ("Save", MenuAction::Save, true),
         ("Save as…", MenuAction::SaveAs, true),
         ("Export MIDI…", MenuAction::ExportMidi, !exporting),
         ("Export WAV…", MenuAction::ExportWav, !exporting),
+        ("Undo", MenuAction::Undo, info.can_undo),
+        ("Redo", MenuAction::Redo, info.can_redo),
     ];
     let mut action = None;
     for (label, file_action, enabled) in buttons {
@@ -457,11 +468,13 @@ fn row_ui(
         let eq_open = ui
             .data(|data| data.get_temp::<bool>(eq_open_id))
             .unwrap_or(false);
-        // The volume, equalizer and remove buttons sit at the card's right
-        // edge, on the first line, and the controls wrap in the room that is
-        // left, so none of them can end up alone on a line of its own.
+        // The tools sit in a fixed place at the card's right edge, found from
+        // the edge and not from where the controls on the left ended, so they
+        // line up from row to row however the controls wrap. The controls wrap
+        // in the room that is left.
         ui.horizontal_top(|ui| {
-            let controls_width = (ui.available_width() - ROW_TOOLS_WIDTH).max(0.0);
+            let line = ui.available_rect_before_wrap();
+            let controls_width = (line.width() - ROW_TOOLS_WIDTH).max(0.0);
             ui.allocate_ui_with_layout(
                 egui::vec2(controls_width, 0.0),
                 Layout::left_to_right(Align::Center).with_main_wrap(true),
@@ -493,42 +506,17 @@ fn row_ui(
                     response.accessible_name(format!("Track {} notation", index + 1));
                 },
             );
-            // Push the tools to the card's right edge, so they line up from row to row.
-            ui.add_space((ui.available_width() - ROW_TOOLS_WIDTH).max(0.0));
-            // The volume gets a slot of its own, so the buttons after it do not
-            // move when the number beside the slider gets longer or shorter.
-            let slot = egui::vec2(ROW_VOLUME_SLOT, theme::CONTROL_HEIGHT);
-            ui.allocate_ui_with_layout(slot, Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().slider_width = ROW_VOLUME_WIDTH;
-                let scope = format!("Track {}", index + 1);
-                let part = StripPart::Volume;
-                channel_strip(ui, theme, &mut row.strip, &scope, Some(accent), part);
-            });
-            // Something set behind the closed section is shown in bold.
-            let label = RichText::new("EQ");
-            let label = if row.strip.eq.is_flat() {
-                label
-            } else {
-                label.strong()
-            };
-            let toggle = ui
-                .add_sized(
-                    [ROW_EQ_BUTTON_WIDTH, theme::CONTROL_HEIGHT],
-                    egui::Button::selectable(eq_open, label).frame_when_inactive(true),
-                )
-                .on_hover_text("Show the equalizer")
-                .accessible_name(format!("Track {} equalizer", index + 1));
-            if toggle.clicked() {
-                ui.data_mut(|data| data.insert_temp(eq_open_id, !eq_open));
-            }
-            let remove = ui
-                .add(
-                    egui::Button::new("×")
-                        .min_size(egui::vec2(theme::CONTROL_HEIGHT, theme::CONTROL_HEIGHT)),
-                )
-                .on_hover_text("Remove this track")
-                .accessible_name(format!("Remove track {}", index + 1));
-            if remove.clicked() {
+            let tools = Rect::from_min_size(
+                Pos2::new(line.right() - ROW_TOOLS_WIDTH, line.top()),
+                egui::vec2(ROW_TOOLS_WIDTH, theme::CONTROL_HEIGHT),
+            );
+            let builder = egui::UiBuilder::new()
+                .max_rect(tools)
+                .layout(Layout::left_to_right(Align::Center));
+            let removed = ui
+                .scope_builder(builder, |ui| row_tools(ui, index, row, accent, eq_open_id))
+                .inner;
+            if removed {
                 edit = Some(RowEdit::Remove);
             }
         });
@@ -553,6 +541,95 @@ fn row_ui(
         }
     });
     RowOutput { edit, wants_file }
+}
+
+/// The tools at the right of a row, left to right: the volume, Mute, Solo, the
+/// button that opens the equalizer, and the remove button, which is what the
+/// result says was clicked.
+///
+/// Everything has a fixed width, so the group is exactly [`ROW_TOOLS_WIDTH`]
+/// wide and lines up from row to row.
+fn row_tools(
+    ui: &mut egui::Ui,
+    index: usize,
+    row: &mut TrackRow,
+    accent: Color32,
+    eq_open_id: egui::Id,
+) -> bool {
+    let theme = theme::theme_of(ui);
+    let eq_open = ui
+        .data(|data| data.get_temp::<bool>(eq_open_id))
+        .unwrap_or(false);
+    // The volume gets a slot of its own, kept at its full width (egui
+    // would take only what is used), so the buttons after it do not
+    // move when the number beside the slider gets longer or shorter.
+    let slot = egui::vec2(ROW_VOLUME_SLOT, theme::CONTROL_HEIGHT);
+    ui.allocate_ui_with_layout(slot, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_size(slot);
+        ui.spacing_mut().slider_width = ROW_VOLUME_WIDTH;
+        let scope = format!("Track {}", index + 1);
+        let part = StripPart::Volume;
+        channel_strip(ui, theme, &mut row.strip, &scope, Some(accent), part);
+    });
+    // Little padding: the widest letter (an M) and the × must still fit in
+    // their squares, or the group would grow past its width and push the
+    // tools of the rows below out of line.
+    ui.spacing_mut().button_padding.x = 4.0;
+    let number = index + 1;
+    let mute = theme::mute_look(theme);
+    let solo = theme::solo_look(theme);
+    if toggle_button(ui, "M", row.muted, mute, &format!("Track {number} mute")) {
+        row.muted = !row.muted;
+    }
+    if toggle_button(ui, "S", row.solo, solo, &format!("Track {number} solo")) {
+        row.solo = !row.solo;
+    }
+    // Something set behind the closed section is shown in bold.
+    let label = RichText::new("EQ");
+    let label = if row.strip.eq.is_flat() {
+        label
+    } else {
+        label.strong()
+    };
+    let toggle = ui
+        .add_sized(
+            [ROW_EQ_BUTTON_WIDTH, theme::CONTROL_HEIGHT],
+            egui::Button::selectable(eq_open, label).frame_when_inactive(true),
+        )
+        .on_hover_text("Show the equalizer")
+        .accessible_name(format!("Track {number} equalizer"));
+    if toggle.clicked() {
+        ui.data_mut(|data| data.insert_temp(eq_open_id, !eq_open));
+    }
+    ui.add(
+        egui::Button::new("×").min_size(egui::vec2(theme::CONTROL_HEIGHT, theme::CONTROL_HEIGHT)),
+    )
+    .on_hover_text("Remove this track")
+    .accessible_name(format!("Remove track {number}"))
+    .clicked()
+}
+
+/// A square toggle button with one letter, such as Mute or Solo. While it is
+/// `on` it is filled as `look` says. Returns whether it was clicked.
+fn toggle_button(
+    ui: &mut egui::Ui,
+    letter: &str,
+    on: bool,
+    look: theme::ToggleLook,
+    name: &str,
+) -> bool {
+    let saved = ui.visuals().selection;
+    let selection = &mut ui.visuals_mut().selection;
+    selection.bg_fill = look.fill;
+    selection.stroke.color = look.ink;
+    let response = ui
+        .add_sized(
+            [theme::CONTROL_HEIGHT, theme::CONTROL_HEIGHT],
+            egui::Button::selectable(on, letter).frame_when_inactive(true),
+        )
+        .accessible_name(name);
+    ui.visuals_mut().selection = saved;
+    response.clicked()
 }
 
 /// A small dot in the instrument's colour, in front of the track's controls.

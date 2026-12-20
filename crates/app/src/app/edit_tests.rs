@@ -1,0 +1,789 @@
+//! Undo and redo, Mute and Solo, export files that are written whole, and the
+//! copy kept when the system ends the app: the window is operated like a
+//! user would and the fake machine says what reached the sound output.
+
+use std::error::Error;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::mpsc::{Sender, channel};
+use std::time::Duration;
+
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use syzygy::model::Model;
+use syzygy_audio::{EqSettings, StripSettings};
+use syzygy_engine::Tempo;
+use syzygy_export::{export_span, midi_bytes};
+
+use super::ui_tests::{quiet, row, window};
+use super::{DrumApp, MenuAction};
+use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+/// An app with a fake sound output and a fake host, the test can look at both.
+fn with_sound() -> (DrumApp, SharedOutput, SharedHost) {
+    let output = fake::output();
+    let host = fake::host([Ok(Rc::clone(&output))]);
+    let app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
+    (app, output, host)
+}
+
+/// An app with no sound output and no banner, and its host.
+fn quiet_with_host() -> (DrumApp, SharedHost) {
+    let host = fake::host([]);
+    let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
+    app.audio_error = None;
+    (app, host)
+}
+
+/// A window that listens to a menu, which the test sends choices through.
+fn with_menu(app: DrumApp) -> (Harness<'static, DrumApp>, Sender<MenuAction>) {
+    let (sender, receiver) = channel();
+    let mut harness = window(app.with_menu_events(receiver), 1000.0, egui::Theme::Dark);
+    harness.run();
+    (harness, sender)
+}
+
+/// Whether the button called `label` is switched off.
+fn is_off(harness: &Harness<'static, DrumApp>, label: &str) -> bool {
+    harness.get_by_label(label).accesskit_node().is_disabled()
+}
+
+fn notation(harness: &Harness<'static, DrumApp>) -> Result<String, &'static str> {
+    row(harness, 0).map(|row| row.notation.clone())
+}
+
+fn press(harness: &Harness<'static, DrumApp>, pressed: bool) {
+    harness.event(egui::Event::PointerButton {
+        pos: egui::pos2(5.0, 5.0),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    });
+}
+
+/// The strips the sound output was given since the calls were last cleared.
+fn strips(output: &SharedOutput) -> Vec<(usize, StripSettings)> {
+    output
+        .borrow()
+        .calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::TrackStrip(track, settings) => Some((*track, *settings)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn silence() -> StripSettings {
+    StripSettings::new(0.0, EqSettings::FLAT)
+}
+
+// ---------------------------------------------------------------------------
+// Undo and redo
+
+#[test]
+fn the_undo_and_redo_buttons_follow_what_there_is_to_undo_and_redo() -> TestResult {
+    let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
+    harness.run();
+    assert!(is_off(&harness, "Undo"));
+    assert!(is_off(&harness, "Redo"));
+
+    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.run();
+    assert_eq!(notation(&harness)?, "X.x.");
+    assert!(harness.state().is_edited());
+    assert!(!is_off(&harness, "Undo"));
+    assert!(is_off(&harness, "Redo"));
+
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(notation(&harness)?, "X...");
+    // Back at the saved pattern, so nothing is edited.
+    assert!(!harness.state().is_edited());
+    assert!(is_off(&harness, "Undo"));
+    assert!(!is_off(&harness, "Redo"));
+
+    harness.get_by_label("Redo").click();
+    harness.run();
+    assert_eq!(notation(&harness)?, "X.x.");
+    assert!(harness.state().is_edited());
+    Ok(())
+}
+
+#[test]
+fn the_edit_menu_undoes_and_redoes_and_does_nothing_when_there_is_nothing() -> TestResult {
+    let (mut harness, menu) = with_menu(quiet());
+    menu.send(MenuAction::Undo)?;
+    menu.send(MenuAction::Redo)?;
+    harness.run();
+    assert!(!harness.state().is_edited());
+
+    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.run();
+    menu.send(MenuAction::Undo)?;
+    harness.run();
+    assert_eq!(notation(&harness)?, "X...");
+    menu.send(MenuAction::Redo)?;
+    harness.run();
+    assert_eq!(notation(&harness)?, "X.x.");
+    // Nothing left to redo.
+    menu.send(MenuAction::Redo)?;
+    harness.run();
+    assert_eq!(notation(&harness)?, "X.x.");
+    Ok(())
+}
+
+#[test]
+fn the_keyboard_undoes_and_redoes_when_no_text_field_has_it() -> TestResult {
+    let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    assert_eq!(notation(&harness)?, "X...");
+    harness.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::Z,
+    );
+    harness.run();
+    assert_eq!(notation(&harness)?, "X.x.");
+    Ok(())
+}
+
+#[test]
+fn a_drag_is_one_step() -> TestResult {
+    let (mut harness, menu) = with_menu(quiet());
+    harness.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    press(&harness, true);
+    // The press reaches the window in this frame, before anything changes.
+    harness.step();
+    for volume in [90, 70, 40] {
+        harness.state_mut().model.master.volume = volume;
+        harness.step();
+    }
+    press(&harness, false);
+    harness.step();
+    harness.run();
+    assert_eq!(harness.state().model.master.volume, 40);
+    menu.send(MenuAction::Undo)?;
+    harness.run();
+    assert_eq!(harness.state().model.master.volume, 100);
+    assert!(!harness.state().history.can_undo());
+    Ok(())
+}
+
+#[test]
+fn only_the_last_hundred_steps_are_kept() {
+    let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
+    harness.run();
+    for volume in 0..120 {
+        harness.state_mut().model.master.volume = volume;
+        harness.run();
+    }
+    assert!(harness.state().history.can_undo());
+    let mut kept = 0;
+    while harness.state().history.can_undo() {
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        kept += 1;
+        assert!(kept <= 100, "more than a hundred steps");
+    }
+    assert_eq!(kept, 100);
+}
+
+#[test]
+fn typing_is_one_step_until_the_field_is_left_or_a_pause() -> TestResult {
+    let host = fake::host([]);
+    let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
+    app.audio_error = None;
+    let (mut harness, menu) = with_menu(app);
+    harness.get_by_label("Track 1 notation").click();
+    harness.run();
+    let type_one = |harness: &mut Harness<'static, DrumApp>| {
+        harness.get_by_label("Track 1 notation").type_text(".");
+        harness.step();
+    };
+    type_one(&mut harness);
+    type_one(&mut harness);
+    // A pause of more than a second starts another step, though the field still has the keyboard.
+    fake::advance(&host, Duration::from_secs(2));
+    type_one(&mut harness);
+    type_one(&mut harness);
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let typed = notation(&harness)?;
+    assert_eq!(typed.len(), 8);
+
+    menu.send(MenuAction::Undo)?;
+    harness.run();
+    assert_eq!(notation(&harness)?.len(), 6);
+    menu.send(MenuAction::Undo)?;
+    harness.run();
+    assert_eq!(notation(&harness)?, "X...");
+    assert!(!harness.state().history.can_undo());
+    Ok(())
+}
+
+#[test]
+fn undo_from_the_menu_goes_to_the_text_field_that_has_the_keyboard() -> TestResult {
+    let (mut harness, menu) = with_menu(quiet());
+    harness.get_by_label("Track 1 notation").click();
+    harness.run();
+    harness.get_by_label("Track 1 notation").type_text("xx");
+    harness.run();
+    let typed = notation(&harness)?;
+    assert_eq!(typed.len(), 6);
+
+    // The field undoes its own typing; the pattern's history is left alone.
+    menu.send(MenuAction::Undo)?;
+    harness.run();
+    assert_eq!(notation(&harness)?, "X...");
+    assert!(!harness.state().history.can_undo());
+    assert!(!harness.state().is_edited());
+
+    // Redo is the field's too.
+    menu.send(MenuAction::Redo)?;
+    harness.run();
+    assert_eq!(notation(&harness)?, typed);
+    assert!(!harness.state().history.can_redo());
+    Ok(())
+}
+
+#[test]
+fn other_menu_choices_still_work_while_a_text_field_has_the_keyboard() -> TestResult {
+    let (app, output, _host) = with_sound();
+    let (mut harness, menu) = with_menu(app);
+    output.borrow_mut().calls.clear();
+    harness.get_by_label("Track 1 notation").click();
+    harness.run();
+    menu.send(MenuAction::TogglePlay)?;
+    harness.run();
+    assert_eq!(output.borrow().calls, vec![Call::Play]);
+    Ok(())
+}
+
+#[test]
+fn undo_waits_while_the_question_about_unsaved_changes_is_open() -> TestResult {
+    let (mut harness, menu) = with_menu(quiet());
+    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.run();
+    harness.get_by_label("Open…").click();
+    harness.run();
+    harness.get_by_label("Unsaved changes");
+    menu.send(MenuAction::Undo)?;
+    harness.run();
+    assert_eq!(notation(&harness)?, "X.x.");
+    Ok(())
+}
+
+#[test]
+fn saving_keeps_the_history_and_opening_a_file_clears_it() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("kept.json");
+    let (app, host) = quiet_with_host();
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.run();
+
+    host.borrow_mut().answers.push_back(path.clone());
+    harness.get_by_label("Save as…").click();
+    harness.run();
+    assert!(!harness.state().is_edited());
+    assert!(!is_off(&harness, "Undo"));
+    // Undoing past the save is an edit again.
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert!(harness.state().is_edited());
+
+    host.borrow_mut().answers.push_back(path);
+    harness.get_by_label("Open…").click();
+    harness.run();
+    harness.get_by_label("Discard changes").click();
+    harness.run();
+    harness.get_by_label("Opened kept.json");
+    assert!(is_off(&harness, "Undo"));
+    assert!(is_off(&harness, "Redo"));
+    Ok(())
+}
+
+#[test]
+fn the_audio_gets_the_restored_pattern_tempo_and_rows_with_their_names() -> TestResult {
+    let (app, output, _host) = with_sound();
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    let first = output
+        .borrow()
+        .calls
+        .iter()
+        .find_map(|call| call.arrangement().cloned())
+        .ok_or("no arrangement was sent")?;
+    let names: Vec<_> = (0..4).map(|track| first.track_id(track)).collect();
+
+    // Removing a row and undoing it sends the rows again under the same names.
+    harness.get_by_label("Remove track 1").click();
+    harness.run();
+    output.borrow_mut().calls.clear();
+    harness.get_by_label("Undo").click();
+    harness.run();
+    let restored = output
+        .borrow()
+        .calls
+        .iter()
+        .find_map(|call| call.arrangement().cloned())
+        .ok_or("no arrangement was sent")?;
+    assert_eq!(restored.pattern(), &Model::default().pattern());
+    let restored_names: Vec<_> = (0..4).map(|track| restored.track_id(track)).collect();
+    assert_eq!(restored_names, names);
+
+    // A tempo change is restored through the tempo path, without a new arrangement.
+    harness
+        .get_by_label("Tempo in beats per minute")
+        .set_value_accesskit(133.0);
+    harness.run();
+    output.borrow_mut().calls.clear();
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(output.borrow().calls, vec![Call::Tempo(100)]);
+    Ok(())
+}
+
+#[test]
+fn a_removed_row_comes_back_with_its_open_equalizer() {
+    let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Track 2 equalizer").click();
+    harness.run();
+    harness.get_by_label("Track 2 equalizer low");
+    harness.get_by_label("Remove track 1").click();
+    harness.run();
+    // The second row is now the first and keeps its open panel.
+    harness.get_by_label("Track 1 equalizer low");
+    harness.get_by_label("Undo").click();
+    harness.run();
+    harness.get_by_label("Track 2 equalizer low");
+    assert!(harness.query_by_label("Track 1 equalizer low").is_none());
+}
+
+// ---------------------------------------------------------------------------
+// Mute and solo
+
+#[test]
+fn every_track_has_a_mute_and_a_solo_button_that_toggle_the_row() -> TestResult {
+    let mut harness = window(quiet(), 1000.0, egui::Theme::Light);
+    harness.run();
+    for track in 1..=4 {
+        harness.get_by_label(&format!("Track {track} mute"));
+        harness.get_by_label(&format!("Track {track} solo"));
+    }
+    harness.get_by_label("Track 2 mute").click();
+    harness.get_by_label("Track 3 solo").click();
+    harness.run();
+    assert!(row(&harness, 1)?.muted && !row(&harness, 1)?.solo);
+    assert!(row(&harness, 2)?.solo && !row(&harness, 2)?.muted);
+    // The volume is not touched.
+    assert_eq!(row(&harness, 1)?.strip.volume, 100);
+    harness.get_by_label("Track 2 mute").click();
+    harness.run();
+    assert!(!row(&harness, 1)?.muted);
+    Ok(())
+}
+
+#[test]
+fn muting_ramps_only_that_track_to_silence_and_unmuting_brings_it_back() {
+    let (app, output, _host) = with_sound();
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    output.borrow_mut().calls.clear();
+    harness.get_by_label("Track 2 mute").click();
+    harness.run();
+    // Only the strip is sent: no new arrangement, so playback does not restart or click.
+    assert_eq!(output.borrow().calls, vec![Call::TrackStrip(1, silence())]);
+    output.borrow_mut().calls.clear();
+    harness.get_by_label("Track 2 mute").click();
+    harness.run();
+    assert_eq!(
+        output.borrow().calls,
+        vec![Call::TrackStrip(1, StripSettings::NEUTRAL)]
+    );
+}
+
+#[test]
+fn a_solo_silences_the_other_tracks_and_keeps_the_volume_of_the_soloed_one() -> TestResult {
+    let (app, output, _host) = with_sound();
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness
+        .get_by_label("Track 3 volume")
+        .set_value_accesskit(50.0);
+    harness.run();
+    output.borrow_mut().calls.clear();
+    harness.get_by_label("Track 3 solo").click();
+    harness.run();
+    assert_eq!(
+        strips(&output),
+        vec![(0, silence()), (1, silence()), (3, silence())]
+    );
+    output.borrow_mut().calls.clear();
+    harness.get_by_label("Track 3 solo").click();
+    harness.run();
+    assert_eq!(
+        strips(&output),
+        vec![
+            (0, StripSettings::NEUTRAL),
+            (1, StripSettings::NEUTRAL),
+            (3, StripSettings::NEUTRAL)
+        ]
+    );
+    assert_eq!(row(&harness, 2)?.strip.volume, 50);
+    Ok(())
+}
+
+#[test]
+fn a_new_arrangement_carries_the_silenced_tracks() -> TestResult {
+    let (app, output, _host) = with_sound();
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Track 2 mute").click();
+    harness.run();
+    output.borrow_mut().calls.clear();
+    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.run();
+    let arrangement = output
+        .borrow()
+        .calls
+        .iter()
+        .find_map(|call| call.arrangement().cloned())
+        .ok_or("no arrangement was sent")?;
+    assert!(arrangement.strip(1).gain() < f32::EPSILON);
+    assert!((arrangement.strip(0).gain() - 1.0).abs() < f32::EPSILON);
+    Ok(())
+}
+
+#[test]
+fn undo_brings_a_muted_track_back_to_the_audio() -> TestResult {
+    let (app, output, _host) = with_sound();
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Track 2 mute").click();
+    harness.run();
+    output.borrow_mut().calls.clear();
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert!(!row(&harness, 1)?.muted);
+    assert!(!harness.state().is_edited());
+    assert_eq!(
+        output.borrow().calls,
+        vec![Call::TrackStrip(1, StripSettings::NEUTRAL)]
+    );
+    Ok(())
+}
+
+#[test]
+fn the_tools_of_a_row_fit_the_narrowest_window() {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let mut harness = window(quiet(), 820.0, theme);
+        harness.run();
+        for track in 1..=4 {
+            for label in [
+                format!("Track {track} mute"),
+                format!("Track {track} solo"),
+                format!("Remove track {track}"),
+            ] {
+                let rect = harness.get_by_label(&label).rect();
+                assert!(rect.right() <= 820.0 - 16.0, "{label} sticks out: {rect:?}");
+                assert!(rect.width() >= 28.0 - 0.5);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_muted_track_is_left_out_of_the_midi_file_and_silent_in_the_wav_file() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let (mut app, host) = quiet_with_host();
+    let ctx = egui::Context::default();
+    let export =
+        |app: &mut DrumApp, action: MenuAction, name: &str| -> Result<Vec<u8>, Box<dyn Error>> {
+            let path = directory.path().join(name);
+            host.borrow_mut().answers.push_back(path.clone());
+            app.perform(action, &ctx, std::time::Instant::now());
+            fake::run_jobs(&host);
+            app.collect_export();
+            Ok(std::fs::read(path)?)
+        };
+    let all_midi = export(&mut app, MenuAction::ExportMidi, "all.mid")?;
+    let all_wav = export(&mut app, MenuAction::ExportWav, "all.wav")?;
+
+    let span = export_span(&app.model.pattern());
+    if let Some(snare) = app.model.rows.get_mut(1) {
+        snare.muted = true;
+    }
+    // The whole pattern still sets the length, so the files are as long as before.
+    let muted_midi = export(&mut app, MenuAction::ExportMidi, "muted.mid")?;
+    assert_eq!(
+        muted_midi,
+        midi_bytes(&app.model.audible_pattern(), app.model.bpm, span)?
+    );
+    assert_ne!(muted_midi, all_midi);
+    let muted_wav = export(&mut app, MenuAction::ExportWav, "muted.wav")?;
+    assert_ne!(muted_wav, all_wav);
+    assert_eq!(muted_wav.len(), all_wav.len());
+    // Muting is the same as turning the volume to nothing.
+    if let Some(snare) = app.model.rows.get_mut(1) {
+        snare.muted = false;
+        snare.strip.volume = 0;
+    }
+    assert_eq!(
+        export(&mut app, MenuAction::ExportWav, "quiet.wav")?,
+        muted_wav
+    );
+
+    // With a solo, only the soloed track has notes.
+    if let Some(snare) = app.model.rows.get_mut(1) {
+        snare.strip.volume = 100;
+    }
+    if let Some(kick) = app.model.rows.first_mut() {
+        kick.solo = true;
+    }
+    let solo_midi = export(&mut app, MenuAction::ExportMidi, "solo.mid")?;
+    assert_eq!(app.model.audible_pattern().tracks.len(), 1);
+    assert_eq!(
+        solo_midi,
+        midi_bytes(&app.model.audible_pattern(), app.model.bpm, span)?
+    );
+    Ok(())
+}
+
+#[test]
+fn a_midi_export_of_a_pattern_where_nothing_is_heard_says_so() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("none.mid");
+    let (mut app, host) = quiet_with_host();
+    for row in &mut app.model.rows {
+        row.muted = true;
+    }
+    host.borrow_mut().answers.push_back(path.clone());
+    app.perform(
+        MenuAction::ExportMidi,
+        &egui::Context::default(),
+        std::time::Instant::now(),
+    );
+    let status = app.status.as_ref().ok_or("no status")?;
+    assert!(status.is_error);
+    assert!(
+        status.text.contains("every track is muted"),
+        "{}",
+        status.text
+    );
+    assert!(!path.exists());
+    assert_eq!(host.borrow().jobs.len(), 0);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Export files are written whole or not at all
+
+#[test]
+fn a_finished_export_leaves_no_temporary_file() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let (mut app, host) = quiet_with_host();
+    let ctx = egui::Context::default();
+    for (action, name) in [
+        (MenuAction::ExportMidi, "groove.mid"),
+        (MenuAction::ExportWav, "groove.wav"),
+    ] {
+        host.borrow_mut()
+            .answers
+            .push_back(directory.path().join(name));
+        app.perform(action, &ctx, std::time::Instant::now());
+        fake::run_jobs(&host);
+        app.collect_export();
+    }
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(directory.path())? {
+        names.push(entry?.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    assert_eq!(names, ["groove.mid", "groove.wav"]);
+    Ok(())
+}
+
+#[test]
+fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let (mut app, host) = quiet_with_host();
+    let ctx = egui::Context::default();
+    // A folder that is not there: the temporary file cannot even be made.
+    let missing = directory.path().join("no").join("groove.wav");
+    host.borrow_mut().answers.push_back(missing);
+    app.perform(MenuAction::ExportWav, &ctx, std::time::Instant::now());
+    fake::run_jobs(&host);
+    app.collect_export();
+    assert_eq!(
+        app.status.as_ref().map(|status| status.is_error),
+        Some(true)
+    );
+    // A folder where the file should go: the move fails after the whole file was written.
+    let folder = directory.path().join("groove.mid");
+    std::fs::create_dir(&folder)?;
+    host.borrow_mut().answers.push_back(folder.clone());
+    app.perform(MenuAction::ExportMidi, &ctx, std::time::Instant::now());
+    fake::run_jobs(&host);
+    app.collect_export();
+    assert_eq!(
+        app.status.as_ref().map(|status| status.is_error),
+        Some(true)
+    );
+    assert!(folder.is_dir());
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(directory.path())? {
+        names.push(entry?.file_name());
+    }
+    assert_eq!(names, [std::ffi::OsString::from("groove.mid")]);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The copy kept when the system ends the app
+
+/// An app whose host keeps its recovery copy at `path`.
+fn with_recovery(path: &Path) -> (DrumApp, SharedHost) {
+    let host = fake::host([]);
+    host.borrow_mut().recovery = Some(path.to_owned());
+    let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
+    app.audio_error = None;
+    (app, host)
+}
+
+#[test]
+fn ending_the_app_with_unsaved_changes_keeps_a_copy() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("Syzygy").join("recovery.json");
+    let (mut app, _host) = with_recovery(&path);
+    app.on_exit();
+    // Nothing was changed, so nothing is kept.
+    assert!(!path.exists());
+    app.model.cycle_step(0, 1);
+    app.on_exit();
+    assert_eq!(crate::recovery::read(&path), Some(app.model.clone()));
+    Ok(())
+}
+
+#[test]
+fn a_window_closed_after_the_users_answer_keeps_no_copy() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("recovery.json");
+    let (mut app, _host) = with_recovery(&path);
+    app.model.cycle_step(0, 1);
+    app.window = super::Window::Closing;
+    app.on_exit();
+    assert!(!path.exists());
+    // Without a place for it, nothing is written either.
+    let (mut app, _host) = quiet_with_host();
+    app.model.cycle_step(0, 1);
+    app.on_exit();
+    Ok(())
+}
+
+#[test]
+fn the_next_launch_offers_the_copy_and_restoring_it_brings_the_pattern_back() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("recovery.json");
+    let mut lost = Model::default();
+    lost.set_notation(0, "Xx.x");
+    crate::recovery::write(&path, &lost)?;
+
+    let (app, _host) = with_recovery(&path);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Unsaved pattern");
+    // The window is behind the question: Space does not play.
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    harness.get_by_label("Restore it").click();
+    harness.run();
+    assert!(harness.query_by_label("Unsaved pattern").is_none());
+    assert_eq!(harness.state().model, lost);
+    // It belongs to no file and counts as edited, so closing asks about it.
+    assert!(harness.state().is_edited());
+    assert_eq!(harness.state().window_title(), "Untitled (edited) — Syzygy");
+    assert!(is_off(&harness, "Undo"));
+    assert!(!path.exists());
+    harness.get_by_label("Restored the pattern that was not saved");
+    Ok(())
+}
+
+#[test]
+fn an_answer_about_a_copy_that_has_no_place_any_more_still_settles_it() {
+    let (mut app, _host) = quiet_with_host();
+    app.recovered = Some(Model::default());
+    app.settle_offer(super::Offer::Discard);
+    assert_eq!(app.recovered, None);
+    assert_eq!(app.model, Model::default());
+}
+
+#[test]
+fn discarding_the_copy_keeps_the_default_pattern_and_removes_the_file() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("recovery.json");
+    let mut lost = Model::default();
+    lost.set_notation(0, "Xx.x");
+    crate::recovery::write(&path, &lost)?;
+    let (app, _host) = with_recovery(&path);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Discard it").hover();
+    harness.run();
+    harness.get_by_label("Discard it").click();
+    harness.run();
+    assert_eq!(harness.state().model, Model::default());
+    assert!(!harness.state().is_edited());
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn a_copy_that_is_not_a_pattern_is_not_offered() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("recovery.json");
+    std::fs::write(&path, "not a pattern")?;
+    let (app, _host) = with_recovery(&path);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    assert!(harness.query_by_label("Unsaved pattern").is_none());
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn a_tempo_of_the_restored_pattern_reaches_the_audio() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("recovery.json");
+    let lost = Model {
+        bpm: Tempo::clamped(133),
+        ..Model::default()
+    };
+    crate::recovery::write(&path, &lost)?;
+    let output = fake::output();
+    let host = fake::host([Ok(Rc::clone(&output))]);
+    host.borrow_mut().recovery = Some(path);
+    let mut harness = window(
+        DrumApp::new(Box::new(FakeHost(Rc::clone(&host)))),
+        1000.0,
+        egui::Theme::Dark,
+    );
+    harness.run();
+    harness.get_by_label("Restore it").hover();
+    harness.run();
+    harness.get_by_label("Restore it").click();
+    harness.run();
+    assert!(output.borrow().calls.contains(&Call::Tempo(133)));
+    Ok(())
+}

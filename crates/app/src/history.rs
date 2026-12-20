@@ -1,0 +1,325 @@
+//! Undo and redo for the pattern.
+//!
+//! The history keeps whole copies of the [`Model`]. A copy is small (a few
+//! kilobytes) and it carries every row's [`RowId`](crate::model::RowId), so a
+//! row that comes back keeps the name the window and the audio know it by.
+//!
+//! One step is one gesture of the user: a click, or a drag or a stretch of
+//! typing from start to end. The window tells [`History::observe`] after every
+//! frame what the user is doing, and changes made during one gesture are
+//! folded into the step that the gesture opened.
+
+use std::collections::VecDeque;
+use std::mem;
+use std::time::{Duration, Instant};
+
+use crate::model::Model;
+
+/// How many steps can be undone. The oldest are forgotten first.
+pub const MAX_STEPS: usize = 100;
+
+/// While typing, a pause this long starts a new step even if the field still has focus.
+pub const TYPING_PAUSE: Duration = Duration::from_secs(1);
+
+/// What the user is doing with the pattern while a frame is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gesture {
+    /// Nothing is held: a change now is a click or a key press of its own.
+    Idle,
+    /// A mouse button is down, as when dragging a slider or a number.
+    Dragging,
+    /// A text field has the keyboard.
+    Typing,
+}
+
+/// The pattern's past and future.
+#[derive(Debug)]
+pub struct History {
+    /// The pattern before each step, the oldest first.
+    undo: VecDeque<Model>,
+    /// The pattern after each undone step, the most recently undone last.
+    redo: Vec<Model>,
+    /// The pattern as of the last frame.
+    current: Model,
+    /// The gesture that made the latest step and may still add to it, and when it last changed something.
+    open: Option<(Gesture, Instant)>,
+}
+
+impl History {
+    /// A history that starts at `model`, with nothing to undo.
+    #[must_use]
+    pub fn new(model: &Model) -> Self {
+        Self {
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            current: model.clone(),
+            open: None,
+        }
+    }
+
+    /// Forgets everything and starts again at `model`, as when another file is opened.
+    pub fn reset(&mut self, model: &Model) {
+        *self = Self::new(model);
+    }
+
+    /// Whether there is a step to undo.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Whether there is an undone step to redo.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Looks at the pattern after a frame, in which the user was doing `gesture`.
+    ///
+    /// A change starts a new step, unless it continues the gesture that made
+    /// the last one: dragging goes on until the button is released, typing
+    /// until the field loses the keyboard or stops for [`TYPING_PAUSE`]. A new
+    /// step ends the redo history, as the future it led to no longer exists.
+    pub fn observe(&mut self, model: &Model, gesture: Gesture, now: Instant) {
+        if *model == self.current {
+            // Nothing changed: an idle frame ends the gesture.
+            self.open = self.open.filter(|_| gesture != Gesture::Idle);
+            return;
+        }
+        let continues = match self.open {
+            Some((Gesture::Dragging, _)) => true,
+            Some((_, last)) => now.saturating_duration_since(last) < TYPING_PAUSE,
+            None => false,
+        };
+        let mut open = (gesture != Gesture::Idle).then_some((gesture, now));
+        if !continues {
+            self.undo.push_back(self.current.clone());
+            if self.undo.len() > MAX_STEPS {
+                self.undo.pop_front();
+            }
+            self.redo.clear();
+        } else if self.undo.back() == Some(model) {
+            // The gesture came back to where it started, as when a text field
+            // undoes its own typing: there is no step left to undo, and the
+            // next change starts a new one.
+            self.undo.pop_back();
+            open = None;
+        }
+        self.current = model.clone();
+        self.open = open;
+    }
+
+    /// Puts `model` back to what it was before the last step. Returns whether there was one.
+    pub fn undo(&mut self, model: &mut Model, now: Instant) -> bool {
+        self.observe(model, Gesture::Idle, now);
+        let Some(previous) = self.undo.pop_back() else {
+            return false;
+        };
+        self.redo
+            .push(mem::replace(&mut self.current, previous.clone()));
+        *model = previous;
+        self.open = None;
+        true
+    }
+
+    /// Takes back the last undo. Returns whether there was one.
+    pub fn redo(&mut self, model: &mut Model, now: Instant) -> bool {
+        self.observe(model, Gesture::Idle, now);
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        self.undo
+            .push_back(mem::replace(&mut self.current, next.clone()));
+        *model = next;
+        self.open = None;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use syzygy_engine::Tempo;
+
+    use super::*;
+
+    /// A model whose tempo is `bpm`: a change that is easy to make and to see.
+    fn at(bpm: u16) -> Model {
+        Model {
+            bpm: Tempo::clamped(bpm),
+            ..Model::default()
+        }
+    }
+
+    #[test]
+    fn a_history_starts_with_nothing_to_undo_or_redo() {
+        let history = History::new(&Model::default());
+        assert!(!history.can_undo());
+        assert!(!history.can_redo());
+    }
+
+    #[test]
+    fn undo_and_redo_with_nothing_to_do_change_nothing() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        let mut history = History::new(&model);
+        assert!(!history.undo(&mut model, now));
+        assert!(!history.redo(&mut model, now));
+        assert_eq!(model, Model::default());
+    }
+
+    #[test]
+    fn every_idle_change_is_a_step_of_its_own() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        history.observe(&at(110), Gesture::Idle, now);
+        history.observe(&at(120), Gesture::Idle, now);
+        let mut model = at(120);
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(110));
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(100));
+        assert!(!history.can_undo());
+        assert!(history.redo(&mut model, now));
+        assert!(history.redo(&mut model, now));
+        assert_eq!(model, at(120));
+        assert!(!history.can_redo());
+    }
+
+    #[test]
+    fn a_drag_is_one_step_however_many_frames_it_takes() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        for bpm in 101..=130 {
+            // Longer than a typing pause: a held mouse button does not pause.
+            let later = now + TYPING_PAUSE * (u32::from(bpm) - 100);
+            history.observe(&at(bpm), Gesture::Dragging, later);
+        }
+        history.observe(&at(130), Gesture::Idle, now);
+        let mut model = at(130);
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(100));
+        assert!(!history.can_undo());
+    }
+
+    #[test]
+    fn the_change_after_a_drag_is_a_new_step() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        history.observe(&at(110), Gesture::Dragging, now);
+        history.observe(&at(110), Gesture::Idle, now);
+        history.observe(&at(120), Gesture::Idle, now);
+        let mut model = at(120);
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(110));
+    }
+
+    #[test]
+    fn typing_is_one_step_until_a_pause() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        history.observe(&at(101), Gesture::Typing, now);
+        history.observe(&at(102), Gesture::Typing, now + TYPING_PAUSE / 2);
+        // The pause is counted from the last change, not from the first.
+        history.observe(&at(103), Gesture::Typing, now + TYPING_PAUSE);
+        history.observe(&at(104), Gesture::Typing, now + TYPING_PAUSE * 3);
+        let mut model = at(104);
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(103));
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(100));
+        assert!(!history.can_undo());
+    }
+
+    #[test]
+    fn leaving_the_text_field_ends_the_step() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        history.observe(&at(101), Gesture::Typing, now);
+        // A frame without a change but without the keyboard.
+        history.observe(&at(101), Gesture::Idle, now);
+        history.observe(&at(102), Gesture::Typing, now);
+        let mut model = at(102);
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(101));
+    }
+
+    #[test]
+    fn a_gesture_that_ends_where_it_began_leaves_no_step() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        history.observe(&at(101), Gesture::Typing, now);
+        history.observe(&at(100), Gesture::Typing, now);
+        assert!(!history.can_undo());
+        // The next change in the same gesture starts the step again.
+        history.observe(&at(102), Gesture::Typing, now);
+        let mut model = at(102);
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(100));
+    }
+
+    #[test]
+    fn a_new_change_ends_the_redo_history() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        history.observe(&at(110), Gesture::Idle, now);
+        let mut model = at(110);
+        assert!(history.undo(&mut model, now));
+        assert!(history.can_redo());
+        history.observe(&at(120), Gesture::Idle, now);
+        assert!(!history.can_redo());
+    }
+
+    #[test]
+    fn a_change_not_yet_seen_becomes_a_step_before_undo_acts() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        let mut model = at(110);
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(100));
+        assert!(history.redo(&mut model, now));
+        assert_eq!(model, at(110));
+    }
+
+    #[test]
+    fn only_the_newest_steps_are_kept() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        let mut last = 100;
+        for bpm in 101..=(100 + 150) {
+            history.observe(&at(bpm), Gesture::Idle, now);
+            last = bpm;
+        }
+        let mut model = at(last);
+        let mut undone = 0;
+        while history.undo(&mut model, now) {
+            undone += 1;
+        }
+        assert_eq!(undone, MAX_STEPS);
+        assert_eq!(model, at(last - 100));
+    }
+
+    #[test]
+    fn resetting_forgets_the_past_and_the_future() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        history.observe(&at(110), Gesture::Idle, now);
+        let mut model = at(110);
+        assert!(history.undo(&mut model, now));
+        history.reset(&at(130));
+        assert!(!history.can_undo());
+        assert!(!history.can_redo());
+    }
+
+    #[test]
+    fn a_restored_row_keeps_its_name() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        let ids: Vec<_> = model.rows.iter().map(|row| row.id).collect();
+        let mut history = History::new(&model);
+        model.remove_row(0);
+        history.observe(&model, Gesture::Idle, now);
+        assert!(history.undo(&mut model, now));
+        let restored: Vec<_> = model.rows.iter().map(|row| row.id).collect();
+        assert_eq!(restored, ids);
+    }
+}

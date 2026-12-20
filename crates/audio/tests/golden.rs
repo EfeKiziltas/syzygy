@@ -21,14 +21,15 @@
 //!   cannot flip.
 //!
 //! The scene exercises: several tracks, mixed step durations including a
-//! tuplet, all three dynamics, voice stealing, a tempo change, an arrangement
-//! swap in the middle of the sound, and the equalizer both off and on.
+//! tuplet, all three dynamics, voice stealing (proved by
+//! `the_scene_really_steals_voices`), a tempo change, an arrangement swap in
+//! the middle of the sound, and the equalizer both off and on.
 
 use std::error::Error;
 use std::sync::Arc;
 
 use syzygy_audio::{Arrangement, EqSettings, Equalizer, Sequencer, Sound};
-use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
+use syzygy_engine::{Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -37,11 +38,17 @@ const RATE: u32 = 48_000;
 
 /// The hash of the sequencer's output in the reference scene, before the
 /// equalizer. Only change it on purpose, and say why.
-const DRY_HASH: u64 = 0x508a_054f_b141_e3a1;
+///
+/// Changed from `0x508a_054f_b141_e3a1` when the scene got its fifth track
+/// (a 64th-note ride with a long sound): the old scene never filled the 32
+/// voices, so it never stole one, as `the_scene_really_steals_voices` shows.
+const DRY_HASH: u64 = 0xa2d3_dd87_4605_3e18;
 
 /// The hash of the whole chain (sequencer and equalizer) in the reference
 /// scene, from Apple silicon macOS. Only change it on purpose, and say why.
-const GOLDEN_HASH: u64 = 0xf141_5c52_6b85_3b10;
+///
+/// Changed from `0xf141_5c52_6b85_3b10` together with [`DRY_HASH`].
+const GOLDEN_HASH: u64 = 0x1421_f111_1aef_eca4;
 
 /// FNV-1a over the bit patterns of the samples (64-bit variant).
 fn fnv1a(hash: &mut u64, samples: &[f32]) {
@@ -78,19 +85,29 @@ fn track(instrument: Instrument, cell: &str, step: StepDuration) -> Result<Track
     })
 }
 
-/// The four-track opening pattern, with all three dynamics and a 5-over-4 tuplet.
+/// The tracks of the opening pattern, with all three dynamics and a 5-over-4 tuplet.
+///
+/// The last one plays a 64th note every few hundred samples, with a sound
+/// that lasts for dozens of them, so it alone fills the sequencer's 32 voices
+/// and the other tracks' strokes take voices from it and from each other.
+fn first_tracks() -> Result<Vec<Track>, Box<dyn Error>> {
+    Ok(vec![
+        track(Instrument::Kick, "X.xg", StepDuration::SIXTEENTH)?,
+        track(Instrument::Snare, "..Xg.x..", StepDuration::EIGHTH)?,
+        track(Instrument::HiHat, "xgx", StepDuration::EIGHTH_TRIPLET)?,
+        track(Instrument::RideBell, "Xx.gx", StepDuration::tuplet(5, 4)?)?,
+        track(Instrument::Ride, "xgxX", StepDuration::new(1, 64)?)?,
+    ])
+}
+
+/// The opening pattern with its five sounds.
 fn first_arrangement(sounds: &[Sound]) -> Result<Arrangement, Box<dyn Error>> {
     let pattern = Pattern {
-        tracks: vec![
-            track(Instrument::Kick, "X.xg", StepDuration::SIXTEENTH)?,
-            track(Instrument::Snare, "..Xg.x..", StepDuration::EIGHTH)?,
-            track(Instrument::HiHat, "xgx", StepDuration::EIGHTH_TRIPLET)?,
-            track(Instrument::RideBell, "Xx.gx", StepDuration::tuplet(5, 4)?)?,
-        ],
+        tracks: first_tracks()?,
     };
     Ok(Arrangement::new(
         pattern,
-        sounds.get(..4).ok_or("sounds")?.to_vec(),
+        sounds.get(..5).ok_or("sounds")?.to_vec(),
     )?)
 }
 
@@ -136,16 +153,20 @@ fn render_blocks(sequencer: &mut Sequencer, eq: EqSettings, frames: usize, scene
     }
 }
 
-/// Renders the whole scene through the sequencer.
-fn render_scene() -> Result<Scene, Box<dyn Error>> {
-    // The long sounds make strokes overlap, so voices are stolen.
-    let sounds = [
+/// The scene's five sounds. The long ones make strokes overlap, so voices are stolen.
+fn sounds() -> [Sound; 5] {
+    [
         test_sound(9_000, 31),
         test_sound(14_000, 17),
         test_sound(6_000, 53),
         test_sound(20_000, 7),
         test_sound(11_000, 41),
-    ];
+    ]
+}
+
+/// Renders the whole scene through the sequencer.
+fn render_scene() -> Result<Scene, Box<dyn Error>> {
+    let sounds = sounds();
     let mut sequencer = Sequencer::new(RATE, Tempo::new(140)?);
     let mut scene = Scene {
         dry: Vec::new(),
@@ -386,5 +407,103 @@ fn the_reference_scene_renders_to_the_pinned_hash() -> TestResult {
 fn rendering_twice_gives_the_same_hash() -> TestResult {
     let hash = |scene: Scene| hash_of(&through_the_equalizer(&scene));
     assert_eq!(hash(render_scene()?), hash(render_scene()?));
+    Ok(())
+}
+
+/// `track` as one track per sounding step, each playing only its own step, so
+/// that each plays one stroke per cycle of the cell and, with the others,
+/// plays exactly what `track` plays.
+fn single_strokes(track: &Track) -> Result<Vec<Track>, Box<dyn Error>> {
+    let steps = track.cell.steps();
+    let mut pieces = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        if step.is_sounding() {
+            let mut only = vec![Step::Rest; steps.len()];
+            if let Some(slot) = only.get_mut(index) {
+                *slot = *step;
+            }
+            pieces.push(Track {
+                cell: Cell::new(only)?,
+                ..track.clone()
+            });
+        }
+    }
+    Ok(pieces)
+}
+
+/// One second at 140 bpm of `tracks` with `sounds`, rendered by a sequencer of its own.
+fn one_second(tracks: Vec<Track>, sounds: Vec<Sound>) -> Result<Vec<f32>, Box<dyn Error>> {
+    let mut sequencer = Sequencer::new(RATE, Tempo::new(140)?);
+    let _ = sequencer.set_arrangement(Arrangement::new(Pattern { tracks }, sounds)?);
+    sequencer.play();
+    let mut scene = Scene {
+        dry: Vec::new(),
+        blocks: Vec::new(),
+    };
+    render_blocks(&mut sequencer, EqSettings::FLAT, 48_000, &mut scene);
+    Ok(scene.dry)
+}
+
+/// How far the real mix of the opening pattern is from what it would be if no
+/// stroke ever took another's voice.
+///
+/// Without stealing, the mix is exactly the sum of its strokes. Every stroke
+/// of every track is rendered in a sequencer of its own, where there are far
+/// fewer than 32 voices at any time and nothing is stolen, and those are
+/// added up. The two can then differ by rounding only; wherever a voice was
+/// stolen, the real mix lacks the rest of its sound. (The sounds are made
+/// quiet, so that the mix never reaches the limit that clips it, which would
+/// make the two differ as well.)
+fn worst_difference_from_the_sum_of_strokes(sounds: &[Sound]) -> Result<f32, Box<dyn Error>> {
+    let tracks = first_tracks()?;
+    let used = sounds.get(..tracks.len()).ok_or("sounds")?;
+    let real = one_second(tracks.clone(), used.to_vec())?;
+    let mut sum = vec![0.0_f32; real.len()];
+    for (track, sound) in tracks.iter().zip(used) {
+        for piece in single_strokes(track)? {
+            let alone = one_second(vec![piece], vec![sound.clone()])?;
+            for (total, sample) in sum.iter_mut().zip(alone) {
+                *total += sample;
+            }
+        }
+    }
+    Ok(real
+        .iter()
+        .zip(&sum)
+        .map(|(real, sum)| (real - sum).abs())
+        .fold(0.0, f32::max))
+}
+
+/// `sound` at a twentieth of its level, cut to its first `length` samples.
+fn quiet(sound: &Sound, length: usize) -> Sound {
+    sound
+        .iter()
+        .take(length)
+        .map(|sample| sample * 0.05)
+        .collect()
+}
+
+/// The scene claims to steal voices, and once did not: its strokes never
+/// filled the 32 voices, so a change to what a stolen voice does left every
+/// hash as it was. This proves it does, through the public API only.
+#[test]
+fn the_scene_really_steals_voices() -> TestResult {
+    // The check itself: with sounds shorter than the gap between the densest
+    // track's strokes, no voice is ever taken and mix and sum agree to rounding.
+    let short: Vec<Sound> = sounds().iter().map(|sound| quiet(sound, 200)).collect();
+    let rounding = worst_difference_from_the_sum_of_strokes(&short)?;
+    assert!(rounding < 1e-6, "rounding alone differs by {rounding}");
+
+    // The scene's own sounds, at the same strokes: voices are taken, and the
+    // mix is missing what they would still have sounded.
+    let long: Vec<Sound> = sounds()
+        .iter()
+        .map(|sound| quiet(sound, usize::MAX))
+        .collect();
+    let stolen = worst_difference_from_the_sum_of_strokes(&long)?;
+    assert!(
+        stolen > 1e-3,
+        "no voice was stolen: the difference is {stolen}"
+    );
     Ok(())
 }

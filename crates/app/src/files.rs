@@ -1,4 +1,6 @@
-//! Reading files the user (or a pattern file) points at, without trusting them.
+//! Reading and writing the files the user (or a pattern file) points at.
+//!
+//! Writing is done in one piece: [`write_atomically`] never leaves a half-written file behind.
 //!
 //! A path can name anything: a huge file, a device such as `/dev/zero` that
 //! never ends, or a named pipe that blocks the reader forever. Reading such a
@@ -81,6 +83,36 @@ pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
     read_at_most(&mut file, limit)
 }
 
+/// Writes `bytes` to the file at `path`, replacing it if it exists.
+///
+/// The bytes go to a temporary file in the same folder, which is then moved
+/// over `path`. A failure, or a program that is stopped half way, never
+/// leaves a broken or half-written file at `path`: it is either the old file
+/// or the whole new one. The temporary file is removed again if anything fails.
+///
+/// # Errors
+///
+/// The error of the system when the temporary file cannot be written or moved,
+/// or `InvalidInput` when `path` has no file name.
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the path has no file name",
+        )
+    })?;
+    let mut temporary_name = std::ffi::OsString::from(".");
+    temporary_name.push(name);
+    temporary_name.push(".syzygy-tmp");
+    let temporary = path.with_file_name(temporary_name);
+    let written = fs::write(&temporary, bytes).and_then(|()| fs::rename(&temporary, path));
+    if written.is_err() {
+        // Nothing to do if even the clean-up fails; the original error is the one to report.
+        let _ = fs::remove_file(&temporary);
+    }
+    written
+}
+
 /// Refuses anything that is not a regular file of at most `limit` bytes.
 fn check(metadata: &fs::Metadata, limit: u64) -> Result<(), ReadError> {
     if !metadata.is_file() {
@@ -118,6 +150,55 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// The names of everything in `directory`.
+    fn names(directory: &Path) -> Result<Vec<std::ffi::OsString>, Box<dyn Error>> {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(directory)? {
+            names.push(entry?.file_name());
+        }
+        Ok(names)
+    }
+
+    #[test]
+    fn writing_replaces_the_old_file_and_leaves_no_temporary_file() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("out.bin");
+        fs::write(&path, b"old")?;
+        write_atomically(&path, b"new")?;
+        assert_eq!(fs::read(&path)?, b"new");
+        assert_eq!(
+            names(directory.path())?,
+            [std::ffi::OsString::from("out.bin")]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_neither_the_target_nor_a_temporary_file()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        // The folder is not there, so the temporary file cannot be made.
+        let missing = directory.path().join("no").join("out.bin");
+        assert!(write_atomically(&missing, b"new").is_err());
+        assert_eq!(names(directory.path())?, Vec::<std::ffi::OsString>::new());
+        // A folder cannot be replaced by a file: the move fails after the write,
+        // and the temporary file is cleaned up.
+        let target = directory.path().join("folder");
+        fs::create_dir(&target)?;
+        assert!(write_atomically(&target, b"new").is_err());
+        assert!(target.is_dir());
+        assert_eq!(
+            names(directory.path())?,
+            [std::ffi::OsString::from("folder")]
+        );
+        // A path with no file name has nowhere to go.
+        let error = write_atomically(Path::new("/"), b"new")
+            .err()
+            .ok_or("it was written")?;
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        Ok(())
+    }
 
     #[test]
     fn display_names_hide_line_breaks_and_direction_tricks() {

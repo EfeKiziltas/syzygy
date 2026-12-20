@@ -163,6 +163,10 @@ pub struct TrackRow {
     pub sound: SoundChoice,
     /// This track's volume and equalizer.
     pub strip: StripChoice,
+    /// The track is silent. Its volume is kept.
+    pub muted: bool,
+    /// The track is soloed: while any track is, only soloed tracks sound.
+    pub solo: bool,
 }
 
 impl PartialEq for TrackRow {
@@ -176,6 +180,8 @@ impl PartialEq for TrackRow {
             && self.own_bpm == other.own_bpm
             && self.sound == other.sound
             && self.strip == other.strip
+            && self.muted == other.muted
+            && self.solo == other.solo
     }
 }
 
@@ -196,6 +202,8 @@ impl TrackRow {
             own_bpm: None,
             sound: SoundChoice::default(),
             strip: StripChoice::default(),
+            muted: false,
+            solo: false,
         })
     }
 
@@ -409,6 +417,50 @@ impl Model {
     pub fn pattern(&self) -> Pattern {
         Pattern {
             tracks: self.rows.iter().map(|row| row.to_track(self.bpm)).collect(),
+        }
+    }
+
+    /// Whether the track at `index` is heard.
+    ///
+    /// The usual mixer rule: a muted track is silent, and while any track is
+    /// soloed only the soloed ones sound, so a track that is both muted and
+    /// soloed is silent. A track that does not exist is not heard.
+    #[must_use]
+    pub fn is_audible(&self, index: usize) -> bool {
+        let any_solo = self.rows.iter().any(|row| row.solo);
+        self.rows
+            .get(index)
+            .is_some_and(|row| !row.muted && (row.solo || !any_solo))
+    }
+
+    /// The strip the audio plays the track at `index` with: its own volume and
+    /// equalizer, with the gain brought to 0 when the track is not heard.
+    ///
+    /// Only the gain is changed, so the stored volume is kept, and the audio
+    /// side ramps to the new gain instead of cutting. `None` for a track that
+    /// does not exist.
+    #[must_use]
+    pub fn strip_settings(&self, index: usize) -> Option<StripSettings> {
+        let row = self.rows.get(index)?;
+        let settings = row.strip.to_settings();
+        Some(if self.is_audible(index) {
+            settings
+        } else {
+            StripSettings::new(0.0, settings.eq())
+        })
+    }
+
+    /// The pattern without the tracks that are not heard, for the MIDI export.
+    #[must_use]
+    pub fn audible_pattern(&self) -> Pattern {
+        Pattern {
+            tracks: self
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| self.is_audible(*index))
+                .map(|(_, row)| row.to_track(self.bpm))
+                .collect(),
         }
     }
 
@@ -1406,6 +1458,82 @@ mod tests {
         assert!(gains.is_sorted_by(|a, b| a < b));
         let shaped = StripChoice::new(80, EqChoice::new(1, 2, 3)).to_settings();
         assert_eq!(shaped.eq(), EqSettings::new(1.0, 2.0, 3.0));
+    }
+
+    /// The default model with the rows `muted` and `solo` (by index) switched on.
+    fn mixed(muted: &[usize], solo: &[usize]) -> Model {
+        let mut model = Model::default();
+        for (index, row) in model.rows.iter_mut().enumerate() {
+            row.muted = muted.contains(&index);
+            row.solo = solo.contains(&index);
+        }
+        model
+    }
+
+    /// Which of the four default rows are heard.
+    fn heard(model: &Model) -> Vec<bool> {
+        (0..4).map(|index| model.is_audible(index)).collect()
+    }
+
+    #[test]
+    fn every_track_is_heard_unless_something_says_otherwise() {
+        assert_eq!(heard(&mixed(&[], &[])), [true; 4]);
+        assert_eq!(heard(&mixed(&[1], &[])), [true, false, true, true]);
+        assert_eq!(heard(&mixed(&[0, 3], &[])), [false, true, true, false]);
+    }
+
+    #[test]
+    fn while_a_track_is_soloed_only_soloed_tracks_are_heard() {
+        assert_eq!(heard(&mixed(&[], &[2])), [false, false, true, false]);
+        assert_eq!(heard(&mixed(&[], &[0, 2])), [true, false, true, false]);
+        // A soloed track that is also muted is silent, and the solo still silences the others.
+        assert_eq!(heard(&mixed(&[2], &[2])), [false; 4]);
+        assert_eq!(heard(&mixed(&[0], &[0, 1])), [false, true, false, false]);
+    }
+
+    #[test]
+    fn a_track_that_does_not_exist_is_not_heard_and_has_no_strip() {
+        let model = Model::default();
+        assert!(!model.is_audible(4));
+        assert_eq!(model.strip_settings(4), None);
+    }
+
+    #[test]
+    fn a_silenced_track_keeps_its_equalizer_and_its_stored_volume() -> Result<(), Box<dyn Error>> {
+        let mut model = mixed(&[1], &[]);
+        let strip = StripChoice::new(60, EqChoice::new(-4, 2, 5));
+        model.rows.get_mut(1).ok_or("row missing")?.strip = strip;
+        let silent = model.strip_settings(1).ok_or("no strip")?;
+        assert!(silent.gain() < f32::EPSILON);
+        assert_eq!(silent.eq(), strip.to_settings().eq());
+        assert_eq!(row(&model, 1)?.strip, strip);
+        // A heard track plays with exactly its own strip.
+        assert_eq!(
+            model.strip_settings(0),
+            Some(StripChoice::default().to_settings())
+        );
+        model.rows.get_mut(1).ok_or("row missing")?.muted = false;
+        assert_eq!(model.strip_settings(1), Some(strip.to_settings()));
+        Ok(())
+    }
+
+    #[test]
+    fn the_audible_pattern_leaves_out_the_tracks_that_are_not_heard() {
+        let model = mixed(&[1], &[]);
+        assert_eq!(model.audible_pattern().tracks.len(), 3);
+        assert_eq!(model.pattern().tracks.len(), 4);
+        assert_eq!(mixed(&[], &[3]).audible_pattern().tracks.len(), 1);
+        assert_eq!(mixed(&[0, 1, 2, 3], &[]).audible_pattern().tracks.len(), 0);
+        assert_eq!(
+            Model::default().audible_pattern(),
+            Model::default().pattern()
+        );
+    }
+
+    #[test]
+    fn muting_and_soloing_make_rows_differ() {
+        assert_ne!(mixed(&[0], &[]), Model::default());
+        assert_ne!(mixed(&[], &[0]), Model::default());
     }
 
     #[test]

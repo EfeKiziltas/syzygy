@@ -82,8 +82,17 @@ pub fn install(ctx: &egui::Context) -> Result<Receiver<MenuAction>> {
             ),
         ],
     )?;
-    // There is deliberately no Edit menu: egui handles Cut, Copy and Paste itself,
-    // and an Edit menu would claim ⌘X, ⌘C and ⌘V before they reach the text fields.
+    // Only Undo and Redo, no Cut, Copy, Paste or Select All: those keys reach the
+    // text fields through egui, and a menu item would take them first. Undo and
+    // Redo are taken here too; the app hands them to a text field that has the
+    // keyboard (see `DrumApp::forward_text_undo`).
+    let edit = submenu(
+        "Edit",
+        &[
+            &item("Undo", MenuAction::Undo, Some((command, Code::KeyZ))),
+            &item("Redo", MenuAction::Redo, Some((command_shift, Code::KeyZ))),
+        ],
+    )?;
     // No accelerator: Space is handled by the window, which leaves it to a text
     // field that has focus. A menu shortcut would take it from the field.
     let playback = submenu(
@@ -104,7 +113,7 @@ pub fn install(ctx: &egui::Context) -> Result<Receiver<MenuAction>> {
         &[&item("Syzygy on GitHub", MenuAction::OpenWebsite, None)],
     )?;
 
-    let menu = Menu::with_items(&[&app, &file, &playback, &window, &help])?;
+    let menu = Menu::with_items(&[&app, &file, &edit, &playback, &window, &help])?;
     menu.init_for_nsapp();
     window.set_as_windows_menu_for_nsapp();
     help.set_as_help_menu_for_nsapp();

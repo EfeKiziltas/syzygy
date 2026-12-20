@@ -18,13 +18,13 @@ use crate::theme;
 type TestResult = Result<(), Box<dyn Error>>;
 
 /// An app with no sound output and no banner.
-fn quiet() -> DrumApp {
+pub(super) fn quiet() -> DrumApp {
     let mut app = DrumApp::new(Box::new(FakeHost(fake::host([]))));
     app.audio_error = None;
     app
 }
 
-fn window(app: DrumApp, width: f32, theme: egui::Theme) -> Harness<'static, DrumApp> {
+pub(super) fn window(app: DrumApp, width: f32, theme: egui::Theme) -> Harness<'static, DrumApp> {
     let harness = Harness::builder()
         .with_size(egui::vec2(width, 640.0))
         .with_theme(theme)
@@ -37,7 +37,7 @@ fn dark() -> Harness<'static, DrumApp> {
     window(quiet(), 1000.0, egui::Theme::Dark)
 }
 
-fn row<'a>(
+pub(super) fn row<'a>(
     harness: &'a Harness<'static, DrumApp>,
     index: usize,
 ) -> Result<&'a syzygy::model::TrackRow, &'static str> {
@@ -437,4 +437,54 @@ fn eframe_can_run_the_window() {
     let mut harness = Harness::new_eframe(|_| quiet());
     harness.run();
     harness.get_by_label("Play");
+}
+
+#[test]
+fn the_tools_of_every_row_line_up_however_the_controls_wrap() {
+    for width in [820.0, 1000.0] {
+        // A tuplet row has the most controls, so it wraps first.
+        let mut app = quiet();
+        if let Some(row) = app.model.rows.get_mut(1) {
+            row.step = StepChoice::DEFAULT_TUPLET;
+        }
+        // Shorter numbers beside the volume sliders must not move what is after them.
+        for (index, volume) in [(2, 60), (3, 5)] {
+            if let Some(row) = app.model.rows.get_mut(index) {
+                row.strip.volume = volume;
+            }
+        }
+        let mut harness = window(app, width, egui::Theme::Dark);
+        harness.run();
+        let lefts = |track: usize| -> Vec<f32> {
+            [
+                format!("Track {track} volume"),
+                format!("Track {track} mute"),
+                format!("Track {track} solo"),
+                format!("Track {track} equalizer"),
+                format!("Remove track {track}"),
+            ]
+            .iter()
+            .map(|label| harness.get_by_label(label).rect().left())
+            .collect()
+        };
+        let first = lefts(1);
+        for track in 2..=4 {
+            for (left, expected) in lefts(track).iter().zip(&first) {
+                assert!(
+                    (left - expected).abs() < 0.5,
+                    "track {track} at {width}: {left} instead of {expected}"
+                );
+            }
+        }
+        // The tools are in the order they are drawn and inside the window.
+        assert!(first.windows(2).all(|pair| pair[0] < pair[1]));
+        let remove = harness.get_by_label("Remove track 1").rect();
+        assert!(remove.right() <= width - 16.0);
+        if width < 900.0 {
+            // This is the case the test is about: the tuplet row wraps.
+            let picker = harness.get_by_label("Track 2 instrument").rect();
+            let notation = harness.get_by_label("Track 2 notation").rect();
+            assert!(notation.top() > picker.bottom(), "the row did not wrap");
+        }
+    }
 }

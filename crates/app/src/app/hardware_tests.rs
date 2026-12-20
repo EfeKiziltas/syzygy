@@ -100,7 +100,7 @@ fn snapshot_of(app: DrumApp, theme: egui::Theme, size: egui::Vec2, name: &str) {
 }
 
 /// An app in a busier state, to judge the design: a tuplet track, a track with
-/// its own tempo, a boosted master equalizer, a quieter track with its own
+/// its own tempo, a muted and a soloed track, a boosted master equalizer, a quieter track with its own
 /// equalizer, a status message and a notation error.
 fn busy_app() -> DrumApp {
     let mut app = silent();
@@ -113,6 +113,13 @@ fn busy_app() -> DrumApp {
         row.strip = StripChoice::new(60, EqChoice::new(-4, 2, 5));
     }
     app.model.set_notation(3, "X.x?");
+    // One row muted and one soloed, to see both states.
+    if let Some(row) = app.model.rows.first_mut() {
+        row.muted = true;
+    }
+    if let Some(row) = app.model.rows.get_mut(2) {
+        row.solo = true;
+    }
     app.set_status(Ok("Saved groove.json".to_owned()));
     app
 }
@@ -156,6 +163,8 @@ fn snapshot_playing(theme: egui::Theme, name: &str) {
                     audio_notice: None,
                     status: None,
                     exporting: false,
+                    can_undo: false,
+                    can_redo: false,
                 };
                 ui::top_bar(ui, &mut bpm, &mut model.master, Some(1.3), info);
                 ui::track_list(ui, model, Some(steady(1.3)));

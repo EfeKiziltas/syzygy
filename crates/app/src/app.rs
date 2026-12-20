@@ -5,18 +5,22 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use syzygy_audio::{Arrangement, ArrangementError, AudioError, MAX_TRACKS, Sound, TrackId};
+use syzygy_audio::{
+    Arrangement, ArrangementError, AudioError, MAX_TRACKS, Sound, StripSettings, TrackId,
+};
 use syzygy_engine::{Beats, Track};
 use syzygy_export::{ExportError, export_span, midi_bytes, wav_bytes};
 
 use crate::host::{AudioOutput, FileRequest, Host};
 use crate::menu::{MenuAction, WEBSITE};
+use crate::recovery;
 use crate::storage;
 use crate::theme;
 use crate::ui::{self, Status, TopBarInfo};
-use syzygy::files::display_name;
+use syzygy::files::{display_name, write_atomically};
+use syzygy::history::{Gesture, History};
 use syzygy::model::{
-    Model, Position, SoundChoice, StripChoice, latency_text, mixed_number, realignment_text,
+    Model, Position, SoundChoice, latency_text, mixed_number, realignment_text,
     seconds_until_visible_change, unit,
 };
 use syzygy::sound_library::SoundLibrary;
@@ -56,6 +60,15 @@ enum Answer {
     Discard,
     /// Do nothing.
     Cancel,
+}
+
+/// The user's answer to the offer to bring back a pattern from the last session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Offer {
+    /// Use the pattern.
+    Restore,
+    /// Forget the pattern.
+    Discard,
 }
 
 /// The outcome of an export that ran on another thread: the status text, or the problem.
@@ -101,6 +114,8 @@ pub struct DrumApp {
     model: Model,
     /// The pattern as it was last saved or opened, to tell whether there is anything to lose.
     saved: Model,
+    /// What can be undone and redone.
+    history: History,
     /// The file the pattern was last saved to or opened from, if any.
     file: Option<PathBuf>,
     /// The real machine, or a fake one in tests.
@@ -131,6 +146,9 @@ pub struct DrumApp {
     menu_events: Option<Receiver<MenuAction>>,
     /// What waits for the user's answer about unsaved changes, if the question is on screen.
     confirm: Option<Then>,
+    /// The pattern the last session was ended with, without the user having
+    /// been asked about it, while the offer to restore it is on screen.
+    recovered: Option<Model>,
     /// Whether the window is on its way out, in which case a close request is not asked about again.
     window: Window,
     /// The window title last sent, so it is only sent when it changes.
@@ -151,8 +169,10 @@ impl DrumApp {
             Err(error) => (None, Some(error)),
         };
         let last_reconnect = output.is_none().then(|| host.now());
+        let recovered = host.recovery_file().and_then(|path| recovery::read(&path));
         Self {
             saved: model.clone(),
+            history: History::new(&model),
             model,
             file: None,
             host,
@@ -168,6 +188,7 @@ impl DrumApp {
             settle_until: None,
             menu_events: None,
             confirm: None,
+            recovered,
             window: Window::Open,
             title: String::new(),
             export: None,
@@ -203,6 +224,8 @@ impl DrumApp {
         self.reconnect_if_needed(now);
         self.collect_export();
         self.handle_close_request(&ctx);
+        // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
+        let mut requests = self.early_requests(&ctx);
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ctx.content_rect());
         let pattern_before = self.model.pattern();
         let sounds_before = sound_choices(&self.model);
@@ -236,7 +259,8 @@ impl DrumApp {
 
         let space_pressed = ui.input(|input| input.key_pressed(egui::Key::Space))
             && !ctx.egui_wants_keyboard_input()
-            && self.confirm.is_none();
+            && self.confirm.is_none()
+            && self.recovered.is_none();
         let realignment = realignment_text(&pattern_before);
         let notice = self.audio_notice();
         let top_bar = ui::top_bar(
@@ -250,19 +274,17 @@ impl DrumApp {
                 audio_notice: notice.as_deref(),
                 status: self.status.as_ref(),
                 exporting: self.export.is_some(),
+                can_undo: self.history.can_undo(),
+                can_redo: self.history.can_redo(),
             },
         );
         let wants_file = ui::track_list(ui, &mut self.model, position.filter(|_| playing));
 
-        // The button, the Space key and the menu bar all end up in `perform`.
-        let mut requests = Vec::new();
+        // The buttons, the keys and the menu bar all end up in `perform`.
         if top_bar.play_clicked || space_pressed {
             requests.push(MenuAction::TogglePlay);
         }
         requests.extend(top_bar.file_action);
-        if let Some(events) = &self.menu_events {
-            requests.extend(events.try_iter());
-        }
         for action in requests {
             self.perform(action, &ctx, now);
         }
@@ -275,11 +297,18 @@ impl DrumApp {
         {
             self.answer(answer, &ctx);
         }
+        if self.recovered.is_some()
+            && let Some(offer) = offer_recovery(&ctx)
+        {
+            self.settle_offer(offer);
+        }
         self.arrangement_dirty |=
             self.model.pattern() != pattern_before || sound_choices(&self.model) != sounds_before;
         self.tempo_dirty |= self.model.bpm != bpm_before;
         self.master_dirty |= self.model.master != master_before;
         self.mark_changed_strips(&strips_before);
+        self.history
+            .observe(&self.model, gesture_of(&ctx), self.host.now());
         self.send_changes();
         self.update_title(&ctx);
 
@@ -291,6 +320,39 @@ impl DrumApp {
             buffer,
         };
         self.schedule_repaint(&ctx, now, activity);
+    }
+
+    /// What the keyboard and the menu bar asked for since the last frame.
+    ///
+    /// This runs before the window is drawn, because of Undo and Redo: the
+    /// native menu takes ⌘Z before egui sees the key, so while a text field
+    /// has the keyboard the request is turned back into the key press for
+    /// that field. Without a native menu the key reaches egui itself, and when
+    /// no text field wants it, it is Undo or Redo of the pattern.
+    fn early_requests(&mut self, ctx: &egui::Context) -> Vec<MenuAction> {
+        let typing = ctx.text_edit_focused();
+        let mut requests = Vec::new();
+        if !typing {
+            // The longer shortcut first: ⌘Z also matches a press with Shift.
+            let command_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+            if ctx.input_mut(|input| input.consume_key(command_shift, egui::Key::Z)) {
+                requests.push(MenuAction::Redo);
+            } else if ctx
+                .input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
+            {
+                requests.push(MenuAction::Undo);
+            }
+        }
+        let asked: Vec<MenuAction> = self
+            .menu_events
+            .as_ref()
+            .map_or_else(Vec::new, |events| events.try_iter().collect());
+        for action in asked {
+            if !(typing && forward_text_undo(ctx, action)) {
+                requests.push(action);
+            }
+        }
+        requests
     }
 
     /// Where playback is in what is being heard: the position the audio thread
@@ -353,11 +415,12 @@ impl DrumApp {
         }
     }
 
-    /// Marks every track whose strip differs from the one in `before`.
-    fn mark_changed_strips(&mut self, before: &[StripChoice]) {
-        let rows = self.model.rows.iter().enumerate();
-        for (index, row) in rows {
-            if before.get(index) != Some(&row.strip)
+    /// Marks every track whose strip, as the audio plays it, differs from the one in `before`.
+    ///
+    /// That includes a track that a mute or a solo somewhere else silenced or released.
+    fn mark_changed_strips(&mut self, before: &[Option<StripSettings>]) {
+        for index in 0..self.model.rows.len() {
+            if before.get(index) != Some(&self.model.strip_settings(index))
                 && let Some(dirty) = self.strips_dirty.get_mut(index)
             {
                 *dirty = true;
@@ -417,6 +480,8 @@ impl DrumApp {
                 self.toggle_play();
                 self.settle_until = Some(now + SETTLE_TIME);
             }
+            MenuAction::Undo => self.step_back(ctx, now, History::undo),
+            MenuAction::Redo => self.step_back(ctx, now, History::redo),
             MenuAction::OpenWebsite => ctx.open_url(egui::OpenUrl::new_tab(WEBSITE)),
             MenuAction::Open => self.ask_first(Then::Open, ctx),
             MenuAction::Quit => self.ask_first(Then::Quit, ctx),
@@ -428,6 +493,22 @@ impl DrumApp {
             }
             MenuAction::ExportMidi => self.export_midi(ctx),
             MenuAction::ExportWav => self.export_wav(ctx),
+        }
+    }
+
+    /// Undoes or redoes one step of the pattern, using `step` of the history.
+    ///
+    /// Nothing happens while the question about unsaved changes is on screen,
+    /// or when there is nothing to undo or redo. The window is drawn again
+    /// either way, since it was drawn before the pattern changed.
+    fn step_back(
+        &mut self,
+        ctx: &egui::Context,
+        now: Instant,
+        step: fn(&mut History, &mut Model, Instant) -> bool,
+    ) {
+        if self.confirm.is_none() && step(&mut self.history, &mut self.model, now) {
+            ctx.request_repaint();
         }
     }
 
@@ -480,6 +561,28 @@ impl DrumApp {
                 self.window = Window::Closing;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+        }
+    }
+
+    /// Acts on the answer to the offer to bring back the pattern of the last session.
+    ///
+    /// Either way the copy is deleted. A restored pattern belongs to no file
+    /// and counts as edited, so closing the window asks about it.
+    fn settle_offer(&mut self, offer: Offer) {
+        if let Some(path) = self.host.recovery_file() {
+            recovery::remove(&path);
+        }
+        let recovered = self.recovered.take();
+        if offer == Offer::Restore
+            && let Some(model) = recovered
+        {
+            self.history.reset(&model);
+            self.model = model;
+            self.file = None;
+            self.arrangement_dirty = true;
+            self.tempo_dirty = true;
+            self.master_dirty = true;
+            self.set_status(Ok("Restored the pattern that was not saved".to_owned()));
         }
     }
 
@@ -547,6 +650,7 @@ impl DrumApp {
         match storage::load(path) {
             Ok(model) => {
                 self.saved = model.clone();
+                self.history.reset(&model);
                 self.model = model;
                 self.file = Some(path.to_owned());
                 // The comparison in `show` cannot see a replaced model, so say so explicitly.
@@ -600,8 +704,18 @@ impl DrumApp {
         let Some(path) = self.pick(ctx, FileRequest::ExportMidi) else {
             return;
         };
-        let (pattern, tempo) = (self.model.pattern(), self.model.bpm);
-        let span = export_span(&pattern);
+        // The whole pattern sets how long the file is, so the MIDI file is as
+        // long as the WAV file; only the tracks that are heard have notes.
+        let span = export_span(&self.model.pattern());
+        let (pattern, tempo) = (self.model.audible_pattern(), self.model.bpm);
+        if pattern.tracks.is_empty() && !self.model.rows.is_empty() {
+            let text = format!(
+                "Could not export {}: every track is muted or not soloed",
+                file_name(&path)
+            );
+            self.set_status(Err(text));
+            return;
+        }
         self.start_export(ctx, path, span, move || midi_bytes(&pattern, tempo, span));
     }
 
@@ -793,8 +907,8 @@ impl DrumApp {
                 continue;
             }
             // A track that is gone has nothing to send.
-            if let Some(row) = self.model.rows.get(index) {
-                output.set_track_strip(index, row.strip.to_settings())?;
+            if let Some(settings) = self.model.strip_settings(index) {
+                output.set_track_strip(index, settings)?;
             }
             *dirty = false;
         }
@@ -820,10 +934,8 @@ fn arrange(model: &Model, tracks: Vec<(Track, Sound)>) -> (Arrangement, Option<S
     let built = Arrangement::from_tracks(tracks).map(|arrangement| {
         arrangement
             .with_strips(
-                model
-                    .rows
-                    .iter()
-                    .map(|row| row.strip.to_settings())
+                (0..model.rows.len())
+                    .filter_map(|index| model.strip_settings(index))
                     .collect(),
             )
             .with_track_ids(model.rows.iter().map(|row| TrackId(row.id.get())).collect())
@@ -847,7 +959,9 @@ fn describe(error: &ArrangementError) -> String {
 }
 
 /// Renders an export and writes it to `path`. This is the slow part, which
-/// runs on another thread. The result is the status text or the problem.
+/// runs on another thread. The file is written whole or not at all (see
+/// [`write_atomically`]), so quitting during an export cannot leave a broken
+/// file. The result is the status text or the problem.
 fn export_file(
     path: &Path,
     span: Beats,
@@ -855,7 +969,7 @@ fn export_file(
 ) -> ExportResult {
     let written = render()
         .map_err(|error| error.to_string())
-        .and_then(|bytes| std::fs::write(path, bytes).map_err(|error| error.to_string()));
+        .and_then(|bytes| write_atomically(path, &bytes).map_err(|error| error.to_string()));
     match written {
         Ok(()) => Ok(format!(
             "Exported {} {} to {}",
@@ -865,6 +979,60 @@ fn export_file(
         )),
         Err(error) => Err(format!("Could not export {}: {error}", file_name(path))),
     }
+}
+
+/// Draws the offer to bring back the pattern of the last session over the window and returns the answer, once given.
+fn offer_recovery(ctx: &egui::Context) -> Option<Offer> {
+    let mut answer = None;
+    egui::Modal::new(egui::Id::unique("recovered pattern")).show(ctx, |ui| {
+        ui.heading("Unsaved pattern");
+        ui.label(
+            "Syzygy was ended by the system while the pattern had changes that were not saved.",
+        );
+        ui.horizontal(|ui| {
+            for (label, choice) in [
+                ("Restore it", Offer::Restore),
+                ("Discard it", Offer::Discard),
+            ] {
+                if ui.button(label).clicked() {
+                    answer = Some(choice);
+                }
+            }
+        });
+    });
+    answer
+}
+
+/// What the user is doing that decides how changes to the pattern are grouped into undo steps.
+fn gesture_of(ctx: &egui::Context) -> Gesture {
+    if ctx.text_edit_focused() {
+        Gesture::Typing
+    } else if ctx.input(|input| input.pointer.any_down()) {
+        Gesture::Dragging
+    } else {
+        Gesture::Idle
+    }
+}
+
+/// Hands Undo or Redo to the text field that has the keyboard, as the key
+/// press it stands for, so that egui undoes the text. Returns whether `action`
+/// was one of the two.
+fn forward_text_undo(ctx: &egui::Context, action: MenuAction) -> bool {
+    let modifiers = match action {
+        MenuAction::Undo => egui::Modifiers::COMMAND,
+        MenuAction::Redo => egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        _ => return false,
+    };
+    ctx.input_mut(|input| {
+        input.events.push(egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: Some(egui::Key::Z),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+    });
+    true
 }
 
 /// Draws the question about unsaved changes over the window and returns the answer, once given.
@@ -888,9 +1056,11 @@ fn ask_about_unsaved(ctx: &egui::Context, name: &str) -> Option<Answer> {
     answer
 }
 
-/// Every row's strip, to notice when one changes.
-fn strips_of(model: &Model) -> Vec<StripChoice> {
-    model.rows.iter().map(|row| row.strip).collect()
+/// Every row's strip as the audio plays it, to notice when one changes.
+fn strips_of(model: &Model) -> Vec<Option<StripSettings>> {
+    (0..model.rows.len())
+        .map(|index| model.strip_settings(index))
+        .collect()
 }
 
 /// Every row's sound choice, to notice when one changes.
@@ -907,7 +1077,25 @@ impl eframe::App for DrumApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
+
+    /// Runs when the app ends, however it ends: the window closing, ⌘Q, and
+    /// also Quit from the Dock menu, logging out and shutting down, which end
+    /// the app without the window being asked first. A pattern with unsaved
+    /// changes that the user did not give up (Discard) is then kept in the
+    /// recovery file, to be offered at the next launch.
+    fn on_exit(&mut self) {
+        if self.is_edited()
+            && self.window == Window::Open
+            && let Some(path) = self.host.recovery_file()
+        {
+            // Nothing can be reported while quitting; the pattern is lost as it would have been.
+            let _ = recovery::write(&path, &self.model);
+        }
+    }
 }
+
+#[cfg(test)]
+mod edit_tests;
 
 #[cfg(test)]
 mod hardware_tests;

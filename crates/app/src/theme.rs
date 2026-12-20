@@ -364,6 +364,35 @@ pub fn play_fill(theme: Theme, playing: bool, hovered: bool) -> Color32 {
     }
 }
 
+/// The look of a Mute or Solo button while it is on: the fill and the colour of its letter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToggleLook {
+    /// The fill of the button.
+    pub fill: Color32,
+    /// The colour of the letter on it.
+    pub ink: Color32,
+}
+
+/// The Mute button while it is on: the red of errors.
+#[must_use]
+pub fn mute_look(theme: Theme) -> ToggleLook {
+    let fill = palette(theme).error;
+    ToggleLook {
+        fill,
+        ink: readable_ink(fill),
+    }
+}
+
+/// The Solo button while it is on: the amber of warnings, so the two never look alike.
+#[must_use]
+pub fn solo_look(theme: Theme) -> ToggleLook {
+    let fill = palette(theme).warn;
+    ToggleLook {
+        fill,
+        ink: readable_ink(fill),
+    }
+}
+
 /// The colour for text on `fill`: whichever of white and the dark ink reads better.
 #[must_use]
 pub fn readable_ink(fill: Color32) -> Color32 {
@@ -614,6 +643,20 @@ mod tests {
                     let fill = play_fill(theme, playing, hovered);
                     assert!(contrast_ratio(Color32::WHITE, fill) >= MIN_TEXT_CONTRAST);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn mute_and_solo_are_readable_and_stand_out_from_a_button_that_is_off() {
+        for theme in THEMES {
+            let surface = card_surface(theme);
+            let off = surface.blend(palette(theme).control[0]);
+            assert_ne!(mute_look(theme), solo_look(theme));
+            for look in [mute_look(theme), solo_look(theme)] {
+                assert!(contrast_ratio(look.ink, look.fill) >= MIN_TEXT_CONTRAST);
+                // The letter alone must not be the only sign: the fill is far from a button at rest.
+                assert!(contrast_ratio(look.fill, off) >= 3.0, "{theme:?}");
             }
         }
     }

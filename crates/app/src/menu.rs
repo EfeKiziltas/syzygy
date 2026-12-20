@@ -20,6 +20,10 @@ pub enum MenuAction {
     ExportMidi,
     /// "Export WAV…": write a WAV file.
     ExportWav,
+    /// "Undo": take back the last change to the pattern.
+    Undo,
+    /// "Redo": do again what Undo took back.
+    Redo,
     /// Play when stopped, Stop when playing.
     TogglePlay,
     /// Open the project page in the default browser.
@@ -30,12 +34,14 @@ pub enum MenuAction {
 
 impl MenuAction {
     /// Every action, in menu order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Open,
         Self::Save,
         Self::SaveAs,
         Self::ExportMidi,
         Self::ExportWav,
+        Self::Undo,
+        Self::Redo,
         Self::TogglePlay,
         Self::OpenWebsite,
         Self::Quit,
@@ -50,6 +56,8 @@ impl MenuAction {
             Self::SaveAs => "save-as",
             Self::ExportMidi => "export-midi",
             Self::ExportWav => "export-wav",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
             Self::TogglePlay => "toggle-play",
             Self::OpenWebsite => "open-website",
             Self::Quit => "quit",
@@ -81,6 +89,12 @@ mod tests {
                 assert_ne!(first.id(), second.id());
             }
         }
+    }
+
+    #[test]
+    fn the_edit_menu_items_have_their_own_ids() {
+        assert_eq!(MenuAction::Undo.id(), "undo");
+        assert_eq!(MenuAction::Redo.id(), "redo");
     }
 
     #[test]

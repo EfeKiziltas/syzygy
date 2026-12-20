@@ -36,6 +36,9 @@
 //! -12 to 12, and the optional `"volume"` the master volume from 0 to 100.
 //! A track has the same two optional fields for its own channel strip. Files
 //! without them load with a flat equalizer and full volume.
+//!
+//! A track may also have `"muted": true` and `"solo": true`. They are only
+//! written when true, and a file without them loads with both off.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -44,7 +47,7 @@ use syzygy_audio::{MAX_TRACKS, VARIANTS};
 use syzygy_engine::{Cell, Instrument, Tempo};
 use thiserror::Error;
 
-use syzygy::files::{ReadError, read_limited};
+use syzygy::files::{ReadError, read_limited, write_atomically};
 use syzygy::model::{
     BPM_RANGE, EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, StripChoice, TUPLET_RANGE,
     TrackRow,
@@ -186,6 +189,21 @@ struct TrackDto {
     /// Left out in files from before track equalizers existed.
     #[serde(default)]
     eq: EqDto,
+    /// Left out when the track is not muted, as in files from before muting existed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    muted: bool,
+    /// Left out when the track is not soloed, as in files from before soloing existed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    solo: bool,
+}
+
+/// Whether `value` is false, so that a default flag is not written.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde calls it with"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// A track's sound in the file: `{ "builtin": 1 }` or `{ "file": "/a/b.wav" }`.
@@ -367,6 +385,8 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
     row.own_bpm = own_bpm;
     row.sound = sound_choice(&dto.sound, dir)?;
     row.strip = strip_choice("track", dto.volume, dto.eq)?;
+    row.muted = dto.muted;
+    row.solo = dto.solo;
     Ok(row)
 }
 
@@ -392,6 +412,8 @@ pub fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
                 sound: SoundDto::new(&row.sound, dir)?,
                 volume: i64::from(row.strip.volume),
                 eq: row.strip.eq.into(),
+                muted: row.muted,
+                solo: row.solo,
             })
         })
         .collect::<Result<_, StorageError>>()?;
@@ -457,22 +479,7 @@ pub fn from_json(text: &str, dir: &Path) -> Result<Model, StorageError> {
 pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
     let dir = path.parent().unwrap_or(Path::new(""));
     let text = to_json(model, dir)?;
-    let name = path.file_name().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the path has no file name",
-        )
-    })?;
-    let mut temporary_name = std::ffi::OsString::from(".");
-    temporary_name.push(name);
-    temporary_name.push(".syzygy-tmp");
-    let temporary = path.with_file_name(temporary_name);
-    let written = std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path));
-    if written.is_err() {
-        // Nothing to do if even the clean-up fails; the original error is the one to report.
-        let _ = std::fs::remove_file(&temporary);
-    }
-    Ok(written?)
+    Ok(write_atomically(path, text.as_bytes())?)
 }
 
 /// Loads a model from the file at `path`.
@@ -613,6 +620,55 @@ mod tests {
 "#;
         assert_eq!(to_json(&tuplet_model()?, Path::new(""))?, expected);
         Ok(())
+    }
+
+    #[test]
+    fn mute_and_solo_round_trip_and_are_only_written_when_on() -> Result<(), Box<dyn Error>> {
+        let mut model = tuplet_model()?;
+        model.rows.first_mut().ok_or("no kick")?.muted = true;
+        model.rows.get_mut(1).ok_or("no bell")?.solo = true;
+        let text = to_json(&model, Path::new(""))?;
+        assert_eq!(from_json(&text, Path::new(""))?, model);
+        assert_eq!(text.matches("\"muted\": true").count(), 1);
+        assert_eq!(text.matches("\"solo\": true").count(), 1);
+        assert!(!text.contains("false"));
+        // A pattern that mutes nothing is written exactly as before there was a mute.
+        let plain = to_json(&tuplet_model()?, Path::new(""))?;
+        assert!(!plain.contains("muted") && !plain.contains("solo"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_from_before_mute_and_solo_loads_with_both_off() -> Result<(), Box<dyn Error>> {
+        let text = file_with(120, &track("X...", "\"quarter\"", "null"));
+        let model = from_json(&text, Path::new(""))?;
+        assert!(model.rows.iter().all(|row| !row.muted && !row.solo));
+        // Written out, it is the same file again but for the defaults.
+        let explicit = file_with(
+            120,
+            r#"{ "instrument": "kick", "cell": "X...", "step": "quarter", "muted": false, "solo": false }"#,
+        );
+        assert_eq!(from_json(&explicit, Path::new(""))?, model);
+        let on = file_with(
+            120,
+            r#"{ "instrument": "kick", "cell": "X...", "step": "quarter", "muted": true }"#,
+        );
+        let loaded = from_json(&on, Path::new(""))?;
+        assert!(loaded.rows.first().ok_or("no row")?.muted);
+        assert!(!loaded.rows.first().ok_or("no row")?.solo);
+        Ok(())
+    }
+
+    #[test]
+    fn mute_must_be_true_or_false() {
+        let text = file_with(
+            120,
+            r#"{ "instrument": "kick", "cell": "X...", "step": "quarter", "muted": 1 }"#,
+        );
+        assert!(matches!(
+            from_json(&text, Path::new("")),
+            Err(StorageError::Json(_))
+        ));
     }
 
     #[test]

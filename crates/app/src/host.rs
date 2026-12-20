@@ -116,6 +116,11 @@ pub trait Host {
     /// The current time, for work that must not happen too often.
     fn now(&self) -> Instant;
 
+    /// Where a copy of the pattern is kept when the app is ended by the system
+    /// before the user could be asked about unsaved changes. `None` when there
+    /// is no place for it.
+    fn recovery_file(&self) -> Option<PathBuf>;
+
     /// Runs `job` on another thread, so that slow work does not freeze the window.
     fn spawn(&mut self, job: Box<dyn FnOnce() + Send>);
 }

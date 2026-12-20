@@ -10,6 +10,7 @@ mod host;
 mod menu;
 #[cfg(target_os = "macos")]
 mod native_menu;
+mod recovery;
 mod storage;
 mod theme;
 mod ui;
@@ -90,6 +91,14 @@ impl Host for NativeHost {
 
     fn now(&self) -> Instant {
         Instant::now()
+    }
+
+    fn recovery_file(&self) -> Option<PathBuf> {
+        recovery::path(
+            std::env::var_os("HOME"),
+            std::env::var_os("XDG_DATA_HOME"),
+            cfg!(target_os = "macos"),
+        )
     }
 
     fn spawn(&mut self, job: Box<dyn FnOnce() + Send>) {

@@ -132,9 +132,21 @@ confirmed with Return.
 - **Play / Stop**: the button or the space bar (not while typing in a text
   field).
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
-  Export MIDI (⌘E), Export WAV (⇧⌘E) and Quit (⌘Q); Window and Help are the
-  usual ones, and Help links to the project page. The buttons under the
-  transport do the same.
+  Export MIDI (⌘E), Export WAV (⇧⌘E) and Quit (⌘Q); Edit has Undo (⌘Z) and
+  Redo (⇧⌘Z); Window and Help are the usual ones, and Help links to the
+  project page. The buttons under the transport do the same.
+- **Undo and redo**: the Undo and Redo buttons, the Edit menu and ⌘Z / ⇧⌘Z
+  step through the last 100 changes to the pattern: steps, sounds, volumes,
+  equalizers, tempos, mute and solo, and adding or removing tracks. A drag
+  or a stretch of typing counts as one change. Playback keeps going. Opening
+  a file starts a new history; saving does not. While you type in a text
+  field, Undo and Redo apply to that text first.
+- **Mute and solo**: every track has an M and an S button. A muted track is
+  silent. While any track is soloed, only the soloed tracks are heard; a
+  track that is both muted and soloed is silent. Volume and equalizer are
+  not changed. Both are saved in the pattern (older pattern files load with
+  both off) and WAV export applies them. MIDI export leaves out silent
+  tracks.
 - **Steps**: left click cycles rest, stroke, accent and ghost. Right click
   clears a step. You can also type a cell such as `X.xx.` (`X` accent, `x`
   stroke, `g` ghost, `.` rest).
@@ -153,8 +165,9 @@ confirmed with Return.
   writes to the file the pattern came from or was last saved to, and asks for a
   name the first time. The window title shows the file name and "(edited)"
   while there are changes that are not saved. Opening a file or closing the
-  window then asks whether to save, discard or cancel. Quitting from the Dock
-  menu may skip that question. There is no undo.
+  window then asks whether to save, discard or cancel. If the app is ended
+  another way, such as Quit in the Dock menu, it keeps a copy of the pattern
+  that was not saved and offers to restore it the next time it starts.
 - **Sound files in a pattern**: a WAV file inside the pattern file's folder is
   saved with a path relative to that folder, so the folder can be moved or
   shared as a whole. Any other file is saved with its full path. A relative
@@ -163,8 +176,10 @@ confirmed with Return.
   longer than 512 beats. MIDI has one track per limb on the General MIDI drum
   channel. MIDI ignores the volume and equalizer settings; WAV applies them.
   Exports run in the background, the status line says "Exporting…", and
-  the export buttons wait until it is done. Quitting during an export can
-  leave a partly written file.
+  the export buttons wait until it is done. The file is written under a
+  temporary name next to it and moved into place when complete, so quitting
+  during an export never leaves a partly written file (an existing file of
+  that name stays as it was).
 
 The window follows the system's light or dark theme.
 
