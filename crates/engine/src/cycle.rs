@@ -1,7 +1,7 @@
 use crate::cell::Cell;
 
 /// Greatest common divisor (Euclid's algorithm).
-const fn gcd(mut a: u64, mut b: u64) -> u64 {
+pub(crate) const fn gcd(mut a: u64, mut b: u64) -> u64 {
     while b != 0 {
         (a, b) = (b, a % b);
     }
@@ -9,7 +9,7 @@ const fn gcd(mut a: u64, mut b: u64) -> u64 {
 }
 
 /// Least common multiple, or `None` if it does not fit in a `u64`.
-const fn lcm(a: u64, b: u64) -> Option<u64> {
+pub(crate) const fn lcm(a: u64, b: u64) -> Option<u64> {
     let divisor = gcd(a, b);
     if divisor == 0 {
         return Some(0);

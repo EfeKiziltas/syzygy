@@ -1,0 +1,232 @@
+use num_rational::Ratio;
+use thiserror::Error;
+
+/// A point in time or a duration, measured in beats (quarter notes).
+///
+/// Musical time is kept as an exact fraction, so polyrhythms never drift.
+pub type Beats = Ratio<u64>;
+
+/// How long one step of a track lasts, in beats. Always greater than zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StepDuration(Beats);
+
+/// Reasons a time value cannot be built.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TimeError {
+    /// A step duration must be greater than zero.
+    #[error("a step duration must be greater than zero")]
+    ZeroDuration,
+    /// The tempo is outside the supported range.
+    #[error("tempo {0} bpm is outside the supported range of 20 to 400")]
+    TempoOutOfRange(u16),
+}
+
+impl StepDuration {
+    /// One quarter note: 1 beat.
+    pub const QUARTER: Self = Self(Ratio::new_raw(1, 1));
+    /// One eighth note: 1/2 beat.
+    pub const EIGHTH: Self = Self(Ratio::new_raw(1, 2));
+    /// One eighth-note triplet: 1/3 beat.
+    pub const EIGHTH_TRIPLET: Self = Self(Ratio::new_raw(1, 3));
+    /// One sixteenth note: 1/4 beat.
+    pub const SIXTEENTH: Self = Self(Ratio::new_raw(1, 4));
+
+    /// Builds the duration `numer / denom` beats, reduced to lowest terms.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TimeError::ZeroDuration`] when `numer` or `denom` is zero.
+    pub fn new(numer: u64, denom: u64) -> Result<Self, TimeError> {
+        if numer == 0 || denom == 0 {
+            Err(TimeError::ZeroDuration)
+        } else {
+            Ok(Self(Ratio::new(numer, denom)))
+        }
+    }
+
+    /// The duration of one stroke when `strokes` evenly spaced strokes share `beats` beats.
+    ///
+    /// For example `tuplet(5, 4)` is five strokes in the space of four beats.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TimeError::ZeroDuration`] when `strokes` or `beats` is zero.
+    pub fn tuplet(strokes: u64, beats: u64) -> Result<Self, TimeError> {
+        Self::new(beats, strokes)
+    }
+
+    /// The duration in beats.
+    #[must_use]
+    pub const fn beats(self) -> Beats {
+        self.0
+    }
+}
+
+/// A tempo in whole beats per minute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Tempo(u16);
+
+impl Tempo {
+    /// Slowest supported tempo.
+    pub const MIN_BPM: u16 = 20;
+    /// Fastest supported tempo.
+    pub const MAX_BPM: u16 = 400;
+
+    /// Builds a tempo from beats per minute.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TimeError::TempoOutOfRange`] when `bpm` is outside
+    /// [`Tempo::MIN_BPM`] to [`Tempo::MAX_BPM`].
+    pub fn new(bpm: u16) -> Result<Self, TimeError> {
+        if (Self::MIN_BPM..=Self::MAX_BPM).contains(&bpm) {
+            Ok(Self(bpm))
+        } else {
+            Err(TimeError::TempoOutOfRange(bpm))
+        }
+    }
+
+    /// The tempo in beats per minute.
+    #[must_use]
+    pub const fn bpm(self) -> u16 {
+        self.0
+    }
+}
+
+/// The audio frame index at which a beat position falls.
+///
+/// Computes `round(time * 60 * sample_rate / bpm)` exactly in integer
+/// arithmetic, rounding halves up. Each position is rounded on its own from an
+/// exact value, so rounding error never accumulates. Returns `None` if the
+/// result does not fit in a `u64`.
+#[must_use]
+pub fn frame_at(time: Beats, tempo: Tempo, sample_rate: u32) -> Option<u64> {
+    // Widest inputs: 64 bits * 6 bits * 32 bits, which fits in a u128 with room to spare.
+    let numerator = u128::from(*time.numer()) * 60 * u128::from(sample_rate);
+    let denominator = u128::from(*time.denom()) * u128::from(tempo.bpm());
+    // Adding half the denominator before dividing rounds halves up.
+    let doubled = denominator * 2;
+    let frames = (numerator * 2 + denominator).checked_div(doubled)?;
+    u64::try_from(frames).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn zero_duration_rejected() {
+        assert_eq!(StepDuration::new(0, 4), Err(TimeError::ZeroDuration));
+        assert_eq!(StepDuration::new(1, 0), Err(TimeError::ZeroDuration));
+        assert_eq!(StepDuration::tuplet(0, 4), Err(TimeError::ZeroDuration));
+    }
+
+    #[test]
+    fn new_reduces() -> Result<(), TimeError> {
+        assert_eq!(StepDuration::new(2, 8)?, StepDuration::SIXTEENTH);
+        Ok(())
+    }
+
+    #[test]
+    fn tuplet_five_in_four() -> Result<(), TimeError> {
+        assert_eq!(StepDuration::tuplet(5, 4)?.beats(), Beats::new(4, 5));
+        Ok(())
+    }
+
+    #[test]
+    fn presets() {
+        assert_eq!(StepDuration::QUARTER.beats(), Beats::from_integer(1));
+        assert_eq!(StepDuration::EIGHTH.beats(), Beats::new(1, 2));
+        assert_eq!(StepDuration::EIGHTH_TRIPLET.beats(), Beats::new(1, 3));
+        assert_eq!(StepDuration::SIXTEENTH.beats(), Beats::new(1, 4));
+    }
+
+    #[test]
+    fn tempo_range() -> Result<(), TimeError> {
+        assert_eq!(Tempo::new(19), Err(TimeError::TempoOutOfRange(19)));
+        assert_eq!(Tempo::new(401), Err(TimeError::TempoOutOfRange(401)));
+        assert_eq!(Tempo::new(20)?.bpm(), 20);
+        assert_eq!(Tempo::new(400)?.bpm(), 400);
+        Ok(())
+    }
+
+    #[test]
+    fn frame_at_whole_beat() -> Result<(), TimeError> {
+        let tempo = Tempo::new(120)?;
+        assert_eq!(
+            frame_at(Beats::from_integer(1), tempo, 48_000),
+            Some(24_000)
+        );
+        assert_eq!(frame_at(Beats::from_integer(0), tempo, 48_000), Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn frame_at_third_of_a_beat() -> Result<(), TimeError> {
+        let tempo = Tempo::new(120)?;
+        assert_eq!(frame_at(Beats::new(1, 3), tempo, 44_100), Some(7_350));
+        Ok(())
+    }
+
+    #[test]
+    fn frame_at_rounds_to_nearest() -> Result<(), TimeError> {
+        let tempo = Tempo::new(120)?;
+        // 1/7 beat is 3428.57 frames, which rounds up.
+        assert_eq!(frame_at(Beats::new(1, 7), tempo, 48_000), Some(3_429));
+        // 1/48000 beat is exactly half a frame, which rounds up.
+        assert_eq!(frame_at(Beats::new(1, 48_000), tempo, 48_000), Some(1));
+        // 1/96000 beat is a quarter of a frame, which rounds down.
+        assert_eq!(frame_at(Beats::new(1, 96_000), tempo, 48_000), Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn frame_at_huge_time_is_none() -> Result<(), TimeError> {
+        let tempo = Tempo::new(20)?;
+        assert_eq!(frame_at(Beats::from_integer(u64::MAX), tempo, 48_000), None);
+        Ok(())
+    }
+
+    fn sample_rate() -> impl Strategy<Value = u32> {
+        prop_oneof![Just(44_100), Just(48_000)]
+    }
+
+    proptest! {
+        #[test]
+        fn frame_at_is_monotonic(
+            first in (0u64..10_000, 1u64..=64),
+            second in (0u64..10_000, 1u64..=64),
+            bpm in Tempo::MIN_BPM..=Tempo::MAX_BPM,
+            rate in sample_rate(),
+        ) {
+            let tempo = Tempo::new(bpm)?;
+            let a = Beats::new(first.0, first.1);
+            let b = Beats::new(second.0, second.1);
+            let (earlier, later) = if a <= b { (a, b) } else { (b, a) };
+            let early_frame = frame_at(earlier, tempo, rate);
+            let late_frame = frame_at(later, tempo, rate);
+            prop_assert!(early_frame <= late_frame);
+        }
+
+        #[test]
+        fn frame_at_never_drifts(
+            numer in 1u64..=8,
+            denom in 1u64..=16,
+            bpm in Tempo::MIN_BPM..=Tempo::MAX_BPM,
+            rate in sample_rate(),
+            k in 0u64..=1_000_000,
+        ) {
+            let tempo = Tempo::new(bpm)?;
+            let step = StepDuration::new(numer, denom)?;
+            let time = step.beats() * Beats::from_integer(k);
+            let frame = frame_at(time, tempo, rate)
+                .ok_or_else(|| TestCaseError::fail("frame overflow"))?;
+            // The exact frame is k * numer * 60 * rate / (bpm * denom). Compare
+            // both sides scaled by 2 * bpm * denom to stay in integers.
+            let scaled_frame = 2 * u128::from(frame) * u128::from(bpm) * u128::from(denom);
+            let scaled_exact = 2 * u128::from(k) * u128::from(numer) * 60 * u128::from(rate);
+            prop_assert!(scaled_frame.abs_diff(scaled_exact) <= u128::from(bpm) * u128::from(denom));
+        }
+    }
+}

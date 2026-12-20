@@ -21,8 +21,14 @@
 
 mod cell;
 mod cycle;
+mod pattern;
 mod step;
+mod time;
+mod track;
 
 pub use cell::{Cell, CellError};
 pub use cycle::cycle_length;
+pub use pattern::{Event, Pattern};
 pub use step::{ParseStepError, Step};
+pub use time::{Beats, StepDuration, Tempo, TimeError, frame_at};
+pub use track::{Instrument, Track};
