@@ -405,10 +405,9 @@ mod tests {
 
     /// The message of the `Invalid` error that loading `text` gives.
     fn invalid_message(text: &str) -> Result<String, Box<dyn Error>> {
-        match from_json(text) {
-            Err(StorageError::Invalid(message)) => Ok(message),
-            other => Err(format!("expected an Invalid error, got {other:?}").into()),
-        }
+        let error = from_json(text).err().ok_or("it loaded")?;
+        assert!(matches!(error, StorageError::Invalid(_)), "{error:?}");
+        Ok(error.to_string().replacen("invalid pattern: ", "", 1))
     }
 
     fn tuplet_model() -> Result<Model, Box<dyn Error>> {
@@ -684,10 +683,13 @@ mod tests {
     #[test]
     fn loading_a_missing_file_is_an_io_error() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
-        match load(&directory.path().join("missing.json")) {
-            Err(StorageError::Io(error)) => assert_eq!(error.kind(), ErrorKind::NotFound),
-            other => return Err(format!("expected an Io error, got {other:?}").into()),
-        }
+        let error = load(&directory.path().join("missing.json"))
+            .err()
+            .ok_or("it loaded")?;
+        assert!(
+            matches!(&error, StorageError::Io(io) if io.kind() == ErrorKind::NotFound),
+            "{error:?}"
+        );
         Ok(())
     }
 
@@ -787,6 +789,19 @@ mod tests {
         Ok(to_json(&tuplet_model()?)?)
     }
 
+    /// Turns a helper's error into a failed property-test case.
+    fn fail<T>(
+        result: Result<T, Box<dyn Error>>,
+    ) -> Result<T, proptest::test_runner::TestCaseError> {
+        result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+    }
+
+    #[test]
+    fn a_helper_error_fails_the_case() {
+        assert!(fail::<()>(Err("boom".into())).is_err());
+        assert!(fail(Ok(1)).is_ok());
+    }
+
     /// A random valid row.
     fn any_row() -> impl proptest::strategy::Strategy<Value = TrackRow> {
         use proptest::prelude::{Just, Strategy, prop_oneof};
@@ -845,10 +860,7 @@ mod tests {
                 1..6,
             ),
         ) {
-            let mut chars: Vec<char> = valid_text()
-                .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?
-                .chars()
-                .collect();
+            let mut chars: Vec<char> = fail(valid_text())?.chars().collect();
             for (at, kind, character) in edits {
                 let position = at % (chars.len() + 1);
                 match kind {

@@ -34,10 +34,8 @@ fn render_into(
     let mut remaining = frames;
     while remaining > 0 {
         let wanted = usize::try_from(remaining).map_or(CHUNK_FRAMES, |n| n.min(CHUNK_FRAMES));
-        // `wanted` is at most the buffer length, so this always succeeds.
-        let Some(chunk) = buffer.get_mut(..wanted) else {
-            break;
-        };
+        // `wanted` is at most the buffer length, so the slice is never the empty fallback.
+        let chunk = buffer.get_mut(..wanted).unwrap_or_default();
         sequencer.render(chunk);
         // The same place the live player applies it, so the file matches what is heard.
         equalizer.process(chunk);
@@ -138,6 +136,14 @@ mod tests {
         Ok(Arrangement::new(pattern, vec![sound])?)
     }
 
+    /// Four beats at 120 bpm with a flat equalizer: what most tests render.
+    fn four_beats(arrangement: &Arrangement) -> Result<Vec<u8>, Box<dyn Error>> {
+        let tempo = Tempo::new(120)?;
+        let span = Beats::from_integer(4);
+        let bytes = wav_bytes(arrangement, tempo, span, RATE, EqSettings::FLAT)?;
+        Ok(bytes)
+    }
+
     fn read(bytes: Vec<u8>) -> Result<(WavSpec, Vec<i16>), Box<dyn Error>> {
         let mut reader = WavReader::new(Cursor::new(bytes))?;
         let samples = reader.samples::<i16>().collect::<Result<Vec<_>, _>>()?;
@@ -171,13 +177,7 @@ mod tests {
 
     #[test]
     fn the_kick_sounds_at_the_start() -> TestResult {
-        let bytes = wav_bytes(
-            &kick("X...")?,
-            Tempo::new(120)?,
-            Beats::from_integer(4),
-            RATE,
-            EqSettings::FLAT,
-        )?;
+        let bytes = four_beats(&kick("X...")?)?;
         let (_, samples) = read(bytes)?;
         let start = samples.get(..2_000).ok_or("too short")?;
         assert!(start.iter().any(|sample| sample.abs() > 1_000));
@@ -188,13 +188,7 @@ mod tests {
     fn the_tracks_own_sound_is_what_is_rendered() -> TestResult {
         // A flat 0.5 for ten samples: an accent at full gain gives 0.5 in 16 bits.
         let flat: Sound = Arc::from(vec![0.5; 10]);
-        let bytes = wav_bytes(
-            &with_sound("X...", flat)?,
-            Tempo::new(120)?,
-            Beats::from_integer(4),
-            RATE,
-            EqSettings::FLAT,
-        )?;
+        let bytes = four_beats(&with_sound("X...", flat)?)?;
         let (_, samples) = read(bytes)?;
         let start = samples.get(..11).ok_or("too short")?;
         assert_eq!(start.iter().filter(|&&sample| sample == 16_384).count(), 10);
@@ -204,13 +198,7 @@ mod tests {
 
     #[test]
     fn rests_are_silent() -> TestResult {
-        let bytes = wav_bytes(
-            &kick("....")?,
-            Tempo::new(120)?,
-            Beats::from_integer(4),
-            RATE,
-            EqSettings::FLAT,
-        )?;
+        let bytes = four_beats(&kick("....")?)?;
         let (_, samples) = read(bytes)?;
         assert!(samples.iter().all(|sample| *sample == 0));
         Ok(())

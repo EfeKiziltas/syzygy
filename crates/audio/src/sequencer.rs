@@ -357,7 +357,7 @@ impl Sequencer {
 /// Stealing happens before the block is mixed, so a voice stolen within its
 /// own block loses that block's part of its tail. That is inaudible next to
 /// 32 sounds ringing at once.
-fn start_voice(voices: &mut [Voice; MAX_VOICES], track: usize, gain: f32, start: usize) {
+fn start_voice(voices: &mut [Voice], track: usize, gain: f32, start: usize) {
     let free = voices.iter().position(|voice| !voice.active);
     let oldest = || {
         voices
@@ -458,11 +458,8 @@ mod tests {
 
     #[test]
     fn four_on_the_floor() -> TestResult {
-        let mut sequencer = sequencer(
-            48_000,
-            120,
-            pattern(vec![track("X", StepDuration::QUARTER)?]),
-        )?;
+        let quarters = pattern(vec![track("X", StepDuration::QUARTER)?]);
+        let mut sequencer = sequencer(48_000, 120, quarters)?;
         sequencer.play();
         let out = render(&mut sequencer, 96_000);
         assert_eq!(frames_of(&out), [0, 24_000, 48_000, 72_000]);
@@ -471,11 +468,8 @@ mod tests {
 
     #[test]
     fn dynamics_set_the_height() -> TestResult {
-        let mut sequencer = sequencer(
-            48_000,
-            120,
-            pattern(vec![track("Xxg.", StepDuration::QUARTER)?]),
-        )?;
+        let quarters = pattern(vec![track("Xxg.", StepDuration::QUARTER)?]);
+        let mut sequencer = sequencer(48_000, 120, quarters)?;
         sequencer.play();
         let found = impulses(&render(&mut sequencer, 96_000));
         let frames: Vec<usize> = found.iter().map(|&(frame, _)| frame).collect();
@@ -488,11 +482,8 @@ mod tests {
 
     #[test]
     fn silent_until_played_and_after_stop() -> TestResult {
-        let mut sequencer = sequencer(
-            48_000,
-            120,
-            pattern(vec![track("X", StepDuration::QUARTER)?]),
-        )?;
+        let quarters = pattern(vec![track("X", StepDuration::QUARTER)?]);
+        let mut sequencer = sequencer(48_000, 120, quarters)?;
         assert!(!sequencer.is_playing());
         assert_eq!(
             frames_of(&render(&mut sequencer, 50_000)),
@@ -562,11 +553,8 @@ mod tests {
 
     #[test]
     fn tempo_change_neither_doubles_nor_loses_strokes() -> TestResult {
-        let mut sequencer = sequencer(
-            48_000,
-            120,
-            pattern(vec![track("X", StepDuration::QUARTER)?]),
-        )?;
+        let quarters = pattern(vec![track("X", StepDuration::QUARTER)?]);
+        let mut sequencer = sequencer(48_000, 120, quarters)?;
         sequencer.play();
         // 36,000 frames is beat 1.5 at 120 bpm; the strokes at 0 and 24,000 are done.
         let first = render(&mut sequencer, 36_000);
@@ -582,11 +570,8 @@ mod tests {
 
     #[test]
     fn a_stroke_on_the_change_point_sounds_once() -> TestResult {
-        let mut sequencer = sequencer(
-            48_000,
-            120,
-            pattern(vec![track("X", StepDuration::QUARTER)?]),
-        )?;
+        let quarters = pattern(vec![track("X", StepDuration::QUARTER)?]);
+        let mut sequencer = sequencer(48_000, 120, quarters)?;
         sequencer.play();
         // Beat 1 is exactly at frame 24,000, the first frame after this block.
         let first = render(&mut sequencer, 24_000);
@@ -596,6 +581,34 @@ mod tests {
         let second = render(&mut sequencer, 24_000);
         assert_eq!(frames_of(&second), [0, 12_000]);
         Ok(())
+    }
+
+    #[test]
+    fn playback_stops_rather_than_wrapping_at_the_end_of_time() -> TestResult {
+        let quarters = pattern(vec![track("X", StepDuration::QUARTER)?]);
+        let mut sequencer = sequencer(48_000, 120, quarters)?;
+        sequencer.play();
+        // The frame counter is about to run out: the next block does not fit.
+        sequencer.frames = u64::MAX - 2;
+        let _ = render(&mut sequencer, 8);
+        assert!(!sequencer.is_playing());
+        Ok(())
+    }
+
+    #[test]
+    fn a_tempo_change_that_cannot_be_placed_exactly_stops_playback() -> TestResult {
+        let quarters = pattern(vec![track("X", StepDuration::QUARTER)?]);
+        let mut sequencer = sequencer(48_000, 120, quarters)?;
+        sequencer.play();
+        sequencer.frames = u64::MAX;
+        sequencer.set_tempo(Tempo::new(60)?);
+        assert!(!sequencer.is_playing());
+        Ok(())
+    }
+
+    #[test]
+    fn starting_a_voice_in_an_empty_pool_does_nothing() {
+        start_voice(&mut [], 0, 1.0, 0);
     }
 
     #[test]
@@ -611,10 +624,8 @@ mod tests {
     #[test]
     fn long_sounds_continue_across_blocks() -> TestResult {
         let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
-        let long = arrangement_of(
-            pattern(vec![track("X", StepDuration::QUARTER)?]),
-            &[1.0, 0.5, 0.25],
-        )?;
+        let quarters = pattern(vec![track("X", StepDuration::QUARTER)?]);
+        let long = arrangement_of(quarters, &[1.0, 0.5, 0.25])?;
         let _ = sequencer.set_arrangement(long);
         sequencer.play();
         // The block boundary falls inside the second stroke's sound.
@@ -629,10 +640,12 @@ mod tests {
         let mut sequencer = Sequencer::new(48_000, Tempo::new(400)?);
         // 20 tracks (four more than MAX_TRACKS) of very fast strokes.
         let fast = StepDuration::new(1, 64)?;
-        let tracks = (0..20)
-            .map(|_| track("X", fast))
-            .collect::<Result<_, _>>()?;
-        let _ = sequencer.set_arrangement(arrangement_of(pattern(tracks), &vec![0.01; 100_000])?);
+        let mut tracks = Vec::new();
+        for _ in 0..20 {
+            tracks.push(track("X", fast)?);
+        }
+        let long_sound = vec![0.01; 100_000];
+        let _ = sequencer.set_arrangement(arrangement_of(pattern(tracks), &long_sound)?);
         sequencer.play();
         for _ in 0..10 {
             let out = render(&mut sequencer, 2_000);
@@ -706,6 +719,18 @@ mod tests {
         Ok(())
     }
 
+    /// Turns a helper's error into a failed property-test case.
+    fn fail<T>(result: Result<T, Box<dyn Error>>) -> Result<T, TestCaseError> {
+        result.map_err(|error| TestCaseError::fail(error.to_string()))
+    }
+
+    #[test]
+    fn a_helper_error_fails_the_case_with_its_message() {
+        let failed = fail::<()>(Err("boom".into()));
+        assert!(matches!(failed, Err(TestCaseError::Fail(reason)) if reason.message() == "boom"));
+        assert!(fail(Ok(1)).is_ok());
+    }
+
     fn step_choice(index: usize) -> Result<StepDuration, Box<dyn Error>> {
         Ok([
             StepDuration::QUARTER,
@@ -718,10 +743,10 @@ mod tests {
     }
 
     fn random_pattern(specs: &[(String, usize)]) -> Result<Pattern, Box<dyn Error>> {
-        let tracks = specs
-            .iter()
-            .map(|(text, step)| track(text, step_choice(*step)?))
-            .collect::<Result<_, _>>()?;
+        let mut tracks = Vec::new();
+        for (text, step) in specs {
+            tracks.push(track(text, step_choice(*step)?)?);
+        }
         Ok(pattern(tracks))
     }
 
@@ -744,13 +769,11 @@ mod tests {
             blocks in prop::collection::vec(1..3_000_usize, 1..12),
         ) {
             let total: usize = blocks.iter().sum();
-            let mut whole = sequencer(rate, bpm, random_pattern(&specs).map_err(|e| TestCaseError::fail(e.to_string()))?)
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let mut whole = fail(sequencer(rate, bpm, fail(random_pattern(&specs))?))?;
             whole.play();
             let expected = render(&mut whole, total);
 
-            let mut split = sequencer(rate, bpm, random_pattern(&specs).map_err(|e| TestCaseError::fail(e.to_string()))?)
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let mut split = fail(sequencer(rate, bpm, fail(random_pattern(&specs))?))?;
             split.play();
             let mut actual = Vec::new();
             for size in blocks {
@@ -766,7 +789,7 @@ mod tests {
             rate in rate(),
             span in 1..60_000_usize,
         ) {
-            let pattern = random_pattern(&specs).map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let pattern = fail(random_pattern(&specs))?;
             let tempo = Tempo::new(bpm)?;
             let end = Beats::new(
                 u64::try_from(span)? * u64::from(bpm),
@@ -775,15 +798,14 @@ mod tests {
             let mut expected = BTreeSet::new();
             for event in pattern.events(Beats::from_integer(0), end) {
                 let frame = frame_at(event.time, tempo, rate)
-                    .ok_or_else(|| TestCaseError::fail("frame overflow"))?;
+                    .ok_or(TestCaseError::fail("frame overflow"))?;
                 // Rounding can push a stroke just before the end onto the end itself.
                 if frame < u64::try_from(span)? {
                     expected.insert(usize::try_from(frame)?);
                 }
             }
 
-            let mut sequencer = sequencer(rate, bpm, pattern)
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let mut sequencer = fail(sequencer(rate, bpm, pattern))?;
             sequencer.play();
             let actual: BTreeSet<usize> = frames_of(&render(&mut sequencer, span)).into_iter().collect();
             prop_assert_eq!(actual, expected);
@@ -934,8 +956,7 @@ mod tests {
                         sequencer.set_tempo(master);
                     }
                     Action::Swap(spec) => {
-                        let arrangement = app_arrangement(&spec, master)
-                            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+                        let arrangement = fail(app_arrangement(&spec, master))?;
                         let _ = sequencer.set_arrangement(arrangement);
                     }
                     Action::Render(frames) => {
@@ -964,20 +985,20 @@ mod tests {
             let spec = [("X".to_owned(), strokes, beats, Some(own_bpm))];
             let mut master = Tempo::new(120)?;
             let mut sequencer = Sequencer::new(rate, master);
-            let _ = sequencer.set_arrangement(app_arrangement(&spec, master).map_err(|e| TestCaseError::fail(e.to_string()))?);
+            let _ = sequencer.set_arrangement(fail(app_arrangement(&spec, master))?);
             sequencer.play();
             let mut out = Vec::new();
             for (frames, bpm) in &changes {
                 out.extend(render(&mut sequencer, *frames));
                 master = Tempo::new(*bpm)?;
-                let _ = sequencer.set_arrangement(app_arrangement(&spec, master).map_err(|e| TestCaseError::fail(e.to_string()))?);
+                let _ = sequencer.set_arrangement(fail(app_arrangement(&spec, master))?);
                 sequencer.set_tempo(master);
             }
             out.extend(render(&mut sequencer, 3_000));
             let mut expected = BTreeSet::new();
             for k in 0..u64::try_from(out.len())? {
                 let time = plain.beats() * Beats::from_integer(k);
-                let frame = frame_at(time, own, rate).ok_or_else(|| TestCaseError::fail("overflow"))?;
+                let frame = frame_at(time, own, rate).ok_or(TestCaseError::fail("overflow"))?;
                 if frame >= u64::try_from(out.len())? {
                     break;
                 }

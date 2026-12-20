@@ -145,9 +145,8 @@ mod tests {
             position in any::<u64>(),
         ) {
             let cell = Cell::new(steps.clone())?;
-            let index = usize::try_from(position % steps.len() as u64)
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
-            prop_assert_eq!(cell.step_at(position), steps[index]);
+            let index = usize::try_from(position % steps.len() as u64)?;
+            prop_assert_eq!(Some(cell.step_at(position)), steps.get(index).copied());
         }
 
         #[test]

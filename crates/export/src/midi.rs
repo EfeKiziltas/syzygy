@@ -22,6 +22,14 @@ const MIN_TICKS_PER_BEAT: u64 = 96;
 /// The longest a note sounds: an eighth of a beat.
 const MAX_NOTE_BEATS: Beats = Beats::new_raw(1, 8);
 
+/// The most strokes a MIDI export will write.
+///
+/// The worst pattern the app allows (16 tracks of 32-over-1 tuplets, one of
+/// them at 400 bpm against a master of 20, over 512 beats) would hold about
+/// 4.9 million strokes and need close to 800 MB of memory. A million strokes
+/// is far more than anyone can read in a score and needs about a sixth of that.
+pub const MAX_MIDI_STROKES: usize = 1_000_000;
+
 /// The General MIDI percussion key for an instrument.
 #[must_use]
 pub const fn midi_note(instrument: Instrument) -> u8 {
@@ -190,10 +198,52 @@ fn track_notes(
 ///
 /// Returns [`ExportError::EmptyPattern`] when the pattern has no tracks,
 /// [`ExportError::TooLong`] when a time does not fit in MIDI's 28-bit ticks,
-/// and [`ExportError::Midi`] if the file cannot be written.
+/// [`ExportError::TooLong`] as well when the span holds more than
+/// [`MAX_MIDI_STROKES`] strokes (checked before any note is built), and
+/// [`ExportError::Midi`] if the file cannot be written.
 pub fn midi_bytes(pattern: &Pattern, tempo: Tempo, span: Beats) -> Result<Vec<u8>, ExportError> {
+    midi_bytes_limited(pattern, tempo, span, MAX_MIDI_STROKES)
+}
+
+/// Whether the first `span` beats of `pattern` hold more than `limit` strokes.
+///
+/// Counts one step at a time without keeping any, and stops at the first
+/// stroke over the limit, so it never needs more memory than a counter.
+fn has_more_strokes_than(pattern: &Pattern, span: Beats, limit: usize) -> bool {
+    let mut count = 0_usize;
+    for track in &pattern.tracks {
+        let mut index = Some(0_u64);
+        while let Some(i) = index {
+            let Some(time) = track.step_time(i) else {
+                break;
+            };
+            if time >= span {
+                break;
+            }
+            if track.cell.step_at(i).is_sounding() {
+                count = count.saturating_add(1);
+                if count > limit {
+                    return true;
+                }
+            }
+            index = i.checked_add(1);
+        }
+    }
+    false
+}
+
+/// [`midi_bytes`] with the stroke limit as a parameter, so a test can use a small one.
+fn midi_bytes_limited(
+    pattern: &Pattern,
+    tempo: Tempo,
+    span: Beats,
+    max_strokes: usize,
+) -> Result<Vec<u8>, ExportError> {
     if pattern.tracks.is_empty() {
         return Err(ExportError::EmptyPattern);
+    }
+    if has_more_strokes_than(pattern, span, max_strokes) {
+        return Err(ExportError::TooLong);
     }
     let resolution = ticks_per_beat(pattern);
     let end_tick = tick_at(span, resolution).ok_or(ExportError::TooLong)?;
@@ -234,6 +284,7 @@ pub fn midi_bytes(pattern: &Pattern, tempo: Tempo, span: Beats) -> Result<Vec<u8
 mod tests {
     use super::*;
     use drumapp_engine::{StepDuration, Track};
+    use proptest::prelude::TestCaseError;
     use std::error::Error;
 
     type TestResult = Result<(), Box<dyn Error>>;
@@ -268,16 +319,18 @@ mod tests {
         let mut notes = Vec::new();
         for event in track {
             tick += event.delta.as_int();
-            if let TrackEventKind::Midi { channel, message } = event.kind {
-                match message {
-                    MidiMessage::NoteOn { key, vel } => {
-                        notes.push((tick, key.as_int(), vel.as_int(), channel.as_int(), true));
-                    }
-                    MidiMessage::NoteOff { key, vel } => {
-                        notes.push((tick, key.as_int(), vel.as_int(), channel.as_int(), false));
-                    }
-                    _ => {}
-                }
+            if let TrackEventKind::Midi {
+                channel,
+                message: MidiMessage::NoteOn { key, vel },
+            } = event.kind
+            {
+                notes.push((tick, key.as_int(), vel.as_int(), channel.as_int(), true));
+            } else if let TrackEventKind::Midi {
+                channel,
+                message: MidiMessage::NoteOff { key, vel },
+            } = event.kind
+            {
+                notes.push((tick, key.as_int(), vel.as_int(), channel.as_int(), false));
             }
         }
         notes
@@ -292,10 +345,10 @@ mod tests {
     }
 
     fn pattern_of(steps: &[StepDuration]) -> Result<Pattern, Box<dyn Error>> {
-        let tracks = steps
-            .iter()
-            .map(|duration| track(Instrument::Kick, "X", *duration))
-            .collect::<Result<_, _>>()?;
+        let mut tracks = Vec::new();
+        for duration in steps {
+            tracks.push(track(Instrument::Kick, "X", *duration)?);
+        }
         Ok(Pattern { tracks })
     }
 
@@ -477,6 +530,79 @@ mod tests {
         Ok(())
     }
 
+    /// Eighth notes over 4 beats are 8 strokes.
+    #[test]
+    fn the_stroke_cap_is_checked_before_building_notes() -> TestResult {
+        let pattern = kick("X", StepDuration::EIGHTH)?;
+        let span = Beats::from_integer(4);
+        // Exactly 8 strokes: the limit itself is allowed, one fewer is not.
+        assert!(midi_bytes_limited(&pattern, tempo(120)?, span, 8).is_ok());
+        assert!(matches!(
+            midi_bytes_limited(&pattern, tempo(120)?, span, 7),
+            Err(ExportError::TooLong)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn rests_do_not_count_towards_the_cap() -> TestResult {
+        // 8 steps, 2 of them strokes.
+        let pattern = kick("X...", StepDuration::EIGHTH)?;
+        let span = Beats::from_integer(4);
+        assert!(midi_bytes_limited(&pattern, tempo(120)?, span, 8).is_ok());
+        assert!(midi_bytes_limited(&pattern, tempo(120)?, span, 2).is_ok());
+        assert!(matches!(
+            midi_bytes_limited(&pattern, tempo(120)?, span, 1),
+            Err(ExportError::TooLong)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn the_cap_counts_every_track() -> TestResult {
+        let one = Pattern {
+            tracks: vec![track(Instrument::Kick, "X", StepDuration::QUARTER)?],
+        };
+        let two = Pattern {
+            tracks: vec![
+                track(Instrument::Kick, "X", StepDuration::QUARTER)?,
+                track(Instrument::Snare, "X", StepDuration::QUARTER)?,
+            ],
+        };
+        let span = Beats::from_integer(4);
+        assert!(midi_bytes_limited(&one, tempo(120)?, span, 4).is_ok());
+        assert!(midi_bytes_limited(&two, tempo(120)?, span, 4).is_err());
+        assert!(midi_bytes_limited(&two, tempo(120)?, span, 8).is_ok());
+        Ok(())
+    }
+
+    /// The worst pattern the app allows is refused with the real cap, without
+    /// building millions of events first.
+    #[test]
+    fn the_worst_allowed_pattern_is_refused() -> TestResult {
+        let master = tempo(20)?;
+        let fast = StepDuration::tuplet(32, 1)?
+            .at_tempo(tempo(400)?, master)
+            .ok_or("overflow")?;
+        let sixteen = [fast; 16];
+        let pattern = pattern_of(&sixteen)?;
+        let result = midi_bytes(&pattern, master, Beats::from_integer(512));
+        assert!(matches!(result, Err(ExportError::TooLong)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_time_that_overflows_ends_the_count() -> TestResult {
+        // The third step start (2 x 2^63) overflows: counting must stop there, not loop.
+        let pattern = kick("X", step(1 << 63, 1)?)?;
+        assert!(!has_more_strokes_than(
+            &pattern,
+            Beats::from_integer(u64::MAX),
+            10
+        ));
+        Ok(())
+    }
+
     #[test]
     fn a_huge_span_is_too_long() -> TestResult {
         let pattern = kick("X", StepDuration::QUARTER)?;
@@ -499,6 +625,32 @@ mod tests {
         )
     }
 
+    /// The pattern of `specs` the way the app would build it under `master`.
+    fn random_pattern(
+        specs: &[(usize, String, u64, u64, Option<u16>)],
+        master: Tempo,
+    ) -> Result<Pattern, TestCaseError> {
+        let mut tracks = Vec::new();
+        for (instrument, text, strokes, beats, own) in specs {
+            let plain = StepDuration::tuplet(*strokes, *beats)?;
+            let step = match own {
+                Some(bpm) => plain
+                    .at_tempo(Tempo::new(*bpm)?, master)
+                    .ok_or(TestCaseError::fail("overflow"))?,
+                None => plain,
+            };
+            let instrument = *Instrument::ALL
+                .get(*instrument)
+                .ok_or(TestCaseError::fail("instrument"))?;
+            tracks.push(Track {
+                instrument,
+                cell: text.parse()?,
+                step,
+            });
+        }
+        Ok(Pattern { tracks })
+    }
+
     proptest::proptest! {
         /// Exporting never panics: it gives a file that reads back, or an error.
         #[test]
@@ -507,27 +659,11 @@ mod tests {
             master in 20..=400_u16,
             span_beats in 1..=16_u64,
         ) {
-            use proptest::prelude::TestCaseError;
-            let fail = |e: Box<dyn Error>| TestCaseError::fail(e.to_string());
-            let master_tempo = tempo(master).map_err(fail)?;
-            let mut tracks = Vec::new();
-            for (instrument, text, strokes, beats, own) in &specs {
-                let plain = StepDuration::tuplet(*strokes, *beats)?;
-                let step = match own {
-                    Some(bpm) => plain
-                        .at_tempo(Tempo::new(*bpm)?, master_tempo)
-                        .ok_or_else(|| TestCaseError::fail("overflow"))?,
-                    None => plain,
-                };
-                let instrument = *Instrument::ALL
-                    .get(*instrument)
-                    .ok_or_else(|| TestCaseError::fail("instrument"))?;
-                tracks.push(track(instrument, text, step).map_err(fail)?);
-            }
-            let pattern = Pattern { tracks };
+            let master_tempo = Tempo::new(master)?;
+            let pattern = random_pattern(&specs, master_tempo)?;
             let span = Beats::from_integer(span_beats);
             if let Ok(bytes) = midi_bytes(&pattern, master_tempo, span) {
-                let smf = midly::Smf::parse(&bytes).map_err(|e| TestCaseError::fail(e.to_string()))?;
+                let smf = midly::Smf::parse(&bytes)?;
                 // The tempo track plus one per pattern track.
                 proptest::prop_assert_eq!(smf.tracks.len(), pattern.tracks.len() + 1);
                 for midi_track in smf.tracks.iter().skip(1) {

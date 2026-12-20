@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use drumapp_engine::{Pattern, Tempo};
+use drumapp_engine::{Pattern, Tempo, Track};
 use thiserror::Error;
 
 /// One sound as mono samples at the output sample rate.
@@ -62,6 +62,21 @@ impl Arrangement {
             own_tempo: Vec::new(),
             converted_for: None,
         })
+    }
+
+    /// Pairs every track with its own sound.
+    ///
+    /// Unlike [`Arrangement::new`] this cannot fail: there is exactly one sound
+    /// per track because they are given together.
+    #[must_use]
+    pub fn from_tracks(tracks: impl IntoIterator<Item = (Track, Sound)>) -> Self {
+        let (tracks, sounds) = tracks.into_iter().unzip();
+        Self {
+            pattern: Pattern { tracks },
+            sounds,
+            own_tempo: Vec::new(),
+            converted_for: None,
+        }
     }
 
     /// Says which tracks keep their own tempo.
@@ -164,6 +179,25 @@ mod tests {
             })
         );
         assert!(Arrangement::new(pattern(0)?, vec![sound(1.0)]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tracks_given_with_their_sounds_stay_paired() -> Result<(), Box<dyn Error>> {
+        let kick = pattern(1)?.tracks;
+        let snare = Track {
+            instrument: Instrument::Snare,
+            ..kick.first().cloned().ok_or("no track")?
+        };
+        let (a, b) = (sound(1.0), sound(0.5));
+        let arrangement = Arrangement::from_tracks([
+            (kick.first().cloned().ok_or("no track")?, Arc::clone(&a)),
+            (snare.clone(), Arc::clone(&b)),
+        ]);
+        assert_eq!(arrangement.pattern().tracks.get(1), Some(&snare));
+        assert!(arrangement.sound(0).is_some_and(|s| Arc::ptr_eq(s, &a)));
+        assert!(arrangement.sound(1).is_some_and(|s| Arc::ptr_eq(s, &b)));
+        assert_eq!(Arrangement::from_tracks([]), Arrangement::default());
         Ok(())
     }
 

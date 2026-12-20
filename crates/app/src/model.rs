@@ -196,6 +196,11 @@ impl TrackRow {
     fn edit_steps(&mut self, edit: impl FnOnce(&mut Vec<Step>)) {
         let mut steps = self.cell.steps().to_vec();
         edit(&mut steps);
+        self.replace_steps(steps);
+    }
+
+    /// Uses `steps` as the new cell, ignoring them if they are empty.
+    fn replace_steps(&mut self, steps: Vec<Step>) {
         if let Ok(cell) = Cell::new(steps) {
             self.set_cell(cell);
         }
@@ -318,11 +323,11 @@ impl Model {
             .into_iter()
             .find(|candidate| self.rows.iter().all(|row| row.instrument != *candidate))
             .unwrap_or(Instrument::Kick);
-        if let Some(row) =
-            TrackRow::from_notation(instrument, NEW_TRACK_NOTATION, StepChoice::Sixteenth)
-        {
-            self.rows.push(row);
-        }
+        self.rows.extend(TrackRow::from_notation(
+            instrument,
+            NEW_TRACK_NOTATION,
+            StepChoice::Sixteenth,
+        ));
     }
 
     /// Removes a track; does nothing if `index` is out of range.
@@ -334,19 +339,17 @@ impl Model {
 
     /// Moves a step to the next strength: rest, stroke, accent, ghost, rest...
     pub fn cycle_step(&mut self, row: usize, step_index: usize) {
-        self.edit_step(row, step_index, |step| {
-            *step = match *step {
-                Step::Rest => Step::Stroke,
-                Step::Stroke => Step::Accent,
-                Step::Accent => Step::Ghost,
-                Step::Ghost => Step::Rest,
-            };
+        self.edit_step(row, step_index, |step| match step {
+            Step::Rest => Step::Stroke,
+            Step::Stroke => Step::Accent,
+            Step::Accent => Step::Ghost,
+            Step::Ghost => Step::Rest,
         });
     }
 
     /// Turns a step back into a rest.
     pub fn clear_step(&mut self, row: usize, step_index: usize) {
-        self.edit_step(row, step_index, |step| *step = Step::Rest);
+        self.edit_step(row, step_index, |_| Step::Rest);
     }
 
     /// Resizes a cell to `len` steps (1 to [`MAX_CELL_LEN`]), padding with
@@ -405,11 +408,11 @@ impl Model {
     }
 
     /// Changes one step of one row, if both exist.
-    fn edit_step(&mut self, row: usize, step_index: usize, edit: impl FnOnce(&mut Step)) {
+    fn edit_step(&mut self, row: usize, step_index: usize, edit: fn(Step) -> Step) {
         if let Some(row) = self.rows.get_mut(row) {
             row.edit_steps(|steps| {
                 if let Some(step) = steps.get_mut(step_index) {
-                    edit(step);
+                    *step = edit(*step);
                 }
             });
         }
@@ -595,6 +598,7 @@ fn float_to_index(value: f64, length: usize) -> usize {
 mod tests {
     use super::*;
     use drumapp_audio::MAX_GAIN_DB;
+    use drumapp_engine::Track;
     use proptest::prelude::*;
     use std::error::Error;
 
@@ -701,6 +705,82 @@ mod tests {
     }
 
     #[test]
+    fn common_fractions_have_their_own_character() {
+        let expected = [
+            ((1, 2), "½"),
+            ((1, 3), "⅓"),
+            ((2, 3), "⅔"),
+            ((1, 4), "¼"),
+            ((3, 4), "¾"),
+            ((1, 5), "⅕"),
+            ((2, 5), "⅖"),
+            ((3, 5), "⅗"),
+            ((4, 5), "⅘"),
+            ((1, 6), "⅙"),
+            ((5, 6), "⅚"),
+            ((1, 8), "⅛"),
+            ((3, 8), "⅜"),
+            ((5, 8), "⅝"),
+            ((7, 8), "⅞"),
+        ];
+        for ((numer, denom), text) in expected {
+            assert_eq!(mixed_number(Beats::new(numer, denom)), text);
+            // With a whole part the character follows it directly.
+            assert_eq!(
+                mixed_number(Beats::new(numer + 2 * denom, denom)),
+                format!("2{text}")
+            );
+        }
+        // Anything else is written out.
+        assert_eq!(mixed_number(Beats::new(2, 7)), "2/7");
+        assert_eq!(mixed_number(Beats::new(23, 7)), "3 2/7");
+    }
+
+    #[test]
+    fn every_preset_has_its_label_and_duration() {
+        let expected = [
+            ("1/4", StepDuration::QUARTER),
+            ("1/8", StepDuration::EIGHTH),
+            ("1/8 triplet", StepDuration::EIGHTH_TRIPLET),
+            ("1/16", StepDuration::SIXTEENTH),
+        ];
+        for (preset, (label, duration)) in StepChoice::PRESETS.into_iter().zip(expected) {
+            assert_eq!(preset.label(), label);
+            assert_eq!(preset.duration(), duration);
+        }
+    }
+
+    #[test]
+    fn a_pattern_that_never_realigns_says_so() -> Result<(), Box<dyn Error>> {
+        let slow = |numer: u64| -> Result<Track, Box<dyn Error>> {
+            Ok(Track {
+                instrument: Instrument::Kick,
+                cell: "X".parse()?,
+                step: StepDuration::new(numer, 1)?,
+            })
+        };
+        // Two huge, nearly equal step lengths: their common multiple overflows.
+        let pattern = Pattern {
+            tracks: vec![slow(u64::MAX)?, slow(u64::MAX - 1)?],
+        };
+        assert_eq!(
+            realignment_text(&pattern),
+            "Never realigns in a reasonable time"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_cell_never_becomes_empty() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        // Cutting every step is the one edit that would leave nothing: it is ignored.
+        let first = model.rows.first_mut().ok_or("no row")?;
+        first.edit_steps(Vec::clear);
+        assert_eq!(row(&model, 0)?.notation, "X...");
+        Ok(())
+    }
+
+    #[test]
     fn tuplet_values_are_clamped() {
         let wild = StepChoice::Tuplet {
             strokes: 0,
@@ -713,12 +793,11 @@ mod tests {
     #[test]
     fn cycle_step_goes_round() -> Result<(), Box<dyn Error>> {
         let mut model = Model::default();
-        let seen: Vec<Step> = (0..5)
-            .map(|_| {
-                model.cycle_step(0, 1);
-                row(&model, 0).map(|r| r.cell.steps()[1])
-            })
-            .collect::<Result<_, _>>()?;
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            model.cycle_step(0, 1);
+            seen.push(row(&model, 0)?.cell.steps()[1]);
+        }
         assert_eq!(
             seen,
             [
@@ -947,8 +1026,8 @@ mod tests {
 
     #[test]
     fn effective_step_follows_own_tempo() -> Result<(), Box<dyn Error>> {
-        let mut row = TrackRow::from_notation(Instrument::Kick, "X", StepChoice::Quarter)
-            .ok_or("row failed")?;
+        let made = TrackRow::from_notation(Instrument::Kick, "X", StepChoice::Quarter);
+        let mut row = made.ok_or("row failed")?;
         assert_eq!(row.effective_step(100), StepDuration::QUARTER);
         row.own_bpm = Some(150);
         // 150 against 100 is faster: a beat lasts 2/3 of a master beat.
@@ -1132,15 +1211,11 @@ mod tests {
     fn the_next_visible_change_is_the_next_sixteenth() -> Result<(), Box<dyn Error>> {
         let model = Model::default();
         // At 100 bpm a sixteenth is 0.25 beats: 0.15 s.
-        assert_seconds(
-            seconds_until_visible_change(Position::steady(0.0, 100), &model.rows, 100),
-            0.15,
-        )?;
+        let next = seconds_until_visible_change(Position::steady(0.0, 100), &model.rows, 100);
+        assert_seconds(next, 0.15)?;
         // A tenth of a beat in, 0.15 beats are left: 0.09 s.
-        assert_seconds(
-            seconds_until_visible_change(Position::steady(0.1, 100), &model.rows, 100),
-            0.09,
-        )?;
+        let next = seconds_until_visible_change(Position::steady(0.1, 100), &model.rows, 100);
+        assert_seconds(next, 0.09)?;
         Ok(())
     }
 
@@ -1154,10 +1229,8 @@ mod tests {
             beats: 8,
         };
         // Steps are 8 beats long, so the readout at beat 1 is next: 0.5 beats at 120 bpm.
-        assert_seconds(
-            seconds_until_visible_change(Position::steady(0.5, 120), &model.rows, 120),
-            0.25,
-        )?;
+        let next = seconds_until_visible_change(Position::steady(0.5, 120), &model.rows, 120);
+        assert_seconds(next, 0.25)?;
         Ok(())
     }
 
@@ -1170,10 +1243,8 @@ mod tests {
             beats: 1,
         };
         // A step of 1/32 beat at 120 bpm is 1/64 s.
-        assert_seconds(
-            seconds_until_visible_change(Position::steady(0.0, 120), &model.rows, 120),
-            1.0 / 64.0,
-        )?;
+        let next = seconds_until_visible_change(Position::steady(0.0, 120), &model.rows, 120);
+        assert_seconds(next, 1.0 / 64.0)?;
         Ok(())
     }
 

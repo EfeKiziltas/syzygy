@@ -43,10 +43,24 @@ enum RowEdit {
     SetOwnBpm(Option<u16>),
     /// A different sound was chosen from the list.
     SetSound(SoundChoice),
-    /// "Load WAV…" was chosen. The app opens the file dialog, not the drawing code.
-    PickSoundFile,
     /// The remove button.
     Remove,
+}
+
+/// What the user did in a row's sound drop-down.
+enum SoundPick {
+    /// One of the listed sounds was chosen.
+    Choose(SoundChoice),
+    /// "Load WAV…" was chosen. The app opens the file dialog, not the drawing code.
+    LoadFile,
+}
+
+/// What a row asks for after one frame.
+struct RowOutput {
+    /// A change for the model, if the user made one.
+    edit: Option<RowEdit>,
+    /// "Load WAV…" was chosen for this row.
+    wants_file: bool,
 }
 
 /// A file button in the top bar that was clicked.
@@ -85,13 +99,15 @@ pub struct TopBarOutput {
 /// Draws the top bar and reports what was clicked.
 ///
 /// `beat` is the playback position while playing, `None` otherwise.
+/// `audio_notice` is a sentence about a problem with the sound, drawn as a
+/// warning chip.
 pub fn top_bar(
     ui: &mut egui::Ui,
     bpm: &mut u16,
     eq: &mut EqChoice,
     beat: Option<f64>,
     realignment: &str,
-    audio_error: Option<&str>,
+    audio_notice: Option<&str>,
     status: Option<&Status>,
 ) -> TopBarOutput {
     let theme = theme::theme_of(ui);
@@ -107,13 +123,8 @@ pub fn top_bar(
             ui.spacing_mut().item_spacing.y = theme::GRID;
             let (play_clicked, file_action) = transport_card(ui, theme, bpm, beat, realignment);
             let reset_eq = equalizer_card(ui, theme, eq);
-            if let Some(error) = audio_error {
-                chip(
-                    ui,
-                    theme,
-                    true,
-                    &format!("No sound: {error}. You can still edit patterns."),
-                );
+            if let Some(notice) = audio_notice {
+                chip(ui, theme, true, notice);
             }
             if let Some(status) = status {
                 chip(ui, theme, status.is_error, &status.text);
@@ -225,49 +236,47 @@ fn play_button(ui: &mut egui::Ui, theme: Theme, playing: bool) -> bool {
     let label = if playing { "Stop" } else { "Play" };
     let (rect, response) = ui.allocate_exact_size(theme::PLAY_SIZE, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        let radius = rect.height() / 2.0;
-        let fill = theme::play_fill(theme, playing, response.hovered());
-        let glow = egui::epaint::Shadow {
-            offset: [0, 3],
-            blur: 10,
-            spread: 0,
-            color: fill.gamma_multiply(0.45),
-        };
-        painter.add(glow.as_shape(rect, radius));
-        painter.rect_filled(rect, radius, fill);
-        painter.rect_stroke(
-            rect,
-            radius,
-            Stroke::new(1.0, egui::Color32::from_white_alpha(70)),
-            StrokeKind::Inside,
-        );
-        let ink = egui::Color32::WHITE;
-        let glyph_centre = Pos2::new(rect.left() + 28.0, rect.center().y);
-        if playing {
-            let square = Rect::from_center_size(glyph_centre, egui::vec2(12.0, 12.0));
-            painter.rect_filled(square, 3.0, ink);
-        } else {
-            let (half_height, left, right) = (7.0, -4.0, 6.0);
-            painter.add(Shape::convex_polygon(
-                vec![
-                    glyph_centre + egui::vec2(left, -half_height),
-                    glyph_centre + egui::vec2(right, 0.0),
-                    glyph_centre + egui::vec2(left, half_height),
-                ],
-                ink,
-                Stroke::NONE,
-            ));
-        }
-        painter.text(
-            Pos2::new(rect.left() + 44.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(16.0),
+    let painter = ui.painter();
+    let radius = rect.height() / 2.0;
+    let fill = theme::play_fill(theme, playing, response.hovered());
+    let glow = egui::epaint::Shadow {
+        offset: [0, 3],
+        blur: 10,
+        spread: 0,
+        color: fill.gamma_multiply(0.45),
+    };
+    painter.add(glow.as_shape(rect, radius));
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, egui::Color32::from_white_alpha(70)),
+        StrokeKind::Inside,
+    );
+    let ink = egui::Color32::WHITE;
+    let glyph_centre = Pos2::new(rect.left() + 28.0, rect.center().y);
+    if playing {
+        let square = Rect::from_center_size(glyph_centre, egui::vec2(12.0, 12.0));
+        painter.rect_filled(square, 3.0, ink);
+    } else {
+        let (half_height, left, right) = (7.0, -4.0, 6.0);
+        painter.add(Shape::convex_polygon(
+            vec![
+                glyph_centre + egui::vec2(left, -half_height),
+                glyph_centre + egui::vec2(right, 0.0),
+                glyph_centre + egui::vec2(left, half_height),
+            ],
             ink,
-        );
+            Stroke::NONE,
+        ));
     }
+    painter.text(
+        Pos2::new(rect.left() + 44.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(16.0),
+        ink,
+    );
     response.clicked()
 }
 
@@ -330,11 +339,11 @@ pub fn track_list(
                     let master_bpm = model.bpm;
                     for (index, row) in model.rows.iter_mut().enumerate() {
                         let playhead = position.map(|position| playhead_step(position, row));
-                        match row_ui(ui, index, row, master_bpm, playhead) {
-                            Some(RowEdit::PickSoundFile) => wants_file = Some(index),
-                            Some(edit) => pending = Some((index, edit)),
-                            None => {}
+                        let output = row_ui(ui, index, row, master_bpm, playhead);
+                        if output.wants_file {
+                            wants_file = Some(index);
                         }
+                        pending = output.edit.map(|edit| (index, edit)).or(pending);
                     }
                     if let Some((index, edit)) = pending {
                         apply(model, index, edit);
@@ -367,8 +376,6 @@ fn apply(model: &mut Model, row: usize, edit: RowEdit) {
         RowEdit::SetNotation(text) => model.set_notation(row, &text),
         RowEdit::SetOwnBpm(own_bpm) => model.set_own_bpm(row, own_bpm),
         RowEdit::SetSound(sound) => model.set_sound(row, sound),
-        // Needs a file dialog, which `track_list` hands to the app instead.
-        RowEdit::PickSoundFile => {}
         RowEdit::Remove => model.remove_row(row),
     }
 }
@@ -380,8 +387,9 @@ fn row_ui(
     row: &mut TrackRow,
     master_bpm: u16,
     playhead: Option<usize>,
-) -> Option<RowEdit> {
+) -> RowOutput {
     let mut edit = None;
+    let mut wants_file = false;
     let theme = theme::theme_of(ui);
     glass_card(ui, theme, |ui| {
         ui.spacing_mut().item_spacing.y = theme::GRID;
@@ -397,8 +405,10 @@ fn row_ui(
                 |ui| {
                     instrument_dot(ui, theme, row.instrument);
                     instrument_picker(ui, index, row);
-                    if let Some(sound_edit) = sound_picker(ui, index, row) {
-                        edit = Some(sound_edit);
+                    match sound_picker(ui, index, row) {
+                        Some(SoundPick::Choose(sound)) => edit = Some(RowEdit::SetSound(sound)),
+                        Some(SoundPick::LoadFile) => wants_file = true,
+                        None => {}
                     }
                     step_picker(ui, index, row);
                     if let Some(tempo_edit) = own_tempo_controls(ui, index, row.own_bpm, master_bpm)
@@ -442,7 +452,7 @@ fn row_ui(
             edit = Some(step_edit);
         }
     });
-    edit
+    RowOutput { edit, wants_file }
 }
 
 /// A small dot in the instrument's colour, in front of the track's controls.
@@ -471,7 +481,7 @@ fn instrument_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
 }
 
 /// The sound drop-down: the built-in sounds, the loaded file if any, and "Load WAV…".
-fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<RowEdit> {
+fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<SoundPick> {
     let mut edit = None;
     let combo = ComboBox::from_id_salt(("sound", index))
         .selected_text(row.sound_label())
@@ -481,7 +491,7 @@ fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<RowEd
                 let selected = row.sound == SoundChoice::Builtin(variant);
                 let name = variant_name(row.instrument, variant);
                 if ui.selectable_label(selected, name).clicked() {
-                    edit = Some(RowEdit::SetSound(SoundChoice::Builtin(variant)));
+                    edit = Some(SoundPick::Choose(SoundChoice::Builtin(variant)));
                 }
             }
             if matches!(row.sound, SoundChoice::Custom(_)) {
@@ -489,7 +499,7 @@ fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<RowEd
                 let _ = ui.selectable_label(true, row.sound_label());
             }
             if ui.selectable_label(false, "Load WAV…").clicked() {
-                edit = Some(RowEdit::PickSoundFile);
+                edit = Some(SoundPick::LoadFile);
             }
         });
     combo

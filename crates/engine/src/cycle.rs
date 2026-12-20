@@ -74,6 +74,13 @@ mod tests {
     }
 
     #[test]
+    fn lcm_of_zeros_is_zero() {
+        // Nothing divides evenly into zero steps; this must not divide by zero.
+        assert_eq!(lcm(0, 0), Some(0));
+        assert_eq!(lcm(0, 5), Some(0));
+    }
+
+    #[test]
     fn lcm_overflow_is_none() {
         assert_eq!(lcm(u64::MAX, u64::MAX - 1), None);
     }
@@ -81,7 +88,7 @@ mod tests {
     proptest! {
         #[test]
         fn divisible_by_every_length(lengths in proptest::collection::vec(1usize..=16, 1..=5)) {
-            let result = cycle_length(&cells(&lengths)?).ok_or_else(|| TestCaseError::fail("no cycle"))?;
+            let result = cycle_length(&cells(&lengths)?).ok_or(TestCaseError::fail("no cycle"))?;
             for length in lengths {
                 prop_assert_eq!(result % length as u64, 0);
             }
@@ -89,7 +96,7 @@ mod tests {
 
         #[test]
         fn is_minimal(lengths in proptest::collection::vec(1usize..=16, 1..=5)) {
-            let result = cycle_length(&cells(&lengths)?).ok_or_else(|| TestCaseError::fail("no cycle"))?;
+            let result = cycle_length(&cells(&lengths)?).ok_or(TestCaseError::fail("no cycle"))?;
             for smaller in 1..result {
                 prop_assert!(lengths.iter().any(|&n| smaller % n as u64 != 0));
             }

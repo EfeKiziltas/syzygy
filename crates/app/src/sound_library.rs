@@ -222,13 +222,11 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let mut library = SoundLibrary::new();
         let row = row_with(SoundChoice::Custom(directory.path().join("nothing.wav")))?;
-        match library.sound_for(&row, 48_000) {
-            Err(message) => assert!(
-                message.starts_with("could not read nothing.wav"),
-                "{message}"
-            ),
-            Ok(_) => return Err("a missing file loaded".into()),
-        }
+        let message = library.sound_for(&row, 48_000).err().ok_or("it loaded")?;
+        assert!(
+            message.starts_with("could not read nothing.wav"),
+            "{message}"
+        );
         Ok(())
     }
 
@@ -239,10 +237,8 @@ mod tests {
         std::fs::write(&path, b"just some text")?;
         let mut library = SoundLibrary::new();
         let row = row_with(SoundChoice::Custom(path))?;
-        match library.sound_for(&row, 48_000) {
-            Err(message) => assert!(message.starts_with("could not use notes.wav"), "{message}"),
-            Ok(_) => return Err("garbage loaded".into()),
-        }
+        let message = library.sound_for(&row, 48_000).err().ok_or("it loaded")?;
+        assert!(message.starts_with("could not use notes.wav"), "{message}");
         Ok(())
     }
 
@@ -255,13 +251,9 @@ mod tests {
         file.set_len(MAX_FILE_BYTES + 1)?;
         let mut library = SoundLibrary::new();
         let row = row_with(SoundChoice::Custom(path))?;
-        match library.sound_for(&row, 48_000) {
-            Err(message) => {
-                assert!(message.contains("huge.wav is too big"), "{message}");
-                assert!(message.contains("50 MB"), "{message}");
-            }
-            Ok(_) => return Err("a huge file loaded".into()),
-        }
+        let message = library.sound_for(&row, 48_000).err().ok_or("it loaded")?;
+        assert!(message.contains("huge.wav is too big"), "{message}");
+        assert!(message.contains("50 MB"), "{message}");
         Ok(())
     }
 
@@ -274,10 +266,8 @@ mod tests {
         let mut library = SoundLibrary::new();
         let row = row_with(SoundChoice::Custom(path))?;
         // It is read and then rejected for not being a WAV file, not for its size.
-        match library.sound_for(&row, 48_000) {
-            Err(message) => assert!(message.starts_with("could not use edge.wav"), "{message}"),
-            Ok(_) => return Err("zeros loaded as a sound".into()),
-        }
+        let message = library.sound_for(&row, 48_000).err().ok_or("it loaded")?;
+        assert!(message.starts_with("could not use edge.wav"), "{message}");
         Ok(())
     }
 }

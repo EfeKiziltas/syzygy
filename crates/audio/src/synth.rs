@@ -106,7 +106,7 @@ const KICKS: [Kick; VARIANTS] = [
 ];
 
 fn kick(kick: Kick, sample_rate: u32) -> Vec<f32> {
-    render_sound(sample_rate, kick.seconds, {
+    render_sound(sample_rate, kick.seconds, &mut {
         let mut phase = 0.0;
         move |t, dt| {
             let frequency = kick.base_hz + kick.sweep_hz * (-t / kick.sweep_seconds).exp();
@@ -150,7 +150,7 @@ const SNARES: [Snare; VARIANTS] = [
 ];
 
 fn snare(snare: Snare, sample_rate: u32) -> Vec<f32> {
-    render_sound(sample_rate, snare.seconds, {
+    render_sound(sample_rate, snare.seconds, &mut {
         let mut noise = Noise(0x9E37_79B9);
         move |t, _| {
             let body = (TAU * snare.tone_hz * t).sin();
@@ -175,7 +175,7 @@ const HI_HATS: [HiHat; VARIANTS] = [
 ];
 
 fn hi_hat(hat: HiHat, sample_rate: u32) -> Vec<f32> {
-    render_sound(sample_rate, hat.seconds, {
+    render_sound(sample_rate, hat.seconds, &mut {
         let mut noise = Noise(0x85EB_CA6B);
         let mut previous = 0.0;
         move |t, _| {
@@ -219,7 +219,7 @@ const RIDES: [Ride; VARIANTS] = [
 ];
 
 fn ride(ride: Ride, sample_rate: u32) -> Vec<f32> {
-    render_sound(sample_rate, ride.seconds, {
+    render_sound(sample_rate, ride.seconds, &mut {
         let mut noise = Noise(0xC2B2_AE35);
         move |t, _| {
             let tone = partials(t, &RIDE_PARTIALS, ride.pitch);
@@ -255,7 +255,7 @@ const BELLS: [Bell; VARIANTS] = [
 ];
 
 fn ride_bell(bell: Bell, sample_rate: u32) -> Vec<f32> {
-    render_sound(sample_rate, bell.seconds, move |t, _| {
+    render_sound(sample_rate, bell.seconds, &mut move |t, _| {
         partials(t, &BELL_PARTIALS, bell.pitch) * envelope(t, bell.seconds)
     })
 }
@@ -315,7 +315,7 @@ fn partials(t: f64, partials: &[(f64, f64)], pitch: f64) -> f64 {
 fn render_sound(
     sample_rate: u32,
     seconds: f64,
-    mut voice: impl FnMut(f64, f64) -> f64,
+    voice: &mut dyn FnMut(f64, f64) -> f64,
 ) -> Vec<f32> {
     let dt = 1.0 / f64::from(sample_rate.max(1));
     let length = (seconds / dt).ceil() as usize;
@@ -423,5 +423,16 @@ mod tests {
     fn a_zero_sample_rate_still_gives_a_sound() {
         // The rate is treated as at least 1 Hz instead of dividing by zero.
         assert_eq!(synthesise(Instrument::Kick, 0, 0).len(), 1);
+    }
+
+    #[test]
+    fn a_silent_voice_stays_silent_instead_of_being_scaled() {
+        let sound = render_sound(48_000, 0.01, &mut |_, _| 0.0);
+        assert_eq!(sound.len(), 480);
+        assert!(
+            sound
+                .iter()
+                .all(|sample| sample.to_bits() == 0.0_f32.to_bits())
+        );
     }
 }

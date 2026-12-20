@@ -1,0 +1,168 @@
+//! Tests that need a sound card or a GPU. They are `#[ignore]`d, so a normal
+//! `cargo test` skips them, and this file is left out of the coverage
+//! measurement (see `COVERAGE.md`).
+
+use drumapp::model::{EqChoice, Model, Position, StepChoice, realignment_text};
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
+
+use super::DrumApp;
+use crate::fake::{self, FakeHost};
+use crate::{NativeHost, theme, ui};
+
+/// A playback position at the default tempo that never changed.
+fn steady(beats: f64) -> Position {
+    Position::steady(beats, Model::default().bpm)
+}
+
+/// An app without sound output, for the pictures.
+fn silent() -> DrumApp {
+    DrumApp::new(Box::new(FakeHost(fake::host([]))))
+}
+
+/// Presses Play against the real sound output and checks the UI follows.
+///
+/// Ignored because it needs an audio device and makes a short sound: run
+/// it by hand with `cargo test -p drumapp -- --ignored real_output`.
+#[test]
+#[ignore = "needs an audio output device and is audible"]
+fn plays_through_the_real_output() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1000.0, 560.0))
+        .build_ui_state(
+            |ui, app: &mut DrumApp| app.show(ui),
+            DrumApp::new(Box::new(NativeHost)),
+        );
+    harness.step();
+    harness.get_by_label("Play").click();
+    harness.step();
+    // Give the audio thread time to pick up the command and advance.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    harness.step();
+    harness.step();
+    harness.get_by_label("Stop");
+    harness.get_by_label_contains("Beat 2");
+    let app = harness.state();
+    assert!(app.audio_error.is_none());
+    assert!(
+        app.output
+            .as_ref()
+            .is_some_and(|output| output.is_playing())
+    );
+}
+
+/// Renders `app` in `theme` at `size` and compares it with `tests/snapshots/{name}.png`.
+fn snapshot_of(app: DrumApp, theme: egui::Theme, size: egui::Vec2, name: &str) {
+    let mut harness = Harness::builder()
+        .with_size(size)
+        .with_theme(theme)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
+    theme::install(&harness.ctx);
+    harness.run();
+    harness.snapshot(name);
+}
+
+/// An app in a busier state, to judge the design: a tuplet track, a track with
+/// its own tempo, a boosted equalizer, a status message and a notation error.
+fn busy_app() -> DrumApp {
+    let mut app = silent();
+    if let Some(row) = app.model.rows.get_mut(1) {
+        row.step = StepChoice::DEFAULT_TUPLET;
+    }
+    app.model.set_own_bpm(2, Some(133));
+    app.model.set_eq(4, -3, 6);
+    app.model.set_notation(3, "X.x?");
+    app.set_status(Ok("Saved groove.json".to_owned()));
+    app
+}
+
+/// Renders the default window to `tests/snapshots/default_ui.png`.
+///
+/// Ignored because pixels depend on the GPU: run it by hand with
+/// `cargo test -p drumapp -- --ignored snapshot` (set `UPDATE_SNAPSHOTS=1`
+/// to rewrite the pictures). The light, busy and narrow variants follow.
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_the_default_ui() {
+    let size = egui::vec2(1000.0, 560.0);
+    snapshot_of(silent(), egui::Theme::Dark, size, "default_ui");
+}
+
+/// The light theme; see [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_the_light_ui() {
+    let size = egui::vec2(1000.0, 560.0);
+    snapshot_of(silent(), egui::Theme::Light, size, "default_ui_light");
+}
+
+/// Renders the window as it looks while playing, with the playhead part-way
+/// through the pattern. There is no sound output: the drawing code is
+/// simply handed a made-up position.
+fn snapshot_playing(theme: egui::Theme, name: &str) {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1000.0, 560.0))
+        .with_theme(theme)
+        .wgpu()
+        .build_ui_state(
+            |ui, (model, eq): &mut (Model, EqChoice)| {
+                theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
+                let mut bpm = model.bpm;
+                let realignment = realignment_text(&model.pattern());
+                ui::top_bar(ui, &mut bpm, eq, Some(1.3), &realignment, None, None);
+                ui::track_list(ui, model, Some(steady(1.3)));
+            },
+            (Model::default(), EqChoice::default()),
+        );
+    theme::install(&harness.ctx);
+    harness.run();
+    harness.snapshot(name);
+}
+
+/// The playing window in the dark theme; see [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_while_playing() {
+    snapshot_playing(egui::Theme::Dark, "playing_ui");
+}
+
+/// The playing window in the light theme; see [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_while_playing_light() {
+    snapshot_playing(egui::Theme::Light, "playing_ui_light");
+}
+
+/// A busier state in the dark theme; see [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_a_busy_ui() {
+    let size = egui::vec2(1000.0, 640.0);
+    snapshot_of(busy_app(), egui::Theme::Dark, size, "busy_ui");
+}
+
+/// A busier state in the light theme; see [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_a_busy_light_ui() {
+    let size = egui::vec2(1000.0, 640.0);
+    snapshot_of(busy_app(), egui::Theme::Light, size, "busy_ui_light");
+}
+
+/// The narrowest supported window; see [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_a_narrow_ui() {
+    let size = egui::vec2(820.0, 640.0);
+    snapshot_of(busy_app(), egui::Theme::Dark, size, "narrow_ui");
+}
+
+/// A wide window; see [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_a_wide_ui() {
+    let size = egui::vec2(1400.0, 640.0);
+    snapshot_of(busy_app(), egui::Theme::Dark, size, "wide_ui");
+}

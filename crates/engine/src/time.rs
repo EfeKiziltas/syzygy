@@ -267,7 +267,7 @@ mod tests {
             let step = StepDuration::new(numer, denom)?;
             let time = step.beats() * Beats::from_integer(k);
             let frame = frame_at(time, tempo, rate)
-                .ok_or_else(|| TestCaseError::fail("frame overflow"))?;
+                .ok_or(TestCaseError::fail("frame overflow"))?;
             // The exact frame is k * numer * 60 * rate / (bpm * denom). Compare
             // both sides scaled by 2 * bpm * denom to stay in integers.
             let scaled_frame = 2 * u128::from(frame) * u128::from(bpm) * u128::from(denom);
@@ -289,7 +289,7 @@ mod tests {
             let step = StepDuration::new(numer, denom)?;
             let scaled = step
                 .at_tempo(own, master)
-                .ok_or_else(|| TestCaseError::fail("duration overflow"))?;
+                .ok_or(TestCaseError::fail("duration overflow"))?;
             let count = Beats::from_integer(k);
             prop_assert_eq!(
                 frame_at(scaled.beats() * count, master, rate),

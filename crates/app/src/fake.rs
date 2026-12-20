@@ -1,0 +1,248 @@
+//! Stand-ins for the machine, so the window can be tested without a sound
+//! card, a file dialog or waiting: a recording sound output and a host that
+//! gives scripted answers and a clock the test moves by hand.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use drumapp_audio::{Arrangement, AudioError, EqSettings};
+use drumapp_engine::Tempo;
+
+use crate::host::{AudioOutput, FileRequest, Host};
+
+/// One command the window sent to the sound output.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Call {
+    Play,
+    Stop,
+    Tempo(u16),
+    Arrangement(Arrangement),
+    Eq(EqSettings),
+}
+
+impl Call {
+    /// The arrangement of a [`Call::Arrangement`].
+    pub fn arrangement(&self) -> Option<&Arrangement> {
+        if let Self::Arrangement(arrangement) = self {
+            Some(arrangement)
+        } else {
+            None
+        }
+    }
+}
+
+/// How the fake output answers commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queue {
+    /// Every command is accepted.
+    Open,
+    /// The next this many commands are refused as if the audio thread were behind.
+    Full(usize),
+    /// Every command fails with a real audio error.
+    Broken,
+}
+
+/// What the fake sound output was told and what it will say about itself.
+#[derive(Debug)]
+pub struct OutputState {
+    /// The commands that were accepted, in order.
+    pub calls: Vec<Call>,
+    pub playing: bool,
+    pub position: f64,
+    pub elapsed: f64,
+    /// The device was lost.
+    pub failed: bool,
+    pub sample_rate: u32,
+    pub queue: Queue,
+}
+
+/// A fake output that is shared with the test, which reads and changes its state.
+pub type SharedOutput = Rc<RefCell<OutputState>>;
+
+/// A new fake output at 44.1 kHz that accepts everything.
+pub fn output() -> SharedOutput {
+    Rc::new(RefCell::new(OutputState {
+        calls: Vec::new(),
+        playing: false,
+        position: 0.0,
+        elapsed: 0.0,
+        failed: false,
+        sample_rate: 44_100,
+        queue: Queue::Open,
+    }))
+}
+
+/// The window's end of a [`SharedOutput`].
+pub struct FakeOutput(SharedOutput);
+
+impl FakeOutput {
+    fn accept(&self, call: Call) -> Result<(), AudioError> {
+        let mut state = self.0.borrow_mut();
+        match state.queue {
+            Queue::Open => {
+                state.calls.push(call);
+                Ok(())
+            }
+            Queue::Full(refused) => {
+                state.queue = if refused <= 1 {
+                    Queue::Open
+                } else {
+                    Queue::Full(refused - 1)
+                };
+                Err(AudioError::QueueFull)
+            }
+            Queue::Broken => Err(AudioError::NoOutputDevice),
+        }
+    }
+}
+
+impl AudioOutput for FakeOutput {
+    fn play(&mut self) -> Result<(), AudioError> {
+        self.accept(Call::Play)
+    }
+    fn stop(&mut self) -> Result<(), AudioError> {
+        self.accept(Call::Stop)
+    }
+    fn set_tempo(&mut self, tempo: Tempo) -> Result<(), AudioError> {
+        self.accept(Call::Tempo(tempo.bpm()))
+    }
+    fn set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), AudioError> {
+        self.accept(Call::Arrangement(arrangement))
+    }
+    fn set_eq(&mut self, settings: EqSettings) -> Result<(), AudioError> {
+        self.accept(Call::Eq(settings))
+    }
+    fn position_beats(&self) -> f64 {
+        self.0.borrow().position
+    }
+    fn elapsed_seconds(&self) -> f64 {
+        self.0.borrow().elapsed
+    }
+    fn is_playing(&self) -> bool {
+        self.0.borrow().playing
+    }
+    fn has_failed(&self) -> bool {
+        self.0.borrow().failed
+    }
+    fn sample_rate(&self) -> u32 {
+        self.0.borrow().sample_rate
+    }
+}
+
+/// What the fake host was asked and what it will answer.
+pub struct HostState {
+    /// The answers to the next attempts to open the sound output, oldest
+    /// first. When they run out, opening fails with "no audio output device
+    /// available".
+    pub outputs: VecDeque<Result<SharedOutput, String>>,
+    /// The tempo of every attempt to open the sound output.
+    pub open_attempts: Vec<u16>,
+    /// The answers to the next questions for a file, oldest first. When they
+    /// run out, the user cancels.
+    pub answers: VecDeque<PathBuf>,
+    /// Every file the window asked for.
+    pub asked: Vec<FileRequest>,
+    /// What the clock says; tests move it forward.
+    pub clock: Instant,
+}
+
+/// A fake host that is shared with the test.
+pub type SharedHost = Rc<RefCell<HostState>>;
+
+/// A new fake host with the given answers for opening the sound output.
+pub fn host(outputs: impl IntoIterator<Item = Result<SharedOutput, String>>) -> SharedHost {
+    Rc::new(RefCell::new(HostState {
+        outputs: outputs.into_iter().collect(),
+        open_attempts: Vec::new(),
+        answers: VecDeque::new(),
+        asked: Vec::new(),
+        clock: Instant::now(),
+    }))
+}
+
+/// Moves the fake host's clock forward.
+pub fn advance(host: &SharedHost, by: Duration) {
+    let mut state = host.borrow_mut();
+    state.clock += by;
+}
+
+/// The window's end of a [`SharedHost`].
+pub struct FakeHost(pub SharedHost);
+
+impl Host for FakeHost {
+    fn open_audio(&mut self, tempo: Tempo) -> Result<Box<dyn AudioOutput>, String> {
+        let mut state = self.0.borrow_mut();
+        state.open_attempts.push(tempo.bpm());
+        match state.outputs.pop_front() {
+            Some(Ok(output)) => Ok(Box::new(FakeOutput(output))),
+            Some(Err(reason)) => Err(reason),
+            None => Err("no audio output device available".to_owned()),
+        }
+    }
+
+    fn pick_file(&mut self, request: FileRequest) -> Option<PathBuf> {
+        let mut state = self.0.borrow_mut();
+        state.asked.push(request);
+        state.answers.pop_front()
+    }
+
+    fn now(&self) -> Instant {
+        self.0.borrow().clock
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tempo(bpm: u16) -> Result<Tempo, drumapp_engine::TimeError> {
+        Tempo::new(bpm)
+    }
+
+    #[test]
+    fn the_output_refuses_as_many_commands_as_it_was_told_to()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let state = output();
+        let mut fake = FakeOutput(Rc::clone(&state));
+        state.borrow_mut().queue = Queue::Full(2);
+        assert!(matches!(fake.play(), Err(AudioError::QueueFull)));
+        assert!(matches!(fake.stop(), Err(AudioError::QueueFull)));
+        fake.set_tempo(tempo(90)?)?;
+        assert_eq!(state.borrow().calls, vec![Call::Tempo(90)]);
+        assert_eq!(state.borrow().queue, Queue::Open);
+        Ok(())
+    }
+
+    #[test]
+    fn a_broken_output_fails_every_command() {
+        let state = output();
+        state.borrow_mut().queue = Queue::Broken;
+        let mut fake = FakeOutput(Rc::clone(&state));
+        assert!(matches!(fake.play(), Err(AudioError::NoOutputDevice)));
+        assert_eq!(state.borrow().calls.len(), 0);
+    }
+
+    #[test]
+    fn the_host_answers_as_scripted() -> Result<(), Box<dyn std::error::Error>> {
+        let state = host([Err("device busy".to_owned())]);
+        let mut fake = FakeHost(Rc::clone(&state));
+        assert!(matches!(fake.open_audio(tempo(100)?), Err(reason) if reason == "device busy"));
+        // Nothing scripted any more.
+        assert!(matches!(fake.open_audio(tempo(120)?), Err(reason) if reason.contains("no audio")));
+        assert_eq!(state.borrow().open_attempts, vec![100, 120]);
+        Ok(())
+    }
+
+    #[test]
+    fn calls_know_whether_they_hold_an_arrangement() {
+        assert!(Call::Play.arrangement().is_none());
+        assert!(
+            Call::Arrangement(Arrangement::default())
+                .arrangement()
+                .is_some()
+        );
+    }
+}

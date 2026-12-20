@@ -1,0 +1,105 @@
+//! What the application needs from the machine it runs on.
+//!
+//! Playing sound, asking the user for a file and reading the clock all need
+//! real hardware or a person. They are behind two small traits so the window
+//! can be tested without either: the tests give it a fake that records what
+//! it was asked and answers as the test says.
+//!
+//! The window holds them as trait objects (`Box<dyn ...>`) and not as type
+//! parameters. A type parameter would spread to everything that mentions the
+//! window (the drawing code, the tests, the `eframe` glue), while the one
+//! indirect call per frame or per click that a trait object costs is far too
+//! small to measure.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use drumapp_audio::{Arrangement, AudioError, EqSettings};
+use drumapp_engine::Tempo;
+
+/// The sound output, as far as the window is concerned.
+///
+/// The real implementation is `drumapp_audio::Player`; see its documentation
+/// for what each method does.
+pub trait AudioOutput {
+    /// Restarts playback from beat 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    fn play(&mut self) -> Result<(), AudioError>;
+
+    /// Stops new strokes; sounds already playing ring out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    fn stop(&mut self) -> Result<(), AudioError>;
+
+    /// Changes the tempo without losing the musical position.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    fn set_tempo(&mut self, tempo: Tempo) -> Result<(), AudioError>;
+
+    /// Swaps the pattern and its sounds without losing the musical position.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    fn set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), AudioError>;
+
+    /// Changes the master equalizer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    fn set_eq(&mut self, settings: EqSettings) -> Result<(), AudioError>;
+
+    /// The current position in beats, for display.
+    fn position_beats(&self) -> f64;
+
+    /// Seconds played since Play, for display.
+    fn elapsed_seconds(&self) -> f64;
+
+    /// Whether the audio thread is scheduling strokes.
+    fn is_playing(&self) -> bool;
+
+    /// Whether the output was lost (the device went away) and is of no further use.
+    fn has_failed(&self) -> bool;
+
+    /// The sample rate of the output device, in Hz.
+    fn sample_rate(&self) -> u32;
+}
+
+/// Which file the window wants the user to pick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileRequest {
+    /// A pattern file to open.
+    OpenPattern,
+    /// Where to save the pattern.
+    SavePattern,
+    /// Where to write the MIDI export.
+    ExportMidi,
+    /// Where to write the WAV export.
+    ExportWav,
+    /// A WAV file to use as a track's sound.
+    LoadSound,
+}
+
+/// The parts of the machine the window cannot do without a person or a device.
+pub trait Host {
+    /// Opens the sound output, or says in a sentence why it cannot.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason as text, ready to show in the window.
+    fn open_audio(&mut self, tempo: Tempo) -> Result<Box<dyn AudioOutput>, String>;
+
+    /// Asks the user for a file. `None` means they cancelled.
+    fn pick_file(&mut self, request: FileRequest) -> Option<PathBuf>;
+
+    /// The current time, for work that must not happen too often.
+    fn now(&self) -> Instant;
+}

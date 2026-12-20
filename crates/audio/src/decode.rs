@@ -1,9 +1,17 @@
-use hound::{SampleFormat, WavReader};
+use hound::{SampleFormat, WavReader, WavSpec};
 use num_traits::ToPrimitive;
 use thiserror::Error;
 
 /// The longest sound that is kept, in seconds. Anything longer is cut off.
 pub const MAX_SOUND_SECONDS: u32 = 10;
+
+/// The highest sample rate a file may declare, in Hz.
+///
+/// Real recordings stop at 192 kHz; this leaves room for rarer formats. A
+/// header can claim up to four billion, and the number of frames read is
+/// derived from it, so a hostile file could otherwise make the decoder read
+/// and hold hundreds of megabytes before the sound is cut to length.
+pub const MAX_SOURCE_SAMPLE_RATE: u32 = 768_000;
 
 /// Every decoded sample is multiplied by this.
 ///
@@ -26,6 +34,11 @@ pub enum SoundError {
     /// The file claims a sample rate of zero.
     #[error("the sound's sample rate is zero")]
     ZeroSampleRate,
+    /// The file claims a sample rate above [`MAX_SOURCE_SAMPLE_RATE`].
+    #[error(
+        "the sound's sample rate of {0} Hz is higher than the {MAX_SOURCE_SAMPLE_RATE} Hz supported"
+    )]
+    SampleRateTooHigh(u32),
     /// The file claims to have no channels.
     #[error("the sound has no channels")]
     NoChannels,
@@ -56,7 +69,9 @@ struct Mono {
 ///
 /// Returns [`SoundError::Wav`] for bytes that are not a supported WAV file
 /// (including one that ends early), [`SoundError::Empty`] when there is no
-/// audio, [`SoundError::ZeroSampleRate`] or [`SoundError::NoChannels`] for a
+/// audio, [`SoundError::SampleRateTooHigh`] for a declared rate above
+/// [`MAX_SOURCE_SAMPLE_RATE`] (checked before any sample is read),
+/// [`SoundError::ZeroSampleRate`] or [`SoundError::NoChannels`] for a
 /// header that says so, and [`SoundError::ZeroTargetRate`] when
 /// `target_sample_rate` is zero.
 pub fn decode_wav(bytes: &[u8], target_sample_rate: u32) -> Result<Vec<f32>, SoundError> {
@@ -65,25 +80,21 @@ pub fn decode_wav(bytes: &[u8], target_sample_rate: u32) -> Result<Vec<f32>, Sou
     }
     let mut reader = WavReader::new(bytes)?;
     let spec = reader.spec();
-    if spec.sample_rate == 0 {
-        return Err(SoundError::ZeroSampleRate);
-    }
-    if spec.channels == 0 {
-        return Err(SoundError::NoChannels);
-    }
+    check_spec(spec)?;
     let channels = usize::from(spec.channels);
     let max_frames = u64::from(spec.sample_rate) * u64::from(MAX_SOUND_SECONDS);
     let max_frames = usize::try_from(max_frames).unwrap_or(usize::MAX);
 
     let mono = match spec.sample_format {
-        SampleFormat::Float => read_mono(reader.samples::<f32>(), channels, max_frames, |s| s)?,
+        SampleFormat::Float => read_mono(&mut reader.samples::<f32>(), channels, max_frames)?,
         SampleFormat::Int => {
             // The largest value of a signed integer with this many bits.
             let bits = u32::from(spec.bits_per_sample);
             let full_scale = f64::from(1_u32.checked_shl(bits.saturating_sub(1)).unwrap_or(1));
-            read_mono(reader.samples::<i32>(), channels, max_frames, |sample| {
-                (f64::from(sample) / full_scale).to_f32().unwrap_or(0.0)
-            })?
+            let mut samples = reader
+                .samples::<i32>()
+                .map(|sample| sample.map(|s| (f64::from(s) / full_scale).to_f32().unwrap_or(0.0)));
+            read_mono(&mut samples, channels, max_frames)?
         }
     };
 
@@ -108,15 +119,30 @@ pub fn decode_wav(bytes: &[u8], target_sample_rate: u32) -> Result<Vec<f32>, Sou
     Ok(sound)
 }
 
+/// Refuses a header that would make the decoder divide by zero or read far too much.
+///
+/// The WAV reader already rejects most of these; this does not rely on it.
+fn check_spec(spec: WavSpec) -> Result<(), SoundError> {
+    if spec.sample_rate == 0 {
+        return Err(SoundError::ZeroSampleRate);
+    }
+    if spec.sample_rate > MAX_SOURCE_SAMPLE_RATE {
+        return Err(SoundError::SampleRateTooHigh(spec.sample_rate));
+    }
+    if spec.channels == 0 {
+        return Err(SoundError::NoChannels);
+    }
+    Ok(())
+}
+
 /// Reads up to `max_frames` frames and averages each frame's channels.
 ///
 /// Values that are not finite (a float file can hold NaN) become silence, and
 /// everything is limited to `-1.0..=1.0`, so a bad file cannot poison the mix.
-fn read_mono<S>(
-    mut samples: impl Iterator<Item = Result<S, hound::Error>>,
+fn read_mono(
+    samples: &mut dyn Iterator<Item = Result<f32, hound::Error>>,
     channels: usize,
     max_frames: usize,
-    to_f32: impl Fn(S) -> f32,
 ) -> Result<Mono, SoundError> {
     let divisor = channels.to_f32().unwrap_or(1.0);
     // Deliberately no `with_capacity`: the header's length cannot be trusted.
@@ -130,7 +156,7 @@ fn read_mono<S>(
                 truncated: false,
             });
         };
-        let value = to_f32(sample?);
+        let value = sample?;
         sum += if value.is_finite() {
             value.clamp(-1.0, 1.0)
         } else {
@@ -196,7 +222,7 @@ mod tests {
     use std::error::Error;
     use std::io::Cursor;
 
-    use hound::{WavSpec, WavWriter};
+    use hound::WavWriter;
     use proptest::prelude::*;
 
     use super::*;
@@ -232,6 +258,64 @@ mod tests {
         for (a, e) in actual.iter().zip(expected) {
             assert!((a - e).abs() < 1e-4, "{actual:?} != {expected:?}");
         }
+    }
+
+    #[test]
+    fn a_hostile_sample_rate_is_refused_before_reading_samples() -> TestResult {
+        // Four billion Hz: the frame limit derived from it would be 40 billion.
+        // The writer cannot make such a file, so patch it in: the rate (bytes
+        // 24..28) and, for the reader to accept it, the byte rate (28..32),
+        // which for 8-bit mono is the same number.
+        let rate = 4_000_000_000_u32.to_le_bytes();
+        let valid = int_wav(spec(1, 8_000, 8, SampleFormat::Int), &[1, 2, 3])?;
+        let bytes = patched(patched(valid, 24, &rate)?, 28, &rate)?;
+        assert!(matches!(
+            decode_wav(&bytes, 48_000),
+            Err(SoundError::SampleRateTooHigh(4_000_000_000))
+        ));
+        // Just over the limit is refused, the limit itself is accepted.
+        let over = wav16(1, MAX_SOURCE_SAMPLE_RATE + 1, &[1])?;
+        assert!(matches!(
+            decode_wav(&over, 48_000),
+            Err(SoundError::SampleRateTooHigh(_))
+        ));
+        let at = wav16(1, MAX_SOURCE_SAMPLE_RATE, &[1_000; 64])?;
+        // 64 frames at 768 kHz are 4 frames at 48 kHz.
+        assert_eq!(decode_wav(&at, 48_000)?.len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn a_header_is_checked_whatever_the_wav_reader_lets_through() {
+        let good = spec(1, 44_100, 16, SampleFormat::Int);
+        assert!(check_spec(good).is_ok());
+        assert!(matches!(
+            check_spec(WavSpec {
+                sample_rate: 0,
+                ..good
+            }),
+            Err(SoundError::ZeroSampleRate)
+        ));
+        assert!(matches!(
+            check_spec(WavSpec {
+                channels: 0,
+                ..good
+            }),
+            Err(SoundError::NoChannels)
+        ));
+        assert!(matches!(
+            check_spec(WavSpec {
+                sample_rate: MAX_SOURCE_SAMPLE_RATE + 1,
+                ..good
+            }),
+            Err(SoundError::SampleRateTooHigh(_))
+        ));
+    }
+
+    #[test]
+    fn the_sample_rate_error_names_the_rate() {
+        let message = SoundError::SampleRateTooHigh(4_000_000_000).to_string();
+        assert!(message.contains("4000000000") && message.contains("768000"));
     }
 
     #[test]
@@ -384,6 +468,17 @@ mod tests {
         Ok(())
     }
 
+    /// A 22.05 kHz file for the property tests, whose errors are already `Error`s.
+    fn wav_bytes(channels: u16, samples: &[i32]) -> Result<Vec<u8>, hound::Error> {
+        let mut bytes = Cursor::new(Vec::new());
+        let mut writer = WavWriter::new(&mut bytes, spec(channels, 22_050, 16, SampleFormat::Int))?;
+        for &sample in samples {
+            writer.write_sample(sample)?;
+        }
+        writer.finalize()?;
+        Ok(bytes.into_inner())
+    }
+
     proptest! {
         #[test]
         fn random_bytes_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..2_048)) {
@@ -397,8 +492,7 @@ mod tests {
             target in prop_oneof![Just(8_000_u32), Just(44_100), Just(48_000)],
         ) {
             let samples: Vec<i32> = (0..60).map(|i| i * 500 - 15_000).collect();
-            let mut bytes = wav16(channels, 22_050, &samples)
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let mut bytes = wav_bytes(channels, &samples)?;
             for (offset, value) in edits {
                 if let Some(byte) = bytes.get_mut(offset) {
                     *byte = value;

@@ -537,10 +537,8 @@ mod tests {
     #[test]
     fn step_fills_get_stronger_from_rest_to_accent() {
         let order = [Step::Rest, Step::Ghost, Step::Stroke, Step::Accent];
-        for pair in order.windows(2) {
-            if let [weaker, stronger] = pair {
-                assert!(step_strength(*weaker) < step_strength(*stronger));
-            }
+        for (weaker, stronger) in order.iter().zip(order.iter().skip(1)) {
+            assert!(step_strength(*weaker) < step_strength(*stronger));
         }
         for theme in THEMES {
             for instrument in Instrument::ALL {

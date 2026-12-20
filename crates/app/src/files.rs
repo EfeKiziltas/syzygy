@@ -84,10 +84,17 @@ pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
             limit,
         });
     }
+    read_at_most(&mut File::open(path)?, limit)
+}
+
+/// Reads `source` to its end, but gives up when it holds more than `limit` bytes.
+///
+/// It stops one byte past the limit, so a source that keeps growing cannot
+/// make it allocate more than that.
+fn read_at_most(source: &mut dyn Read, limit: u64) -> Result<Vec<u8>, ReadError> {
     let mut bytes = Vec::new();
-    File::open(path)?
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
+    let mut limited = source.take(limit.saturating_add(1));
+    limited.read_to_end(&mut bytes)?;
     let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     if size > limit {
         return Err(ReadError::TooBig { size, limit });
@@ -128,10 +135,24 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("big.bin");
         fs::write(&path, b"hello")?;
-        match read_limited(&path, 4) {
-            Err(ReadError::TooBig { size: 5, limit: 4 }) => Ok(()),
-            other => Err(format!("expected TooBig, got {other:?}").into()),
-        }
+        let error = read_limited(&path, 4).err().ok_or("it was read")?;
+        assert!(
+            matches!(error, ReadError::TooBig { size: 5, limit: 4 }),
+            "{error:?}"
+        );
+        Ok(())
+    }
+
+    /// The size is checked before the file is opened, but a file can grow in
+    /// between: reading must stop at the limit anyway.
+    #[test]
+    fn a_source_that_grew_past_the_limit_is_refused_after_reading_one_byte_too_many() {
+        let mut source = std::io::repeat(7);
+        assert!(matches!(
+            read_at_most(&mut source, 4),
+            Err(ReadError::TooBig { size: 5, limit: 4 })
+        ));
+        assert!(matches!(read_at_most(&mut &b"abcd"[..], 4), Ok(bytes) if bytes == b"abcd"));
     }
 
     #[test]
@@ -168,9 +189,8 @@ mod tests {
     fn a_pipe_is_refused_instead_of_hanging() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("pipe");
-        if !Command::new("mkfifo").arg(&path).status()?.success() {
-            return Err("mkfifo failed".into());
-        }
+        let made = Command::new("mkfifo").arg(&path).status()?;
+        assert!(made.success(), "mkfifo failed");
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             // A closed channel just means the test already gave up.

@@ -23,3 +23,27 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+
+  coverage:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      # The files left out and the reason for each are listed in COVERAGE.md.
+      - name: Coverage must be 100% of lines and functions
+        run: >
+          cargo llvm-cov --workspace --all-targets
+          --ignore-filename-regex '(benches/|examples/|crates/app/src/main\.rs|crates/app/src/dialogs\.rs|crates/app/src/app/hardware_tests\.rs|crates/audio/src/device\.rs)'
+          --summary-only --fail-under-lines 100 --fail-under-functions 100
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@cargo-audit
+      - name: Known vulnerabilities in dependencies
+        run: cargo audit

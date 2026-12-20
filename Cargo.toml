@@ -29,7 +29,7 @@ rfd = "0.18.0"
 tempfile = "3.27.0"
 # Without the plotting and parallel extras, which a plain `cargo bench` does not need.
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
-egui_kittest = { version = "0.38.1", features = ["snapshot", "wgpu"] }
+egui_kittest = { version = "0.38.1", features = ["snapshot", "wgpu", "eframe"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,26 +1,79 @@
 //! The drumapp desktop application.
+//!
+//! This file only opens the real window and connects the real sound output
+//! and file dialogs to it, so it is left out of the coverage measurement (see
+//! `COVERAGE.md`). Everything it connects is tested through fakes.
 
 mod app;
+mod dialogs;
+mod host;
 mod storage;
 mod theme;
 mod ui;
 
-use app::DrumApp;
-use drumapp::model::Model;
-use drumapp_audio::Player;
-use drumapp_engine::Tempo;
+#[cfg(test)]
+mod fake;
 
-/// Opens the sound output at `bpm`, describing any failure as text for the UI.
-fn open_player(bpm: u16) -> Result<Player, String> {
-    let tempo = Tempo::new(bpm).map_err(|error| error.to_string())?;
-    Player::new(tempo).map_err(|error| error.to_string())
+use std::path::PathBuf;
+use std::time::Instant;
+
+use app::DrumApp;
+use drumapp_audio::{Arrangement, AudioError, EqSettings, Player};
+use drumapp_engine::Tempo;
+use host::{AudioOutput, FileRequest, Host};
+
+impl AudioOutput for Player {
+    fn play(&mut self) -> Result<(), AudioError> {
+        Self::play(self)
+    }
+    fn stop(&mut self) -> Result<(), AudioError> {
+        Self::stop(self)
+    }
+    fn set_tempo(&mut self, tempo: Tempo) -> Result<(), AudioError> {
+        Self::set_tempo(self, tempo)
+    }
+    fn set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), AudioError> {
+        Self::set_arrangement(self, arrangement)
+    }
+    fn set_eq(&mut self, settings: EqSettings) -> Result<(), AudioError> {
+        Self::set_eq(self, settings)
+    }
+    fn position_beats(&self) -> f64 {
+        Self::position_beats(self)
+    }
+    fn elapsed_seconds(&self) -> f64 {
+        Self::elapsed_seconds(self)
+    }
+    fn is_playing(&self) -> bool {
+        Self::is_playing(self)
+    }
+    fn has_failed(&self) -> bool {
+        Self::has_failed(self)
+    }
+    fn sample_rate(&self) -> u32 {
+        Self::sample_rate(self)
+    }
+}
+
+/// The real machine: the default sound device, native dialogs and the system clock.
+struct NativeHost;
+
+impl Host for NativeHost {
+    fn open_audio(&mut self, tempo: Tempo) -> Result<Box<dyn AudioOutput>, String> {
+        let player = Player::new(tempo).map_err(|error| error.to_string())?;
+        Ok(Box::new(player))
+    }
+
+    fn pick_file(&mut self, request: FileRequest) -> Option<PathBuf> {
+        dialogs::pick(request)
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
 }
 
 fn main() -> eframe::Result {
-    let (player, audio_error) = match open_player(Model::default().bpm) {
-        Ok(player) => (Some(player), None),
-        Err(error) => (None, Some(error)),
-    };
     // `--autoplay` starts playback at launch, for measuring resource use.
     let autoplay = std::env::args().any(|argument| argument == "--autoplay");
     let options = eframe::NativeOptions {
@@ -36,7 +89,7 @@ fn main() -> eframe::Result {
         Box::new(move |creation_context| {
             theme::install(&creation_context.egui_ctx);
             Ok(Box::new(
-                DrumApp::new(player, audio_error).with_autoplay(autoplay),
+                DrumApp::new(Box::new(NativeHost)).with_autoplay(autoplay),
             ))
         }),
     )

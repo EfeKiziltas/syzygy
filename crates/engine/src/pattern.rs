@@ -200,7 +200,7 @@ mod tests {
         for &(length, choice) in specs {
             let step = *choices
                 .get(choice)
-                .ok_or_else(|| TestCaseError::fail("bad step choice"))?;
+                .ok_or(TestCaseError::fail("bad step choice"))?;
             tracks.push(Track {
                 instrument: Instrument::Kick,
                 cell: crate::Cell::new(vec![Step::Stroke; length])?,
@@ -210,15 +210,34 @@ mod tests {
         Ok(pattern(tracks))
     }
 
+    #[test]
+    fn a_zero_length_cycle_has_no_common_cycle() {
+        let zero = Beats::from_integer(0);
+        let one = Beats::from_integer(1);
+        assert_eq!(lcm_beats(zero, one), None);
+        let malformed = Beats::new_raw(1, 0);
+        assert_eq!(lcm_beats(malformed, malformed), None);
+        assert_eq!(lcm_beats(Beats::new(1, 2), Beats::new(1, 3)), Some(one));
+    }
+
+    #[test]
+    fn events_stop_where_a_step_time_no_longer_fits() -> Result<(), Box<dyn Error>> {
+        // Steps of 2^63 beats: the third start (2 x 2^63) does not fit in a u64.
+        let huge = pattern(vec![track("X", StepDuration::new(1 << 63, 1)?)?]);
+        let events = huge.events(Beats::from_integer(0), Beats::from_integer(u64::MAX));
+        assert_eq!(events.len(), 2);
+        Ok(())
+    }
+
     proptest! {
         #[test]
         fn cycle_is_multiple_of_every_track_cycle(
             specs in proptest::collection::vec((1usize..=12, 0usize..6), 1..=4),
         ) {
             let built = random_pattern(&specs)?;
-            let cycle = built.cycle().ok_or_else(|| TestCaseError::fail("no cycle"))?;
+            let cycle = built.cycle().ok_or(TestCaseError::fail("no cycle"))?;
             for track in &built.tracks {
-                let own = track.cycle().ok_or_else(|| TestCaseError::fail("no track cycle"))?;
+                let own = track.cycle().ok_or(TestCaseError::fail("no track cycle"))?;
                 prop_assert!((cycle / own).is_integer());
             }
         }
@@ -228,11 +247,11 @@ mod tests {
             specs in proptest::collection::vec((1usize..=12, 0usize..6), 1..=4),
         ) {
             let built = random_pattern(&specs)?;
-            let cycle = built.cycle().ok_or_else(|| TestCaseError::fail("no cycle"))?;
+            let cycle = built.cycle().ok_or(TestCaseError::fail("no cycle"))?;
             for track in &built.tracks {
                 let index = track
                     .first_step_at_or_after(cycle)
-                    .ok_or_else(|| TestCaseError::fail("no step index"))?;
+                    .ok_or(TestCaseError::fail("no step index"))?;
                 prop_assert_eq!(track.step_time(index), Some(cycle));
                 prop_assert_eq!(index % track.cell.len().get() as u64, 0);
             }

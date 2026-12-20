@@ -1,15 +1,15 @@
-//! The application: ties the editable [`Model`] to the audio [`Player`].
+//! The application: ties the editable [`Model`] to the sound output.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use drumapp_audio::{Arrangement, AudioError, Player, Sound};
+use drumapp_audio::{Arrangement, AudioError, Sound};
 use drumapp_engine::{Beats, Pattern, Tempo};
 use drumapp_export::{ExportError, export_span, midi_bytes, wav_bytes};
 use eframe::egui;
-use rfd::FileDialog;
 
+use crate::host::{AudioOutput, FileRequest, Host};
 use crate::storage;
 use crate::theme;
 use crate::ui::{self, FileAction, Status};
@@ -22,8 +22,6 @@ use drumapp::sound_library::SoundLibrary;
 
 /// The sample rate of exported WAV files, in frames per second.
 const EXPORT_SAMPLE_RATE: u32 = 48_000;
-/// The rate sounds are made at when there is no audio device, so the arrangement can still be built.
-const FALLBACK_SAMPLE_RATE: u32 = 48_000;
 /// The window is never drawn more often than this while playing: 60 frames a second.
 ///
 /// Without a cap the window would redraw as fast as the machine allows
@@ -34,15 +32,22 @@ const MAX_WAIT: Duration = Duration::from_millis(250);
 /// After Play or Stop is pressed, the window keeps looking for this long for the audio
 /// thread's answer, because it only picks the command up at its next buffer.
 const SETTLE_TIME: Duration = Duration::from_millis(250);
+/// After the sound device was lost, a new one is tried at most this often, so
+/// a device that stays away cannot keep the program busy.
+const RECONNECT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The drumapp window.
 pub struct DrumApp {
     /// What the user is editing.
     model: Model,
+    /// The real machine, or a fake one in tests.
+    host: Box<dyn Host>,
     /// The sound output, or `None` when it could not be opened.
-    player: Option<Player>,
+    output: Option<Box<dyn AudioOutput>>,
     /// Why there is no sound, or the last audio problem, for the banner.
     audio_error: Option<String>,
+    /// When a new sound output was last tried after the old one was lost.
+    last_reconnect: Option<Instant>,
     /// Ready-made sounds, shared between playback and export.
     library: SoundLibrary,
     /// The audio thread has not yet been given the latest pattern or sounds.
@@ -58,12 +63,22 @@ pub struct DrumApp {
 }
 
 impl DrumApp {
-    /// Builds the app. Pass `None` for `player` to run without sound, as the tests do.
-    pub fn new(player: Option<Player>, audio_error: Option<String>) -> Self {
+    /// Builds the app and tries to open the sound output through `host`.
+    ///
+    /// When there is no sound output the window still works for editing and
+    /// exporting, and says why.
+    pub fn new(mut host: Box<dyn Host>) -> Self {
+        let model = Model::default();
+        let (output, audio_error) = match open_output(host.as_mut(), model.bpm) {
+            Ok(output) => (Some(output), None),
+            Err(error) => (None, Some(error)),
+        };
         Self {
-            model: Model::default(),
-            player,
+            model,
+            host,
+            output,
             audio_error,
+            last_reconnect: None,
             library: SoundLibrary::new(),
             arrangement_dirty: true,
             tempo_dirty: true,
@@ -87,30 +102,43 @@ impl DrumApp {
 
     /// Draws one frame and handles everything it triggers.
     pub fn show(&mut self, ui: &mut egui::Ui) {
+        let now = self.host.now();
+        self.reconnect_if_lost(now);
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
         let pattern_before = self.model.pattern();
         let sounds_before = sound_choices(&self.model);
         let bpm_before = self.model.bpm;
         let eq_before = self.model.eq;
 
-        let playing = self.player.as_ref().is_some_and(Player::is_playing);
-        let position = self.player.as_ref().map(|player| Position {
-            beats: player.position_beats(),
-            seconds: player.elapsed_seconds(),
-        });
+        // A lost output still says "playing", so it is ignored until replaced.
+        let lost = self.output_lost();
+        let playing = !lost
+            && self
+                .output
+                .as_ref()
+                .is_some_and(|output| output.is_playing());
+        let position = self
+            .output
+            .as_ref()
+            .filter(|_| !lost)
+            .map(|output| Position {
+                beats: output.position_beats(),
+                seconds: output.elapsed_seconds(),
+            });
 
         let space_pressed = ui.input(|input| input.key_pressed(egui::Key::Space))
             && !ui.ctx().egui_wants_keyboard_input();
         let realignment = realignment_text(&pattern_before);
         // The sliders edit a copy; the model gets it back through its own setter.
         let mut eq = self.model.eq;
+        let notice = self.audio_notice();
         let top_bar = ui::top_bar(
             ui,
             &mut self.model.bpm,
             &mut eq,
             position.filter(|_| playing).map(|position| position.beats),
             &realignment,
-            self.audio_error.as_deref(),
+            notice.as_deref(),
             self.status.as_ref(),
         );
         self.model.set_eq(eq.low, eq.mid, eq.high);
@@ -121,7 +149,7 @@ impl DrumApp {
 
         if top_bar.play_clicked || space_pressed {
             self.toggle_play();
-            self.settle_until = Some(Instant::now() + SETTLE_TIME);
+            self.settle_until = Some(now + SETTLE_TIME);
         }
         if let Some(row) = wants_file {
             self.run_sound_dialog(row);
@@ -137,18 +165,70 @@ impl DrumApp {
         self.eq_dirty |= self.model.eq != eq_before;
         self.send_changes();
 
-        self.schedule_repaint(ui.ctx(), playing, position);
+        self.schedule_repaint(ui.ctx(), now, playing, lost, position);
+    }
+
+    /// Whether the sound output reported that it is gone, such as unplugged headphones.
+    fn output_lost(&self) -> bool {
+        self.output
+            .as_ref()
+            .is_some_and(|output| output.has_failed())
+    }
+
+    /// The sentence for the banner at the top, if there is a problem with the sound.
+    fn audio_notice(&self) -> Option<String> {
+        if self.output_lost() {
+            Some(
+                "Audio device was lost. Trying to reconnect… You can still edit patterns."
+                    .to_owned(),
+            )
+        } else {
+            self.audio_error
+                .as_ref()
+                .map(|error| format!("No sound: {error}. You can still edit patterns."))
+        }
+    }
+
+    /// If the sound output was lost, opens a new one, at most once per [`RECONNECT_INTERVAL`].
+    ///
+    /// The new output knows nothing yet, so everything is marked as not sent.
+    /// It starts stopped: whoever was playing presses Play again. Until it
+    /// works, the old output stays in place so the banner keeps saying why
+    /// there is no sound.
+    fn reconnect_if_lost(&mut self, now: Instant) {
+        if !self.output_lost() {
+            return;
+        }
+        let too_soon = self
+            .last_reconnect
+            .is_some_and(|last| now.saturating_duration_since(last) < RECONNECT_INTERVAL);
+        if too_soon {
+            return;
+        }
+        self.last_reconnect = Some(now);
+        if let Ok(output) = open_output(self.host.as_mut(), self.model.bpm) {
+            self.output = Some(output);
+            self.audio_error = None;
+            self.arrangement_dirty = true;
+            self.tempo_dirty = true;
+            self.eq_dirty = true;
+        }
     }
 
     /// Asks egui to draw the window again when it can look different, if ever.
-    fn schedule_repaint(&mut self, ctx: &egui::Context, playing: bool, position: Option<Position>) {
-        let settling = self
-            .settle_until
-            .is_some_and(|until| Instant::now() < until);
+    fn schedule_repaint(
+        &mut self,
+        ctx: &egui::Context,
+        now: Instant,
+        playing: bool,
+        lost: bool,
+        position: Option<Position>,
+    ) {
+        let settling = self.settle_until.is_some_and(|until| now < until);
         if !settling {
             self.settle_until = None;
         }
-        if let Some(wait) = self.repaint_wait(playing, settling, position) {
+        if let Some(wait) = self.repaint_wait(playing, settling, lost, position) {
             ctx.request_repaint_after(wait);
         }
     }
@@ -158,12 +238,14 @@ impl DrumApp {
     /// While playing that is when a playhead square or the beat readout moves
     /// on, but never sooner than [`FRAME_INTERVAL`] and never later than
     /// [`MAX_WAIT`]. While `settling` after Play or Stop it is every frame
-    /// interval. Standing still, nothing is scheduled: input and file actions
-    /// wake the window by themselves.
+    /// interval. While the sound device is `lost` the window looks again at
+    /// the longest interval, to try a new one. Standing still, nothing is
+    /// scheduled: input and file actions wake the window by themselves.
     fn repaint_wait(
         &self,
         playing: bool,
         settling: bool,
+        lost: bool,
         position: Option<Position>,
     ) -> Option<Duration> {
         let wait = if playing {
@@ -175,6 +257,8 @@ impl DrumApp {
                 .unwrap_or(MAX_WAIT)
         } else if settling {
             FRAME_INTERVAL
+        } else if lost {
+            MAX_WAIT
         } else {
             return None;
         };
@@ -186,42 +270,20 @@ impl DrumApp {
     /// Nothing happens if the dialog is cancelled. The work itself is in the
     /// `*_to` and `open_from` methods, which need no dialog.
     fn run_file_action(&mut self, action: FileAction) {
+        let request = match action {
+            FileAction::Open => FileRequest::OpenPattern,
+            FileAction::Save => FileRequest::SavePattern,
+            FileAction::ExportMidi => FileRequest::ExportMidi,
+            FileAction::ExportWav => FileRequest::ExportWav,
+        };
+        let Some(path) = self.host.pick_file(request) else {
+            return;
+        };
         match action {
-            FileAction::Open => {
-                let picked = FileDialog::new()
-                    .add_filter("Pattern", &["json"])
-                    .pick_file();
-                if let Some(path) = picked {
-                    self.open_from(&path);
-                }
-            }
-            FileAction::Save => {
-                let picked = FileDialog::new()
-                    .add_filter("Pattern", &["json"])
-                    .set_file_name("pattern.json")
-                    .save_file();
-                if let Some(path) = picked {
-                    self.save_to(&path);
-                }
-            }
-            FileAction::ExportMidi => {
-                let picked = FileDialog::new()
-                    .add_filter("MIDI file", &["mid"])
-                    .set_file_name("pattern.mid")
-                    .save_file();
-                if let Some(path) = picked {
-                    self.export_midi_to(&path);
-                }
-            }
-            FileAction::ExportWav => {
-                let picked = FileDialog::new()
-                    .add_filter("WAV audio", &["wav"])
-                    .set_file_name("pattern.wav")
-                    .save_file();
-                if let Some(path) = picked {
-                    self.export_wav_to(&path);
-                }
-            }
+            FileAction::Open => self.open_from(&path),
+            FileAction::Save => self.save_to(&path),
+            FileAction::ExportMidi => self.export_midi_to(&path),
+            FileAction::ExportWav => self.export_wav_to(&path),
         }
     }
 
@@ -230,10 +292,7 @@ impl DrumApp {
     /// Nothing happens if the dialog is cancelled. The work itself is in
     /// [`set_custom_sound`](Self::set_custom_sound), which needs no dialog.
     fn run_sound_dialog(&mut self, row: usize) {
-        let picked = FileDialog::new()
-            .add_filter("WAV audio", &["wav"])
-            .pick_file();
-        if let Some(path) = picked {
+        if let Some(path) = self.host.pick_file(FileRequest::LoadSound) {
             self.set_custom_sound(row, path);
         }
     }
@@ -348,13 +407,16 @@ impl DrumApp {
 
     /// Starts playback, or stops it if it is running. Does nothing without sound.
     fn toggle_play(&mut self) {
-        let Some(player) = self.player.as_mut() else {
+        if self.output_lost() {
+            return;
+        }
+        let Some(output) = self.output.as_mut() else {
             return;
         };
-        let result = if player.is_playing() {
-            player.stop()
+        let result = if output.is_playing() {
+            output.stop()
         } else {
-            player.play()
+            output.play()
         };
         self.report(result);
     }
@@ -366,31 +428,31 @@ impl DrumApp {
     /// also returned as a sentence.
     fn resolve_arrangement(&mut self, sample_rate: u32) -> (Arrangement, Vec<String>) {
         let mut problems = Vec::new();
-        let sounds: Vec<Sound> = self
+        let bpm = self.model.bpm;
+        // Each track is built together with its sound, so they cannot get out of step.
+        let tracks: Vec<_> = self
             .model
             .rows
             .iter()
             .map(|row| {
-                self.library
-                    .sound_for(row, sample_rate)
-                    .unwrap_or_else(|problem| {
-                        problems.push(problem);
-                        self.library.builtin(row.instrument, 0, sample_rate)
-                    })
+                let sound: Sound =
+                    self.library
+                        .sound_for(row, sample_rate)
+                        .unwrap_or_else(|problem| {
+                            problems.push(problem);
+                            self.library.builtin(row.instrument, 0, sample_rate)
+                        });
+                (row.to_track(bpm), sound)
             })
             .collect();
         // Sounds of tracks that were removed or changed are no longer needed.
         self.library.retain_used(&self.model.rows);
-        // One sound per row, so this cannot fail; if it somehow did, the
-        // empty arrangement is silent but safe, and the problem is shown.
-        let arrangement = Arrangement::new(self.model.pattern(), sounds).unwrap_or_else(|error| {
-            problems.push(error.to_string());
-            Arrangement::default()
-        });
+        let arrangement = Arrangement::from_tracks(tracks);
         // Tell the audio which tracks keep their own tempo, so a change of the
         // master tempo does not move them (the pattern holds their steps
-        // converted for the current master tempo).
-        let arrangement = match Tempo::new(self.model.bpm) {
+        // converted for the current master tempo). Without a valid master
+        // tempo there is nothing to convert for.
+        let arrangement = match Tempo::new(bpm) {
             Ok(master) => arrangement.with_own_tempo_tracks(
                 master,
                 self.model
@@ -417,47 +479,41 @@ impl DrumApp {
         arrangement
     }
 
-    /// The rate sounds are made at: the sound device's, or a fixed one without a device.
-    fn sample_rate(&self) -> u32 {
-        self.player
-            .as_ref()
-            .map_or(FALLBACK_SAMPLE_RATE, Player::sample_rate)
-    }
-
     /// Gives the audio thread any pattern, sounds, tempo or equalizer it has not seen yet.
     ///
     /// A flag is only cleared once the command was accepted, so a full queue
-    /// just means trying again on the next frame.
+    /// just means trying again on the next frame. Nothing is sent to a lost
+    /// output: its replacement gets everything.
     fn send_changes(&mut self) {
-        if self.player.is_none() {
+        if self.output_lost() {
             return;
         }
-        let sample_rate = self.sample_rate();
-        // Built before borrowing the player, because it needs `self` as a whole.
-        let arrangement = self
-            .arrangement_dirty
-            .then(|| self.build_arrangement(sample_rate));
-        let Some(player) = self.player.as_mut() else {
+        // Taken out while sending: building the arrangement needs `self` as a whole.
+        let Some(mut output) = self.output.take() else {
             return;
         };
+        let arrangement = self
+            .arrangement_dirty
+            .then(|| self.build_arrangement(output.sample_rate()));
         let mut result = Ok(());
         if let Some(arrangement) = arrangement {
-            result = player.set_arrangement(arrangement);
+            result = output.set_arrangement(arrangement);
             self.arrangement_dirty = result.is_err();
         }
         if self.tempo_dirty && result.is_ok() {
             // The tempo control keeps the value in range, so this only fails
             // for a value that cannot happen; there is nothing to send then.
             result = match Tempo::new(self.model.bpm) {
-                Ok(tempo) => player.set_tempo(tempo),
+                Ok(tempo) => output.set_tempo(tempo),
                 Err(_) => Ok(()),
             };
             self.tempo_dirty = result.is_err();
         }
         if self.eq_dirty && result.is_ok() {
-            result = player.set_eq(self.model.eq.to_settings());
+            result = output.set_eq(self.model.eq.to_settings());
             self.eq_dirty = result.is_err();
         }
+        self.output = Some(output);
         self.report(result);
     }
 
@@ -468,6 +524,12 @@ impl DrumApp {
             Err(error) => self.audio_error = Some(error.to_string()),
         }
     }
+}
+
+/// Opens a sound output at the model's tempo, or says why that is not possible.
+fn open_output(host: &mut dyn Host, bpm: u16) -> Result<Box<dyn AudioOutput>, String> {
+    let tempo = Tempo::new(bpm).map_err(|error| error.to_string())?;
+    host.open_audio(tempo)
 }
 
 /// Every row's sound choice, to notice when one changes.
@@ -487,22 +549,56 @@ impl eframe::App for DrumApp {
 }
 
 #[cfg(test)]
+mod hardware_tests;
+
+#[cfg(test)]
+mod ui_tests;
+
+#[cfg(test)]
 mod tests {
+    use std::error::Error;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use drumapp_audio::EqSettings;
+    use drumapp_engine::Instrument;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+
     use super::*;
-    use drumapp::model::{EqChoice, StepChoice};
+    use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
 
     /// A playback position at the default tempo that never changed.
     fn steady(beats: f64) -> Position {
         Position::steady(beats, Model::default().bpm)
     }
-    use drumapp_engine::Instrument;
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable as _;
-    use std::error::Error;
-    use std::sync::Arc;
+
+    /// An app whose host has no sound output, as on a machine without a sound card.
+    fn silent() -> DrumApp {
+        DrumApp::new(Box::new(FakeHost(fake::host([]))))
+    }
+
+    /// Like [`silent`], without the banner that says why: for tests of the rest of the window.
+    fn quiet() -> DrumApp {
+        let mut app = silent();
+        app.audio_error = None;
+        app
+    }
+
+    /// An app with a fake sound output, which the test can look at and change.
+    fn with_sound() -> (DrumApp, SharedOutput, SharedHost) {
+        let output = fake::output();
+        let host = fake::host([Ok(Rc::clone(&output))]);
+        let app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
+        (app, output, host)
+    }
+
+    fn calls(output: &SharedOutput) -> Vec<Call> {
+        output.borrow().calls.clone()
+    }
 
     fn harness() -> Harness<'static, DrumApp> {
-        harness_for(DrumApp::new(None, None))
+        harness_for(quiet())
     }
 
     /// A 1000 by 560 window with the glass style, as the real window has it.
@@ -635,10 +731,7 @@ mod tests {
 
     #[test]
     fn audio_error_is_shown() {
-        let mut harness = harness_for(DrumApp::new(
-            None,
-            Some("no audio output device available".to_owned()),
-        ));
+        let mut harness = harness_for(silent());
         harness.run();
         harness.get_by_label_contains("no audio output device available");
     }
@@ -666,14 +759,14 @@ mod tests {
     fn save_then_open_restores_the_model() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("pattern.json");
-        let mut saver = DrumApp::new(None, None);
+        let mut saver = quiet();
         saver.model.cycle_step(0, 1);
         saver.model.set_own_bpm(1, Some(133));
         saver.model.bpm = 87;
         saver.save_to(&path);
         assert_eq!(status_text(&saver)?, "Saved pattern.json");
 
-        let mut opener = DrumApp::new(None, None);
+        let mut opener = quiet();
         opener.arrangement_dirty = false;
         opener.tempo_dirty = false;
         opener.open_from(&path);
@@ -687,7 +780,7 @@ mod tests {
     #[test]
     fn opening_a_missing_file_keeps_the_model() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
-        let mut app = DrumApp::new(None, None);
+        let mut app = quiet();
         app.arrangement_dirty = false;
         app.tempo_dirty = false;
         app.open_from(&directory.path().join("missing.json"));
@@ -702,7 +795,7 @@ mod tests {
     fn exporting_midi_writes_a_midi_file() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("groove.mid");
-        let mut app = DrumApp::new(None, None);
+        let mut app = quiet();
         app.export_midi_to(&path);
         assert!(std::fs::read(&path)?.starts_with(b"MThd"));
         assert_eq!(status_text(&app)?, "Exported 30 beats to groove.mid");
@@ -713,7 +806,7 @@ mod tests {
     fn exporting_wav_writes_a_wav_file() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("groove.wav");
-        let mut app = DrumApp::new(None, None);
+        let mut app = quiet();
         app.export_wav_to(&path);
         assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
         assert_eq!(status_text(&app)?, "Exported 30 beats to groove.wav");
@@ -725,7 +818,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let flat = directory.path().join("flat.wav");
         let boosted = directory.path().join("boosted.wav");
-        let mut app = DrumApp::new(None, None);
+        let mut app = quiet();
         app.export_wav_to(&flat);
         app.model.set_eq(12, -12, 12);
         app.export_wav_to(&boosted);
@@ -740,7 +833,7 @@ mod tests {
     #[test]
     fn exporting_an_empty_pattern_is_an_error() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
-        let mut app = DrumApp::new(None, None);
+        let mut app = quiet();
         app.model.rows.clear();
         let exports: [(&str, Export); 2] = [
             ("empty.mid", DrumApp::export_midi_to),
@@ -777,8 +870,8 @@ mod tests {
     fn a_custom_wav_replaces_the_builtin_sound_of_its_track() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = write_wav(directory.path(), "hit.wav")?;
-        let mut app = DrumApp::new(None, None);
-        let (before, problems) = app.resolve_arrangement(app.sample_rate());
+        let mut app = quiet();
+        let (before, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
         assert_eq!(problems, Vec::<String>::new());
 
         app.arrangement_dirty = false;
@@ -788,7 +881,7 @@ mod tests {
             app.model.rows.first().map(|row| row.sound.clone()),
             Some(SoundChoice::Custom(path))
         );
-        let (after, problems) = app.resolve_arrangement(app.sample_rate());
+        let (after, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
         assert_eq!(problems, Vec::<String>::new());
         assert_eq!(after.sounds().len(), 4);
         let first = after.sound(0).ok_or("no sound")?;
@@ -810,24 +903,24 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let first = write_wav(directory.path(), "one.wav")?;
         let second = write_wav(directory.path(), "two.wav")?;
-        let mut app = DrumApp::new(None, None);
+        let mut app = quiet();
         app.set_custom_sound(0, first);
         app.set_custom_sound(1, second.clone());
-        let _ = app.resolve_arrangement(app.sample_rate());
+        let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
         assert_eq!(app.library.cached_files(), 2);
 
         // Track 1 goes back to a built-in sound: its file is not needed.
         app.model.set_sound(1, SoundChoice::Builtin(0));
-        let _ = app.resolve_arrangement(app.sample_rate());
+        let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
         assert_eq!(app.library.cached_files(), 1);
 
         // Replacing the whole model (as opening a file does) frees the rest.
         app.model = Model::default();
-        let _ = app.resolve_arrangement(app.sample_rate());
+        let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
         assert_eq!(app.library.cached_files(), 0);
         // A file that is used again is simply read again.
         app.set_custom_sound(0, second);
-        let (arrangement, problems) = app.resolve_arrangement(app.sample_rate());
+        let (arrangement, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
         assert_eq!(problems, Vec::<String>::new());
         assert_eq!(arrangement.sound(0).map(|sound| sound.len()), Some(5));
         Ok(())
@@ -844,7 +937,7 @@ mod tests {
         const RATE: u32 = 8_000;
         // One track on its own 120 bpm; the master tempo is the thing that moves.
         let render = |changes: &[(usize, u16)]| -> Result<Vec<f32>, Box<dyn Error>> {
-            let mut app = DrumApp::new(None, None);
+            let mut app = quiet();
             app.model.rows.truncate(1);
             app.model.set_notation(0, "Xx.gx");
             app.model.bpm = 100;
@@ -877,13 +970,11 @@ mod tests {
     #[test]
     fn a_missing_custom_sound_falls_back_and_says_so() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
-        let mut app = DrumApp::new(None, None);
+        let mut app = quiet();
         app.set_custom_sound(0, directory.path().join("gone.wav"));
-        let arrangement = app.build_arrangement(app.sample_rate());
+        let arrangement = app.build_arrangement(EXPORT_SAMPLE_RATE);
         // Playback still works, with the instrument's first built-in sound.
-        let expected = app
-            .library
-            .builtin(Instrument::Kick, 0, FALLBACK_SAMPLE_RATE);
+        let expected = app.library.builtin(Instrument::Kick, 0, EXPORT_SAMPLE_RATE);
         assert!(Arc::ptr_eq(
             arrangement.sound(0).ok_or("no sound")?,
             &expected
@@ -899,7 +990,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let sound = write_wav(directory.path(), "hit.wav")?;
         let path = directory.path().join("groove.wav");
-        let mut app = DrumApp::new(None, None);
+        let mut app = quiet();
         app.set_custom_sound(0, sound);
         app.export_wav_to(&path);
         assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
@@ -911,7 +1002,7 @@ mod tests {
     fn exporting_wav_with_a_missing_custom_sound_is_refused() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("groove.wav");
-        let mut app = DrumApp::new(None, None);
+        let mut app = quiet();
         app.set_custom_sound(0, directory.path().join("gone.wav"));
         app.export_wav_to(&path);
         assert!(!path.exists());
@@ -924,30 +1015,30 @@ mod tests {
 
     #[test]
     fn nothing_is_drawn_while_standing_still() {
-        let app = DrumApp::new(None, None);
-        assert_eq!(app.repaint_wait(false, false, None), None);
+        let app = quiet();
+        assert_eq!(app.repaint_wait(false, false, false, None), None);
     }
 
     #[test]
     fn playing_waits_for_the_next_visible_change() {
-        let app = DrumApp::new(None, None);
+        let app = quiet();
         // Default pattern at 100 bpm: sixteenths of 150 ms.
         assert_eq!(
-            app.repaint_wait(true, false, Some(steady(0.0))),
+            app.repaint_wait(true, false, false, Some(steady(0.0))),
             Some(Duration::from_millis(150))
         );
     }
 
     #[test]
     fn playing_never_draws_faster_than_the_frame_interval() {
-        let app = DrumApp::new(None, None);
+        let app = quiet();
         // A hair before a step: the wait would be microseconds, but is capped.
         assert_eq!(
-            app.repaint_wait(true, false, Some(steady(0.249_999))),
+            app.repaint_wait(true, false, false, Some(steady(0.249_999))),
             Some(FRAME_INTERVAL)
         );
         assert_eq!(
-            app.repaint_wait(false, true, None),
+            app.repaint_wait(false, true, false, None),
             Some(FRAME_INTERVAL),
             "settling after Play or Stop draws at the frame interval too"
         );
@@ -955,169 +1046,564 @@ mod tests {
 
     #[test]
     fn playing_without_a_known_position_still_polls() {
-        let app = DrumApp::new(None, None);
-        assert_eq!(app.repaint_wait(true, false, None), Some(MAX_WAIT));
+        let app = quiet();
+        assert_eq!(app.repaint_wait(true, false, false, None), Some(MAX_WAIT));
         assert_eq!(
-            app.repaint_wait(true, false, Some(steady(f64::NAN))),
+            app.repaint_wait(true, false, false, Some(steady(f64::NAN))),
             Some(MAX_WAIT)
         );
     }
 
-    /// Presses Play against the real sound output and checks the UI follows.
-    ///
-    /// Ignored because it needs an audio device and makes a short sound: run
-    /// it by hand with `cargo test -p drumapp -- --ignored real_output`.
+    // ---- the sound output --------------------------------------------------
+
     #[test]
-    #[ignore = "needs an audio output device and is audible"]
-    fn plays_through_the_real_output() -> Result<(), Box<dyn Error>> {
-        let player = Player::new(Tempo::new(100)?)?;
-        let mut harness = Harness::builder()
-            .with_size(egui::vec2(1000.0, 560.0))
-            .build_ui_state(
-                |ui, app: &mut DrumApp| app.show(ui),
-                DrumApp::new(Some(player), None),
-            );
-        harness.step();
-        harness.get_by_label("Play").click();
-        harness.step();
-        // Give the audio thread time to pick up the command and advance.
-        std::thread::sleep(std::time::Duration::from_millis(700));
-        harness.step();
-        harness.step();
-        harness.get_by_label("Stop");
-        harness.get_by_label_contains("Beat 2");
-        let app = harness.state();
+    fn the_app_opens_the_sound_output_at_the_default_tempo() {
+        let (app, _output, host) = with_sound();
+        assert_eq!(host.borrow().open_attempts, vec![Model::default().bpm]);
+        assert!(app.output.is_some());
         assert!(app.audio_error.is_none());
-        assert!(app.player.as_ref().is_some_and(Player::is_playing));
+        assert!(app.audio_notice().is_none());
+    }
+
+    #[test]
+    fn without_a_sound_output_the_window_says_why() {
+        let app = silent();
+        assert!(app.output.is_none());
+        assert_eq!(
+            app.audio_notice().as_deref(),
+            Some("No sound: no audio output device available. You can still edit patterns.")
+        );
+    }
+
+    #[test]
+    fn a_tempo_the_engine_rejects_is_reported_instead_of_opening() {
+        let host = fake::host([]);
+        let mut fake_host = FakeHost(Rc::clone(&host));
+        assert!(open_output(&mut fake_host, 0).is_err());
+        // The host was never asked.
+        assert_eq!(host.borrow().open_attempts.len(), 0);
+    }
+
+    #[test]
+    fn the_first_frame_sends_everything_and_later_frames_nothing() -> Result<(), Box<dyn Error>> {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        let sent = calls(&output);
+        assert_eq!(sent.len(), 3);
+        let expected = harness.state().model.pattern();
+        assert!(matches!(
+            sent.first(),
+            Some(Call::Arrangement(arrangement)) if *arrangement.pattern() == expected
+        ));
+        assert_eq!(sent.get(1), Some(&Call::Tempo(100)));
+        assert_eq!(sent.get(2), Some(&Call::Eq(EqSettings::FLAT)));
+        // The sounds are made at the output's rate (44.1 kHz here).
+        let arrangements: Vec<&Arrangement> = sent.iter().filter_map(Call::arrangement).collect();
+        assert_eq!(arrangements.len(), 1);
+        let arrangement = arrangements.first().ok_or("no arrangement")?;
+        let kick = arrangement.sound(0).ok_or("no sound")?;
+        assert_eq!(
+            kick.len(),
+            drumapp_audio::synthesise(Instrument::Kick, 0, 44_100).len()
+        );
+
+        harness.step();
+        harness.step();
+        assert_eq!(calls(&output).len(), 3);
         Ok(())
     }
 
-    /// Renders `app` in `theme` at `size` and compares it with `tests/snapshots/{name}.png`.
-    fn snapshot_of(app: DrumApp, theme: egui::Theme, size: egui::Vec2, name: &str) {
-        let mut harness = Harness::builder()
-            .with_size(size)
-            .with_theme(theme)
-            .wgpu()
-            .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
-        theme::install(&harness.ctx);
-        harness.run();
-        harness.snapshot(name);
+    #[test]
+    fn editing_sends_only_what_changed() {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        output.borrow_mut().calls.clear();
+
+        // A tempo change sends the tempo and nothing else. (The model is changed
+        // directly here, as opening a file does, so the flag is set by hand.)
+        harness.state_mut().model.bpm = 133;
+        harness.state_mut().tempo_dirty = true;
+        harness.step();
+        assert_eq!(calls(&output), vec![Call::Tempo(133)]);
+        output.borrow_mut().calls.clear();
+
+        // A pattern change sends the pattern, built for the new tempo.
+        harness.get_by_label("Kick step 3: rest").click();
+        harness.step();
+        harness.step();
+        let sent = calls(&output);
+        assert_eq!(sent.len(), 1);
+        let expected = harness.state().model.pattern();
+        assert!(matches!(
+            sent.first(),
+            Some(Call::Arrangement(arrangement)) if *arrangement.pattern() == expected
+        ));
+        output.borrow_mut().calls.clear();
+
+        // An equalizer change sends the settings.
+        harness.state_mut().model.set_eq(3, 0, -3);
+        harness.state_mut().eq_dirty = true;
+        harness.step();
+        assert_eq!(
+            calls(&output),
+            vec![Call::Eq(EqSettings::new(3.0, 0.0, -3.0))]
+        );
     }
 
-    /// An app in a busier state, to judge the design: a tuplet track, a track with
-    /// its own tempo, a boosted equalizer, a status message and a notation error.
-    fn busy_app() -> DrumApp {
-        let mut app = DrumApp::new(None, Some("no audio output device available".to_owned()));
-        if let Some(row) = app.model.rows.get_mut(1) {
-            row.step = StepChoice::DEFAULT_TUPLET;
+    #[test]
+    fn a_full_queue_is_retried_on_the_next_frame() {
+        let (mut app, output, _host) = with_sound();
+        // The audio thread is behind for the first command.
+        output.borrow_mut().queue = Queue::Full(1);
+        app.send_changes();
+        assert_eq!(calls(&output).len(), 0);
+        assert!(app.arrangement_dirty);
+        // Not an error the user needs to see.
+        assert!(app.audio_error.is_none());
+        app.send_changes();
+        let sent = calls(&output);
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert!(!app.arrangement_dirty);
+    }
+
+    #[test]
+    fn a_refused_tempo_or_equalizer_does_not_lose_the_arrangement() {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        output.borrow_mut().calls.clear();
+
+        harness.state_mut().model.bpm = 90;
+        harness.state_mut().tempo_dirty = true;
+        output.borrow_mut().queue = Queue::Full(1);
+        harness.step();
+        assert!(harness.state().tempo_dirty);
+        harness.step();
+        assert_eq!(calls(&output), vec![Call::Tempo(90)]);
+        output.borrow_mut().calls.clear();
+
+        harness.state_mut().model.set_eq(1, 1, 1);
+        harness.state_mut().eq_dirty = true;
+        output.borrow_mut().queue = Queue::Full(1);
+        harness.step();
+        assert!(harness.state().eq_dirty);
+        harness.step();
+        assert_eq!(
+            calls(&output),
+            vec![Call::Eq(EqSettings::new(1.0, 1.0, 1.0))]
+        );
+    }
+
+    #[test]
+    fn a_tempo_that_cannot_exist_is_never_sent() {
+        // The tempo control keeps the value in range, so this is set by hand.
+        let (mut app, output, _host) = with_sound();
+        app.model.bpm = 0;
+        app.send_changes();
+        let sent = calls(&output);
+        assert!(
+            sent.iter().all(|call| !matches!(call, Call::Tempo(_))),
+            "{sent:?}"
+        );
+        // It is not kept as pending either.
+        assert!(!app.tempo_dirty);
+        // The arrangement and the equalizer still went through.
+        assert_eq!(sent.len(), 2);
+    }
+
+    #[test]
+    fn a_real_audio_error_shows_in_the_banner() {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        output.borrow_mut().queue = Queue::Broken;
+        harness.state_mut().arrangement_dirty = true;
+        harness.step();
+        harness.step();
+        harness.get_by_label_contains("no audio output device available");
+    }
+
+    // ---- play, stop and the readout ---------------------------------------
+
+    #[test]
+    fn the_play_button_toggles_playback() {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        output.borrow_mut().calls.clear();
+
+        harness.get_by_label("Play").click();
+        harness.step();
+        assert_eq!(calls(&output), vec![Call::Play]);
+
+        // The audio thread started: the button now stops.
+        output.borrow_mut().playing = true;
+        harness.step();
+        harness.get_by_label("Stop").click();
+        harness.step();
+        assert_eq!(calls(&output), vec![Call::Play, Call::Stop]);
+    }
+
+    #[test]
+    fn space_toggles_playback_unless_typing() {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        output.borrow_mut().calls.clear();
+
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(calls(&output), vec![Call::Play]);
+
+        // While a text field has the focus, Space is a space.
+        harness.get_by_label("Track 1 notation").click();
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(calls(&output), vec![Call::Play]);
+    }
+
+    #[test]
+    fn a_full_queue_makes_play_do_nothing_and_say_nothing() {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        output.borrow_mut().calls.clear();
+        output.borrow_mut().queue = Queue::Full(1);
+        harness.get_by_label("Play").click();
+        harness.step();
+        assert_eq!(calls(&output).len(), 0);
+        assert!(harness.state().audio_error.is_none());
+    }
+
+    #[test]
+    fn play_after_autoplay_flag() {
+        let output = fake::output();
+        let host = fake::host([Ok(Rc::clone(&output))]);
+        let app = DrumApp::new(Box::new(FakeHost(host))).with_autoplay(true);
+        assert_eq!(calls(&output), vec![Call::Play]);
+
+        let output = fake::output();
+        let host = fake::host([Ok(Rc::clone(&output))]);
+        let _ = DrumApp::new(Box::new(FakeHost(host))).with_autoplay(false);
+        assert_eq!(calls(&output).len(), 0);
+
+        // Without sound there is nothing to start, and nothing goes wrong.
+        let _ = silent().with_autoplay(true);
+        drop(app);
+    }
+
+    #[test]
+    fn while_playing_the_window_shows_the_beat() {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        {
+            let mut state = output.borrow_mut();
+            state.playing = true;
+            state.position = 5.3;
+            state.elapsed = 3.18;
         }
-        app.model.set_own_bpm(2, Some(133));
-        app.model.set_eq(4, -3, 6);
-        app.model.set_notation(3, "X.x?");
-        app.set_status(Ok("Saved groove.json".to_owned()));
-        app
+        harness.step();
+        harness.get_by_label("Stop");
+        harness.get_by_label_contains("Beat 6");
+        // Stopped again: the readout goes away.
+        output.borrow_mut().playing = false;
+        harness.step();
+        harness.get_by_label("Play");
+        assert!(harness.query_by_label_contains("Beat 6").is_none());
     }
 
-    /// Renders the default window to `tests/snapshots/default_ui.png`.
-    ///
-    /// Ignored because pixels depend on the GPU: run it by hand with
-    /// `cargo test -p drumapp -- --ignored snapshot` (set `UPDATE_SNAPSHOTS=1`
-    /// to rewrite the pictures). The light, busy and narrow variants follow.
     #[test]
-    #[ignore = "needs a GPU and its pixels differ between machines"]
-    fn snapshot_of_the_default_ui() {
-        let size = egui::vec2(1000.0, 560.0);
-        snapshot_of(
-            DrumApp::new(None, None),
-            egui::Theme::Dark,
-            size,
-            "default_ui",
-        );
+    fn pressing_play_keeps_the_window_looking_for_a_quarter_second() {
+        let (app, _output, host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        assert!(harness.state().settle_until.is_none());
+
+        harness.get_by_label("Play").click();
+        harness.step();
+        assert!(harness.state().settle_until.is_some());
+
+        // Still settling after 100 ms, over after 300 ms.
+        fake::advance(&host, Duration::from_millis(100));
+        harness.step();
+        assert!(harness.state().settle_until.is_some());
+        fake::advance(&host, Duration::from_millis(200));
+        harness.step();
+        assert!(harness.state().settle_until.is_none());
     }
 
-    /// The light theme; see [`snapshot_of_the_default_ui`].
     #[test]
-    #[ignore = "needs a GPU and its pixels differ between machines"]
-    fn snapshot_of_the_light_ui() {
-        let size = egui::vec2(1000.0, 560.0);
-        snapshot_of(
-            DrumApp::new(None, None),
-            egui::Theme::Light,
-            size,
-            "default_ui_light",
-        );
+    fn a_lost_device_is_still_polled_for_but_standing_still_is_not() {
+        let app = silent();
+        assert_eq!(app.repaint_wait(false, false, true, None), Some(MAX_WAIT));
+        assert_eq!(app.repaint_wait(false, false, false, None), None);
     }
 
-    /// Renders the window as it looks while playing, with the playhead part-way
-    /// through the pattern. There is no sound output: the drawing code is
-    /// simply handed a made-up position.
-    fn snapshot_playing(theme: egui::Theme, name: &str) {
-        let mut harness = Harness::builder()
-            .with_size(egui::vec2(1000.0, 560.0))
-            .with_theme(theme)
-            .wgpu()
-            .build_ui_state(
-                |ui, (model, eq): &mut (Model, EqChoice)| {
-                    theme::paint_backdrop(
-                        ui.painter(),
-                        theme::theme_of(ui),
-                        ui.ctx().content_rect(),
-                    );
-                    let mut bpm = model.bpm;
-                    let realignment = realignment_text(&model.pattern());
-                    ui::top_bar(ui, &mut bpm, eq, Some(1.3), &realignment, None, None);
-                    ui::track_list(ui, model, Some(steady(1.3)));
-                },
-                (Model::default(), EqChoice::default()),
-            );
-        theme::install(&harness.ctx);
+    // ---- losing the sound device ------------------------------------------
+
+    /// Plays on a fake output that then goes away, with `spare` outputs queued to replace it.
+    fn lost_device(
+        spares: Vec<Result<SharedOutput, String>>,
+    ) -> (Harness<'static, DrumApp>, SharedOutput, SharedHost) {
+        let output = fake::output();
+        let host = fake::host([Ok(Rc::clone(&output))]);
+        let app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
+        let mut harness = harness_for(app);
+        harness.step();
+        {
+            let mut state = output.borrow_mut();
+            state.playing = true;
+            state.failed = true;
+        }
+        host.borrow_mut().outputs.extend(spares);
+        (harness, output, host)
+    }
+
+    #[test]
+    fn a_lost_device_shows_a_warning_and_stops_pretending_to_play() {
+        let (mut harness, output, _host) = lost_device(vec![]);
+        harness.step();
+        harness.get_by_label_contains("Audio device was lost");
+        // The dead output still says it is playing; the window does not believe it.
+        harness.get_by_label("Play");
+        assert!(harness.query_by_label_contains("Beat").is_none());
+
+        // Neither Play nor edits are sent into the dead output.
+        let before = calls(&output).len();
+        harness.get_by_label("Play").click();
+        harness.step();
+        harness.state_mut().model.bpm = 150;
+        harness.step();
+        assert_eq!(calls(&output).len(), before);
+    }
+
+    #[test]
+    fn a_lost_device_is_replaced_and_gets_everything_again() {
+        let fresh = fake::output();
+        let (mut harness, _old, host) = lost_device(vec![Ok(Rc::clone(&fresh))]);
+        harness.state_mut().model.bpm = 133;
+        harness.step();
+        assert_eq!(host.borrow().open_attempts, vec![100, 133]);
+        // The warning is gone and the new output has the pattern, tempo and equalizer.
+        harness.step();
+        assert!(
+            harness
+                .query_by_label_contains("Audio device was lost")
+                .is_none()
+        );
+        let sent = calls(&fresh);
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert!(matches!(sent.first(), Some(Call::Arrangement(_))));
+        assert_eq!(sent.get(1), Some(&Call::Tempo(133)));
+        assert!(matches!(sent.get(2), Some(Call::Eq(_))));
+        assert!(harness.state().audio_error.is_none());
+        // It starts stopped.
+        harness.get_by_label("Play");
+    }
+
+    #[test]
+    fn reconnecting_is_tried_at_most_once_a_second() {
+        let (mut harness, _old, host) = lost_device(vec![]);
+        // The device does not come back: the first frame tries once, the next ones wait.
+        for _ in 0..5 {
+            harness.step();
+        }
+        assert_eq!(host.borrow().open_attempts.len(), 2);
+        fake::advance(&host, Duration::from_millis(900));
+        harness.step();
+        assert_eq!(host.borrow().open_attempts.len(), 2);
+        fake::advance(&host, Duration::from_millis(100));
+        harness.step();
+        assert_eq!(host.borrow().open_attempts.len(), 3);
+        // The warning stays while there is no device.
+        harness.get_by_label_contains("Audio device was lost");
+
+        // When the device returns, the next attempt takes it.
+        let fresh = fake::output();
+        host.borrow_mut().outputs.push_back(Ok(Rc::clone(&fresh)));
+        fake::advance(&host, Duration::from_secs(1));
+        harness.step();
+        harness.step();
+        assert_eq!(host.borrow().open_attempts.len(), 4);
+        assert!(
+            harness
+                .query_by_label_contains("Audio device was lost")
+                .is_none()
+        );
+        assert_eq!(calls(&fresh).len(), 3);
+    }
+
+    #[test]
+    fn an_impossible_tempo_does_not_try_to_reconnect() {
+        let (mut harness, _old, host) = lost_device(vec![]);
+        harness.state_mut().model.bpm = 0;
+        harness.step();
+        // `open_output` refused before asking the host.
+        assert_eq!(host.borrow().open_attempts.len(), 1);
+        harness.get_by_label_contains("Audio device was lost");
+    }
+
+    // ---- files -------------------------------------------------------------
+
+    fn answer(host: &SharedHost, path: PathBuf) {
+        host.borrow_mut().answers.push_back(path);
+    }
+
+    #[test]
+    fn the_file_buttons_ask_for_the_right_file() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, _output, host) = with_sound();
+        let mut harness = harness_for(app);
         harness.run();
-        harness.snapshot(name);
+
+        let save = directory.path().join("kept.json");
+        answer(&host, save.clone());
+        harness.get_by_label("Save as…").click();
+        harness.run();
+        assert!(save.exists());
+        harness.get_by_label("Saved kept.json");
+
+        // Changing the model and opening the saved file brings the old one back.
+        harness.state_mut().model.cycle_step(0, 1);
+        answer(&host, save);
+        harness.get_by_label("Open…").click();
+        harness.run();
+        assert_eq!(harness.state().model, Model::default());
+        harness.get_by_label("Opened kept.json");
+
+        let midi = directory.path().join("beat.mid");
+        answer(&host, midi.clone());
+        harness.get_by_label("Export MIDI…").click();
+        harness.run();
+        assert!(std::fs::read(&midi)?.starts_with(b"MThd"));
+
+        let wav = directory.path().join("beat.wav");
+        answer(&host, wav.clone());
+        harness.get_by_label("Export WAV…").click();
+        harness.run();
+        assert!(std::fs::read(&wav)?.starts_with(b"RIFF"));
+
+        assert_eq!(
+            host.borrow().asked,
+            vec![
+                FileRequest::SavePattern,
+                FileRequest::OpenPattern,
+                FileRequest::ExportMidi,
+                FileRequest::ExportWav
+            ]
+        );
+        Ok(())
     }
 
-    /// The playing window in the dark theme; see [`snapshot_of_the_default_ui`].
     #[test]
-    #[ignore = "needs a GPU and its pixels differ between machines"]
-    fn snapshot_while_playing() {
-        snapshot_playing(egui::Theme::Dark, "playing_ui");
+    fn cancelling_a_dialog_changes_nothing() {
+        let (app, output, host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.run();
+        output.borrow_mut().calls.clear();
+        for button in ["Open…", "Save as…", "Export MIDI…", "Export WAV…"] {
+            harness.get_by_label(button).click();
+            harness.run();
+        }
+        assert_eq!(host.borrow().asked.len(), 4);
+        assert!(harness.state().status.is_none());
+        assert_eq!(calls(&output).len(), 0);
     }
 
-    /// The playing window in the light theme; see [`snapshot_of_the_default_ui`].
     #[test]
-    #[ignore = "needs a GPU and its pixels differ between machines"]
-    fn snapshot_while_playing_light() {
-        snapshot_playing(egui::Theme::Light, "playing_ui_light");
+    fn choosing_load_wav_asks_for_a_file_and_uses_it() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let sound = write_wav(directory.path(), "mine.wav")?;
+        let (app, output, host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.run();
+        output.borrow_mut().calls.clear();
+
+        // Cancelled first: nothing changes.
+        harness.get_by_label("Track 2 sound").click();
+        harness.run();
+        harness.get_by_label("Load WAV…").click();
+        harness.run();
+        assert_eq!(calls(&output).len(), 0);
+        assert_eq!(
+            harness
+                .state()
+                .model
+                .rows
+                .get(1)
+                .map(|row| row.sound.clone()),
+            Some(SoundChoice::Builtin(0))
+        );
+
+        // Then a file: the track plays it, and the new sounds are sent.
+        answer(&host, sound.clone());
+        harness.get_by_label("Track 2 sound").click();
+        harness.run();
+        harness.get_by_label("Load WAV…").click();
+        harness.run();
+        harness.run();
+        assert_eq!(
+            harness
+                .state()
+                .model
+                .rows
+                .get(1)
+                .map(|row| row.sound.clone()),
+            Some(SoundChoice::Custom(sound))
+        );
+        let sent = calls(&output);
+        assert_eq!(sent.len(), 1);
+        harness.get_by_label("Track 2 sound");
+        assert_eq!(host.borrow().asked, vec![FileRequest::LoadSound; 2]);
+        Ok(())
     }
 
-    /// A busier state in the dark theme; see [`snapshot_of_the_default_ui`].
     #[test]
-    #[ignore = "needs a GPU and its pixels differ between machines"]
-    fn snapshot_of_a_busy_ui() {
-        let size = egui::vec2(1000.0, 640.0);
-        snapshot_of(busy_app(), egui::Theme::Dark, size, "busy_ui");
+    fn a_pattern_the_exporter_refuses_shows_the_reason() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("never.mid");
+        let mut app = silent();
+        app.export_to(&path, |_, _, _| Err(ExportError::TooLong));
+        assert!(!path.exists());
+        assert_eq!(
+            status_text(&app)?,
+            "Could not export never.mid: the pattern is too long or too dense to export"
+        );
+        Ok(())
     }
 
-    /// A busier state in the light theme; see [`snapshot_of_the_default_ui`].
     #[test]
-    #[ignore = "needs a GPU and its pixels differ between machines"]
-    fn snapshot_of_a_busy_light_ui() {
-        let size = egui::vec2(1000.0, 640.0);
-        snapshot_of(busy_app(), egui::Theme::Light, size, "busy_ui_light");
+    fn a_tempo_that_cannot_exist_stops_an_export_with_a_message() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("never.mid");
+        let mut app = silent();
+        app.model.bpm = 0;
+        app.export_midi_to(&path);
+        assert!(!path.exists());
+        assert!(status_text(&app)?.starts_with("Could not export never.mid"));
+        Ok(())
     }
 
-    /// The narrowest supported window; see [`snapshot_of_the_default_ui`].
     #[test]
-    #[ignore = "needs a GPU and its pixels differ between machines"]
-    fn snapshot_of_a_narrow_ui() {
-        let size = egui::vec2(820.0, 640.0);
-        snapshot_of(busy_app(), egui::Theme::Dark, size, "narrow_ui");
+    fn saving_to_an_unwritable_place_is_an_error() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut app = silent();
+        // A directory cannot be written as a file.
+        app.save_to(directory.path());
+        assert!(status_text(&app)?.starts_with("Could not save"));
+        assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
+        Ok(())
     }
 
-    /// A wide window; see [`snapshot_of_the_default_ui`].
     #[test]
-    #[ignore = "needs a GPU and its pixels differ between machines"]
-    fn snapshot_of_a_wide_ui() {
-        let size = egui::vec2(1400.0, 640.0);
-        snapshot_of(busy_app(), egui::Theme::Dark, size, "wide_ui");
+    fn a_bpm_the_engine_rejects_does_not_break_the_arrangement() {
+        let mut app = silent();
+        app.model.bpm = 0;
+        let (arrangement, problems) = app.resolve_arrangement(48_000);
+        assert_eq!(problems.len(), 0);
+        assert_eq!(arrangement.sounds().len(), 4);
     }
 }

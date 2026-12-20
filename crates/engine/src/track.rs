@@ -127,12 +127,17 @@ mod tests {
     }
 
     #[test]
-    fn step_time_overflow_is_none() -> Result<(), crate::CellError> {
-        let ride = track(
-            "X",
-            StepDuration::new(2, 1).map_err(|_| crate::CellError::Empty)?,
-        )?;
+    fn step_time_overflow_is_none() -> Result<(), Box<dyn std::error::Error>> {
+        let ride = track("X", StepDuration::new(2, 1)?)?;
         assert_eq!(ride.step_time(u64::MAX), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_malformed_time_has_no_step_index() -> Result<(), crate::CellError> {
+        let ride = track("X", StepDuration::SIXTEENTH)?;
+        // A time whose denominator is zero is not a time at all.
+        assert_eq!(ride.first_step_at_or_after(Beats::new_raw(1, 0)), None);
         Ok(())
     }
 

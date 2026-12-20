@@ -1,8 +1,8 @@
+use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{OutputCallbackInfo, SampleFormat, Stream};
+use cpal::{ErrorKind, SampleFormat};
 use drumapp_engine::Tempo;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use thiserror::Error;
@@ -52,16 +52,45 @@ enum Command {
 }
 
 /// Values the audio thread publishes for the UI to read without locking.
-struct Shared {
+pub(crate) struct Shared {
     /// The `f64` position in beats, stored as its bits.
     position_bits: AtomicU64,
     /// The `f64` seconds played since Play, stored as its bits.
     elapsed_bits: AtomicU64,
     playing: AtomicBool,
+    /// The audio system reported that the stream can no longer be used.
+    failed: AtomicBool,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            position_bits: AtomicU64::new(0.0_f64.to_bits()),
+            elapsed_bits: AtomicU64::new(0.0_f64.to_bits()),
+            playing: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+        }
+    }
+
+    /// Called by the audio system's error callback, which is not the audio
+    /// thread's render callback but may still run on a thread of its own, so
+    /// it only sets a flag.
+    ///
+    /// A buffer underrun, a refused real-time priority or an automatic switch
+    /// to another device leave the stream working, so they do not count.
+    pub(crate) fn record_error(&self, error: &cpal::Error) {
+        let recoverable = matches!(
+            error.kind(),
+            ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged
+        );
+        if !recoverable {
+            self.failed.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 /// Everything the audio callback owns. It is moved onto the audio thread.
-struct Callback {
+pub(crate) struct Callback {
     sequencer: Sequencer,
     /// Tone control for the mono mix; a true bypass while flat.
     equalizer: Equalizer,
@@ -70,14 +99,14 @@ struct Callback {
     /// A replaced arrangement that did not fit in `retired`. Keeping it here
     /// means it is never dropped on the audio thread.
     spare: Option<Arrangement>,
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     scratch: Vec<f32>,
     channels: usize,
 }
 
 impl Callback {
     /// Fills one device buffer of interleaved frames.
-    fn process(&mut self, data: &mut [f32]) {
+    pub(crate) fn process(&mut self, data: &mut [f32]) {
         self.handle_commands();
         for chunk in data.chunks_mut(SCRATCH_FRAMES * self.channels) {
             let frames = chunk.len() / self.channels;
@@ -149,7 +178,8 @@ impl Callback {
 /// through a lock-free queue, so they never block it.
 pub struct Player {
     /// Keeps the audio stream alive; dropping the player stops the sound.
-    _stream: Stream,
+    /// Type-erased so the tests can build a player that has no device.
+    _stream: Box<dyn Any>,
     commands: Producer<Command>,
     retired: Consumer<Arrangement>,
     shared: Arc<Shared>,
@@ -157,61 +187,12 @@ pub struct Player {
 }
 
 impl Player {
-    /// Opens the default output device and starts a silent, stopped stream.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AudioError::NoOutputDevice`] when there is no output device,
-    /// [`AudioError::UnsupportedFormat`] when it does not take `f32` samples,
-    /// and [`AudioError::Backend`] when the audio system refuses to open or
-    /// start the stream.
-    pub fn new(tempo: Tempo) -> Result<Self, AudioError> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or(AudioError::NoOutputDevice)?;
-        let supported = device.default_output_config()?;
-        if supported.sample_format() != SampleFormat::F32 {
-            return Err(AudioError::UnsupportedFormat(supported.sample_format()));
+    /// Makes the player own `stream`, so the sound stops when the player is dropped.
+    pub(crate) fn keep_alive(self, stream: impl Any) -> Self {
+        Self {
+            _stream: Box::new(stream),
+            ..self
         }
-        let config = supported.config();
-        let sample_rate = config.sample_rate;
-
-        // Everything is built before the stream starts, so the audio thread
-        // never has to allocate.
-        let (command_tx, command_rx) = RingBuffer::new(COMMAND_CAPACITY);
-        let (retired_tx, retired_rx) = RingBuffer::new(RETIRED_CAPACITY);
-        let shared = Arc::new(Shared {
-            position_bits: AtomicU64::new(0.0_f64.to_bits()),
-            elapsed_bits: AtomicU64::new(0.0_f64.to_bits()),
-            playing: AtomicBool::new(false),
-        });
-        let mut callback = Callback {
-            sequencer: Sequencer::new(sample_rate, tempo),
-            equalizer: Equalizer::new(sample_rate),
-            commands: command_rx,
-            retired: retired_tx,
-            spare: None,
-            shared: Arc::clone(&shared),
-            scratch: vec![0.0; SCRATCH_FRAMES],
-            channels: usize::from(config.channels.max(1)),
-        };
-
-        let stream = device.build_output_stream(
-            config,
-            move |data: &mut [f32], _: &OutputCallbackInfo| callback.process(data),
-            // Not the audio thread, so printing is fine here.
-            |error| eprintln!("audio stream error: {error}"),
-            None,
-        )?;
-        stream.play()?;
-
-        Ok(Self {
-            _stream: stream,
-            commands: command_tx,
-            retired: retired_rx,
-            shared,
-            sample_rate,
-        })
     }
 
     /// Restarts playback from beat 0.
@@ -283,6 +264,15 @@ impl Player {
         self.shared.playing.load(Ordering::Relaxed)
     }
 
+    /// Whether the audio system has reported that the output can no longer be
+    /// used, for example because the headphones were unplugged.
+    ///
+    /// Once true it stays true: open a new [`Player`] to carry on.
+    #[must_use]
+    pub fn has_failed(&self) -> bool {
+        self.shared.failed.load(Ordering::Relaxed)
+    }
+
     /// The sample rate of the output device, in Hz.
     #[must_use]
     pub const fn sample_rate(&self) -> u32 {
@@ -296,6 +286,37 @@ impl Player {
     }
 }
 
+/// Builds the audio callback and the player that controls it, for a stream
+/// of `channels` interleaved channels at `sample_rate`.
+///
+/// Everything is allocated here, before the stream starts, so the audio
+/// thread never has to. The player's stream is a placeholder until the
+/// caller attaches the real one.
+pub(crate) fn connect(sample_rate: u32, channels: usize, tempo: Tempo) -> (Callback, Player) {
+    let (command_tx, command_rx) = RingBuffer::new(COMMAND_CAPACITY);
+    let (retired_tx, retired_rx) = RingBuffer::new(RETIRED_CAPACITY);
+    let shared = Arc::new(Shared::new());
+    let callback = Callback {
+        sequencer: Sequencer::new(sample_rate, tempo),
+        equalizer: Equalizer::new(sample_rate),
+        commands: command_rx,
+        retired: retired_tx,
+        spare: None,
+        shared: Arc::clone(&shared),
+        scratch: vec![0.0; SCRATCH_FRAMES],
+        // A device cannot have no channels; zero would divide by zero in `process`.
+        channels: channels.max(1),
+    };
+    let player = Player {
+        _stream: Box::new(()),
+        commands: command_tx,
+        retired: retired_rx,
+        shared,
+        sample_rate,
+    };
+    (callback, player)
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error;
@@ -304,30 +325,16 @@ mod tests {
 
     use super::*;
 
-    /// The callback, and the two ends of the queues the UI side would hold.
-    type Wired = (Callback, Producer<Command>, Consumer<Arrangement>);
+    type TestResult = Result<(), Box<dyn Error>>;
 
-    /// A callback wired up like the real one, but fed by the test.
-    fn callback() -> Result<Wired, Box<dyn Error>> {
-        let (command_tx, command_rx) = RingBuffer::new(COMMAND_CAPACITY);
-        let (retired_tx, retired_rx) = RingBuffer::new(RETIRED_CAPACITY);
-        let callback = Callback {
-            sequencer: Sequencer::new(48_000, Tempo::new(120)?),
-            equalizer: Equalizer::new(48_000),
-            commands: command_rx,
-            retired: retired_tx,
-            spare: None,
-            shared: Arc::new(Shared {
-                position_bits: AtomicU64::new(0),
-                elapsed_bits: AtomicU64::new(0),
-                playing: AtomicBool::new(false),
-            }),
-            scratch: vec![0.0; SCRATCH_FRAMES],
-            channels: 2,
-        };
-        Ok((callback, command_tx, retired_rx))
+    const RATE: u32 = 48_000;
+
+    /// A callback and the player that controls it, with no device in between.
+    fn wired() -> Result<(Callback, Player), Box<dyn Error>> {
+        Ok(connect(RATE, 2, Tempo::new(120)?))
     }
 
+    /// One kick sound that is a single full-scale sample, so a stroke is easy to find.
     fn arrangement() -> Result<Arrangement, Box<dyn Error>> {
         let track = Track {
             instrument: Instrument::Kick,
@@ -340,24 +347,34 @@ mod tests {
         Ok(Arrangement::new(pattern, vec![Arc::from(vec![1.0_f32])])?)
     }
 
+    /// Runs the callback for `frames` stereo frames and returns what it wrote.
+    fn render(callback: &mut Callback, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0_f32; frames * 2];
+        callback.process(&mut out);
+        out
+    }
+
+    fn published_playing(callback: &Callback) -> bool {
+        callback.shared.playing.load(Ordering::Relaxed)
+    }
+
     /// The UI drains the returned arrangements only when it sends a new one. If
     /// the audio thread was busy while it sent many, the returned ones used to
     /// overflow their queue and block every later command, Stop included.
     #[test]
-    fn a_burst_of_new_arrangements_does_not_block_later_commands() -> Result<(), Box<dyn Error>> {
-        let (mut callback, mut commands, mut retired) = callback()?;
+    fn a_burst_of_new_arrangements_does_not_block_later_commands() -> TestResult {
+        let (mut callback, mut player) = wired()?;
         let burst = COMMAND_CAPACITY - 1;
         for _ in 0..burst {
-            commands.push(Command::SetArrangement(arrangement()?))?;
+            player.set_arrangement(arrangement()?)?;
         }
-        commands.push(Command::Play)?;
-        let mut out = vec![0.0_f32; 256];
-        callback.process(&mut out);
-        assert!(callback.shared.playing.load(Ordering::Relaxed));
+        player.play()?;
+        render(&mut callback, 128);
+        assert!(published_playing(&callback));
         assert!(callback.spare.is_none());
         // Every replaced arrangement came back for the UI thread to drop.
         let mut returned = 0;
-        while retired.pop().is_ok() {
+        while player.retired.pop().is_ok() {
             returned += 1;
         }
         assert_eq!(returned, burst);
@@ -365,14 +382,237 @@ mod tests {
     }
 
     #[test]
-    fn commands_apply_in_order() -> Result<(), Box<dyn Error>> {
-        let (mut callback, mut commands, _retired) = callback()?;
-        commands.push(Command::SetArrangement(arrangement()?))?;
-        commands.push(Command::Play)?;
-        commands.push(Command::Stop)?;
-        let mut out = vec![0.0_f32; 256];
-        callback.process(&mut out);
-        assert!(!callback.shared.playing.load(Ordering::Relaxed));
+    fn commands_apply_in_order() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(arrangement()?)?;
+        player.play()?;
+        player.stop()?;
+        render(&mut callback, 128);
+        assert!(!published_playing(&callback));
         Ok(())
+    }
+
+    #[test]
+    fn a_retired_arrangement_that_does_not_fit_waits_and_blocks_later_commands() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        // Fill the return queue: the UI is busy and does not empty it.
+        for _ in 0..RETIRED_CAPACITY {
+            player.send(Command::SetArrangement(arrangement()?))?;
+        }
+        render(&mut callback, 64);
+        assert!(callback.spare.is_none());
+        // One more replaced arrangement has nowhere to go, so it is parked, and
+        // the command behind it is left alone instead of retiring another.
+        player.send(Command::SetArrangement(arrangement()?))?;
+        player.send(Command::Play)?;
+        render(&mut callback, 64);
+        assert!(callback.spare.is_some());
+        assert!(!published_playing(&callback));
+
+        // The UI catches up; the parked arrangement is returned and Play goes through.
+        while player.retired.pop().is_ok() {}
+        render(&mut callback, 64);
+        assert!(callback.spare.is_none());
+        assert!(published_playing(&callback));
+        assert!(player.retired.pop().is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_command_queue_is_reported_and_clears_itself() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        for _ in 0..COMMAND_CAPACITY {
+            player.stop()?;
+        }
+        assert!(matches!(player.stop(), Err(AudioError::QueueFull)));
+        assert!(matches!(player.play(), Err(AudioError::QueueFull)));
+        assert!(matches!(
+            player.set_tempo(Tempo::new(90)?),
+            Err(AudioError::QueueFull)
+        ));
+        assert!(matches!(
+            player.set_eq(EqSettings::default()),
+            Err(AudioError::QueueFull)
+        ));
+        assert!(matches!(
+            player.set_arrangement(arrangement()?),
+            Err(AudioError::QueueFull)
+        ));
+        render(&mut callback, 64);
+        player.play()?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_position_readouts_follow_the_audio() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        assert_eq!(player.sample_rate(), RATE);
+        assert!(!player.is_playing());
+        assert!(player.position_beats().abs() < f64::EPSILON);
+        player.set_arrangement(arrangement()?)?;
+        player.play()?;
+        // Half a second at 120 bpm is exactly one beat.
+        render(&mut callback, 24_000);
+        assert!(player.is_playing());
+        assert!((player.position_beats() - 1.0).abs() < 1e-9);
+        assert!((player.elapsed_seconds() - 0.5).abs() < 1e-9);
+
+        // Twice as fast: the next half second is two beats, the seconds do not care.
+        player.set_tempo(Tempo::new(240)?)?;
+        render(&mut callback, 24_000);
+        assert!((player.position_beats() - 3.0).abs() < 1e-9);
+        assert!((player.elapsed_seconds() - 1.0).abs() < 1e-9);
+
+        player.stop()?;
+        render(&mut callback, 64);
+        assert!(!player.is_playing());
+        Ok(())
+    }
+
+    #[test]
+    fn a_stroke_is_copied_to_every_channel() -> TestResult {
+        for channels in [1_usize, 2, 6] {
+            let (mut callback, mut player) = connect(RATE, channels, Tempo::new(120)?);
+            player.set_arrangement(arrangement()?)?;
+            player.play()?;
+            let mut out = vec![-9.0_f32; channels * 100];
+            callback.process(&mut out);
+            // The first frame is the stroke (accent gain), identical on each channel.
+            let first = out.first().copied().ok_or("no output")?;
+            assert!(first > 0.1, "{channels} channels: {first}");
+            assert!(
+                out.iter()
+                    .take(channels)
+                    .all(|sample| sample.to_bits() == first.to_bits())
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_device_with_no_channels_is_treated_as_mono() -> TestResult {
+        let (callback, _player) = connect(RATE, 0, Tempo::new(120)?);
+        assert_eq!(callback.channels, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn buffers_bigger_than_the_scratch_are_rendered_in_pieces() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(arrangement()?)?;
+        player.play()?;
+        let frames = SCRATCH_FRAMES * 2 + 17;
+        let mut out = vec![0.0_f32; frames * 2];
+        callback.process(&mut out);
+        // Strokes every beat (24 000 frames) would be too sparse to see here;
+        // what matters is that the clock advanced by exactly the buffer.
+        let expected = f64::from(u32::try_from(frames)?) / f64::from(RATE) * 2.0;
+        let published = f64::from_bits(callback.shared.position_bits.load(Ordering::Relaxed));
+        assert!((published - expected).abs() < 1e-9);
+        assert!(out.first().is_some_and(|sample| *sample > 0.1));
+        Ok(())
+    }
+
+    #[test]
+    fn a_scratch_that_is_too_small_gives_silence_instead_of_a_panic() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(arrangement()?)?;
+        player.play()?;
+        callback.scratch.truncate(10);
+        let mut out = vec![0.5_f32; 200];
+        callback.process(&mut out);
+        assert!(out.iter().all(|sample| *sample == 0.0));
+        Ok(())
+    }
+
+    #[test]
+    fn the_equalizer_command_changes_the_sound() -> TestResult {
+        let strokes = |settings: Option<EqSettings>| -> Result<Vec<f32>, Box<dyn Error>> {
+            let (mut callback, mut player) = wired()?;
+            if let Some(settings) = settings {
+                player.set_eq(settings)?;
+            }
+            player.set_arrangement(arrangement()?)?;
+            player.play()?;
+            Ok(render(&mut callback, 512))
+        };
+        let flat = strokes(None)?;
+        let boosted = strokes(Some(EqSettings::new(12.0, -12.0, 12.0)))?;
+        let still_flat = strokes(Some(EqSettings::default()))?;
+        assert_ne!(flat, boosted);
+        assert_eq!(flat, still_flat);
+        Ok(())
+    }
+
+    /// Dropping the player must release the stream, or the sound would play on.
+    #[test]
+    fn dropping_the_player_drops_its_stream() -> TestResult {
+        struct Flag(Arc<AtomicBool>);
+        impl Drop for Flag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (_callback, player) = wired()?;
+        let player = player.keep_alive(Flag(Arc::clone(&dropped)));
+        assert!(!dropped.load(Ordering::Relaxed));
+        drop(player);
+        assert!(dropped.load(Ordering::Relaxed));
+        Ok(())
+    }
+
+    #[test]
+    fn a_lost_device_marks_the_player_as_failed() -> TestResult {
+        let (_callback, player) = wired()?;
+        assert!(!player.has_failed());
+        player
+            .shared
+            .record_error(&cpal::Error::new(ErrorKind::DeviceNotAvailable));
+        assert!(player.has_failed());
+        Ok(())
+    }
+
+    #[test]
+    fn other_fatal_errors_also_mark_the_player_as_failed() -> TestResult {
+        for kind in [ErrorKind::StreamInvalidated, ErrorKind::BackendError] {
+            let (_callback, player) = wired()?;
+            player.shared.record_error(&cpal::Error::new(kind));
+            assert!(player.has_failed(), "{kind:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn errors_that_leave_the_stream_working_are_not_failures() -> TestResult {
+        for kind in [
+            ErrorKind::Xrun,
+            ErrorKind::RealtimeDenied,
+            ErrorKind::DeviceChanged,
+        ] {
+            let (_callback, player) = wired()?;
+            player.shared.record_error(&cpal::Error::new(kind));
+            assert!(!player.has_failed(), "{kind:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn errors_read_as_sentences() {
+        assert_eq!(
+            AudioError::NoOutputDevice.to_string(),
+            "no audio output device available"
+        );
+        assert!(
+            AudioError::UnsupportedFormat(SampleFormat::I16)
+                .to_string()
+                .contains("32-bit float")
+        );
+        assert_eq!(
+            AudioError::QueueFull.to_string(),
+            "the audio command queue is full"
+        );
+        let backend = AudioError::from(cpal::Error::new(ErrorKind::DeviceBusy));
+        assert!(backend.to_string().starts_with("audio system error: "));
     }
 }

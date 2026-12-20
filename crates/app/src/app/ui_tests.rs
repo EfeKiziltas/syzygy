@@ -1,0 +1,315 @@
+//! The window drawn headlessly (no GPU) and operated like a user would: each
+//! control is found by its accessible name, changed, and the model checked.
+
+use std::error::Error;
+use std::rc::Rc;
+
+use drumapp::model::{MAX_CELL_LEN, SoundChoice, StepChoice};
+use drumapp_audio::MAX_TRACKS;
+use drumapp_engine::Instrument;
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
+
+use super::DrumApp;
+use crate::fake::{self, FakeHost};
+use crate::theme;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+/// An app with no sound output and no banner.
+fn quiet() -> DrumApp {
+    let mut app = DrumApp::new(Box::new(FakeHost(fake::host([]))));
+    app.audio_error = None;
+    app
+}
+
+fn window(app: DrumApp, width: f32, theme: egui::Theme) -> Harness<'static, DrumApp> {
+    let harness = Harness::builder()
+        .with_size(egui::vec2(width, 640.0))
+        .with_theme(theme)
+        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
+    theme::install(&harness.ctx);
+    harness
+}
+
+fn dark() -> Harness<'static, DrumApp> {
+    window(quiet(), 1000.0, egui::Theme::Dark)
+}
+
+fn row<'a>(
+    harness: &'a Harness<'static, DrumApp>,
+    index: usize,
+) -> Result<&'a drumapp::model::TrackRow, &'static str> {
+    harness.state().model.rows.get(index).ok_or("no such row")
+}
+
+/// The first control with this label (every track has its own "+" and "-").
+fn first<'a>(
+    harness: &'a Harness<'static, DrumApp>,
+    label: &'a str,
+) -> Result<egui_kittest::Node<'a>, &'static str> {
+    harness
+        .get_all_by_label(label)
+        .next()
+        .ok_or("no such control")
+}
+
+#[test]
+fn the_window_draws_in_both_themes_and_at_every_width() {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        for width in [420.0, 820.0, 1000.0, 1400.0] {
+            let mut harness = window(quiet(), width, theme);
+            harness.run();
+            // The same controls are there however the top bar wraps.
+            harness.get_by_label("Open…");
+            harness.get_by_label("Export WAV…");
+            harness.get_by_label("Play");
+        }
+    }
+}
+
+#[test]
+fn the_tempo_control_changes_the_tempo() {
+    let mut harness = dark();
+    harness
+        .get_by_label("Tempo in beats per minute")
+        .set_value_accesskit(133.0);
+    harness.run();
+    assert_eq!(harness.state().model.bpm, 133);
+    assert!(harness.state().tempo_dirty);
+}
+
+#[test]
+fn the_equalizer_sliders_change_the_bands() {
+    let mut harness = dark();
+    harness
+        .get_by_label("Equalizer low")
+        .set_value_accesskit(6.0);
+    harness
+        .get_by_label("Equalizer mid")
+        .set_value_accesskit(-3.0);
+    harness
+        .get_by_label("Equalizer high")
+        .set_value_accesskit(12.0);
+    harness.run();
+    let eq = harness.state().model.eq;
+    assert_eq!((eq.low, eq.mid, eq.high), (6, -3, 12));
+    assert!(harness.state().eq_dirty);
+    // Reset is only enabled while something is changed, and puts everything back.
+    harness.get_by_label("Reset equalizer").click();
+    harness.run();
+    assert!(harness.state().model.eq.is_flat());
+}
+
+#[test]
+fn the_instrument_drop_down_changes_the_instrument() -> TestResult {
+    let mut harness = dark();
+    harness.get_by_label("Track 1 instrument").click();
+    harness.run();
+    harness.get_by_label("Ride").click();
+    harness.run();
+    assert_eq!(row(&harness, 0)?.instrument, Instrument::Ride);
+    Ok(())
+}
+
+#[test]
+fn the_step_drop_down_offers_presets_and_tuplets() -> TestResult {
+    let mut harness = dark();
+    harness.get_by_label("Track 1 step duration").click();
+    harness.run();
+    harness.get_by_label("1/8 triplet").click();
+    harness.run();
+    assert_eq!(row(&harness, 0)?.step, StepChoice::EighthTriplet);
+
+    // Choosing "Tuplet" starts from a default and shows its two numbers.
+    harness.get_by_label("Track 1 step duration").click();
+    harness.run();
+    harness.get_by_label("Tuplet").click();
+    harness.run();
+    assert_eq!(row(&harness, 0)?.step, StepChoice::DEFAULT_TUPLET);
+    harness
+        .get_by_label("Track 1 tuplet strokes")
+        .set_value_accesskit(7.0);
+    harness
+        .get_by_label("Track 1 tuplet beats")
+        .set_value_accesskit(3.0);
+    harness.run();
+    assert_eq!(
+        row(&harness, 0)?.step,
+        StepChoice::Tuplet {
+            strokes: 7,
+            beats: 3
+        }
+    );
+
+    // Choosing "Tuplet" again keeps the numbers the user set.
+    harness.get_by_label("Track 1 step duration").click();
+    harness.run();
+    harness.get_by_label("Tuplet").click();
+    harness.run();
+    assert_eq!(
+        row(&harness, 0)?.step,
+        StepChoice::Tuplet {
+            strokes: 7,
+            beats: 3
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn a_custom_sound_is_listed_as_chosen_and_can_be_replaced() -> TestResult {
+    let mut app = quiet();
+    app.model
+        .set_sound(0, SoundChoice::Custom("/music/snap.wav".into()));
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Track 1 sound").click();
+    harness.run();
+    // The file is shown in the list, and clicking it changes nothing.
+    assert!(harness.get_all_by_label("snap.wav").count() >= 1);
+    harness.get_by_label("Punchy").click();
+    harness.run();
+    assert_eq!(row(&harness, 0)?.sound, SoundChoice::Builtin(1));
+    Ok(())
+}
+
+#[test]
+fn the_length_buttons_resize_the_cell_and_stop_at_both_limits() -> TestResult {
+    let mut harness = dark();
+    let steps = |harness: &Harness<'static, DrumApp>| {
+        harness
+            .state()
+            .model
+            .rows
+            .first()
+            .map(|row| row.cell.len().get())
+    };
+    assert_eq!(steps(&harness), Some(4));
+    first(&harness, "+")?.click_accesskit();
+    harness.run();
+    assert_eq!(steps(&harness), Some(5));
+    first(&harness, "-")?.click_accesskit();
+    first(&harness, "-")?.click_accesskit();
+    harness.run();
+    assert_eq!(steps(&harness), Some(3));
+
+    // At one step the minus does nothing; at the longest cell the plus does nothing.
+    harness.state_mut().model.set_length(0, 1);
+    harness.run();
+    first(&harness, "-")?.click_accesskit();
+    harness.run();
+    assert_eq!(steps(&harness), Some(1));
+    harness.state_mut().model.set_length(0, MAX_CELL_LEN);
+    harness.run();
+    first(&harness, "+")?.click_accesskit();
+    harness.run();
+    assert_eq!(steps(&harness), Some(MAX_CELL_LEN));
+    Ok(())
+}
+
+#[test]
+fn typing_notation_changes_the_cell_and_shows_mistakes() -> TestResult {
+    let mut harness = dark();
+    harness
+        .get_by_label("Track 1 notation")
+        .set_text_value_accesskit("Xx.g");
+    harness.run();
+    assert_eq!(row(&harness, 0)?.notation, "Xx.g");
+    assert!(row(&harness, 0)?.notation_error.is_none());
+
+    harness
+        .get_by_label("Track 1 notation")
+        .set_text_value_accesskit("Xx?");
+    harness.run();
+    let error = row(&harness, 0)?
+        .notation_error
+        .clone()
+        .ok_or("no error shown")?;
+    harness.get_by_label(&error);
+    // The music keeps the last good cell.
+    assert_eq!(row(&harness, 0)?.cell.len().get(), 4);
+    Ok(())
+}
+
+#[test]
+fn the_remove_button_removes_its_track() {
+    let mut harness = dark();
+    harness.get_by_label("Remove track 2").click();
+    harness.run();
+    assert_eq!(harness.state().model.rows.len(), 3);
+    assert!(harness.state().arrangement_dirty);
+    assert!(harness.query_by_label("Track 4 notation").is_none());
+}
+
+#[test]
+fn own_tempo_has_its_own_number() -> TestResult {
+    let mut harness = dark();
+    harness.get_by_label("Track 1 own tempo").click();
+    harness.run();
+    harness
+        .get_by_label("Track 1 own tempo BPM")
+        .set_value_accesskit(133.0);
+    harness.run();
+    assert_eq!(row(&harness, 0)?.own_bpm, Some(133));
+    // Unchecking goes back to the master tempo.
+    harness.get_by_label("Track 1 own tempo").click();
+    harness.run();
+    assert_eq!(row(&harness, 0)?.own_bpm, None);
+    Ok(())
+}
+
+#[test]
+fn add_track_stops_at_the_track_limit() {
+    let mut harness = dark();
+    for _ in 0..MAX_TRACKS {
+        // Rows pile up below the window, so the button is pressed without the mouse.
+        harness.get_by_label("Add track").click_accesskit();
+        harness.run();
+    }
+    assert_eq!(harness.state().model.rows.len(), MAX_TRACKS);
+    // The button is still there but does nothing any more.
+    harness.get_by_label("Add track").click_accesskit();
+    harness.run();
+    assert_eq!(harness.state().model.rows.len(), MAX_TRACKS);
+}
+
+#[test]
+fn the_playhead_is_drawn_for_every_kind_of_row() {
+    // A playing fake, with a tuplet row, a row with its own tempo and a ghost note.
+    let output = fake::output();
+    let host = fake::host([Ok(Rc::clone(&output))]);
+    let mut app = DrumApp::new(Box::new(FakeHost(host)));
+    if let Some(row) = app.model.rows.get_mut(1) {
+        row.step = StepChoice::DEFAULT_TUPLET;
+    }
+    app.model.set_own_bpm(2, Some(133));
+    app.model.set_notation(0, "Xxg.");
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let mut harness = window(
+            DrumApp::new(Box::new(FakeHost(fake::host([Ok(Rc::clone(&output))])))),
+            1000.0,
+            theme,
+        );
+        {
+            let mut state = output.borrow_mut();
+            state.playing = true;
+            state.position = 1.3;
+            state.elapsed = 0.78;
+        }
+        harness.state_mut().model = app.model.clone();
+        harness.state_mut().arrangement_dirty = true;
+        harness.step();
+        harness.step();
+        harness.get_by_label("Stop");
+        harness.get_by_label("Kick step 3: ghost");
+    }
+}
+
+#[test]
+fn eframe_can_run_the_window() {
+    let mut harness = Harness::new_eframe(|_| quiet());
+    harness.run();
+    harness.get_by_label("Play");
+}
