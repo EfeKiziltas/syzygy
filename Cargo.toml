@@ -10,6 +10,18 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 
+# `cargo release <patch|minor|major>` (from the cargo-release tool): raises the
+# one version above, refreshes Cargo.lock, commits, tags `vX.Y.Z` and pushes.
+# The pushed tag starts the release workflow. Nothing goes to crates.io.
+[workspace.metadata.release]
+shared-version = true
+consolidate-commits = true
+publish = false
+allow-branch = ["main"]
+tag-name = "v{{version}}"
+tag-message = "Syzygy {{version}}"
+pre-release-commit-message = "chore: release {{version}}"
+
 [workspace.dependencies]
 thiserror = "2"
 num-rational = { version = "0.4", default-features = false, features = ["std"] }

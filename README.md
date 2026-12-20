@@ -249,12 +249,32 @@ cargo test -p syzygy -- --ignored
 
 ### Releasing
 
-Pushing a version tag builds a universal macOS app and publishes it as a
-GitHub release (see `.github/workflows/release.yml`):
+Releases are cut with [cargo-release](https://github.com/crate-ci/cargo-release),
+installed once:
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0
+cargo install cargo-release --locked
 ```
+
+On an up-to-date `main`, preview the next release. This is a dry run and
+changes nothing:
+
+```bash
+cargo release patch
+```
+
+Use `minor` or `major` instead of `patch` as needed. When the preview looks
+right, run it for real:
+
+```bash
+cargo release patch --execute
+```
+
+It raises the workspace version, refreshes `Cargo.lock`, commits, tags
+`vX.Y.Z` and pushes. The pushed tag starts `.github/workflows/release.yml`,
+which runs the tests, builds a universal macOS app and publishes it as a
+GitHub release. Nothing is published to crates.io. The settings are under
+`[workspace.metadata.release]` in the root `Cargo.toml`.
 
 ## Licence
 
