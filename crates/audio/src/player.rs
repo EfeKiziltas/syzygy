@@ -8,6 +8,7 @@ use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use thiserror::Error;
 
 use crate::arrangement::Arrangement;
+use crate::eq::{EqSettings, Equalizer};
 use crate::sequencer::Sequencer;
 
 /// How many commands can wait for the audio thread.
@@ -39,6 +40,7 @@ enum Command {
     Play,
     Stop,
     SetTempo(Tempo),
+    SetEq(EqSettings),
     SetArrangement(Arrangement),
 }
 
@@ -52,6 +54,8 @@ struct Shared {
 /// Everything the audio callback owns. It is moved onto the audio thread.
 struct Callback {
     sequencer: Sequencer,
+    /// Tone control for the mono mix; a true bypass while flat.
+    equalizer: Equalizer,
     commands: Consumer<Command>,
     retired: Producer<Arrangement>,
     /// A replaced arrangement that did not fit in `retired`. Keeping it here
@@ -73,6 +77,8 @@ impl Callback {
                 continue;
             };
             self.sequencer.render(mono);
+            // After the mix, before it is copied to every channel.
+            self.equalizer.process(mono);
             for (frame, sample) in chunk.chunks_exact_mut(self.channels).zip(mono.iter()) {
                 frame.fill(*sample);
             }
@@ -101,6 +107,7 @@ impl Callback {
                 Command::Play => self.sequencer.play(),
                 Command::Stop => self.sequencer.stop(),
                 Command::SetTempo(tempo) => self.sequencer.set_tempo(tempo),
+                Command::SetEq(settings) => self.equalizer.set(settings),
                 Command::SetArrangement(arrangement) => {
                     let old = self.sequencer.set_arrangement(arrangement);
                     self.retire(old);
@@ -166,6 +173,7 @@ impl Player {
         });
         let mut callback = Callback {
             sequencer: Sequencer::new(sample_rate, tempo),
+            equalizer: Equalizer::new(sample_rate),
             commands: command_rx,
             retired: retired_tx,
             spare: None,
@@ -217,6 +225,15 @@ impl Player {
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
     pub fn set_tempo(&mut self, tempo: Tempo) -> Result<(), AudioError> {
         self.send(Command::SetTempo(tempo))
+    }
+
+    /// Changes the master equalizer. Flat settings leave the sound untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    pub fn set_eq(&mut self, settings: EqSettings) -> Result<(), AudioError> {
+        self.send(Command::SetEq(settings))
     }
 
     /// Swaps the pattern and its sounds without losing the musical position.

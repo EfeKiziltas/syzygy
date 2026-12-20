@@ -8,6 +8,7 @@
 //! {
 //!   "version": 1,
 //!   "bpm": 100,
+//!   "eq": { "low": 0, "mid": 0, "high": 0 },
 //!   "tracks": [
 //!     {
 //!       "instrument": "kick",
@@ -23,6 +24,9 @@
 //! A track's `"sound"` is `{ "builtin": 1 }` (a number from 0 to 2) or
 //! `{ "file": "/path/to/sound.wav" }`. Files from before sounds existed have
 //! no `"sound"` and get `{ "builtin": 0 }`, so they still load.
+//!
+//! The optional `"eq"` holds the master equalizer in whole decibels, each from
+//! -12 to 12. Files without it load with a flat equalizer.
 
 use std::path::{Path, PathBuf};
 
@@ -31,7 +35,7 @@ use drumapp_engine::{Cell, Instrument, Tempo};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::model::{MAX_CELL_LEN, Model, SoundChoice, StepChoice, TrackRow};
+use crate::model::{EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, TrackRow};
 
 /// The only file format version this app can read and write.
 const FORMAT_VERSION: u32 = 1;
@@ -63,7 +67,54 @@ pub enum StorageError {
 struct FileDto {
     version: u32,
     bpm: u16,
+    /// Left out in files from before the equalizer existed.
+    #[serde(default)]
+    eq: EqDto,
     tracks: Vec<TrackDto>,
+}
+
+/// The equalizer in the file: whole decibels per band.
+#[derive(Serialize, Deserialize, Clone, Copy, Default)]
+#[serde(deny_unknown_fields)]
+struct EqDto {
+    /// A missing band is flat.
+    #[serde(default)]
+    low: i64,
+    #[serde(default)]
+    mid: i64,
+    #[serde(default)]
+    high: i64,
+}
+
+impl From<EqChoice> for EqDto {
+    fn from(eq: EqChoice) -> Self {
+        Self {
+            low: i64::from(eq.low),
+            mid: i64::from(eq.mid),
+            high: i64::from(eq.high),
+        }
+    }
+}
+
+/// Checks the equalizer from the file and turns it into the model's choice.
+fn eq_choice(eq: EqDto) -> Result<EqChoice, String> {
+    let band = |name: &str, db: i64| {
+        i8::try_from(db)
+            .ok()
+            .filter(|db| EqChoice::RANGE.contains(db))
+            .ok_or_else(|| {
+                format!(
+                    "equalizer {name} {db} dB is not between {} and {} dB",
+                    EqChoice::RANGE.start(),
+                    EqChoice::RANGE.end()
+                )
+            })
+    };
+    Ok(EqChoice {
+        low: band("low", eq.low)?,
+        mid: band("mid", eq.mid)?,
+        high: band("high", eq.high)?,
+    })
 }
 
 /// One track in the file.
@@ -228,6 +279,7 @@ pub fn to_json(model: &Model) -> Result<String, StorageError> {
     let file = FileDto {
         version: FORMAT_VERSION,
         bpm: model.bpm,
+        eq: model.eq.into(),
         tracks: model
             .rows
             .iter()
@@ -253,7 +305,7 @@ pub fn to_json(model: &Model) -> Result<String, StorageError> {
 /// Returns [`StorageError::Json`] for text that is not a pattern file,
 /// [`StorageError::UnsupportedVersion`] for a version other than 1, and
 /// [`StorageError::Invalid`] (naming the track, counted from 1) for a tempo,
-/// track count, cell, tuplet or built-in sound number that is out of range.
+/// equalizer band outside -12 to 12 dB, track count, cell, tuplet or built-in sound number that is out of range.
 pub fn from_json(text: &str) -> Result<Model, StorageError> {
     /// Just the version, so a newer file is reported as such instead of as unknown fields.
     #[derive(Deserialize)]
@@ -273,6 +325,7 @@ pub fn from_json(text: &str) -> Result<Model, StorageError> {
             BPM_RANGE.end()
         )));
     }
+    let eq = eq_choice(file.eq).map_err(StorageError::Invalid)?;
     if file.tracks.len() > MAX_TRACKS {
         return Err(StorageError::Invalid(format!(
             "there are more than {MAX_TRACKS} tracks"
@@ -290,6 +343,7 @@ pub fn from_json(text: &str) -> Result<Model, StorageError> {
     Ok(Model {
         rows,
         bpm: file.bpm,
+        eq,
     })
 }
 
@@ -355,6 +409,7 @@ mod tests {
         Ok(Model {
             rows: vec![kick, bell],
             bpm: 90,
+            eq: EqChoice::new(-3, 0, 6),
         })
     }
 
@@ -377,6 +432,11 @@ mod tests {
         let expected = r#"{
   "version": 1,
   "bpm": 90,
+  "eq": {
+    "low": -3,
+    "mid": 0,
+    "high": 6
+  },
   "tracks": [
     {
       "instrument": "kick",
@@ -608,6 +668,41 @@ mod tests {
         match load(&directory.path().join("missing.json")) {
             Err(StorageError::Io(error)) => assert_eq!(error.kind(), ErrorKind::NotFound),
             other => return Err(format!("expected an Io error, got {other:?}").into()),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_without_an_equalizer_is_flat() -> Result<(), Box<dyn Error>> {
+        let text = file_with(100, &track("X", r#""eighth""#, "null"));
+        assert!(!text.contains("eq"));
+        assert!(from_json(&text)?.eq.is_flat());
+        Ok(())
+    }
+
+    #[test]
+    fn a_partial_equalizer_fills_in_flat_bands() -> Result<(), Box<dyn Error>> {
+        let text = r#"{ "version": 1, "bpm": 100, "eq": { "mid": 4 }, "tracks": [] }"#;
+        assert_eq!(from_json(text)?.eq, EqChoice::new(0, 4, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn the_equalizer_limits_load_but_beyond_them_is_refused() -> Result<(), Box<dyn Error>> {
+        let with = |low: i64, high: i64| {
+            format!(
+                r#"{{ "version": 1, "bpm": 100, "eq": {{ "low": {low}, "mid": 0, "high": {high} }}, "tracks": [] }}"#
+            )
+        };
+        assert_eq!(from_json(&with(-12, 12))?.eq, EqChoice::new(-12, 0, 12));
+        for text in [
+            with(13, 0),
+            with(0, -13),
+            with(1_000, 0),
+            with(0, -3_000_000_000),
+        ] {
+            let message = invalid_message(&text)?;
+            assert!(message.contains("equalizer"), "{message}");
         }
         Ok(())
     }

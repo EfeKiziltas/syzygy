@@ -10,17 +10,21 @@
 //! - An [`Arrangement`] is a pattern plus one sound per track.
 //! - [`Sequencer`] renders an arrangement into mono samples. It knows nothing
 //!   about devices.
+//! - [`Equalizer`] is a three-band tone control for the master output. Flat
+//!   settings leave the sound bit-for-bit untouched.
 //! - [`Player`] connects a sequencer to the default output device and lets the
 //!   UI control it through a lock-free queue.
 
 mod arrangement;
 mod decode;
+mod eq;
 mod player;
 mod sequencer;
 mod synth;
 
 pub use arrangement::{Arrangement, ArrangementError, Sound};
 pub use decode::{MAX_SOUND_SECONDS, SoundError, decode_wav};
+pub use eq::{EqSettings, Equalizer, MAX_GAIN_DB};
 pub use player::{AudioError, Player};
 pub use sequencer::{MAX_TRACKS, Sequencer};
 pub use synth::{VARIANTS, gain, synthesise, variant_name};

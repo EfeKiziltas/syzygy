@@ -11,7 +11,7 @@ use eframe::egui::{
 };
 
 use crate::model::{
-    MAX_CELL_LEN, Model, SoundChoice, StepChoice, TrackRow, playhead_step, step_beats,
+    EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, TrackRow, playhead_step, step_beats,
 };
 
 /// Width of one beat on screen. Step squares are sized from this, so tracks line up in time.
@@ -72,6 +72,8 @@ pub struct Status {
 pub struct TopBarOutput {
     /// The Play/Stop button was clicked.
     pub play_clicked: bool,
+    /// The equalizer's Reset button was clicked.
+    pub reset_eq: bool,
     /// A file button was clicked.
     pub file_action: Option<FileAction>,
 }
@@ -82,6 +84,7 @@ pub struct TopBarOutput {
 pub fn top_bar(
     ui: &mut egui::Ui,
     bpm: &mut u16,
+    eq: &mut EqChoice,
     beat: Option<f64>,
     realignment: &str,
     audio_error: Option<&str>,
@@ -105,6 +108,7 @@ pub fn top_bar(
                     clicked
                 })
                 .inner;
+            let reset_eq = equalizer_bar(ui, eq);
             let file_action = file_bar(ui, status);
             if let Some(error) = audio_error {
                 ui.colored_label(
@@ -114,10 +118,41 @@ pub fn top_bar(
             }
             TopBarOutput {
                 play_clicked,
+                reset_eq,
                 file_action,
             }
         })
         .inner
+}
+
+/// The equalizer group: three sliders in whole decibels and a reset button.
+///
+/// Returns whether Reset was clicked. `eq` is a copy for the sliders to edit;
+/// the app hands it to the model, which keeps it in range.
+fn equalizer_bar(ui: &mut egui::Ui, eq: &mut EqChoice) -> bool {
+    ui.horizontal(|ui| {
+        ui.label("Equalizer");
+        for (label, name, value) in [
+            ("Low", "Equalizer low", &mut eq.low),
+            ("Mid", "Equalizer mid", &mut eq.mid),
+            ("High", "Equalizer high", &mut eq.high),
+        ] {
+            ui.label(label);
+            ui.add(
+                egui::Slider::new(value, EqChoice::RANGE)
+                    .suffix(" dB")
+                    .integer()
+                    .handle_shape(egui::style::HandleShape::Circle),
+            )
+            .accessible_name(name);
+        }
+        let reset = ui
+            .add_enabled(!eq.is_flat(), egui::Button::new("Reset"))
+            .accessible_name("Reset equalizer");
+        // The model does the resetting, like every other change.
+        reset.clicked()
+    })
+    .inner
 }
 
 /// The line of file buttons with the status of the last action after them.

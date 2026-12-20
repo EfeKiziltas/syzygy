@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use drumapp_audio::{MAX_TRACKS, VARIANTS, variant_name};
+use drumapp_audio::{EqSettings, MAX_TRACKS, VARIANTS, variant_name};
 use drumapp_engine::{Beats, Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
 
 /// The longest cell a track can have when it is resized with the buttons.
@@ -204,6 +204,55 @@ impl TrackRow {
     }
 }
 
+/// The equalizer as the user sets it: whole decibels per band, `-12..=12`.
+///
+/// Whole numbers keep comparisons exact and the file format simple. The audio
+/// side works in `f32` decibels; [`EqChoice::to_settings`] converts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EqChoice {
+    /// Bass boost or cut, in decibels.
+    pub low: i8,
+    /// Mid boost or cut, in decibels.
+    pub mid: i8,
+    /// Treble boost or cut, in decibels.
+    pub high: i8,
+}
+
+impl EqChoice {
+    /// The most a band can boost or cut, in whole decibels. Matches the audio crate's limit.
+    pub const MAX_DB: i8 = 12;
+
+    /// The allowed range of one band, for sliders and for checking files.
+    pub const RANGE: std::ops::RangeInclusive<i8> = -Self::MAX_DB..=Self::MAX_DB;
+
+    /// A choice with every band clamped into [`EqChoice::RANGE`].
+    #[must_use]
+    pub fn new(low: i8, mid: i8, high: i8) -> Self {
+        let clamp = |db: i8| db.clamp(*Self::RANGE.start(), *Self::RANGE.end());
+        Self {
+            low: clamp(low),
+            mid: clamp(mid),
+            high: clamp(high),
+        }
+    }
+
+    /// Whether every band is 0 dB, so the sound is not changed.
+    #[must_use]
+    pub const fn is_flat(self) -> bool {
+        self.low == 0 && self.mid == 0 && self.high == 0
+    }
+
+    /// The settings the audio side understands.
+    #[must_use]
+    pub fn to_settings(self) -> EqSettings {
+        EqSettings::new(
+            f32::from(self.low),
+            f32::from(self.mid),
+            f32::from(self.high),
+        )
+    }
+}
+
 /// Everything the user can edit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
@@ -211,6 +260,8 @@ pub struct Model {
     pub rows: Vec<TrackRow>,
     /// The tempo in beats per minute.
     pub bpm: u16,
+    /// The master equalizer.
+    pub eq: EqChoice,
 }
 
 impl Default for Model {
@@ -230,6 +281,7 @@ impl Default for Model {
         Self {
             rows,
             bpm: DEFAULT_BPM,
+            eq: EqChoice::default(),
         }
     }
 }
@@ -244,6 +296,16 @@ impl Model {
         Pattern {
             tracks: self.rows.iter().map(|row| row.to_track(self.bpm)).collect(),
         }
+    }
+
+    /// Sets the equalizer bands in decibels, each clamped to `-12..=12`.
+    pub fn set_eq(&mut self, low: i8, mid: i8, high: i8) {
+        self.eq = EqChoice::new(low, mid, high);
+    }
+
+    /// Makes the equalizer flat again.
+    pub fn reset_eq(&mut self) {
+        self.eq = EqChoice::default();
     }
 
     /// Appends a track, unless there are already [`MAX_TRACKS`] of them.
@@ -453,6 +515,7 @@ fn float_to_index(value: f64, length: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use drumapp_audio::MAX_GAIN_DB;
     use std::error::Error;
 
     fn notations(model: &Model) -> Vec<String> {
@@ -705,6 +768,7 @@ mod tests {
         let model = Model {
             rows,
             bpm: DEFAULT_BPM,
+            eq: EqChoice::default(),
         };
         realignment_text(&model.pattern())
     }
@@ -803,7 +867,11 @@ mod tests {
         let rows = (0..2)
             .filter_map(|_| TrackRow::from_notation(Instrument::Kick, "X", StepChoice::Quarter))
             .collect();
-        let mut model = Model { rows, bpm: 100 };
+        let mut model = Model {
+            rows,
+            bpm: 100,
+            eq: EqChoice::default(),
+        };
         assert_eq!(
             realignment_text(&model.pattern()),
             "Realigns every 1 beat (¼ bar of 4/4)"
@@ -866,5 +934,49 @@ mod tests {
         assert!(playhead_step(1.0e300, ride, 100) < ride.cell.len().get());
         assert!(playhead_step(f64::MAX, ride, 100) < ride.cell.len().get());
         Ok(())
+    }
+
+    #[test]
+    fn the_equalizer_starts_flat() {
+        assert!(Model::default().eq.is_flat());
+        assert!(Model::default().eq.to_settings().is_flat());
+    }
+
+    #[test]
+    fn eq_values_are_clamped() {
+        let mut model = Model::default();
+        model.set_eq(100, -100, 5);
+        assert_eq!(model.eq, EqChoice::new(12, -12, 5));
+        assert_eq!((model.eq.low, model.eq.mid, model.eq.high), (12, -12, 5));
+        model.set_eq(i8::MIN, i8::MAX, 0);
+        assert_eq!(model.eq, EqChoice::new(-12, 12, 0));
+    }
+
+    #[test]
+    fn the_audio_limit_is_not_tighter_than_the_model_limit() {
+        let top = EqChoice::new(i8::MAX, i8::MAX, i8::MAX).to_settings();
+        assert_eq!(
+            top.low_db().to_bits(),
+            f32::from(EqChoice::MAX_DB).to_bits()
+        );
+        assert!(top.low_db() <= MAX_GAIN_DB);
+    }
+
+    #[test]
+    fn reset_eq_makes_it_flat() {
+        let mut model = Model::default();
+        model.set_eq(3, -4, 5);
+        assert!(!model.eq.is_flat());
+        model.reset_eq();
+        assert!(model.eq.is_flat());
+        assert_eq!(model.eq, EqChoice::default());
+    }
+
+    #[test]
+    fn eq_converts_to_audio_settings() {
+        let settings = EqChoice::new(-12, 0, 7).to_settings();
+        assert_eq!(settings, EqSettings::new(-12.0, 0.0, 7.0));
+        assert!(!settings.is_flat());
+        assert!(!EqChoice::new(0, 1, 0).is_flat());
     }
 }

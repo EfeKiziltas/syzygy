@@ -33,6 +33,8 @@ pub struct DrumApp {
     arrangement_dirty: bool,
     /// The audio thread has not yet been given the latest tempo.
     tempo_dirty: bool,
+    /// The audio thread has not yet been given the latest equalizer settings.
+    eq_dirty: bool,
     /// The result of the last open, save or export, for the top bar.
     status: Option<Status>,
 }
@@ -47,6 +49,7 @@ impl DrumApp {
             library: SoundLibrary::new(),
             arrangement_dirty: true,
             tempo_dirty: true,
+            eq_dirty: true,
             status: None,
         }
     }
@@ -56,6 +59,7 @@ impl DrumApp {
         let pattern_before = self.model.pattern();
         let sounds_before = sound_choices(&self.model);
         let bpm_before = self.model.bpm;
+        let eq_before = self.model.eq;
 
         let playing = self.player.as_ref().is_some_and(Player::is_playing);
         let position = self.player.as_ref().map(Player::position_beats);
@@ -63,14 +67,21 @@ impl DrumApp {
         let space_pressed = ui.input(|input| input.key_pressed(egui::Key::Space))
             && !ui.ctx().egui_wants_keyboard_input();
         let realignment = realignment_text(&pattern_before);
+        // The sliders edit a copy; the model gets it back through its own setter.
+        let mut eq = self.model.eq;
         let top_bar = ui::top_bar(
             ui,
             &mut self.model.bpm,
+            &mut eq,
             position.filter(|_| playing),
             &realignment,
             self.audio_error.as_deref(),
             self.status.as_ref(),
         );
+        self.model.set_eq(eq.low, eq.mid, eq.high);
+        if top_bar.reset_eq {
+            self.model.reset_eq();
+        }
         let wants_file = ui::track_list(ui, &mut self.model, position.filter(|_| playing));
 
         if top_bar.play_clicked || space_pressed {
@@ -87,6 +98,7 @@ impl DrumApp {
         self.arrangement_dirty |=
             self.model.pattern() != pattern_before || sound_choices(&self.model) != sounds_before;
         self.tempo_dirty |= self.model.bpm != bpm_before;
+        self.eq_dirty |= self.model.eq != eq_before;
         self.send_changes();
 
         if playing {
@@ -174,6 +186,7 @@ impl DrumApp {
                 // The comparison in `show` cannot see a replaced model, so say so explicitly.
                 self.arrangement_dirty = true;
                 self.tempo_dirty = true;
+                self.eq_dirty = true;
                 self.set_status(Ok(format!("Opened {}", file_name(path))));
             }
             Err(error) => {
@@ -202,6 +215,7 @@ impl DrumApp {
     /// A sound that cannot be loaded stops the export, so a file is never
     /// written with a sound the user did not choose.
     fn export_wav_to(&mut self, path: &Path) {
+        let eq = self.model.eq.to_settings();
         let (arrangement, problems) = self.resolve_arrangement(EXPORT_SAMPLE_RATE);
         if let Some(problem) = problems.first() {
             let text = format!("Could not export {}: {problem}", file_name(path));
@@ -209,7 +223,7 @@ impl DrumApp {
             return;
         }
         self.export_to(path, |_, tempo, span| {
-            wav_bytes(&arrangement, tempo, span, EXPORT_SAMPLE_RATE)
+            wav_bytes(&arrangement, tempo, span, EXPORT_SAMPLE_RATE, eq)
         });
     }
 
@@ -320,7 +334,7 @@ impl DrumApp {
             .map_or(FALLBACK_SAMPLE_RATE, Player::sample_rate)
     }
 
-    /// Gives the audio thread any pattern, sounds or tempo it has not seen yet.
+    /// Gives the audio thread any pattern, sounds, tempo or equalizer it has not seen yet.
     ///
     /// A flag is only cleared once the command was accepted, so a full queue
     /// just means trying again on the next frame.
@@ -349,6 +363,10 @@ impl DrumApp {
                 Err(_) => Ok(()),
             };
             self.tempo_dirty = result.is_err();
+        }
+        if self.eq_dirty && result.is_ok() {
+            result = player.set_eq(self.model.eq.to_settings());
+            self.eq_dirty = result.is_err();
         }
         self.report(result);
     }
@@ -468,6 +486,40 @@ mod tests {
     }
 
     #[test]
+    fn the_equalizer_controls_exist() {
+        let harness = harness();
+        harness.get_by_label("Equalizer low");
+        harness.get_by_label("Equalizer mid");
+        harness.get_by_label("Equalizer high");
+        harness.get_by_label("Reset equalizer");
+    }
+
+    #[test]
+    fn changing_the_equalizer_in_the_window_marks_it_dirty() {
+        let mut harness = harness();
+        harness.state_mut().model.set_eq(3, 0, -3);
+        harness.run();
+        harness.state_mut().eq_dirty = false;
+        harness.run();
+        assert!(!harness.state().eq_dirty);
+        // The Reset button is a change made through the window.
+        harness.get_by_label("Reset equalizer").click();
+        harness.run();
+        assert!(harness.state().eq_dirty);
+    }
+
+    #[test]
+    fn the_reset_button_makes_the_equalizer_flat() {
+        let mut harness = harness();
+        harness.state_mut().model.set_eq(3, 0, -3);
+        harness.run();
+        harness.get_by_label("Reset equalizer").click();
+        harness.run();
+        assert!(harness.state().model.eq.is_flat());
+        assert!(harness.state().eq_dirty);
+    }
+
+    #[test]
     fn add_track_adds_a_row() {
         let mut harness = harness();
         harness.get_by_label("Add track").click();
@@ -531,7 +583,7 @@ mod tests {
         opener.tempo_dirty = false;
         opener.open_from(&path);
         assert_eq!(opener.model, saver.model);
-        assert!(opener.arrangement_dirty && opener.tempo_dirty);
+        assert!(opener.arrangement_dirty && opener.tempo_dirty && opener.eq_dirty);
         assert_eq!(status_text(&opener)?, "Opened pattern.json");
         assert_eq!(opener.status.as_ref().map(|s| s.is_error), Some(false));
         Ok(())
@@ -570,6 +622,23 @@ mod tests {
         app.export_wav_to(&path);
         assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
         assert_eq!(status_text(&app)?, "Exported 30 beats to groove.wav");
+        Ok(())
+    }
+
+    #[test]
+    fn exporting_wav_applies_the_equalizer() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let flat = directory.path().join("flat.wav");
+        let boosted = directory.path().join("boosted.wav");
+        let mut app = DrumApp::new(None, None);
+        app.export_wav_to(&flat);
+        app.model.set_eq(12, -12, 12);
+        app.export_wav_to(&boosted);
+        assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
+        // Back to flat gives the first file again.
+        app.model.reset_eq();
+        app.export_wav_to(&boosted);
+        assert_eq!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
         Ok(())
     }
 
