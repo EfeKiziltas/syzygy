@@ -312,7 +312,8 @@ pub fn realignment_text(pattern: &Pattern) -> String {
 }
 
 /// `noun`, pluralised unless `amount` is one or less.
-fn unit(amount: Beats, noun: &str) -> String {
+#[must_use]
+pub fn unit(amount: Beats, noun: &str) -> String {
     if amount <= Beats::from_integer(1) {
         noun.to_owned()
     } else {
@@ -321,7 +322,8 @@ fn unit(amount: Beats, noun: &str) -> String {
 }
 
 /// Writes a fraction as a mixed number: `4`, `3¾`, `½` or `2 3/7`.
-fn mixed_number(value: Beats) -> String {
+#[must_use]
+pub fn mixed_number(value: Beats) -> String {
     let whole = value.to_integer();
     let fraction = value.fract();
     let (numer, denom) = (*fraction.numer(), *fraction.denom());

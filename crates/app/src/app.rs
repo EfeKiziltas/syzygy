@@ -1,11 +1,20 @@
 //! The application: ties the editable [`Model`] to the audio [`Player`].
 
-use drumapp_audio::{AudioError, Player};
-use drumapp_engine::Tempo;
-use eframe::egui;
+use std::error::Error;
+use std::path::Path;
 
-use crate::model::{Model, realignment_text};
-use crate::ui;
+use drumapp_audio::{AudioError, Player};
+use drumapp_engine::{Beats, Pattern, Tempo};
+use drumapp_export::{ExportError, export_span, midi_bytes, wav_bytes};
+use eframe::egui;
+use rfd::FileDialog;
+
+use crate::model::{Model, mixed_number, realignment_text, unit};
+use crate::storage;
+use crate::ui::{self, FileAction, Status};
+
+/// The sample rate of exported WAV files, in frames per second.
+const EXPORT_SAMPLE_RATE: u32 = 48_000;
 
 /// The drumapp window.
 pub struct DrumApp {
@@ -19,6 +28,8 @@ pub struct DrumApp {
     pattern_dirty: bool,
     /// The audio thread has not yet been given the latest tempo.
     tempo_dirty: bool,
+    /// The result of the last open, save or export, for the top bar.
+    status: Option<Status>,
 }
 
 impl DrumApp {
@@ -30,6 +41,7 @@ impl DrumApp {
             audio_error,
             pattern_dirty: true,
             tempo_dirty: true,
+            status: None,
         }
     }
 
@@ -44,17 +56,23 @@ impl DrumApp {
         let space_pressed = ui.input(|input| input.key_pressed(egui::Key::Space))
             && !ui.ctx().egui_wants_keyboard_input();
         let realignment = realignment_text(&pattern_before);
-        let play_clicked = ui::top_bar(
+        let top_bar = ui::top_bar(
             ui,
             &mut self.model.bpm,
             position.filter(|_| playing),
             &realignment,
             self.audio_error.as_deref(),
+            self.status.as_ref(),
         );
         ui::track_list(ui, &mut self.model, position.filter(|_| playing));
 
-        if play_clicked || space_pressed {
+        if top_bar.play_clicked || space_pressed {
             self.toggle_play();
+        }
+        if let Some(action) = top_bar.file_action {
+            self.run_file_action(action);
+            // Show the new status and pattern straight away.
+            ui.ctx().request_repaint();
         }
         self.pattern_dirty |= self.model.pattern() != pattern_before;
         self.tempo_dirty |= self.model.bpm != bpm_before;
@@ -64,6 +82,134 @@ impl DrumApp {
             // Keep drawing so the playhead moves.
             ui.ctx().request_repaint();
         }
+    }
+
+    /// Asks for a file with a native dialog and does what the button says.
+    ///
+    /// Nothing happens if the dialog is cancelled. The work itself is in the
+    /// `*_to` and `open_from` methods, which need no dialog.
+    fn run_file_action(&mut self, action: FileAction) {
+        match action {
+            FileAction::Open => {
+                let picked = FileDialog::new()
+                    .add_filter("Pattern", &["json"])
+                    .pick_file();
+                if let Some(path) = picked {
+                    self.open_from(&path);
+                }
+            }
+            FileAction::Save => {
+                let picked = FileDialog::new()
+                    .add_filter("Pattern", &["json"])
+                    .set_file_name("pattern.json")
+                    .save_file();
+                if let Some(path) = picked {
+                    self.save_to(&path);
+                }
+            }
+            FileAction::ExportMidi => {
+                let picked = FileDialog::new()
+                    .add_filter("MIDI file", &["mid"])
+                    .set_file_name("pattern.mid")
+                    .save_file();
+                if let Some(path) = picked {
+                    self.export_midi_to(&path);
+                }
+            }
+            FileAction::ExportWav => {
+                let picked = FileDialog::new()
+                    .add_filter("WAV audio", &["wav"])
+                    .set_file_name("pattern.wav")
+                    .save_file();
+                if let Some(path) = picked {
+                    self.export_wav_to(&path);
+                }
+            }
+        }
+    }
+
+    /// Replaces the model with the pattern in the file at `path` and tells the status line.
+    ///
+    /// On failure the current model is left as it was.
+    fn open_from(&mut self, path: &Path) {
+        match storage::load(path) {
+            Ok(model) => {
+                self.model = model;
+                // The comparison in `show` cannot see a replaced model, so say so explicitly.
+                self.pattern_dirty = true;
+                self.tempo_dirty = true;
+                self.set_status(Ok(format!("Opened {}", file_name(path))));
+            }
+            Err(error) => {
+                self.set_status(Err(format!("Could not open {}: {error}", file_name(path))));
+            }
+        }
+    }
+
+    /// Writes the model to the file at `path` and tells the status line.
+    fn save_to(&mut self, path: &Path) {
+        let result = match storage::save(path, &self.model) {
+            Ok(()) => Ok(format!("Saved {}", file_name(path))),
+            Err(error) => Err(format!("Could not save {}: {error}", file_name(path))),
+        };
+        self.set_status(result);
+    }
+
+    /// Exports one realignment cycle as a MIDI file at `path` and tells the status line.
+    fn export_midi_to(&mut self, path: &Path) {
+        self.export_to(path, midi_bytes);
+    }
+
+    /// Exports one realignment cycle as a WAV file at `path` and tells the status line.
+    fn export_wav_to(&mut self, path: &Path) {
+        self.export_to(path, |pattern, tempo, span| {
+            wav_bytes(pattern, tempo, span, EXPORT_SAMPLE_RATE)
+        });
+    }
+
+    /// Renders the pattern with `render`, writes the bytes to `path` and tells the status line.
+    fn export_to(
+        &mut self,
+        path: &Path,
+        render: impl FnOnce(&Pattern, Tempo, Beats) -> Result<Vec<u8>, ExportError>,
+    ) {
+        let result = match self.try_export(path, render) {
+            Ok(span) => Ok(format!(
+                "Exported {} {} to {}",
+                mixed_number(span),
+                unit(span, "beat"),
+                file_name(path)
+            )),
+            Err(error) => Err(format!("Could not export {}: {error}", file_name(path))),
+        };
+        self.set_status(result);
+    }
+
+    /// The fallible part of an export. Returns how many beats were written.
+    fn try_export(
+        &self,
+        path: &Path,
+        render: impl FnOnce(&Pattern, Tempo, Beats) -> Result<Vec<u8>, ExportError>,
+    ) -> Result<Beats, Box<dyn Error>> {
+        let pattern = self.model.pattern();
+        let span = export_span(&pattern);
+        let bytes = render(&pattern, Tempo::new(self.model.bpm)?, span)?;
+        std::fs::write(path, bytes)?;
+        Ok(span)
+    }
+
+    /// Shows the outcome of a file action: `Ok` text normally, `Err` text as a warning.
+    fn set_status(&mut self, result: Result<String, String>) {
+        self.status = Some(match result {
+            Ok(text) => Status {
+                text,
+                is_error: false,
+            },
+            Err(text) => Status {
+                text,
+                is_error: true,
+            },
+        });
     }
 
     /// Starts playback, or stops it if it is running. Does nothing without sound.
@@ -111,6 +257,14 @@ impl DrumApp {
             Err(error) => self.audio_error = Some(error.to_string()),
         }
     }
+}
+
+/// The last part of a path, for messages. Falls back to the whole path.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 impl eframe::App for DrumApp {
@@ -207,6 +361,102 @@ mod tests {
             );
         harness.run();
         harness.get_by_label_contains("no audio output device available");
+    }
+
+    #[test]
+    fn the_file_buttons_exist() {
+        let harness = harness();
+        harness.get_by_label("Open…");
+        harness.get_by_label("Save as…");
+        harness.get_by_label("Export MIDI…");
+        harness.get_by_label("Export WAV…");
+    }
+
+    /// A way to call one of the export methods.
+    type Export = fn(&mut DrumApp, &Path);
+
+    fn status_text(app: &DrumApp) -> Result<&str, &'static str> {
+        app.status
+            .as_ref()
+            .map(|status| status.text.as_str())
+            .ok_or("no status")
+    }
+
+    #[test]
+    fn save_then_open_restores_the_model() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("pattern.json");
+        let mut saver = DrumApp::new(None, None);
+        saver.model.cycle_step(0, 1);
+        saver.model.set_own_bpm(1, Some(133));
+        saver.model.bpm = 87;
+        saver.save_to(&path);
+        assert_eq!(status_text(&saver)?, "Saved pattern.json");
+
+        let mut opener = DrumApp::new(None, None);
+        opener.pattern_dirty = false;
+        opener.tempo_dirty = false;
+        opener.open_from(&path);
+        assert_eq!(opener.model, saver.model);
+        assert!(opener.pattern_dirty && opener.tempo_dirty);
+        assert_eq!(status_text(&opener)?, "Opened pattern.json");
+        assert_eq!(opener.status.as_ref().map(|s| s.is_error), Some(false));
+        Ok(())
+    }
+
+    #[test]
+    fn opening_a_missing_file_keeps_the_model() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut app = DrumApp::new(None, None);
+        app.pattern_dirty = false;
+        app.tempo_dirty = false;
+        app.open_from(&directory.path().join("missing.json"));
+        assert_eq!(app.model, Model::default());
+        assert!(!app.pattern_dirty && !app.tempo_dirty);
+        assert!(status_text(&app)?.starts_with("Could not open missing.json"));
+        assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn exporting_midi_writes_a_midi_file() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("groove.mid");
+        let mut app = DrumApp::new(None, None);
+        app.export_midi_to(&path);
+        assert!(std::fs::read(&path)?.starts_with(b"MThd"));
+        assert_eq!(status_text(&app)?, "Exported 30 beats to groove.mid");
+        Ok(())
+    }
+
+    #[test]
+    fn exporting_wav_writes_a_wav_file() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("groove.wav");
+        let mut app = DrumApp::new(None, None);
+        app.export_wav_to(&path);
+        assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
+        assert_eq!(status_text(&app)?, "Exported 30 beats to groove.wav");
+        Ok(())
+    }
+
+    #[test]
+    fn exporting_an_empty_pattern_is_an_error() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut app = DrumApp::new(None, None);
+        app.model.rows.clear();
+        let exports: [(&str, Export); 2] = [
+            ("empty.mid", DrumApp::export_midi_to),
+            ("empty.wav", DrumApp::export_wav_to),
+        ];
+        for (name, export) in exports {
+            let path = directory.path().join(name);
+            export(&mut app, &path);
+            assert!(!path.exists());
+            assert!(status_text(&app)?.starts_with("Could not export"));
+            assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
+        }
+        Ok(())
     }
 
     /// Presses Play against the real sound output and checks the UI follows.

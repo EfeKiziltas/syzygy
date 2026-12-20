@@ -1,0 +1,499 @@
+//! Saving and loading patterns as human-readable JSON.
+//!
+//! The file format is described by private "DTO" types (plain data shaped
+//! like the file), so the engine and the [`Model`] stay free of serde. Loading
+//! checks everything, so a [`Model`] that comes out of this module is always valid.
+//!
+//! ```json
+//! {
+//!   "version": 1,
+//!   "bpm": 100,
+//!   "tracks": [
+//!     { "instrument": "kick", "cell": "X...", "step": "sixteenth", "own_bpm": null }
+//!   ]
+//! }
+//! ```
+
+use std::path::Path;
+
+use drumapp_audio::MAX_TRACKS;
+use drumapp_engine::{Cell, Instrument, Tempo};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::model::{MAX_CELL_LEN, Model, StepChoice, TrackRow};
+
+/// The only file format version this app can read and write.
+const FORMAT_VERSION: u32 = 1;
+/// The range of a tuplet's two numbers.
+const TUPLET_RANGE: std::ops::RangeInclusive<u64> = 1..=32;
+/// The tempo range, as the file may state it.
+const BPM_RANGE: std::ops::RangeInclusive<u16> = Tempo::MIN_BPM..=Tempo::MAX_BPM;
+
+/// Reasons a pattern cannot be saved or loaded.
+#[derive(Debug, Error)]
+pub enum StorageError {
+    /// The file says it uses a format version this app does not know.
+    #[error("unsupported file version {0}")]
+    UnsupportedVersion(u32),
+    /// The file is well-formed JSON but describes an impossible pattern.
+    #[error("invalid pattern: {0}")]
+    Invalid(String),
+    /// The text is not JSON of the expected shape.
+    #[error("not a drumapp pattern file: {0}")]
+    Json(#[from] serde_json::Error),
+    /// The file could not be read or written.
+    #[error("could not access the file: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// The whole file.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileDto {
+    version: u32,
+    bpm: u16,
+    tracks: Vec<TrackDto>,
+}
+
+/// One track in the file.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrackDto {
+    instrument: InstrumentDto,
+    cell: String,
+    step: StepDto,
+    /// Left out or `null` when the track follows the master tempo.
+    #[serde(default)]
+    own_bpm: Option<u16>,
+}
+
+/// An instrument's name in the file.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum InstrumentDto {
+    Kick,
+    Snare,
+    HiHat,
+    Ride,
+    RideBell,
+}
+
+/// A step duration in the file.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum StepDto {
+    Quarter,
+    Eighth,
+    EighthTriplet,
+    Sixteenth,
+    Tuplet { strokes: u64, beats: u64 },
+}
+
+impl From<Instrument> for InstrumentDto {
+    fn from(instrument: Instrument) -> Self {
+        match instrument {
+            Instrument::Kick => Self::Kick,
+            Instrument::Snare => Self::Snare,
+            Instrument::HiHat => Self::HiHat,
+            Instrument::Ride => Self::Ride,
+            Instrument::RideBell => Self::RideBell,
+        }
+    }
+}
+
+impl From<InstrumentDto> for Instrument {
+    fn from(instrument: InstrumentDto) -> Self {
+        match instrument {
+            InstrumentDto::Kick => Self::Kick,
+            InstrumentDto::Snare => Self::Snare,
+            InstrumentDto::HiHat => Self::HiHat,
+            InstrumentDto::Ride => Self::Ride,
+            InstrumentDto::RideBell => Self::RideBell,
+        }
+    }
+}
+
+impl From<StepChoice> for StepDto {
+    fn from(step: StepChoice) -> Self {
+        match step {
+            StepChoice::Quarter => Self::Quarter,
+            StepChoice::Eighth => Self::Eighth,
+            StepChoice::EighthTriplet => Self::EighthTriplet,
+            StepChoice::Sixteenth => Self::Sixteenth,
+            StepChoice::Tuplet { strokes, beats } => Self::Tuplet { strokes, beats },
+        }
+    }
+}
+
+/// Checks a step from the file and turns it into the model's choice.
+fn step_choice(step: StepDto) -> Result<StepChoice, String> {
+    Ok(match step {
+        StepDto::Quarter => StepChoice::Quarter,
+        StepDto::Eighth => StepChoice::Eighth,
+        StepDto::EighthTriplet => StepChoice::EighthTriplet,
+        StepDto::Sixteenth => StepChoice::Sixteenth,
+        StepDto::Tuplet { strokes, beats } => {
+            if !TUPLET_RANGE.contains(&strokes) || !TUPLET_RANGE.contains(&beats) {
+                return Err(format!(
+                    "tuplet numbers must be between {} and {}",
+                    TUPLET_RANGE.start(),
+                    TUPLET_RANGE.end()
+                ));
+            }
+            StepChoice::Tuplet { strokes, beats }
+        }
+    })
+}
+
+/// Checks one track from the file and builds the model row for it.
+fn row_from_dto(dto: &TrackDto) -> Result<TrackRow, String> {
+    let cell: Cell = dto.cell.parse().map_err(|error| format!("{error}"))?;
+    if cell.len().get() > MAX_CELL_LEN {
+        return Err(format!("the cell has more than {MAX_CELL_LEN} steps"));
+    }
+    if let Some(bpm) = dto.own_bpm
+        && !BPM_RANGE.contains(&bpm)
+    {
+        return Err(format!(
+            "own tempo {bpm} is not between {} and {} BPM",
+            BPM_RANGE.start(),
+            BPM_RANGE.end()
+        ));
+    }
+    let step = step_choice(dto.step)?;
+    // The text was parsed above, so this builds the row the same way the editor does.
+    let mut row = TrackRow::from_notation(dto.instrument.into(), &cell.to_string(), step)
+        .ok_or("the cell could not be read")?;
+    row.own_bpm = dto.own_bpm;
+    Ok(row)
+}
+
+/// Writes `model` as pretty-printed JSON that ends with a newline.
+///
+/// # Errors
+///
+/// Returns [`StorageError::Json`] if serialisation fails, which plain data
+/// like this does not do in practice.
+pub fn to_json(model: &Model) -> Result<String, StorageError> {
+    let file = FileDto {
+        version: FORMAT_VERSION,
+        bpm: model.bpm,
+        tracks: model
+            .rows
+            .iter()
+            .map(|row| TrackDto {
+                instrument: row.instrument.into(),
+                // The cell, not the text field, which may hold unfinished typing.
+                cell: row.cell.to_string(),
+                step: row.step.into(),
+                own_bpm: row.own_bpm,
+            })
+            .collect(),
+    };
+    let mut text = serde_json::to_string_pretty(&file)?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// Reads a model from JSON text and checks it completely.
+///
+/// # Errors
+///
+/// Returns [`StorageError::Json`] for text that is not a pattern file,
+/// [`StorageError::UnsupportedVersion`] for a version other than 1, and
+/// [`StorageError::Invalid`] (naming the track, counted from 1) for a tempo,
+/// track count, cell or tuplet that is out of range.
+pub fn from_json(text: &str) -> Result<Model, StorageError> {
+    /// Just the version, so a newer file is reported as such instead of as unknown fields.
+    #[derive(Deserialize)]
+    struct Probe {
+        version: u32,
+    }
+    let probe: Probe = serde_json::from_str(text)?;
+    if probe.version != FORMAT_VERSION {
+        return Err(StorageError::UnsupportedVersion(probe.version));
+    }
+    let file: FileDto = serde_json::from_str(text)?;
+    if !BPM_RANGE.contains(&file.bpm) {
+        return Err(StorageError::Invalid(format!(
+            "tempo {} is not between {} and {} BPM",
+            file.bpm,
+            BPM_RANGE.start(),
+            BPM_RANGE.end()
+        )));
+    }
+    if file.tracks.len() > MAX_TRACKS {
+        return Err(StorageError::Invalid(format!(
+            "there are more than {MAX_TRACKS} tracks"
+        )));
+    }
+    let rows = file
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(index, dto)| {
+            row_from_dto(dto)
+                .map_err(|problem| StorageError::Invalid(format!("track {}: {problem}", index + 1)))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Model {
+        rows,
+        bpm: file.bpm,
+    })
+}
+
+/// Saves `model` to the file at `path`, replacing it if it exists.
+///
+/// # Errors
+///
+/// Returns [`StorageError::Io`] if the file cannot be written, or any error of [`to_json`].
+pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
+    std::fs::write(path, to_json(model)?)?;
+    Ok(())
+}
+
+/// Loads a model from the file at `path`.
+///
+/// # Errors
+///
+/// Returns [`StorageError::Io`] if the file cannot be read, or any error of [`from_json`].
+pub fn load(path: &Path) -> Result<Model, StorageError> {
+    from_json(&std::fs::read_to_string(path)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+    use std::io::ErrorKind;
+
+    /// A one-track file with `track` as the track's JSON and `bpm` as the master tempo.
+    fn file_with(bpm: u32, track: &str) -> String {
+        format!(r#"{{ "version": 1, "bpm": {bpm}, "tracks": [ {track} ] }}"#)
+    }
+
+    /// A track line that is valid except for the pieces passed in.
+    fn track(cell: &str, step: &str, own_bpm: &str) -> String {
+        format!(
+            r#"{{ "instrument": "kick", "cell": "{cell}", "step": {step}, "own_bpm": {own_bpm} }}"#
+        )
+    }
+
+    /// The message of the `Invalid` error that loading `text` gives.
+    fn invalid_message(text: &str) -> Result<String, Box<dyn Error>> {
+        match from_json(text) {
+            Err(StorageError::Invalid(message)) => Ok(message),
+            other => Err(format!("expected an Invalid error, got {other:?}").into()),
+        }
+    }
+
+    fn tuplet_model() -> Result<Model, Box<dyn Error>> {
+        let kick = TrackRow::from_notation(Instrument::Kick, "X...", StepChoice::Sixteenth)
+            .ok_or("bad notation")?;
+        let mut bell = TrackRow::from_notation(
+            Instrument::RideBell,
+            "X.xx.",
+            StepChoice::Tuplet {
+                strokes: 5,
+                beats: 4,
+            },
+        )
+        .ok_or("bad notation")?;
+        bell.own_bpm = Some(133);
+        Ok(Model {
+            rows: vec![kick, bell],
+            bpm: 90,
+        })
+    }
+
+    #[test]
+    fn the_default_model_round_trips() -> Result<(), Box<dyn Error>> {
+        let model = Model::default();
+        assert_eq!(from_json(&to_json(&model)?)?, model);
+        Ok(())
+    }
+
+    #[test]
+    fn a_tuplet_row_with_its_own_tempo_round_trips() -> Result<(), Box<dyn Error>> {
+        let model = tuplet_model()?;
+        assert_eq!(from_json(&to_json(&model)?)?, model);
+        Ok(())
+    }
+
+    #[test]
+    fn the_file_format_is_pinned() -> Result<(), Box<dyn Error>> {
+        let expected = r#"{
+  "version": 1,
+  "bpm": 90,
+  "tracks": [
+    {
+      "instrument": "kick",
+      "cell": "X...",
+      "step": "sixteenth",
+      "own_bpm": null
+    },
+    {
+      "instrument": "ride_bell",
+      "cell": "X.xx.",
+      "step": {
+        "tuplet": {
+          "strokes": 5,
+          "beats": 4
+        }
+      },
+      "own_bpm": 133
+    }
+  ]
+}
+"#;
+        assert_eq!(to_json(&tuplet_model()?)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn every_instrument_and_step_name_loads() -> Result<(), Box<dyn Error>> {
+        let names = ["kick", "snare", "hi_hat", "ride", "ride_bell"];
+        let steps = ["quarter", "eighth", "eighth_triplet", "sixteenth"];
+        for (name, step) in names.iter().zip(steps.iter().cycle()) {
+            let text = file_with(
+                100,
+                &format!(
+                    r#"{{ "instrument": "{name}", "cell": "X", "step": "{step}", "own_bpm": null }}"#
+                ),
+            );
+            from_json(&text)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_own_bpm_means_none() -> Result<(), Box<dyn Error>> {
+        let text = file_with(
+            100,
+            r#"{ "instrument": "snare", "cell": "X.", "step": "eighth" }"#,
+        );
+        let model = from_json(&text)?;
+        assert_eq!(model.rows.first().ok_or("no row")?.own_bpm, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_loaded_row_is_consistent() -> Result<(), Box<dyn Error>> {
+        let model = from_json(&file_with(100, &track("X.x", r#""eighth""#, "null")))?;
+        let row = model.rows.first().ok_or("no row")?;
+        assert_eq!(row.notation, "X.x");
+        assert_eq!(row.notation_error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unknown_version_is_refused() {
+        let text = r#"{ "version": 2, "something": "new" }"#;
+        assert!(matches!(
+            from_json(text),
+            Err(StorageError::UnsupportedVersion(2))
+        ));
+    }
+
+    #[test]
+    fn a_tempo_out_of_range_is_refused() -> Result<(), Box<dyn Error>> {
+        let message = invalid_message(&file_with(401, &track("X", r#""eighth""#, "null")))?;
+        assert!(message.contains("401"), "{message}");
+        let message = invalid_message(&file_with(19, &track("X", r#""eighth""#, "null")))?;
+        assert!(message.contains("19"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_own_tempo_out_of_range_names_the_track() -> Result<(), Box<dyn Error>> {
+        let text = format!(
+            r#"{{ "version": 1, "bpm": 100, "tracks": [ {}, {} ] }}"#,
+            track("X", r#""eighth""#, "null"),
+            track("X", r#""eighth""#, "500"),
+        );
+        let message = invalid_message(&text)?;
+        assert!(message.starts_with("track 2:"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn too_many_tracks_are_refused() -> Result<(), Box<dyn Error>> {
+        let one = track("X", r#""eighth""#, "null");
+        let tracks = vec![one; MAX_TRACKS + 1].join(",");
+        let message = invalid_message(&file_with(100, &tracks))?;
+        assert!(message.contains("more than"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_cell_that_is_too_long_is_refused() -> Result<(), Box<dyn Error>> {
+        let long = "X".repeat(MAX_CELL_LEN + 1);
+        let message = invalid_message(&file_with(100, &track(&long, r#""eighth""#, "null")))?;
+        assert!(message.starts_with("track 1:"), "{message}");
+        // The longest allowed cell still loads.
+        let longest = "X".repeat(MAX_CELL_LEN);
+        from_json(&file_with(100, &track(&longest, r#""eighth""#, "null")))?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_unreadable_cell_is_refused() -> Result<(), Box<dyn Error>> {
+        for cell in ["", "X?x"] {
+            let message = invalid_message(&file_with(100, &track(cell, r#""eighth""#, "null")))?;
+            assert!(message.starts_with("track 1:"), "{message}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tuplet_numbers_out_of_range_are_refused() -> Result<(), Box<dyn Error>> {
+        for step in [
+            r#"{ "tuplet": { "strokes": 0, "beats": 4 } }"#,
+            r#"{ "tuplet": { "strokes": 5, "beats": 33 } }"#,
+        ] {
+            let message = invalid_message(&file_with(100, &track("X", step, "null")))?;
+            assert!(message.starts_with("track 1:"), "{message}");
+            assert!(message.contains("tuplet"), "{message}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_fields_and_malformed_json_are_refused() {
+        let extra = file_with(
+            100,
+            r#"{ "instrument": "kick", "cell": "X", "step": "eighth", "volume": 3 }"#,
+        );
+        assert!(matches!(from_json(&extra), Err(StorageError::Json(_))));
+        assert!(matches!(
+            from_json("{ not json"),
+            Err(StorageError::Json(_))
+        ));
+        let unknown_name = file_with(100, &track("X", r#""thirtysecond""#, "null"));
+        assert!(matches!(
+            from_json(&unknown_name),
+            Err(StorageError::Json(_))
+        ));
+    }
+
+    #[test]
+    fn save_then_load_through_a_directory() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("pattern.json");
+        let model = tuplet_model()?;
+        save(&path, &model)?;
+        assert_eq!(load(&path)?, model);
+        Ok(())
+    }
+
+    #[test]
+    fn loading_a_missing_file_is_an_io_error() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        match load(&directory.path().join("missing.json")) {
+            Err(StorageError::Io(error)) => assert_eq!(error.kind(), ErrorKind::NotFound),
+            other => return Err(format!("expected an Io error, got {other:?}").into()),
+        }
+        Ok(())
+    }
+}

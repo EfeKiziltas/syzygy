@@ -2,6 +2,7 @@
 
 mod app;
 mod model;
+mod storage;
 mod ui;
 
 use app::DrumApp;

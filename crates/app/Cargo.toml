@@ -13,7 +13,13 @@ workspace = true
 [dependencies]
 drumapp-audio.workspace = true
 drumapp-engine.workspace = true
+drumapp-export.workspace = true
 eframe.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 egui_kittest.workspace = true
+tempfile.workspace = true

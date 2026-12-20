@@ -39,7 +39,38 @@ enum RowEdit {
     Remove,
 }
 
-/// Draws the top bar and returns `true` if the Play/Stop button was clicked.
+/// A file button in the top bar that was clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileAction {
+    /// "Open…": load a pattern file.
+    Open,
+    /// "Save as…": write the pattern to a file.
+    Save,
+    /// "Export MIDI…": write a Standard MIDI File.
+    ExportMidi,
+    /// "Export WAV…": write a WAV file.
+    ExportWav,
+}
+
+/// The result of the last file action, shown next to the file buttons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// What happened, in a sentence.
+    pub text: String,
+    /// Whether it failed, which draws the text in the warning colour.
+    pub is_error: bool,
+}
+
+/// What the user did in the top bar during one frame.
+#[derive(Debug, Default)]
+pub struct TopBarOutput {
+    /// The Play/Stop button was clicked.
+    pub play_clicked: bool,
+    /// A file button was clicked.
+    pub file_action: Option<FileAction>,
+}
+
+/// Draws the top bar and reports what was clicked.
 ///
 /// `beat` is the playback position while playing, `None` otherwise.
 pub fn top_bar(
@@ -48,10 +79,11 @@ pub fn top_bar(
     beat: Option<f64>,
     realignment: &str,
     audio_error: Option<&str>,
-) -> bool {
+    status: Option<&Status>,
+) -> TopBarOutput {
     egui::Panel::top("top_bar")
         .show(ui, |ui| {
-            let clicked = ui
+            let play_clicked = ui
                 .horizontal(|ui| {
                     let label = if beat.is_some() { "Stop" } else { "Play" };
                     let clicked = ui.button(label).clicked();
@@ -67,15 +99,46 @@ pub fn top_bar(
                     clicked
                 })
                 .inner;
+            let file_action = file_bar(ui, status);
             if let Some(error) = audio_error {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     format!("No sound: {error}. You can still edit patterns."),
                 );
             }
-            clicked
+            TopBarOutput {
+                play_clicked,
+                file_action,
+            }
         })
         .inner
+}
+
+/// The line of file buttons with the status of the last action after them.
+fn file_bar(ui: &mut egui::Ui, status: Option<&Status>) -> Option<FileAction> {
+    ui.horizontal(|ui| {
+        let mut action = None;
+        for (label, file_action) in [
+            ("Open…", FileAction::Open),
+            ("Save as…", FileAction::Save),
+            ("Export MIDI…", FileAction::ExportMidi),
+            ("Export WAV…", FileAction::ExportWav),
+        ] {
+            if ui.button(label).clicked() {
+                action = Some(file_action);
+            }
+        }
+        if let Some(status) = status {
+            ui.separator();
+            if status.is_error {
+                ui.colored_label(ui.visuals().warn_fg_color, &status.text);
+            } else {
+                ui.label(&status.text);
+            }
+        }
+        action
+    })
+    .inner
 }
 
 /// Draws one row per track plus the "Add track" button.
