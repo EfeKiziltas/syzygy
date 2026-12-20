@@ -1,6 +1,7 @@
 //! Reading and writing the files the user (or a pattern file) points at.
 //!
-//! Writing is done in one piece: [`write_atomically`] never leaves a half-written file behind.
+//! Writing is done in one piece: [`write_atomically`] and
+//! [`write_atomically_with`] never leave a half-written file behind.
 //!
 //! A path can name anything: a huge file, a device such as `/dev/zero` that
 //! never ends, or a named pipe that blocks the reader forever. Reading such a
@@ -8,7 +9,7 @@
 //! every read in the app goes through [`read_limited`].
 
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 
 use thiserror::Error;
@@ -95,6 +96,25 @@ pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
 /// The error of the system when the temporary file cannot be written or moved,
 /// or `InvalidInput` when `path` has no file name.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomically_with(path, |writer| writer.write_all(bytes))
+}
+
+/// Like [`write_atomically`], for contents that are made as they are written.
+///
+/// `write` gets a buffered writer on the temporary file and writes the whole
+/// of the new contents to it, a little at a time, so a long file never has to
+/// be in memory. When it returns `Ok`, the buffer is flushed (a failure here
+/// is reported like any other) and the file is moved over `path`; when it
+/// returns an error, nothing is moved and the temporary file is removed.
+///
+/// # Errors
+///
+/// What `write` returns, or the error of the system when the temporary file
+/// cannot be made, flushed or moved, or `InvalidInput` when `path` has no file name.
+pub fn write_atomically_with(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let name = path.file_name().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -105,7 +125,13 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     temporary_name.push(name);
     temporary_name.push(".syzygy-tmp");
     let temporary = path.with_file_name(temporary_name);
-    let written = fs::write(&temporary, bytes).and_then(|()| fs::rename(&temporary, path));
+    let written = File::create(&temporary)
+        .map(BufWriter::new)
+        .and_then(|mut writer| {
+            write(&mut writer)?;
+            writer.flush()
+        })
+        .and_then(|()| fs::rename(&temporary, path));
     if written.is_err() {
         // Nothing to do if even the clean-up fails; the original error is the one to report.
         let _ = fs::remove_file(&temporary);
@@ -197,6 +223,46 @@ mod tests {
             .err()
             .ok_or("it was written")?;
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        Ok(())
+    }
+
+    #[test]
+    fn contents_written_piece_by_piece_replace_the_file_whole() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("out.bin");
+        fs::write(&path, b"old")?;
+        let result = write_atomically_with(&path, |writer| {
+            writer.write_all(b"ne")?;
+            writer.write_all(b"w")
+        });
+        assert!(result.is_ok());
+        assert_eq!(fs::read(&path)?, b"new");
+        assert_eq!(
+            names(directory.path())?,
+            [std::ffi::OsString::from("out.bin")]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_writer_that_gives_up_leaves_the_old_file_and_no_temporary_one()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("out.bin");
+        fs::write(&path, b"old")?;
+        let result = write_atomically_with(&path, |writer| {
+            writer.write_all(b"half of the new file")?;
+            Err(std::io::Error::other("gave up"))
+        });
+        assert_eq!(
+            result.err().map(|error| error.to_string()).as_deref(),
+            Some("gave up")
+        );
+        assert_eq!(fs::read(&path)?, b"old");
+        assert_eq!(
+            names(directory.path())?,
+            [std::ffi::OsString::from("out.bin")]
+        );
         Ok(())
     }
 

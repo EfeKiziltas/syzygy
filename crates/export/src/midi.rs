@@ -1,6 +1,8 @@
+use std::io::Write;
+
 use midly::num::{u7, u15, u24, u28};
 use midly::{
-    Format, Header, MetaMessage, MidiMessage, Smf, Timing, Track as MidiTrack, TrackEvent,
+    Format, Header, MetaMessage, MidiMessage, Timing, Track as MidiTrack, TrackEvent,
     TrackEventKind,
 };
 use syzygy_engine::{Beats, Event, Instrument, Pattern, Step, Tempo, lcm};
@@ -140,9 +142,10 @@ fn delta(from: u32, to: u32) -> Result<u28, ExportError> {
 }
 
 /// The notes of one pattern track: every stroke with its note-off.
+///
+/// `strokes` are the events of that track alone.
 fn track_notes(
     strokes: &[Event],
-    track_index: usize,
     step_beats: Beats,
     ticks_per_beat: u16,
 ) -> Result<Vec<Note>, ExportError> {
@@ -150,7 +153,7 @@ fn track_notes(
         .ok_or(ExportError::TooLong)?
         .max(1);
     let mut hits = Vec::new();
-    for event in strokes.iter().filter(|event| event.track == track_index) {
+    for event in strokes {
         let tick = tick_at(event.time, ticks_per_beat).ok_or(ExportError::TooLong)?;
         hits.push((tick, event));
     }
@@ -187,15 +190,39 @@ fn track_notes(
 /// Track and master volume and equalizer are not part of a MIDI file; only
 /// the WAV export applies them.
 ///
+/// The file is built in memory. To write a file use [`write_midi`], which
+/// needs room for one track at a time rather than the whole file.
+///
+/// # Errors
+///
+/// The same as [`write_midi`].
+pub fn midi_bytes(pattern: &Pattern, tempo: Tempo, span: Beats) -> Result<Vec<u8>, ExportError> {
+    let mut bytes = Vec::new();
+    write_midi(&mut bytes, pattern, tempo, span)?;
+    Ok(bytes)
+}
+
+/// [`midi_bytes`], written to `out` one MIDI track at a time.
+///
+/// Only the strokes and notes of one track exist at any moment, so a dense
+/// pattern does not need memory for every track at once. The bytes are exactly
+/// those of [`midi_bytes`]. A buffered writer is a good choice for `out`.
+///
 /// # Errors
 ///
 /// Returns [`ExportError::EmptyPattern`] when the pattern has no tracks,
 /// [`ExportError::TooLong`] when a time does not fit in MIDI's 28-bit ticks,
 /// [`ExportError::TooLong`] as well when the span holds more than
-/// [`MAX_MIDI_STROKES`] strokes (checked before any note is built), and
-/// [`ExportError::Midi`] if the file cannot be written.
-pub fn midi_bytes(pattern: &Pattern, tempo: Tempo, span: Beats) -> Result<Vec<u8>, ExportError> {
-    midi_bytes_limited(pattern, tempo, span, MAX_MIDI_STROKES)
+/// [`MAX_MIDI_STROKES`] strokes (checked before anything is written), and
+/// [`ExportError::Midi`] if `out` cannot be written. After an error `out` may
+/// hold part of a file.
+pub fn write_midi(
+    out: impl Write,
+    pattern: &Pattern,
+    tempo: Tempo,
+    span: Beats,
+) -> Result<(), ExportError> {
+    write_midi_limited(out, pattern, tempo, span, MAX_MIDI_STROKES)
 }
 
 /// Whether the first `span` beats of `pattern` hold more than `limit` strokes.
@@ -225,13 +252,17 @@ fn has_more_strokes_than(pattern: &Pattern, span: Beats, limit: usize) -> bool {
     false
 }
 
-/// [`midi_bytes`] with the stroke limit as a parameter, so a test can use a small one.
-fn midi_bytes_limited(
+/// The length of the header chunk of a Standard MIDI File, in bytes.
+const HEADER_BYTES: usize = 14;
+
+/// [`write_midi`] with the stroke limit as a parameter, so a test can use a small one.
+fn write_midi_limited(
+    mut out: impl Write,
     pattern: &Pattern,
     tempo: Tempo,
     span: Beats,
     max_strokes: usize,
-) -> Result<Vec<u8>, ExportError> {
+) -> Result<(), ExportError> {
     if pattern.tracks.is_empty() {
         return Err(ExportError::EmptyPattern);
     }
@@ -241,7 +272,14 @@ fn midi_bytes_limited(
     let resolution = ticks_per_beat(pattern);
     let end_tick = tick_at(span, resolution).ok_or(ExportError::TooLong)?;
     let timing = Timing::Metrical(u15::try_from(resolution).ok_or(ExportError::TooLong)?);
-    let mut smf = Smf::new(Header::new(Format::Parallel, timing));
+    let header = Header::new(Format::Parallel, timing);
+
+    // The header chunk: "MThd", its length (6), the format (1: parallel
+    // tracks), the number of tracks and the ticks per beat.
+    let tracks = u16::try_from(pattern.tracks.len() + 1).map_err(|_| ExportError::TooLong)?;
+    out.write_all(b"MThd\0\0\0\x06\0\x01")?;
+    out.write_all(&tracks.to_be_bytes())?;
+    out.write_all(&resolution.to_be_bytes())?;
 
     // Microseconds per quarter note, rounded. At 20 to 400 bpm it fits in 24 bits.
     let bpm = u32::from(tempo.bpm());
@@ -256,26 +294,47 @@ fn midi_bytes_limited(
             kind: TrackEventKind::Meta(MetaMessage::TimeSignature(4, 2, 24, 8)),
         },
     ];
-    smf.tracks.push(with_deltas(&[], end_tick, conductor)?);
-
-    let strokes = pattern.events(Beats::from_integer(0), span);
-    for (index, track) in pattern.tracks.iter().enumerate() {
+    let mut chunk = Vec::new();
+    let events = with_deltas(&[], end_tick, conductor)?;
+    write_track(&mut out, header, &events, &mut chunk)?;
+    for track in &pattern.tracks {
+        // The strokes of this track alone: the same ones, in the same order,
+        // as in the events of the whole pattern.
+        let alone = Pattern {
+            tracks: vec![track.clone()],
+        };
+        let strokes = alone.events(Beats::from_integer(0), span);
         let name = vec![TrackEvent {
             delta: u28::new(0),
             kind: TrackEventKind::Meta(MetaMessage::TrackName(track.instrument.name().as_bytes())),
         }];
-        let notes = track_notes(&strokes, index, track.step.beats(), resolution)?;
-        smf.tracks.push(with_deltas(&notes, end_tick, name)?);
+        let notes = track_notes(&strokes, track.step.beats(), resolution)?;
+        let events = with_deltas(&notes, end_tick, name)?;
+        write_track(&mut out, header, &events, &mut chunk)?;
     }
+    Ok(())
+}
 
-    let mut bytes = Vec::new();
-    smf.write_std(&mut bytes)?;
-    Ok(bytes)
+/// Writes one MIDI track as a chunk of the file.
+///
+/// `midly` writes a whole file, so the track goes through a file of its own
+/// (in `scratch`, which is reused) whose header is left off.
+fn write_track(
+    out: &mut impl Write,
+    header: Header,
+    events: &[TrackEvent<'_>],
+    scratch: &mut Vec<u8>,
+) -> Result<(), ExportError> {
+    scratch.clear();
+    midly::write_std(&header, [events], &mut *scratch)?;
+    out.write_all(scratch.get(HEADER_BYTES..).unwrap_or_default())?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use midly::Smf;
     use proptest::prelude::TestCaseError;
     use std::error::Error;
     use syzygy_engine::{StepDuration, Track};
@@ -302,6 +361,102 @@ mod tests {
 
     fn tempo(bpm: u16) -> Result<Tempo, Box<dyn Error>> {
         Ok(Tempo::new(bpm)?)
+    }
+
+    /// [`midi_bytes`] with a stroke limit of the test's choosing.
+    fn midi_bytes_limited(
+        pattern: &Pattern,
+        tempo: Tempo,
+        span: Beats,
+        max_strokes: usize,
+    ) -> Result<Vec<u8>, ExportError> {
+        let mut bytes = Vec::new();
+        write_midi_limited(&mut bytes, pattern, tempo, span, max_strokes)?;
+        Ok(bytes)
+    }
+
+    /// The file the way it was built before the writer went track by track:
+    /// every track as a list of events in one `Smf`, written in a piece, with
+    /// the strokes of all tracks found at once.
+    fn whole_file_bytes(
+        pattern: &Pattern,
+        tempo: Tempo,
+        span: Beats,
+    ) -> Result<Vec<u8>, Box<dyn Error>> {
+        let resolution = ticks_per_beat(pattern);
+        let end_tick = tick_at(span, resolution).ok_or("ticks")?;
+        let timing = Timing::Metrical(u15::try_from(resolution).ok_or("resolution")?);
+        let mut smf = Smf::new(Header::new(Format::Parallel, timing));
+        let bpm = u32::from(tempo.bpm());
+        let micros = (60_000_000 + bpm / 2) / bpm;
+        let conductor = vec![
+            TrackEvent {
+                delta: u28::new(0),
+                kind: TrackEventKind::Meta(MetaMessage::Tempo(u24::new(micros))),
+            },
+            TrackEvent {
+                delta: u28::new(0),
+                kind: TrackEventKind::Meta(MetaMessage::TimeSignature(4, 2, 24, 8)),
+            },
+        ];
+        smf.tracks.push(with_deltas(&[], end_tick, conductor)?);
+        let strokes = pattern.events(Beats::from_integer(0), span);
+        for (index, track) in pattern.tracks.iter().enumerate() {
+            let name = vec![TrackEvent {
+                delta: u28::new(0),
+                kind: TrackEventKind::Meta(MetaMessage::TrackName(
+                    track.instrument.name().as_bytes(),
+                )),
+            }];
+            let of_track: Vec<Event> = strokes
+                .iter()
+                .filter(|event| event.track == index)
+                .copied()
+                .collect();
+            let notes = track_notes(&of_track, track.step.beats(), resolution)?;
+            smf.tracks.push(with_deltas(&notes, end_tick, name)?);
+        }
+        let mut bytes = Vec::new();
+        smf.write_std(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    #[test]
+    fn writing_track_by_track_gives_the_very_same_bytes_as_writing_the_whole_file() -> TestResult {
+        let patterns = [
+            kick("X.xg", StepDuration::SIXTEENTH)?,
+            Pattern {
+                tracks: vec![
+                    track(Instrument::Kick, "Xxg.", StepDuration::SIXTEENTH)?,
+                    track(Instrument::Snare, "..Xg.x..", StepDuration::EIGHTH)?,
+                    track(Instrument::HiHat, "xgx", StepDuration::EIGHTH_TRIPLET)?,
+                    track(Instrument::RideBell, "Xx.gx", StepDuration::tuplet(5, 4)?)?,
+                    track(Instrument::Ride, "x", StepDuration::new(1, 256)?)?,
+                ],
+            },
+            // Strokes that share a rounded tick and a resolution that is not exact.
+            kick("X", step(1, 40_000)?)?,
+        ];
+        for pattern in patterns {
+            for (bpm, span) in [(120, Beats::from_integer(4)), (73, Beats::new(7, 3))] {
+                let streamed = midi_bytes(&pattern, tempo(bpm)?, span)?;
+                let whole = whole_file_bytes(&pattern, tempo(bpm)?, span)?;
+                assert_eq!(streamed, whole);
+                // And midly reads the same events back from both.
+                assert_eq!(Smf::parse(&streamed)?.tracks, Smf::parse(&whole)?.tracks);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_writer_that_fails_gives_a_midi_error() -> TestResult {
+        // Room for four bytes: the header does not fit.
+        let mut full = [0_u8; 4];
+        let pattern = kick("X...", StepDuration::SIXTEENTH)?;
+        let result = write_midi(&mut full[..], &pattern, tempo(120)?, Beats::from_integer(4));
+        assert!(matches!(result, Err(ExportError::Midi(_))));
+        Ok(())
     }
 
     /// One note event of a parsed file: absolute tick, key, velocity (0 for off), channel.

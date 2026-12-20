@@ -16,7 +16,7 @@ pub const MAX_SOURCE_SAMPLE_RATE: u32 = 768_000;
 /// Every decoded sample is multiplied by this.
 ///
 /// The built-in sounds peak at 0.45, so a recording that peaks near full scale
-/// gets about the same headroom and two loud strokes together do not clip.
+/// gets about the same headroom as they do.
 const GAIN: f32 = 0.5;
 
 /// A cut-off sound fades out over `1 / FADE_DIVISOR` of a second, so the cut does not click.

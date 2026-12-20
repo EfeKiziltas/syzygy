@@ -42,13 +42,30 @@ const RATE: u32 = 48_000;
 /// Changed from `0x508a_054f_b141_e3a1` when the scene got its fifth track
 /// (a 64th-note ride with a long sound): the old scene never filled the 32
 /// voices, so it never stole one, as `the_scene_really_steals_voices` shows.
-const DRY_HASH: u64 = 0xa2d3_dd87_4605_3e18;
+///
+/// Changed again, from `0xa2d3_dd87_4605_3e18`, when the audio fixes after
+/// 0.2.0 went in:
+///
+/// - the sequencer no longer clips its mix at full scale (the scene passes it,
+///   see `the_scene_goes_past_full_scale_without_being_clipped`);
+/// - there are 64 voices and the one that is stolen is the oldest of the track
+///   with the most (the scene's ride is now a 256th-note track with a longer
+///   sound, so that it still fills the pool and steals);
+/// - nothing else: `without_stealing_or_overshoot_the_mix_is_exactly_the_sum_of_its_strokes`
+///   shows the output is untouched where none of that applies.
+const DRY_HASH: u64 = 0x70d9_466f_12b3_6880;
 
 /// The hash of the whole chain (sequencer and equalizer) in the reference
 /// scene, from Apple silicon macOS. Only change it on purpose, and say why.
 ///
-/// Changed from `0xf141_5c52_6b85_3b10` together with [`DRY_HASH`].
-const GOLDEN_HASH: u64 = 0x1421_f111_1aef_eca4;
+/// Changed from `0xf141_5c52_6b85_3b10` together with [`DRY_HASH`], and again
+/// from `0x1421_f111_1aef_eca4` for the reasons given there, plus two in the
+/// equalizer: it no longer clips its output, and it sets a filter memory below
+/// 1e-20 to exactly 0 (which the `f64` reference of
+/// `the_equalizer_matches_a_reference_within_tolerance` shows changes nothing
+/// audible).
+#[cfg(target_os = "macos")]
+const GOLDEN_HASH: u64 = 0x746f_a230_1c9e_75cd;
 
 /// FNV-1a over the bit patterns of the samples (64-bit variant).
 fn fnv1a(hash: &mut u64, samples: &[f32]) {
@@ -87,16 +104,17 @@ fn track(instrument: Instrument, cell: &str, step: StepDuration) -> Result<Track
 
 /// The tracks of the opening pattern, with all three dynamics and a 5-over-4 tuplet.
 ///
-/// The last one plays a 64th note every few hundred samples, with a sound
-/// that lasts for dozens of them, so it alone fills the sequencer's 32 voices
-/// and the other tracks' strokes take voices from it and from each other.
+/// The last one plays a 256th note (the shortest step there is) every few
+/// hundred samples, with a sound that lasts for dozens of them, so it alone
+/// fills the sequencer's 64 voices and its own strokes, and those of the other
+/// tracks, take voices from it.
 fn first_tracks() -> Result<Vec<Track>, Box<dyn Error>> {
     Ok(vec![
         track(Instrument::Kick, "X.xg", StepDuration::SIXTEENTH)?,
         track(Instrument::Snare, "..Xg.x..", StepDuration::EIGHTH)?,
         track(Instrument::HiHat, "xgx", StepDuration::EIGHTH_TRIPLET)?,
         track(Instrument::RideBell, "Xx.gx", StepDuration::tuplet(5, 4)?)?,
-        track(Instrument::Ride, "xgxX", StepDuration::new(1, 64)?)?,
+        track(Instrument::Ride, "xgxX", StepDuration::new(1, 256)?)?,
     ])
 }
 
@@ -160,7 +178,7 @@ fn sounds() -> [Sound; 5] {
         test_sound(14_000, 17),
         test_sound(6_000, 53),
         test_sound(20_000, 7),
-        test_sound(11_000, 41),
+        test_sound(22_000, 41),
     ]
 }
 
@@ -345,7 +363,7 @@ fn through_the_reference(scene: &Scene) -> Vec<f64> {
                     .iter_mut()
                     .fold(f64::from(sample), |value, band| band.tick(value))
             };
-            out.push(filtered.clamp(-1.0, 1.0));
+            out.push(filtered);
         }
         start += length;
     }
@@ -403,6 +421,32 @@ fn the_reference_scene_renders_to_the_pinned_hash() -> TestResult {
     Ok(())
 }
 
+/// Why the hashes changed from the 0.2.0 ones, part one: the sequencer no
+/// longer clips its mix at full scale, because the master volume and the
+/// limiter come after it. The scene has stretches where the strokes add up
+/// beyond 1.0, which the old output had cut off.
+#[test]
+fn the_scene_goes_past_full_scale_without_being_clipped() -> TestResult {
+    let scene = render_scene()?;
+    let peak = scene.dry.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+    assert!(peak > 1.0, "peak {peak}");
+    assert!(scene.dry.iter().all(|s| s.is_finite()));
+    Ok(())
+}
+
+/// Part two: where nothing is stolen and nothing passes full scale, the new
+/// sequencer is the same as before. Mix and sum of strokes agree to rounding
+/// for sounds that never overlap too much (the same check as in
+/// `the_scene_really_steals_voices`), whatever the pool size. And the denser
+/// scene still steals, now from a pool of 64 and by the new rule.
+#[test]
+fn without_stealing_or_overshoot_the_mix_is_exactly_the_sum_of_its_strokes() -> TestResult {
+    let short: Vec<Sound> = sounds().iter().map(|sound| quiet(sound, 300)).collect();
+    let rounding = worst_difference_from_the_sum_of_strokes(&short)?;
+    assert!(rounding < 1e-6, "rounding alone differs by {rounding}");
+    Ok(())
+}
+
 #[test]
 fn rendering_twice_gives_the_same_hash() -> TestResult {
     let hash = |scene: Scene| hash_of(&through_the_equalizer(&scene));
@@ -449,11 +493,11 @@ fn one_second(tracks: Vec<Track>, sounds: Vec<Sound>) -> Result<Vec<f32>, Box<dy
 ///
 /// Without stealing, the mix is exactly the sum of its strokes. Every stroke
 /// of every track is rendered in a sequencer of its own, where there are far
-/// fewer than 32 voices at any time and nothing is stolen, and those are
+/// fewer than 64 voices at any time and nothing is stolen, and those are
 /// added up. The two can then differ by rounding only; wherever a voice was
 /// stolen, the real mix lacks the rest of its sound. (The sounds are made
-/// quiet, so that the mix never reaches the limit that clips it, which would
-/// make the two differ as well.)
+/// quiet, so that the mix stays far from full scale; the sequencer no longer
+/// clips it in any case.)
 fn worst_difference_from_the_sum_of_strokes(sounds: &[Sound]) -> Result<f32, Box<dyn Error>> {
     let tracks = first_tracks()?;
     let used = sounds.get(..tracks.len()).ok_or("sounds")?;
@@ -484,7 +528,7 @@ fn quiet(sound: &Sound, length: usize) -> Sound {
 }
 
 /// The scene claims to steal voices, and once did not: its strokes never
-/// filled the 32 voices, so a change to what a stolen voice does left every
+/// filled the voices, so a change to what a stolen voice does left every
 /// hash as it was. This proves it does, through the public API only.
 #[test]
 fn the_scene_really_steals_voices() -> TestResult {

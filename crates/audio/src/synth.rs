@@ -5,8 +5,10 @@ use syzygy_engine::{Instrument, Step};
 /// How many built-in sounds every instrument has.
 pub const VARIANTS: usize = 3;
 
-/// The loudest sample of every synthesised sound. Well below 1.0 so that two
-/// accents landing together do not clip.
+/// The loudest sample of every synthesised sound. Below 1.0 to leave room for
+/// strokes that land together; where they still add up past full scale, the
+/// master volume can bring the level back down, and the limiter at the end of
+/// the chain catches whatever remains.
 const PEAK: f32 = 0.45;
 
 /// The name of one of an instrument's built-in sounds, such as "Deep" for a kick.

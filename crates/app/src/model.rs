@@ -450,6 +450,18 @@ impl Model {
         })
     }
 
+    /// The numbers of the tracks (from 0) whose notation text cannot be
+    /// understood, so that the track still plays its last valid cell.
+    #[must_use]
+    pub fn invalid_notation_rows(&self) -> Vec<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.notation_error.is_some())
+            .map(|(index, _)| index)
+            .collect()
+    }
+
     /// The pattern without the tracks that are not heard, for the MIDI export.
     #[must_use]
     pub fn audible_pattern(&self) -> Pattern {
@@ -572,8 +584,25 @@ impl Model {
 }
 
 /// How the pattern lines up again, in words, for the top bar.
+///
+/// This describes a pattern that started at beat 0 and was not changed in
+/// its timing since. After a tempo change while playing, use
+/// [`realignment_after_play_text`].
 #[must_use]
 pub fn realignment_text(pattern: &Pattern) -> String {
+    realignment(pattern, false)
+}
+
+/// How the pattern lines up again when it is not lined up now: a tempo changed
+/// while playing, so a track with its own tempo no longer sits where it would
+/// have from beat 0. The pattern realigns at its usual interval, but only from
+/// the next Play, which starts every track from beat 0 again.
+#[must_use]
+pub fn realignment_after_play_text(pattern: &Pattern) -> String {
+    realignment(pattern, true)
+}
+
+fn realignment(pattern: &Pattern, after_play: bool) -> String {
     if pattern.tracks.is_empty() {
         return "Add a track to begin".to_owned();
     }
@@ -582,6 +611,12 @@ pub fn realignment_text(pattern: &Pattern) -> String {
     };
     let beats = mixed_number(cycle);
     let bars = mixed_number(cycle / Beats::from_integer(4));
+    if after_play {
+        return format!(
+            "Realigns every {beats} {} after the next Play (tempo changed while playing)",
+            unit(cycle, "beat"),
+        );
+    }
     format!(
         "Realigns every {beats} {} ({bars} {} of 4/4)",
         unit(cycle, "beat"),
@@ -1184,6 +1219,33 @@ mod tests {
             pattern.tracks.first().map(|t| t.instrument),
             Some(Instrument::Kick)
         );
+    }
+
+    #[test]
+    fn after_a_tempo_change_the_realignment_waits_for_the_next_play() {
+        let pattern = Model::default().pattern();
+        let text = realignment_after_play_text(&pattern);
+        assert!(text.starts_with("Realigns every "), "{text}");
+        assert!(
+            text.ends_with(" beats after the next Play (tempo changed while playing)"),
+            "{text}"
+        );
+        // The cases that are not about alignment read as before.
+        assert_eq!(
+            realignment_after_play_text(&Pattern::default()),
+            realignment_text(&Pattern::default())
+        );
+    }
+
+    #[test]
+    fn the_tracks_with_invalid_notation_are_found() {
+        let mut model = Model::default();
+        assert_eq!(model.invalid_notation_rows(), Vec::<usize>::new());
+        model.set_notation(1, "X.q");
+        model.set_notation(3, "");
+        assert_eq!(model.invalid_notation_rows(), vec![1, 3]);
+        model.set_notation(1, "X...");
+        assert_eq!(model.invalid_notation_rows(), vec![3]);
     }
 
     fn text_for(tracks: &[(&str, StepChoice)]) -> String {

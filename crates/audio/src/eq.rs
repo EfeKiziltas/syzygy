@@ -25,6 +25,18 @@ const HIGH_HZ: f64 = 5_000.0;
 /// A corner frequency is kept below this share of the sample rate, so an odd
 /// sample rate cannot push a filter past Nyquist, where it becomes unstable.
 const MAX_CORNER_SHARE: f64 = 0.45;
+/// A filter memory smaller than this (in magnitude) is set to exactly 0.
+///
+/// It is checked after every [`FLUSH_EVERY`] samples rather than after each:
+/// that keeps the check out of the filter's inner loop, and the memory cannot
+/// fall far below the threshold in so short a time.
+///
+/// Left alone, a decaying filter keeps shrinking through the "subnormal"
+/// numbers, which are very slow to compute on some processors, and it never
+/// becomes 0. Far below anything audible, so flushing it changes no sound.
+const FLUSH_BELOW: f32 = 1.0e-20;
+/// How many samples are filtered between two flushes.
+const FLUSH_EVERY: usize = 64;
 
 /// How much each band boosts (positive) or cuts (negative), in decibels.
 ///
@@ -194,6 +206,16 @@ impl Biquad {
         }
     }
 
+    /// Sets a memory that has shrunk to next to nothing to exactly 0.
+    fn flush(&mut self) {
+        if self.z1.abs() < FLUSH_BELOW {
+            self.z1 = 0.0;
+        }
+        if self.z2.abs() < FLUSH_BELOW {
+            self.z2 = 0.0;
+        }
+    }
+
     /// Forgets the past, so the next sample starts from silence.
     const fn clear(&mut self) {
         self.z1 = 0.0;
@@ -271,21 +293,34 @@ impl Equalizer {
         self.settings
     }
 
+    /// Whether every filter memory is exactly 0, so that silence in gives
+    /// silence out and [`process`](Self::process) would only write zeros.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.bands
+            .iter()
+            .all(|band| band.z1 == 0.0 && band.z2 == 0.0)
+    }
+
     /// Equalizes `samples` in place.
     ///
     /// With flat settings this returns at once and the samples are untouched.
-    /// Otherwise the result is limited to `-1.0..=1.0`, because a boost can
-    /// exceed full scale.
+    /// Otherwise a boost can take the result beyond full scale; that is left
+    /// to the limiter at the end of the chain, so a later volume cut can
+    /// bring it back. A non-finite result never leaves: it becomes silence.
     pub fn process(&mut self, samples: &mut [f32]) {
         if self.settings.is_flat() {
             return;
         }
-        for sample in samples.iter_mut() {
-            let mut value = *sample;
-            for band in &mut self.bands {
-                value = band.tick(value);
+        for block in samples.chunks_mut(FLUSH_EVERY) {
+            for sample in block.iter_mut() {
+                let mut value = *sample;
+                for band in &mut self.bands {
+                    value = band.tick(value);
+                }
+                *sample = value;
             }
-            *sample = value.clamp(-1.0, 1.0);
+            self.bands.iter_mut().for_each(Biquad::flush);
         }
     }
 }
@@ -404,13 +439,48 @@ mod tests {
     }
 
     #[test]
-    fn boosts_are_limited_to_full_scale() {
+    fn boosts_are_not_clipped_so_the_master_volume_can_bring_them_back() {
         let mut eq = Equalizer::new(RATE);
         eq.set(EqSettings::new(12.0, 12.0, 12.0));
         let mut loud = sine(1_000.0, 1.0, RATE, RATE);
         eq.process(&mut loud);
-        assert!(loud.iter().all(|s| (-1.0..=1.0).contains(s)));
-        assert!(loud.iter().any(|s| s.abs() > 0.99));
+        assert!(loud.iter().all(|s| s.is_finite()));
+        // About 12 dB (a factor of four) above the input, far past full scale.
+        let peak = loud.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(peak > 2.0, "{peak}");
+    }
+
+    #[test]
+    fn a_ringing_filter_dies_down_to_exact_silence() {
+        for settings in [
+            EqSettings::new(4.0, -3.0, 5.0),
+            EqSettings::new(12.0, 12.0, 12.0),
+            EqSettings::new(-12.0, -12.0, -12.0),
+        ] {
+            let mut eq = Equalizer::new(RATE);
+            eq.set(settings);
+            let mut impulse = vec![0.0_f32; 10 * RATE as usize];
+            impulse[0] = 1.0;
+            eq.process(&mut impulse);
+            assert!(impulse.iter().any(|s| s.abs() > 0.1));
+            // Not one subnormal on the way, and exactly 0 from some point on.
+            assert!(impulse.iter().all(|s| !s.is_subnormal()));
+            let last = impulse.iter().rposition(|s| *s != 0.0);
+            assert!(
+                last.is_some_and(|last| last < 5 * RATE as usize),
+                "{last:?}"
+            );
+            assert!(eq.is_at_rest());
+        }
+    }
+
+    #[test]
+    fn a_filter_that_is_still_ringing_is_not_at_rest() {
+        let mut eq = Equalizer::new(RATE);
+        assert!(eq.is_at_rest());
+        eq.set(EqSettings::new(6.0, 0.0, 0.0));
+        eq.process(&mut [1.0, 0.0, 0.0]);
+        assert!(!eq.is_at_rest());
     }
 
     #[test]
@@ -432,7 +502,7 @@ mod tests {
             eq.set(EqSettings::new(12.0, -12.0, 12.0));
             let mut samples = sine(1_000.0, 1.0, 4_000, rate.max(1));
             eq.process(&mut samples);
-            assert!(samples.iter().all(|s| (-1.0..=1.0).contains(s)), "{rate}");
+            assert!(samples.iter().all(|s| s.is_finite()), "{rate}");
         }
     }
 
@@ -460,14 +530,14 @@ mod tests {
         }
 
         #[test]
-        fn output_is_finite_and_within_full_scale(
+        fn output_is_finite(
             low in gain(), mid in gain(), high in gain(), rate in rate(), input in signal(),
         ) {
             let mut eq = Equalizer::new(rate);
             eq.set(EqSettings::new(low, mid, high));
             let mut output = input;
             eq.process(&mut output);
-            prop_assert!(output.iter().all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
+            prop_assert!(output.iter().all(|s| s.is_finite()));
         }
 
         #[test]

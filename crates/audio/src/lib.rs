@@ -15,6 +15,8 @@
 //! - A [`ChannelStrip`] is an equalizer plus a volume control. Every track has
 //!   one, set by [`StripSettings`] in its [`Arrangement`], and so does the
 //!   master output. A neutral strip leaves the sound bit-for-bit untouched.
+//! - [`limit`] closes the chain: it fits the final mix into full scale, for
+//!   playback and for export alike, and leaves every quieter sample alone.
 //! - [`Player`] connects a sequencer to the default output device and lets the
 //!   UI control it through a lock-free queue. The few lines that touch the
 //!   device itself are in one small file, so everything else is tested
@@ -24,6 +26,7 @@ mod arrangement;
 mod decode;
 mod device;
 mod eq;
+mod limiter;
 mod player;
 mod sequencer;
 mod strip;
@@ -32,6 +35,7 @@ mod synth;
 pub use arrangement::{Arrangement, ArrangementError, MIN_STEP, Sound, TrackId};
 pub use decode::{MAX_SOUND_SECONDS, MAX_SOURCE_SAMPLE_RATE, SoundError, decode_wav};
 pub use eq::{EqSettings, Equalizer, MAX_GAIN_DB};
+pub use limiter::{LIMITER_THRESHOLD, limit};
 pub use player::{AudioError, Notifier, Player};
 pub use sequencer::{MAX_TRACKS, Sequencer};
 pub use strip::{ChannelStrip, StripSettings};

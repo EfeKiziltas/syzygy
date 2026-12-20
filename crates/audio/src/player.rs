@@ -9,6 +9,7 @@ use syzygy_engine::Tempo;
 use thiserror::Error;
 
 use crate::arrangement::Arrangement;
+use crate::limiter::limit;
 use crate::sequencer::{MAX_TRACKS, Sequencer};
 use crate::strip::{ChannelStrip, StripSettings};
 
@@ -205,10 +206,11 @@ impl Callback {
                 .get_mut(..chunk.len() / self.channels)
                 .unwrap_or_default();
             self.sequencer.render(mono);
-            // After the mix, before it is copied to every channel.
+            // After the mix, before it is copied to every channel. The limiter
+            // comes last, so the master volume can bring a loud mix back first.
             self.master.process(mono);
             for (frame, sample) in chunk.chunks_exact_mut(self.channels).zip(mono.iter()) {
-                frame.fill(*sample);
+                frame.fill(limit(*sample));
             }
         }
         self.shared
@@ -473,6 +475,7 @@ mod tests {
     use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Track};
 
     use super::*;
+    use crate::arrangement::Sound;
     use crate::eq::EqSettings;
     use crate::sequencer::MAX_TRACKS;
 
@@ -784,6 +787,39 @@ mod tests {
         // A volume alone changes it too.
         let quiet = strokes(Some(StripSettings::new(0.5, EqSettings::FLAT)))?;
         assert_ne!(plain, quiet);
+        Ok(())
+    }
+
+    #[test]
+    fn a_loud_mix_is_scaled_by_the_master_before_the_limiter_sees_it() -> TestResult {
+        // Two tracks at 0.8 each add up to 1.6; a master at 25% must give 0.4,
+        // not the 0.25 that clipping the sum first would leave.
+        let long: Sound = Arc::from(vec![0.8_f32; 20_000]);
+        let loud = || -> Result<Arrangement, Box<dyn Error>> {
+            let track = Track {
+                instrument: Instrument::Kick,
+                cell: "X".parse::<Cell>()?,
+                step: StepDuration::QUARTER,
+            };
+            Ok(Arrangement::from_tracks([
+                (track.clone(), long.clone()),
+                (track, long.clone()),
+            ])?)
+        };
+        let (mut callback, mut player) = wired()?;
+        player.set_master(StripSettings::new(0.25, EqSettings::FLAT))?;
+        player.set_arrangement(loud()?)?;
+        player.play()?;
+        let out = render(&mut callback, 2_000);
+        // Past the 240-frame slide of the master volume, on both channels.
+        assert!(out.iter().skip(2 * 300).all(|s| (s - 0.4).abs() < 1e-6));
+
+        // With no master volume, the same mix is limited to below full scale.
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(loud()?)?;
+        player.play()?;
+        let out = render(&mut callback, 2_000);
+        assert!(out.iter().all(|s| *s < 1.0 && *s > 0.9));
         Ok(())
     }
 

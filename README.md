@@ -146,7 +146,8 @@ confirmed with Return.
   track that is both muted and soloed is silent. Volume and equalizer are
   not changed. Both are saved in the pattern (older pattern files load with
   both off) and WAV export applies them. MIDI export leaves out silent
-  tracks.
+  tracks. A silent track starts no sounds at all, so it never takes a voice
+  from one that is still ringing.
 - **Steps**: left click cycles rest, stroke, accent and ghost. Right click
   clears a step. You can also type a cell such as `X.xx.` (`X` accent, `x`
   stroke, `g` ghost, `.` rest).
@@ -159,6 +160,13 @@ confirmed with Return.
 - **Volume and equalizer**: every track has a volume slider and, behind its
   "EQ" button, low, mid and high bands of ±12 dB. The master card has the same
   controls for the whole mix. Both are also applied to WAV export.
+- **Headroom and voices**: nothing is clipped before the master volume, so a
+  loud mix can be brought back with the master slider. One limiter after the
+  master leaves everything up to 90% of full scale untouched and bends
+  louder peaks smoothly towards full scale; the speakers and WAV export
+  share it. Up to 64 sounds ring at once. When more are needed, the oldest
+  sound of the track with the most sounds ringing is taken over, so a busy
+  track gives up its own sounds before a long cymbal is cut.
 - **Realignment**: the top bar shows after how many beats every track is back
   at its first step together.
 - **Open / Save / Save as**: patterns are stored as readable JSON. Save
@@ -176,8 +184,10 @@ confirmed with Return.
   longer than 512 beats. MIDI has one track per limb on the General MIDI drum
   channel. MIDI ignores the volume and equalizer settings; WAV applies them.
   Exports run in the background, the status line says "Exporting…", and
-  the export buttons wait until it is done. The file is written under a
-  temporary name next to it and moved into place when complete, so quitting
+  the export buttons wait until it is done. The file is written to disk as it
+  is made, a piece at a time, so even a very long export needs only a few
+  megabytes of memory. It goes under a temporary name next to the file and is
+  moved into place when complete, so quitting
   during an export never leaves a partly written file (an existing file of
   that name stays as it was).
 
@@ -219,8 +229,9 @@ While nothing moves the window is not redrawn at all. While playing it is
 redrawn at the next moment a playhead square or the beat readout moves on, as
 far as the audio thread's position, which is read once per audio buffer, can
 tell. Without a sound output it looks for one once a second. Rendering one
-second of audio takes about 0.13 ms for 16 tracks, and about 2.2 ms when all
-16 tracks also use their volume and equalizer.
+second of audio takes about 0.19 ms for 16 tracks, and about 2.1 ms when all
+16 tracks also use their volume and equalizer. A track whose volume and
+equalizer have nothing left to do costs nothing.
 
 ### Latency
 

@@ -11,8 +11,8 @@ use crate::synth::gain;
 /// How many tracks play at once; further tracks are ignored.
 pub const MAX_TRACKS: usize = 16;
 
-/// How many sounds can ring at once before the oldest is cut off.
-const MAX_VOICES: usize = 32;
+/// How many sounds can ring at once before one is cut off.
+const MAX_VOICES: usize = 64;
 
 /// How many stolen sounds can fade out at once; a further one is cut off.
 const MAX_FADING: usize = 8;
@@ -484,10 +484,9 @@ impl Sequencer {
                 self.playing = false;
             }
         }
+        // No clipping here: the mix may pass full scale, because the master
+        // volume comes after this and the limiter closes the chain.
         self.mix(out);
-        for sample in out.iter_mut() {
-            *sample = sample.clamp(-1.0, 1.0);
-        }
     }
 
     /// Makes the current position the new anchor, so the tempo or pattern can change.
@@ -563,7 +562,10 @@ impl Sequencer {
             );
             while let Some(frame) = lane.next_frame.filter(|&frame| frame < end) {
                 let step = track.cell.step_at(lane.next_index);
-                if step.is_sounding() {
+                // A silenced track starts nothing, so it takes no voice from
+                // the sounds that can be heard.
+                let silenced = self.strips.get(index).is_some_and(ChannelStrip::is_silent);
+                if step.is_sounding() && !silenced {
                     let offset = usize::try_from(frame.saturating_sub(start)).unwrap_or(0);
                     let stolen = start_voice(&mut self.voices, index, gain(step), offset);
                     if let Some(stolen) = stolen {
@@ -608,9 +610,23 @@ impl Sequencer {
     fn mix_through_strips(&mut self, out: &mut [f32]) {
         let frames = out.len();
         let mut direct = [true; MAX_TRACKS];
-        for ((strip, bus), direct) in self.strips.iter().zip(&mut self.buses).zip(&mut direct) {
+        // Whether a track's bus has anything to do in this block.
+        let mut live = [false; MAX_TRACKS];
+        let mut sounding = [false; MAX_TRACKS];
+        for voice in self.voices.iter().chain(&self.fading).filter(|v| v.active) {
+            for flag in sounding.iter_mut().skip(voice.track).take(1) {
+                *flag = true;
+            }
+        }
+        let tracks = self.strips.iter().zip(&mut self.buses);
+        for (((strip, bus), direct), (live, sounding)) in
+            tracks.zip(&mut direct).zip(live.iter_mut().zip(sounding))
+        {
             *direct = strip.is_bypassed();
-            if !*direct {
+            // A strip with no sound going in and no tail left to ring out
+            // would only write zeros: it costs nothing.
+            *live = !*direct && (sounding || !strip.is_idle());
+            if *live {
                 bus.get_mut(..frames).unwrap_or_default().fill(0.0);
             }
         }
@@ -634,8 +650,8 @@ impl Sequencer {
                 }
             }
         }
-        for ((strip, bus), direct) in self.strips.iter_mut().zip(&mut self.buses).zip(direct) {
-            if !direct {
+        for ((strip, bus), live) in self.strips.iter_mut().zip(&mut self.buses).zip(live) {
+            if live {
                 let bus = bus.get_mut(..frames).unwrap_or_default();
                 strip.process(bus);
                 for (slot, sample) in out.iter_mut().zip(bus.iter()) {
@@ -688,7 +704,12 @@ fn add_fading_voice(voice: &mut Voice, sound: &[f32], target: &mut [f32], fade_l
     voice.active = voice.fade_left > 0 && voice.position < sound.len();
 }
 
-/// Starts a sound in a free voice, or takes over the one that has played longest.
+/// Starts a sound in a free voice, or takes one over.
+///
+/// When every voice is busy, the sound that goes is the oldest one of the
+/// track that holds the most voices (the oldest overall among tracks tied for
+/// that), so a dense track pays for its own strokes and one long cymbal is
+/// not sacrificed to it. The work is bounded by the size of the pool.
 ///
 /// Returns the sound that was taken over, if it was still ringing, so it can
 /// fade out instead of stopping with a click.
@@ -697,7 +718,17 @@ fn start_voice(voices: &mut [Voice], track: usize, gain: f32, start: usize) -> O
     let slot = if any_free {
         voices.iter_mut().find(|voice| !voice.active)
     } else {
-        voices.iter_mut().max_by_key(|voice| voice.position)
+        let mut held = [0_usize; MAX_TRACKS];
+        for voice in voices.iter() {
+            for count in held.iter_mut().skip(voice.track).take(1) {
+                *count += 1;
+            }
+        }
+        let most = held.iter().copied().max().unwrap_or(0);
+        voices
+            .iter_mut()
+            .filter(|voice| held.get(voice.track).is_some_and(|&count| count == most))
+            .max_by_key(|voice| voice.position)
     };
     // A pool that is not empty always has a slot; a pool with none starts
     // the sound in a stand-in voice that is thrown away.
@@ -1112,10 +1143,10 @@ mod tests {
             .collect::<Result<_, _>>()?;
         assert_eq!(frames_of(&out), expected);
 
-        // Both tracks hit together on beat 0 and beat 4; the sum is clamped.
+        // Both tracks hit together on beat 0 and beat 4; the sum is not clipped.
         assert_all_close(
             &[sample_at(&out, 0), sample_at(&out, 96_000)],
-            &[1.0, 1.0],
+            &[2.0, 2.0],
             1e-6,
         );
         Ok(())
@@ -1773,7 +1804,7 @@ mod tests {
                     }
                     Action::Render(frames) => {
                         let out = render(&mut sequencer, frames);
-                        prop_assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+                        prop_assert!(out.iter().all(|s| s.is_finite()));
                         prop_assert!(sequencer.position_beats_f64().is_finite());
                         prop_assert!(sequencer.track_position_beats_f64(0).is_finite());
                     }
@@ -2006,6 +2037,187 @@ mod tests {
             }
         }
         assert!(differing > 0);
+        Ok(())
+    }
+
+    /// A busy track: a stroke every 1/64 beat of a short, quiet sound.
+    fn busy_track() -> Result<(Track, Sound), TestCaseError> {
+        Ok((
+            track("x", StepDuration::new(1, 64)?)?,
+            sound(vec![0.001; 20_000]),
+        ))
+    }
+
+    /// One long, loud sound struck once on beat 0, then `busy` busy tracks, with
+    /// the strips given for every track.
+    fn ride_and_busy_tracks(
+        busy: usize,
+        busy_strip: StripSettings,
+    ) -> Result<Arrangement, TestCaseError> {
+        // One stroke, then silence for 64 beats (the cell loops, so the ride never sounds again soon).
+        let ride = (
+            track(&format!("X{}", ".".repeat(63)), StepDuration::QUARTER)?,
+            sound(vec![1.0; 30_000]),
+        );
+        let mut tracks = vec![ride];
+        for _ in 0..busy {
+            tracks.push(busy_track()?);
+        }
+        let mut strips = vec![StripSettings::NEUTRAL];
+        strips.extend(std::iter::repeat_n(busy_strip, busy));
+        Ok(Arrangement::from_tracks(tracks)?.with_strips(strips))
+    }
+
+    fn busy_sequencer(arrangement: Arrangement) -> Result<Sequencer, TestCaseError> {
+        let mut sequencer = Sequencer::new(48_000, Tempo::new(400)?);
+        let _ = sequencer.set_arrangement(arrangement);
+        sequencer.play();
+        Ok(sequencer)
+    }
+
+    #[test]
+    fn a_long_sound_survives_a_crowd_of_busy_tracks() -> TestResult {
+        let mut sequencer = busy_sequencer(ride_and_busy_tracks(8, StripSettings::NEUTRAL)?)?;
+        let out = render(&mut sequencer, 29_000);
+        // The ride is still at full height near the end of its 30 000 frames
+        // (the busy tracks add well under 0.2 all together), though the pool
+        // was full of busy strokes for almost all that time.
+        assert_ne!(sequencer.steals, Vec::<u64>::new(), "the pool never filled");
+        assert!(sample_at(&out, 28_900) > 0.9, "{}", sample_at(&out, 28_900));
+        Ok(())
+    }
+
+    #[test]
+    fn a_silenced_track_takes_no_voices() -> TestResult {
+        let muted = StripSettings::new(0.0, EqSettings::FLAT);
+        let mut sequencer = busy_sequencer(ride_and_busy_tracks(12, muted)?)?;
+        let out = render(&mut sequencer, 29_000);
+        assert_eq!(sequencer.steals, Vec::<u64>::new());
+        // Only the ride has a voice, and it is heard to the end.
+        let active: Vec<usize> = sequencer
+            .voices
+            .iter()
+            .filter(|voice| voice.active)
+            .map(|voice| voice.track)
+            .collect();
+        assert_eq!(active, [0]);
+        assert!(sample_at(&out, 28_900) > 0.9);
+        Ok(())
+    }
+
+    #[test]
+    fn a_track_that_is_unmuted_starts_sounding_again() -> TestResult {
+        let muted = StripSettings::new(0.0, EqSettings::FLAT);
+        let mut sequencer = busy_sequencer(ride_and_busy_tracks(1, muted)?)?;
+        let _ = render(&mut sequencer, 5_000);
+        assert_eq!(sequencer.voices.iter().filter(|v| v.active).count(), 1);
+        sequencer.set_track_strip(1, StripSettings::NEUTRAL);
+        let _ = render(&mut sequencer, 5_000);
+        assert!(sequencer.voices.iter().filter(|v| v.active).count() > 10);
+        Ok(())
+    }
+
+    fn voice(track: usize, position: usize) -> Voice {
+        Voice {
+            active: true,
+            track,
+            position,
+            ..Voice::IDLE
+        }
+    }
+
+    #[test]
+    fn a_full_pool_takes_the_oldest_voice_of_the_track_with_most_voices() {
+        // Track 1 has one old voice (the longest ringing of all); track 0 has three.
+        let mut voices = [
+            voice(1, 900),
+            voice(0, 500),
+            voice(0, 300),
+            voice(0, 100),
+            voice(2, 700),
+        ];
+        let stolen = start_voice(&mut voices, 2, 1.0, 0);
+        // The oldest voice of track 0 goes, not the oldest of all.
+        assert_eq!(stolen.map(|v| (v.track, v.position)), Some((0, 500)));
+        assert_eq!(voices.map(|v| v.track), [1, 2, 0, 0, 2]);
+        assert_eq!(voices.map(|v| v.position), [900, 0, 300, 100, 700]);
+        // ... and the new voice is the fresh one, of the track that asked.
+        let fresh = voices.get(1).copied().unwrap_or(Voice::IDLE);
+        assert!(fresh.active);
+        assert_eq!(fresh.gain.to_bits(), 1.0_f32.to_bits());
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_oldest_voice_among_the_tied_tracks() {
+        let mut voices = [
+            voice(0, 500),
+            voice(0, 300),
+            voice(1, 800),
+            voice(1, 100),
+            voice(2, 999),
+        ];
+        // Tracks 0 and 1 hold two each, track 2 one.
+        let stolen = start_voice(&mut voices, 3, 1.0, 0);
+        assert_eq!(stolen.map(|v| (v.track, v.position)), Some((1, 800)));
+    }
+
+    #[test]
+    fn a_free_voice_is_used_before_any_is_taken() {
+        let mut voices = [voice(0, 500), Voice::IDLE, voice(0, 300)];
+        assert!(start_voice(&mut voices, 1, 1.0, 0).is_none());
+        assert_eq!(voices.map(|v| v.active), [true; 3]);
+        assert_eq!(voices.map(|v| v.position), [500, 0, 300]);
+    }
+
+    #[test]
+    fn a_strip_with_nothing_to_do_is_skipped_and_the_sound_stays_the_same() -> TestResult {
+        // Two tracks with a tone control; the first sounds once, the second never.
+        let eq = EqSettings::new(6.0, -4.0, 5.0);
+        let strips = vec![StripSettings::new(0.5, eq), StripSettings::new(0.5, eq)];
+        let tracks = vec![
+            (track("X...", StepDuration::QUARTER)?, sound(vec![0.5; 40])),
+            (track("....", StepDuration::QUARTER)?, sound(vec![0.5; 40])),
+        ];
+        let arrangement = Arrangement::from_tracks(tracks)?.with_strips(strips);
+        let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(arrangement);
+        sequencer.play();
+        for bus in &mut sequencer.buses {
+            bus.fill(7.0);
+        }
+        let mut quiet = vec![0.0_f32; RENDER_CHUNK];
+        sequencer.render(&mut quiet);
+        // The second track never sounded: its bus was left alone, which is
+        // the work saved. The first track is playing, so its bus was used.
+        assert!(
+            sequencer
+                .buses
+                .get(1)
+                .is_some_and(|bus| bus.iter().all(|s| s.to_bits() == 7.0_f32.to_bits()))
+        );
+        assert!(
+            sequencer
+                .buses
+                .first()
+                .is_some_and(|bus| bus.iter().all(|s| s.to_bits() != 7.0_f32.to_bits()))
+        );
+        assert!(quiet.iter().any(|s| *s != 0.0));
+
+        // Once the sound and the filter tail are over, every strip is skipped
+        // and the output is exactly zero, as processing the silence would give.
+        let _ = render(&mut sequencer, 12_000);
+        assert!(sequencer.strips.iter().take(2).all(ChannelStrip::is_idle));
+        for bus in &mut sequencer.buses {
+            bus.fill(7.0);
+        }
+        let silence = render(&mut sequencer, 4 * RENDER_CHUNK);
+        assert!(silence.iter().all(|s| s.to_bits() == 0.0_f32.to_bits()));
+        assert!(
+            sequencer
+                .buses
+                .iter()
+                .all(|bus| bus.iter().all(|s| s.to_bits() == 7.0_f32.to_bits()))
+        );
         Ok(())
     }
 }

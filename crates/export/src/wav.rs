@@ -1,8 +1,8 @@
-use std::io::Cursor;
+use std::io::{Cursor, Seek, Write};
 
 use hound::{SampleFormat, WavSpec, WavWriter};
 use num_traits::ToPrimitive;
-use syzygy_audio::{Arrangement, ChannelStrip, MAX_SOUND_SECONDS, Sequencer, StripSettings};
+use syzygy_audio::{Arrangement, ChannelStrip, MAX_SOUND_SECONDS, Sequencer, StripSettings, limit};
 use syzygy_engine::{Beats, Tempo, frame_at};
 
 use crate::error::ExportError;
@@ -28,10 +28,10 @@ fn to_pcm(sample: f32) -> i16 {
 }
 
 /// Renders `frames` frames in fixed-size chunks and appends them to the WAV writer.
-fn render_into(
+fn render_into<W: Write + Seek>(
     sequencer: &mut Sequencer,
     master: &mut ChannelStrip,
-    writer: &mut WavWriter<&mut Cursor<Vec<u8>>>,
+    writer: &mut WavWriter<W>,
     frames: u64,
 ) -> Result<(), ExportError> {
     let mut buffer = [0.0_f32; CHUNK_FRAMES];
@@ -41,10 +41,11 @@ fn render_into(
         // `wanted` is at most the buffer length, so the slice is never the empty fallback.
         let chunk = buffer.get_mut(..wanted).unwrap_or_default();
         sequencer.render(chunk);
-        // The same place the live player applies it, so the file matches what is heard.
+        // The same places and the same order as the live player, so the file
+        // matches what is heard: the master strip, then the limiter.
         master.process(chunk);
         for sample in chunk.iter() {
-            writer.write_sample(to_pcm(*sample))?;
+            writer.write_sample(to_pcm(limit(*sample)))?;
         }
         remaining = remaining.saturating_sub(u64::try_from(wanted).unwrap_or(u64::MAX));
     }
@@ -67,7 +68,33 @@ fn tail_frames(arrangement: &Arrangement, sample_rate: u32) -> u64 {
     )
 }
 
-/// Renders the first `span` beats of an arrangement to a mono, 16-bit WAV file.
+/// Renders the first `span` beats of an arrangement to a mono, 16-bit WAV file
+/// in memory.
+///
+/// This is [`write_wav`] into a buffer; use that to write a file, which needs
+/// no memory for the whole of it.
+///
+/// # Errors
+///
+/// The same as [`write_wav`].
+pub fn wav_bytes(
+    arrangement: &Arrangement,
+    tempo: Tempo,
+    span: Beats,
+    sample_rate: u32,
+    master: StripSettings,
+) -> Result<Vec<u8>, ExportError> {
+    let mut bytes = Cursor::new(Vec::new());
+    write_wav(&mut bytes, arrangement, tempo, span, sample_rate, master)?;
+    Ok(bytes.into_inner())
+}
+
+/// Renders the first `span` beats of an arrangement to `out` as a mono, 16-bit WAV file.
+///
+/// The audio is rendered and written a few thousand frames at a time, so the
+/// memory needed does not grow with the length of the file. `out` is flushed
+/// by the caller (a buffered writer is a good choice), which is also where a
+/// failure to write the last bytes shows up.
 ///
 /// The audio comes from the same [`Sequencer`] that plays the pattern live,
 /// with the sounds the arrangement holds for each track. Those sounds must
@@ -77,7 +104,9 @@ fn tail_frames(arrangement: &Arrangement, sample_rate: u32) -> u64 {
 /// track come from the arrangement; the `master` strip then shapes the whole
 /// mix, tail included, as in live playback. All of them take effect from the
 /// first sample, with no fade-in, and [`StripSettings::NEUTRAL`] leaves the
-/// audio exactly as it was. The file therefore has
+/// audio exactly as it was. The last step is the limiter ([`limit`]), as in
+/// live playback: a mix that passes full scale is bent to fit rather than
+/// clipped, and a quieter one is left alone. The file therefore has
 /// `frame_at(span, tempo, sample_rate) + tail_frames(arrangement, sample_rate)` samples.
 ///
 /// # Errors
@@ -86,13 +115,14 @@ fn tail_frames(arrangement: &Arrangement, sample_rate: u32) -> u64 {
 /// [`ExportError::InvalidSampleRate`] when `sample_rate` is zero,
 /// [`ExportError::TooLong`] when the audio would overflow or exceed
 /// [`MAX_WAV_SECONDS`], and [`ExportError::Wav`] if the file cannot be written.
-pub fn wav_bytes(
+pub fn write_wav<W: Write + Seek>(
+    out: W,
     arrangement: &Arrangement,
     tempo: Tempo,
     span: Beats,
     sample_rate: u32,
     master: StripSettings,
-) -> Result<Vec<u8>, ExportError> {
+) -> Result<(), ExportError> {
     if arrangement.pattern().tracks.is_empty() {
         return Err(ExportError::EmptyPattern);
     }
@@ -118,15 +148,12 @@ pub fn wav_bytes(
         bits_per_sample: 16,
         sample_format: SampleFormat::Int,
     };
-    let mut bytes = Cursor::new(Vec::new());
-    {
-        let mut writer = WavWriter::new(&mut bytes, spec)?;
-        render_into(&mut sequencer, &mut master_strip, &mut writer, span_frames)?;
-        sequencer.stop();
-        render_into(&mut sequencer, &mut master_strip, &mut writer, tail_frames)?;
-        writer.finalize()?;
-    }
-    Ok(bytes.into_inner())
+    let mut writer = WavWriter::new(out, spec)?;
+    render_into(&mut sequencer, &mut master_strip, &mut writer, span_frames)?;
+    sequencer.stop();
+    render_into(&mut sequencer, &mut master_strip, &mut writer, tail_frames)?;
+    writer.finalize()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -309,7 +336,11 @@ mod tests {
         sequencer.stop();
         let mut tail = vec![0.0_f32; usize::try_from(tail_frames(arrangement, RATE))?];
         sequencer.render(&mut tail);
-        Ok(samples.into_iter().chain(tail).map(to_pcm).collect())
+        Ok(samples
+            .into_iter()
+            .chain(tail)
+            .map(|sample| to_pcm(limit(sample)))
+            .collect())
     }
 
     #[test]
@@ -342,6 +373,81 @@ mod tests {
     /// A flat 0.5 for 10 samples at an accent: 16 384 in 16 bits.
     fn flat_hit() -> Result<Arrangement, Box<dyn Error>> {
         with_sound("X...", Arc::from(vec![0.5; 10]))
+    }
+
+    /// Two tracks that both play a flat 0.8 at once: a mix of 1.6.
+    fn too_loud() -> Result<Arrangement, Box<dyn Error>> {
+        let track = Track {
+            instrument: Instrument::Kick,
+            cell: "X...".parse()?,
+            step: StepDuration::QUARTER,
+        };
+        let sound: Sound = Arc::from(vec![0.8; 10]);
+        Ok(Arrangement::from_tracks([
+            (track.clone(), sound.clone()),
+            (track, sound),
+        ])?)
+    }
+
+    #[test]
+    fn the_master_volume_scales_a_mix_that_passes_full_scale() -> TestResult {
+        // 25% of 1.6 is 0.4. Clipping the mix first would have left 0.25.
+        let (tempo, span) = (Tempo::new(120)?, Beats::from_integer(4));
+        let quarter = StripSettings::new(0.25, EqSettings::FLAT);
+        let (_, samples) = read(wav_bytes(&too_loud()?, tempo, span, RATE, quarter)?)?;
+        assert_eq!(samples.first(), Some(&13_107));
+        assert_eq!(samples.get(9), Some(&13_107));
+        Ok(())
+    }
+
+    #[test]
+    fn a_mix_that_still_passes_full_scale_is_limited_not_clipped() -> TestResult {
+        let (tempo, span) = (Tempo::new(120)?, Beats::from_integer(4));
+        // A mix of exactly full scale (1.6 at 62.5%) is bent to about 0.976, not cut at 1.
+        let level = StripSettings::new(0.625, EqSettings::FLAT);
+        let (_, samples) = read(wav_bytes(&too_loud()?, tempo, span, RATE, level)?)?;
+        let first = samples.first().copied().unwrap_or(0);
+        assert!((31_900..32_000).contains(&first), "{first}");
+        // A mix far beyond full scale approaches it without reaching past.
+        let (_, loud) = read(four_beats(&too_loud()?)?)?;
+        assert!(loud.first().is_some_and(|sample| *sample >= first));
+        // Quiet samples are untouched.
+        let neutral = StripSettings::NEUTRAL;
+        let (_, quiet) = read(wav_bytes(&flat_hit()?, tempo, span, RATE, neutral)?)?;
+        assert_eq!(quiet.first(), Some(&16_384));
+        Ok(())
+    }
+
+    #[test]
+    fn writing_to_a_writer_gives_the_bytes_and_a_failing_writer_an_error() -> TestResult {
+        let (tempo, span) = (Tempo::new(120)?, Beats::from_integer(4));
+        let arrangement = kick("X.x.")?;
+        let mut cursor = Cursor::new(Vec::new());
+        write_wav(
+            &mut cursor,
+            &arrangement,
+            tempo,
+            span,
+            RATE,
+            StripSettings::NEUTRAL,
+        )?;
+        assert_eq!(
+            cursor.into_inner(),
+            wav_bytes(&arrangement, tempo, span, RATE, StripSettings::NEUTRAL)?
+        );
+
+        // A writer with room for the header only: the first samples cannot be written.
+        let mut small = [0_u8; 44];
+        let result = write_wav(
+            Cursor::new(&mut small[..]),
+            &arrangement,
+            tempo,
+            span,
+            RATE,
+            StripSettings::NEUTRAL,
+        );
+        assert!(matches!(result, Err(ExportError::Wav(_))));
+        Ok(())
     }
 
     #[test]

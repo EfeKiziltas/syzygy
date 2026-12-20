@@ -1,0 +1,405 @@
+//! What the window sends to the sound output is played into a real
+//! [`Sequencer`], so these tests check what would be heard, not only which
+//! commands were sent: tempo changes of own-tempo tracks, mute while a long
+//! sound rings, and how the pattern lines up again.
+
+use std::error::Error;
+use std::rc::Rc;
+
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
+use syzygy::model::{StepChoice, TrackRow};
+use syzygy_audio::Sequencer;
+use syzygy_engine::{Instrument, Tempo};
+
+use super::ui_tests::{row, window};
+use super::{DrumApp, Layout};
+use crate::fake::{self, Call, FakeHost, SharedOutput};
+use syzygy::model::{Model, SoundChoice};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+/// The sample rate of the fake output: low, so rendering seconds is cheap.
+const RATE: u32 = 8_000;
+
+/// A window with a fake sound output at [`RATE`], and a real sequencer that
+/// plays whatever the window sends to it.
+struct Rig {
+    harness: Harness<'static, DrumApp>,
+    output: SharedOutput,
+    sequencer: Sequencer,
+    /// How many of the output's calls the sequencer has heard.
+    heard: usize,
+}
+
+impl Rig {
+    fn new(model: Model) -> Result<Self, Box<dyn Error>> {
+        let output = fake::output();
+        output.borrow_mut().sample_rate = RATE;
+        let host = fake::host([Ok(Rc::clone(&output))]);
+        let mut app = DrumApp::new(Box::new(FakeHost(host)));
+        app.audio_error = None;
+        app.model = model;
+        let mut rig = Self {
+            harness: window(app, 1000.0, egui::Theme::Dark),
+            output,
+            sequencer: Sequencer::new(RATE, Tempo::new(100)?),
+            heard: 0,
+        };
+        rig.run();
+        Ok(rig)
+    }
+
+    /// Draws frames until the window is still, and plays what it sent; what
+    /// the output then says (playing or not) is drawn in the frame after.
+    fn run(&mut self) {
+        loop {
+            self.harness.run();
+            let calls = self.output.borrow().calls.clone();
+            let new = calls.len() > self.heard;
+            for call in calls.iter().skip(self.heard) {
+                self.play(call);
+            }
+            self.heard = calls.len();
+            if !new {
+                break;
+            }
+        }
+    }
+
+    fn play(&mut self, call: &Call) {
+        match call {
+            Call::Play => {
+                self.sequencer.play();
+                // The real output publishes this a buffer later; the fake is told now.
+                self.output.borrow_mut().playing = true;
+            }
+            Call::Stop => {
+                self.sequencer.stop();
+                self.output.borrow_mut().playing = false;
+            }
+            Call::Tempo(bpm) => self.sequencer.set_tempo(Tempo::clamped(*bpm)),
+            Call::Arrangement(arrangement) => {
+                let _ = self.sequencer.set_arrangement(arrangement.clone());
+            }
+            Call::Master(_) => {}
+            Call::TrackStrip(track, settings) => {
+                self.sequencer.set_track_strip(*track, *settings);
+            }
+        }
+    }
+
+    fn click(&mut self, label: &str) {
+        self.harness.get_by_label(label).click();
+        self.run();
+    }
+
+    fn set(&mut self, label: &str, value: f64) {
+        self.harness.get_by_label(label).set_value_accesskit(value);
+        self.run();
+    }
+
+    /// Renders `seconds` of audio.
+    fn render(&mut self, seconds: f64) -> Vec<f32> {
+        let mut out = vec![0.0; frames(seconds)];
+        self.sequencer.render(&mut out);
+        out
+    }
+
+    /// How many beats the master and the first track advance in one second.
+    fn beats_per_second(&mut self) -> (f64, f64) {
+        let before = (
+            self.sequencer.position_beats_f64(),
+            self.sequencer.track_position_beats_f64(0),
+        );
+        let _ = self.render(1.0);
+        (
+            self.sequencer.position_beats_f64() - before.0,
+            self.sequencer.track_position_beats_f64(0) - before.1,
+        )
+    }
+}
+
+fn frames(seconds: f64) -> usize {
+    // A few seconds at most, so the conversion cannot lose anything.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let frames = (seconds * f64::from(RATE)) as usize;
+    frames
+}
+
+/// One kick track on 1/16 notes at 100 bpm.
+fn one_kick() -> Model {
+    let mut model = Model::default();
+    model.rows.truncate(1);
+    model
+}
+
+fn assert_close(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() < 1e-3,
+        "{actual} is not {expected}"
+    );
+}
+
+#[test]
+fn unticking_own_tempo_that_equals_the_master_hands_the_track_back_to_the_master() -> TestResult {
+    let mut rig = Rig::new(one_kick())?;
+    rig.click("Play");
+    // Ticking the box gives the track the master tempo as its own: the pattern
+    // does not change at all, but the track now keeps its own clock.
+    rig.click("Track 1 own tempo");
+    assert_eq!(row(&rig.harness, 0)?.own_bpm, Some(Tempo::new(100)?));
+    rig.set("Tempo in beats per minute", 150.0);
+    let (master, track) = rig.beats_per_second();
+    assert_close(master, 2.5);
+    assert_close(track, 100.0 / 60.0);
+
+    // Back to the master tempo, while it is the same as the track's own.
+    rig.set("Tempo in beats per minute", 100.0);
+    rig.click("Track 1 own tempo");
+    assert_eq!(row(&rig.harness, 0)?.own_bpm, None);
+    // The audio must have been told, or it would keep the track on its own clock.
+    rig.set("Tempo in beats per minute", 150.0);
+    let (master, track) = rig.beats_per_second();
+    assert_close(master, 2.5);
+    assert_close(track, 2.5);
+    Ok(())
+}
+
+#[test]
+fn unticking_own_tempo_that_differs_from_the_master_also_follows_the_master() -> TestResult {
+    let mut rig = Rig::new(one_kick())?;
+    rig.click("Play");
+    rig.click("Track 1 own tempo");
+    rig.set("Track 1 own tempo BPM", 60.0);
+    let (master, track) = rig.beats_per_second();
+    assert_close(master, 100.0 / 60.0);
+    assert_close(track, 1.0);
+    rig.click("Track 1 own tempo");
+    rig.set("Tempo in beats per minute", 150.0);
+    let (master, track) = rig.beats_per_second();
+    assert_close(master, 2.5);
+    assert_close(track, 2.5);
+    Ok(())
+}
+
+#[test]
+fn ticking_own_tempo_without_a_change_of_the_pattern_reaches_the_audio() -> TestResult {
+    let mut rig = Rig::new(one_kick())?;
+    let before = rig.output.borrow().calls.len();
+    rig.click("Track 1 own tempo");
+    let calls = rig.output.borrow().calls.clone();
+    let sent: Vec<_> = calls
+        .iter()
+        .skip(before)
+        .filter_map(Call::arrangement)
+        .collect();
+    assert_eq!(sent.len(), 1, "{calls:?}");
+    Ok(())
+}
+
+// ---- a muted track holds no sound back ------------------------------------
+
+/// A ride with its long "Wash" sound struck once, and `crowd` more tracks that
+/// strike the same long sound on every 1/32 note: so dense that they fill the
+/// audio's voices many times over.
+fn ride_and_crowd(crowd: usize) -> Result<Model, Box<dyn Error>> {
+    let mut model = Model::default();
+    model.rows.clear();
+    let mut ride =
+        TrackRow::from_notation(Instrument::Ride, "X...............", StepChoice::Sixteenth)
+            .ok_or("ride")?;
+    ride.sound = SoundChoice::Builtin(2);
+    model.rows.push(ride);
+    for _ in 0..crowd {
+        let thirty_seconds = StepChoice::Tuplet {
+            strokes: 32,
+            beats: 1,
+        };
+        let mut dense =
+            TrackRow::from_notation(Instrument::Ride, "x", thirty_seconds).ok_or("dense")?;
+        dense.sound = SoundChoice::Builtin(2);
+        model.rows.push(dense);
+    }
+    Ok(model)
+}
+
+#[test]
+fn muting_dense_tracks_while_a_long_sound_rings_does_not_cut_it() -> TestResult {
+    // The same ride alone: what is heard when nothing else sounds.
+    let mut alone = Rig::new(ride_and_crowd(0)?)?;
+    alone.click("Play");
+    let reference = alone.render(1.9);
+
+    let mut rig = Rig::new(ride_and_crowd(3)?)?;
+    rig.click("Play");
+    let mut heard = rig.render(0.3);
+    for track in 2..=4 {
+        rig.click(&format!("Track {track} mute"));
+    }
+    let muted_from = heard.len();
+    heard.extend(rig.render(1.6));
+
+    // The ride lasts 1.6 s: it is still sounding long after the 0.5 s a cut-off voice would have.
+    let tail = reference.get(frames(1.2)..).ok_or("short")?;
+    assert!(tail.iter().any(|sample| sample.abs() > 1e-4));
+    // Once the volume slide of the mute is over (5 ms), everything heard is the ride, all the way.
+    let from = muted_from + frames(0.05);
+    for (frame, (now, ride)) in heard.iter().zip(&reference).enumerate().skip(from) {
+        assert!(
+            (now - ride).abs() < 1e-6,
+            "frame {frame}: {now} against {ride}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn tracks_muted_from_the_start_never_touch_the_long_sound() -> TestResult {
+    let mut alone = Rig::new(ride_and_crowd(0)?)?;
+    alone.click("Play");
+    let reference = alone.render(1.9);
+
+    let mut model = ride_and_crowd(3)?;
+    for row in model.rows.iter_mut().skip(1) {
+        row.muted = true;
+    }
+    let mut rig = Rig::new(model)?;
+    rig.click("Play");
+    let heard = rig.render(1.9);
+    assert_eq!(heard, reference);
+    Ok(())
+}
+
+// ---- how the pattern lines up again ----------------------------------------
+
+/// Whether the window says the pattern realigns only after the next Play.
+fn says_after_play(rig: &Rig) -> bool {
+    rig.harness.query_by_label_contains(AFTER_PLAY).is_some()
+}
+
+/// Whether the window says the pattern realigns at its cycle, as from beat 0.
+fn says_cycle(rig: &Rig) -> bool {
+    rig.harness.query_by_label_contains("bar").is_some()
+        && rig
+            .harness
+            .query_by_label_contains("Realigns every")
+            .is_some()
+        && !says_after_play(rig)
+}
+
+const AFTER_PLAY: &str = "after the next Play (tempo changed while playing)";
+
+#[test]
+fn a_plain_pattern_always_realigns_at_its_cycle() -> TestResult {
+    let mut rig = Rig::new(Model::default())?;
+    assert!(says_cycle(&rig));
+    rig.click("Play");
+    rig.set("Tempo in beats per minute", 133.0);
+    assert!(says_cycle(&rig));
+    Ok(())
+}
+
+#[test]
+fn ticking_own_tempo_while_playing_says_the_tracks_realign_after_the_next_play() -> TestResult {
+    let mut rig = Rig::new(Model::default())?;
+    rig.click("Play");
+    rig.click("Track 1 own tempo");
+    assert!(says_after_play(&rig));
+    // Stopping does not line the tracks up again; starting from beat 0 does.
+    rig.click("Stop");
+    assert!(says_after_play(&rig));
+    rig.click("Play");
+    assert!(says_cycle(&rig));
+    Ok(())
+}
+
+#[test]
+fn the_master_tempo_while_playing_matters_only_with_an_own_tempo_track() -> TestResult {
+    let mut rig = Rig::new(Model::default())?;
+    // Own tempo set while stopped: nothing is out of step before Play.
+    rig.click("Track 1 own tempo");
+    rig.set("Track 1 own tempo BPM", 80.0);
+    assert!(says_cycle(&rig));
+    rig.set("Tempo in beats per minute", 120.0);
+    assert!(says_cycle(&rig));
+    rig.click("Play");
+    assert!(says_cycle(&rig));
+    // While playing, the master tempo moves the other tracks against the own-tempo one.
+    rig.set("Tempo in beats per minute", 140.0);
+    assert!(says_after_play(&rig));
+    Ok(())
+}
+
+#[test]
+fn changing_an_own_tempo_while_playing_says_so_too() -> TestResult {
+    let mut rig = Rig::new(Model::default())?;
+    rig.click("Track 1 own tempo");
+    rig.click("Play");
+    assert!(says_cycle(&rig));
+    rig.set("Track 1 own tempo BPM", 90.0);
+    assert!(says_after_play(&rig));
+    Ok(())
+}
+
+#[test]
+fn taking_the_own_tempo_of_the_last_track_away_lines_everything_up_again() -> TestResult {
+    let mut rig = Rig::new(Model::default())?;
+    rig.click("Play");
+    rig.click("Track 1 own tempo");
+    assert!(says_after_play(&rig));
+    // Every track follows the master again, from the same beat: aligned.
+    rig.click("Track 1 own tempo");
+    assert!(says_cycle(&rig));
+    // But another track still holding an own tempo keeps it out of step.
+    rig.click("Track 1 own tempo");
+    rig.click("Track 2 own tempo");
+    rig.click("Track 1 own tempo");
+    assert!(says_after_play(&rig));
+    Ok(())
+}
+
+// ---- the layout the audio is given ------------------------------------------
+
+/// `base` with the own tempos given for its first rows.
+fn with_own_tempos(base: &Model, own: &[Option<u16>]) -> Result<Model, Box<dyn Error>> {
+    let mut model = base.clone();
+    for (index, bpm) in own.iter().enumerate() {
+        model.set_own_bpm(index, bpm.map(Tempo::new).transpose()?);
+    }
+    Ok(model)
+}
+
+#[test]
+fn what_moves_a_track_against_the_others() -> TestResult {
+    let base = Model::default();
+    let plain = Layout::of(&base);
+    let own_model = with_own_tempos(&base, &[Some(80)])?;
+    let own = Layout::of(&own_model);
+
+    // The master tempo, with no own-tempo track: nothing to be out of step with.
+    let mut faster = base.clone();
+    faster.bpm = Tempo::new(120)?;
+    assert!(!plain.shifts_alignment(&Layout::of(&faster)));
+    // With one, it moves it.
+    let mut faster = own_model.clone();
+    faster.bpm = Tempo::new(120)?;
+    assert!(own.shifts_alignment(&Layout::of(&faster)));
+    // An own tempo that appears, changes or goes away, on a track that stays.
+    assert!(plain.shifts_alignment(&own));
+    assert!(own.shifts_alignment(&Layout::of(&with_own_tempos(&base, &[Some(90)])?)));
+    assert!(own.shifts_alignment(&plain));
+    // Nothing changed.
+    assert!(!own.shifts_alignment(&own));
+    // A new track with an own tempo moves; one without does not; a track that leaves does not.
+    let mut added = own_model.clone();
+    added.add_row();
+    assert!(!own.shifts_alignment(&Layout::of(&added)));
+    added.set_own_bpm(4, Some(Tempo::new(70)?));
+    assert!(own.shifts_alignment(&Layout::of(&added)));
+    let mut removed = own_model;
+    removed.remove_row(2);
+    assert!(!own.shifts_alignment(&Layout::of(&removed)));
+    Ok(())
+}

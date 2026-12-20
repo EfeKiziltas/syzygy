@@ -144,6 +144,20 @@ impl ChannelStrip {
         self.bypassed
     }
 
+    /// Whether the target volume is 0, so the strip is silenced.
+    #[must_use]
+    pub fn is_silent(&self) -> bool {
+        same(self.target, 0.0)
+    }
+
+    /// Whether the strip has nothing left to do for silent input: the volume
+    /// has arrived and the equalizer has no tail still ringing. Processing a
+    /// block of silence through it would only write zeros.
+    #[must_use]
+    pub fn is_idle(&self) -> bool {
+        same(self.current, self.target) && self.equalizer.is_at_rest()
+    }
+
     /// Equalizes `samples` in place, then applies the volume.
     pub fn process(&mut self, samples: &mut [f32]) {
         self.equalizer.process(samples);
@@ -313,6 +327,38 @@ mod tests {
         strip.process(&mut actual);
         assert_eq!(actual, expected);
         assert_eq!(strip.settings(), StripSettings::new(0.5, eq));
+    }
+
+    #[test]
+    fn a_strip_is_silent_when_its_target_is_zero() {
+        let mut strip = ChannelStrip::new(RATE);
+        assert!(!strip.is_silent());
+        strip.set(StripSettings::new(0.0, EqSettings::FLAT));
+        assert!(strip.is_silent());
+        strip.set(StripSettings::new(0.01, EqSettings::FLAT));
+        assert!(!strip.is_silent());
+    }
+
+    #[test]
+    fn a_strip_is_idle_when_the_volume_has_arrived_and_the_tone_has_died_down() {
+        let mut strip = ChannelStrip::new(RATE);
+        strip.snap(StripSettings::new(0.5, EqSettings::new(6.0, 0.0, 0.0)));
+        assert!(strip.is_idle());
+        // Sound in: the equalizer rings, so the strip has work to do.
+        strip.process(&mut [1.0, 0.0, 0.0]);
+        assert!(!strip.is_idle());
+        // Silence out until the tail is gone, and the strip rests again.
+        let mut tail = vec![0.0_f32; 20 * RATE as usize];
+        strip.process(&mut tail);
+        assert!(strip.is_idle());
+        // Processing silence in that state changes nothing: it is all zeros.
+        let mut more = [0.0_f32; 64];
+        strip.process(&mut more);
+        assert!(more.iter().all(|s| s.to_bits() == 0.0_f32.to_bits()));
+        assert!(strip.is_idle());
+        // A volume still sliding is not idle.
+        strip.set(StripSettings::new(0.9, EqSettings::new(6.0, 0.0, 0.0)));
+        assert!(!strip.is_idle());
     }
 
     #[test]
