@@ -30,3 +30,6 @@ tempfile.workspace = true
 [[bench]]
 name = "frame"
 harness = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = "0.22.3"

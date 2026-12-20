@@ -70,6 +70,45 @@ fn the_window_draws_in_both_themes_and_at_every_width() {
 }
 
 #[test]
+fn a_long_realignment_text_never_overlaps_the_buttons_or_leaves_the_window() {
+    // Odd lengths and own tempos give a long realignment text.
+    let mut app = quiet();
+    for (index, (len, bpm)) in [(7, 97), (11, 133), (13, 71), (5, 240)]
+        .into_iter()
+        .enumerate()
+    {
+        app.model.set_length(index, len);
+        app.model.set_own_bpm(index, Some(bpm));
+    }
+    for width in [420.0, 820.0, 1000.0] {
+        let mut harness = window(app_like(&app), width, egui::Theme::Dark);
+        harness.run();
+        let text = harness.get_by_label_contains("Realigns every").rect();
+        let buttons: Vec<egui::Rect> = ["Open…", "Save as…", "Export MIDI…", "Export WAV…"]
+            .into_iter()
+            .map(|label| harness.get_by_label(label).rect())
+            .collect();
+        for button in &buttons {
+            assert!(!text.intersects(*button), "text over a button at {width}");
+        }
+        // The buttons share one row below the text and the Play button.
+        let play = harness.get_by_label("Play").rect();
+        for button in &buttons {
+            assert!(button.top() >= text.bottom() && button.top() >= play.bottom());
+            assert!((button.top() - buttons[0].top()).abs() < 1.0);
+        }
+        assert!(text.right() <= width, "text outside the window at {width}");
+    }
+}
+
+/// A fresh app with the same pattern, as the harness takes the app by value.
+fn app_like(app: &DrumApp) -> DrumApp {
+    let mut copy = quiet();
+    copy.model = app.model.clone();
+    copy
+}
+
+#[test]
 fn the_tempo_control_changes_the_tempo() {
     let mut harness = dark();
     harness

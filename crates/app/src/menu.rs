@@ -1,0 +1,82 @@
+//! What the menu bar and the top-bar buttons can ask the app to do.
+//!
+//! One list of actions, so a menu item, a button and a key press all take the
+//! same path through [`DrumApp::perform`](crate::app::DrumApp). The native menu
+//! itself lives in `native_menu.rs` and only maps its item ids to this enum.
+
+/// Where the "Syzygy on GitHub" help item points.
+pub const WEBSITE: &str = "https://github.com/EfeKiziltas/syzygy";
+
+/// Something the user can ask for from a menu, a button or the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
+    /// "Open…": load a pattern file.
+    Open,
+    /// "Save As…": write the pattern to a file.
+    SaveAs,
+    /// "Export MIDI…": write a Standard MIDI File.
+    ExportMidi,
+    /// "Export WAV…": write a WAV file.
+    ExportWav,
+    /// Play when stopped, Stop when playing.
+    TogglePlay,
+    /// Open the project page in the default browser.
+    OpenWebsite,
+}
+
+impl MenuAction {
+    /// Every action, in menu order.
+    pub const ALL: [Self; 6] = [
+        Self::Open,
+        Self::SaveAs,
+        Self::ExportMidi,
+        Self::ExportWav,
+        Self::TogglePlay,
+        Self::OpenWebsite,
+    ];
+
+    /// The stable id a native menu item carries for this action.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::SaveAs => "save-as",
+            Self::ExportMidi => "export-midi",
+            Self::ExportWav => "export-wav",
+            Self::TogglePlay => "toggle-play",
+            Self::OpenWebsite => "open-website",
+        }
+    }
+
+    /// The action whose [`id`](Self::id) is `id`, if any.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.id() == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_action_is_found_again_by_its_id() {
+        for action in MenuAction::ALL {
+            assert_eq!(MenuAction::from_id(action.id()), Some(action));
+        }
+    }
+
+    #[test]
+    fn ids_are_unique() {
+        for (index, first) in MenuAction::ALL.iter().enumerate() {
+            for second in &MenuAction::ALL[index + 1..] {
+                assert_ne!(first.id(), second.id());
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_id_is_no_action() {
+        assert_eq!(MenuAction::from_id("predefined-copy"), None);
+    }
+}

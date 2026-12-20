@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -10,9 +11,10 @@ use syzygy_engine::{Beats, Pattern, Tempo};
 use syzygy_export::{ExportError, export_span, midi_bytes, wav_bytes};
 
 use crate::host::{AudioOutput, FileRequest, Host};
+use crate::menu::{MenuAction, WEBSITE};
 use crate::storage;
 use crate::theme;
-use crate::ui::{self, FileAction, Status};
+use crate::ui::{self, Status};
 use syzygy::files::display_name;
 use syzygy::model::{
     Model, Position, SoundChoice, StripChoice, latency_text, mixed_number, realignment_text,
@@ -64,6 +66,8 @@ pub struct DrumApp {
     status: Option<Status>,
     /// Until when the window keeps redrawing to see Play or Stop take effect.
     settle_until: Option<Instant>,
+    /// Where the native menu bar sends what was chosen, if there is one.
+    menu_events: Option<Receiver<MenuAction>>,
 }
 
 impl DrumApp {
@@ -90,7 +94,18 @@ impl DrumApp {
             strips_dirty: [false; MAX_TRACKS],
             status: None,
             settle_until: None,
+            menu_events: None,
         }
+    }
+
+    /// Listens for what the native menu bar asks for.
+    ///
+    /// The sender is expected to wake the window after each send, since an idle
+    /// window does not redraw by itself.
+    #[must_use]
+    pub fn with_menu_events(mut self, events: Receiver<MenuAction>) -> Self {
+        self.menu_events = Some(events);
+        self
     }
 
     /// Starts playback right away, as `--autoplay` asks.
@@ -158,17 +173,20 @@ impl DrumApp {
         );
         let wants_file = ui::track_list(ui, &mut self.model, position.filter(|_| playing));
 
+        // The button, the Space key and the menu bar all end up in `perform`.
+        let mut requests = Vec::new();
         if top_bar.play_clicked || space_pressed {
-            self.toggle_play();
-            self.settle_until = Some(now + SETTLE_TIME);
+            requests.push(MenuAction::TogglePlay);
+        }
+        requests.extend(top_bar.file_action);
+        if let Some(events) = &self.menu_events {
+            requests.extend(events.try_iter());
+        }
+        for action in requests {
+            self.perform(action, ui.ctx(), now);
         }
         if let Some(row) = wants_file {
             self.run_sound_dialog(row);
-        }
-        if let Some(action) = top_bar.file_action {
-            self.run_file_action(action);
-            // Show the new status and pattern straight away.
-            ui.ctx().request_repaint();
         }
         self.arrangement_dirty |=
             self.model.pattern() != pattern_before || sound_choices(&self.model) != sounds_before;
@@ -289,26 +307,44 @@ impl DrumApp {
         Some(wait.clamp(FRAME_INTERVAL, MAX_WAIT))
     }
 
-    /// Asks for a file with a native dialog and does what the button says.
+    /// Does what a menu item, a button or a key press asked for.
+    pub fn perform(&mut self, action: MenuAction, ctx: &egui::Context, now: Instant) {
+        match action {
+            MenuAction::TogglePlay => {
+                self.toggle_play();
+                self.settle_until = Some(now + SETTLE_TIME);
+            }
+            MenuAction::OpenWebsite => ctx.open_url(egui::OpenUrl::new_tab(WEBSITE)),
+            MenuAction::Open => {
+                self.with_picked_file(ctx, FileRequest::OpenPattern, Self::open_from);
+            }
+            MenuAction::SaveAs => {
+                self.with_picked_file(ctx, FileRequest::SavePattern, Self::save_to);
+            }
+            MenuAction::ExportMidi => {
+                self.with_picked_file(ctx, FileRequest::ExportMidi, Self::export_midi_to);
+            }
+            MenuAction::ExportWav => {
+                self.with_picked_file(ctx, FileRequest::ExportWav, Self::export_wav_to);
+            }
+        }
+    }
+
+    /// Asks for a file with a native dialog and gives it to `work`.
     ///
     /// Nothing happens if the dialog is cancelled. The work itself is in the
     /// `*_to` and `open_from` methods, which need no dialog.
-    fn run_file_action(&mut self, action: FileAction) {
-        let request = match action {
-            FileAction::Open => FileRequest::OpenPattern,
-            FileAction::Save => FileRequest::SavePattern,
-            FileAction::ExportMidi => FileRequest::ExportMidi,
-            FileAction::ExportWav => FileRequest::ExportWav,
-        };
-        let Some(path) = self.host.pick_file(request) else {
-            return;
-        };
-        match action {
-            FileAction::Open => self.open_from(&path),
-            FileAction::Save => self.save_to(&path),
-            FileAction::ExportMidi => self.export_midi_to(&path),
-            FileAction::ExportWav => self.export_wav_to(&path),
+    fn with_picked_file(
+        &mut self,
+        ctx: &egui::Context,
+        request: FileRequest,
+        work: fn(&mut Self, &Path),
+    ) {
+        if let Some(path) = self.host.pick_file(request) {
+            work(self, &path);
         }
+        // Show the new status and pattern straight away.
+        ctx.request_repaint();
     }
 
     /// Asks for a WAV file with a native dialog and gives it to `row`.
@@ -776,7 +812,12 @@ mod tests {
 
     #[test]
     fn add_track_adds_a_row() {
-        let mut harness = harness();
+        // Tall enough that the button below the rows is on screen.
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1000.0, 900.0))
+            .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), quiet());
+        theme::install(&harness.ctx);
+        harness.run();
         harness.get_by_label("Add track").click();
         harness.run();
         assert_eq!(harness.state().model.rows.len(), 5);
@@ -1417,6 +1458,89 @@ mod tests {
         harness.get_by_label("Stop").click();
         harness.step();
         assert_eq!(calls(&output), vec![Call::Play, Call::Stop]);
+    }
+
+    /// A window whose app listens to a menu that sends through the returned sender.
+    fn with_menu() -> (
+        Harness<'static, DrumApp>,
+        std::sync::mpsc::Sender<MenuAction>,
+        SharedOutput,
+        SharedHost,
+    ) {
+        let (app, output, host) = with_sound();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut harness = harness_for(app.with_menu_events(receiver));
+        harness.step();
+        output.borrow_mut().calls.clear();
+        (harness, sender, output, host)
+    }
+
+    #[test]
+    fn a_menu_choice_plays_and_stops_like_the_button() -> Result<(), Box<dyn Error>> {
+        let (mut harness, menu, output, _host) = with_menu();
+        menu.send(MenuAction::TogglePlay)?;
+        harness.step();
+        output.borrow_mut().playing = true;
+        menu.send(MenuAction::TogglePlay)?;
+        harness.step();
+        assert_eq!(calls(&output), vec![Call::Play, Call::Stop]);
+        Ok(())
+    }
+
+    #[test]
+    fn menu_choices_ask_for_the_same_files_as_the_buttons() -> Result<(), Box<dyn Error>> {
+        let (mut harness, menu, _output, host) = with_menu();
+        for action in [
+            MenuAction::SaveAs,
+            MenuAction::Open,
+            MenuAction::ExportMidi,
+            MenuAction::ExportWav,
+        ] {
+            menu.send(action)?;
+        }
+        harness.step();
+        assert_eq!(
+            host.borrow().asked,
+            vec![
+                FileRequest::SavePattern,
+                FileRequest::OpenPattern,
+                FileRequest::ExportMidi,
+                FileRequest::ExportWav
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_menu_choice_saves_to_the_chosen_file() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (mut harness, menu, _output, host) = with_menu();
+        let path = directory.path().join("from-menu.json");
+        answer(&host, path.clone());
+        menu.send(MenuAction::SaveAs)?;
+        harness.step();
+        assert!(path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn the_help_item_opens_the_project_page_in_a_browser() -> Result<(), Box<dyn Error>> {
+        let (mut harness, menu, _output, _host) = with_menu();
+        menu.send(MenuAction::OpenWebsite)?;
+        harness.step();
+        let opened = harness.output().platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == WEBSITE),
+        );
+        assert!(opened);
+        Ok(())
+    }
+
+    #[test]
+    fn a_menu_without_events_leaves_the_window_alone() {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        assert!(calls(&output).iter().all(|call| *call != Call::Play));
     }
 
     #[test]

@@ -10,6 +10,7 @@ use eframe::egui::{
 use syzygy_audio::{MAX_TRACKS, VARIANTS, variant_name};
 use syzygy_engine::{Instrument, Step, StepDuration};
 
+use crate::menu::MenuAction;
 use crate::theme;
 use syzygy::model::{
     EqChoice, MAX_CELL_LEN, Model, Position, SoundChoice, StepChoice, StripChoice, TrackRow,
@@ -24,8 +25,6 @@ const STEP_HEIGHT: f32 = 28.0;
 const MIN_WIDTH_FOR_SYMBOL: f32 = 16.0;
 /// Space around a step square so neighbours do not touch.
 const STEP_GAP: f32 = 2.0;
-/// The top bar puts everything on one line when its cards are at least this wide.
-const WIDE_TOP_BAR: f32 = 900.0;
 /// The master card puts everything on one line when it is at least this wide.
 const WIDE_MASTER_CARD: f32 = 910.0;
 /// The width a track row keeps free at its right edge for the volume slider,
@@ -74,19 +73,6 @@ struct RowOutput {
     wants_file: bool,
 }
 
-/// A file button in the top bar that was clicked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileAction {
-    /// "Open…": load a pattern file.
-    Open,
-    /// "Save as…": write the pattern to a file.
-    Save,
-    /// "Export MIDI…": write a Standard MIDI File.
-    ExportMidi,
-    /// "Export WAV…": write a WAV file.
-    ExportWav,
-}
-
 /// The result of the last file action, shown next to the file buttons.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
@@ -111,7 +97,7 @@ pub struct TopBarOutput {
     /// The Play/Stop button was clicked.
     pub play_clicked: bool,
     /// A file button was clicked.
-    pub file_action: Option<FileAction>,
+    pub file_action: Option<MenuAction>,
 }
 
 /// Draws the top bar and reports what was clicked.
@@ -187,20 +173,21 @@ fn glass_card<R>(
     card.inner
 }
 
-/// The first card: Play, tempo, the beat readout, how long the pattern takes to
-/// realign, and the file buttons.
+/// The first card: Play, tempo, the beat readout and how long the pattern takes
+/// to realign on the first row, and the file buttons on a row of their own.
+///
+/// The first row wraps, so a long text moves down instead of running over
+/// anything at any window width.
 fn transport_card(
     ui: &mut egui::Ui,
     theme: Theme,
     bpm: &mut u16,
     beat: Option<f64>,
     readouts: Readouts<'_>,
-) -> (bool, Option<FileAction>) {
+) -> (bool, Option<MenuAction>) {
     glass_card(ui, theme, |ui| {
-        let wide = ui.available_width() >= WIDE_TOP_BAR;
-        let mut file_action = None;
         let play_clicked = ui
-            .horizontal(|ui| {
+            .horizontal_wrapped(|ui| {
                 let clicked = play_button(ui, theme, beat.is_some());
                 ui.label(RichText::new("BPM").weak());
                 ui.add(DragValue::new(bpm).range(BPM_RANGE).speed(0.5))
@@ -214,32 +201,22 @@ fn transport_card(
                 if let Some(latency) = readouts.latency {
                     ui.label(RichText::new(latency).small().weak());
                 }
-                if wide {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        file_action = file_buttons(ui, true);
-                    });
-                }
                 clicked
             })
             .inner;
-        if !wide {
-            ui.horizontal(|ui| file_action = file_buttons(ui, false));
-        }
+        let file_action = ui.horizontal(file_buttons).inner;
         (play_clicked, file_action)
     })
 }
 
-/// The file buttons. `reversed` lays them out for a right-to-left line, so they still read in order.
-fn file_buttons(ui: &mut egui::Ui, reversed: bool) -> Option<FileAction> {
-    let mut buttons = [
-        ("Open…", FileAction::Open),
-        ("Save as…", FileAction::Save),
-        ("Export MIDI…", FileAction::ExportMidi),
-        ("Export WAV…", FileAction::ExportWav),
+/// The file buttons, in reading order.
+fn file_buttons(ui: &mut egui::Ui) -> Option<MenuAction> {
+    let buttons = [
+        ("Open…", MenuAction::Open),
+        ("Save as…", MenuAction::SaveAs),
+        ("Export MIDI…", MenuAction::ExportMidi),
+        ("Export WAV…", MenuAction::ExportWav),
     ];
-    if reversed {
-        buttons.reverse();
-    }
     let mut action = None;
     for (label, file_action) in buttons {
         if ui.button(label).clicked() {

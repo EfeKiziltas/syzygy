@@ -7,6 +7,9 @@
 mod app;
 mod dialogs;
 mod host;
+mod menu;
+#[cfg(target_os = "macos")]
+mod native_menu;
 mod storage;
 mod theme;
 mod ui;
@@ -85,6 +88,31 @@ fn window_icon() -> Option<eframe::egui::IconData> {
     eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon-256.png")).ok()
 }
 
+/// Puts the native menu bar in place and returns where its clicks arrive.
+///
+/// If it cannot be built the window still works through its buttons, so this
+/// says why on stderr, once, and carries on.
+#[cfg(target_os = "macos")]
+fn install_menu(
+    ctx: &eframe::egui::Context,
+) -> Option<std::sync::mpsc::Receiver<menu::MenuAction>> {
+    match native_menu::install(ctx) {
+        Ok(events) => Some(events),
+        Err(error) => {
+            eprintln!("syzygy: the menu bar could not be created: {error}");
+            None
+        }
+    }
+}
+
+/// Other systems have no native menu bar here; the buttons and keys do it all.
+#[cfg(not(target_os = "macos"))]
+fn install_menu(
+    _ctx: &eframe::egui::Context,
+) -> Option<std::sync::mpsc::Receiver<menu::MenuAction>> {
+    None
+}
+
 fn main() -> eframe::Result {
     // `--autoplay` starts playback at launch, for measuring resource use.
     let autoplay = std::env::args().any(|argument| argument == "--autoplay");
@@ -104,9 +132,11 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |creation_context| {
             theme::install(&creation_context.egui_ctx);
-            Ok(Box::new(
-                DrumApp::new(Box::new(NativeHost)).with_autoplay(autoplay),
-            ))
+            let mut app = DrumApp::new(Box::new(NativeHost)).with_autoplay(autoplay);
+            if let Some(events) = install_menu(&creation_context.egui_ctx) {
+                app = app.with_menu_events(events);
+            }
+            Ok(Box::new(app))
         }),
     )
 }

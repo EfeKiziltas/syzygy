@@ -129,7 +129,11 @@ confirmed with Return.
 
 ## Using it
 
-- **Play / Stop**: the button or the space bar.
+- **Play / Stop**: the button or the space bar (not while typing in a text
+  field).
+- **Menu bar** (macOS): File has Open (⌘O), Save As (⇧⌘S), Export MIDI (⌘E)
+  and Export WAV (⇧⌘E); Window and Help are the usual ones, and Help
+  links to the project page. The buttons under the transport do the same.
 - **Steps**: left click cycles rest, stroke, accent and ghost. Right click
   clears a step. You can also type a cell such as `X.xx.` (`X` accent, `x`
   stroke, `g` ghost, `.` rest).
@@ -217,10 +221,10 @@ cargo test --workspace
 
 Production code is held at 100% line and function coverage, checked in CI.
 [COVERAGE.md](COVERAGE.md) has the command and the few files left out because
-they need a real audio device, window or file dialog.
+they need a real audio device, window, file dialog or menu bar.
 
-Eleven tests are ignored by default because they need real hardware. Two use
-the real audio output and nine render the screenshots in
+Twelve tests are ignored by default because they need real hardware. Two use
+the real audio output and ten render the screenshots in
 `crates/app/tests/snapshots`:
 
 ```bash

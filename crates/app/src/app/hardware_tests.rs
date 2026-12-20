@@ -223,6 +223,23 @@ fn snapshot_of_a_narrow_ui() {
     snapshot_of(busy_app(), egui::Theme::Dark, size, "narrow_ui");
 }
 
+/// The narrowest window with the longest realignment text, which must wrap
+/// without touching the file buttons; see [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_a_narrow_ui_with_a_long_realignment_text() {
+    let mut app = silent();
+    for (index, (len, bpm)) in [(7, 97), (11, 133), (13, 71), (5, 240)]
+        .into_iter()
+        .enumerate()
+    {
+        app.model.set_length(index, len);
+        app.model.set_own_bpm(index, Some(bpm));
+    }
+    let size = egui::vec2(820.0, 640.0);
+    snapshot_of(app, egui::Theme::Dark, size, "narrow_long_text_ui");
+}
+
 /// A wide window; see [`snapshot_of_the_default_ui`].
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]

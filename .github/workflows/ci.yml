@@ -37,7 +37,7 @@ jobs:
       - name: Coverage must be 100% of lines and functions
         run: >
           cargo llvm-cov --workspace --all-targets
-          --ignore-filename-regex '(benches/|examples/|crates/app/src/main\.rs|crates/app/src/dialogs\.rs|crates/app/src/app/hardware_tests\.rs|crates/audio/src/device\.rs)'
+          --ignore-filename-regex '(benches/|examples/|crates/app/src/main\.rs|crates/app/src/dialogs\.rs|crates/app/src/native_menu\.rs|crates/app/src/app/hardware_tests\.rs|crates/audio/src/device\.rs)'
           --summary-only --fail-under-lines 100 --fail-under-functions 100
 
   audit:
