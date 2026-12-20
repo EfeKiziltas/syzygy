@@ -1,4 +1,4 @@
-use drumapp_engine::{Beats, Pattern};
+use syzygy_engine::{Beats, Pattern};
 
 /// The longest realignment cycle, in beats, that an export will cover in full.
 pub const MAX_CYCLE_BEATS: u64 = 512;
@@ -24,8 +24,8 @@ pub fn export_span(pattern: &Pattern) -> Beats {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use drumapp_engine::{Instrument, StepDuration, Track};
     use std::error::Error;
+    use syzygy_engine::{Instrument, StepDuration, Track};
 
     fn track(text: &str, step: StepDuration) -> Result<Track, Box<dyn Error>> {
         Ok(Track {

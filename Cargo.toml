@@ -17,9 +17,9 @@ num-traits = "0.2"
 proptest = "1"
 cpal = "0.18.2"
 rtrb = "0.4.1"
-drumapp-engine = { path = "crates/engine" }
-drumapp-audio = { path = "crates/audio" }
-drumapp-export = { path = "crates/export" }
+syzygy-engine = { path = "crates/engine" }
+syzygy-audio = { path = "crates/audio" }
+syzygy-export = { path = "crates/export" }
 hound = "3.5.1"
 midly = "0.5.3"
 eframe = "0.38.1"

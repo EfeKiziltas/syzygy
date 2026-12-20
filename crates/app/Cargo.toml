@@ -1,5 +1,5 @@
 [package]
-name = "drumapp"
+name = "syzygy"
 description = "A drum machine for practising polymetric and polyrhythmic patterns."
 version.workspace = true
 edition.workspace = true
@@ -11,9 +11,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-drumapp-audio.workspace = true
-drumapp-engine.workspace = true
-drumapp-export.workspace = true
+syzygy-audio.workspace = true
+syzygy-engine.workspace = true
+syzygy-export.workspace = true
 eframe.workspace = true
 rfd.workspace = true
 serde.workspace = true

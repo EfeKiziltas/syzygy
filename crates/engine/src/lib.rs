@@ -1,4 +1,4 @@
-//! Pattern engine for drumapp.
+//! Pattern engine for Syzygy.
 //!
 //! Each limb gets a short, freely defined cell that loops on its own. This
 //! crate works out when every stroke falls and when the cells realign. It does
@@ -7,9 +7,9 @@
 //! # Example
 //!
 //! ```
-//! use drumapp_engine::{Cell, cycle_length};
+//! use syzygy_engine::{Cell, cycle_length};
 //!
-//! # fn main() -> Result<(), drumapp_engine::CellError> {
+//! # fn main() -> Result<(), syzygy_engine::CellError> {
 //! let cells = ["X...", "X..", "X.xx."]
 //!     .iter()
 //!     .map(|text| text.parse::<Cell>())

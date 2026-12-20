@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize};
-use drumapp_engine::Tempo;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
+use syzygy_engine::Tempo;
 use thiserror::Error;
 
 use crate::arrangement::Arrangement;
@@ -400,7 +400,7 @@ mod tests {
     use std::error::Error;
     use std::time::Instant;
 
-    use drumapp_engine::{Cell, Instrument, Pattern, StepDuration, Track};
+    use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Track};
 
     use super::*;
     use crate::eq::EqSettings;

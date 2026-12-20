@@ -1062,63 +1062,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
-name = "drumapp"
-version = "0.1.0"
-dependencies = [
- "criterion",
- "drumapp-audio",
- "drumapp-engine",
- "drumapp-export",
- "eframe",
- "egui_kittest",
- "hound",
- "proptest",
- "rfd",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "drumapp-audio"
-version = "0.1.0"
-dependencies = [
- "cpal",
- "criterion",
- "drumapp-engine",
- "hound",
- "num-traits",
- "proptest",
- "rtrb",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "drumapp-engine"
-version = "0.1.0"
-dependencies = [
- "criterion",
- "num-rational",
- "num-traits",
- "proptest",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "drumapp-export"
-version = "0.1.0"
-dependencies = [
- "drumapp-audio",
- "drumapp-engine",
- "hound",
- "midly",
- "num-traits",
- "proptest",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "ecolor"
 version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3811,6 +3754,63 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "syzygy"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "eframe",
+ "egui_kittest",
+ "hound",
+ "proptest",
+ "rfd",
+ "serde",
+ "serde_json",
+ "syzygy-audio",
+ "syzygy-engine",
+ "syzygy-export",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "syzygy-audio"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "criterion",
+ "hound",
+ "num-traits",
+ "proptest",
+ "rtrb",
+ "syzygy-engine",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "syzygy-engine"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "num-rational",
+ "num-traits",
+ "proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "syzygy-export"
+version = "0.1.0"
+dependencies = [
+ "hound",
+ "midly",
+ "num-traits",
+ "proptest",
+ "syzygy-audio",
+ "syzygy-engine",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

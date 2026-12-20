@@ -1,5 +1,5 @@
 [package]
-name = "drumapp-audio"
+name = "syzygy-audio"
 description = "Real-time playback of the strokes the engine schedules."
 version.workspace = true
 edition.workspace = true
@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 cpal.workspace = true
-drumapp-engine.workspace = true
+syzygy-engine.workspace = true
 hound.workspace = true
 num-traits.workspace = true
 rtrb.workspace = true

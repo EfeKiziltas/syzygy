@@ -1,9 +1,9 @@
-use drumapp_engine::{Beats, Event, Instrument, Pattern, Step, Tempo};
 use midly::num::{u7, u15, u24, u28};
 use midly::{
     Format, Header, MetaMessage, MidiMessage, Smf, Timing, Track as MidiTrack, TrackEvent,
     TrackEventKind,
 };
+use syzygy_engine::{Beats, Event, Instrument, Pattern, Step, Tempo};
 
 use crate::error::ExportError;
 
@@ -285,9 +285,9 @@ fn midi_bytes_limited(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use drumapp_engine::{StepDuration, Track};
     use proptest::prelude::TestCaseError;
     use std::error::Error;
+    use syzygy_engine::{StepDuration, Track};
 
     type TestResult = Result<(), Box<dyn Error>>;
 

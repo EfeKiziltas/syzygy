@@ -1,9 +1,9 @@
 use std::io::Cursor;
 
-use drumapp_audio::{Arrangement, ChannelStrip, Sequencer, StripSettings};
-use drumapp_engine::{Beats, Tempo, frame_at};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use num_traits::ToPrimitive;
+use syzygy_audio::{Arrangement, ChannelStrip, Sequencer, StripSettings};
+use syzygy_engine::{Beats, Tempo, frame_at};
 
 use crate::error::ExportError;
 
@@ -111,11 +111,11 @@ pub fn wav_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use drumapp_audio::{EqSettings, Sound, synthesise};
-    use drumapp_engine::{Instrument, Pattern, StepDuration, Track};
     use hound::WavReader;
     use std::error::Error;
     use std::sync::Arc;
+    use syzygy_audio::{EqSettings, Sound, synthesise};
+    use syzygy_engine::{Instrument, Pattern, StepDuration, Track};
 
     type TestResult = Result<(), Box<dyn Error>>;
 

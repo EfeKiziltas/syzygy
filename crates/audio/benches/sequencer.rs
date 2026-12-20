@@ -5,10 +5,10 @@ use std::hint::black_box;
 use std::io::Cursor;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use drumapp_audio::{
+use syzygy_audio::{
     Arrangement, EqSettings, Equalizer, Sequencer, Sound, StripSettings, decode_wav, synthesise,
 };
-use drumapp_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
+use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
 
 const RATE: u32 = 48_000;
 /// A typical size for one audio callback.

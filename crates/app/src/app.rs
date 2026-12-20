@@ -4,21 +4,21 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use drumapp_audio::{Arrangement, AudioError, MAX_TRACKS, Sound};
-use drumapp_engine::{Beats, Pattern, Tempo};
-use drumapp_export::{ExportError, export_span, midi_bytes, wav_bytes};
 use eframe::egui;
+use syzygy_audio::{Arrangement, AudioError, MAX_TRACKS, Sound};
+use syzygy_engine::{Beats, Pattern, Tempo};
+use syzygy_export::{ExportError, export_span, midi_bytes, wav_bytes};
 
 use crate::host::{AudioOutput, FileRequest, Host};
 use crate::storage;
 use crate::theme;
 use crate::ui::{self, FileAction, Status};
-use drumapp::files::display_name;
-use drumapp::model::{
+use syzygy::files::display_name;
+use syzygy::model::{
     Model, Position, SoundChoice, StripChoice, latency_text, mixed_number, realignment_text,
     seconds_until_visible_change, unit,
 };
-use drumapp::sound_library::SoundLibrary;
+use syzygy::sound_library::SoundLibrary;
 
 /// The sample rate of exported WAV files, in frames per second.
 const EXPORT_SAMPLE_RATE: u32 = 48_000;
@@ -36,7 +36,7 @@ const SETTLE_TIME: Duration = Duration::from_millis(250);
 /// a device that stays away cannot keep the program busy.
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(1);
 
-/// The drumapp window.
+/// The Syzygy window.
 pub struct DrumApp {
     /// What the user is editing.
     model: Model,
@@ -620,11 +620,11 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use drumapp::model::StripChoice;
-    use drumapp_audio::{EqSettings, StripSettings};
-    use drumapp_engine::Instrument;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
+    use syzygy::model::StripChoice;
+    use syzygy_audio::{EqSettings, StripSettings};
+    use syzygy_engine::Instrument;
 
     use super::*;
     use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
@@ -1007,7 +1007,7 @@ mod tests {
     #[test]
     fn changing_the_master_tempo_does_not_disturb_a_track_with_its_own_tempo()
     -> Result<(), Box<dyn Error>> {
-        use drumapp_audio::Sequencer;
+        use syzygy_audio::Sequencer;
 
         const RATE: u32 = 8_000;
         // One track on its own 120 bpm; the master tempo is the thing that moves.
@@ -1180,7 +1180,7 @@ mod tests {
         let kick = arrangement.sound(0).ok_or("no sound")?;
         assert_eq!(
             kick.len(),
-            drumapp_audio::synthesise(Instrument::Kick, 0, 44_100).len()
+            syzygy_audio::synthesise(Instrument::Kick, 0, 44_100).len()
         );
 
         harness.step();
@@ -1278,7 +1278,7 @@ mod tests {
     -> Result<(), Box<dyn Error>> {
         let (mut app, output, _host) = with_sound();
         app.model.rows.get_mut(2).ok_or("no row")?.strip =
-            StripChoice::new(60, drumapp::model::EqChoice::new(1, 2, 3));
+            StripChoice::new(60, syzygy::model::EqChoice::new(1, 2, 3));
         let expected = StripSettings::new(0.36, EqSettings::new(1.0, 2.0, 3.0));
         app.mark_changed_strips(&[]);
         assert!(app.strips_dirty.iter().any(|dirty| *dirty));

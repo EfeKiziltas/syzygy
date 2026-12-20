@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use drumapp_audio::{Arrangement, AudioError, StripSettings};
-use drumapp_engine::Tempo;
+use syzygy_audio::{Arrangement, AudioError, StripSettings};
+use syzygy_engine::Tempo;
 
 use crate::host::{AudioOutput, FileRequest, Host};
 
@@ -208,7 +208,7 @@ impl Host for FakeHost {
 mod tests {
     use super::*;
 
-    fn tempo(bpm: u16) -> Result<Tempo, drumapp_engine::TimeError> {
+    fn tempo(bpm: u16) -> Result<Tempo, syzygy_engine::TimeError> {
         Tempo::new(bpm)
     }
 

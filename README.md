@@ -1,6 +1,12 @@
-# drumapp
+<p align="center">
+  <img src="assets/logo.svg" alt="Syzygy logo: three orbits with three, four and five dots, aligned at the top" width="160">
+</p>
 
-A drum machine for practising polymetric and polyrhythmic patterns.
+# Syzygy
+
+A drum machine for practising polymetric and polyrhythmic patterns. A syzygy
+is the alignment of celestial bodies; the app computes when every limb's cell
+lines up again.
 
 In a typical sequencer you place every stroke on one long timeline, so a
 pattern where each limb cycles at a different length has to be written out
@@ -14,16 +20,114 @@ independently, and the app works out the overlap.
 - **Free cells**: every step is an accent, a stroke, a ghost stroke or a rest,
   so `X.xx.` is a valid 5-step cell.
 
-![The drumapp window while playing](crates/app/tests/snapshots/playing_ui.png)
+![The Syzygy window while playing](crates/app/tests/snapshots/playing_ui.png)
 
 Status: usable for practice. The built-in drum sounds are synthesised; you can
 load your own WAV file for any track.
 
-## Using it
+## Getting the app
+
+macOS is the supported and tested platform. Linux and Windows are untested.
+There are two ways to get Syzygy: download it ready made, or build it yourself.
+
+### Option 1: download the app (no building)
+
+A download exists only once the first version tag (such as `v0.1.0`) has been
+published. If the page in step 1 says there is no release yet, use option 2.
+
+1. Open <https://github.com/EfeKiziltas/syzygy/releases/latest> in your browser.
+2. Under "Assets", download `Syzygy-…-macos-universal.zip`. It works on both
+   Apple silicon and Intel Macs.
+3. Double-click the zip in your Downloads folder to unzip it. You get
+   `Syzygy.app`.
+4. Drag `Syzygy.app` into your Applications folder.
+5. Open it by double-clicking. **The first launch is blocked.** The app is not
+   signed with a paid Apple developer certificate, so macOS shows a message
+   that it cannot check the app for malicious software. This is expected, and
+   you only do the following once:
+   1. Close the message (click "Done").
+   2. Open System Settings, then Privacy & Security, and scroll down to the
+      Security section. It says "Syzygy was blocked".
+   3. Click "Open Anyway", confirm with your password or Touch ID, and click
+      "Open" in the next dialog.
+
+If you prefer the terminal, this one command removes the block (it takes a
+second):
 
 ```bash
-cargo run --release
+xattr -dr com.apple.quarantine /Applications/Syzygy.app
 ```
+
+### Option 2: build it yourself
+
+You need about 15 minutes and roughly 3 GB of free disk space, most of it for
+Apple's tools and Rust. Every command below is typed into the Terminal and
+confirmed with Return.
+
+1. **Open Terminal.** Press Command and Space, type `Terminal`, press Return.
+   A window with a text prompt opens.
+
+2. **Install Apple's command line tools.** They contain the compiler and linker
+   that Rust needs. A dialog appears; click "Install" and wait, this takes
+   several minutes. If they are already installed it tells you so.
+
+   ```bash
+   xcode-select --install
+   ```
+
+3. **Install Rust.** This is the official installer from <https://rustup.rs>.
+   When it asks, press Return to accept the default installation (about a
+   minute). Afterwards close the Terminal window and open a new one, so the
+   new tools are found.
+
+   ```bash
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+   ```
+
+4. **Get the code.** Either use git, which downloads the project into a new
+   folder called `syzygy`:
+
+   ```bash
+   git clone https://github.com/EfeKiziltas/syzygy.git
+   ```
+
+   Then go into that folder:
+
+   ```bash
+   cd syzygy
+   ```
+
+   Or, without git: on the project page click the green "Code" button, then
+   "Download ZIP", unzip it, and in Terminal type `cd ` (with a space) and drag
+   the unzipped folder onto the window, then press Return.
+
+5. **Build and start the app.** The first build downloads and compiles
+   everything and takes a few minutes. Later starts are instant.
+
+   ```bash
+   cargo run --release
+   ```
+
+6. **Optional: make a double-clickable app.** This creates `Syzygy.app` in
+   `target/release/bundle`, which you can drag into Applications. It takes a
+   second once step 5 has finished.
+
+   ```bash
+   ./scripts/bundle-macos.sh
+   ```
+
+### Troubleshooting
+
+- `cargo: command not found`: open a new Terminal window, or run
+  `source "$HOME/.cargo/env"` in the current one.
+- No sound: check the output device in macOS System Settings, Sound. The app
+  shows a warning banner when it has no audio device.
+- Sound is delayed on Bluetooth headphones: that delay comes from the
+  Bluetooth connection itself. Use wired headphones or the built-in speakers.
+- The build fails with linker errors: the command line tools step (step 2) was
+  skipped or did not finish. Run it again.
+
+## Using it
 
 - **Play / Stop**: the button or the space bar.
 - **Steps**: left click cycles rest, stroke, accent and ghost. Right click
@@ -53,10 +157,10 @@ A Cargo workspace of four crates. Dependencies point one way only.
 
 | Crate | Path | Role |
 |---|---|---|
-| `drumapp` | `crates/app` | Desktop GUI |
-| `drumapp-export` | `crates/export` | MIDI and WAV file contents |
-| `drumapp-audio` | `crates/audio` | Real-time playback |
-| `drumapp-engine` | `crates/engine` | Pattern logic, no audio and no UI |
+| `syzygy` | `crates/app` | Desktop GUI |
+| `syzygy-export` | `crates/export` | MIDI and WAV file contents |
+| `syzygy-audio` | `crates/audio` | Real-time playback |
+| `syzygy-engine` | `crates/engine` | Pattern logic, no audio and no UI |
 
 Two rules shape the code:
 
@@ -96,7 +200,7 @@ than a quarter of its deadline, and a hardware test (not run in CI) fails if
 the reported output latency exceeds 20 ms:
 
 ```bash
-cargo test -p drumapp -- --ignored real_output
+cargo test -p syzygy -- --ignored real_output
 ```
 
 ```bash
@@ -115,12 +219,21 @@ Production code is held at 100% line and function coverage, checked in CI.
 [COVERAGE.md](COVERAGE.md) has the command and the few files left out because
 they need a real audio device, window or file dialog.
 
-Nine tests are ignored by default because they need real hardware. One plays
-through the audio output and eight render the screenshots in
+Eleven tests are ignored by default because they need real hardware. Two use
+the real audio output and nine render the screenshots in
 `crates/app/tests/snapshots`:
 
 ```bash
-cargo test -p drumapp -- --ignored
+cargo test -p syzygy -- --ignored
+```
+
+### Releasing
+
+Pushing a version tag builds a universal macOS app and publishes it as a
+GitHub release (see `.github/workflows/release.yml`):
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
 ```
 
 ## Licence

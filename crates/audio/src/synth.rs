@@ -1,6 +1,6 @@
 use std::f64::consts::TAU;
 
-use drumapp_engine::{Instrument, Step};
+use syzygy_engine::{Instrument, Step};
 
 /// How many built-in sounds every instrument has.
 pub const VARIANTS: usize = 3;

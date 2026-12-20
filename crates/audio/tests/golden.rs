@@ -27,8 +27,8 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use drumapp_audio::{Arrangement, EqSettings, Equalizer, Sequencer, Sound};
-use drumapp_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
+use syzygy_audio::{Arrangement, EqSettings, Equalizer, Sequencer, Sound};
+use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
 
 type TestResult = Result<(), Box<dyn Error>>;
 

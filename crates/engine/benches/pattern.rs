@@ -4,7 +4,7 @@ use std::error::Error;
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use drumapp_engine::{Beats, Cell, Instrument, Pattern, StepDuration, Track};
+use syzygy_engine::{Beats, Cell, Instrument, Pattern, StepDuration, Track};
 
 /// Sixteen tracks with different cell lengths and step durations.
 fn sixteen_tracks() -> Result<Pattern, Box<dyn Error>> {

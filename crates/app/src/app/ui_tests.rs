@@ -4,12 +4,12 @@
 use std::error::Error;
 use std::rc::Rc;
 
-use drumapp::model::{MAX_CELL_LEN, SoundChoice, StepChoice};
-use drumapp_audio::MAX_TRACKS;
-use drumapp_engine::Instrument;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
+use syzygy::model::{MAX_CELL_LEN, SoundChoice, StepChoice};
+use syzygy_audio::MAX_TRACKS;
+use syzygy_engine::Instrument;
 
 use super::DrumApp;
 use crate::fake::{self, FakeHost};
@@ -40,7 +40,7 @@ fn dark() -> Harness<'static, DrumApp> {
 fn row<'a>(
     harness: &'a Harness<'static, DrumApp>,
     index: usize,
-) -> Result<&'a drumapp::model::TrackRow, &'static str> {
+) -> Result<&'a syzygy::model::TrackRow, &'static str> {
     harness.state().model.rows.get(index).ok_or("no such row")
 }
 

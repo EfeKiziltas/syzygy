@@ -3,10 +3,10 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use drumapp::model::{
+use syzygy::model::{
     Model, Position, SoundChoice, playhead_step, realignment_text, seconds_until_visible_change,
 };
-use drumapp::sound_library::SoundLibrary;
+use syzygy::sound_library::SoundLibrary;
 
 fn benches(criterion: &mut Criterion) {
     let model = Model::default();

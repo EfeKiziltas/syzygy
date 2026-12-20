@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use drumapp_engine::{Pattern, Tempo, Track};
+use syzygy_engine::{Pattern, Tempo, Track};
 use thiserror::Error;
 
 use crate::strip::StripSettings;
@@ -162,7 +162,7 @@ impl fmt::Debug for Arrangement {
 mod tests {
     use std::error::Error;
 
-    use drumapp_engine::{Instrument, StepDuration, Track};
+    use syzygy_engine::{Instrument, StepDuration, Track};
 
     use super::*;
     use crate::eq::EqSettings;

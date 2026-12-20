@@ -1,5 +1,5 @@
 [package]
-name = "drumapp-export"
+name = "syzygy-export"
 description = "Turns a pattern into MIDI and WAV file contents."
 version.workspace = true
 edition.workspace = true
@@ -11,8 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-drumapp-audio.workspace = true
-drumapp-engine.workspace = true
+syzygy-audio.workspace = true
+syzygy-engine.workspace = true
 hound.workspace = true
 midly.workspace = true
 num-traits.workspace = true

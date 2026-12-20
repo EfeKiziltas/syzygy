@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::files::display_name;
-use drumapp_audio::{EqSettings, MAX_TRACKS, StripSettings, VARIANTS, variant_name};
-use drumapp_engine::{Beats, Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
+use syzygy_audio::{EqSettings, MAX_TRACKS, StripSettings, VARIANTS, variant_name};
+use syzygy_engine::{Beats, Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
 
 /// The longest cell a track can have when it is resized with the buttons.
 pub const MAX_CELL_LEN: usize = 32;
@@ -680,10 +680,10 @@ fn float_to_index(value: f64, length: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use drumapp_audio::MAX_GAIN_DB;
-    use drumapp_engine::Track;
     use proptest::prelude::*;
     use std::error::Error;
+    use syzygy_audio::MAX_GAIN_DB;
+    use syzygy_engine::Track;
 
     fn notations(model: &Model) -> Vec<String> {
         model.rows.iter().map(|row| row.notation.clone()).collect()

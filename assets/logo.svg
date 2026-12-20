@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Syzygy</title>
+  <desc id="desc">Three orbits carrying three, four and five dots, all aligned at the top.</desc>
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#23234a"/>
+      <stop offset="1" stop-color="#0d0d1c"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#night)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="none" stroke="#ffffff" stroke-opacity="0.12"/>
+
+  <!-- The moment of alignment: every orbit's first step, together. -->
+  <line x1="512" y1="512" x2="512" y2="212" stroke="#ffffff" stroke-opacity="0.3" stroke-width="10" stroke-linecap="round"/>
+
+  <g fill="none" stroke-width="10" stroke-opacity="0.5">
+    <circle cx="512" cy="512" r="130" stroke="#ff6b5e"/>
+    <circle cx="512" cy="512" r="215" stroke="#ffb547"/>
+    <circle cx="512" cy="512" r="300" stroke="#2dd4bf"/>
+  </g>
+
+  <!-- Three steps -->
+  <g fill="#ff6b5e">
+    <circle cx="624.6" cy="577" r="22"/>
+    <circle cx="399.4" cy="577" r="22"/>
+    <circle cx="512" cy="382" r="34"/>
+  </g>
+  <!-- Four steps -->
+  <g fill="#ffb547">
+    <circle cx="727" cy="512" r="22"/>
+    <circle cx="512" cy="727" r="22"/>
+    <circle cx="297" cy="512" r="22"/>
+    <circle cx="512" cy="297" r="34"/>
+  </g>
+  <!-- Five steps -->
+  <g fill="#2dd4bf">
+    <circle cx="797.3" cy="419.3" r="22"/>
+    <circle cx="688.3" cy="754.7" r="22"/>
+    <circle cx="335.7" cy="754.7" r="22"/>
+    <circle cx="226.7" cy="419.3" r="22"/>
+    <circle cx="512" cy="212" r="34"/>
+  </g>
+  <circle cx="512" cy="512" r="12" fill="#ffffff" fill-opacity="0.85"/>
+</svg>

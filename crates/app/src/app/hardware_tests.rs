@@ -2,10 +2,10 @@
 //! `cargo test` skips them, and this file is left out of the coverage
 //! measurement (see `COVERAGE.md`).
 
-use drumapp::model::{EqChoice, Model, Position, StepChoice, StripChoice, realignment_text};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
+use syzygy::model::{EqChoice, Model, Position, StepChoice, StripChoice, realignment_text};
 
 use super::DrumApp;
 use crate::fake::{self, FakeHost};
@@ -24,7 +24,7 @@ fn silent() -> DrumApp {
 /// Presses Play against the real sound output and checks the UI follows.
 ///
 /// Ignored because it needs an audio device and makes a short sound: run
-/// it by hand with `cargo test -p drumapp -- --ignored real_output`.
+/// it by hand with `cargo test -p syzygy -- --ignored real_output`.
 #[test]
 #[ignore = "needs an audio output device and is audible"]
 fn plays_through_the_real_output() {
@@ -112,7 +112,7 @@ fn busy_app() -> DrumApp {
 /// Renders the default window to `tests/snapshots/default_ui.png`.
 ///
 /// Ignored because pixels depend on the GPU: run it by hand with
-/// `cargo test -p drumapp -- --ignored snapshot` (set `UPDATE_SNAPSHOTS=1`
+/// `cargo test -p syzygy -- --ignored snapshot` (set `UPDATE_SNAPSHOTS=1`
 /// to rewrite the pictures). The light, busy and narrow variants follow.
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]

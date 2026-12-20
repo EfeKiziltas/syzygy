@@ -35,13 +35,13 @@
 
 use std::path::{Path, PathBuf};
 
-use drumapp_audio::{MAX_TRACKS, VARIANTS};
-use drumapp_engine::{Cell, Instrument, Tempo};
 use serde::{Deserialize, Serialize};
+use syzygy_audio::{MAX_TRACKS, VARIANTS};
+use syzygy_engine::{Cell, Instrument, Tempo};
 use thiserror::Error;
 
-use drumapp::files::{ReadError, read_limited};
-use drumapp::model::{
+use syzygy::files::{ReadError, read_limited};
+use syzygy::model::{
     EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, StripChoice, TrackRow,
 };
 
@@ -66,7 +66,7 @@ pub enum StorageError {
     #[error("invalid pattern: {0}")]
     Invalid(String),
     /// The text is not JSON of the expected shape.
-    #[error("not a drumapp pattern file: {0}")]
+    #[error("not a Syzygy pattern file: {0}")]
     Json(#[from] serde_json::Error),
     /// The file could not be read or written.
     #[error("could not access the file: {0}")]

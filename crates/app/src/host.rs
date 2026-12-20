@@ -14,12 +14,12 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use drumapp_audio::{Arrangement, AudioError, StripSettings};
-use drumapp_engine::Tempo;
+use syzygy_audio::{Arrangement, AudioError, StripSettings};
+use syzygy_engine::Tempo;
 
 /// The sound output, as far as the window is concerned.
 ///
-/// The real implementation is `drumapp_audio::Player`; see its documentation
+/// The real implementation is `syzygy_audio::Player`; see its documentation
 /// for what each method does.
 pub trait AudioOutput {
     /// Restarts playback from beat 0.

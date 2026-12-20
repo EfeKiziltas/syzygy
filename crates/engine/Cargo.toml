@@ -1,5 +1,5 @@
 [package]
-name = "drumapp-engine"
+name = "syzygy-engine"
 description = "Pure pattern logic: which strokes happen when. No audio, no UI."
 version.workspace = true
 edition.workspace = true

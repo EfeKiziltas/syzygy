@@ -3,15 +3,15 @@
 //! These functions only draw and report what the user did. Changes to the
 //! cells go through [`Model`] methods, which keeps the rules in one place.
 
-use drumapp_audio::{MAX_TRACKS, VARIANTS, variant_name};
-use drumapp_engine::{Instrument, Step, StepDuration};
 use eframe::egui::{
     self, Align, Align2, Color32, ComboBox, DragValue, FontId, Layout, Pos2, Rect, RichText, Role,
     ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, TextStyle, Theme, WidgetInfo,
 };
+use syzygy_audio::{MAX_TRACKS, VARIANTS, variant_name};
+use syzygy_engine::{Instrument, Step, StepDuration};
 
 use crate::theme;
-use drumapp::model::{
+use syzygy::model::{
     EqChoice, MAX_CELL_LEN, Model, Position, SoundChoice, StepChoice, StripChoice, TrackRow,
     playhead_step, step_beats,
 };

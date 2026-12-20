@@ -1,8 +1,8 @@
 use std::mem;
 use std::sync::Arc;
 
-use drumapp_engine::{Beats, Tempo, Track, frame_at};
 use num_traits::{CheckedAdd, CheckedSub, ToPrimitive};
+use syzygy_engine::{Beats, Tempo, Track, frame_at};
 
 use crate::arrangement::Arrangement;
 use crate::strip::{ChannelStrip, StripSettings};
@@ -467,8 +467,8 @@ mod tests {
     use std::collections::BTreeSet;
     use std::error::Error;
 
-    use drumapp_engine::{Cell, Instrument, Pattern, StepDuration};
     use proptest::prelude::*;
+    use syzygy_engine::{Cell, Instrument, Pattern, StepDuration};
 
     use super::*;
     use crate::arrangement::Sound;

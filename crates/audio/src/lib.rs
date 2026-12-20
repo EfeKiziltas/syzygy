@@ -1,6 +1,6 @@
-//! Audio playback for drumapp.
+//! Audio playback for Syzygy.
 //!
-//! Turns the strokes scheduled by `drumapp-engine` into sound. The audio
+//! Turns the strokes scheduled by `syzygy-engine` into sound. The audio
 //! callback must stay real-time safe: no allocation, no locks and no I/O.
 //!
 //! The work is split so most of it can be tested without a sound card:

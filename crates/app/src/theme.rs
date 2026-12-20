@@ -10,11 +10,11 @@
 //! them easy to test. `ui.rs` decides where things go; this file decides what
 //! they look like.
 
-use drumapp_engine::{Instrument, Step};
 use eframe::egui::{
     self, Color32, Context, CornerRadius, FontId, Frame, Margin, Mesh, Painter, Pos2, Rect, Shape,
     Stroke, Style, TextStyle, Theme, Vec2, epaint::Shadow, vec2,
 };
+use syzygy_engine::{Instrument, Step};
 
 /// The unit of the spacing grid, in points. Gaps and paddings are multiples of it.
 pub const GRID: f32 = 8.0;

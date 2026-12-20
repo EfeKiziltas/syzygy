@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use drumapp_audio::{Sound, VARIANTS, decode_wav, synthesise};
-use drumapp_engine::Instrument;
+use syzygy_audio::{Sound, VARIANTS, decode_wav, synthesise};
+use syzygy_engine::Instrument;
 
 use crate::files::{ReadError, display_name, read_limited};
 use crate::model::{SoundChoice, TrackRow};

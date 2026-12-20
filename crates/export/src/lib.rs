@@ -1,4 +1,4 @@
-//! File export for drumapp.
+//! File export for Syzygy.
 //!
 //! Turns a pattern into the bytes of a Standard MIDI File or a WAV file. This
 //! crate does no file I/O: it returns the bytes and the caller writes them.
@@ -12,8 +12,8 @@
 //! # Example
 //!
 //! ```
-//! use drumapp_engine::{Beats, Instrument, Pattern, StepDuration, Tempo, Track};
-//! use drumapp_export::midi_bytes;
+//! use syzygy_engine::{Beats, Instrument, Pattern, StepDuration, Tempo, Track};
+//! use syzygy_export::midi_bytes;
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let pattern = Pattern {

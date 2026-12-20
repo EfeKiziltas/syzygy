@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, Device, OutputCallbackInfo, SampleFormat, StreamConfig};
-use drumapp_engine::Tempo;
+use syzygy_engine::Tempo;
 
 use crate::player::{AudioError, Player, connect, requested_buffer_size};
 

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
 
-use drumapp_audio::{Arrangement, Player, Sound, synthesise, variant_name};
-use drumapp_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
+use syzygy_audio::{Arrangement, Player, Sound, synthesise, variant_name};
+use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
 
 fn track(instrument: Instrument, cell: &str) -> Result<Track, Box<dyn Error>> {
     Ok(Track {
