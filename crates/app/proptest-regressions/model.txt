@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ef4c143d55c601564dc9f22cba1a7825de310675d32d8291fd60cc1bef8f7931 # shrinks to operations = [SetNotation(0, "XgxgXg.X.XXX.xggxx.XXxxg.xXxXxXx.")], beats = 0.0

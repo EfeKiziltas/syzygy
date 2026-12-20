@@ -54,22 +54,42 @@ impl Clock {
     }
 }
 
+/// The time `elapsed` frames after the start of playback, in beats of a clock
+/// running at `tempo`. `None` if the numbers do not fit.
+fn elapsed_beats(elapsed: u64, tempo: Tempo, sample_rate: u32) -> Option<Beats> {
+    let numerator = elapsed.checked_mul(u64::from(tempo.bpm()))?;
+    let denominator = 60_u64.checked_mul(u64::from(sample_rate))?;
+    Some(Beats::new(numerator, denominator))
+}
+
 /// Where one track is: the next step to play and the frame it falls on.
 #[derive(Debug, Clone, Copy, Default)]
 struct Cursor {
     next_index: u64,
     /// `None` once the track has nothing left to schedule (or its timing overflowed).
+    ///
+    /// For a track that follows the master tempo this counts frames since the
+    /// anchor. For a track with its own tempo (`own` is set) it counts frames
+    /// since the start of playback, which no tempo change ever moves.
     next_frame: Option<u64>,
+    /// For a track with its own tempo: the master tempo its steps were converted for.
+    own: Option<Tempo>,
 }
 
 impl Cursor {
     /// A cursor pointing at step `index` of `track`.
-    fn at(track: &Track, clock: Clock, index: Option<u64>) -> Self {
+    fn at(track: &Track, clock: Clock, index: Option<u64>, own: Option<Tempo>) -> Self {
+        let time = index.and_then(|i| track.step_time(i));
         Self {
             next_index: index.unwrap_or(0),
-            next_frame: index
-                .and_then(|i| track.step_time(i))
-                .and_then(|time| clock.frame_of(time)),
+            next_frame: time.and_then(|time| match own {
+                // Counted from the start of playback at the tempo the steps
+                // were converted for, so the anchor and the master tempo
+                // (which the steps already account for) play no part.
+                Some(converted_for) => frame_at(time, converted_for, clock.sample_rate),
+                None => clock.frame_of(time),
+            }),
+            own,
         }
     }
 }
@@ -109,6 +129,10 @@ pub struct Sequencer {
     playing: bool,
     /// Frames rendered since the anchor.
     frames: u64,
+    /// Frames rendered since playback started. Unlike `frames` it is never
+    /// reset by a tempo or pattern change: tracks with their own tempo keep
+    /// their place by it.
+    elapsed: u64,
     cursors: [Cursor; MAX_TRACKS],
     voices: [Voice; MAX_VOICES],
 }
@@ -127,6 +151,7 @@ impl Sequencer {
             },
             playing: false,
             frames: 0,
+            elapsed: 0,
             cursors: [Cursor::default(); MAX_TRACKS],
             voices: [Voice::IDLE; MAX_VOICES],
         }
@@ -136,6 +161,7 @@ impl Sequencer {
     pub fn play(&mut self) {
         self.clock.anchor = Beats::from_integer(0);
         self.frames = 0;
+        self.elapsed = 0;
         self.playing = true;
         self.reset_cursors();
     }
@@ -185,6 +211,14 @@ impl Sequencer {
             .unwrap_or(self.clock.anchor)
     }
 
+    /// Seconds of audio rendered since [`play`](Self::play), as a float for display.
+    ///
+    /// Unlike the position in beats this does not depend on any tempo change.
+    #[must_use]
+    pub fn elapsed_seconds_f64(&self) -> f64 {
+        self.elapsed.to_f64().unwrap_or(0.0) / f64::from(self.clock.sample_rate)
+    }
+
     /// The position in beats as a float.
     ///
     /// For display only. Floats are never used for scheduling, because their
@@ -212,14 +246,15 @@ impl Sequencer {
     fn render_chunk(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         if self.playing {
-            let block_start = self.frames;
             let length = u64::try_from(out.len()).unwrap_or(u64::MAX);
-            match block_start.checked_add(length) {
-                Some(block_end) => {
-                    self.schedule(block_start, block_end);
-                    self.frames = block_end;
-                }
-                None => self.playing = false,
+            let block = self.frames.checked_add(length);
+            let played = self.elapsed.checked_add(length);
+            if let (Some(block_end), Some(played_end)) = (block, played) {
+                self.schedule((self.frames, block_end), (self.elapsed, played_end));
+                self.frames = block_end;
+                self.elapsed = played_end;
+            } else {
+                self.playing = false;
             }
         }
         self.mix(out);
@@ -254,23 +289,41 @@ impl Sequencer {
         }
         let clock = self.clock;
         let tracks = self.arrangement.pattern().tracks.iter();
-        for (track, cursor) in tracks.zip(&mut self.cursors) {
-            *cursor = Cursor::at(track, clock, track.first_step_at_or_after(clock.anchor));
+        for (index, (track, cursor)) in tracks.zip(&mut self.cursors).enumerate() {
+            let own = self.arrangement.converted_for(index);
+            // Where "now" is on this track's own timeline, in beats.
+            let now = match own {
+                Some(converted_for) => {
+                    elapsed_beats(self.elapsed, converted_for, clock.sample_rate)
+                }
+                None => Some(clock.anchor),
+            };
+            let first = now.and_then(|now| track.first_step_at_or_after(now));
+            *cursor = Cursor::at(track, clock, first, own);
         }
     }
 
-    /// Starts a voice for every stroke that falls in frames `[start, end)`.
-    fn schedule(&mut self, start: u64, end: u64) {
+    /// Starts a voice for every stroke that falls in a block.
+    ///
+    /// The block is given twice, as frames `[start, end)` since the anchor
+    /// (for tracks that follow the master tempo) and since playback began
+    /// (for tracks with their own tempo).
+    fn schedule(&mut self, since_anchor: (u64, u64), since_play: (u64, u64)) {
         let clock = self.clock;
         let tracks = self.arrangement.pattern().tracks.iter();
         for (index, (track, cursor)) in tracks.zip(&mut self.cursors).enumerate() {
+            let (start, end) = if cursor.own.is_some() {
+                since_play
+            } else {
+                since_anchor
+            };
             while let Some(frame) = cursor.next_frame.filter(|&frame| frame < end) {
                 let step = track.cell.step_at(cursor.next_index);
                 if step.is_sounding() {
                     let offset = usize::try_from(frame.saturating_sub(start)).unwrap_or(0);
                     start_voice(&mut self.voices, index, gain(step), offset);
                 }
-                *cursor = Cursor::at(track, clock, cursor.next_index.checked_add(1));
+                *cursor = Cursor::at(track, clock, cursor.next_index.checked_add(1), cursor.own);
             }
         }
     }
@@ -734,6 +787,205 @@ mod tests {
             sequencer.play();
             let actual: BTreeSet<usize> = frames_of(&render(&mut sequencer, span)).into_iter().collect();
             prop_assert_eq!(actual, expected);
+        }
+    }
+
+    /// A master-tempo track (soft strokes, `x`) and a track with its own tempo
+    /// of 60 bpm (accents, `X`), the way the app converts them for `master`.
+    fn mixed_arrangement(master: u16) -> Result<Arrangement, Box<dyn Error>> {
+        let own_step = StepDuration::QUARTER
+            .at_tempo(Tempo::new(60)?, Tempo::new(master)?)
+            .ok_or("overflow")?;
+        let tracks = vec![track("x", StepDuration::QUARTER)?, track("X", own_step)?];
+        Ok(impulse_arrangement(pattern(tracks))?
+            .with_own_tempo_tracks(Tempo::new(master)?, vec![false, true]))
+    }
+
+    /// The frames at which the soft (master) and loud (own tempo) strokes land.
+    fn split_by_track(samples: &[f32]) -> (Vec<usize>, Vec<usize>) {
+        let found = impulses(samples);
+        let at = |loud: bool| {
+            found
+                .iter()
+                .filter(|(_, height)| (*height > 0.9) == loud)
+                .map(|&(frame, _)| frame)
+                .collect()
+        };
+        (at(false), at(true))
+    }
+
+    /// Changing the master tempo used to re-place a track with its own tempo:
+    /// the sequencer found its next step by master beats, which pile up at the
+    /// old and the new tempo alike, so the track jumped to another step (and
+    /// another place in its cell) whenever the tempo moved.
+    #[test]
+    fn a_track_with_its_own_tempo_does_not_notice_a_master_tempo_change() -> TestResult {
+        for tempo_first in [false, true] {
+            let mut sequencer = Sequencer::new(1_000, Tempo::new(60)?);
+            let _ = sequencer.set_arrangement(mixed_arrangement(60)?);
+            sequencer.play();
+            // 10.5 seconds in: the own-tempo track (60 bpm) has played 10 strokes.
+            let _ = render(&mut sequencer, 10_500);
+            // What the app sends when the master tempo goes to 120.
+            if tempo_first {
+                sequencer.set_tempo(Tempo::new(120)?);
+            }
+            let _ = sequencer.set_arrangement(mixed_arrangement(120)?);
+            if !tempo_first {
+                sequencer.set_tempo(Tempo::new(120)?);
+            }
+            let (soft, loud) = split_by_track(&render(&mut sequencer, 3_000));
+            // Still one stroke per second, on the seconds: 11, 12 and 13.
+            assert_eq!(loud, [500, 1_500, 2_500], "tempo first: {tempo_first}");
+            // The master track plays on in beats: 10.5 beats in, then a beat every half second.
+            assert_eq!(
+                soft,
+                [250, 750, 1_250, 1_750, 2_250, 2_750],
+                "tempo first: {tempo_first}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The same, for a tempo that is dragged: many changes in a row.
+    #[test]
+    fn dragging_the_master_tempo_leaves_an_own_tempo_track_on_the_clock() -> TestResult {
+        let mut sequencer = Sequencer::new(1_000, Tempo::new(60)?);
+        let _ = sequencer.set_arrangement(mixed_arrangement(60)?);
+        sequencer.play();
+        let mut loud_frames = Vec::new();
+        let mut done = 0;
+        for bpm in (60..=400_u16)
+            .step_by(7)
+            .chain((20..=400).rev().step_by(11))
+        {
+            let _ = sequencer.set_arrangement(mixed_arrangement(bpm)?);
+            sequencer.set_tempo(Tempo::new(bpm)?);
+            let (_, loud) = split_by_track(&render(&mut sequencer, 130));
+            loud_frames.extend(loud.into_iter().map(|frame| frame + done));
+            done += 130;
+        }
+        // One stroke per second of the clock, whatever the master did.
+        let expected: Vec<usize> = (0..done).filter(|frame| frame % 1_000 == 0).collect();
+        assert_eq!(loud_frames, expected);
+        Ok(())
+    }
+
+    /// One of the things that can happen to a running sequencer.
+    #[derive(Debug, Clone)]
+    enum Action {
+        Play,
+        Stop,
+        Tempo(u16),
+        /// A new arrangement: per track a cell, strokes, beats, an optional own tempo.
+        Swap(Vec<(String, u64, u64, Option<u16>)>),
+        Render(usize),
+    }
+
+    fn action() -> impl Strategy<Value = Action> {
+        let cell = prop::collection::vec(prop::sample::select(vec!['.', 'g', 'x', 'X']), 1..=32)
+            .prop_map(|chars| chars.into_iter().collect::<String>());
+        let track = (cell, 1..=32_u64, 1..=32_u64, prop::option::of(20..=400_u16));
+        prop_oneof![
+            Just(Action::Play),
+            Just(Action::Stop),
+            (20..=400_u16).prop_map(Action::Tempo),
+            prop::collection::vec(track, 0..=MAX_TRACKS + 2).prop_map(Action::Swap),
+            (1..5_000_usize).prop_map(Action::Render),
+        ]
+    }
+
+    /// The arrangement the app would build for `master`: own-tempo steps converted and flagged.
+    fn app_arrangement(
+        spec: &[(String, u64, u64, Option<u16>)],
+        master: Tempo,
+    ) -> Result<Arrangement, Box<dyn Error>> {
+        let mut tracks = Vec::new();
+        let mut own_flags = Vec::new();
+        for (text, strokes, beats, own) in spec {
+            let plain = StepDuration::tuplet(*strokes, *beats)?;
+            let step = match own {
+                Some(bpm) => plain
+                    .at_tempo(Tempo::new(*bpm)?, master)
+                    .ok_or("overflow")?,
+                None => plain,
+            };
+            tracks.push(track(text, step)?);
+            own_flags.push(own.is_some());
+        }
+        Ok(impulse_arrangement(pattern(tracks))?.with_own_tempo_tracks(master, own_flags))
+    }
+
+    proptest! {
+        /// Nothing the UI can send, in any order, panics or makes a sample that is not finite.
+        #[test]
+        fn random_commands_never_panic_and_stay_finite(
+            actions in prop::collection::vec(action(), 1..30),
+            rate in prop_oneof![Just(8_000_u32), Just(44_100), Just(48_000), Just(192_000)],
+        ) {
+            let mut master = Tempo::new(100)?;
+            let mut sequencer = Sequencer::new(rate, master);
+            for action in actions {
+                match action {
+                    Action::Play => sequencer.play(),
+                    Action::Stop => sequencer.stop(),
+                    Action::Tempo(bpm) => {
+                        master = Tempo::new(bpm)?;
+                        sequencer.set_tempo(master);
+                    }
+                    Action::Swap(spec) => {
+                        let arrangement = app_arrangement(&spec, master)
+                            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+                        let _ = sequencer.set_arrangement(arrangement);
+                    }
+                    Action::Render(frames) => {
+                        let out = render(&mut sequencer, frames);
+                        prop_assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+                        prop_assert!(sequencer.position_beats_f64().is_finite());
+                        prop_assert!(sequencer.elapsed_seconds_f64().is_finite());
+                    }
+                }
+            }
+        }
+
+        /// A track with its own tempo plays exactly where its own clock says,
+        /// however the master tempo is changed in between. (A stroke less than
+        /// half a frame before a change may be dropped; that is documented.)
+        #[test]
+        fn own_tempo_strokes_sit_on_their_own_clock(
+            own_bpm in 20..=400_u16,
+            strokes in 1..=32_u64,
+            beats in 1..=32_u64,
+            rate in prop_oneof![Just(8_000_u32), Just(44_100), Just(48_000)],
+            changes in prop::collection::vec((1..3_000_usize, 20..=400_u16), 0..6),
+        ) {
+            let plain = StepDuration::tuplet(strokes, beats)?;
+            let own = Tempo::new(own_bpm)?;
+            let spec = [("X".to_owned(), strokes, beats, Some(own_bpm))];
+            let mut master = Tempo::new(120)?;
+            let mut sequencer = Sequencer::new(rate, master);
+            let _ = sequencer.set_arrangement(app_arrangement(&spec, master).map_err(|e| TestCaseError::fail(e.to_string()))?);
+            sequencer.play();
+            let mut out = Vec::new();
+            for (frames, bpm) in &changes {
+                out.extend(render(&mut sequencer, *frames));
+                master = Tempo::new(*bpm)?;
+                let _ = sequencer.set_arrangement(app_arrangement(&spec, master).map_err(|e| TestCaseError::fail(e.to_string()))?);
+                sequencer.set_tempo(master);
+            }
+            out.extend(render(&mut sequencer, 3_000));
+            let mut expected = BTreeSet::new();
+            for k in 0..u64::try_from(out.len())? {
+                let time = plain.beats() * Beats::from_integer(k);
+                let frame = frame_at(time, own, rate).ok_or_else(|| TestCaseError::fail("overflow"))?;
+                if frame >= u64::try_from(out.len())? {
+                    break;
+                }
+                expected.insert(usize::try_from(frame)?);
+            }
+            let actual: BTreeSet<usize> = frames_of(&out).into_iter().collect();
+            prop_assert!(actual.is_subset(&expected), "{actual:?} vs {expected:?}");
+            prop_assert!(expected.len() - actual.len() <= changes.len() * 2);
         }
     }
 }

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use drumapp_audio::{Sound, VARIANTS, decode_wav, synthesise};
 use drumapp_engine::Instrument;
 
+use crate::files::{ReadError, display_name, read_limited};
 use crate::model::{SoundChoice, TrackRow};
 
 /// The biggest WAV file that is read, in bytes (50 MB).
@@ -78,28 +79,42 @@ impl SoundLibrary {
         self.files.retain(|(cached, _), _| cached != path);
     }
 
+    /// Drops every cached file that no row uses any more.
+    ///
+    /// Without this the cache only grew: each WAV is up to 10 seconds of
+    /// audio (about 2 MB), and opening pattern files that name different
+    /// sounds, or picking many files, kept every one of them for the whole
+    /// session. Built-in sounds are few (instrument, variant, sample rate) and stay.
+    pub fn retain_used(&mut self, rows: &[TrackRow]) {
+        self.files.retain(|(cached, _), _| {
+            rows.iter()
+                .any(|row| matches!(&row.sound, SoundChoice::Custom(path) if path == cached))
+        });
+    }
+
+    /// How many decoded files are cached (one per file and sample rate).
+    #[must_use]
+    pub fn cached_files(&self) -> usize {
+        self.files.len()
+    }
+
     /// Reads, checks and decodes the WAV file at `path`.
     fn file(&mut self, path: &Path, sample_rate: u32) -> Result<Sound, String> {
         let key = (path.to_path_buf(), sample_rate);
         if let Some(sound) = self.files.get(&key) {
             return Ok(Arc::clone(sound));
         }
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        let size = std::fs::metadata(path)
-            .map_err(|error| format!("could not read {name}: {error}"))?
-            .len();
-        if size > MAX_FILE_BYTES {
-            return Err(format!(
+        let name = display_name(path);
+        // Not `std::fs::read`: the path may come from a pattern file and name a
+        // device or a pipe, which would never end or never open.
+        let bytes = read_limited(path, MAX_FILE_BYTES).map_err(|error| match error {
+            ReadError::TooBig { size, .. } => format!(
                 "{name} is too big ({} MB); the limit is {} MB",
                 size / (1024 * 1024),
                 MAX_FILE_BYTES / (1024 * 1024)
-            ));
-        }
-        let bytes =
-            std::fs::read(path).map_err(|error| format!("could not read {name}: {error}"))?;
+            ),
+            other => format!("could not read {name}: {other}"),
+        })?;
         let decoded = decode_wav(&bytes, sample_rate)
             .map_err(|error| format!("could not use {name}: {error}"))?;
         let sound: Sound = Arc::from(decoded);

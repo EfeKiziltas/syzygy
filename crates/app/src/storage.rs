@@ -35,10 +35,15 @@ use drumapp_engine::{Cell, Instrument, Tempo};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use drumapp::files::{ReadError, read_limited};
 use drumapp::model::{EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, TrackRow};
 
 /// The only file format version this app can read and write.
 const FORMAT_VERSION: u32 = 1;
+
+/// The biggest pattern file that is read, in bytes. A full 16-track pattern is
+/// about 4 KB, so 1 MiB is far more than any real file needs.
+pub const MAX_PATTERN_BYTES: u64 = 1024 * 1024;
 /// The range of a tuplet's two numbers.
 const TUPLET_RANGE: std::ops::RangeInclusive<u64> = 1..=32;
 /// The tempo range, as the file may state it.
@@ -59,6 +64,10 @@ pub enum StorageError {
     /// The file could not be read or written.
     #[error("could not access the file: {0}")]
     Io(#[from] std::io::Error),
+    #[error("could not read the file: {0}")]
+    Unreadable(ReadError),
+    #[error("the file is not text (UTF-8)")]
+    NotText,
 }
 
 /// The whole file.
@@ -361,9 +370,19 @@ pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
 ///
 /// # Errors
 ///
-/// Returns [`StorageError::Io`] if the file cannot be read, or any error of [`from_json`].
+/// Returns [`StorageError::Io`] if the file cannot be opened,
+/// [`StorageError::Unreadable`] if it is not a regular file or is bigger than
+/// [`MAX_PATTERN_BYTES`], [`StorageError::NotText`] if it is not UTF-8, or any
+/// error of [`from_json`].
 pub fn load(path: &Path) -> Result<Model, StorageError> {
-    from_json(&std::fs::read_to_string(path)?)
+    // Not `read_to_string`: a pattern is a few kilobytes, so anything bigger,
+    // endless (`/dev/zero`) or blocking (a pipe) is refused before it is read.
+    let bytes = read_limited(path, MAX_PATTERN_BYTES).map_err(|error| match error {
+        ReadError::Io(error) => StorageError::Io(error),
+        other => StorageError::Unreadable(other),
+    })?;
+    let text = String::from_utf8(bytes).map_err(|_| StorageError::NotText)?;
+    from_json(&text)
 }
 
 #[cfg(test)]
@@ -673,6 +692,47 @@ mod tests {
     }
 
     #[test]
+    fn a_pattern_file_over_the_cap_is_refused_unread() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("huge.json");
+        // A sparse file: it claims the size without using the disk.
+        std::fs::File::create(&path)?.set_len(MAX_PATTERN_BYTES + 1)?;
+        assert!(matches!(
+            load(&path),
+            Err(StorageError::Unreadable(ReadError::TooBig { .. }))
+        ));
+        Ok(())
+    }
+
+    /// `/dev/zero` is endless text of NUL characters; reading it whole never finished.
+    #[test]
+    fn an_endless_device_is_refused() {
+        assert!(matches!(
+            load(Path::new("/dev/zero")),
+            Err(StorageError::Unreadable(ReadError::NotAFile))
+        ));
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_refused() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("binary.json");
+        std::fs::write(&path, [0xff, 0xfe, 0x00])?;
+        assert!(matches!(load(&path), Err(StorageError::NotText)));
+        Ok(())
+    }
+
+    #[test]
+    fn deeply_nested_json_is_an_error_not_a_stack_overflow() {
+        let nested = format!(
+            r#"{{"version": 1, "x": {}{}}}"#,
+            "[".repeat(5_000),
+            "]".repeat(5_000)
+        );
+        assert!(from_json(&nested).is_err());
+    }
+
+    #[test]
     fn a_file_without_an_equalizer_is_flat() -> Result<(), Box<dyn Error>> {
         let text = file_with(100, &track("X", r#""eighth""#, "null"));
         assert!(!text.contains("eq"));
@@ -705,5 +765,103 @@ mod tests {
             assert!(message.contains("equalizer"), "{message}");
         }
         Ok(())
+    }
+
+    /// What every model that `from_json` hands out must satisfy.
+    fn assert_valid(model: &Model) -> Result<(), proptest::test_runner::TestCaseError> {
+        use proptest::prop_assert;
+        prop_assert!(BPM_RANGE.contains(&model.bpm));
+        prop_assert!(model.rows.len() <= MAX_TRACKS);
+        for row in &model.rows {
+            prop_assert!(row.cell.len().get() <= MAX_CELL_LEN);
+            prop_assert!(row.own_bpm.is_none_or(|bpm| BPM_RANGE.contains(&bpm)));
+            if let SoundChoice::Builtin(variant) = row.sound {
+                prop_assert!(variant < VARIANTS);
+            }
+        }
+        Ok(())
+    }
+
+    /// A valid file with several features in use, to mutate.
+    fn valid_text() -> Result<String, Box<dyn Error>> {
+        Ok(to_json(&tuplet_model()?)?)
+    }
+
+    /// A random valid row.
+    fn any_row() -> impl proptest::strategy::Strategy<Value = TrackRow> {
+        use proptest::prelude::{Just, Strategy, prop_oneof};
+        let step = prop_oneof![
+            Just(StepChoice::Quarter),
+            Just(StepChoice::Eighth),
+            Just(StepChoice::EighthTriplet),
+            Just(StepChoice::Sixteenth),
+            (1_u64..=32, 1_u64..=32)
+                .prop_map(|(strokes, beats)| StepChoice::Tuplet { strokes, beats }),
+        ];
+        let sound = prop_oneof![
+            (0..VARIANTS).prop_map(SoundChoice::Builtin),
+            "[a-z/._ -]{1,20}".prop_map(|path| SoundChoice::Custom(PathBuf::from(path))),
+        ];
+        (
+            0_usize..Instrument::ALL.len(),
+            "[.gxX]{1,32}".prop_map(String::from),
+            step,
+            proptest::option::of(20_u16..=400),
+            sound,
+        )
+            .prop_filter_map("a valid row", |(instrument, cell, step, own_bpm, sound)| {
+                let mut row =
+                    TrackRow::from_notation(*Instrument::ALL.get(instrument)?, &cell, step)?;
+                row.own_bpm = own_bpm;
+                row.sound = sound;
+                Some(row)
+            })
+    }
+
+    proptest::proptest! {
+        /// Saving and loading again gives back the same model, for any valid model.
+        #[test]
+        fn every_valid_model_round_trips(
+            rows in proptest::collection::vec(any_row(), 0..=MAX_TRACKS),
+            bpm in 20_u16..=400,
+            eq in (-12_i8..=12, -12_i8..=12, -12_i8..=12),
+        ) {
+            let model = Model { rows, bpm, eq: EqChoice::new(eq.0, eq.1, eq.2) };
+            let text = to_json(&model)?;
+            proptest::prop_assert_eq!(from_json(&text)?, model);
+        }
+
+        #[test]
+        fn arbitrary_text_never_panics(text in ".{0,300}") {
+            if let Ok(model) = from_json(&text) {
+                assert_valid(&model)?;
+            }
+        }
+
+        #[test]
+        fn mutated_valid_files_never_panic(
+            edits in proptest::collection::vec(
+                (proptest::prelude::any::<usize>(), 0_u8..3, proptest::prelude::any::<char>()),
+                1..6,
+            ),
+        ) {
+            let mut chars: Vec<char> = valid_text()
+                .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?
+                .chars()
+                .collect();
+            for (at, kind, character) in edits {
+                let position = at % (chars.len() + 1);
+                match kind {
+                    0 => chars.insert(position, character),
+                    1 if position < chars.len() => chars[position] = character,
+                    _ if position < chars.len() => { chars.remove(position); }
+                    _ => {}
+                }
+            }
+            let text: String = chars.into_iter().collect();
+            if let Ok(model) = from_json(&text) {
+                assert_valid(&model)?;
+            }
+        }
     }
 }

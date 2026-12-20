@@ -12,7 +12,8 @@ use eframe::egui::{
 
 use crate::theme;
 use drumapp::model::{
-    EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, TrackRow, playhead_step, step_beats,
+    EqChoice, MAX_CELL_LEN, Model, Position, SoundChoice, StepChoice, TrackRow, playhead_step,
+    step_beats,
 };
 
 /// Width of one beat on screen. Step squares are sized from this, so tracks line up in time.
@@ -313,7 +314,11 @@ fn equalizer_card(ui: &mut egui::Ui, theme: Theme, eq: &mut EqChoice) -> bool {
 /// `position` is the playback position in beats while playing, `None` otherwise.
 /// Returns the index of the row whose "Load WAV…" entry was chosen, if any, so
 /// the app can ask for a file.
-pub fn track_list(ui: &mut egui::Ui, model: &mut Model, position: Option<f64>) -> Option<usize> {
+pub fn track_list(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    position: Option<Position>,
+) -> Option<usize> {
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
         .show(ui, |ui| {
@@ -324,7 +329,7 @@ pub fn track_list(ui: &mut egui::Ui, model: &mut Model, position: Option<f64>) -
                     let mut wants_file = None;
                     let master_bpm = model.bpm;
                     for (index, row) in model.rows.iter_mut().enumerate() {
-                        let playhead = position.map(|beats| playhead_step(beats, row, master_bpm));
+                        let playhead = position.map(|position| playhead_step(position, row));
                         match row_ui(ui, index, row, master_bpm, playhead) {
                             Some(RowEdit::PickSoundFile) => wants_file = Some(index),
                             Some(edit) => pending = Some((index, edit)),
@@ -380,30 +385,45 @@ fn row_ui(
     let theme = theme::theme_of(ui);
     glass_card(ui, theme, |ui| {
         ui.spacing_mut().item_spacing.y = theme::GRID;
-        // Wraps onto a second line when the window is too narrow for every control.
-        ui.horizontal_wrapped(|ui| {
-            instrument_dot(ui, theme, row.instrument);
-            instrument_picker(ui, index, row);
-            if let Some(sound_edit) = sound_picker(ui, index, row) {
-                edit = Some(sound_edit);
-            }
-            step_picker(ui, index, row);
-            if let Some(tempo_edit) = own_tempo_controls(ui, index, row.own_bpm, master_bpm) {
-                edit = Some(tempo_edit);
-            }
-            if let Some(length) = length_buttons(ui, row.cell.len().get()) {
-                edit = Some(RowEdit::SetLength(length));
-            }
-            let mut draft = row.notation.clone();
-            let response = ui.add(
-                TextEdit::singleline(&mut draft)
-                    .font(TextStyle::Monospace)
-                    .desired_width(128.0),
+        // The remove button sits at the card's right edge, on the first line,
+        // and the controls wrap in the room that is left, so neither can end up
+        // alone on a line of its own.
+        ui.horizontal_top(|ui| {
+            let remove_width = theme::CONTROL_HEIGHT + ui.spacing().item_spacing.x;
+            let controls_width = (ui.available_width() - remove_width).max(0.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(controls_width, 0.0),
+                Layout::left_to_right(Align::Center).with_main_wrap(true),
+                |ui| {
+                    instrument_dot(ui, theme, row.instrument);
+                    instrument_picker(ui, index, row);
+                    if let Some(sound_edit) = sound_picker(ui, index, row) {
+                        edit = Some(sound_edit);
+                    }
+                    step_picker(ui, index, row);
+                    if let Some(tempo_edit) = own_tempo_controls(ui, index, row.own_bpm, master_bpm)
+                    {
+                        edit = Some(tempo_edit);
+                    }
+                    if let Some(length) = length_buttons(ui, row.cell.len().get()) {
+                        edit = Some(RowEdit::SetLength(length));
+                    }
+                    let mut draft = row.notation.clone();
+                    let response = ui.add(
+                        TextEdit::singleline(&mut draft)
+                            .font(TextStyle::Monospace)
+                            // A cell never has more steps than this, so a paste is cut off.
+                            .char_limit(MAX_CELL_LEN)
+                            .desired_width(128.0),
+                    );
+                    if response.changed() {
+                        edit = Some(RowEdit::SetNotation(draft));
+                    }
+                    response.accessible_name(format!("Track {} notation", index + 1));
+                },
             );
-            if response.changed() {
-                edit = Some(RowEdit::SetNotation(draft));
-            }
-            response.accessible_name(format!("Track {} notation", index + 1));
+            // Push the button to the card's right edge, so it lines up from row to row.
+            ui.add_space((ui.available_width() - theme::CONTROL_HEIGHT).max(0.0));
             let remove = ui
                 .add(
                     egui::Button::new("×")
@@ -542,6 +562,24 @@ fn own_tempo_controls(
 
 /// The length with its minus and plus buttons; returns the new length if one was pressed.
 fn length_buttons(ui: &mut egui::Ui, length: usize) -> Option<usize> {
+    let label = format!("{length} steps");
+    // The three parts are one group: if they do not fit in what is left of the
+    // line, the whole group moves to the next line instead of being cut in two
+    // (a lone "+" at the start of a line).
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(
+            label.clone(),
+            TextStyle::Body.resolve(ui.style()),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x;
+    let spacing = ui.spacing().item_spacing.x;
+    let group_width = 2.0 * theme::CONTROL_HEIGHT + label_width + 2.0 * spacing;
+    if ui.available_size_before_wrap().x < group_width {
+        ui.end_row();
+    }
     let mut new_length = None;
     if ui
         .add_enabled(length > 1, egui::Button::new("-"))
@@ -550,7 +588,7 @@ fn length_buttons(ui: &mut egui::Ui, length: usize) -> Option<usize> {
     {
         new_length = Some(length.saturating_sub(1));
     }
-    ui.label(RichText::new(format!("{length} steps")).weak());
+    ui.label(RichText::new(label).weak());
     if ui
         .add_enabled(length < MAX_CELL_LEN, egui::Button::new("+"))
         .on_hover_text("Longer cell")
@@ -561,7 +599,6 @@ fn length_buttons(ui: &mut egui::Ui, length: usize) -> Option<usize> {
     new_length
 }
 
-/// The row of step squares. Each is as wide as its step lasts.
 fn step_grid(
     ui: &mut egui::Ui,
     index: usize,

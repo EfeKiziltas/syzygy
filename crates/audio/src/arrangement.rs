@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use drumapp_engine::Pattern;
+use drumapp_engine::{Pattern, Tempo};
 use thiserror::Error;
 
 /// One sound as mono samples at the output sample rate.
@@ -34,6 +34,10 @@ pub struct Arrangement {
     pattern: Pattern,
     /// One per track, in track order.
     sounds: Vec<Sound>,
+    /// Which tracks keep their own tempo, in track order (missing means none).
+    own_tempo: Vec<bool>,
+    /// The master tempo the own-tempo tracks' steps were converted for.
+    converted_for: Option<Tempo>,
 }
 
 impl Arrangement {
@@ -52,7 +56,27 @@ impl Arrangement {
                 sounds: sounds.len(),
             });
         }
-        Ok(Self { pattern, sounds })
+        Ok(Self {
+            pattern,
+            sounds,
+            own_tempo: Vec::new(),
+            converted_for: None,
+        })
+    }
+
+    /// Says which tracks keep their own tempo.
+    ///
+    /// The steps of such a track must already be converted to master beats
+    /// with `StepDuration::at_tempo(own, master)` for the given `master`
+    /// tempo. The sequencer then times those tracks by the clock alone, not
+    /// by master beats, so that changing the master tempo (which comes with
+    /// a new arrangement converted for the new tempo) does not move them.
+    /// `own_tempo` has one entry per track; missing entries mean `false`.
+    #[must_use]
+    pub fn with_own_tempo_tracks(mut self, master: Tempo, own_tempo: Vec<bool>) -> Self {
+        self.own_tempo = own_tempo;
+        self.converted_for = Some(master);
+        self
     }
 
     /// The pattern.
@@ -65,6 +89,14 @@ impl Arrangement {
     #[must_use]
     pub fn sounds(&self) -> &[Sound] {
         &self.sounds
+    }
+
+    /// For a track with its own tempo, the master tempo its steps were
+    /// converted for; `None` for a track that follows the master tempo.
+    #[must_use]
+    pub(crate) fn converted_for(&self, track: usize) -> Option<Tempo> {
+        let own = self.own_tempo.get(track).copied().unwrap_or(false);
+        self.converted_for.filter(|_| own)
     }
 
     /// The sound of one track, or `None` if there is no such track.
@@ -81,6 +113,8 @@ impl fmt::Debug for Arrangement {
         f.debug_struct("Arrangement")
             .field("pattern", &self.pattern)
             .field("sound_lengths", &lengths)
+            .field("own_tempo", &self.own_tempo)
+            .field("converted_for", &self.converted_for)
             .finish()
     }
 }

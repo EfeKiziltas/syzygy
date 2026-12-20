@@ -24,6 +24,7 @@ thiserror.workspace = true
 criterion.workspace = true
 egui_kittest.workspace = true
 hound.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
 
 [[bench]]

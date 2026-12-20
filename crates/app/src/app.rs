@@ -13,8 +13,10 @@ use rfd::FileDialog;
 use crate::storage;
 use crate::theme;
 use crate::ui::{self, FileAction, Status};
+use drumapp::files::display_name;
 use drumapp::model::{
-    Model, SoundChoice, mixed_number, realignment_text, seconds_until_visible_change, unit,
+    Model, Position, SoundChoice, mixed_number, realignment_text, seconds_until_visible_change,
+    unit,
 };
 use drumapp::sound_library::SoundLibrary;
 
@@ -92,7 +94,10 @@ impl DrumApp {
         let eq_before = self.model.eq;
 
         let playing = self.player.as_ref().is_some_and(Player::is_playing);
-        let position = self.player.as_ref().map(Player::position_beats);
+        let position = self.player.as_ref().map(|player| Position {
+            beats: player.position_beats(),
+            seconds: player.elapsed_seconds(),
+        });
 
         let space_pressed = ui.input(|input| input.key_pressed(egui::Key::Space))
             && !ui.ctx().egui_wants_keyboard_input();
@@ -103,7 +108,7 @@ impl DrumApp {
             ui,
             &mut self.model.bpm,
             &mut eq,
-            position.filter(|_| playing),
+            position.filter(|_| playing).map(|position| position.beats),
             &realignment,
             self.audio_error.as_deref(),
             self.status.as_ref(),
@@ -136,7 +141,7 @@ impl DrumApp {
     }
 
     /// Asks egui to draw the window again when it can look different, if ever.
-    fn schedule_repaint(&mut self, ctx: &egui::Context, playing: bool, position: Option<f64>) {
+    fn schedule_repaint(&mut self, ctx: &egui::Context, playing: bool, position: Option<Position>) {
         let settling = self
             .settle_until
             .is_some_and(|until| Instant::now() < until);
@@ -159,12 +164,12 @@ impl DrumApp {
         &self,
         playing: bool,
         settling: bool,
-        position: Option<f64>,
+        position: Option<Position>,
     ) -> Option<Duration> {
         let wait = if playing {
             position
-                .and_then(|beats| {
-                    seconds_until_visible_change(beats, &self.model.rows, self.model.bpm)
+                .and_then(|position| {
+                    seconds_until_visible_change(position, &self.model.rows, self.model.bpm)
                 })
                 .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
                 .unwrap_or(MAX_WAIT)
@@ -374,12 +379,28 @@ impl DrumApp {
                     })
             })
             .collect();
+        // Sounds of tracks that were removed or changed are no longer needed.
+        self.library.retain_used(&self.model.rows);
         // One sound per row, so this cannot fail; if it somehow did, the
         // empty arrangement is silent but safe, and the problem is shown.
         let arrangement = Arrangement::new(self.model.pattern(), sounds).unwrap_or_else(|error| {
             problems.push(error.to_string());
             Arrangement::default()
         });
+        // Tell the audio which tracks keep their own tempo, so a change of the
+        // master tempo does not move them (the pattern holds their steps
+        // converted for the current master tempo).
+        let arrangement = match Tempo::new(self.model.bpm) {
+            Ok(master) => arrangement.with_own_tempo_tracks(
+                master,
+                self.model
+                    .rows
+                    .iter()
+                    .map(|row| row.own_bpm.is_some())
+                    .collect(),
+            ),
+            Err(_) => arrangement,
+        };
         (arrangement, problems)
     }
 
@@ -456,10 +477,7 @@ fn sound_choices(model: &Model) -> Vec<SoundChoice> {
 
 /// The last part of a path, for messages. Falls back to the whole path.
 fn file_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
+    display_name(path)
 }
 
 impl eframe::App for DrumApp {
@@ -472,6 +490,11 @@ impl eframe::App for DrumApp {
 mod tests {
     use super::*;
     use drumapp::model::{EqChoice, StepChoice};
+
+    /// A playback position at the default tempo that never changed.
+    fn steady(beats: f64) -> Position {
+        Position::steady(beats, Model::default().bpm)
+    }
     use drumapp_engine::Instrument;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
@@ -779,6 +802,78 @@ mod tests {
         Ok(())
     }
 
+    /// The cache used to keep every WAV ever used (about 2 MB each) until the
+    /// program ended; now a sound nobody uses is let go at the next rebuild.
+    #[test]
+    fn sounds_that_no_track_uses_any_more_are_dropped_from_the_cache() -> Result<(), Box<dyn Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let first = write_wav(directory.path(), "one.wav")?;
+        let second = write_wav(directory.path(), "two.wav")?;
+        let mut app = DrumApp::new(None, None);
+        app.set_custom_sound(0, first);
+        app.set_custom_sound(1, second.clone());
+        let _ = app.resolve_arrangement(app.sample_rate());
+        assert_eq!(app.library.cached_files(), 2);
+
+        // Track 1 goes back to a built-in sound: its file is not needed.
+        app.model.set_sound(1, SoundChoice::Builtin(0));
+        let _ = app.resolve_arrangement(app.sample_rate());
+        assert_eq!(app.library.cached_files(), 1);
+
+        // Replacing the whole model (as opening a file does) frees the rest.
+        app.model = Model::default();
+        let _ = app.resolve_arrangement(app.sample_rate());
+        assert_eq!(app.library.cached_files(), 0);
+        // A file that is used again is simply read again.
+        app.set_custom_sound(0, second);
+        let (arrangement, problems) = app.resolve_arrangement(app.sample_rate());
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(arrangement.sound(0).map(|sound| sound.len()), Some(5));
+        Ok(())
+    }
+
+    /// The arrangement the app builds must mark own-tempo tracks, or changing the
+    /// master tempo moves them: their strokes landed on other steps, and during a
+    /// drag of the tempo some doubled and some vanished.
+    #[test]
+    fn changing_the_master_tempo_does_not_disturb_a_track_with_its_own_tempo()
+    -> Result<(), Box<dyn Error>> {
+        use drumapp_audio::Sequencer;
+
+        const RATE: u32 = 8_000;
+        // One track on its own 120 bpm; the master tempo is the thing that moves.
+        let render = |changes: &[(usize, u16)]| -> Result<Vec<f32>, Box<dyn Error>> {
+            let mut app = DrumApp::new(None, None);
+            app.model.rows.truncate(1);
+            app.model.set_notation(0, "Xx.gx");
+            app.model.bpm = 100;
+            app.model.set_own_bpm(0, Some(120));
+            let mut sequencer = Sequencer::new(RATE, Tempo::new(100)?);
+            let _ = sequencer.set_arrangement(app.resolve_arrangement(RATE).0);
+            sequencer.play();
+            let mut out = Vec::new();
+            let mut done = 0;
+            for &(frame, bpm) in changes.iter().chain(&[(24_000, 100)]) {
+                let mut block = vec![0.0; frame - done];
+                sequencer.render(&mut block);
+                out.extend(block);
+                done = frame;
+                // What `send_changes` does when the tempo box changes.
+                app.model.bpm = bpm;
+                let _ = sequencer.set_arrangement(app.resolve_arrangement(RATE).0);
+                sequencer.set_tempo(Tempo::new(bpm)?);
+            }
+            Ok(out)
+        };
+        let steady = render(&[])?;
+        let moved = render(&[(5_000, 200), (9_001, 37), (15_555, 400), (20_000, 20)])?;
+        assert!(steady.iter().any(|sample| sample.abs() > 0.1));
+        // Bit for bit: the track neither moved nor repeated nor lost a stroke.
+        assert_eq!(steady, moved);
+        Ok(())
+    }
+
     #[test]
     fn a_missing_custom_sound_falls_back_and_says_so() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
@@ -838,7 +933,7 @@ mod tests {
         let app = DrumApp::new(None, None);
         // Default pattern at 100 bpm: sixteenths of 150 ms.
         assert_eq!(
-            app.repaint_wait(true, false, Some(0.0)),
+            app.repaint_wait(true, false, Some(steady(0.0))),
             Some(Duration::from_millis(150))
         );
     }
@@ -848,7 +943,7 @@ mod tests {
         let app = DrumApp::new(None, None);
         // A hair before a step: the wait would be microseconds, but is capped.
         assert_eq!(
-            app.repaint_wait(true, false, Some(0.249_999)),
+            app.repaint_wait(true, false, Some(steady(0.249_999))),
             Some(FRAME_INTERVAL)
         );
         assert_eq!(
@@ -863,7 +958,7 @@ mod tests {
         let app = DrumApp::new(None, None);
         assert_eq!(app.repaint_wait(true, false, None), Some(MAX_WAIT));
         assert_eq!(
-            app.repaint_wait(true, false, Some(f64::NAN)),
+            app.repaint_wait(true, false, Some(steady(f64::NAN))),
             Some(MAX_WAIT)
         );
     }
@@ -971,7 +1066,7 @@ mod tests {
                     let mut bpm = model.bpm;
                     let realignment = realignment_text(&model.pattern());
                     ui::top_bar(ui, &mut bpm, eq, Some(1.3), &realignment, None, None);
-                    ui::track_list(ui, model, Some(1.3));
+                    ui::track_list(ui, model, Some(steady(1.3)));
                 },
                 (Model::default(), EqChoice::default()),
             );

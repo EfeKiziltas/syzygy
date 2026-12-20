@@ -14,7 +14,14 @@ use crate::sequencer::Sequencer;
 /// How many commands can wait for the audio thread.
 const COMMAND_CAPACITY: usize = 64;
 /// How many replaced arrangements can wait to be dropped on the UI thread.
-const RETIRED_CAPACITY: usize = 8;
+///
+/// As many as there are commands: the UI empties this queue before it sends
+/// each arrangement, so at most one arrangement per waiting command can come
+/// back between two of those clear-outs and the queue can never be full. With
+/// a smaller queue, a hiccup of the audio thread (the UI sending ten
+/// arrangements while it waited) filled it, and then every later command,
+/// even Stop, waited until the next arrangement was sent.
+const RETIRED_CAPACITY: usize = COMMAND_CAPACITY;
 /// Frames rendered at a time; bigger device buffers are processed in chunks.
 const SCRATCH_FRAMES: usize = 4096;
 
@@ -48,6 +55,8 @@ enum Command {
 struct Shared {
     /// The `f64` position in beats, stored as its bits.
     position_bits: AtomicU64,
+    /// The `f64` seconds played since Play, stored as its bits.
+    elapsed_bits: AtomicU64,
     playing: AtomicBool,
 }
 
@@ -85,6 +94,10 @@ impl Callback {
         }
         self.shared.position_bits.store(
             self.sequencer.position_beats_f64().to_bits(),
+            Ordering::Relaxed,
+        );
+        self.shared.elapsed_bits.store(
+            self.sequencer.elapsed_seconds_f64().to_bits(),
             Ordering::Relaxed,
         );
         self.shared
@@ -169,6 +182,7 @@ impl Player {
         let (retired_tx, retired_rx) = RingBuffer::new(RETIRED_CAPACITY);
         let shared = Arc::new(Shared {
             position_bits: AtomicU64::new(0.0_f64.to_bits()),
+            elapsed_bits: AtomicU64::new(0.0_f64.to_bits()),
             playing: AtomicBool::new(false),
         });
         let mut callback = Callback {
@@ -256,6 +270,13 @@ impl Player {
         f64::from_bits(self.shared.position_bits.load(Ordering::Relaxed))
     }
 
+    /// Seconds played since Play, for display. Unlike the position in beats
+    /// this ignores tempo changes, which is what a track with its own tempo follows.
+    #[must_use]
+    pub fn elapsed_seconds(&self) -> f64 {
+        f64::from_bits(self.shared.elapsed_bits.load(Ordering::Relaxed))
+    }
+
     /// Whether the audio thread is scheduling strokes.
     #[must_use]
     pub fn is_playing(&self) -> bool {
@@ -272,5 +293,86 @@ impl Player {
         self.commands
             .push(command)
             .map_err(|_| AudioError::QueueFull)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use drumapp_engine::{Cell, Instrument, Pattern, StepDuration, Track};
+
+    use super::*;
+
+    /// The callback, and the two ends of the queues the UI side would hold.
+    type Wired = (Callback, Producer<Command>, Consumer<Arrangement>);
+
+    /// A callback wired up like the real one, but fed by the test.
+    fn callback() -> Result<Wired, Box<dyn Error>> {
+        let (command_tx, command_rx) = RingBuffer::new(COMMAND_CAPACITY);
+        let (retired_tx, retired_rx) = RingBuffer::new(RETIRED_CAPACITY);
+        let callback = Callback {
+            sequencer: Sequencer::new(48_000, Tempo::new(120)?),
+            equalizer: Equalizer::new(48_000),
+            commands: command_rx,
+            retired: retired_tx,
+            spare: None,
+            shared: Arc::new(Shared {
+                position_bits: AtomicU64::new(0),
+                elapsed_bits: AtomicU64::new(0),
+                playing: AtomicBool::new(false),
+            }),
+            scratch: vec![0.0; SCRATCH_FRAMES],
+            channels: 2,
+        };
+        Ok((callback, command_tx, retired_rx))
+    }
+
+    fn arrangement() -> Result<Arrangement, Box<dyn Error>> {
+        let track = Track {
+            instrument: Instrument::Kick,
+            cell: "X".parse::<Cell>()?,
+            step: StepDuration::QUARTER,
+        };
+        let pattern = Pattern {
+            tracks: vec![track],
+        };
+        Ok(Arrangement::new(pattern, vec![Arc::from(vec![1.0_f32])])?)
+    }
+
+    /// The UI drains the returned arrangements only when it sends a new one. If
+    /// the audio thread was busy while it sent many, the returned ones used to
+    /// overflow their queue and block every later command, Stop included.
+    #[test]
+    fn a_burst_of_new_arrangements_does_not_block_later_commands() -> Result<(), Box<dyn Error>> {
+        let (mut callback, mut commands, mut retired) = callback()?;
+        let burst = COMMAND_CAPACITY - 1;
+        for _ in 0..burst {
+            commands.push(Command::SetArrangement(arrangement()?))?;
+        }
+        commands.push(Command::Play)?;
+        let mut out = vec![0.0_f32; 256];
+        callback.process(&mut out);
+        assert!(callback.shared.playing.load(Ordering::Relaxed));
+        assert!(callback.spare.is_none());
+        // Every replaced arrangement came back for the UI thread to drop.
+        let mut returned = 0;
+        while retired.pop().is_ok() {
+            returned += 1;
+        }
+        assert_eq!(returned, burst);
+        Ok(())
+    }
+
+    #[test]
+    fn commands_apply_in_order() -> Result<(), Box<dyn Error>> {
+        let (mut callback, mut commands, _retired) = callback()?;
+        commands.push(Command::SetArrangement(arrangement()?))?;
+        commands.push(Command::Play)?;
+        commands.push(Command::Stop)?;
+        let mut out = vec![0.0_f32; 256];
+        callback.process(&mut out);
+        assert!(!callback.shared.playing.load(Ordering::Relaxed));
+        Ok(())
     }
 }

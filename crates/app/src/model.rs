@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use crate::files::display_name;
 use drumapp_audio::{EqSettings, MAX_TRACKS, VARIANTS, variant_name};
 use drumapp_engine::{Beats, Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
 
@@ -109,10 +110,7 @@ impl SoundChoice {
     pub fn label(&self, instrument: Instrument) -> String {
         match self {
             Self::Builtin(variant) => variant_name(instrument, *variant).to_owned(),
-            Self::Custom(path) => path.file_name().map_or_else(
-                || path.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            ),
+            Self::Custom(path) => display_name(path),
         }
     }
 }
@@ -386,6 +384,14 @@ impl Model {
         let Some(row) = self.rows.get_mut(row) else {
             return;
         };
+        // A cell has at most `MAX_CELL_LEN` steps everywhere else (the length
+        // buttons, the file format). Typed text used to skip that check: a
+        // longer cell could be made, saved, and then not opened again.
+        if text.chars().nth(MAX_CELL_LEN).is_some() {
+            row.notation = text.chars().take(MAX_CELL_LEN).collect();
+            row.notation_error = Some(format!("a cell has at most {MAX_CELL_LEN} steps"));
+            return;
+        }
         match text.parse::<Cell>() {
             Ok(cell) => {
                 // The cell's own text equals what was typed.
@@ -488,15 +494,48 @@ pub fn step_beats(step: StepDuration) -> f64 {
     f64::from(numer) / f64::from(denom)
 }
 
-/// The index of the step that is sounding at `position_beats` master beats.
+/// Where playback is, on the two clocks the window needs.
 ///
-/// `master_bpm` is needed because a track with its own tempo has steps of a
-/// different length. This is for the playhead on screen, so floats are fine. Anything that is
+/// A track that follows the master tempo is placed by `beats`, which add up
+/// at whatever tempo is set at the moment. A track with its own tempo is
+/// placed by `seconds`, which no change of the master tempo disturbs; this is
+/// the same split the audio thread makes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Position {
+    /// Master beats since Play.
+    pub beats: f64,
+    /// Seconds since Play.
+    pub seconds: f64,
+}
+
+impl Position {
+    /// The position when the master tempo has been `bpm` the whole time.
+    #[must_use]
+    pub fn steady(beats: f64, bpm: u16) -> Self {
+        Self {
+            beats,
+            seconds: beats * 60.0 / f64::from(bpm.max(1)),
+        }
+    }
+}
+
+/// How many of its own steps a row has played, as a float.
+fn steps_played(position: Position, row: &TrackRow) -> f64 {
+    let step = step_beats(row.step.duration());
+    match row.own_bpm {
+        Some(own_bpm) => position.seconds * f64::from(own_bpm) / 60.0 / step,
+        None => position.beats / step,
+    }
+}
+
+/// The index of the step that is sounding at `position`.
+///
+/// This is for the playhead on screen, so floats are fine. Anything that is
 /// not a sensible position (NaN, negative, infinite) gives step 0.
 #[must_use]
-pub fn playhead_step(position_beats: f64, row: &TrackRow, master_bpm: u16) -> usize {
+pub fn playhead_step(position: Position, row: &TrackRow) -> usize {
     let length = row.cell.len().get();
-    let steps = (position_beats / step_beats(row.effective_step(master_bpm))).floor();
+    let steps = steps_played(position, row).floor();
     if !steps.is_finite() || steps < 0.0 {
         return 0;
     }
@@ -512,28 +551,39 @@ pub fn playhead_step(position_beats: f64, row: &TrackRow, master_bpm: u16) -> us
 /// sensible number or there is no track and no readout to wait for.
 #[must_use]
 pub fn seconds_until_visible_change(
-    position_beats: f64,
+    position: Position,
     rows: &[TrackRow],
     master_bpm: u16,
 ) -> Option<f64> {
-    if !position_beats.is_finite() || position_beats < 0.0 || master_bpm == 0 {
+    let sensible = |value: f64| value.is_finite() && value >= 0.0;
+    if !sensible(position.beats) || !sensible(position.seconds) || master_bpm == 0 {
         return None;
     }
+    let master_seconds_per_beat = 60.0 / f64::from(master_bpm);
     // The playhead of a row moves on at every multiple of its step length;
     // the beat readout, which shows whole beats, at every whole beat.
-    let step_lengths = rows
-        .iter()
-        .map(|row| step_beats(row.effective_step(master_bpm)));
-    let beats_left = step_lengths
-        .chain(std::iter::once(1.0))
-        .filter(|length| *length > 0.0)
-        .map(|length| ((position_beats / length).floor() + 1.0).mul_add(length, -position_beats))
+    let readout = Some(left_until_next_multiple(position.beats, 1.0) * master_seconds_per_beat);
+    let playheads = rows.iter().map(|row| {
+        let step = step_beats(row.step.duration());
+        match row.own_bpm {
+            Some(own_bpm) => {
+                let seconds_per_step = step * 60.0 / f64::from(own_bpm);
+                left_until_next_multiple(position.seconds, seconds_per_step)
+            }
+            None => left_until_next_multiple(position.beats, step) * master_seconds_per_beat,
+        }
+    });
+    playheads
+        .chain(readout)
         .filter(|left| left.is_finite() && *left > 0.0)
-        .min_by(f64::total_cmp)?;
-    Some(beats_left * 60.0 / f64::from(master_bpm))
+        .min_by(f64::total_cmp)
 }
 
-/// Turns a whole number in `0..length` into an index, staying below `length`.
+/// How far `position` is from the next whole multiple of `length`.
+fn left_until_next_multiple(position: f64, length: f64) -> f64 {
+    ((position / length).floor() + 1.0).mul_add(length, -position)
+}
+
 // The value is already floored, non-negative and below `length`, so neither
 // the truncation nor the sign change can lose anything.
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -545,6 +595,7 @@ fn float_to_index(value: f64, length: usize) -> usize {
 mod tests {
     use super::*;
     use drumapp_audio::MAX_GAIN_DB;
+    use proptest::prelude::*;
     use std::error::Error;
 
     fn notations(model: &Model) -> Vec<String> {
@@ -729,6 +780,25 @@ mod tests {
     }
 
     #[test]
+    fn set_notation_refuses_a_cell_longer_than_the_limit() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        let before = row(&model, 0)?.cell.clone();
+        model.set_notation(0, &"X".repeat(MAX_CELL_LEN + 1));
+        let kick = row(&model, 0)?;
+        assert_eq!(kick.cell, before);
+        assert_eq!(kick.notation.chars().count(), MAX_CELL_LEN);
+        assert!(kick.notation_error.is_some());
+        // A pasted megabyte must not end up stored either.
+        model.set_notation(0, &"X".repeat(1_000_000));
+        assert_eq!(row(&model, 0)?.notation.chars().count(), MAX_CELL_LEN);
+        // Exactly the limit is fine.
+        model.set_notation(0, &"X".repeat(MAX_CELL_LEN));
+        assert_eq!(row(&model, 0)?.cell.len().get(), MAX_CELL_LEN);
+        assert_eq!(row(&model, 0)?.notation_error, None);
+        Ok(())
+    }
+
+    #[test]
     fn set_notation_keeps_the_old_cell_on_error() -> Result<(), Box<dyn Error>> {
         let mut model = Model::default();
         model.set_notation(0, "X.q");
@@ -867,11 +937,11 @@ mod tests {
         let model = Model::default();
         let kick = row(&model, 0)?;
         // 1/16 steps: step 0 for the first quarter beat, then 1, 2, 3, then wrap.
-        assert_eq!(playhead_step(0.0, kick, 100), 0);
-        assert_eq!(playhead_step(0.26, kick, 100), 1);
-        assert_eq!(playhead_step(0.99, kick, 100), 3);
-        assert_eq!(playhead_step(1.0, kick, 100), 0);
-        assert_eq!(playhead_step(1.5, kick, 100), 2);
+        assert_eq!(playhead_step(Position::steady(0.0, 100), kick), 0);
+        assert_eq!(playhead_step(Position::steady(0.26, 100), kick), 1);
+        assert_eq!(playhead_step(Position::steady(0.99, 100), kick), 3);
+        assert_eq!(playhead_step(Position::steady(1.0, 100), kick), 0);
+        assert_eq!(playhead_step(Position::steady(1.5, 100), kick), 2);
         Ok(())
     }
 
@@ -948,9 +1018,52 @@ mod tests {
         model.set_own_bpm(0, Some(200));
         let kick = row(&model, 0)?;
         // At 200 against 100 a 1/16 step is 1/8 master beat: step 1 starts at 0.125.
-        assert_eq!(playhead_step(0.13, kick, 100), 1);
-        assert_eq!(playhead_step(0.13, kick, 200), 0);
+        assert_eq!(playhead_step(Position::steady(0.13, 100), kick), 1);
+        assert_eq!(playhead_step(Position::steady(0.13, 200), kick), 0);
         Ok(())
+    }
+
+    /// A track with its own tempo is placed by the clock, not by master beats:
+    /// the same seconds into the song give the same step whatever the master did.
+    #[test]
+    fn playhead_of_an_own_tempo_row_follows_the_clock_not_the_master_beats()
+    -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.set_own_bpm(0, Some(240));
+        let own = row(&model, 0)?;
+        let master = row(&model, 1)?;
+        // 1.35 s at 240 bpm is 21.6 sixteenths: the 22nd, which is step 1 of a 4-step cell.
+        let slow = Position {
+            beats: 1.0,
+            seconds: 1.35,
+        };
+        let fast = Position {
+            beats: 40.0,
+            seconds: 1.35,
+        };
+        assert_eq!(playhead_step(slow, own), playhead_step(fast, own));
+        assert_eq!(playhead_step(slow, own), 1);
+        // The master-tempo row looks at the beats instead.
+        assert_ne!(playhead_step(slow, master), playhead_step(fast, master));
+        Ok(())
+    }
+
+    #[test]
+    fn the_next_visible_change_of_an_own_tempo_row_is_counted_in_its_own_seconds()
+    -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.rows.truncate(1);
+        model.set_own_bpm(0, Some(120));
+        // At 120 bpm a sixteenth lasts 0.125 s. 0.1 s in, 0.025 s are left,
+        // although the master beats (200 bpm would make them 0.6) say otherwise.
+        let position = Position {
+            beats: 0.3,
+            seconds: 0.1,
+        };
+        assert_seconds(
+            seconds_until_visible_change(position, &model.rows, 200),
+            0.025,
+        )
     }
 
     #[test]
@@ -958,10 +1071,10 @@ mod tests {
         let model = Model::default();
         let ride = row(&model, 3)?;
         for position in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -3.2, -0.0] {
-            assert_eq!(playhead_step(position, ride, 100), 0);
+            assert_eq!(playhead_step(Position::steady(position, 100), ride), 0);
         }
-        assert!(playhead_step(1.0e300, ride, 100) < ride.cell.len().get());
-        assert!(playhead_step(f64::MAX, ride, 100) < ride.cell.len().get());
+        assert!(playhead_step(Position::steady(1.0e300, 100), ride) < ride.cell.len().get());
+        assert!(playhead_step(Position::steady(f64::MAX, 100), ride) < ride.cell.len().get());
         Ok(())
     }
 
@@ -1019,9 +1132,15 @@ mod tests {
     fn the_next_visible_change_is_the_next_sixteenth() -> Result<(), Box<dyn Error>> {
         let model = Model::default();
         // At 100 bpm a sixteenth is 0.25 beats: 0.15 s.
-        assert_seconds(seconds_until_visible_change(0.0, &model.rows, 100), 0.15)?;
+        assert_seconds(
+            seconds_until_visible_change(Position::steady(0.0, 100), &model.rows, 100),
+            0.15,
+        )?;
         // A tenth of a beat in, 0.15 beats are left: 0.09 s.
-        assert_seconds(seconds_until_visible_change(0.1, &model.rows, 100), 0.09)?;
+        assert_seconds(
+            seconds_until_visible_change(Position::steady(0.1, 100), &model.rows, 100),
+            0.09,
+        )?;
         Ok(())
     }
 
@@ -1035,7 +1154,10 @@ mod tests {
             beats: 8,
         };
         // Steps are 8 beats long, so the readout at beat 1 is next: 0.5 beats at 120 bpm.
-        assert_seconds(seconds_until_visible_change(0.5, &model.rows, 120), 0.25)?;
+        assert_seconds(
+            seconds_until_visible_change(Position::steady(0.5, 120), &model.rows, 120),
+            0.25,
+        )?;
         Ok(())
     }
 
@@ -1049,7 +1171,7 @@ mod tests {
         };
         // A step of 1/32 beat at 120 bpm is 1/64 s.
         assert_seconds(
-            seconds_until_visible_change(0.0, &model.rows, 120),
+            seconds_until_visible_change(Position::steady(0.0, 120), &model.rows, 120),
             1.0 / 64.0,
         )?;
         Ok(())
@@ -1058,7 +1180,10 @@ mod tests {
     #[test]
     fn the_next_visible_change_waits_for_a_readout_without_tracks() -> Result<(), Box<dyn Error>> {
         // No rows: only the beat readout can change. Half a beat at 60 bpm is half a second.
-        assert_seconds(seconds_until_visible_change(0.5, &[], 60), 0.5)
+        assert_seconds(
+            seconds_until_visible_change(Position::steady(0.5, 60), &[], 60),
+            0.5,
+        )
     }
 
     #[test]
@@ -1066,10 +1191,123 @@ mod tests {
         let model = Model::default();
         for position in [f64::NAN, f64::INFINITY, -1.0] {
             assert_eq!(
-                seconds_until_visible_change(position, &model.rows, 100),
+                seconds_until_visible_change(Position::steady(position, 100), &model.rows, 100),
                 None
             );
         }
-        assert_eq!(seconds_until_visible_change(0.0, &model.rows, 0), None);
+        assert_eq!(
+            seconds_until_visible_change(Position::steady(0.0, 0), &model.rows, 0),
+            None
+        );
+    }
+
+    /// Everything a user can do to the model, as data, so random sequences can be run.
+    #[derive(Debug, Clone)]
+    enum Operation {
+        AddRow,
+        RemoveRow(usize),
+        CycleStep(usize, usize),
+        ClearStep(usize, usize),
+        SetLength(usize, usize),
+        SetOwnBpm(usize, Option<u16>),
+        SetSound(usize, usize),
+        SetNotation(usize, String),
+        SetBpm(u16),
+        SetEq(i8, i8, i8),
+        ResetEq,
+        SetStep(usize, u64, u64),
+    }
+
+    fn operation() -> impl Strategy<Value = Operation> {
+        use proptest::prelude::{Just, any, prop_oneof};
+        let row = 0_usize..20;
+        prop_oneof![
+            Just(Operation::AddRow),
+            row.clone().prop_map(Operation::RemoveRow),
+            (row.clone(), 0_usize..40).prop_map(|(r, s)| Operation::CycleStep(r, s)),
+            (row.clone(), 0_usize..40).prop_map(|(r, s)| Operation::ClearStep(r, s)),
+            (row.clone(), 0_usize..100).prop_map(|(r, n)| Operation::SetLength(r, n)),
+            (row.clone(), proptest::option::of(any::<u16>()))
+                .prop_map(|(r, b)| Operation::SetOwnBpm(r, b)),
+            (row.clone(), 0_usize..10).prop_map(|(r, v)| Operation::SetSound(r, v)),
+            (
+                row.clone(),
+                prop_oneof![3 => "[.gxX]{0,45}", 1 => "[.gxXq ]{0,45}"]
+            )
+                .prop_map(|(r, t)| Operation::SetNotation(r, t)),
+            (20_u16..=400).prop_map(Operation::SetBpm),
+            (any::<i8>(), any::<i8>(), any::<i8>()).prop_map(|(a, b, c)| Operation::SetEq(a, b, c)),
+            Just(Operation::ResetEq),
+            (row, 0_u64..40, 0_u64..40).prop_map(|(r, a, b)| Operation::SetStep(r, a, b)),
+        ]
+    }
+
+    fn apply(model: &mut Model, operation: &Operation) {
+        match operation {
+            Operation::AddRow => model.add_row(),
+            Operation::RemoveRow(row) => model.remove_row(*row),
+            Operation::CycleStep(row, step) => model.cycle_step(*row, *step),
+            Operation::ClearStep(row, step) => model.clear_step(*row, *step),
+            Operation::SetLength(row, length) => model.set_length(*row, *length),
+            Operation::SetOwnBpm(row, bpm) => model.set_own_bpm(*row, *bpm),
+            Operation::SetSound(row, variant) => {
+                model.set_sound(*row, SoundChoice::Builtin(*variant));
+            }
+            Operation::SetNotation(row, text) => model.set_notation(*row, text),
+            Operation::SetBpm(bpm) => model.bpm = *bpm,
+            Operation::SetEq(low, mid, high) => model.set_eq(*low, *mid, *high),
+            Operation::ResetEq => model.reset_eq(),
+            Operation::SetStep(row, strokes, beats) => {
+                if let Some(row) = model.rows.get_mut(*row) {
+                    row.step = StepChoice::Tuplet {
+                        strokes: *strokes,
+                        beats: *beats,
+                    };
+                }
+            }
+        }
+    }
+
+    proptest::proptest! {
+        /// Whatever the user does, the model stays valid and everything derived from it works.
+        #[test]
+        fn random_edits_keep_the_model_valid(
+            operations in proptest::collection::vec(operation(), 0..60),
+            beats in proptest::prelude::any::<f64>(),
+        ) {
+            use proptest::prop_assert;
+            let mut model = Model::default();
+            for operation in &operations {
+                apply(&mut model, operation);
+                prop_assert!(model.rows.len() <= MAX_TRACKS);
+                prop_assert!(EqChoice::RANGE.contains(&model.eq.low));
+                prop_assert!(EqChoice::RANGE.contains(&model.eq.mid));
+                prop_assert!(EqChoice::RANGE.contains(&model.eq.high));
+                for row in &model.rows {
+                    prop_assert!((1..=MAX_CELL_LEN).contains(&row.cell.len().get()));
+                    if row.notation_error.is_none() {
+                        prop_assert_eq!(row.notation.clone(), row.cell.to_string());
+                    }
+                    prop_assert!(row.notation.chars().count() <= MAX_CELL_LEN);
+                    prop_assert!(row.own_bpm.is_none_or(|bpm| (20..=400).contains(&bpm)));
+                    if let SoundChoice::Builtin(variant) = row.sound {
+                        prop_assert!(variant < VARIANTS);
+                    }
+                    let step = row.effective_step(model.bpm);
+                    prop_assert!(step.beats() > Beats::from_integer(0));
+                    let position = Position { beats, seconds: beats };
+                    prop_assert!(playhead_step(position, row) < row.cell.len().get());
+                }
+                let pattern = model.pattern();
+                prop_assert_eq!(pattern.tracks.len(), model.rows.len());
+                // These must not panic, whatever the tuplets and tempos are.
+                let _ = realignment_text(&pattern);
+                let _ = seconds_until_visible_change(
+                    Position { beats, seconds: beats },
+                    &model.rows,
+                    model.bpm,
+                );
+            }
+        }
     }
 }

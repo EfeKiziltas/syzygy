@@ -4,12 +4,13 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use drumapp::model::{
-    Model, SoundChoice, playhead_step, realignment_text, seconds_until_visible_change,
+    Model, Position, SoundChoice, playhead_step, realignment_text, seconds_until_visible_change,
 };
 use drumapp::sound_library::SoundLibrary;
 
 fn benches(criterion: &mut Criterion) {
     let model = Model::default();
+    let position = black_box(Position::steady(1.7, model.bpm));
 
     // Change detection builds the pattern before and after every frame.
     criterion.bench_function("model_pattern", |bencher| {
@@ -43,12 +44,12 @@ fn benches(criterion: &mut Criterion) {
             model
                 .rows
                 .iter()
-                .map(|row| playhead_step(black_box(1.7), row, model.bpm))
+                .map(|row| playhead_step(position, row))
                 .sum::<usize>()
         });
     });
     criterion.bench_function("seconds_until_visible_change", |bencher| {
-        bencher.iter(|| seconds_until_visible_change(black_box(1.7), &model.rows, model.bpm));
+        bencher.iter(|| seconds_until_visible_change(position, &model.rows, model.bpm));
     });
     // Looking up the sounds of every row, once they have been made.
     let mut library = SoundLibrary::new();

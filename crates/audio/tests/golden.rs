@@ -1,9 +1,24 @@
 //! A regression lock for the audio path.
 //!
-//! One fixed arrangement is rendered through the sequencer and the equalizer,
-//! and a hash of every output sample is compared with a pinned value. Any
-//! change that alters the sound by even one bit makes this test fail, so a
-//! speed-up that keeps it green is proven not to change the audio.
+//! One fixed arrangement is rendered through the sequencer and the equalizer.
+//! Any change that alters the sound makes a test here fail, so a speed-up
+//! that keeps them green is proven not to change the audio.
+//!
+//! There are three checks, because the sequencer and the equalizer are not
+//! equally portable:
+//!
+//! - The sequencer's output (before the equalizer) is hashed and compared bit
+//!   for bit. It only uses `+`, `*` and integer maths, which are the same on
+//!   every machine, so this pin holds everywhere.
+//! - The equalizer's output on the same signal is compared with an
+//!   independent `f64` calculation of the same filters, within a small
+//!   tolerance. The filter coefficients come from `powf` and `sin_cos`, which
+//!   the maths library of another operating system or CPU may round
+//!   differently in the last bit, so a bit-exact pin there could fail for
+//!   no musical reason.
+//! - The whole chain's bit-exact hash from the machine this was written on
+//!   (Apple silicon macOS) is kept too, but only checked on macOS, where it
+//!   cannot flip.
 //!
 //! The scene exercises: several tracks, mixed step durations including a
 //! tuplet, all three dynamics, voice stealing, a tempo change, an arrangement
@@ -20,7 +35,12 @@ type TestResult = Result<(), Box<dyn Error>>;
 /// The sample rate of the scene, in Hz.
 const RATE: u32 = 48_000;
 
-/// The hash of the reference scene. Only change it on purpose, and say why.
+/// The hash of the sequencer's output in the reference scene, before the
+/// equalizer. Only change it on purpose, and say why.
+const DRY_HASH: u64 = 0x508a_054f_b141_e3a1;
+
+/// The hash of the whole chain (sequencer and equalizer) in the reference
+/// scene, from Apple silicon macOS. Only change it on purpose, and say why.
 const GOLDEN_HASH: u64 = 0xf141_5c52_6b85_3b10;
 
 /// FNV-1a over the bit patterns of the samples (64-bit variant).
@@ -88,13 +108,19 @@ fn second_arrangement(sounds: &[Sound]) -> Result<Arrangement, Box<dyn Error>> {
     Ok(Arrangement::new(pattern, chosen)?)
 }
 
+/// A block of the scene: how long it is and the equalizer in force for it.
+type Block = (usize, EqSettings);
+
+/// The reference scene as the sequencer renders it, before any equalizer.
+struct Scene {
+    /// Every output sample of the sequencer, in order.
+    dry: Vec<f32>,
+    /// The blocks `dry` was rendered in, with the equalizer settings for each.
+    blocks: Vec<Block>,
+}
+
 /// Renders `frames` in blocks of different sizes, like a real device would ask.
-fn render_blocks(
-    sequencer: &mut Sequencer,
-    equalizer: &mut Equalizer,
-    frames: usize,
-    hash: &mut u64,
-) {
+fn render_blocks(sequencer: &mut Sequencer, eq: EqSettings, frames: usize, scene: &mut Scene) {
     const BLOCKS: [usize; 4] = [480, 333, 1024, 77];
     let mut done = 0;
     for block in BLOCKS.iter().cycle() {
@@ -104,14 +130,14 @@ fn render_blocks(
         let length = (*block).min(frames - done);
         let mut out = vec![0.0; length];
         sequencer.render(&mut out);
-        equalizer.process(&mut out);
-        fnv1a(hash, &out);
+        scene.dry.extend(out);
+        scene.blocks.push((length, eq));
         done += length;
     }
 }
 
-/// Renders the whole scene and returns the hash of its output.
-fn scene_hash() -> Result<u64, Box<dyn Error>> {
+/// Renders the whole scene through the sequencer.
+fn render_scene() -> Result<Scene, Box<dyn Error>> {
     // The long sounds make strokes overlap, so voices are stolen.
     let sounds = [
         test_sound(9_000, 31),
@@ -121,39 +147,234 @@ fn scene_hash() -> Result<u64, Box<dyn Error>> {
         test_sound(11_000, 41),
     ];
     let mut sequencer = Sequencer::new(RATE, Tempo::new(140)?);
-    let mut equalizer = Equalizer::new(RATE);
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut scene = Scene {
+        dry: Vec::new(),
+        blocks: Vec::new(),
+    };
 
     let _ = sequencer.set_arrangement(first_arrangement(&sounds)?);
     sequencer.play();
     // One second with the equalizer off.
-    render_blocks(&mut sequencer, &mut equalizer, 48_000, &mut hash);
+    render_blocks(&mut sequencer, EqSettings::FLAT, 48_000, &mut scene);
 
     // A tempo change in the middle of the sound.
     sequencer.set_tempo(Tempo::new(173)?);
-    render_blocks(&mut sequencer, &mut equalizer, 24_000, &mut hash);
+    render_blocks(&mut sequencer, EqSettings::FLAT, 24_000, &mut scene);
 
     // An arrangement swap: two tracks keep their buffers and ring on.
     let _ = sequencer.set_arrangement(second_arrangement(&sounds)?);
-    render_blocks(&mut sequencer, &mut equalizer, 24_000, &mut hash);
+    render_blocks(&mut sequencer, EqSettings::FLAT, 24_000, &mut scene);
 
     // The equalizer on, then changed while sound plays.
-    equalizer.set(EqSettings::new(6.0, -4.0, 3.0));
-    render_blocks(&mut sequencer, &mut equalizer, 36_000, &mut hash);
-    equalizer.set(EqSettings::new(-12.0, 9.0, 12.0));
-    render_blocks(&mut sequencer, &mut equalizer, 12_000, &mut hash);
+    render_blocks(
+        &mut sequencer,
+        EqSettings::new(6.0, -4.0, 3.0),
+        36_000,
+        &mut scene,
+    );
+    render_blocks(
+        &mut sequencer,
+        EqSettings::new(-12.0, 9.0, 12.0),
+        12_000,
+        &mut scene,
+    );
 
     // Back to flat, then stopped so the tails ring out.
-    equalizer.set(EqSettings::FLAT);
-    render_blocks(&mut sequencer, &mut equalizer, 12_000, &mut hash);
+    render_blocks(&mut sequencer, EqSettings::FLAT, 12_000, &mut scene);
     sequencer.stop();
-    render_blocks(&mut sequencer, &mut equalizer, 24_000, &mut hash);
-    Ok(hash)
+    render_blocks(&mut sequencer, EqSettings::FLAT, 24_000, &mut scene);
+    Ok(scene)
 }
 
+/// The scene's signal through the real equalizer, changing its settings between blocks.
+fn through_the_equalizer(scene: &Scene) -> Vec<f32> {
+    let mut equalizer = Equalizer::new(RATE);
+    let mut wet = scene.dry.clone();
+    let mut start = 0;
+    for &(length, settings) in &scene.blocks {
+        if settings != equalizer.settings() {
+            equalizer.set(settings);
+        }
+        if let Some(block) = wet.get_mut(start..start + length) {
+            equalizer.process(block);
+        }
+        start += length;
+    }
+    wet
+}
+
+fn hash_of(samples: &[f32]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    fnv1a(&mut hash, samples);
+    hash
+}
+
+/// One filter of the reference equalizer, in `f64`: the Audio EQ Cookbook's
+/// formulas, run as a transposed direct form II like the real one.
+#[derive(Clone, Copy, Default)]
+struct RefBand {
+    b: [f64; 3],
+    a: [f64; 2],
+    z: [f64; 2],
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    LowShelf,
+    Peak,
+    HighShelf,
+}
+
+impl RefBand {
+    fn new(kind: Kind, hz: f64, q: f64, db: f64) -> Self {
+        if db == 0.0 {
+            return Self {
+                b: [1.0, 0.0, 0.0],
+                ..Self::default()
+            };
+        }
+        let amp = 10.0_f64.powf(db / 40.0);
+        let w = std::f64::consts::TAU * hz.min(0.45 * f64::from(RATE)) / f64::from(RATE);
+        let (sin, cos) = (w.sin(), w.cos());
+        let alpha = sin / (2.0 * q);
+        let beta = 2.0 * amp.sqrt() * alpha;
+        let (b, a) = match kind {
+            Kind::Peak => (
+                [1.0 + alpha * amp, -2.0 * cos, 1.0 - alpha * amp],
+                [1.0 + alpha / amp, -2.0 * cos, 1.0 - alpha / amp],
+            ),
+            Kind::LowShelf => (
+                [
+                    amp * ((amp + 1.0) - (amp - 1.0) * cos + beta),
+                    2.0 * amp * ((amp - 1.0) - (amp + 1.0) * cos),
+                    amp * ((amp + 1.0) - (amp - 1.0) * cos - beta),
+                ],
+                [
+                    (amp + 1.0) + (amp - 1.0) * cos + beta,
+                    -2.0 * ((amp - 1.0) + (amp + 1.0) * cos),
+                    (amp + 1.0) + (amp - 1.0) * cos - beta,
+                ],
+            ),
+            Kind::HighShelf => (
+                [
+                    amp * ((amp + 1.0) + (amp - 1.0) * cos + beta),
+                    -2.0 * amp * ((amp - 1.0) + (amp + 1.0) * cos),
+                    amp * ((amp + 1.0) + (amp - 1.0) * cos - beta),
+                ],
+                [
+                    (amp + 1.0) - (amp - 1.0) * cos + beta,
+                    2.0 * ((amp - 1.0) - (amp + 1.0) * cos),
+                    (amp + 1.0) - (amp - 1.0) * cos - beta,
+                ],
+            ),
+        };
+        Self {
+            b: [b[0] / a[0], b[1] / a[0], b[2] / a[0]],
+            a: [a[1] / a[0], a[2] / a[0]],
+            z: [0.0; 2],
+        }
+    }
+
+    fn tick(&mut self, input: f64) -> f64 {
+        let output = self.b[0] * input + self.z[0];
+        self.z[0] = self.b[1] * input + self.z[1] - self.a[0] * output;
+        self.z[1] = self.b[2] * input - self.a[1] * output;
+        output
+    }
+}
+
+/// The scene's signal through the reference equalizer, in `f64`.
+fn through_the_reference(scene: &Scene) -> Vec<f64> {
+    let mut bands = [RefBand::default(); 3];
+    let mut current = EqSettings::FLAT;
+    let mut out = Vec::with_capacity(scene.dry.len());
+    let mut start = 0;
+    for &(length, settings) in &scene.blocks {
+        if settings != current {
+            let old = bands;
+            let (low, mid, high) = (settings.low_db(), settings.mid_db(), settings.high_db());
+            bands = [
+                RefBand::new(
+                    Kind::LowShelf,
+                    200.0,
+                    std::f64::consts::FRAC_1_SQRT_2,
+                    f64::from(low),
+                ),
+                RefBand::new(Kind::Peak, 1_000.0, 0.7, f64::from(mid)),
+                RefBand::new(
+                    Kind::HighShelf,
+                    5_000.0,
+                    std::f64::consts::FRAC_1_SQRT_2,
+                    f64::from(high),
+                ),
+            ];
+            // The filters keep their memory across a change, except when going flat.
+            if !settings.is_flat() {
+                for (band, before) in bands.iter_mut().zip(old) {
+                    band.z = before.z;
+                }
+            }
+            current = settings;
+        }
+        for &sample in scene.dry.get(start..start + length).unwrap_or_default() {
+            let filtered = if current.is_flat() {
+                f64::from(sample)
+            } else {
+                bands
+                    .iter_mut()
+                    .fold(f64::from(sample), |value, band| band.tick(value))
+            };
+            out.push(filtered.clamp(-1.0, 1.0));
+        }
+        start += length;
+    }
+    out
+}
+
+/// The sequencer's own output, bit for bit. Nothing here depends on the platform.
+#[test]
+fn the_sequencer_output_renders_to_the_pinned_hash() -> TestResult {
+    let hash = hash_of(&render_scene()?.dry);
+    assert_eq!(
+        hash, DRY_HASH,
+        "the sequencer's output changed: new hash is {hash:#018x}"
+    );
+    Ok(())
+}
+
+/// The equalizer, on the signal of the scene, against an independent `f64`
+/// calculation. The tolerance is far above the `f32` rounding of the real
+/// filter (1.6e-5 measured here) and far below anything audible or any real mistake
+/// (a wrong coefficient is off by 1e-1 or more).
+#[test]
+fn the_equalizer_matches_a_reference_within_tolerance() -> TestResult {
+    const TOLERANCE: f64 = 5e-4;
+    let scene = render_scene()?;
+    let wet = through_the_equalizer(&scene);
+    let reference = through_the_reference(&scene);
+    assert_eq!(wet.len(), reference.len());
+    let worst = wet
+        .iter()
+        .zip(&reference)
+        .map(|(real, expected)| (f64::from(*real) - expected).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < TOLERANCE, "worst difference {worst}");
+    // The scene must really use the equalizer, or this would prove nothing.
+    let changed = wet
+        .iter()
+        .zip(&scene.dry)
+        .any(|(a, b)| (a - b).abs() > 0.01);
+    assert!(changed);
+    Ok(())
+}
+
+/// The whole chain, bit for bit. Only on macOS: the equalizer's coefficients
+/// come from `powf` and `sin_cos`, whose last bit another maths library may
+/// round differently, and then the hash would fail without anything being wrong.
+#[cfg(target_os = "macos")]
 #[test]
 fn the_reference_scene_renders_to_the_pinned_hash() -> TestResult {
-    let hash = scene_hash()?;
+    let hash = hash_of(&through_the_equalizer(&render_scene()?));
     assert_eq!(
         hash, GOLDEN_HASH,
         "the audio changed: new hash is {hash:#018x}"
@@ -163,6 +384,7 @@ fn the_reference_scene_renders_to_the_pinned_hash() -> TestResult {
 
 #[test]
 fn rendering_twice_gives_the_same_hash() -> TestResult {
-    assert_eq!(scene_hash()?, scene_hash()?);
+    let hash = |scene: Scene| hash_of(&through_the_equalizer(&scene));
+    assert_eq!(hash(render_scene()?), hash(render_scene()?));
     Ok(())
 }

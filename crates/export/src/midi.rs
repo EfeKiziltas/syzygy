@@ -484,4 +484,58 @@ mod tests {
         assert!(matches!(result, Err(ExportError::TooLong)));
         Ok(())
     }
+
+    /// A random track the way the app can make one: a cell of up to 32 steps,
+    /// a tuplet of 1 to 32 over 1 to 32, and optionally an own tempo against the master.
+    fn any_track()
+    -> impl proptest::strategy::Strategy<Value = (usize, String, u64, u64, Option<u16>)> {
+        use proptest::prelude::*;
+        (
+            0..Instrument::ALL.len(),
+            "[.gxX]{1,32}".prop_map(String::from),
+            1..=32_u64,
+            1..=32_u64,
+            proptest::option::of(20..=400_u16),
+        )
+    }
+
+    proptest::proptest! {
+        /// Exporting never panics: it gives a file that reads back, or an error.
+        #[test]
+        fn random_patterns_export_to_files_that_parse_back(
+            specs in proptest::collection::vec(any_track(), 1..=16),
+            master in 20..=400_u16,
+            span_beats in 1..=16_u64,
+        ) {
+            use proptest::prelude::TestCaseError;
+            let fail = |e: Box<dyn Error>| TestCaseError::fail(e.to_string());
+            let master_tempo = tempo(master).map_err(fail)?;
+            let mut tracks = Vec::new();
+            for (instrument, text, strokes, beats, own) in &specs {
+                let plain = StepDuration::tuplet(*strokes, *beats)?;
+                let step = match own {
+                    Some(bpm) => plain
+                        .at_tempo(Tempo::new(*bpm)?, master_tempo)
+                        .ok_or_else(|| TestCaseError::fail("overflow"))?,
+                    None => plain,
+                };
+                let instrument = *Instrument::ALL
+                    .get(*instrument)
+                    .ok_or_else(|| TestCaseError::fail("instrument"))?;
+                tracks.push(track(instrument, text, step).map_err(fail)?);
+            }
+            let pattern = Pattern { tracks };
+            let span = Beats::from_integer(span_beats);
+            if let Ok(bytes) = midi_bytes(&pattern, master_tempo, span) {
+                let smf = midly::Smf::parse(&bytes).map_err(|e| TestCaseError::fail(e.to_string()))?;
+                // The tempo track plus one per pattern track.
+                proptest::prop_assert_eq!(smf.tracks.len(), pattern.tracks.len() + 1);
+                for midi_track in smf.tracks.iter().skip(1) {
+                    let notes = notes_of(midi_track);
+                    // Every note that starts also ends.
+                    proptest::prop_assert_eq!(ons(&notes).len() * 2, notes.len());
+                }
+            }
+        }
+    }
 }
