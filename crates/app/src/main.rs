@@ -2,6 +2,7 @@
 
 mod app;
 mod storage;
+mod theme;
 mod ui;
 
 use app::DrumApp;
@@ -25,13 +26,15 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 560.0])
+            .with_min_inner_size([820.0, 480.0])
             .with_title("drumapp"),
         ..Default::default()
     };
     eframe::run_native(
         "drumapp",
         options,
-        Box::new(move |_creation_context| {
+        Box::new(move |creation_context| {
+            theme::install(&creation_context.egui_ctx);
             Ok(Box::new(
                 DrumApp::new(player, audio_error).with_autoplay(autoplay),
             ))

@@ -6,10 +6,11 @@
 use drumapp_audio::{MAX_TRACKS, VARIANTS, variant_name};
 use drumapp_engine::{Instrument, Step, StepDuration};
 use eframe::egui::{
-    self, Align2, Color32, ComboBox, DragValue, FontId, Role, ScrollArea, Sense, Stroke,
-    StrokeKind, TextEdit, TextStyle, Visuals, WidgetInfo,
+    self, Align, Align2, ComboBox, DragValue, FontId, Layout, Pos2, Rect, RichText, Role,
+    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, TextStyle, Theme, WidgetInfo,
 };
 
+use crate::theme;
 use drumapp::model::{
     EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, TrackRow, playhead_step, step_beats,
 };
@@ -21,7 +22,9 @@ const STEP_HEIGHT: f32 = 28.0;
 /// Steps narrower than this do not get their symbol drawn.
 const MIN_WIDTH_FOR_SYMBOL: f32 = 16.0;
 /// Space around a step square so neighbours do not touch.
-const STEP_GAP: f32 = 1.0;
+const STEP_GAP: f32 = 2.0;
+/// The top bar puts everything on one line when its cards are at least this wide.
+const WIDE_TOP_BAR: f32 = 900.0;
 /// The tempo range of the tempo control; the same as the engine's.
 const BPM_RANGE: std::ops::RangeInclusive<u16> = 20..=400;
 
@@ -90,33 +93,32 @@ pub fn top_bar(
     audio_error: Option<&str>,
     status: Option<&Status>,
 ) -> TopBarOutput {
+    let theme = theme::theme_of(ui);
     egui::Panel::top("top_bar")
+        .show_separator_line(false)
+        .frame(egui::Frame::new().inner_margin(egui::Margin {
+            left: 0,
+            right: 0,
+            top: 8,
+            bottom: 8,
+        }))
         .show(ui, |ui| {
-            let play_clicked = ui
-                .horizontal(|ui| {
-                    let label = if beat.is_some() { "Stop" } else { "Play" };
-                    let clicked = ui.button(label).clicked();
-                    ui.label("BPM");
-                    ui.add(DragValue::new(bpm).range(BPM_RANGE).speed(0.5))
-                        .accessible_name("Tempo in beats per minute");
-                    if let Some(position) = beat {
-                        // Musicians count from beat 1. Whole beats only: a readout that
-                        // changed every tenth would force ten redraws per beat.
-                        ui.label(format!("Beat {:.0}", position.floor() + 1.0));
-                    }
-                    ui.separator();
-                    ui.label(realignment);
-                    clicked
-                })
-                .inner;
-            let reset_eq = equalizer_bar(ui, eq);
-            let file_action = file_bar(ui, status);
+            ui.spacing_mut().item_spacing.y = theme::GRID;
+            let (play_clicked, file_action) = transport_card(ui, theme, bpm, beat, realignment);
+            let reset_eq = equalizer_card(ui, theme, eq);
             if let Some(error) = audio_error {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    format!("No sound: {error}. You can still edit patterns."),
+                chip(
+                    ui,
+                    theme,
+                    true,
+                    &format!("No sound: {error}. You can still edit patterns."),
                 );
             }
+            if let Some(status) = status {
+                chip(ui, theme, status.is_error, &status.text);
+            }
+            // Room below the last card for its shadow, which the panel would clip.
+            ui.add_space(theme::GRID);
             TopBarOutput {
                 play_clicked,
                 reset_eq,
@@ -126,61 +128,184 @@ pub fn top_bar(
         .inner
 }
 
-/// The equalizer group: three sliders in whole decibels and a reset button.
+/// A glass chip with one line of text; `warn` gives it the warm warning tint.
+fn chip(ui: &mut egui::Ui, theme: Theme, warn: bool, text: &str) {
+    let colours = theme::palette(theme);
+    theme::chip_frame(theme, warn).show(ui, |ui| {
+        if warn {
+            ui.colored_label(colours.warn, text);
+        } else {
+            ui.label(text);
+        }
+    });
+}
+
+/// Draws `card` as a glass card and puts the lit top edge on it.
+fn glass_card<R>(
+    ui: &mut egui::Ui,
+    theme: Theme,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let card = theme::glass_frame(theme).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add_contents(ui)
+    });
+    let outer = card
+        .response
+        .rect
+        .shrink2(egui::vec2(f32::from(theme::SIDE_MARGIN), 0.0));
+    theme::paint_card_highlight(ui.painter(), theme, outer);
+    card.inner
+}
+
+/// The first card: Play, tempo, the beat readout, how long the pattern takes to
+/// realign, and the file buttons.
+fn transport_card(
+    ui: &mut egui::Ui,
+    theme: Theme,
+    bpm: &mut u16,
+    beat: Option<f64>,
+    realignment: &str,
+) -> (bool, Option<FileAction>) {
+    glass_card(ui, theme, |ui| {
+        let wide = ui.available_width() >= WIDE_TOP_BAR;
+        let mut file_action = None;
+        let play_clicked = ui
+            .horizontal(|ui| {
+                let clicked = play_button(ui, theme, beat.is_some());
+                ui.label(RichText::new("BPM").weak());
+                ui.add(DragValue::new(bpm).range(BPM_RANGE).speed(0.5))
+                    .accessible_name("Tempo in beats per minute");
+                if let Some(position) = beat {
+                    // Musicians count from beat 1. Whole beats only: a readout that
+                    // changed every tenth would force ten redraws per beat.
+                    ui.label(RichText::new(format!("Beat {:.0}", position.floor() + 1.0)).strong());
+                }
+                ui.label(RichText::new(realignment).small().weak());
+                if wide {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        file_action = file_buttons(ui, true);
+                    });
+                }
+                clicked
+            })
+            .inner;
+        if !wide {
+            ui.horizontal(|ui| file_action = file_buttons(ui, false));
+        }
+        (play_clicked, file_action)
+    })
+}
+
+/// The file buttons. `reversed` lays them out for a right-to-left line, so they still read in order.
+fn file_buttons(ui: &mut egui::Ui, reversed: bool) -> Option<FileAction> {
+    let mut buttons = [
+        ("Open…", FileAction::Open),
+        ("Save as…", FileAction::Save),
+        ("Export MIDI…", FileAction::ExportMidi),
+        ("Export WAV…", FileAction::ExportWav),
+    ];
+    if reversed {
+        buttons.reverse();
+    }
+    let mut action = None;
+    for (label, file_action) in buttons {
+        if ui.button(label).clicked() {
+            action = Some(file_action);
+        }
+    }
+    action
+}
+
+/// The big Play/Stop pill with its glyph. Returns whether it was clicked.
+///
+/// The glyph is drawn as a shape, not text, so it never depends on a font.
+fn play_button(ui: &mut egui::Ui, theme: Theme, playing: bool) -> bool {
+    let label = if playing { "Stop" } else { "Play" };
+    let (rect, response) = ui.allocate_exact_size(theme::PLAY_SIZE, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let radius = rect.height() / 2.0;
+        let fill = theme::play_fill(theme, playing, response.hovered());
+        let glow = egui::epaint::Shadow {
+            offset: [0, 3],
+            blur: 10,
+            spread: 0,
+            color: fill.gamma_multiply(0.45),
+        };
+        painter.add(glow.as_shape(rect, radius));
+        painter.rect_filled(rect, radius, fill);
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, egui::Color32::from_white_alpha(70)),
+            StrokeKind::Inside,
+        );
+        let ink = egui::Color32::WHITE;
+        let glyph_centre = Pos2::new(rect.left() + 28.0, rect.center().y);
+        if playing {
+            let square = Rect::from_center_size(glyph_centre, egui::vec2(12.0, 12.0));
+            painter.rect_filled(square, 3.0, ink);
+        } else {
+            let (half_height, left, right) = (7.0, -4.0, 6.0);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    glyph_centre + egui::vec2(left, -half_height),
+                    glyph_centre + egui::vec2(right, 0.0),
+                    glyph_centre + egui::vec2(left, half_height),
+                ],
+                ink,
+                Stroke::NONE,
+            ));
+        }
+        painter.text(
+            Pos2::new(rect.left() + 44.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(16.0),
+            ink,
+        );
+    }
+    response.clicked()
+}
+
+/// The equalizer card: three sliders in whole decibels and a reset button.
 ///
 /// Returns whether Reset was clicked. `eq` is a copy for the sliders to edit;
 /// the app hands it to the model, which keeps it in range.
-fn equalizer_bar(ui: &mut egui::Ui, eq: &mut EqChoice) -> bool {
-    ui.horizontal(|ui| {
-        ui.label("Equalizer");
-        for (label, name, value) in [
-            ("Low", "Equalizer low", &mut eq.low),
-            ("Mid", "Equalizer mid", &mut eq.mid),
-            ("High", "Equalizer high", &mut eq.high),
-        ] {
-            ui.label(label);
-            ui.add(
-                egui::Slider::new(value, EqChoice::RANGE)
-                    .suffix(" dB")
-                    .integer()
-                    .handle_shape(egui::style::HandleShape::Circle),
-            )
-            .accessible_name(name);
-        }
-        let reset = ui
-            .add_enabled(!eq.is_flat(), egui::Button::new("Reset"))
-            .accessible_name("Reset equalizer");
-        // The model does the resetting, like every other change.
-        reset.clicked()
-    })
-    .inner
-}
-
-/// The line of file buttons with the status of the last action after them.
-fn file_bar(ui: &mut egui::Ui, status: Option<&Status>) -> Option<FileAction> {
-    ui.horizontal(|ui| {
-        let mut action = None;
-        for (label, file_action) in [
-            ("Open…", FileAction::Open),
-            ("Save as…", FileAction::Save),
-            ("Export MIDI…", FileAction::ExportMidi),
-            ("Export WAV…", FileAction::ExportWav),
-        ] {
-            if ui.button(label).clicked() {
-                action = Some(file_action);
+fn equalizer_card(ui: &mut egui::Ui, theme: Theme, eq: &mut EqChoice) -> bool {
+    glass_card(ui, theme, |ui| {
+        // Slider handles must hide the rail behind them, so they get opaque fills.
+        let [rest, hovered, pressed] = theme::slider_fills(theme);
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.bg_fill = rest;
+        widgets.hovered.bg_fill = hovered;
+        widgets.active.bg_fill = pressed;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Equalizer").strong());
+            for (label, name, value) in [
+                ("Low", "Equalizer low", &mut eq.low),
+                ("Mid", "Equalizer mid", &mut eq.mid),
+                ("High", "Equalizer high", &mut eq.high),
+            ] {
+                ui.label(RichText::new(label).weak());
+                ui.add(
+                    egui::Slider::new(value, EqChoice::RANGE)
+                        .suffix(" dB")
+                        .integer()
+                        .handle_shape(egui::style::HandleShape::Circle),
+                )
+                .accessible_name(name);
             }
-        }
-        if let Some(status) = status {
-            ui.separator();
-            if status.is_error {
-                ui.colored_label(ui.visuals().warn_fg_color, &status.text);
-            } else {
-                ui.label(&status.text);
-            }
-        }
-        action
+            let reset_button = ui
+                .add_enabled(!eq.is_flat(), egui::Button::new("Reset"))
+                .accessible_name("Reset equalizer");
+            // The model does the resetting, like every other change.
+            reset_button.clicked()
+        })
+        .inner
     })
-    .inner
 }
 
 /// Draws one row per track plus the "Add track" button.
@@ -190,9 +315,11 @@ fn file_bar(ui: &mut egui::Ui, status: Option<&Status>) -> Option<FileAction> {
 /// the app can ask for a file.
 pub fn track_list(ui: &mut egui::Ui, model: &mut Model, position: Option<f64>) -> Option<usize> {
     egui::CentralPanel::default()
+        .frame(egui::Frame::new())
         .show(ui, |ui| {
             ScrollArea::vertical()
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = theme::GRID;
                     let mut pending = None;
                     let mut wants_file = None;
                     let master_bpm = model.bpm;
@@ -208,12 +335,17 @@ pub fn track_list(ui: &mut egui::Ui, model: &mut Model, position: Option<f64>) -
                         apply(model, index, edit);
                     }
                     let has_room = model.rows.len() < MAX_TRACKS;
-                    if ui
-                        .add_enabled(has_room, egui::Button::new("Add track"))
-                        .clicked()
-                    {
+                    let add = ui
+                        .horizontal(|ui| {
+                            ui.add_space(f32::from(theme::SIDE_MARGIN));
+                            ui.add_enabled(has_room, egui::Button::new("Add track"))
+                                .clicked()
+                        })
+                        .inner;
+                    if add {
                         model.add_row();
                     }
+                    ui.add_space(theme::GRID);
                     wants_file
                 })
                 .inner
@@ -245,10 +377,12 @@ fn row_ui(
     playhead: Option<usize>,
 ) -> Option<RowEdit> {
     let mut edit = None;
-    ui.group(|ui| {
-        ui.set_width(ui.available_width());
+    let theme = theme::theme_of(ui);
+    glass_card(ui, theme, |ui| {
+        ui.spacing_mut().item_spacing.y = theme::GRID;
         // Wraps onto a second line when the window is too narrow for every control.
         ui.horizontal_wrapped(|ui| {
+            instrument_dot(ui, theme, row.instrument);
             instrument_picker(ui, index, row);
             if let Some(sound_edit) = sound_picker(ui, index, row) {
                 edit = Some(sound_edit);
@@ -264,14 +398,17 @@ fn row_ui(
             let response = ui.add(
                 TextEdit::singleline(&mut draft)
                     .font(TextStyle::Monospace)
-                    .desired_width(160.0),
+                    .desired_width(128.0),
             );
             if response.changed() {
                 edit = Some(RowEdit::SetNotation(draft));
             }
             response.accessible_name(format!("Track {} notation", index + 1));
             let remove = ui
-                .button("×")
+                .add(
+                    egui::Button::new("×")
+                        .min_size(egui::vec2(theme::CONTROL_HEIGHT, theme::CONTROL_HEIGHT)),
+                )
                 .on_hover_text("Remove this track")
                 .accessible_name(format!("Remove track {}", index + 1));
             if remove.clicked() {
@@ -288,11 +425,21 @@ fn row_ui(
     edit
 }
 
+/// A small dot in the instrument's colour, in front of the track's controls.
+fn instrument_dot(ui: &mut egui::Ui, theme: Theme, instrument: Instrument) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, theme::CONTROL_HEIGHT), Sense::hover());
+    let colour = theme::instrument_accent(instrument, theme);
+    let centre = rect.center();
+    ui.painter()
+        .circle_filled(centre, 8.0, colour.gamma_multiply(0.25));
+    ui.painter().circle_filled(centre, 4.5, colour);
+}
+
 /// The instrument drop-down.
 fn instrument_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
     let combo = ComboBox::from_id_salt(("instrument", index))
         .selected_text(row.instrument.name())
-        .width(90.0)
+        .width(98.0)
         .show_ui(ui, |ui| {
             for instrument in Instrument::ALL {
                 ui.selectable_value(&mut row.instrument, instrument, instrument.name());
@@ -308,7 +455,7 @@ fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<RowEd
     let mut edit = None;
     let combo = ComboBox::from_id_salt(("sound", index))
         .selected_text(row.sound_label())
-        .width(110.0)
+        .width(100.0)
         .show_ui(ui, |ui| {
             for variant in 0..VARIANTS {
                 let selected = row.sound == SoundChoice::Builtin(variant);
@@ -339,7 +486,7 @@ fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
     };
     let combo = ComboBox::from_id_salt(("step", index))
         .selected_text(selected)
-        .width(90.0)
+        .width(84.0)
         .show_ui(ui, |ui| {
             for preset in StepChoice::PRESETS {
                 ui.selectable_value(&mut row.step, preset, preset.label());
@@ -403,7 +550,7 @@ fn length_buttons(ui: &mut egui::Ui, length: usize) -> Option<usize> {
     {
         new_length = Some(length.saturating_sub(1));
     }
-    ui.label(format!("{length} steps"));
+    ui.label(RichText::new(format!("{length} steps")).weak());
     if ui
         .add_enabled(length < MAX_CELL_LEN, egui::Button::new("+"))
         .on_hover_text("Longer cell")
@@ -451,52 +598,58 @@ fn step_grid(
                         edit = Some(RowEdit::ClearStep(step_index));
                     }
                     let is_playhead = playhead == Some(step_index);
-                    paint_step(ui, rect.shrink(STEP_GAP), *step, is_playhead);
+                    paint_step(
+                        ui,
+                        rect.shrink(STEP_GAP),
+                        *step,
+                        row.instrument,
+                        is_playhead,
+                    );
                 }
             });
         });
     edit
 }
 
-/// Draws one step square.
-fn paint_step(ui: &egui::Ui, rect: egui::Rect, step: Step, is_playhead: bool) {
-    let visuals = ui.visuals();
+/// Draws one step tile: a rounded square in the instrument's colour, its symbol
+/// in the middle and, for the step being played, a bright ring with a glow.
+fn paint_step(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    step: Step,
+    instrument: Instrument,
+    is_playhead: bool,
+) {
+    let theme = theme::theme_of(ui);
+    let look = theme::step_look(theme, instrument, step);
     let painter = ui.painter();
-    let outline = Stroke::new(1.0, visuals.weak_text_color());
-    match step_fill(visuals, step) {
-        Some(fill) => {
-            painter.rect_filled(rect, 3.0, fill);
-        }
-        None => {
-            painter.rect_stroke(rect, 3.0, outline, StrokeKind::Inside);
+    let radius = f32::from(theme::TILE_RADIUS);
+    let mut fill = look.fill;
+    if is_playhead {
+        painter.add(theme::playhead_glow(theme, instrument).as_shape(rect, radius));
+        if !step.is_sounding() {
+            // A rest under the playhead lights up faintly, so the ring has something to hold.
+            fill = theme::instrument_accent(instrument, theme).gamma_multiply(0.3);
         }
     }
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(rect, radius, look.outline, StrokeKind::Inside);
     if rect.width() >= MIN_WIDTH_FOR_SYMBOL && step.is_sounding() {
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
             step.symbol(),
             FontId::monospace(14.0),
-            visuals.extreme_bg_color,
+            look.symbol,
         );
     }
     if is_playhead {
-        let highlight = Stroke::new(3.0, visuals.warn_fg_color);
-        painter.rect_stroke(rect.expand(1.0), 3.0, highlight, StrokeKind::Inside);
-    }
-}
-
-/// The fill for a step, or `None` for a rest (which only gets an outline).
-///
-/// The fills are the theme's own strong text colour at different strengths, so they
-/// read well on both the dark and the light theme.
-fn step_fill(visuals: &Visuals, step: Step) -> Option<Color32> {
-    let base = visuals.strong_text_color();
-    match step {
-        Step::Rest => None,
-        Step::Ghost => Some(base.gamma_multiply(0.25)),
-        Step::Stroke => Some(base.gamma_multiply(0.6)),
-        Step::Accent => Some(base),
+        painter.rect_stroke(
+            rect,
+            radius + 1.0,
+            theme::playhead_ring(theme),
+            StrokeKind::Outside,
+        );
     }
 }
 
