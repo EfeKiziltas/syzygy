@@ -18,6 +18,9 @@ proptest = "1"
 cpal = "0.18.2"
 rtrb = "0.4.1"
 drumapp-engine = { path = "crates/engine" }
+drumapp-audio = { path = "crates/audio" }
+eframe = "0.38.1"
+egui_kittest = { version = "0.38.1", features = ["snapshot", "wgpu"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

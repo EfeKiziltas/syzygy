@@ -1,0 +1,645 @@
+//! The editable state of the app: pure logic, no drawing and no audio.
+//!
+//! The UI shows a [`Model`] and asks it to change. Everything here is plain
+//! data, so it can be tested without opening a window.
+
+use drumapp_audio::MAX_TRACKS;
+use drumapp_engine::{Beats, Cell, Instrument, Pattern, Step, StepDuration, Track};
+
+/// The longest cell a track can have when it is resized with the buttons.
+pub const MAX_CELL_LEN: usize = 32;
+/// The notation a freshly added track starts with.
+const NEW_TRACK_NOTATION: &str = "X...";
+/// The tempo the app starts at, in beats per minute.
+const DEFAULT_BPM: u16 = 100;
+/// The range of a tuplet's two numbers.
+const TUPLET_RANGE: std::ops::RangeInclusive<u64> = 1..=32;
+
+/// How long each step of a track lasts, as the user picks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepChoice {
+    /// One beat (`1/4`).
+    Quarter,
+    /// Half a beat (`1/8`).
+    Eighth,
+    /// A third of a beat (`1/8 triplet`).
+    EighthTriplet,
+    /// A quarter of a beat (`1/16`).
+    Sixteenth,
+    /// `strokes` evenly spaced steps in the space of `beats` beats.
+    Tuplet {
+        /// How many steps fit...
+        strokes: u64,
+        /// ...in this many beats.
+        beats: u64,
+    },
+}
+
+impl StepChoice {
+    /// The fixed choices, in the order a menu shows them.
+    pub const PRESETS: [Self; 4] = [
+        Self::Quarter,
+        Self::Eighth,
+        Self::EighthTriplet,
+        Self::Sixteenth,
+    ];
+
+    /// The tuplet a menu starts with when the user picks "Tuplet".
+    pub const DEFAULT_TUPLET: Self = Self::Tuplet {
+        strokes: 5,
+        beats: 4,
+    };
+
+    /// The text shown for this choice, such as `1/8 triplet` or `5 over 4`.
+    #[must_use]
+    pub fn label(self) -> String {
+        match self {
+            Self::Quarter => "1/4".to_owned(),
+            Self::Eighth => "1/8".to_owned(),
+            Self::EighthTriplet => "1/8 triplet".to_owned(),
+            Self::Sixteenth => "1/16".to_owned(),
+            Self::Tuplet { strokes, beats } => format!("{strokes} over {beats}"),
+        }
+    }
+
+    /// The engine duration of one step. Tuplet numbers are clamped to 1 to 32.
+    #[must_use]
+    pub fn duration(self) -> StepDuration {
+        match self {
+            Self::Quarter => StepDuration::QUARTER,
+            Self::Eighth => StepDuration::EIGHTH,
+            Self::EighthTriplet => StepDuration::EIGHTH_TRIPLET,
+            Self::Sixteenth => StepDuration::SIXTEENTH,
+            Self::Tuplet { strokes, beats } => {
+                let strokes = strokes.clamp(*TUPLET_RANGE.start(), *TUPLET_RANGE.end());
+                let beats = beats.clamp(*TUPLET_RANGE.start(), *TUPLET_RANGE.end());
+                // Both numbers are at least 1, so this cannot fail; the
+                // fallback only keeps the function free of `unwrap`.
+                StepDuration::tuplet(strokes, beats).unwrap_or(StepDuration::SIXTEENTH)
+            }
+        }
+    }
+}
+
+/// One limb in the editor: what the engine needs, plus the text being typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackRow {
+    /// The instrument this row plays.
+    pub instrument: Instrument,
+    /// The steps that loop forever.
+    pub cell: Cell,
+    /// How long each step lasts.
+    pub step: StepChoice,
+    /// The text in the notation field; kept equal to `cell` unless it is invalid.
+    pub notation: String,
+    /// Why `notation` could not be understood, if it could not.
+    pub notation_error: Option<String>,
+}
+
+impl TrackRow {
+    /// Builds a row from notation text such as `X..x`, or `None` if it is invalid.
+    #[must_use]
+    pub fn from_notation(instrument: Instrument, notation: &str, step: StepChoice) -> Option<Self> {
+        let cell: Cell = notation.parse().ok()?;
+        Some(Self {
+            instrument,
+            notation: cell.to_string(),
+            cell,
+            step,
+            notation_error: None,
+        })
+    }
+
+    /// The engine track this row stands for.
+    #[must_use]
+    pub fn to_track(&self) -> Track {
+        Track {
+            instrument: self.instrument,
+            cell: self.cell.clone(),
+            step: self.step.duration(),
+        }
+    }
+
+    /// Replaces the cell and rewrites the notation text to match.
+    fn set_cell(&mut self, cell: Cell) {
+        self.notation = cell.to_string();
+        self.notation_error = None;
+        self.cell = cell;
+    }
+
+    /// Changes the steps with `edit`, ignoring the result if it would be empty.
+    fn edit_steps(&mut self, edit: impl FnOnce(&mut Vec<Step>)) {
+        let mut steps = self.cell.steps().to_vec();
+        edit(&mut steps);
+        if let Ok(cell) = Cell::new(steps) {
+            self.set_cell(cell);
+        }
+    }
+}
+
+/// Everything the user can edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Model {
+    /// The tracks, top to bottom.
+    pub rows: Vec<TrackRow>,
+    /// The tempo in beats per minute.
+    pub bpm: u16,
+}
+
+impl Default for Model {
+    /// The showcase pattern: four limbs of different lengths on 1/16 notes.
+    fn default() -> Self {
+        let rows = [
+            (Instrument::Kick, "X..."),
+            (Instrument::Snare, "....X..."),
+            (Instrument::HiHat, "X.."),
+            (Instrument::RideBell, "X.xx."),
+        ]
+        .into_iter()
+        .filter_map(|(instrument, notation)| {
+            TrackRow::from_notation(instrument, notation, StepChoice::Sixteenth)
+        })
+        .collect();
+        Self {
+            rows,
+            bpm: DEFAULT_BPM,
+        }
+    }
+}
+
+impl Model {
+    /// The pattern the engine and the audio player work with.
+    #[must_use]
+    pub fn pattern(&self) -> Pattern {
+        Pattern {
+            tracks: self.rows.iter().map(TrackRow::to_track).collect(),
+        }
+    }
+
+    /// Appends a track, unless there are already [`MAX_TRACKS`] of them.
+    ///
+    /// The new track plays the first instrument no row uses yet, or the kick
+    /// when all of them are taken.
+    pub fn add_row(&mut self) {
+        if self.rows.len() >= MAX_TRACKS {
+            return;
+        }
+        let instrument = Instrument::ALL
+            .into_iter()
+            .find(|candidate| self.rows.iter().all(|row| row.instrument != *candidate))
+            .unwrap_or(Instrument::Kick);
+        if let Some(row) =
+            TrackRow::from_notation(instrument, NEW_TRACK_NOTATION, StepChoice::Sixteenth)
+        {
+            self.rows.push(row);
+        }
+    }
+
+    /// Removes a track; does nothing if `index` is out of range.
+    pub fn remove_row(&mut self, index: usize) {
+        if index < self.rows.len() {
+            self.rows.remove(index);
+        }
+    }
+
+    /// Moves a step to the next strength: rest, stroke, accent, ghost, rest...
+    pub fn cycle_step(&mut self, row: usize, step_index: usize) {
+        self.edit_step(row, step_index, |step| {
+            *step = match *step {
+                Step::Rest => Step::Stroke,
+                Step::Stroke => Step::Accent,
+                Step::Accent => Step::Ghost,
+                Step::Ghost => Step::Rest,
+            };
+        });
+    }
+
+    /// Turns a step back into a rest.
+    pub fn clear_step(&mut self, row: usize, step_index: usize) {
+        self.edit_step(row, step_index, |step| *step = Step::Rest);
+    }
+
+    /// Resizes a cell to `len` steps (1 to [`MAX_CELL_LEN`]), padding with
+    /// rests or cutting steps off the end.
+    pub fn set_length(&mut self, row: usize, len: usize) {
+        let len = len.clamp(1, MAX_CELL_LEN);
+        if let Some(row) = self.rows.get_mut(row) {
+            row.edit_steps(|steps| steps.resize(len, Step::Rest));
+        }
+    }
+
+    /// Applies text typed into the notation field.
+    ///
+    /// Valid text replaces the cell. Invalid text keeps the old cell, so the
+    /// music never breaks while the user is typing, and records the problem.
+    pub fn set_notation(&mut self, row: usize, text: &str) {
+        let Some(row) = self.rows.get_mut(row) else {
+            return;
+        };
+        match text.parse::<Cell>() {
+            Ok(cell) => {
+                // The cell's own text equals what was typed.
+                row.set_cell(cell);
+            }
+            Err(error) => {
+                text.clone_into(&mut row.notation);
+                row.notation_error = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Changes one step of one row, if both exist.
+    fn edit_step(&mut self, row: usize, step_index: usize, edit: impl FnOnce(&mut Step)) {
+        if let Some(row) = self.rows.get_mut(row) {
+            row.edit_steps(|steps| {
+                if let Some(step) = steps.get_mut(step_index) {
+                    edit(step);
+                }
+            });
+        }
+    }
+}
+
+/// How the pattern lines up again, in words, for the top bar.
+#[must_use]
+pub fn realignment_text(pattern: &Pattern) -> String {
+    if pattern.tracks.is_empty() {
+        return "Add a track to begin".to_owned();
+    }
+    let Some(cycle) = pattern.cycle() else {
+        return "Never realigns in a reasonable time".to_owned();
+    };
+    let beats = mixed_number(cycle);
+    let bars = mixed_number(cycle / Beats::from_integer(4));
+    format!(
+        "Realigns every {beats} {} ({bars} {} of 4/4)",
+        unit(cycle, "beat"),
+        unit(cycle / Beats::from_integer(4), "bar"),
+    )
+}
+
+/// `noun`, pluralised unless `amount` is one or less.
+fn unit(amount: Beats, noun: &str) -> String {
+    if amount <= Beats::from_integer(1) {
+        noun.to_owned()
+    } else {
+        format!("{noun}s")
+    }
+}
+
+/// Writes a fraction as a mixed number: `4`, `3¾`, `½` or `2 3/7`.
+fn mixed_number(value: Beats) -> String {
+    let whole = value.to_integer();
+    let fraction = value.fract();
+    let (numer, denom) = (*fraction.numer(), *fraction.denom());
+    if numer == 0 {
+        return whole.to_string();
+    }
+    let glyph = vulgar_fraction(numer, denom);
+    let fraction_text = glyph.map_or_else(|| format!("{numer}/{denom}"), String::from);
+    match (whole, glyph) {
+        (0, _) => fraction_text,
+        (_, Some(_)) => format!("{whole}{fraction_text}"),
+        (_, None) => format!("{whole} {fraction_text}"),
+    }
+}
+
+/// The single unicode character for a fraction, if there is one.
+const fn vulgar_fraction(numer: u64, denom: u64) -> Option<char> {
+    match (numer, denom) {
+        (1, 2) => Some('½'),
+        (1, 3) => Some('⅓'),
+        (2, 3) => Some('⅔'),
+        (1, 4) => Some('¼'),
+        (3, 4) => Some('¾'),
+        (1, 5) => Some('⅕'),
+        (2, 5) => Some('⅖'),
+        (3, 5) => Some('⅗'),
+        (4, 5) => Some('⅘'),
+        (1, 6) => Some('⅙'),
+        (5, 6) => Some('⅚'),
+        (1, 8) => Some('⅛'),
+        (3, 8) => Some('⅜'),
+        (5, 8) => Some('⅝'),
+        (7, 8) => Some('⅞'),
+        _ => None,
+    }
+}
+
+/// A step duration in beats as a float, for display only.
+#[must_use]
+pub fn step_beats(step: StepChoice) -> f64 {
+    let beats = step.duration().beats();
+    // Tuplet numbers are at most 32, so these conversions never saturate.
+    let numer = u32::try_from(*beats.numer()).unwrap_or(u32::MAX);
+    let denom = u32::try_from(*beats.denom()).unwrap_or(1).max(1);
+    f64::from(numer) / f64::from(denom)
+}
+
+/// The index of the step that is sounding at `position_beats`.
+///
+/// This is for the playhead on screen, so floats are fine. Anything that is
+/// not a sensible position (NaN, negative, infinite) gives step 0.
+#[must_use]
+pub fn playhead_step(position_beats: f64, row: &TrackRow) -> usize {
+    let length = row.cell.len().get();
+    let steps = (position_beats / step_beats(row.step)).floor();
+    if !steps.is_finite() || steps < 0.0 {
+        return 0;
+    }
+    let length_f64 = f64::from(u32::try_from(length).unwrap_or(u32::MAX));
+    float_to_index(steps.rem_euclid(length_f64), length)
+}
+
+/// Turns a whole number in `0..length` into an index, staying below `length`.
+// The value is already floored, non-negative and below `length`, so neither
+// the truncation nor the sign change can lose anything.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn float_to_index(value: f64, length: usize) -> usize {
+    (value as usize).min(length.saturating_sub(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+
+    fn notations(model: &Model) -> Vec<String> {
+        model.rows.iter().map(|row| row.notation.clone()).collect()
+    }
+
+    fn row(model: &Model, index: usize) -> Result<&TrackRow, &'static str> {
+        model.rows.get(index).ok_or("row missing")
+    }
+
+    #[test]
+    fn default_is_the_showcase_pattern() {
+        let model = Model::default();
+        assert_eq!(model.bpm, 100);
+        assert_eq!(notations(&model), ["X...", "....X...", "X..", "X.xx."]);
+        assert!(model.rows.iter().all(|r| r.step == StepChoice::Sixteenth));
+        assert!(model.rows.iter().all(|r| r.notation_error.is_none()));
+    }
+
+    #[test]
+    fn default_pattern_realigns_every_thirty_beats() {
+        // lcm(4, 8, 3, 5) = 120 sixteenths = 30 beats.
+        let pattern = Model::default().pattern();
+        assert_eq!(pattern.cycle(), Some(Beats::from_integer(30)));
+        assert_eq!(
+            realignment_text(&pattern),
+            "Realigns every 30 beats (7½ bars of 4/4)"
+        );
+    }
+
+    #[test]
+    fn step_choice_labels_and_durations() {
+        assert_eq!(StepChoice::Quarter.label(), "1/4");
+        assert_eq!(StepChoice::Eighth.label(), "1/8");
+        assert_eq!(StepChoice::EighthTriplet.label(), "1/8 triplet");
+        assert_eq!(StepChoice::Sixteenth.label(), "1/16");
+        assert_eq!(StepChoice::DEFAULT_TUPLET.label(), "5 over 4");
+        assert_eq!(StepChoice::Sixteenth.duration(), StepDuration::SIXTEENTH);
+        assert_eq!(
+            StepChoice::DEFAULT_TUPLET.duration().beats(),
+            Beats::new(4, 5)
+        );
+    }
+
+    #[test]
+    fn tuplet_values_are_clamped() {
+        let wild = StepChoice::Tuplet {
+            strokes: 0,
+            beats: 1000,
+        };
+        // 0 becomes 1 stroke, 1000 becomes 32 beats.
+        assert_eq!(wild.duration().beats(), Beats::from_integer(32));
+    }
+
+    #[test]
+    fn cycle_step_goes_round() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        let seen: Vec<Step> = (0..5)
+            .map(|_| {
+                model.cycle_step(0, 1);
+                row(&model, 0).map(|r| r.cell.steps()[1])
+            })
+            .collect::<Result<_, _>>()?;
+        assert_eq!(
+            seen,
+            [
+                Step::Stroke,
+                Step::Accent,
+                Step::Ghost,
+                Step::Rest,
+                Step::Stroke
+            ]
+        );
+        assert_eq!(row(&model, 0)?.notation, "Xx..");
+        Ok(())
+    }
+
+    #[test]
+    fn clear_step_makes_a_rest() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.clear_step(0, 0);
+        assert_eq!(row(&model, 0)?.notation, "....");
+        Ok(())
+    }
+
+    #[test]
+    fn edits_out_of_range_do_nothing() {
+        let mut model = Model::default();
+        let before = model.clone();
+        model.cycle_step(0, 99);
+        model.cycle_step(99, 0);
+        model.clear_step(99, 0);
+        model.set_length(99, 4);
+        model.set_notation(99, "X");
+        model.remove_row(99);
+        assert_eq!(model, before);
+    }
+
+    #[test]
+    fn set_length_pads_truncates_and_clamps() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.set_length(0, 6);
+        assert_eq!(row(&model, 0)?.notation, "X.....");
+        model.set_length(0, 2);
+        assert_eq!(row(&model, 0)?.notation, "X.");
+        model.set_length(0, 0);
+        assert_eq!(row(&model, 0)?.notation, "X");
+        model.set_length(0, 500);
+        assert_eq!(row(&model, 0)?.cell.len().get(), MAX_CELL_LEN);
+        Ok(())
+    }
+
+    #[test]
+    fn set_notation_accepts_valid_text() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.set_notation(1, "Xg.x");
+        let snare = row(&model, 1)?;
+        assert_eq!(snare.cell.to_string(), "Xg.x");
+        assert_eq!(snare.notation, "Xg.x");
+        assert_eq!(snare.notation_error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn set_notation_keeps_the_old_cell_on_error() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.set_notation(0, "X.q");
+        let kick = row(&model, 0)?;
+        assert_eq!(kick.cell.to_string(), "X...");
+        assert_eq!(kick.notation, "X.q");
+        assert_eq!(
+            kick.notation_error.as_deref(),
+            Some("unknown step symbol 'q'")
+        );
+
+        model.set_notation(0, "");
+        assert_eq!(
+            row(&model, 0)?.notation_error.as_deref(),
+            Some("a cell must have at least one step")
+        );
+        assert_eq!(row(&model, 0)?.cell.to_string(), "X...");
+
+        // A later grid edit repairs the draft.
+        model.cycle_step(0, 1);
+        assert_eq!(row(&model, 0)?.notation, "Xx..");
+        assert_eq!(row(&model, 0)?.notation_error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn add_row_picks_unused_instruments_then_stops() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.add_row();
+        // Kick, snare, hi-hat and ride bell are taken; the ride is free.
+        assert_eq!(row(&model, 4)?.instrument, Instrument::Ride);
+        assert_eq!(row(&model, 4)?.notation, "X...");
+        assert_eq!(row(&model, 4)?.step, StepChoice::Sixteenth);
+        model.add_row();
+        assert_eq!(row(&model, 5)?.instrument, Instrument::Kick);
+        for _ in 0..MAX_TRACKS {
+            model.add_row();
+        }
+        assert_eq!(model.rows.len(), MAX_TRACKS);
+        Ok(())
+    }
+
+    #[test]
+    fn remove_row_shrinks_the_list() {
+        let mut model = Model::default();
+        model.remove_row(0);
+        assert_eq!(model.rows.len(), 3);
+        assert_eq!(notations(&model)[0], "....X...");
+    }
+
+    #[test]
+    fn pattern_mirrors_the_rows() {
+        let pattern = Model::default().pattern();
+        assert_eq!(pattern.tracks.len(), 4);
+        assert_eq!(
+            pattern.tracks.first().map(|t| t.instrument),
+            Some(Instrument::Kick)
+        );
+    }
+
+    fn text_for(tracks: &[(&str, StepChoice)]) -> String {
+        let rows = tracks
+            .iter()
+            .filter_map(|(cell, step)| TrackRow::from_notation(Instrument::Kick, cell, *step))
+            .collect::<Vec<_>>();
+        let model = Model {
+            rows,
+            bpm: DEFAULT_BPM,
+        };
+        realignment_text(&model.pattern())
+    }
+
+    #[test]
+    fn realignment_whole_numbers() {
+        // Cells of 4, 3 and 5 sixteenths: lcm = 60 steps = 15 beats.
+        assert_eq!(
+            text_for(&[
+                ("X...", StepChoice::Sixteenth),
+                ("X..", StepChoice::Sixteenth),
+                ("X.xx.", StepChoice::Sixteenth)
+            ]),
+            "Realigns every 15 beats (3¾ bars of 4/4)"
+        );
+        assert_eq!(
+            text_for(&[
+                ("X", StepChoice::Quarter),
+                ("X", StepChoice::DEFAULT_TUPLET)
+            ]),
+            "Realigns every 4 beats (1 bar of 4/4)"
+        );
+    }
+
+    #[test]
+    fn realignment_fractions() {
+        // Cells of 3 and 5 sixteenths: 15 steps = 3¾ beats.
+        assert_eq!(
+            text_for(&[
+                ("X..", StepChoice::Sixteenth),
+                ("X.xx.", StepChoice::Sixteenth)
+            ]),
+            "Realigns every 3¾ beats (15/16 bar of 4/4)"
+        );
+        assert_eq!(
+            text_for(&[("X.xx.", StepChoice::Sixteenth)]),
+            "Realigns every 1¼ beats (5/16 bar of 4/4)"
+        );
+        assert_eq!(
+            text_for(&[("X", StepChoice::Eighth)]),
+            "Realigns every ½ beat (⅛ bar of 4/4)"
+        );
+        // 7/4 beats is 7/16 bar: no vulgar fraction exists for sixteenths.
+        assert_eq!(
+            text_for(&[("X......", StepChoice::Sixteenth)]),
+            "Realigns every 1¾ beats (7/16 bar of 4/4)"
+        );
+        // 11 steps of 1/16 is 11/4 beats = 2¾ beats; as bars 11/16.
+        assert_eq!(
+            text_for(&[("X..........", StepChoice::Sixteenth)]),
+            "Realigns every 2¾ beats (11/16 bar of 4/4)"
+        );
+        // Mixed number with no unicode glyph for its fraction.
+        assert_eq!(mixed_number(Beats::new(17, 7)), "2 3/7");
+    }
+
+    #[test]
+    fn realignment_without_tracks() {
+        assert_eq!(
+            realignment_text(&Pattern::default()),
+            "Add a track to begin"
+        );
+    }
+
+    #[test]
+    fn playhead_follows_the_position() -> Result<(), Box<dyn Error>> {
+        let model = Model::default();
+        let kick = row(&model, 0)?;
+        // 1/16 steps: step 0 for the first quarter beat, then 1, 2, 3, then wrap.
+        assert_eq!(playhead_step(0.0, kick), 0);
+        assert_eq!(playhead_step(0.26, kick), 1);
+        assert_eq!(playhead_step(0.99, kick), 3);
+        assert_eq!(playhead_step(1.0, kick), 0);
+        assert_eq!(playhead_step(1.5, kick), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn playhead_survives_nonsense() -> Result<(), Box<dyn Error>> {
+        let model = Model::default();
+        let ride = row(&model, 3)?;
+        for position in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -3.2, -0.0] {
+            assert_eq!(playhead_step(position, ride), 0);
+        }
+        assert!(playhead_step(1.0e300, ride) < ride.cell.len().get());
+        assert!(playhead_step(f64::MAX, ride) < ride.cell.len().get());
+        Ok(())
+    }
+}

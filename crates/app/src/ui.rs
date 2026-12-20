@@ -1,0 +1,336 @@
+//! Drawing code: the top bar, the track rows and the step grid.
+//!
+//! These functions only draw and report what the user did. Changes to the
+//! cells go through [`Model`] methods, which keeps the rules in one place.
+
+use drumapp_audio::MAX_TRACKS;
+use drumapp_engine::{Instrument, Step};
+use eframe::egui::{
+    self, Align2, Color32, ComboBox, DragValue, FontId, Role, ScrollArea, Sense, Stroke,
+    StrokeKind, TextEdit, TextStyle, Visuals, WidgetInfo,
+};
+
+use crate::model::{MAX_CELL_LEN, Model, StepChoice, TrackRow, playhead_step, step_beats};
+
+/// Width of one beat on screen. Step squares are sized from this, so tracks line up in time.
+const PIXELS_PER_BEAT: f32 = 96.0;
+/// Height of a step square.
+const STEP_HEIGHT: f32 = 28.0;
+/// Steps narrower than this do not get their symbol drawn.
+const MIN_WIDTH_FOR_SYMBOL: f32 = 16.0;
+/// Space around a step square so neighbours do not touch.
+const STEP_GAP: f32 = 1.0;
+/// The tempo range of the tempo control; the same as the engine's.
+const BPM_RANGE: std::ops::RangeInclusive<u16> = 20..=400;
+
+/// Something the user did to a row that needs the [`Model`] to act on it.
+enum RowEdit {
+    /// Left click on the step with this index.
+    CycleStep(usize),
+    /// Right click on the step with this index.
+    ClearStep(usize),
+    /// The new cell length.
+    SetLength(usize),
+    /// New text in the notation field.
+    SetNotation(String),
+    /// The remove button.
+    Remove,
+}
+
+/// Draws the top bar and returns `true` if the Play/Stop button was clicked.
+///
+/// `beat` is the playback position while playing, `None` otherwise.
+pub fn top_bar(
+    ui: &mut egui::Ui,
+    bpm: &mut u16,
+    beat: Option<f64>,
+    realignment: &str,
+    audio_error: Option<&str>,
+) -> bool {
+    egui::Panel::top("top_bar")
+        .show(ui, |ui| {
+            let clicked = ui
+                .horizontal(|ui| {
+                    let label = if beat.is_some() { "Stop" } else { "Play" };
+                    let clicked = ui.button(label).clicked();
+                    ui.label("BPM");
+                    ui.add(DragValue::new(bpm).range(BPM_RANGE).speed(0.5))
+                        .accessible_name("Tempo in beats per minute");
+                    if let Some(position) = beat {
+                        // Musicians count from beat 1.
+                        ui.label(format!("Beat {:.1}", position + 1.0));
+                    }
+                    ui.separator();
+                    ui.label(realignment);
+                    clicked
+                })
+                .inner;
+            if let Some(error) = audio_error {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("No sound: {error}. You can still edit patterns."),
+                );
+            }
+            clicked
+        })
+        .inner
+}
+
+/// Draws one row per track plus the "Add track" button.
+///
+/// `position` is the playback position in beats while playing, `None` otherwise.
+pub fn track_list(ui: &mut egui::Ui, model: &mut Model, position: Option<f64>) {
+    egui::CentralPanel::default().show(ui, |ui| {
+        ScrollArea::vertical().show(ui, |ui| {
+            let mut pending = None;
+            for (index, row) in model.rows.iter_mut().enumerate() {
+                let playhead = position.map(|beats| playhead_step(beats, row));
+                if let Some(edit) = row_ui(ui, index, row, playhead) {
+                    pending = Some((index, edit));
+                }
+            }
+            if let Some((index, edit)) = pending {
+                apply(model, index, edit);
+            }
+            let has_room = model.rows.len() < MAX_TRACKS;
+            if ui
+                .add_enabled(has_room, egui::Button::new("Add track"))
+                .clicked()
+            {
+                model.add_row();
+            }
+        });
+    });
+}
+
+/// Hands a row edit to the model.
+fn apply(model: &mut Model, row: usize, edit: RowEdit) {
+    match edit {
+        RowEdit::CycleStep(step) => model.cycle_step(row, step),
+        RowEdit::ClearStep(step) => model.clear_step(row, step),
+        RowEdit::SetLength(length) => model.set_length(row, length),
+        RowEdit::SetNotation(text) => model.set_notation(row, &text),
+        RowEdit::Remove => model.remove_row(row),
+    }
+}
+
+/// Draws one track. Instrument and step-duration choices change the row directly.
+fn row_ui(
+    ui: &mut egui::Ui,
+    index: usize,
+    row: &mut TrackRow,
+    playhead: Option<usize>,
+) -> Option<RowEdit> {
+    let mut edit = None;
+    ui.group(|ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            instrument_picker(ui, index, row);
+            step_picker(ui, index, row);
+            if let Some(length) = length_buttons(ui, row.cell.len().get()) {
+                edit = Some(RowEdit::SetLength(length));
+            }
+            let mut draft = row.notation.clone();
+            let response = ui.add(
+                TextEdit::singleline(&mut draft)
+                    .font(TextStyle::Monospace)
+                    .desired_width(160.0),
+            );
+            if response.changed() {
+                edit = Some(RowEdit::SetNotation(draft));
+            }
+            response.accessible_name(format!("Track {} notation", index + 1));
+            let remove = ui
+                .button("×")
+                .on_hover_text("Remove this track")
+                .accessible_name(format!("Remove track {}", index + 1));
+            if remove.clicked() {
+                edit = Some(RowEdit::Remove);
+            }
+        });
+        if let Some(error) = &row.notation_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        if let Some(step_edit) = step_grid(ui, index, row, playhead) {
+            edit = Some(step_edit);
+        }
+    });
+    edit
+}
+
+/// The instrument drop-down.
+fn instrument_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
+    let combo = ComboBox::from_id_salt(("instrument", index))
+        .selected_text(row.instrument.name())
+        .width(90.0)
+        .show_ui(ui, |ui| {
+            for instrument in Instrument::ALL {
+                ui.selectable_value(&mut row.instrument, instrument, instrument.name());
+            }
+        });
+    combo
+        .response
+        .accessible_name(format!("Track {} instrument", index + 1));
+}
+
+/// The step-duration drop-down, plus the two numbers when a tuplet is chosen.
+fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
+    let selected = match row.step {
+        StepChoice::Tuplet { .. } => "Tuplet".to_owned(),
+        preset => preset.label(),
+    };
+    let combo = ComboBox::from_id_salt(("step", index))
+        .selected_text(selected)
+        .width(90.0)
+        .show_ui(ui, |ui| {
+            for preset in StepChoice::PRESETS {
+                ui.selectable_value(&mut row.step, preset, preset.label());
+            }
+            let is_tuplet = matches!(row.step, StepChoice::Tuplet { .. });
+            if ui.selectable_label(is_tuplet, "Tuplet").clicked() && !is_tuplet {
+                row.step = StepChoice::DEFAULT_TUPLET;
+            }
+        });
+    combo
+        .response
+        .accessible_name(format!("Track {} step duration", index + 1));
+    if let StepChoice::Tuplet { strokes, beats } = &mut row.step {
+        ui.add(DragValue::new(strokes).range(1..=32))
+            .accessible_name(format!("Track {} tuplet strokes", index + 1));
+        ui.label("strokes over");
+        ui.add(DragValue::new(beats).range(1..=32))
+            .accessible_name(format!("Track {} tuplet beats", index + 1));
+        ui.label("beats");
+    }
+}
+
+/// The length with its minus and plus buttons; returns the new length if one was pressed.
+fn length_buttons(ui: &mut egui::Ui, length: usize) -> Option<usize> {
+    let mut new_length = None;
+    if ui
+        .add_enabled(length > 1, egui::Button::new("-"))
+        .on_hover_text("Shorter cell")
+        .clicked()
+    {
+        new_length = Some(length.saturating_sub(1));
+    }
+    ui.label(format!("{length} steps"));
+    if ui
+        .add_enabled(length < MAX_CELL_LEN, egui::Button::new("+"))
+        .on_hover_text("Longer cell")
+        .clicked()
+    {
+        new_length = Some(length.saturating_add(1));
+    }
+    new_length
+}
+
+/// The row of step squares. Each is as wide as its step lasts.
+fn step_grid(
+    ui: &mut egui::Ui,
+    index: usize,
+    row: &TrackRow,
+    playhead: Option<usize>,
+) -> Option<RowEdit> {
+    let mut edit = None;
+    let width = step_width(row.step);
+    ScrollArea::horizontal()
+        .id_salt(("grid", index))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for (step_index, step) in row.cell.steps().iter().enumerate() {
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(width, STEP_HEIGHT), Sense::click());
+                    response.widget_info(|| {
+                        WidgetInfo::labeled(
+                            Role::Button,
+                            true,
+                            format!(
+                                "{} step {}: {}",
+                                row.instrument.name(),
+                                step_index + 1,
+                                step_name(*step)
+                            ),
+                        )
+                    });
+                    if response.clicked() {
+                        edit = Some(RowEdit::CycleStep(step_index));
+                    }
+                    if response.secondary_clicked() {
+                        edit = Some(RowEdit::ClearStep(step_index));
+                    }
+                    let is_playhead = playhead == Some(step_index);
+                    paint_step(ui, rect.shrink(STEP_GAP), *step, is_playhead);
+                }
+            });
+        });
+    edit
+}
+
+/// Draws one step square.
+fn paint_step(ui: &egui::Ui, rect: egui::Rect, step: Step, is_playhead: bool) {
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    let outline = Stroke::new(1.0, visuals.weak_text_color());
+    match step_fill(visuals, step) {
+        Some(fill) => {
+            painter.rect_filled(rect, 3.0, fill);
+        }
+        None => {
+            painter.rect_stroke(rect, 3.0, outline, StrokeKind::Inside);
+        }
+    }
+    if rect.width() >= MIN_WIDTH_FOR_SYMBOL && step.is_sounding() {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            step.symbol(),
+            FontId::monospace(14.0),
+            visuals.extreme_bg_color,
+        );
+    }
+    if is_playhead {
+        let highlight = Stroke::new(3.0, visuals.warn_fg_color);
+        painter.rect_stroke(rect.expand(1.0), 3.0, highlight, StrokeKind::Inside);
+    }
+}
+
+/// The fill for a step, or `None` for a rest (which only gets an outline).
+///
+/// The fills are the theme's own strong text colour at different strengths, so they
+/// read well on both the dark and the light theme.
+fn step_fill(visuals: &Visuals, step: Step) -> Option<Color32> {
+    let base = visuals.strong_text_color();
+    match step {
+        Step::Rest => None,
+        Step::Ghost => Some(base.gamma_multiply(0.25)),
+        Step::Stroke => Some(base.gamma_multiply(0.6)),
+        Step::Accent => Some(base),
+    }
+}
+
+/// The step square width in pixels: proportional to how long the step lasts.
+fn step_width(step: StepChoice) -> f32 {
+    // Step lengths are between 1/32 and 32 beats; narrower or wider than
+    // this is clamped so a square never vanishes or fills the screen.
+    let beats = step_beats(step).clamp(1.0 / 32.0, 32.0);
+    PIXELS_PER_BEAT * to_f32(beats)
+}
+
+/// Converts a small positive number to `f32` for drawing.
+// Pixel maths: the value is between 1/32 and 32, well within `f32` precision.
+#[expect(clippy::cast_possible_truncation)]
+const fn to_f32(value: f64) -> f32 {
+    value as f32
+}
+
+/// A step's strength in words, for screen readers and tests.
+const fn step_name(step: Step) -> &'static str {
+    match step {
+        Step::Rest => "rest",
+        Step::Ghost => "ghost",
+        Step::Stroke => "stroke",
+        Step::Accent => "accent",
+    }
+}

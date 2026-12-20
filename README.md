@@ -14,7 +14,27 @@ independently, and the app works out the overlap.
 - **Free cells**: every step is an accent, a stroke, a ghost stroke or a rest,
   so `X.xx.` is a valid 5-step cell.
 
-Status: early development. Nothing is playable yet.
+![The drumapp window with four tracks](crates/app/tests/snapshots/default_ui.png)
+
+Status: first playable version. The drum sounds are synthesised placeholders.
+
+## Using it
+
+```bash
+cargo run --release
+```
+
+- **Play / Stop**: the button or the space bar.
+- **Steps**: left click cycles rest, stroke, accent and ghost. Right click
+  clears a step. You can also type a cell such as `X.xx.` (`X` accent, `x`
+  stroke, `g` ghost, `.` rest).
+- **Step duration**: pick a note value, or "Tuplet" for N strokes over M beats.
+  Step squares are drawn as wide as they last, so tracks line up in time.
+- **Realignment**: the top bar shows after how many beats every track is back
+  at its first step together.
+
+Not built yet: a free tempo per track, MIDI and audio export, saving patterns
+and sampled drum sounds.
 
 ## Architecture
 
@@ -38,7 +58,13 @@ Two rules shape the code:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo run
+```
+
+Two tests are ignored by default because they need real hardware. One plays
+through the audio output and one renders the screenshot above:
+
+```bash
+cargo test -p drumapp -- --ignored
 ```
 
 ## Licence
