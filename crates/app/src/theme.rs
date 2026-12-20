@@ -450,15 +450,17 @@ pub fn style(theme: Theme) -> Style {
     widgets.noninteractive.bg_stroke = Stroke::new(1.0, colours.card_edge);
     widgets.noninteractive.fg_stroke = Stroke::new(1.0, colours.text);
     widgets.noninteractive.corner_radius = pill;
-    for (state, index) in [
-        (&mut widgets.inactive, 0),
-        (&mut widgets.hovered, 1),
-        (&mut widgets.active, 2),
-        (&mut widgets.open, 1),
+    let [rest, hover, press] = colours.control;
+    let [rest_edge, hover_edge, press_edge] = colours.control_edge;
+    for (state, fill, edge) in [
+        (&mut widgets.inactive, rest, rest_edge),
+        (&mut widgets.hovered, hover, hover_edge),
+        (&mut widgets.active, press, press_edge),
+        (&mut widgets.open, hover, hover_edge),
     ] {
-        state.bg_fill = colours.control[index];
-        state.weak_bg_fill = colours.control[index];
-        state.bg_stroke = Stroke::new(1.0, colours.control_edge[index]);
+        state.bg_fill = fill;
+        state.weak_bg_fill = fill;
+        state.bg_stroke = Stroke::new(1.0, edge);
         state.fg_stroke = Stroke::new(1.0, colours.text);
         state.corner_radius = pill;
         state.expansion = 0.0;
@@ -527,7 +529,7 @@ mod tests {
                 .collect();
             for (index, colour) in colours.iter().enumerate() {
                 assert!(
-                    !colours[index + 1..].contains(colour),
+                    !colours.iter().skip(index + 1).any(|other| other == colour),
                     "two instruments share a colour in {theme:?}"
                 );
             }
@@ -547,7 +549,12 @@ mod tests {
                     .map(|step| step_look(theme, instrument, *step).fill.a())
                     .collect();
                 // A rest has a faint fill; the sounding steps grow from there.
-                assert!(alphas.windows(2).all(|pair| pair[0] <= pair[1]));
+                assert!(
+                    alphas
+                        .iter()
+                        .zip(alphas.iter().skip(1))
+                        .all(|(a, b)| a <= b)
+                );
             }
         }
     }

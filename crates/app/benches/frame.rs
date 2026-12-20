@@ -10,7 +10,7 @@ use syzygy::sound_library::SoundLibrary;
 
 fn benches(criterion: &mut Criterion) {
     let model = Model::default();
-    let position = black_box(Position::steady(1.7, model.bpm));
+    let position = black_box(Position::steady(1.7));
 
     // Change detection builds the pattern before and after every frame.
     criterion.bench_function("model_pattern", |bencher| {
@@ -44,7 +44,7 @@ fn benches(criterion: &mut Criterion) {
             model
                 .rows
                 .iter()
-                .map(|row| playhead_step(position, row))
+                .map(|row| playhead_step(position.of_track(0), row))
                 .sum::<usize>()
         });
     });

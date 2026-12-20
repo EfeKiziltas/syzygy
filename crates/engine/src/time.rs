@@ -124,6 +124,22 @@ impl Tempo {
         }
     }
 
+    /// Builds a tempo from beats per minute, moved into
+    /// [`Tempo::MIN_BPM`] to [`Tempo::MAX_BPM`] if it is outside.
+    ///
+    /// For values that come from a control that has no say in the range, so
+    /// there is nothing to refuse.
+    #[must_use]
+    pub const fn clamped(bpm: u16) -> Self {
+        if bpm < Self::MIN_BPM {
+            Self(Self::MIN_BPM)
+        } else if bpm > Self::MAX_BPM {
+            Self(Self::MAX_BPM)
+        } else {
+            Self(bpm)
+        }
+    }
+
     /// The tempo in beats per minute.
     #[must_use]
     pub const fn bpm(self) -> u16 {
@@ -248,6 +264,16 @@ mod tests {
         assert_eq!(Tempo::new(401), Err(TimeError::TempoOutOfRange(401)));
         assert_eq!(Tempo::new(20)?.bpm(), 20);
         assert_eq!(Tempo::new(400)?.bpm(), 400);
+        Ok(())
+    }
+
+    #[test]
+    fn a_clamped_tempo_is_moved_into_the_range() -> Result<(), TimeError> {
+        assert_eq!(Tempo::clamped(0), Tempo::new(20)?);
+        assert_eq!(Tempo::clamped(19), Tempo::new(20)?);
+        assert_eq!(Tempo::clamped(120), Tempo::new(120)?);
+        assert_eq!(Tempo::clamped(401), Tempo::new(400)?);
+        assert_eq!(Tempo::clamped(u16::MAX), Tempo::new(400)?);
         Ok(())
     }
 

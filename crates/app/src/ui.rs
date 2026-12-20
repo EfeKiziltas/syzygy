@@ -8,13 +8,13 @@ use eframe::egui::{
     ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, TextStyle, Theme, WidgetInfo,
 };
 use syzygy_audio::{MAX_TRACKS, VARIANTS, variant_name};
-use syzygy_engine::{Instrument, Step, StepDuration};
+use syzygy_engine::{Instrument, Step, StepDuration, Tempo};
 
 use crate::menu::MenuAction;
 use crate::theme;
 use syzygy::model::{
-    EqChoice, MAX_CELL_LEN, Model, Position, SoundChoice, StepChoice, StripChoice, TrackRow,
-    playhead_step, step_beats,
+    BPM_RANGE, EqChoice, MAX_CELL_LEN, Model, Position, SoundChoice, StepChoice, StripChoice,
+    TUPLET_RANGE, TrackRow, playhead_step, step_beats,
 };
 
 /// Width of one beat on screen. Step squares are sized from this, so tracks line up in time.
@@ -36,8 +36,6 @@ const ROW_VOLUME_SLOT: f32 = 124.0;
 const ROW_EQ_BUTTON_WIDTH: f32 = 44.0;
 /// The width of a track's compact volume slider.
 const ROW_VOLUME_WIDTH: f32 = 56.0;
-/// The tempo range of the tempo control; the same as the engine's.
-const BPM_RANGE: std::ops::RangeInclusive<u16> = 20..=400;
 
 /// Something the user did to a row that needs the [`Model`] to act on it.
 enum RowEdit {
@@ -50,7 +48,7 @@ enum RowEdit {
     /// New text in the notation field.
     SetNotation(String),
     /// A new own tempo, or `None` to follow the master tempo again.
-    SetOwnBpm(Option<u16>),
+    SetOwnBpm(Option<Tempo>),
     /// A different sound was chosen from the list.
     SetSound(SoundChoice),
     /// The remove button.
@@ -82,13 +80,19 @@ pub struct Status {
     pub is_error: bool,
 }
 
-/// The small readouts in the transport card.
+/// What the top bar shows besides the controls.
 #[derive(Debug, Clone, Copy)]
-pub struct Readouts<'a> {
+pub struct TopBarInfo<'a> {
     /// How the pattern lines up again, in words.
     pub realignment: &'a str,
     /// The output latency, in words, once known.
     pub latency: Option<&'a str>,
+    /// A sentence about a problem with the sound, drawn as a warning chip.
+    pub audio_notice: Option<&'a str>,
+    /// The result of the last file action.
+    pub status: Option<&'a Status>,
+    /// A file is being exported, so the export buttons are off.
+    pub exporting: bool,
 }
 
 /// What the user did in the top bar during one frame.
@@ -102,17 +106,14 @@ pub struct TopBarOutput {
 
 /// Draws the top bar and reports what was clicked.
 ///
-/// `beat` is the playback position while playing, `None` otherwise.
-/// `readouts` are the small texts next to the beat. `audio_notice` is a sentence about a problem with the sound, drawn as a
-/// warning chip.
+/// `beat` is the playback position while playing, `None` otherwise. `info`
+/// is everything else it shows.
 pub fn top_bar(
     ui: &mut egui::Ui,
-    bpm: &mut u16,
+    bpm: &mut Tempo,
     master: &mut StripChoice,
     beat: Option<f64>,
-    readouts: Readouts<'_>,
-    audio_notice: Option<&str>,
-    status: Option<&Status>,
+    info: TopBarInfo<'_>,
 ) -> TopBarOutput {
     let theme = theme::theme_of(ui);
     egui::Panel::top("top_bar")
@@ -125,12 +126,12 @@ pub fn top_bar(
         }))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = theme::GRID;
-            let (play_clicked, file_action) = transport_card(ui, theme, bpm, beat, readouts);
+            let (play_clicked, file_action) = transport_card(ui, theme, bpm, beat, info);
             master_card(ui, theme, master);
-            if let Some(notice) = audio_notice {
+            if let Some(notice) = info.audio_notice {
                 chip(ui, theme, true, notice);
             }
-            if let Some(status) = status {
+            if let Some(status) = info.status {
                 chip(ui, theme, status.is_error, &status.text);
             }
             // Room below the last card for its shadow, which the panel would clip.
@@ -181,45 +182,53 @@ fn glass_card<R>(
 fn transport_card(
     ui: &mut egui::Ui,
     theme: Theme,
-    bpm: &mut u16,
+    bpm: &mut Tempo,
     beat: Option<f64>,
-    readouts: Readouts<'_>,
+    info: TopBarInfo<'_>,
 ) -> (bool, Option<MenuAction>) {
     glass_card(ui, theme, |ui| {
         let play_clicked = ui
             .horizontal_wrapped(|ui| {
                 let clicked = play_button(ui, theme, beat.is_some());
                 ui.label(RichText::new("BPM").weak());
-                ui.add(DragValue::new(bpm).range(BPM_RANGE).speed(0.5))
-                    .accessible_name("Tempo in beats per minute");
+                tempo_control(ui, bpm).accessible_name("Tempo in beats per minute");
                 if let Some(position) = beat {
                     // Musicians count from beat 1. Whole beats only: a readout that
                     // changed every tenth would force ten redraws per beat.
                     ui.label(RichText::new(format!("Beat {:.0}", position.floor() + 1.0)).strong());
                 }
-                ui.label(RichText::new(readouts.realignment).small().weak());
-                if let Some(latency) = readouts.latency {
+                ui.label(RichText::new(info.realignment).small().weak());
+                if let Some(latency) = info.latency {
                     ui.label(RichText::new(latency).small().weak());
                 }
                 clicked
             })
             .inner;
-        let file_action = ui.horizontal(file_buttons).inner;
+        let file_action = ui.horizontal(|ui| file_buttons(ui, info.exporting)).inner;
         (play_clicked, file_action)
     })
 }
 
-/// The file buttons, in reading order.
-fn file_buttons(ui: &mut egui::Ui) -> Option<MenuAction> {
+/// A tempo control: a number that can be dragged or typed, kept in the engine's range.
+fn tempo_control(ui: &mut egui::Ui, tempo: &mut Tempo) -> egui::Response {
+    let mut bpm = tempo.bpm();
+    let response = ui.add(DragValue::new(&mut bpm).range(BPM_RANGE).speed(0.5));
+    *tempo = Tempo::clamped(bpm);
+    response
+}
+
+/// The file buttons, in reading order. The exports wait while one is running.
+fn file_buttons(ui: &mut egui::Ui, exporting: bool) -> Option<MenuAction> {
     let buttons = [
-        ("Open…", MenuAction::Open),
-        ("Save as…", MenuAction::SaveAs),
-        ("Export MIDI…", MenuAction::ExportMidi),
-        ("Export WAV…", MenuAction::ExportWav),
+        ("Open…", MenuAction::Open, true),
+        ("Save", MenuAction::Save, true),
+        ("Save as…", MenuAction::SaveAs, true),
+        ("Export MIDI…", MenuAction::ExportMidi, !exporting),
+        ("Export WAV…", MenuAction::ExportWav, !exporting),
     ];
     let mut action = None;
-    for (label, file_action) in buttons {
-        if ui.button(label).clicked() {
+    for (label, file_action, enabled) in buttons {
+        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
             action = Some(file_action);
         }
     }
@@ -387,7 +396,8 @@ pub fn track_list(
                     let mut wants_file = None;
                     let master_bpm = model.bpm;
                     for (index, row) in model.rows.iter_mut().enumerate() {
-                        let playhead = position.map(|position| playhead_step(position, row));
+                        let playhead =
+                            position.map(|position| playhead_step(position.of_track(index), row));
                         let output = row_ui(ui, index, row, master_bpm, playhead);
                         if output.wants_file {
                             wants_file = Some(index);
@@ -434,7 +444,7 @@ fn row_ui(
     ui: &mut egui::Ui,
     index: usize,
     row: &mut TrackRow,
-    master_bpm: u16,
+    master_bpm: Tempo,
     playhead: Option<usize>,
 ) -> RowOutput {
     let mut edit = None;
@@ -443,7 +453,7 @@ fn row_ui(
     let accent = theme::instrument_accent(row.instrument, theme);
     glass_card(ui, theme, |ui| {
         ui.spacing_mut().item_spacing.y = theme::GRID;
-        let eq_open_id = ui.make_persistent_id(("equalizer open", index));
+        let eq_open_id = ui.make_persistent_id(("equalizer open", row.id));
         let eq_open = ui
             .data(|data| data.get_temp::<bool>(eq_open_id))
             .unwrap_or(false);
@@ -468,15 +478,13 @@ fn row_ui(
                     {
                         edit = Some(tempo_edit);
                     }
-                    if let Some(length) = length_buttons(ui, row.cell.len().get()) {
+                    if let Some(length) = length_buttons(ui, index, row.cell.len().get()) {
                         edit = Some(RowEdit::SetLength(length));
                     }
                     let mut draft = row.notation.clone();
                     let response = ui.add(
                         TextEdit::singleline(&mut draft)
                             .font(TextStyle::Monospace)
-                            // A cell never has more steps than this, so a paste is cut off.
-                            .char_limit(MAX_CELL_LEN)
                             .desired_width(128.0),
                     );
                     if response.changed() {
@@ -559,7 +567,7 @@ fn instrument_dot(ui: &mut egui::Ui, theme: Theme, instrument: Instrument) {
 
 /// The instrument drop-down.
 fn instrument_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
-    let combo = ComboBox::from_id_salt(("instrument", index))
+    let combo = ComboBox::from_id_salt(("instrument", row.id))
         .selected_text(row.instrument.name())
         .width(98.0)
         .show_ui(ui, |ui| {
@@ -575,7 +583,7 @@ fn instrument_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
 /// The sound drop-down: the built-in sounds, the loaded file if any, and "Load WAV…".
 fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<SoundPick> {
     let mut edit = None;
-    let combo = ComboBox::from_id_salt(("sound", index))
+    let combo = ComboBox::from_id_salt(("sound", row.id))
         .selected_text(row.sound_label())
         .width(100.0)
         .show_ui(ui, |ui| {
@@ -606,7 +614,7 @@ fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
         StepChoice::Tuplet { .. } => "Tuplet".to_owned(),
         preset => preset.label(),
     };
-    let combo = ComboBox::from_id_salt(("step", index))
+    let combo = ComboBox::from_id_salt(("step", row.id))
         .selected_text(selected)
         .width(84.0)
         .show_ui(ui, |ui| {
@@ -622,10 +630,10 @@ fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
         .response
         .accessible_name(format!("Track {} step duration", index + 1));
     if let StepChoice::Tuplet { strokes, beats } = &mut row.step {
-        ui.add(DragValue::new(strokes).range(1..=32))
+        ui.add(DragValue::new(strokes).range(TUPLET_RANGE))
             .accessible_name(format!("Track {} tuplet strokes", index + 1));
         ui.label("strokes over");
-        ui.add(DragValue::new(beats).range(1..=32))
+        ui.add(DragValue::new(beats).range(TUPLET_RANGE))
             .accessible_name(format!("Track {} tuplet beats", index + 1));
         ui.label("beats");
     }
@@ -639,8 +647,8 @@ fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
 fn own_tempo_controls(
     ui: &mut egui::Ui,
     index: usize,
-    own_bpm: Option<u16>,
-    master_bpm: u16,
+    own_bpm: Option<Tempo>,
+    master_bpm: Tempo,
 ) -> Option<RowEdit> {
     let mut change = None;
     let mut enabled = own_bpm.is_some();
@@ -651,19 +659,18 @@ fn own_tempo_controls(
     {
         change = Some(RowEdit::SetOwnBpm(enabled.then_some(master_bpm)));
     }
-    if let Some(mut bpm) = own_bpm {
-        let response = ui
-            .add(DragValue::new(&mut bpm).range(BPM_RANGE).speed(0.5))
+    if let Some(mut tempo) = own_bpm {
+        let response = tempo_control(ui, &mut tempo)
             .accessible_name(format!("Track {} own tempo BPM", index + 1));
         if response.changed() {
-            change = Some(RowEdit::SetOwnBpm(Some(bpm)));
+            change = Some(RowEdit::SetOwnBpm(Some(tempo)));
         }
     }
     change
 }
 
 /// The length with its minus and plus buttons; returns the new length if one was pressed.
-fn length_buttons(ui: &mut egui::Ui, length: usize) -> Option<usize> {
+fn length_buttons(ui: &mut egui::Ui, index: usize, length: usize) -> Option<usize> {
     let label = format!("{length} steps");
     // The three parts are one group: if they do not fit in what is left of the
     // line, the whole group moves to the next line instead of being cut in two
@@ -686,6 +693,7 @@ fn length_buttons(ui: &mut egui::Ui, length: usize) -> Option<usize> {
     if ui
         .add_enabled(length > 1, egui::Button::new("-"))
         .on_hover_text("Shorter cell")
+        .accessible_name(format!("Track {} shorter cell", index + 1))
         .clicked()
     {
         new_length = Some(length.saturating_sub(1));
@@ -694,6 +702,7 @@ fn length_buttons(ui: &mut egui::Ui, length: usize) -> Option<usize> {
     if ui
         .add_enabled(length < MAX_CELL_LEN, egui::Button::new("+"))
         .on_hover_text("Longer cell")
+        .accessible_name(format!("Track {} longer cell", index + 1))
         .clicked()
     {
         new_length = Some(length.saturating_add(1));
@@ -705,13 +714,13 @@ fn step_grid(
     ui: &mut egui::Ui,
     index: usize,
     row: &TrackRow,
-    master_bpm: u16,
+    master_bpm: Tempo,
     playhead: Option<usize>,
 ) -> Option<RowEdit> {
     let mut edit = None;
     let width = step_width(row.effective_step(master_bpm));
     ScrollArea::horizontal()
-        .id_salt(("grid", index))
+        .id_salt(("grid", row.id))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -723,8 +732,8 @@ fn step_grid(
                             Role::Button,
                             true,
                             format!(
-                                "{} step {}: {}",
-                                row.instrument.name(),
+                                "Track {} step {}: {}",
+                                index + 1,
                                 step_index + 1,
                                 step_name(*step)
                             ),

@@ -25,15 +25,19 @@
 //! ```
 //!
 //! A track's `"sound"` is `{ "builtin": 1 }` (a number from 0 to 2) or
-//! `{ "file": "/path/to/sound.wav" }`. Files from before sounds existed have
-//! no `"sound"` and get `{ "builtin": 0 }`, so they still load.
+//! `{ "file": "sounds/kick.wav" }`. A file in the folder of the pattern file,
+//! or below it, is written as a path from that folder (with `/` between the
+//! parts), so a folder with its sounds can be moved or shared; any other file
+//! is written as an absolute path. A path from the folder may not leave it
+//! (`..`). Files from before sounds existed have no `"sound"` and get
+//! `{ "builtin": 0 }`, and files with absolute paths from before this still load.
 //!
 //! The optional `"eq"` holds the master equalizer in whole decibels, each from
 //! -12 to 12, and the optional `"volume"` the master volume from 0 to 100.
 //! A track has the same two optional fields for its own channel strip. Files
 //! without them load with a flat equalizer and full volume.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use syzygy_audio::{MAX_TRACKS, VARIANTS};
@@ -42,7 +46,8 @@ use thiserror::Error;
 
 use syzygy::files::{ReadError, read_limited};
 use syzygy::model::{
-    EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, StripChoice, TrackRow,
+    BPM_RANGE, EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, StripChoice, TUPLET_RANGE,
+    TrackRow,
 };
 
 /// The only file format version this app can read and write.
@@ -51,10 +56,6 @@ const FORMAT_VERSION: u32 = 1;
 /// The biggest pattern file that is read, in bytes. A full 16-track pattern is
 /// about 4 KB, so 1 MiB is far more than any real file needs.
 pub const MAX_PATTERN_BYTES: u64 = 1024 * 1024;
-/// The range of a tuplet's two numbers.
-const TUPLET_RANGE: std::ops::RangeInclusive<u64> = 1..=32;
-/// The tempo range, as the file may state it.
-const BPM_RANGE: std::ops::RangeInclusive<u16> = Tempo::MIN_BPM..=Tempo::MAX_BPM;
 
 /// Reasons a pattern cannot be saved or loaded.
 #[derive(Debug, Error)]
@@ -71,10 +72,15 @@ pub enum StorageError {
     /// The file could not be read or written.
     #[error("could not access the file: {0}")]
     Io(#[from] std::io::Error),
+    /// The file is not a regular file, or too big.
     #[error("could not read the file: {0}")]
     Unreadable(ReadError),
+    /// The file is not UTF-8.
     #[error("the file is not text (UTF-8)")]
     NotText,
+    /// A sound file has a path that cannot be written as text.
+    #[error("the path of a sound file is not text (UTF-8), so it cannot be saved: {}", .0.display())]
+    PathNotText(PathBuf),
 }
 
 /// The whole file.
@@ -187,7 +193,7 @@ struct TrackDto {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum SoundDto {
     Builtin(usize),
-    File(PathBuf),
+    File(String),
 }
 
 impl Default for SoundDto {
@@ -196,24 +202,65 @@ impl Default for SoundDto {
     }
 }
 
-impl From<&SoundChoice> for SoundDto {
-    fn from(sound: &SoundChoice) -> Self {
-        match sound {
+/// The path of a sound file as written in the file: from `dir` when the
+/// sound is inside it, else as it is.
+fn sound_path_text(path: &Path, dir: &Path) -> Result<String, StorageError> {
+    let inside = dir
+        .is_absolute()
+        .then(|| path.strip_prefix(dir).ok())
+        .flatten()
+        .filter(|inside| !inside.as_os_str().is_empty());
+    let Some(inside) = inside else {
+        return path
+            .to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| StorageError::PathNotText(path.to_owned()));
+    };
+    let parts: Option<Vec<&str>> = inside
+        .components()
+        .map(|part| part.as_os_str().to_str())
+        .collect();
+    parts
+        .map(|parts| parts.join("/"))
+        .ok_or_else(|| StorageError::PathNotText(path.to_owned()))
+}
+
+impl SoundDto {
+    /// The file's way of saying `sound`, for a pattern file in `dir`.
+    fn new(sound: &SoundChoice, dir: &Path) -> Result<Self, StorageError> {
+        Ok(match sound {
             SoundChoice::Builtin(variant) => Self::Builtin(*variant),
-            SoundChoice::Custom(path) => Self::File(path.clone()),
-        }
+            SoundChoice::Custom(path) => Self::File(sound_path_text(path, dir)?),
+        })
     }
 }
 
-/// Checks a sound from the file and turns it into the model's choice.
-fn sound_choice(sound: &SoundDto) -> Result<SoundChoice, String> {
+/// Checks a sound from the file, for a pattern file in `dir`, and turns it into the model's choice.
+///
+/// A path that is not absolute is from `dir` and may not leave it.
+fn sound_choice(sound: &SoundDto, dir: &Path) -> Result<SoundChoice, String> {
     match sound {
         SoundDto::Builtin(variant) if *variant < VARIANTS => Ok(SoundChoice::Builtin(*variant)),
         SoundDto::Builtin(variant) => Err(format!(
             "built-in sound {variant} is not between 0 and {}",
             VARIANTS - 1
         )),
-        SoundDto::File(path) => Ok(SoundChoice::Custom(path.clone())),
+        SoundDto::File(text) => {
+            let path = Path::new(text);
+            if path.is_absolute() {
+                return Ok(SoundChoice::Custom(path.to_owned()));
+            }
+            let stays_inside = !text.is_empty()
+                && path
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)));
+            if !stays_inside {
+                return Err(format!(
+                    "the sound path {text} must be absolute or stay inside the pattern's folder"
+                ));
+            }
+            Ok(SoundChoice::Custom(dir.join(path)))
+        }
     }
 }
 
@@ -295,64 +342,73 @@ fn step_choice(step: StepDto) -> Result<StepChoice, String> {
     })
 }
 
+/// Checks a tempo from the file; `what` names it for the message.
+fn tempo(bpm: u16, what: &str) -> Result<Tempo, String> {
+    Tempo::new(bpm).map_err(|_| {
+        format!(
+            "{what} {bpm} is not between {} and {} BPM",
+            BPM_RANGE.start(),
+            BPM_RANGE.end()
+        )
+    })
+}
+
 /// Checks one track from the file and builds the model row for it.
-fn row_from_dto(dto: &TrackDto) -> Result<TrackRow, String> {
+fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
     let cell: Cell = dto.cell.parse().map_err(|error| format!("{error}"))?;
     if cell.len().get() > MAX_CELL_LEN {
         return Err(format!("the cell has more than {MAX_CELL_LEN} steps"));
     }
-    if let Some(bpm) = dto.own_bpm
-        && !BPM_RANGE.contains(&bpm)
-    {
-        return Err(format!(
-            "own tempo {bpm} is not between {} and {} BPM",
-            BPM_RANGE.start(),
-            BPM_RANGE.end()
-        ));
-    }
+    let own_bpm = dto.own_bpm.map(|bpm| tempo(bpm, "own tempo")).transpose()?;
     let step = step_choice(dto.step)?;
     // The text was parsed above, so this builds the row the same way the editor does.
     let mut row = TrackRow::from_notation(dto.instrument.into(), &cell.to_string(), step)
         .ok_or("the cell could not be read")?;
-    row.own_bpm = dto.own_bpm;
-    row.sound = sound_choice(&dto.sound)?;
+    row.own_bpm = own_bpm;
+    row.sound = sound_choice(&dto.sound, dir)?;
     row.strip = strip_choice("track", dto.volume, dto.eq)?;
     Ok(row)
 }
 
-/// Writes `model` as pretty-printed JSON that ends with a newline.
+/// Writes `model` as pretty-printed JSON that ends with a newline, for a
+/// pattern file in the folder `dir` (sounds inside it are written relative to it).
 ///
 /// # Errors
 ///
-/// Returns [`StorageError::Json`] if serialisation fails, which plain data
-/// like this does not do in practice.
-pub fn to_json(model: &Model) -> Result<String, StorageError> {
-    let file = FileDto {
-        version: FORMAT_VERSION,
-        bpm: model.bpm,
-        eq: model.master.eq.into(),
-        volume: i64::from(model.master.volume),
-        tracks: model
-            .rows
-            .iter()
-            .map(|row| TrackDto {
+/// Returns [`StorageError::PathNotText`] for a sound file whose path is not
+/// valid UTF-8, and [`StorageError::Json`] if serialisation fails, which plain
+/// data like this does not do in practice.
+pub fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
+    let tracks = model
+        .rows
+        .iter()
+        .map(|row| {
+            Ok(TrackDto {
                 instrument: row.instrument.into(),
                 // The cell, not the text field, which may hold unfinished typing.
                 cell: row.cell.to_string(),
                 step: row.step.into(),
-                own_bpm: row.own_bpm,
-                sound: (&row.sound).into(),
+                own_bpm: row.own_bpm.map(Tempo::bpm),
+                sound: SoundDto::new(&row.sound, dir)?,
                 volume: i64::from(row.strip.volume),
                 eq: row.strip.eq.into(),
             })
-            .collect(),
+        })
+        .collect::<Result<_, StorageError>>()?;
+    let file = FileDto {
+        version: FORMAT_VERSION,
+        bpm: model.bpm.bpm(),
+        eq: model.master.eq.into(),
+        volume: i64::from(model.master.volume),
+        tracks,
     };
     let mut text = serde_json::to_string_pretty(&file)?;
     text.push('\n');
     Ok(text)
 }
 
-/// Reads a model from JSON text and checks it completely.
+/// Reads a model from JSON text and checks it completely. `dir` is the folder
+/// of the pattern file, which a sound path that is not absolute starts from.
 ///
 /// # Errors
 ///
@@ -360,7 +416,7 @@ pub fn to_json(model: &Model) -> Result<String, StorageError> {
 /// [`StorageError::UnsupportedVersion`] for a version other than 1, and
 /// [`StorageError::Invalid`] (naming the track, counted from 1) for a tempo,
 /// equalizer band outside -12 to 12 dB, volume outside 0 to 100, track count, cell, tuplet or built-in sound number that is out of range.
-pub fn from_json(text: &str) -> Result<Model, StorageError> {
+pub fn from_json(text: &str, dir: &Path) -> Result<Model, StorageError> {
     /// Just the version, so a newer file is reported as such instead of as unknown fields.
     #[derive(Deserialize)]
     struct Probe {
@@ -371,14 +427,7 @@ pub fn from_json(text: &str) -> Result<Model, StorageError> {
         return Err(StorageError::UnsupportedVersion(probe.version));
     }
     let file: FileDto = serde_json::from_str(text)?;
-    if !BPM_RANGE.contains(&file.bpm) {
-        return Err(StorageError::Invalid(format!(
-            "tempo {} is not between {} and {} BPM",
-            file.bpm,
-            BPM_RANGE.start(),
-            BPM_RANGE.end()
-        )));
-    }
+    let bpm = tempo(file.bpm, "tempo").map_err(StorageError::Invalid)?;
     let master = strip_choice("master", file.volume, file.eq).map_err(StorageError::Invalid)?;
     if file.tracks.len() > MAX_TRACKS {
         return Err(StorageError::Invalid(format!(
@@ -390,25 +439,40 @@ pub fn from_json(text: &str) -> Result<Model, StorageError> {
         .iter()
         .enumerate()
         .map(|(index, dto)| {
-            row_from_dto(dto)
+            row_from_dto(dto, dir)
                 .map_err(|problem| StorageError::Invalid(format!("track {}: {problem}", index + 1)))
         })
         .collect::<Result<_, _>>()?;
-    Ok(Model {
-        rows,
-        bpm: file.bpm,
-        master,
-    })
+    Ok(Model { rows, bpm, master })
 }
 
 /// Saves `model` to the file at `path`, replacing it if it exists.
+///
+/// The text is written to a temporary file next to `path` and moved over it,
+/// so a failure half way never leaves a broken or half-written pattern behind.
 ///
 /// # Errors
 ///
 /// Returns [`StorageError::Io`] if the file cannot be written, or any error of [`to_json`].
 pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
-    std::fs::write(path, to_json(model)?)?;
-    Ok(())
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let text = to_json(model, dir)?;
+    let name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the path has no file name",
+        )
+    })?;
+    let mut temporary_name = std::ffi::OsString::from(".");
+    temporary_name.push(name);
+    temporary_name.push(".syzygy-tmp");
+    let temporary = path.with_file_name(temporary_name);
+    let written = std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path));
+    if written.is_err() {
+        // Nothing to do if even the clean-up fails; the original error is the one to report.
+        let _ = std::fs::remove_file(&temporary);
+    }
+    Ok(written?)
 }
 
 /// Loads a model from the file at `path`.
@@ -427,7 +491,7 @@ pub fn load(path: &Path) -> Result<Model, StorageError> {
         other => StorageError::Unreadable(other),
     })?;
     let text = String::from_utf8(bytes).map_err(|_| StorageError::NotText)?;
-    from_json(&text)
+    from_json(&text, path.parent().unwrap_or(Path::new("")))
 }
 
 #[cfg(test)]
@@ -450,14 +514,14 @@ mod tests {
 
     /// The message of the `Invalid` error that loading `text` gives.
     fn invalid_message(text: &str) -> Result<String, Box<dyn Error>> {
-        let error = from_json(text).err().ok_or("it loaded")?;
+        let error = from_json(text, Path::new("")).err().ok_or("it loaded")?;
         assert!(matches!(error, StorageError::Invalid(_)), "{error:?}");
         Ok(error.to_string().replacen("invalid pattern: ", "", 1))
     }
 
-    fn tuplet_model() -> Result<Model, Box<dyn Error>> {
+    fn tuplet_model() -> Result<Model, StorageError> {
         let kick = TrackRow::from_notation(Instrument::Kick, "X...", StepChoice::Sixteenth)
-            .ok_or("bad notation")?;
+            .ok_or(StorageError::Invalid("bad notation".to_owned()))?;
         let mut bell = TrackRow::from_notation(
             Instrument::RideBell,
             "X.xx.",
@@ -466,13 +530,13 @@ mod tests {
                 beats: 4,
             },
         )
-        .ok_or("bad notation")?;
-        bell.own_bpm = Some(133);
+        .ok_or(StorageError::Invalid("bad notation".to_owned()))?;
+        bell.own_bpm = Some(Tempo::clamped(133));
         bell.sound = SoundChoice::Custom(PathBuf::from("/sounds/bell.wav"));
         bell.strip = StripChoice::new(25, EqChoice::new(2, -5, 12));
         Ok(Model {
             rows: vec![kick, bell],
-            bpm: 90,
+            bpm: Tempo::clamped(90),
             master: StripChoice::new(70, EqChoice::new(-3, 0, 6)),
         })
     }
@@ -480,14 +544,20 @@ mod tests {
     #[test]
     fn the_default_model_round_trips() -> Result<(), Box<dyn Error>> {
         let model = Model::default();
-        assert_eq!(from_json(&to_json(&model)?)?, model);
+        assert_eq!(
+            from_json(&to_json(&model, Path::new(""))?, Path::new(""))?,
+            model
+        );
         Ok(())
     }
 
     #[test]
     fn a_tuplet_row_with_its_own_tempo_round_trips() -> Result<(), Box<dyn Error>> {
         let model = tuplet_model()?;
-        assert_eq!(from_json(&to_json(&model)?)?, model);
+        assert_eq!(
+            from_json(&to_json(&model, Path::new(""))?, Path::new(""))?,
+            model
+        );
         Ok(())
     }
 
@@ -541,7 +611,7 @@ mod tests {
   ]
 }
 "#;
-        assert_eq!(to_json(&tuplet_model()?)?, expected);
+        assert_eq!(to_json(&tuplet_model()?, Path::new(""))?, expected);
         Ok(())
     }
 
@@ -556,7 +626,7 @@ mod tests {
                     r#"{{ "instrument": "{name}", "cell": "X", "step": "{step}", "own_bpm": null }}"#
                 ),
             );
-            from_json(&text)?;
+            from_json(&text, Path::new(""))?;
         }
         Ok(())
     }
@@ -567,7 +637,7 @@ mod tests {
             100,
             r#"{ "instrument": "snare", "cell": "X.", "step": "eighth" }"#,
         );
-        let model = from_json(&text)?;
+        let model = from_json(&text, Path::new(""))?;
         assert_eq!(model.rows.first().ok_or("no row")?.own_bpm, None);
         Ok(())
     }
@@ -577,7 +647,7 @@ mod tests {
         // The shape of a file saved before sounds existed.
         let text = file_with(100, &track("X", r#""eighth""#, "null"));
         assert!(!text.contains("sound"));
-        let model = from_json(&text)?;
+        let model = from_json(&text, Path::new(""))?;
         assert_eq!(
             model.rows.first().ok_or("no row")?.sound,
             SoundChoice::Builtin(0)
@@ -589,9 +659,9 @@ mod tests {
     fn builtin_and_file_sounds_round_trip() -> Result<(), Box<dyn Error>> {
         let mut model = tuplet_model()?;
         model.rows.first_mut().ok_or("no row")?.sound = SoundChoice::Builtin(VARIANTS - 1);
-        let text = to_json(&model)?;
+        let text = to_json(&model, Path::new(""))?;
         assert!(text.contains(r#""builtin": 2"#), "{text}");
-        assert_eq!(from_json(&text)?, model);
+        assert_eq!(from_json(&text, Path::new(""))?, model);
         Ok(())
     }
 
@@ -606,7 +676,10 @@ mod tests {
         assert!(message.starts_with("track 1:"), "{message}");
         assert!(message.contains("built-in sound 3"), "{message}");
         // The last valid number loads.
-        from_json(&file_with(100, &with_sound(r#"{ "builtin": 2 }"#)))?;
+        from_json(
+            &file_with(100, &with_sound(r#"{ "builtin": 2 }"#)),
+            Path::new(""),
+        )?;
         Ok(())
     }
 
@@ -622,7 +695,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    from_json(&file_with(100, &with_sound(sound))),
+                    from_json(&file_with(100, &with_sound(sound)), Path::new("")),
                     Err(StorageError::Json(_))
                 ),
                 "{sound}"
@@ -632,7 +705,10 @@ mod tests {
 
     #[test]
     fn a_loaded_row_is_consistent() -> Result<(), Box<dyn Error>> {
-        let model = from_json(&file_with(100, &track("X.x", r#""eighth""#, "null")))?;
+        let model = from_json(
+            &file_with(100, &track("X.x", r#""eighth""#, "null")),
+            Path::new(""),
+        )?;
         let row = model.rows.first().ok_or("no row")?;
         assert_eq!(row.notation, "X.x");
         assert_eq!(row.notation_error, None);
@@ -643,7 +719,7 @@ mod tests {
     fn an_unknown_version_is_refused() {
         let text = r#"{ "version": 2, "something": "new" }"#;
         assert!(matches!(
-            from_json(text),
+            from_json(text, Path::new("")),
             Err(StorageError::UnsupportedVersion(2))
         ));
     }
@@ -685,7 +761,10 @@ mod tests {
         assert!(message.starts_with("track 1:"), "{message}");
         // The longest allowed cell still loads.
         let longest = "X".repeat(MAX_CELL_LEN);
-        from_json(&file_with(100, &track(&longest, r#""eighth""#, "null")))?;
+        from_json(
+            &file_with(100, &track(&longest, r#""eighth""#, "null")),
+            Path::new(""),
+        )?;
         Ok(())
     }
 
@@ -717,14 +796,17 @@ mod tests {
             100,
             r#"{ "instrument": "kick", "cell": "X", "step": "eighth", "pitch": 3 }"#,
         );
-        assert!(matches!(from_json(&extra), Err(StorageError::Json(_))));
         assert!(matches!(
-            from_json("{ not json"),
+            from_json(&extra, Path::new("")),
+            Err(StorageError::Json(_))
+        ));
+        assert!(matches!(
+            from_json("{ not json", Path::new("")),
             Err(StorageError::Json(_))
         ));
         let unknown_name = file_with(100, &track("X", r#""thirtysecond""#, "null"));
         assert!(matches!(
-            from_json(&unknown_name),
+            from_json(&unknown_name, Path::new("")),
             Err(StorageError::Json(_))
         ));
     }
@@ -790,21 +872,24 @@ mod tests {
             "[".repeat(5_000),
             "]".repeat(5_000)
         );
-        assert!(from_json(&nested).is_err());
+        assert!(from_json(&nested, Path::new("")).is_err());
     }
 
     #[test]
     fn a_file_without_an_equalizer_is_flat() -> Result<(), Box<dyn Error>> {
         let text = file_with(100, &track("X", r#""eighth""#, "null"));
         assert!(!text.contains("eq"));
-        assert!(from_json(&text)?.master.eq.is_flat());
+        assert!(from_json(&text, Path::new(""))?.master.eq.is_flat());
         Ok(())
     }
 
     #[test]
     fn a_partial_equalizer_fills_in_flat_bands() -> Result<(), Box<dyn Error>> {
         let text = r#"{ "version": 1, "bpm": 100, "eq": { "mid": 4 }, "tracks": [] }"#;
-        assert_eq!(from_json(text)?.master.eq, EqChoice::new(0, 4, 0));
+        assert_eq!(
+            from_json(text, Path::new(""))?.master.eq,
+            EqChoice::new(0, 4, 0)
+        );
         Ok(())
     }
 
@@ -816,7 +901,7 @@ mod tests {
             )
         };
         assert_eq!(
-            from_json(&with(-12, 12))?.master.eq,
+            from_json(&with(-12, 12), Path::new(""))?.master.eq,
             EqChoice::new(-12, 0, 12)
         );
         for text in [
@@ -848,7 +933,7 @@ mod tests {
     }
   ]
 }"#;
-        let model = from_json(text)?;
+        let model = from_json(text, Path::new(""))?;
         assert_eq!(model.master, StripChoice::new(100, EqChoice::new(-3, 0, 6)));
         let row = model.rows.first().ok_or("no track")?;
         assert_eq!(row.strip, StripChoice::default());
@@ -868,7 +953,10 @@ mod tests {
                 track(extra)
             )
         };
-        let model = from_json(&with_track(r#""volume": 0, "eq": { "high": -12 }"#))?;
+        let model = from_json(
+            &with_track(r#""volume": 0, "eq": { "high": -12 }"#),
+            Path::new(""),
+        )?;
         let strip = model.rows.first().ok_or("no track")?.strip;
         assert_eq!(strip, StripChoice::new(0, EqChoice::new(0, 0, -12)));
 
@@ -896,20 +984,18 @@ mod tests {
             assert!(message.contains(wanted), "{message}");
         }
         let full = r#"{ "version": 1, "bpm": 100, "volume": 100, "tracks": [] }"#;
-        assert_eq!(from_json(full)?.master.volume, 100);
+        assert_eq!(from_json(full, Path::new(""))?.master.volume, 100);
         Ok(())
     }
 
     /// What every model that `from_json` hands out must satisfy.
     fn assert_valid(model: &Model) -> Result<(), proptest::test_runner::TestCaseError> {
         use proptest::prop_assert;
-        prop_assert!(BPM_RANGE.contains(&model.bpm));
         prop_assert!(model.rows.len() <= MAX_TRACKS);
         prop_assert!(StripChoice::VOLUME_RANGE.contains(&model.master.volume));
         for row in &model.rows {
             prop_assert!(StripChoice::VOLUME_RANGE.contains(&row.strip.volume));
             prop_assert!(row.cell.len().get() <= MAX_CELL_LEN);
-            prop_assert!(row.own_bpm.is_none_or(|bpm| BPM_RANGE.contains(&bpm)));
             if let SoundChoice::Builtin(variant) = row.sound {
                 prop_assert!(variant < VARIANTS);
             }
@@ -918,21 +1004,8 @@ mod tests {
     }
 
     /// A valid file with several features in use, to mutate.
-    fn valid_text() -> Result<String, Box<dyn Error>> {
-        Ok(to_json(&tuplet_model()?)?)
-    }
-
-    /// Turns a helper's error into a failed property-test case.
-    fn fail<T>(
-        result: Result<T, Box<dyn Error>>,
-    ) -> Result<T, proptest::test_runner::TestCaseError> {
-        result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-    }
-
-    #[test]
-    fn a_helper_error_fails_the_case() {
-        assert!(fail::<()>(Err("boom".into())).is_err());
-        assert!(fail(Ok(1)).is_ok());
+    fn valid_text() -> Result<String, StorageError> {
+        to_json(&tuplet_model()?, Path::new(""))
     }
 
     /// A random valid channel strip.
@@ -956,13 +1029,14 @@ mod tests {
         ];
         let sound = prop_oneof![
             (0..VARIANTS).prop_map(SoundChoice::Builtin),
-            "[a-z/._ -]{1,20}".prop_map(|path| SoundChoice::Custom(PathBuf::from(path))),
+            "/[a-z0-9_ -]{1,10}(/[a-z0-9_ -]{1,10}){0,2}\\.wav"
+                .prop_map(|path| SoundChoice::Custom(PathBuf::from(path))),
         ];
         (
             0_usize..Instrument::ALL.len(),
             "[.gxX]{1,32}".prop_map(String::from),
             step,
-            proptest::option::of(20_u16..=400),
+            proptest::option::of((20_u16..=400).prop_map(Tempo::clamped)),
             sound,
             any_strip(),
         )
@@ -987,14 +1061,18 @@ mod tests {
             bpm in 20_u16..=400,
             master in any_strip(),
         ) {
-            let model = Model { rows, bpm, master };
-            let text = to_json(&model)?;
-            proptest::prop_assert_eq!(from_json(&text)?, model);
+            let model = Model {
+                rows,
+                bpm: Tempo::clamped(bpm),
+                master,
+            };
+            let text = to_json(&model, Path::new(""))?;
+            proptest::prop_assert_eq!(from_json(&text, Path::new(""))?, model);
         }
 
         #[test]
         fn arbitrary_text_never_panics(text in ".{0,300}") {
-            if let Ok(model) = from_json(&text) {
+            if let Ok(model) = from_json(&text, Path::new("")) {
                 assert_valid(&model)?;
             }
         }
@@ -1006,20 +1084,183 @@ mod tests {
                 1..6,
             ),
         ) {
-            let mut chars: Vec<char> = fail(valid_text())?.chars().collect();
+            let mut chars: Vec<char> = valid_text()?.chars().collect();
             for (at, kind, character) in edits {
                 let position = at % (chars.len() + 1);
                 match kind {
                     0 => chars.insert(position, character),
-                    1 if position < chars.len() => chars[position] = character,
+                    1 => {
+                        if let Some(slot) = chars.get_mut(position) {
+                            *slot = character;
+                        }
+                    }
                     _ if position < chars.len() => { chars.remove(position); }
                     _ => {}
                 }
             }
             let text: String = chars.into_iter().collect();
-            if let Ok(model) = from_json(&text) {
+            if let Ok(model) = from_json(&text, Path::new("")) {
                 assert_valid(&model)?;
             }
         }
+    }
+
+    // ---- saving to disk and where sounds are -----------------------------------
+
+    /// A model whose first track plays the file at `sound`.
+    fn model_with_sound(sound: PathBuf) -> Model {
+        let mut model = Model::default();
+        model.set_sound(0, SoundChoice::Custom(sound));
+        model
+    }
+
+    /// The `"file"` text of the first track's sound in the JSON of `model`.
+    fn file_text(model: &Model, dir: &Path) -> Result<String, Box<dyn Error>> {
+        let text = to_json(model, dir)?;
+        let value: serde_json::Value = serde_json::from_str(&text)?;
+        let file = value
+            .pointer("/tracks/0/sound/file")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("no file")?;
+        Ok(file.to_owned())
+    }
+
+    #[test]
+    fn saving_leaves_no_temporary_file_and_replaces_the_old_text() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("kept.json");
+        std::fs::write(&path, "old")?;
+        save(&path, &Model::default())?;
+        assert_eq!(load(&path)?, Model::default());
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(directory.path())? {
+            names.push(entry?.file_name());
+        }
+        assert_eq!(names, [std::ffi::OsString::from("kept.json")]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_save_that_fails_leaves_the_target_and_no_temporary_file() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        // A folder cannot be replaced by a file.
+        let target = directory.path().join("folder");
+        std::fs::create_dir(&target)?;
+        assert!(matches!(
+            save(&target, &Model::default()),
+            Err(StorageError::Io(_))
+        ));
+        assert!(target.is_dir());
+        // Nor can a file be made in a folder that is not there.
+        let missing = directory.path().join("no").join("kept.json");
+        assert!(matches!(
+            save(&missing, &Model::default()),
+            Err(StorageError::Io(_))
+        ));
+        assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
+        // A path with no file name has nowhere to go.
+        assert!(matches!(
+            save(Path::new("/"), &Model::default()),
+            Err(StorageError::Io(_))
+        ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sound_path_that_is_not_text_is_a_typed_error_and_nothing_is_written()
+    -> Result<(), Box<dyn Error>> {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/sounds/\xff.wav"));
+        let model = model_with_sound(odd.clone());
+        assert!(
+            matches!(to_json(&model, Path::new("")), Err(StorageError::PathNotText(path)) if path == odd)
+        );
+        // Also when it lies inside the folder of the pattern file.
+        let directory = tempfile::tempdir()?;
+        let inside = directory
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"\xff.wav"));
+        let model = model_with_sound(inside);
+        let target = directory.path().join("kept.json");
+        let error = save(&target, &model).err().ok_or("it saved")?;
+        assert!(matches!(error, StorageError::PathNotText(_)), "{error:?}");
+        assert!(error.to_string().contains("not text"), "{error}");
+        assert!(!target.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_sound_inside_the_pattern_folder_is_saved_relative_to_it() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let dir = directory.path();
+        let inside = model_with_sound(dir.join("sounds").join("kick.wav"));
+        assert_eq!(file_text(&inside, dir)?, "sounds/kick.wav");
+        let beside = model_with_sound(dir.join("kick.wav"));
+        assert_eq!(file_text(&beside, dir)?, "kick.wav");
+
+        // Anywhere else, and the folder itself, keep their absolute path.
+        let elsewhere = model_with_sound(PathBuf::from("/elsewhere/kick.wav"));
+        assert_eq!(file_text(&elsewhere, dir)?, "/elsewhere/kick.wav");
+        let itself = model_with_sound(dir.to_owned());
+        assert_eq!(file_text(&itself, dir)?, dir.to_str().ok_or("path")?);
+        // A pattern file in a folder that is not known has nothing to be relative to.
+        assert_eq!(
+            file_text(&inside, Path::new(""))?,
+            dir.join("sounds/kick.wav").to_str().ok_or("path")?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_pattern_folder_can_be_moved_with_its_sounds() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        std::fs::create_dir(&first)?;
+        std::fs::create_dir(&second)?;
+        let model = model_with_sound(first.join("sounds").join("kick.wav"));
+        let path = first.join("kept.json");
+        save(&path, &model)?;
+        assert_eq!(load(&path)?, model);
+
+        // The same text, found in another folder, points at the sound there.
+        let moved = from_json(&std::fs::read_to_string(&path)?, &second)?;
+        assert_eq!(
+            moved.rows.first().map(|row| row.sound.clone()),
+            Some(SoundChoice::Custom(second.join("sounds").join("kick.wav")))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_sound_path_may_not_leave_the_pattern_folder() -> Result<(), Box<dyn Error>> {
+        let with_file = |path: &str| {
+            file_with(
+                100,
+                &format!(
+                    r#"{{ "instrument": "kick", "cell": "X", "step": "eighth", "sound": {{ "file": "{path}" }} }}"#
+                ),
+            )
+        };
+        for path in ["../kick.wav", "a/../../kick.wav", "./kick.wav", ""] {
+            let message = invalid_message(&with_file(path))?;
+            assert!(
+                message.starts_with("track 1: the sound path"),
+                "{path}: {message}"
+            );
+        }
+        // Inside is fine, and an old absolute path still loads as it was.
+        let model = from_json(&with_file("a/b.wav"), Path::new("/music"))?;
+        assert_eq!(
+            model.rows.first().map(|row| row.sound.clone()),
+            Some(SoundChoice::Custom(PathBuf::from("/music/a/b.wav")))
+        );
+        let model = from_json(&with_file("/old/kick.wav"), Path::new("/music"))?;
+        assert_eq!(
+            model.rows.first().map(|row| row.sound.clone()),
+            Some(SoundChoice::Custom(PathBuf::from("/old/kick.wav")))
+        );
+        Ok(())
     }
 }

@@ -1,7 +1,7 @@
 //! What the application needs from the machine it runs on.
 //!
-//! Playing sound, asking the user for a file and reading the clock all need
-//! real hardware or a person. They are behind two small traits so the window
+//! Playing sound, asking the user for a file, reading the clock and starting
+//! a thread all need real hardware, a person or the operating system. They are behind two small traits so the window
 //! can be tested without either: the tests give it a fake that records what
 //! it was asked and answers as the test says.
 //!
@@ -67,8 +67,11 @@ pub trait AudioOutput {
     /// The current position in beats, for display.
     fn position_beats(&self) -> f64;
 
-    /// Seconds played since Play, for display.
-    fn elapsed_seconds(&self) -> f64;
+    /// The position of one track on its own clock, in its own beats, for display.
+    fn track_position_beats(&self, track: usize) -> f64;
+
+    /// How often the positions are published, once known.
+    fn buffer_duration(&self) -> Option<Duration>;
 
     /// Whether the audio thread is scheduling strokes.
     fn is_playing(&self) -> bool;
@@ -112,4 +115,7 @@ pub trait Host {
 
     /// The current time, for work that must not happen too often.
     fn now(&self) -> Instant;
+
+    /// Runs `job` on another thread, so that slow work does not freeze the window.
+    fn spawn(&mut self, job: Box<dyn FnOnce() + Send>);
 }

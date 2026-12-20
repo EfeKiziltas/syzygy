@@ -6,14 +6,22 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use syzygy::model::{EqChoice, Model, Position, StepChoice, StripChoice, realignment_text};
+use syzygy_engine::Tempo;
 
 use super::DrumApp;
 use crate::fake::{self, FakeHost};
 use crate::{NativeHost, theme, ui};
 
-/// A playback position at the default tempo that never changed.
+/// A playback position with every track at `beats`.
 fn steady(beats: f64) -> Position {
-    Position::steady(beats, Model::default().bpm)
+    Position::steady(beats)
+}
+
+/// The real machine, as far as these tests need it.
+fn native() -> NativeHost {
+    NativeHost {
+        ctx: egui::Context::default(),
+    }
 }
 
 /// An app without sound output, for the pictures.
@@ -32,7 +40,7 @@ fn plays_through_the_real_output() {
         .with_size(egui::vec2(1000.0, 560.0))
         .build_ui_state(
             |ui, app: &mut DrumApp| app.show(ui),
-            DrumApp::new(Box::new(NativeHost)),
+            DrumApp::new(Box::new(native())),
         );
     harness.step();
     harness.get_by_label("Play").click();
@@ -63,7 +71,7 @@ const MAX_OUTPUT_LATENCY: std::time::Duration = std::time::Duration::from_millis
 #[test]
 #[ignore = "needs an audio output device and is audible"]
 fn reports_a_small_latency_through_the_real_output() {
-    let mut app = DrumApp::new(Box::new(NativeHost));
+    let mut app = DrumApp::new(Box::new(native()));
     assert!(app.audio_error.is_none(), "{:?}", app.audio_error);
     app.toggle_play();
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -99,7 +107,7 @@ fn busy_app() -> DrumApp {
     if let Some(row) = app.model.rows.get_mut(1) {
         row.step = StepChoice::DEFAULT_TUPLET;
     }
-    app.model.set_own_bpm(2, Some(133));
+    app.model.set_own_bpm(2, Some(Tempo::clamped(133)));
     app.model.master.set_eq(4, -3, 6);
     if let Some(row) = app.model.rows.get_mut(1) {
         row.strip = StripChoice::new(60, EqChoice::new(-4, 2, 5));
@@ -142,19 +150,14 @@ fn snapshot_playing(theme: egui::Theme, name: &str) {
                 theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
                 let mut bpm = model.bpm;
                 let realignment = realignment_text(&model.pattern());
-                let readouts = ui::Readouts {
+                let info = ui::TopBarInfo {
                     realignment: &realignment,
                     latency: None,
+                    audio_notice: None,
+                    status: None,
+                    exporting: false,
                 };
-                ui::top_bar(
-                    ui,
-                    &mut bpm,
-                    &mut model.master,
-                    Some(1.3),
-                    readouts,
-                    None,
-                    None,
-                );
+                ui::top_bar(ui, &mut bpm, &mut model.master, Some(1.3), info);
                 ui::track_list(ui, model, Some(steady(1.3)));
             },
             Model::default(),
@@ -234,7 +237,7 @@ fn snapshot_of_a_narrow_ui_with_a_long_realignment_text() {
         .enumerate()
     {
         app.model.set_length(index, len);
-        app.model.set_own_bpm(index, Some(bpm));
+        app.model.set_own_bpm(index, Some(Tempo::clamped(bpm)));
     }
     let size = egui::vec2(820.0, 640.0);
     snapshot_of(app, egui::Theme::Dark, size, "narrow_long_text_ui");

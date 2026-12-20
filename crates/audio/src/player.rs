@@ -1,6 +1,6 @@
 use std::any::Any;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize};
@@ -9,7 +9,7 @@ use syzygy_engine::Tempo;
 use thiserror::Error;
 
 use crate::arrangement::Arrangement;
-use crate::sequencer::Sequencer;
+use crate::sequencer::{MAX_TRACKS, Sequencer};
 use crate::strip::{ChannelStrip, StripSettings};
 
 /// How many commands can wait for the audio thread.
@@ -88,8 +88,11 @@ enum Command {
 pub(crate) struct Shared {
     /// The `f64` position in beats, stored as its bits.
     position_bits: AtomicU64,
-    /// The `f64` seconds played since Play, stored as its bits.
-    elapsed_bits: AtomicU64,
+    /// The `f64` position of each track on its own clock, in its own beats,
+    /// stored as bits.
+    track_position_bits: [AtomicU64; MAX_TRACKS],
+    /// How many frames the last buffer held.
+    buffer_frames: AtomicU32,
     playing: AtomicBool,
     /// The audio system reported that the stream can no longer be used.
     failed: AtomicBool,
@@ -105,7 +108,8 @@ impl Shared {
     fn new(notifier: Option<Notifier>) -> Self {
         Self {
             position_bits: AtomicU64::new(0.0_f64.to_bits()),
-            elapsed_bits: AtomicU64::new(0.0_f64.to_bits()),
+            track_position_bits: std::array::from_fn(|_| AtomicU64::new(0.0_f64.to_bits())),
+            buffer_frames: AtomicU32::new(0),
             playing: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             latency_micros: AtomicU64::new(LATENCY_UNKNOWN),
@@ -186,10 +190,14 @@ impl Callback {
             self.sequencer.position_beats_f64().to_bits(),
             Ordering::Relaxed,
         );
-        self.shared.elapsed_bits.store(
-            self.sequencer.elapsed_seconds_f64().to_bits(),
-            Ordering::Relaxed,
-        );
+        for (track, bits) in self.shared.track_position_bits.iter().enumerate() {
+            let position = self.sequencer.track_position_beats_f64(track);
+            bits.store(position.to_bits(), Ordering::Relaxed);
+        }
+        let frames = data.len() / self.channels;
+        self.shared
+            .buffer_frames
+            .store(u32::try_from(frames).unwrap_or(u32::MAX), Ordering::Relaxed);
         for chunk in data.chunks_mut(SCRATCH_FRAMES * self.channels) {
             // A chunk is at most `SCRATCH_FRAMES` frames, so the scratch always covers it.
             let mono = self
@@ -347,11 +355,29 @@ impl Player {
         f64::from_bits(self.shared.position_bits.load(Ordering::Relaxed))
     }
 
-    /// Seconds played since Play, for display. Unlike the position in beats
-    /// this ignores tempo changes, which is what a track with its own tempo follows.
+    /// The position of one track on its own clock, in its own beats, for display.
+    ///
+    /// For a track that follows the master tempo it is the master position.
+    /// A track with its own tempo keeps its place when that tempo changes. Like
+    /// [`position_beats`](Self::position_beats) it is the position at the start
+    /// of the last buffer. A track number past [`MAX_TRACKS`](crate::MAX_TRACKS)
+    /// gets the master position.
     #[must_use]
-    pub fn elapsed_seconds(&self) -> f64 {
-        f64::from_bits(self.shared.elapsed_bits.load(Ordering::Relaxed))
+    pub fn track_position_beats(&self, track: usize) -> f64 {
+        self.shared.track_position_bits.get(track).map_or_else(
+            || self.position_beats(),
+            |bits| f64::from_bits(bits.load(Ordering::Relaxed)),
+        )
+    }
+
+    /// How long the last buffer was, which is how often the positions are
+    /// published, or `None` until the first buffer was rendered.
+    #[must_use]
+    pub fn buffer_duration(&self) -> Option<Duration> {
+        let frames = u64::from(self.shared.buffer_frames.load(Ordering::Relaxed));
+        (frames > 0 && self.sample_rate > 0).then(|| {
+            Duration::from_nanos(frames.saturating_mul(1_000_000_000) / u64::from(self.sample_rate))
+        })
     }
 
     /// Whether the audio thread is scheduling strokes.
@@ -596,19 +622,74 @@ mod tests {
         assert!(player.position_beats().abs() < 1e-9);
         render(&mut callback, 24_000);
         assert!((player.position_beats() - 1.0).abs() < 1e-9);
-        assert!((player.elapsed_seconds() - 0.5).abs() < 1e-9);
+        assert!((player.track_position_beats(0) - 1.0).abs() < 1e-9);
 
-        // Twice as fast: the next half second is two beats, the seconds do not care.
+        // Twice as fast: the next half second is two beats.
         player.set_tempo(Tempo::new(240)?)?;
         render(&mut callback, 24_000);
         assert!((player.position_beats() - 2.0).abs() < 1e-9);
         render(&mut callback, 24_000);
         assert!((player.position_beats() - 4.0).abs() < 1e-9);
-        assert!((player.elapsed_seconds() - 1.5).abs() < 1e-9);
+        assert!((player.track_position_beats(0) - 4.0).abs() < 1e-9);
 
         player.stop()?;
         render(&mut callback, 64);
         assert!(!player.is_playing());
+        Ok(())
+    }
+
+    #[test]
+    fn a_track_position_follows_its_own_tempo_without_a_jump() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let master = Tempo::new(120)?;
+        let (slow, fast) = (Tempo::new(60)?, Tempo::new(120)?);
+        let with_own = |own: Tempo| -> Result<Arrangement, Box<dyn Error>> {
+            let step = StepDuration::QUARTER
+                .at_tempo(own, master)
+                .ok_or("no step")?;
+            let track = Track {
+                instrument: Instrument::Kick,
+                cell: "X".parse::<Cell>()?,
+                step,
+            };
+            let sounds = vec![Arc::from(vec![1.0_f32])];
+            Ok(Arrangement::new(
+                Pattern {
+                    tracks: vec![track],
+                },
+                sounds,
+            )?
+            .with_own_tempo_tracks(master, vec![Some(own)]))
+        };
+        player.set_arrangement(with_own(slow)?)?;
+        player.play()?;
+        // One second in: the master is at beat 2, the track (60 bpm) at beat 1.
+        render(&mut callback, 48_000);
+        render(&mut callback, 64);
+        assert!((player.position_beats() - 2.0).abs() < 1e-3);
+        assert!((player.track_position_beats(0) - 1.0).abs() < 1e-3);
+
+        // Its tempo doubles: the position carries on from beat 1.
+        player.set_arrangement(with_own(fast)?)?;
+        render(&mut callback, 24_000);
+        render(&mut callback, 64);
+        assert!((player.track_position_beats(0) - 2.0).abs() < 1e-2);
+        // A track that does not exist is at the master position.
+        let master_position = player.position_beats();
+        assert!((player.track_position_beats(MAX_TRACKS) - master_position).abs() < 1e-12);
+        Ok(())
+    }
+
+    #[test]
+    fn the_buffer_length_is_known_after_the_first_buffer() -> TestResult {
+        let (mut callback, player) = wired()?;
+        assert_eq!(player.buffer_duration(), None);
+        render(&mut callback, BUFFER_FRAMES);
+        // 256 frames at 48 kHz.
+        assert_eq!(
+            player.buffer_duration(),
+            Some(Duration::from_nanos(5_333_333))
+        );
         Ok(())
     }
 
@@ -625,7 +706,7 @@ mod tests {
         callback.process_with_latency(&mut out, Some(Duration::from_millis(5)));
         callback.process_with_latency(&mut out, Some(Duration::from_millis(5)));
         assert!((player.position_beats() - 1.0).abs() < 1e-9);
-        assert!((player.elapsed_seconds() - 0.5).abs() < 1e-9);
+        assert!((player.track_position_beats(0) - 1.0).abs() < 1e-9);
         // What is heard at the moment the second buffer is called back (5 ms
         // before its first frame plays) is 10 ms of beats before the start.
         let latency = player.output_latency().ok_or("no latency")?;

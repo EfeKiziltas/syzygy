@@ -64,9 +64,10 @@ const fn is_direction_control(character: char) -> bool {
 /// Reads a whole regular file of at most `limit` bytes.
 ///
 /// The kind and size are checked *before* the file is opened (asking for the
-/// metadata of a pipe does not block, opening it would), and the read itself
-/// stops one byte past the limit, so a file that grows meanwhile cannot make it
-/// allocate more than `limit` bytes either.
+/// metadata of a pipe does not block, opening it would), and again on the
+/// handle that was opened, in case the path was pointed at something else in
+/// between. The read itself stops one byte past the limit, so a file that
+/// grows meanwhile cannot make it allocate more than `limit` bytes either.
 ///
 /// # Errors
 ///
@@ -74,7 +75,14 @@ const fn is_direction_control(character: char) -> bool {
 /// followed), [`ReadError::TooBig`] above `limit`, and [`ReadError::Io`] when
 /// the system cannot open or read it.
 pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
-    let metadata = fs::metadata(path)?;
+    check(&fs::metadata(path)?, limit)?;
+    let mut file = File::open(path)?;
+    check(&file.metadata()?, limit)?;
+    read_at_most(&mut file, limit)
+}
+
+/// Refuses anything that is not a regular file of at most `limit` bytes.
+fn check(metadata: &fs::Metadata, limit: u64) -> Result<(), ReadError> {
     if !metadata.is_file() {
         return Err(ReadError::NotAFile);
     }
@@ -84,7 +92,7 @@ pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
             limit,
         });
     }
-    read_at_most(&mut File::open(path)?, limit)
+    Ok(())
 }
 
 /// Reads `source` to its end, but gives up when it holds more than `limit` bytes.
@@ -153,6 +161,26 @@ mod tests {
             Err(ReadError::TooBig { size: 5, limit: 4 })
         ));
         assert!(matches!(read_at_most(&mut &b"abcd"[..], 4), Ok(bytes) if bytes == b"abcd"));
+    }
+
+    /// The handle that was opened is checked too, not only the path before it.
+    #[test]
+    fn the_opened_file_is_checked_as_well() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("big.bin");
+        fs::write(&path, b"hello")?;
+        let file = File::open(&path)?;
+        assert!(matches!(
+            check(&file.metadata()?, 4),
+            Err(ReadError::TooBig { size: 5, limit: 4 })
+        ));
+        assert!(check(&file.metadata()?, 5).is_ok());
+        let folder = File::open(directory.path())?;
+        assert!(matches!(
+            check(&folder.metadata()?, 100),
+            Err(ReadError::NotAFile)
+        ));
+        Ok(())
     }
 
     #[test]

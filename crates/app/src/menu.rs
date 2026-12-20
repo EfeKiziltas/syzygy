@@ -12,6 +12,8 @@ pub const WEBSITE: &str = "https://github.com/EfeKiziltas/syzygy";
 pub enum MenuAction {
     /// "Open…": load a pattern file.
     Open,
+    /// "Save": write the pattern to the file it came from or was saved to.
+    Save,
     /// "Save As…": write the pattern to a file.
     SaveAs,
     /// "Export MIDI…": write a Standard MIDI File.
@@ -22,17 +24,21 @@ pub enum MenuAction {
     TogglePlay,
     /// Open the project page in the default browser.
     OpenWebsite,
+    /// "Quit": close the window, after asking about unsaved changes.
+    Quit,
 }
 
 impl MenuAction {
     /// Every action, in menu order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Open,
+        Self::Save,
         Self::SaveAs,
         Self::ExportMidi,
         Self::ExportWav,
         Self::TogglePlay,
         Self::OpenWebsite,
+        Self::Quit,
     ];
 
     /// The stable id a native menu item carries for this action.
@@ -40,11 +46,13 @@ impl MenuAction {
     pub const fn id(self) -> &'static str {
         match self {
             Self::Open => "open",
+            Self::Save => "save",
             Self::SaveAs => "save-as",
             Self::ExportMidi => "export-midi",
             Self::ExportWav => "export-wav",
             Self::TogglePlay => "toggle-play",
             Self::OpenWebsite => "open-website",
+            Self::Quit => "quit",
         }
     }
 
@@ -69,7 +77,7 @@ mod tests {
     #[test]
     fn ids_are_unique() {
         for (index, first) in MenuAction::ALL.iter().enumerate() {
-            for second in &MenuAction::ALL[index + 1..] {
+            for second in MenuAction::ALL.iter().skip(index + 1) {
                 assert_ne!(first.id(), second.id());
             }
         }

@@ -18,11 +18,12 @@ mod ui;
 mod fake;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app::DrumApp;
 use host::{AudioOutput, FileRequest, Host};
-use syzygy_audio::{Arrangement, AudioError, Player, StripSettings};
+use syzygy_audio::{Arrangement, AudioError, Notifier, Player, StripSettings};
 use syzygy_engine::Tempo;
 
 impl AudioOutput for Player {
@@ -47,8 +48,11 @@ impl AudioOutput for Player {
     fn position_beats(&self) -> f64 {
         Self::position_beats(self)
     }
-    fn elapsed_seconds(&self) -> f64 {
-        Self::elapsed_seconds(self)
+    fn track_position_beats(&self, track: usize) -> f64 {
+        Self::track_position_beats(self, track)
+    }
+    fn buffer_duration(&self) -> Option<Duration> {
+        Self::buffer_duration(self)
     }
     fn is_playing(&self) -> bool {
         Self::is_playing(self)
@@ -64,12 +68,19 @@ impl AudioOutput for Player {
     }
 }
 
-/// The real machine: the default sound device, native dialogs and the system clock.
-struct NativeHost;
+/// The real machine: the default sound device, native dialogs, the system
+/// clock and threads.
+struct NativeHost {
+    /// The window, which a sound device that stops working wakes up: an idle
+    /// window would not notice the loss until something else made it draw.
+    ctx: eframe::egui::Context,
+}
 
 impl Host for NativeHost {
     fn open_audio(&mut self, tempo: Tempo) -> Result<Box<dyn AudioOutput>, String> {
-        let player = Player::new(tempo).map_err(|error| error.to_string())?;
+        let ctx = self.ctx.clone();
+        let wake: Notifier = Arc::new(move || ctx.request_repaint());
+        let player = Player::with_notifier(tempo, wake).map_err(|error| error.to_string())?;
         Ok(Box::new(player))
     }
 
@@ -79,6 +90,10 @@ impl Host for NativeHost {
 
     fn now(&self) -> Instant {
         Instant::now()
+    }
+
+    fn spawn(&mut self, job: Box<dyn FnOnce() + Send>) {
+        std::thread::spawn(job);
     }
 }
 
@@ -132,7 +147,10 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |creation_context| {
             theme::install(&creation_context.egui_ctx);
-            let mut app = DrumApp::new(Box::new(NativeHost)).with_autoplay(autoplay);
+            let mut app = DrumApp::new(Box::new(NativeHost {
+                ctx: creation_context.egui_ctx.clone(),
+            }))
+            .with_autoplay(autoplay);
             if let Some(events) = install_menu(&creation_context.egui_ctx) {
                 app = app.with_menu_events(events);
             }

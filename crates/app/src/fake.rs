@@ -53,7 +53,10 @@ pub struct OutputState {
     pub calls: Vec<Call>,
     pub playing: bool,
     pub position: f64,
-    pub elapsed: f64,
+    /// The position of each track on its own clock; a track without an entry is at `position`.
+    pub track_positions: Vec<f64>,
+    /// How often the positions are published; `None` is not known yet.
+    pub buffer: Option<Duration>,
     /// The device was lost.
     pub failed: bool,
     pub sample_rate: u32,
@@ -71,7 +74,8 @@ pub fn output() -> SharedOutput {
         calls: Vec::new(),
         playing: false,
         position: 0.0,
-        elapsed: 0.0,
+        track_positions: Vec::new(),
+        buffer: None,
         failed: false,
         sample_rate: 44_100,
         latency: None,
@@ -125,8 +129,16 @@ impl AudioOutput for FakeOutput {
     fn position_beats(&self) -> f64 {
         self.0.borrow().position
     }
-    fn elapsed_seconds(&self) -> f64 {
-        self.0.borrow().elapsed
+    fn track_position_beats(&self, track: usize) -> f64 {
+        let state = self.0.borrow();
+        state
+            .track_positions
+            .get(track)
+            .copied()
+            .unwrap_or(state.position)
+    }
+    fn buffer_duration(&self) -> Option<Duration> {
+        self.0.borrow().buffer
     }
     fn is_playing(&self) -> bool {
         self.0.borrow().playing
@@ -157,6 +169,9 @@ pub struct HostState {
     pub asked: Vec<FileRequest>,
     /// What the clock says; tests move it forward.
     pub clock: Instant,
+    /// The jobs that were handed over to run on another thread, oldest first.
+    /// A test runs them when it wants to, or never.
+    pub jobs: Vec<Box<dyn FnOnce() + Send>>,
 }
 
 /// A fake host that is shared with the test.
@@ -170,7 +185,16 @@ pub fn host(outputs: impl IntoIterator<Item = Result<SharedOutput, String>>) -> 
         answers: VecDeque::new(),
         asked: Vec::new(),
         clock: Instant::now(),
+        jobs: Vec::new(),
     }))
+}
+
+/// Runs every job the window handed over, in order, as the other thread would.
+pub fn run_jobs(host: &SharedHost) {
+    let jobs = std::mem::take(&mut host.borrow_mut().jobs);
+    for job in jobs {
+        job();
+    }
 }
 
 /// Moves the fake host's clock forward.
@@ -201,6 +225,10 @@ impl Host for FakeHost {
 
     fn now(&self) -> Instant {
         self.0.borrow().clock
+    }
+
+    fn spawn(&mut self, job: Box<dyn FnOnce() + Send>) {
+        self.0.borrow_mut().jobs.push(job);
     }
 }
 

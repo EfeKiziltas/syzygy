@@ -151,7 +151,12 @@ mod tests {
             Some((Beats::from_integer(0), 1))
         );
         assert!(events.iter().all(|e| e.time < Beats::from_integer(4)));
-        assert!(events.windows(2).all(|pair| pair[0].time <= pair[1].time));
+        assert!(
+            events
+                .iter()
+                .zip(events.iter().skip(1))
+                .all(|(a, b)| a.time <= b.time)
+        );
         Ok(())
     }
 

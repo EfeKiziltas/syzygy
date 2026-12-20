@@ -9,7 +9,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use syzygy::model::{MAX_CELL_LEN, SoundChoice, StepChoice};
 use syzygy_audio::MAX_TRACKS;
-use syzygy_engine::Instrument;
+use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
 use crate::fake::{self, FakeHost};
@@ -44,17 +44,6 @@ fn row<'a>(
     harness.state().model.rows.get(index).ok_or("no such row")
 }
 
-/// The first control with this label (every track has its own "+" and "-").
-fn first<'a>(
-    harness: &'a Harness<'static, DrumApp>,
-    label: &'a str,
-) -> Result<egui_kittest::Node<'a>, &'static str> {
-    harness
-        .get_all_by_label(label)
-        .next()
-        .ok_or("no such control")
-}
-
 #[test]
 fn the_window_draws_in_both_themes_and_at_every_width() {
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
@@ -78,7 +67,7 @@ fn a_long_realignment_text_never_overlaps_the_buttons_or_leaves_the_window() {
         .enumerate()
     {
         app.model.set_length(index, len);
-        app.model.set_own_bpm(index, Some(bpm));
+        app.model.set_own_bpm(index, Some(Tempo::clamped(bpm)));
     }
     for width in [420.0, 820.0, 1000.0] {
         let mut harness = window(app_like(&app), width, egui::Theme::Dark);
@@ -93,9 +82,10 @@ fn a_long_realignment_text_never_overlaps_the_buttons_or_leaves_the_window() {
         }
         // The buttons share one row below the text and the Play button.
         let play = harness.get_by_label("Play").rect();
+        let first_top = buttons.first().map(egui::Rect::top);
         for button in &buttons {
             assert!(button.top() >= text.bottom() && button.top() >= play.bottom());
-            assert!((button.top() - buttons[0].top()).abs() < 1.0);
+            assert!(first_top.is_some_and(|top| (button.top() - top).abs() < 1.0));
         }
         assert!(text.right() <= width, "text outside the window at {width}");
     }
@@ -115,7 +105,7 @@ fn the_tempo_control_changes_the_tempo() {
         .get_by_label("Tempo in beats per minute")
         .set_value_accesskit(133.0);
     harness.run();
-    assert_eq!(harness.state().model.bpm, 133);
+    assert_eq!(harness.state().model.bpm, Tempo::clamped(133));
     assert!(harness.state().tempo_dirty);
 }
 
@@ -303,7 +293,7 @@ fn a_custom_sound_is_listed_as_chosen_and_can_be_replaced() -> TestResult {
 }
 
 #[test]
-fn the_length_buttons_resize_the_cell_and_stop_at_both_limits() -> TestResult {
+fn the_length_buttons_resize_the_cell_and_stop_at_both_limits() {
     let mut harness = dark();
     let steps = |harness: &Harness<'static, DrumApp>| {
         harness
@@ -314,26 +304,35 @@ fn the_length_buttons_resize_the_cell_and_stop_at_both_limits() -> TestResult {
             .map(|row| row.cell.len().get())
     };
     assert_eq!(steps(&harness), Some(4));
-    first(&harness, "+")?.click_accesskit();
+    harness
+        .get_by_label("Track 1 longer cell")
+        .click_accesskit();
     harness.run();
     assert_eq!(steps(&harness), Some(5));
-    first(&harness, "-")?.click_accesskit();
-    first(&harness, "-")?.click_accesskit();
+    harness
+        .get_by_label("Track 1 shorter cell")
+        .click_accesskit();
+    harness
+        .get_by_label("Track 1 shorter cell")
+        .click_accesskit();
     harness.run();
     assert_eq!(steps(&harness), Some(3));
 
     // At one step the minus does nothing; at the longest cell the plus does nothing.
     harness.state_mut().model.set_length(0, 1);
     harness.run();
-    first(&harness, "-")?.click_accesskit();
+    harness
+        .get_by_label("Track 1 shorter cell")
+        .click_accesskit();
     harness.run();
     assert_eq!(steps(&harness), Some(1));
     harness.state_mut().model.set_length(0, MAX_CELL_LEN);
     harness.run();
-    first(&harness, "+")?.click_accesskit();
+    harness
+        .get_by_label("Track 1 longer cell")
+        .click_accesskit();
     harness.run();
     assert_eq!(steps(&harness), Some(MAX_CELL_LEN));
-    Ok(())
 }
 
 #[test]
@@ -379,7 +378,7 @@ fn own_tempo_has_its_own_number() -> TestResult {
         .get_by_label("Track 1 own tempo BPM")
         .set_value_accesskit(133.0);
     harness.run();
-    assert_eq!(row(&harness, 0)?.own_bpm, Some(133));
+    assert_eq!(row(&harness, 0)?.own_bpm, Some(Tempo::clamped(133)));
     // Unchecking goes back to the master tempo.
     harness.get_by_label("Track 1 own tempo").click();
     harness.run();
@@ -411,7 +410,7 @@ fn the_playhead_is_drawn_for_every_kind_of_row() {
     if let Some(row) = app.model.rows.get_mut(1) {
         row.step = StepChoice::DEFAULT_TUPLET;
     }
-    app.model.set_own_bpm(2, Some(133));
+    app.model.set_own_bpm(2, Some(Tempo::clamped(133)));
     app.model.set_notation(0, "Xxg.");
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let mut harness = window(
@@ -423,14 +422,13 @@ fn the_playhead_is_drawn_for_every_kind_of_row() {
             let mut state = output.borrow_mut();
             state.playing = true;
             state.position = 1.3;
-            state.elapsed = 0.78;
         }
         harness.state_mut().model = app.model.clone();
         harness.state_mut().arrangement_dirty = true;
         harness.step();
         harness.step();
         harness.get_by_label("Stop");
-        harness.get_by_label("Kick step 3: ghost");
+        harness.get_by_label("Track 1 step 3: ghost");
     }
 }
 

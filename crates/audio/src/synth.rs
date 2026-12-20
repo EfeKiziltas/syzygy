@@ -380,7 +380,7 @@ mod tests {
                 .map(|variant| synthesise(instrument, variant, 48_000))
                 .collect();
             for (first, second) in [(0, 1), (0, 2), (1, 2)] {
-                assert_ne!(sounds[first], sounds[second], "{instrument}");
+                assert_ne!(sounds.get(first), sounds.get(second), "{instrument}");
             }
         }
     }
@@ -413,9 +413,9 @@ mod tests {
                 .map(|variant| variant_name(instrument, variant))
                 .collect();
             assert!(names.iter().all(|name| !name.is_empty()));
-            assert_ne!(names[0], names[1]);
-            assert_ne!(names[1], names[2]);
-            assert_ne!(names[0], names[2]);
+            assert_ne!(names.first(), names.get(1));
+            assert_ne!(names.get(1), names.get(2));
+            assert_ne!(names.first(), names.get(2));
         }
     }
 

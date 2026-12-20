@@ -54,13 +54,16 @@ pub fn install(ctx: &egui::Context) -> Result<Receiver<MenuAction>> {
             &PredefinedMenuItem::hide_others(None),
             &PredefinedMenuItem::show_all(None),
             &separator(),
-            &PredefinedMenuItem::quit(Some("Quit Syzygy")),
+            // Not the predefined Quit: that one ends the process without asking
+            // the window, so unsaved changes would be lost.
+            &item("Quit Syzygy", MenuAction::Quit, Some((command, Code::KeyQ))),
         ],
     )?;
     let file = submenu(
         "File",
         &[
             &item("Open…", MenuAction::Open, Some((command, Code::KeyO))),
+            &item("Save", MenuAction::Save, Some((command, Code::KeyS))),
             &item(
                 "Save As…",
                 MenuAction::SaveAs,

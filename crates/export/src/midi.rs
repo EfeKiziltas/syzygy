@@ -307,6 +307,14 @@ mod tests {
     /// One note event of a parsed file: absolute tick, key, velocity (0 for off), channel.
     type Parsed = (u32, u8, u8, u8, bool);
 
+    /// The track of a parsed file at `index`.
+    fn track_at<'a>(smf: &'a Smf<'a>, index: usize) -> Result<&'a [TrackEvent<'a>], &'static str> {
+        smf.tracks
+            .get(index)
+            .map(Vec::as_slice)
+            .ok_or("no such track")
+    }
+
     fn notes_of(track: &[TrackEvent<'_>]) -> Vec<Parsed> {
         let mut tick = 0;
         let mut notes = Vec::new();
@@ -404,7 +412,7 @@ mod tests {
         assert_eq!(smf.header.timing, Timing::Metrical(u15::new(96)));
         assert_eq!(smf.tracks.len(), 2);
 
-        let conductor = &smf.tracks[0];
+        let conductor = track_at(&smf, 0)?;
         assert!(conductor.iter().any(|event| matches!(
             event.kind,
             TrackEventKind::Meta(MetaMessage::Tempo(micros)) if micros.as_int() == 500_000
@@ -413,7 +421,7 @@ mod tests {
             event.kind,
             TrackEventKind::Meta(MetaMessage::TimeSignature(4, 2, _, _))
         )));
-        assert!(smf.tracks[1].iter().any(|event| matches!(
+        assert!(track_at(&smf, 1)?.iter().any(|event| matches!(
             event.kind,
             TrackEventKind::Meta(MetaMessage::TrackName(b"Kick"))
         )));
@@ -425,7 +433,7 @@ mod tests {
         let pattern = kick("X...", StepDuration::SIXTEENTH)?;
         let bytes = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(4))?;
         let smf = Smf::parse(&bytes)?;
-        let notes = notes_of(&smf.tracks[1]);
+        let notes = notes_of(track_at(&smf, 1)?);
         let on = ons(&notes);
         assert_eq!(on.len(), 4);
         for (beat, note) in (0..).zip(&on) {
@@ -439,7 +447,7 @@ mod tests {
         let pattern = kick("Xxg.", StepDuration::SIXTEENTH)?;
         let bytes = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(1))?;
         let smf = Smf::parse(&bytes)?;
-        let notes = notes_of(&smf.tracks[1]);
+        let notes = notes_of(track_at(&smf, 1)?);
         let velocities: Vec<u8> = ons(&notes).iter().map(|note| note.2).collect();
         assert_eq!(velocities, vec![120, 80, 30]);
         Ok(())
@@ -451,12 +459,17 @@ mod tests {
         let pattern = kick("XxxxXxgx", StepDuration::new(1, 16)?)?;
         let bytes = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(2))?;
         let smf = Smf::parse(&bytes)?;
-        let notes = notes_of(&smf.tracks[1]);
+        let notes = notes_of(track_at(&smf, 1)?);
         assert_eq!(notes.len(), 64);
         for (index, note) in notes.iter().enumerate() {
             assert_eq!(note.4, index % 2 == 0, "on and off must alternate");
         }
-        assert!(notes.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        assert!(
+            notes
+                .iter()
+                .zip(notes.iter().skip(1))
+                .all(|(a, b)| a.0 <= b.0)
+        );
         Ok(())
     }
 
@@ -474,8 +487,8 @@ mod tests {
         let smf = Smf::parse(&bytes)?;
         assert_eq!(smf.tracks.len(), 3);
 
-        let kicks = notes_of(&smf.tracks[1]);
-        let rides = notes_of(&smf.tracks[2]);
+        let kicks = notes_of(track_at(&smf, 1)?);
+        let rides = notes_of(track_at(&smf, 2)?);
         assert_eq!(ons(&kicks).len(), 4);
         assert_eq!(ons(&rides).len(), 5);
         assert!(ons(&kicks).iter().all(|note| note.0 % resolution == 0));
@@ -493,7 +506,7 @@ mod tests {
         let pattern = kick("X", step(1, 40_000)?)?;
         let bytes = midi_bytes(&pattern, tempo(120)?, Beats::new(1, 100))?;
         let smf = Smf::parse(&bytes)?;
-        let notes = notes_of(&smf.tracks[1]);
+        let notes = notes_of(track_at(&smf, 1)?);
         for (index, note) in notes.iter().enumerate() {
             assert_eq!(note.4, index % 2 == 0);
         }

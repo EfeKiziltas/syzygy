@@ -229,6 +229,11 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn Error>>;
 
+    /// The sample at `index`.
+    fn at(sound: &[f32], index: usize) -> Result<f32, &'static str> {
+        sound.get(index).copied().ok_or("no such sample")
+    }
+
     fn spec(channels: u16, sample_rate: u32, bits: u16, format: SampleFormat) -> WavSpec {
         WavSpec {
             channels,
@@ -364,8 +369,8 @@ mod tests {
         let sound = decode_wav(&bytes, 44_100)?;
         assert!(sound.len().abs_diff(8) <= 1, "{}", sound.len());
         // Halfway between 0 and (almost) full scale, then the peak itself.
-        assert!((sound[1] - 0.25).abs() < 1e-3, "{sound:?}");
-        assert!((sound[2] - 0.5).abs() < 1e-3, "{sound:?}");
+        assert!((at(&sound, 1)? - 0.25).abs() < 1e-3, "{sound:?}");
+        assert!((at(&sound, 2)? - 0.5).abs() < 1e-3, "{sound:?}");
         Ok(())
     }
 
@@ -383,11 +388,11 @@ mod tests {
         let samples = vec![16_384; usize::try_from(seconds * 8_000)?];
         let sound = decode_wav(&wav16(1, 8_000, &samples)?, 8_000)?;
         assert_eq!(sound.len(), usize::try_from(MAX_SOUND_SECONDS * 8_000)?);
-        assert!((sound[0] - 0.25).abs() < 1e-4);
+        assert!((at(&sound, 0)? - 0.25).abs() < 1e-4);
         // Far from the end it is untouched; at the very end it is silent.
-        assert!((sound[sound.len() / 2] - 0.25).abs() < 1e-4);
-        assert!(sound[sound.len() - 1].abs() < 1e-6);
-        assert!(sound[sound.len() - 100] < 0.25);
+        assert!((at(&sound, sound.len() / 2)? - 0.25).abs() < 1e-4);
+        assert!(at(&sound, sound.len() - 1)?.abs() < 1e-6);
+        assert!(at(&sound, sound.len() - 100)? < 0.25);
         Ok(())
     }
 
@@ -395,7 +400,7 @@ mod tests {
     fn a_sound_of_exactly_ten_seconds_is_not_faded() -> TestResult {
         let samples = vec![16_384; usize::try_from(MAX_SOUND_SECONDS * 8_000)?];
         let sound = decode_wav(&wav16(1, 8_000, &samples)?, 8_000)?;
-        assert!((sound[sound.len() - 1] - 0.25).abs() < 1e-4);
+        assert!((at(&sound, sound.len() - 1)? - 0.25).abs() < 1e-4);
         Ok(())
     }
 

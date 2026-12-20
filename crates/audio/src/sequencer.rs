@@ -14,6 +14,12 @@ pub const MAX_TRACKS: usize = 16;
 /// How many sounds can ring at once before the oldest is cut off.
 const MAX_VOICES: usize = 32;
 
+/// How many stolen sounds can fade out at once; a further one is cut off.
+const MAX_FADING: usize = 8;
+
+/// How long a stolen sound takes to fade out, in thousandths of a second.
+const FADE_MILLIS: u32 = 3;
+
 /// Frames handled per internal step of [`Sequencer::render`].
 const RENDER_CHUNK: usize = 128;
 
@@ -187,6 +193,9 @@ struct Voice {
     gain: f32,
     /// Where in the current block the sound begins.
     start: usize,
+    /// How many frames of its fade-out are left; only the voices in the
+    /// fading pool use it.
+    fade_left: u16,
 }
 
 impl Voice {
@@ -196,7 +205,24 @@ impl Voice {
         position: 0,
         gain: 0.0,
         start: 0,
+        fade_left: 0,
     };
+}
+
+/// Where each track slot of a new arrangement was in the one it replaces.
+type Sources = [Option<usize>; MAX_TRACKS];
+
+/// For every track of `new`, the slot of the track of `old` with the same name.
+fn sources(old: &Arrangement, new: &Arrangement) -> Sources {
+    let known = old.pattern().tracks.len().min(MAX_TRACKS);
+    let tracks = new.pattern().tracks.len();
+    std::array::from_fn(|index| {
+        if index >= tracks {
+            return None;
+        }
+        let id = new.track_id(index);
+        (0..known).find(|&before| old.track_id(before) == id)
+    })
 }
 
 /// Turns an [`Arrangement`] into audio, one block at a time.
@@ -217,11 +243,18 @@ pub struct Sequencer {
     /// The timing of each track slot.
     lanes: [Lane; MAX_TRACKS],
     voices: [Voice; MAX_VOICES],
+    /// Sounds that were cut off to make room, fading out. Mixed after `voices`.
+    fading: [Voice; MAX_FADING],
+    /// How long a stolen sound fades out, in frames; 0 cuts it off at once.
+    fade_frames: u16,
     /// The volume and equalizer of each track slot.
     strips: [ChannelStrip; MAX_TRACKS],
     /// Where the voices of a track with an active strip are mixed before
     /// that strip, one block per track slot.
     buses: [[f32; RENDER_CHUNK]; MAX_TRACKS],
+    /// The first frame of every block in which a sound was stolen.
+    #[cfg(test)]
+    steals: Vec<u64>,
 }
 
 impl Sequencer {
@@ -242,8 +275,12 @@ impl Sequencer {
             elapsed: 0,
             lanes: [Lane::idle(clock); MAX_TRACKS],
             voices: [Voice::IDLE; MAX_VOICES],
+            fading: [Voice::IDLE; MAX_FADING],
+            fade_frames: u16::try_from(clock.sample_rate / 1000 * FADE_MILLIS).unwrap_or(u16::MAX),
             strips: std::array::from_fn(|_| ChannelStrip::new(sample_rate)),
             buses: [[0.0; RENDER_CHUNK]; MAX_TRACKS],
+            #[cfg(test)]
+            steals: Vec::new(),
         }
     }
 
@@ -295,10 +332,13 @@ impl Sequencer {
 
     /// Swaps in a new arrangement, keeping the current musical position.
     ///
-    /// A track keeps its place when its own tempo, its step or its cell
-    /// changes: only its speed changes. A track that gets an own tempo starts
-    /// at the master position; a track that loses it rejoins the master beat,
-    /// so that tracks following the master stay aligned with each other.
+    /// Tracks are matched by their [`TrackId`], not by position: a track that
+    /// is still there keeps its strip, its clock and its ringing sounds even
+    /// when tracks above it were removed. A track keeps its place when its own
+    /// tempo, its step or its cell changes: only its speed changes. A track
+    /// that gets an own tempo starts at the master position; a track that
+    /// loses it rejoins the master beat, so that tracks following the master
+    /// stay aligned with each other.
     ///
     /// A sound that is already ringing keeps ringing if its track still plays
     /// the very same sound buffer (the same `Arc`), so editing the pattern
@@ -316,26 +356,56 @@ impl Sequencer {
     pub fn set_arrangement(&mut self, arrangement: Arrangement) -> Arrangement {
         self.rebase();
         let old = mem::replace(&mut self.arrangement, arrangement);
+        let sources = sources(&old, &self.arrangement);
+        self.carry_strips(&old, &sources);
+        self.carry_voices(&old, &sources);
+        if self.playing {
+            self.place_lanes(&old, &sources);
+        }
+        old
+    }
+
+    /// Gives each track of the new arrangement the strip of the track it was.
+    fn carry_strips(&mut self, old: &Arrangement, sources: &Sources) {
+        let before = self.strips.clone();
         let known = old.pattern().tracks.len();
+        let tracks = self.arrangement.pattern().tracks.len();
+        let rate = self.clock.sample_rate;
         for (index, strip) in self.strips.iter_mut().enumerate() {
             let settings = self.arrangement.strip(index);
-            if index < known {
+            let source = sources.get(index).copied().flatten();
+            if let Some(previous) = source.and_then(|before_index| before.get(before_index)) {
+                strip.clone_from(previous);
+                strip.set(settings);
+            } else if index < tracks {
+                // A new track starts clean, at its volume, with no slide.
+                *strip = ChannelStrip::new(rate);
+                strip.snap(settings);
+            } else if index < known {
                 strip.set(settings);
             } else {
                 strip.snap(settings);
             }
         }
-        for voice in self.voices.iter_mut().filter(|voice| voice.active) {
-            let unchanged = match (old.sound(voice.track), self.arrangement.sound(voice.track)) {
-                (Some(before), Some(after)) => Arc::ptr_eq(before, after),
-                _ => false,
-            };
-            voice.active = unchanged;
+    }
+
+    /// Keeps the sounds that still play the same buffer, on the slot their track has now.
+    fn carry_voices(&mut self, old: &Arrangement, sources: &Sources) {
+        let voices = self.voices.iter_mut().chain(&mut self.fading);
+        for voice in voices.filter(|voice| voice.active) {
+            let now = sources
+                .iter()
+                .position(|source| *source == Some(voice.track));
+            let unchanged = now.is_some_and(|slot| {
+                old.sound(voice.track)
+                    .zip(self.arrangement.sound(slot))
+                    .is_some_and(|(before, after)| Arc::ptr_eq(before, after))
+            });
+            match now {
+                Some(slot) if unchanged => voice.track = slot,
+                _ => voice.active = false,
+            }
         }
-        if self.playing {
-            self.place_lanes(&old);
-        }
-        old
     }
 
     /// Changes the volume and equalizer of one track, sliding to the new volume.
@@ -357,14 +427,6 @@ impl Sequencer {
             .unwrap_or(self.clock.anchor)
     }
 
-    /// Seconds of audio rendered since [`play`](Self::play), as a float for display.
-    ///
-    /// Unlike the position in beats this does not depend on any tempo change.
-    #[must_use]
-    pub fn elapsed_seconds_f64(&self) -> f64 {
-        self.elapsed.to_f64().unwrap_or(0.0) / f64::from(self.clock.sample_rate)
-    }
-
     /// The position in beats as a float.
     ///
     /// For display only. Floats are never used for scheduling, because their
@@ -372,6 +434,25 @@ impl Sequencer {
     #[must_use]
     pub fn position_beats_f64(&self) -> f64 {
         self.position().to_f64().unwrap_or(0.0)
+    }
+
+    /// The position of one track on its own clock, in its own beats, as a float.
+    ///
+    /// For a track that follows the master tempo this is the master
+    /// position. A track with its own tempo keeps its place across a change of
+    /// its tempo, and so does this. For display only. Past [`MAX_TRACKS`] there
+    /// is no such track and the master position is given.
+    #[must_use]
+    pub fn track_position_beats_f64(&self, track: usize) -> f64 {
+        self.lanes.get(track).map_or_else(
+            || self.position_beats_f64(),
+            |lane| {
+                lane.clock
+                    .position_after(self.elapsed.saturating_sub(lane.base))
+                    .and_then(|position| position.to_f64())
+                    .unwrap_or(0.0)
+            },
+        )
     }
 
     /// Whether strokes are currently being scheduled.
@@ -423,15 +504,21 @@ impl Sequencer {
 
     /// Places every lane on its new clock after a swap of arrangement.
     ///
-    /// `old` is the arrangement that was replaced, whose lanes are still in place.
-    fn place_lanes(&mut self, old: &Arrangement) {
+    /// `old` is the arrangement that was replaced. The lane of a track is the
+    /// one of the track with the same name in it (`sources`), wherever that was.
+    fn place_lanes(&mut self, old: &Arrangement, sources: &Sources) {
         let (master, now) = (self.clock, self.elapsed);
-        let known = old.pattern().tracks.len();
+        let before = self.lanes;
         let mut fits = true;
         let tracks = self.arrangement.pattern().tracks.iter();
         for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
-            // Whether the slot held a track with its own tempo, if it held one.
-            let was_own = (index < known).then(|| old.own_tempo(index).is_some());
+            let source = sources.get(index).copied().flatten();
+            *lane = source
+                .and_then(|slot| before.get(slot))
+                .copied()
+                .unwrap_or_else(|| Lane::idle(master));
+            // Whether the track had its own tempo, if it was there.
+            let was_own = source.map(|slot| old.own_tempo(slot).is_some());
             match self.arrangement.own_tempo(index) {
                 None => {
                     // Rejoins the master beat; a stroke is carried over only
@@ -466,6 +553,8 @@ impl Sequencer {
     /// Starts a voice for every stroke that falls in a block of frames
     /// `[start, end)`, counted since playback began.
     fn schedule(&mut self, (start, end): (u64, u64)) {
+        #[cfg(test)]
+        let start_of_block = start;
         let tracks = self.arrangement.pattern().tracks.iter();
         for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
             let (start, end) = (
@@ -476,7 +565,12 @@ impl Sequencer {
                 let step = track.cell.step_at(lane.next_index);
                 if step.is_sounding() {
                     let offset = usize::try_from(frame.saturating_sub(start)).unwrap_or(0);
-                    start_voice(&mut self.voices, index, gain(step), offset);
+                    let stolen = start_voice(&mut self.voices, index, gain(step), offset);
+                    if let Some(stolen) = stolen {
+                        fade_out(&mut self.fading, stolen, self.fade_frames);
+                        #[cfg(test)]
+                        self.steals.push(start_of_block);
+                    }
                 }
                 lane.point_at(lane.next_index.checked_add(1));
             }
@@ -501,6 +595,10 @@ impl Sequencer {
                 let sound = sound_of(&self.arrangement, voice.track);
                 add_voice(voice, sound, out);
             }
+            for voice in self.fading.iter_mut().filter(|voice| voice.active) {
+                let sound = sound_of(&self.arrangement, voice.track);
+                add_fading_voice(voice, sound, out, self.fade_frames);
+            }
         } else {
             self.mix_through_strips(out);
         }
@@ -516,14 +614,25 @@ impl Sequencer {
                 bus.get_mut(..frames).unwrap_or_default().fill(0.0);
             }
         }
-        for voice in self.voices.iter_mut().filter(|voice| voice.active) {
-            let sound = sound_of(&self.arrangement, voice.track);
-            let is_direct = direct.get(voice.track).copied().unwrap_or(true);
-            let target = match self.buses.get_mut(voice.track) {
-                Some(bus) if !is_direct => bus.get_mut(..frames).unwrap_or_default(),
-                _ => &mut *out,
-            };
-            add_voice(voice, sound, target);
+        let fade_frames = self.fade_frames;
+        let pools = [
+            (&mut self.voices[..], 0),
+            (&mut self.fading[..], fade_frames),
+        ];
+        for (voices, fade_len) in pools {
+            for voice in voices.iter_mut().filter(|voice| voice.active) {
+                let sound = sound_of(&self.arrangement, voice.track);
+                let is_direct = direct.get(voice.track).copied().unwrap_or(true);
+                let target = match self.buses.get_mut(voice.track) {
+                    Some(bus) if !is_direct => bus.get_mut(..frames).unwrap_or_default(),
+                    _ => &mut *out,
+                };
+                if fade_len == 0 {
+                    add_voice(voice, sound, target);
+                } else {
+                    add_fading_voice(voice, sound, target, fade_len);
+                }
+            }
         }
         for ((strip, bus), direct) in self.strips.iter_mut().zip(&mut self.buses).zip(direct) {
             if !direct {
@@ -559,12 +668,31 @@ fn add_voice(voice: &mut Voice, sound: &[f32], target: &mut [f32]) {
     voice.active = voice.position < sound.len();
 }
 
-/// Starts a sound in a free voice, or cuts off the one that has played longest.
+/// Like [`add_voice`] for a sound that is fading out over `fade_len` frames:
+/// its volume falls in a straight line to nothing over the frames it has left.
+fn add_fading_voice(voice: &mut Voice, sound: &[f32], target: &mut [f32], fade_len: u16) {
+    let heard = sound.get(voice.position..).unwrap_or_default();
+    let audible = target.get_mut(voice.start..).unwrap_or_default();
+    let length = f32::from(fade_len);
+    let mut played = 0;
+    for (slot, sample) in audible.iter_mut().zip(heard) {
+        if voice.fade_left == 0 {
+            break;
+        }
+        *slot += sample * voice.gain * (f32::from(voice.fade_left) / length);
+        voice.fade_left -= 1;
+        played += 1;
+    }
+    voice.position += played;
+    voice.start = 0;
+    voice.active = voice.fade_left > 0 && voice.position < sound.len();
+}
+
+/// Starts a sound in a free voice, or takes over the one that has played longest.
 ///
-/// Stealing happens before the block is mixed, so a voice stolen within its
-/// own block loses that block's part of its tail. That is inaudible next to
-/// 32 sounds ringing at once.
-fn start_voice(voices: &mut [Voice], track: usize, gain: f32, start: usize) {
+/// Returns the sound that was taken over, if it was still ringing, so it can
+/// fade out instead of stopping with a click.
+fn start_voice(voices: &mut [Voice], track: usize, gain: f32, start: usize) -> Option<Voice> {
     let any_free = voices.iter().any(|voice| !voice.active);
     let slot = if any_free {
         voices.iter_mut().find(|voice| !voice.active)
@@ -574,13 +702,32 @@ fn start_voice(voices: &mut [Voice], track: usize, gain: f32, start: usize) {
     // A pool that is not empty always has a slot; a pool with none starts
     // the sound in a stand-in voice that is thrown away.
     let mut stand_in = Voice::IDLE;
-    *slot.unwrap_or(&mut stand_in) = Voice {
+    let slot = slot.unwrap_or(&mut stand_in);
+    // A sound that has not made a sound yet has nothing to fade.
+    let stolen = (slot.active && slot.position > 0).then_some(*slot);
+    *slot = Voice {
         active: true,
         track,
         position: 0,
         gain,
         start,
+        ..Voice::IDLE
     };
+    stolen
+}
+
+/// Lets a sound that lost its voice fade out in a spare slot, if there is one
+/// (otherwise it is cut off, as it would be without a fade).
+fn fade_out(fading: &mut [Voice], stolen: Voice, frames: u16) {
+    if frames == 0 {
+        return;
+    }
+    if let Some(slot) = fading.iter_mut().find(|voice| !voice.active) {
+        *slot = Voice {
+            fade_left: frames,
+            ..stolen
+        };
+    }
 }
 
 #[cfg(test)]
@@ -590,7 +737,7 @@ mod tests {
     use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Track};
 
     use super::*;
-    use crate::arrangement::Sound;
+    use crate::arrangement::{Sound, TrackId};
     use crate::eq::{EqSettings, Equalizer};
 
     type TestResult = Result<(), TestCaseError>;
@@ -1628,7 +1775,7 @@ mod tests {
                         let out = render(&mut sequencer, frames);
                         prop_assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
                         prop_assert!(sequencer.position_beats_f64().is_finite());
-                        prop_assert!(sequencer.elapsed_seconds_f64().is_finite());
+                        prop_assert!(sequencer.track_position_beats_f64(0).is_finite());
                     }
                 }
             }
@@ -1672,5 +1819,193 @@ mod tests {
             let actual: BTreeSet<usize> = frames_of(&out).into_iter().collect();
             prop_assert_eq!(actual, expected);
         }
+    }
+
+    /// The arrangement of tracks that each have a name, a text, and maybe an
+    /// own tempo, the way the app builds one for `master`.
+    fn named(
+        master: u16,
+        tracks: &[(u64, &str, Option<Tempo>)],
+    ) -> Result<Arrangement, TestCaseError> {
+        let master = Tempo::new(master)?;
+        let mut built = Vec::new();
+        for (_, text, own) in tracks {
+            let step = match own {
+                Some(own) => StepDuration::QUARTER
+                    .at_tempo(*own, master)
+                    .ok_or(TestCaseError::fail("overflow"))?,
+                None => StepDuration::QUARTER,
+            };
+            built.push(track(text, step)?);
+        }
+        let ids = tracks.iter().map(|(id, ..)| TrackId(*id)).collect();
+        let own = tracks.iter().map(|(.., own)| *own).collect();
+        Ok(impulse_arrangement(pattern(built))?
+            .with_track_ids(ids)
+            .with_own_tempo_tracks(master, own))
+    }
+
+    #[test]
+    fn removing_a_track_above_an_own_tempo_track_leaves_its_clock_alone() -> TestResult {
+        let own = Some(Tempo::new(60)?);
+        let mut sequencer = Sequencer::new(1_000, Tempo::new(120)?);
+        let before = named(120, &[(1, "x", None), (2, "x", None), (3, "X", own)])?;
+        let _ = sequencer.set_arrangement(before);
+        sequencer.play();
+        // 10.5 seconds in: the own-tempo track (60 bpm) has played 10 strokes
+        // and is at beat 10.5, while the master (120 bpm) is at beat 21.
+        let _ = render(&mut sequencer, 10_500);
+        assert!((sequencer.track_position_beats_f64(2) - 10.5).abs() < 1e-9);
+
+        // The second track is removed: the own-tempo track is now the second.
+        let after = named(120, &[(1, "x", None), (3, "X", own)])?;
+        let _ = sequencer.set_arrangement(after);
+        let (_, loud) = split_by_track(&render(&mut sequencer, 2_000));
+        assert_eq!(loud, [500, 1_500]);
+        assert!((sequencer.track_position_beats_f64(1) - 12.5).abs() < 1e-9);
+        Ok(())
+    }
+
+    #[test]
+    fn removing_a_track_leaves_the_strips_of_the_others_where_they_were() -> TestResult {
+        let long = sound(vec![0.1; 100_000]);
+        let tracks = |keep: &[usize], gains: &[f32]| -> Result<Arrangement, TestCaseError> {
+            let mut kept = Vec::new();
+            for _ in keep {
+                kept.push((track("X", StepDuration::QUARTER)?, Arc::clone(&long)));
+            }
+            let ids = keep.iter().map(|&index| TrackId(index as u64)).collect();
+            let strips = gains
+                .iter()
+                .map(|&gain| StripSettings::new(gain, EqSettings::FLAT))
+                .collect();
+            Ok(Arrangement::from_tracks(kept)?
+                .with_track_ids(ids)
+                .with_strips(strips))
+        };
+        let mut sequencer = Sequencer::new(1_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(tracks(&[1, 2, 3], &[1.0, 0.5, 0.25])?);
+        sequencer.play();
+        let _ = render(&mut sequencer, 100);
+
+        // Track 2 goes: track 3 moves up a place and must keep its own 0.25,
+        // with no slide from the 0.5 of the track that was there.
+        let _ = sequencer.set_arrangement(tracks(&[1, 3], &[1.0, 0.25])?);
+        let out = render(&mut sequencer, 300);
+        let first = out
+            .first()
+            .copied()
+            .ok_or(TestCaseError::fail("no output"))?;
+        assert!((first - 0.125).abs() < 1e-6, "{first}");
+        assert!(out.iter().all(|sample| sample.to_bits() == first.to_bits()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_track_starts_at_its_volume_and_the_others_are_not_disturbed() -> TestResult {
+        let long = sound(vec![0.1; 100_000]);
+        let both = |gains: &[f32], ids: &[u64]| -> Result<Arrangement, TestCaseError> {
+            let mut tracks = Vec::new();
+            for _ in ids {
+                tracks.push((track("X", StepDuration::QUARTER)?, Arc::clone(&long)));
+            }
+            let strips = gains
+                .iter()
+                .map(|&gain| StripSettings::new(gain, EqSettings::FLAT))
+                .collect();
+            Ok(Arrangement::from_tracks(tracks)?
+                .with_track_ids(ids.iter().map(|&id| TrackId(id)).collect())
+                .with_strips(strips))
+        };
+        let mut sequencer = Sequencer::new(1_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(both(&[0.5], &[1])?);
+        sequencer.play();
+        let _ = render(&mut sequencer, 10);
+        // A second track is added, and sounds at once at its 0.25.
+        let _ = sequencer.set_arrangement(both(&[0.5, 0.25], &[1, 2])?);
+        let out = render(&mut sequencer, 100);
+        // The new track's first stroke is on the next quarter, so only the old voice sounds.
+        assert!(out.iter().all(|sample| (sample - 0.05).abs() < 1e-6));
+        Ok(())
+    }
+
+    #[test]
+    fn the_position_of_a_track_follows_its_own_tempo() -> TestResult {
+        let own = Tempo::new(60)?;
+        let mut sequencer = Sequencer::new(1_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(named(120, &[(1, "x", None), (2, "X", Some(own))])?);
+        sequencer.play();
+        let _ = render(&mut sequencer, 1_000);
+        assert!((sequencer.track_position_beats_f64(0) - 2.0).abs() < 1e-9);
+        assert!((sequencer.track_position_beats_f64(1) - 1.0).abs() < 1e-9);
+
+        // The own tempo doubles: the position carries on from where it was.
+        let faster = Tempo::new(120)?;
+        let _ = sequencer.set_arrangement(named(120, &[(1, "x", None), (2, "X", Some(faster))])?);
+        assert!((sequencer.track_position_beats_f64(1) - 1.0).abs() < 1e-9);
+        let _ = render(&mut sequencer, 500);
+        assert!((sequencer.track_position_beats_f64(1) - 2.0).abs() < 1e-9);
+        // A track that does not exist is at the master position.
+        assert!(
+            (sequencer.track_position_beats_f64(MAX_TRACKS) - sequencer.position_beats_f64()).abs()
+                < 1e-9
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_fading_sound_falls_in_a_straight_line_and_then_ends() {
+        let mut voice = Voice {
+            active: true,
+            gain: 1.0,
+            fade_left: 4,
+            ..Voice::IDLE
+        };
+        let mut out = [0.0; 6];
+        add_fading_voice(&mut voice, &[1.0; 10], &mut out, 4);
+        assert_eq!(out, [1.0, 0.75, 0.5, 0.25, 0.0, 0.0]);
+        assert!(!voice.active);
+    }
+
+    /// Every sound a stolen voice leaves behind fades out over the next few
+    /// milliseconds, and nothing else changes: with the fade switched off (the
+    /// old way, which cut the sound off) the output is the same bit for bit
+    /// everywhere but in the first frames after each steal.
+    #[test]
+    fn stealing_a_voice_changes_nothing_but_the_fade() -> TestResult {
+        let long: Vec<f32> = (0..20_000_u16)
+            .map(|index| f32::from(index % 97) / 97.0 * 0.01)
+            .collect();
+        let tracks = vec![track("X", StepDuration::new(1, 64)?)?];
+        let render_with = |fade: Option<u16>| -> Result<(Vec<f32>, Vec<u64>, u16), TestCaseError> {
+            let mut sequencer = Sequencer::new(48_000, Tempo::new(400)?);
+            if let Some(frames) = fade {
+                sequencer.fade_frames = frames;
+            }
+            let _ = sequencer.set_arrangement(arrangement_of(pattern(tracks.clone()), &long)?);
+            sequencer.play();
+            let out = render(&mut sequencer, 12_000);
+            Ok((out, sequencer.steals.clone(), sequencer.fade_frames))
+        };
+        let (faded, steals, fade) = render_with(None)?;
+        let (cut, old_steals, _) = render_with(Some(0))?;
+        assert_eq!(fade, 144, "3 ms at 48 kHz");
+        assert_ne!(steals, Vec::<u64>::new());
+        assert_eq!(steals, old_steals);
+        let in_a_window = |frame: usize| {
+            steals.iter().any(|&steal| {
+                u64::try_from(frame)
+                    .is_ok_and(|frame| (steal..steal + u64::from(fade)).contains(&frame))
+            })
+        };
+        let mut differing = 0;
+        for (frame, (a, b)) in faded.iter().zip(&cut).enumerate() {
+            if a.to_bits() != b.to_bits() {
+                differing += 1;
+                prop_assert!(in_a_window(frame), "frame {frame} differs outside a fade");
+            }
+        }
+        assert!(differing > 0);
+        Ok(())
     }
 }

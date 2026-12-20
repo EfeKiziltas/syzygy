@@ -131,9 +131,10 @@ confirmed with Return.
 
 - **Play / Stop**: the button or the space bar (not while typing in a text
   field).
-- **Menu bar** (macOS): File has Open (⌘O), Save As (⇧⌘S), Export MIDI (⌘E)
-  and Export WAV (⇧⌘E); Window and Help are the usual ones, and Help
-  links to the project page. The buttons under the transport do the same.
+- **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
+  Export MIDI (⌘E), Export WAV (⇧⌘E) and Quit (⌘Q); Window and Help are the
+  usual ones, and Help links to the project page. The buttons under the
+  transport do the same.
 - **Steps**: left click cycles rest, stroke, accent and ghost. Right click
   clears a step. You can also type a cell such as `X.xx.` (`X` accent, `x`
   stroke, `g` ghost, `.` rest).
@@ -148,10 +149,22 @@ confirmed with Return.
   controls for the whole mix. Both are also applied to WAV export.
 - **Realignment**: the top bar shows after how many beats every track is back
   at its first step together.
-- **Open / Save as**: patterns are stored as readable JSON.
+- **Open / Save / Save as**: patterns are stored as readable JSON. Save
+  writes to the file the pattern came from or was last saved to, and asks for a
+  name the first time. The window title shows the file name and "(edited)"
+  while there are changes that are not saved. Opening a file or closing the
+  window then asks whether to save, discard or cancel. Quitting from the Dock
+  menu may skip that question. There is no undo.
+- **Sound files in a pattern**: a WAV file inside the pattern file's folder is
+  saved with a path relative to that folder, so the folder can be moved or
+  shared as a whole. Any other file is saved with its full path. A relative
+  path may not leave the folder with `..`.
 - **Export MIDI / WAV**: one realignment cycle, or 64 beats when the cycle is
   longer than 512 beats. MIDI has one track per limb on the General MIDI drum
-  channel.
+  channel. MIDI ignores the volume and equalizer settings; WAV applies them.
+  Exports run in the background, the status line says "Exporting…", and
+  the export buttons wait until it is done. Quitting during an export can
+  leave a partly written file.
 
 The window follows the system's light or dark theme.
 
@@ -168,8 +181,9 @@ A Cargo workspace of four crates. Dependencies point one way only.
 
 Two rules shape the code:
 
-- Musical time is exact (integers and fractions, never floats), so ratios
-  cannot drift.
+- Musical time is exact (integers and fractions) in the pattern and the
+  sequencer, so ratios cannot drift. Floats are used for the audio samples and
+  for what is drawn on screen, such as the playhead.
 - The audio callback never allocates, locks or does I/O.
 
 ## Resource use
@@ -186,8 +200,10 @@ The ranges are what repeated runs of the same build gave; the memory while
 playing is mostly graphics memory that macOS holds while frames are presented,
 and it varies from run to run.
 
-The window is only redrawn when something visible changes: while playing, at
-the next moment a playhead square or the beat readout moves on. Rendering one
+While nothing moves the window is not redrawn at all. While playing it is
+redrawn at the next moment a playhead square or the beat readout moves on, as
+far as the audio thread's position, which is read once per audio buffer, can
+tell. Without a sound output it looks for one once a second. Rendering one
 second of audio takes about 0.13 ms for 16 tracks, and about 2.2 ms when all
 16 tracks also use their volume and equalizer.
 

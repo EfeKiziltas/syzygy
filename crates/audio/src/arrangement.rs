@@ -23,6 +23,15 @@ pub type Sound = Arc<[f32]>;
 /// frames at 48 kHz, and at most 110 at 8 kHz.
 pub const MIN_STEP: Beats = Beats::new_raw(1, 1024);
 
+/// Names a track for as long as it exists.
+///
+/// The sequencer matches the tracks of a new [`Arrangement`] to the ones it
+/// replaces by this name, not by position, so removing a track above others
+/// does not hand its volume, equalizer or clock to the next one. An arrangement
+/// that carries no names uses each track's position as its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TrackId(pub u64);
+
 /// Why an [`Arrangement`] could not be built.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ArrangementError {
@@ -59,6 +68,8 @@ pub struct Arrangement {
     converted_for: Option<Tempo>,
     /// The volume and equalizer of each track, in track order (missing means neutral).
     strips: Vec<StripSettings>,
+    /// The name of each track, in track order (missing means its position).
+    ids: Vec<TrackId>,
 }
 
 impl Arrangement {
@@ -85,6 +96,7 @@ impl Arrangement {
             own_tempo: Vec::new(),
             converted_for: None,
             strips: Vec::new(),
+            ids: Vec::new(),
         })
     }
 
@@ -108,6 +120,7 @@ impl Arrangement {
             own_tempo: Vec::new(),
             converted_for: None,
             strips: Vec::new(),
+            ids: Vec::new(),
         })
     }
 
@@ -141,6 +154,17 @@ impl Arrangement {
         self
     }
 
+    /// Names the tracks, in track order.
+    ///
+    /// A track keeps its volume, equalizer and place in time across a new
+    /// arrangement when the new one gives it the same name. A track without
+    /// an entry is named by its position.
+    #[must_use]
+    pub fn with_track_ids(mut self, ids: Vec<TrackId>) -> Self {
+        self.ids = ids;
+        self
+    }
+
     /// The pattern.
     #[must_use]
     pub const fn pattern(&self) -> &Pattern {
@@ -159,6 +183,16 @@ impl Arrangement {
     pub(crate) fn own_tempo(&self, track: usize) -> Option<(Tempo, Tempo)> {
         let own = self.own_tempo.get(track).copied().flatten()?;
         Some((own, self.converted_for?))
+    }
+
+    /// The name of one track: the one given with
+    /// [`with_track_ids`](Self::with_track_ids), else its position.
+    #[must_use]
+    pub fn track_id(&self, track: usize) -> TrackId {
+        self.ids
+            .get(track)
+            .copied()
+            .unwrap_or_else(|| TrackId(u64::try_from(track).unwrap_or(u64::MAX)))
     }
 
     /// The volume and equalizer of one track; neutral if there is no such track.
@@ -196,6 +230,7 @@ impl fmt::Debug for Arrangement {
             .field("own_tempo", &self.own_tempo)
             .field("converted_for", &self.converted_for)
             .field("strips", &self.strips)
+            .field("ids", &self.ids)
             .finish()
     }
 }
@@ -336,6 +371,18 @@ mod tests {
         assert_eq!(mixed.strip(1), StripSettings::NEUTRAL);
         assert_eq!(mixed.strip(9), StripSettings::NEUTRAL);
         assert_ne!(mixed, plain);
+        Ok(())
+    }
+
+    #[test]
+    fn tracks_are_named_by_position_unless_given_a_name() -> Result<(), Box<dyn Error>> {
+        let plain = Arrangement::new(pattern(2)?, vec![sound(1.0), sound(1.0)])?;
+        assert_eq!(plain.track_id(1), TrackId(1));
+        let named = plain.clone().with_track_ids(vec![TrackId(7)]);
+        assert_eq!(named.track_id(0), TrackId(7));
+        // A track without an entry keeps the name of its position.
+        assert_eq!(named.track_id(1), TrackId(1));
+        assert_ne!(named, plain);
         Ok(())
     }
 
