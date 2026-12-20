@@ -4,7 +4,7 @@
 //! data, so it can be tested without opening a window.
 
 use drumapp_audio::MAX_TRACKS;
-use drumapp_engine::{Beats, Cell, Instrument, Pattern, Step, StepDuration, Track};
+use drumapp_engine::{Beats, Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
 
 /// The longest cell a track can have when it is resized with the buttons.
 pub const MAX_CELL_LEN: usize = 32;
@@ -94,6 +94,8 @@ pub struct TrackRow {
     pub notation: String,
     /// Why `notation` could not be understood, if it could not.
     pub notation_error: Option<String>,
+    /// This track's own tempo in beats per minute, or `None` to follow the master tempo.
+    pub own_bpm: Option<u16>,
 }
 
 impl TrackRow {
@@ -107,16 +109,36 @@ impl TrackRow {
             cell,
             step,
             notation_error: None,
+            own_bpm: None,
         })
     }
 
-    /// The engine track this row stands for.
+    /// How long one step lasts, in master beats.
+    ///
+    /// A track that follows the master tempo uses its plain step duration. A
+    /// track with its own tempo gets that duration converted to master beats.
+    /// If either tempo is out of range or the conversion overflows, this falls
+    /// back to the plain duration, so the music never breaks.
     #[must_use]
-    pub fn to_track(&self) -> Track {
+    pub fn effective_step(&self, master_bpm: u16) -> StepDuration {
+        let plain = self.step.duration();
+        let Some(own_bpm) = self.own_bpm else {
+            return plain;
+        };
+        let converted = match (Tempo::new(own_bpm), Tempo::new(master_bpm)) {
+            (Ok(own), Ok(master)) => plain.at_tempo(own, master),
+            _ => None,
+        };
+        converted.unwrap_or(plain)
+    }
+
+    /// The engine track this row stands for, under the master tempo `master_bpm`.
+    #[must_use]
+    pub fn to_track(&self, master_bpm: u16) -> Track {
         Track {
             instrument: self.instrument,
             cell: self.cell.clone(),
-            step: self.step.duration(),
+            step: self.effective_step(master_bpm),
         }
     }
 
@@ -169,10 +191,13 @@ impl Default for Model {
 
 impl Model {
     /// The pattern the engine and the audio player work with.
+    ///
+    /// Step durations are in master beats, so a track with its own tempo
+    /// depends on [`Model::bpm`] too.
     #[must_use]
     pub fn pattern(&self) -> Pattern {
         Pattern {
-            tracks: self.rows.iter().map(TrackRow::to_track).collect(),
+            tracks: self.rows.iter().map(|row| row.to_track(self.bpm)).collect(),
         }
     }
 
@@ -225,6 +250,14 @@ impl Model {
         let len = len.clamp(1, MAX_CELL_LEN);
         if let Some(row) = self.rows.get_mut(row) {
             row.edit_steps(|steps| steps.resize(len, Step::Rest));
+        }
+    }
+
+    /// Gives a track its own tempo (clamped to the supported range), or
+    /// `None` to make it follow the master tempo again.
+    pub fn set_own_bpm(&mut self, row: usize, own_bpm: Option<u16>) {
+        if let Some(row) = self.rows.get_mut(row) {
+            row.own_bpm = own_bpm.map(|bpm| bpm.clamp(Tempo::MIN_BPM, Tempo::MAX_BPM));
         }
     }
 
@@ -328,22 +361,23 @@ const fn vulgar_fraction(numer: u64, denom: u64) -> Option<char> {
 
 /// A step duration in beats as a float, for display only.
 #[must_use]
-pub fn step_beats(step: StepChoice) -> f64 {
-    let beats = step.duration().beats();
-    // Tuplet numbers are at most 32, so these conversions never saturate.
+pub fn step_beats(step: StepDuration) -> f64 {
+    let beats = step.beats();
+    // Step durations stay small, so these conversions never saturate in practice.
     let numer = u32::try_from(*beats.numer()).unwrap_or(u32::MAX);
     let denom = u32::try_from(*beats.denom()).unwrap_or(1).max(1);
     f64::from(numer) / f64::from(denom)
 }
 
-/// The index of the step that is sounding at `position_beats`.
+/// The index of the step that is sounding at `position_beats` master beats.
 ///
-/// This is for the playhead on screen, so floats are fine. Anything that is
+/// `master_bpm` is needed because a track with its own tempo has steps of a
+/// different length. This is for the playhead on screen, so floats are fine. Anything that is
 /// not a sensible position (NaN, negative, infinite) gives step 0.
 #[must_use]
-pub fn playhead_step(position_beats: f64, row: &TrackRow) -> usize {
+pub fn playhead_step(position_beats: f64, row: &TrackRow, master_bpm: u16) -> usize {
     let length = row.cell.len().get();
-    let steps = (position_beats / step_beats(row.step)).floor();
+    let steps = (position_beats / step_beats(row.effective_step(master_bpm))).floor();
     if !steps.is_finite() || steps < 0.0 {
         return 0;
     }
@@ -379,6 +413,7 @@ mod tests {
         assert_eq!(notations(&model), ["X...", "....X...", "X..", "X.xx."]);
         assert!(model.rows.iter().all(|r| r.step == StepChoice::Sixteenth));
         assert!(model.rows.iter().all(|r| r.notation_error.is_none()));
+        assert!(model.rows.iter().all(|r| r.own_bpm.is_none()));
     }
 
     #[test]
@@ -623,11 +658,85 @@ mod tests {
         let model = Model::default();
         let kick = row(&model, 0)?;
         // 1/16 steps: step 0 for the first quarter beat, then 1, 2, 3, then wrap.
-        assert_eq!(playhead_step(0.0, kick), 0);
-        assert_eq!(playhead_step(0.26, kick), 1);
-        assert_eq!(playhead_step(0.99, kick), 3);
-        assert_eq!(playhead_step(1.0, kick), 0);
-        assert_eq!(playhead_step(1.5, kick), 2);
+        assert_eq!(playhead_step(0.0, kick, 100), 0);
+        assert_eq!(playhead_step(0.26, kick, 100), 1);
+        assert_eq!(playhead_step(0.99, kick, 100), 3);
+        assert_eq!(playhead_step(1.0, kick, 100), 0);
+        assert_eq!(playhead_step(1.5, kick, 100), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn effective_step_follows_own_tempo() -> Result<(), Box<dyn Error>> {
+        let mut row = TrackRow::from_notation(Instrument::Kick, "X", StepChoice::Quarter)
+            .ok_or("row failed")?;
+        assert_eq!(row.effective_step(100), StepDuration::QUARTER);
+        row.own_bpm = Some(150);
+        // 150 against 100 is faster: a beat lasts 2/3 of a master beat.
+        assert_eq!(row.effective_step(100), StepDuration::new(2, 3)?);
+        // Out-of-range tempos fall back to the plain duration.
+        row.own_bpm = Some(5);
+        assert_eq!(row.effective_step(100), StepDuration::QUARTER);
+        row.own_bpm = Some(150);
+        assert_eq!(row.effective_step(1000), StepDuration::QUARTER);
+        Ok(())
+    }
+
+    #[test]
+    fn free_tempo_changes_the_realignment() {
+        let rows = (0..2)
+            .filter_map(|_| TrackRow::from_notation(Instrument::Kick, "X", StepChoice::Quarter))
+            .collect();
+        let mut model = Model { rows, bpm: 100 };
+        assert_eq!(
+            realignment_text(&model.pattern()),
+            "Realigns every 1 beat (¼ bar of 4/4)"
+        );
+        model.set_own_bpm(1, Some(150));
+        // Steps of 1 and 2/3 beats line up again every 2 beats.
+        assert_eq!(model.pattern().cycle(), Some(Beats::from_integer(2)));
+        assert_eq!(
+            realignment_text(&model.pattern()),
+            "Realigns every 2 beats (½ bar of 4/4)"
+        );
+    }
+
+    #[test]
+    fn set_own_bpm_clamps_and_clears() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.set_own_bpm(0, Some(1));
+        assert_eq!(row(&model, 0)?.own_bpm, Some(Tempo::MIN_BPM));
+        model.set_own_bpm(0, Some(9_000));
+        assert_eq!(row(&model, 0)?.own_bpm, Some(Tempo::MAX_BPM));
+        model.set_own_bpm(0, None);
+        assert_eq!(row(&model, 0)?.own_bpm, None);
+        let before = model.clone();
+        model.set_own_bpm(99, Some(120));
+        assert_eq!(model, before);
+        Ok(())
+    }
+
+    #[test]
+    fn master_tempo_changes_the_pattern_only_for_free_tracks() {
+        let mut model = Model::default();
+        let before = model.pattern();
+        model.bpm = 140;
+        assert_eq!(model.pattern(), before);
+
+        model.set_own_bpm(0, Some(133));
+        let before = model.pattern();
+        model.bpm = 100;
+        assert_ne!(model.pattern(), before);
+    }
+
+    #[test]
+    fn playhead_uses_the_effective_step() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.set_own_bpm(0, Some(200));
+        let kick = row(&model, 0)?;
+        // At 200 against 100 a 1/16 step is 1/8 master beat: step 1 starts at 0.125.
+        assert_eq!(playhead_step(0.13, kick, 100), 1);
+        assert_eq!(playhead_step(0.13, kick, 200), 0);
         Ok(())
     }
 
@@ -636,10 +745,10 @@ mod tests {
         let model = Model::default();
         let ride = row(&model, 3)?;
         for position in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -3.2, -0.0] {
-            assert_eq!(playhead_step(position, ride), 0);
+            assert_eq!(playhead_step(position, ride, 100), 0);
         }
-        assert!(playhead_step(1.0e300, ride) < ride.cell.len().get());
-        assert!(playhead_step(f64::MAX, ride) < ride.cell.len().get());
+        assert!(playhead_step(1.0e300, ride, 100) < ride.cell.len().get());
+        assert!(playhead_step(f64::MAX, ride, 100) < ride.cell.len().get());
         Ok(())
     }
 }

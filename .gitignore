@@ -1,2 +1,7 @@
 /target
 .DS_Store
+
+# Leftovers from egui_kittest snapshot comparisons.
+*.diff.png
+*.old.png
+*.new.png

@@ -170,6 +170,17 @@ mod tests {
     }
 
     #[test]
+    fn own_tempo_starts_from_the_master_tempo() -> Result<(), Box<dyn Error>> {
+        let mut harness = harness();
+        harness.get_by_label("Track 1 own tempo").click();
+        harness.run();
+        let kick = harness.state().model.rows.first().ok_or("no kick row")?;
+        assert_eq!(kick.own_bpm, Some(100));
+        harness.get_by_label("Track 1 own tempo BPM");
+        Ok(())
+    }
+
+    #[test]
     fn add_track_adds_a_row() {
         let mut harness = harness();
         harness.get_by_label("Add track").click();

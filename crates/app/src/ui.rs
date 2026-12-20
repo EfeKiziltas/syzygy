@@ -4,7 +4,7 @@
 //! cells go through [`Model`] methods, which keeps the rules in one place.
 
 use drumapp_audio::MAX_TRACKS;
-use drumapp_engine::{Instrument, Step};
+use drumapp_engine::{Instrument, Step, StepDuration};
 use eframe::egui::{
     self, Align2, Color32, ComboBox, DragValue, FontId, Role, ScrollArea, Sense, Stroke,
     StrokeKind, TextEdit, TextStyle, Visuals, WidgetInfo,
@@ -33,6 +33,8 @@ enum RowEdit {
     SetLength(usize),
     /// New text in the notation field.
     SetNotation(String),
+    /// A new own tempo, or `None` to follow the master tempo again.
+    SetOwnBpm(Option<u16>),
     /// The remove button.
     Remove,
 }
@@ -83,9 +85,10 @@ pub fn track_list(ui: &mut egui::Ui, model: &mut Model, position: Option<f64>) {
     egui::CentralPanel::default().show(ui, |ui| {
         ScrollArea::vertical().show(ui, |ui| {
             let mut pending = None;
+            let master_bpm = model.bpm;
             for (index, row) in model.rows.iter_mut().enumerate() {
-                let playhead = position.map(|beats| playhead_step(beats, row));
-                if let Some(edit) = row_ui(ui, index, row, playhead) {
+                let playhead = position.map(|beats| playhead_step(beats, row, master_bpm));
+                if let Some(edit) = row_ui(ui, index, row, master_bpm, playhead) {
                     pending = Some((index, edit));
                 }
             }
@@ -110,6 +113,7 @@ fn apply(model: &mut Model, row: usize, edit: RowEdit) {
         RowEdit::ClearStep(step) => model.clear_step(row, step),
         RowEdit::SetLength(length) => model.set_length(row, length),
         RowEdit::SetNotation(text) => model.set_notation(row, &text),
+        RowEdit::SetOwnBpm(own_bpm) => model.set_own_bpm(row, own_bpm),
         RowEdit::Remove => model.remove_row(row),
     }
 }
@@ -119,14 +123,19 @@ fn row_ui(
     ui: &mut egui::Ui,
     index: usize,
     row: &mut TrackRow,
+    master_bpm: u16,
     playhead: Option<usize>,
 ) -> Option<RowEdit> {
     let mut edit = None;
     ui.group(|ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        // Wraps onto a second line when the window is too narrow for every control.
+        ui.horizontal_wrapped(|ui| {
             instrument_picker(ui, index, row);
             step_picker(ui, index, row);
+            if let Some(tempo_edit) = own_tempo_controls(ui, index, row.own_bpm, master_bpm) {
+                edit = Some(tempo_edit);
+            }
             if let Some(length) = length_buttons(ui, row.cell.len().get()) {
                 edit = Some(RowEdit::SetLength(length));
             }
@@ -151,7 +160,7 @@ fn row_ui(
         if let Some(error) = &row.notation_error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
-        if let Some(step_edit) = step_grid(ui, index, row, playhead) {
+        if let Some(step_edit) = step_grid(ui, index, row, master_bpm, playhead) {
             edit = Some(step_edit);
         }
     });
@@ -204,6 +213,37 @@ fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
     }
 }
 
+/// The "Own tempo" checkbox and, when it is checked, the tempo control.
+///
+/// Returns a [`RowEdit::SetOwnBpm`] if the user changed something; it holds
+/// `None` when the track follows the master tempo again. Checking the box starts from the
+/// master tempo, so the track sounds unchanged until the number is dragged.
+fn own_tempo_controls(
+    ui: &mut egui::Ui,
+    index: usize,
+    own_bpm: Option<u16>,
+    master_bpm: u16,
+) -> Option<RowEdit> {
+    let mut change = None;
+    let mut enabled = own_bpm.is_some();
+    if ui
+        .checkbox(&mut enabled, "Own tempo")
+        .accessible_name(format!("Track {} own tempo", index + 1))
+        .changed()
+    {
+        change = Some(RowEdit::SetOwnBpm(enabled.then_some(master_bpm)));
+    }
+    if let Some(mut bpm) = own_bpm {
+        let response = ui
+            .add(DragValue::new(&mut bpm).range(BPM_RANGE).speed(0.5))
+            .accessible_name(format!("Track {} own tempo BPM", index + 1));
+        if response.changed() {
+            change = Some(RowEdit::SetOwnBpm(Some(bpm)));
+        }
+    }
+    change
+}
+
 /// The length with its minus and plus buttons; returns the new length if one was pressed.
 fn length_buttons(ui: &mut egui::Ui, length: usize) -> Option<usize> {
     let mut new_length = None;
@@ -230,10 +270,11 @@ fn step_grid(
     ui: &mut egui::Ui,
     index: usize,
     row: &TrackRow,
+    master_bpm: u16,
     playhead: Option<usize>,
 ) -> Option<RowEdit> {
     let mut edit = None;
-    let width = step_width(row.step);
+    let width = step_width(row.effective_step(master_bpm));
     ScrollArea::horizontal()
         .id_salt(("grid", index))
         .show(ui, |ui| {
@@ -310,8 +351,8 @@ fn step_fill(visuals: &Visuals, step: Step) -> Option<Color32> {
     }
 }
 
-/// The step square width in pixels: proportional to how long the step lasts.
-fn step_width(step: StepChoice) -> f32 {
+/// The step square width in pixels: proportional to how long the step lasts in master beats.
+fn step_width(step: StepDuration) -> f32 {
     // Step lengths are between 1/32 and 32 beats; narrower or wider than
     // this is clamped so a square never vanishes or fills the screen.
     let beats = step_beats(step).clamp(1.0 / 32.0, 32.0);

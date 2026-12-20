@@ -60,6 +60,20 @@ impl StepDuration {
     pub const fn beats(self) -> Beats {
         self.0
     }
+
+    /// This step's length in master beats, when it is played at its own tempo.
+    ///
+    /// A track that runs at `own` BPM while the master runs at `master` BPM
+    /// plays faster or slower than the master beats. Its step of `d` beats
+    /// lasts `d * master / own` master beats, an exact fraction. Returns
+    /// `None` if that does not fit in the fraction type.
+    #[must_use]
+    pub fn at_tempo(self, own: Tempo, master: Tempo) -> Option<Self> {
+        let numer = self.0.numer().checked_mul(u64::from(master.bpm()))?;
+        let denom = self.0.denom().checked_mul(u64::from(own.bpm()))?;
+        // Neither number is zero, so `Ratio::new` cannot divide by zero.
+        Some(Self(Ratio::new(numer, denom)))
+    }
 }
 
 /// A tempo in whole beats per minute.
@@ -140,6 +154,38 @@ mod tests {
         assert_eq!(StepDuration::EIGHTH.beats(), Beats::new(1, 2));
         assert_eq!(StepDuration::EIGHTH_TRIPLET.beats(), Beats::new(1, 3));
         assert_eq!(StepDuration::SIXTEENTH.beats(), Beats::new(1, 4));
+    }
+
+    #[test]
+    fn at_tempo_is_identity_for_equal_tempos() -> Result<(), TimeError> {
+        let tempo = Tempo::new(133)?;
+        assert_eq!(
+            StepDuration::EIGHTH_TRIPLET.at_tempo(tempo, tempo),
+            Some(StepDuration::EIGHTH_TRIPLET)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn at_tempo_scales_by_the_ratio() -> Result<(), TimeError> {
+        // Twice as fast as the master: half as many master beats.
+        assert_eq!(
+            StepDuration::SIXTEENTH.at_tempo(Tempo::new(120)?, Tempo::new(60)?),
+            Some(StepDuration::new(1, 8)?)
+        );
+        // Half as fast as the master: twice as many master beats.
+        assert_eq!(
+            StepDuration::SIXTEENTH.at_tempo(Tempo::new(60)?, Tempo::new(120)?),
+            Some(StepDuration::new(1, 2)?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn at_tempo_overflow_is_none() -> Result<(), TimeError> {
+        let huge = StepDuration::new(u64::MAX, 1)?;
+        assert_eq!(huge.at_tempo(Tempo::new(20)?, Tempo::new(400)?), None);
+        Ok(())
     }
 
     #[test]
@@ -227,6 +273,28 @@ mod tests {
             let scaled_frame = 2 * u128::from(frame) * u128::from(bpm) * u128::from(denom);
             let scaled_exact = 2 * u128::from(k) * u128::from(numer) * 60 * u128::from(rate);
             prop_assert!(scaled_frame.abs_diff(scaled_exact) <= u128::from(bpm) * u128::from(denom));
+        }
+
+        #[test]
+        fn at_tempo_lands_on_the_same_frame(
+            numer in 1u64..=8,
+            denom in 1u64..=16,
+            own_bpm in Tempo::MIN_BPM..=Tempo::MAX_BPM,
+            master_bpm in Tempo::MIN_BPM..=Tempo::MAX_BPM,
+            rate in sample_rate(),
+            k in 0u64..=10_000,
+        ) {
+            let own = Tempo::new(own_bpm)?;
+            let master = Tempo::new(master_bpm)?;
+            let step = StepDuration::new(numer, denom)?;
+            let scaled = step
+                .at_tempo(own, master)
+                .ok_or_else(|| TestCaseError::fail("duration overflow"))?;
+            let count = Beats::from_integer(k);
+            prop_assert_eq!(
+                frame_at(scaled.beats() * count, master, rate),
+                frame_at(step.beats() * count, own, rate)
+            );
         }
     }
 }
