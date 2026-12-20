@@ -1,0 +1,70 @@
+//! Benchmarks for the work the window does on every frame, apart from drawing.
+
+use std::hint::black_box;
+
+use criterion::{Criterion, criterion_group, criterion_main};
+use drumapp::model::{
+    Model, SoundChoice, playhead_step, realignment_text, seconds_until_visible_change,
+};
+use drumapp::sound_library::SoundLibrary;
+
+fn benches(criterion: &mut Criterion) {
+    let model = Model::default();
+
+    // Change detection builds the pattern before and after every frame.
+    criterion.bench_function("model_pattern", |bencher| {
+        bencher.iter(|| black_box(&model).pattern());
+    });
+    // The top bar's realignment sentence, which needs the pattern's cycle.
+    let pattern = model.pattern();
+    criterion.bench_function("realignment_text", |bencher| {
+        bencher.iter(|| realignment_text(black_box(&pattern)));
+    });
+    // The sound choices are cloned to notice a changed sound.
+    criterion.bench_function("sound_choices_clone", |bencher| {
+        bencher.iter(|| {
+            black_box(&model)
+                .rows
+                .iter()
+                .map(|row| row.sound.clone())
+                .collect::<Vec<SoundChoice>>()
+        });
+    });
+    // The whole comparison of an unchanged model, as the old frame did it.
+    criterion.bench_function("model_clone_and_compare", |bencher| {
+        bencher.iter(|| {
+            let before = black_box(&model).clone();
+            before == *black_box(&model)
+        });
+    });
+    // While playing: the playhead of every row and the time to the next draw.
+    criterion.bench_function("playhead_all_rows", |bencher| {
+        bencher.iter(|| {
+            model
+                .rows
+                .iter()
+                .map(|row| playhead_step(black_box(1.7), row, model.bpm))
+                .sum::<usize>()
+        });
+    });
+    criterion.bench_function("seconds_until_visible_change", |bencher| {
+        bencher.iter(|| seconds_until_visible_change(black_box(1.7), &model.rows, model.bpm));
+    });
+    // Looking up the sounds of every row, once they have been made.
+    let mut library = SoundLibrary::new();
+    for row in &model.rows {
+        let _ = library.sound_for(row, 48_000);
+    }
+    criterion.bench_function("sound_library_lookup_all_rows", |bencher| {
+        bencher.iter(|| {
+            model
+                .rows
+                .iter()
+                .filter_map(|row| library.sound_for(row, 48_000).ok())
+                .count()
+        });
+    });
+}
+
+criterion_group!(group, benches);
+criterion_main!(group);

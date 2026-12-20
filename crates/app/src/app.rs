@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use drumapp_audio::{Arrangement, AudioError, Player, Sound};
 use drumapp_engine::{Beats, Pattern, Tempo};
@@ -9,15 +10,27 @@ use drumapp_export::{ExportError, export_span, midi_bytes, wav_bytes};
 use eframe::egui;
 use rfd::FileDialog;
 
-use crate::model::{Model, SoundChoice, mixed_number, realignment_text, unit};
-use crate::sound_library::SoundLibrary;
 use crate::storage;
 use crate::ui::{self, FileAction, Status};
+use drumapp::model::{
+    Model, SoundChoice, mixed_number, realignment_text, seconds_until_visible_change, unit,
+};
+use drumapp::sound_library::SoundLibrary;
 
 /// The sample rate of exported WAV files, in frames per second.
 const EXPORT_SAMPLE_RATE: u32 = 48_000;
 /// The rate sounds are made at when there is no audio device, so the arrangement can still be built.
 const FALLBACK_SAMPLE_RATE: u32 = 48_000;
+/// The window is never drawn more often than this while playing: 60 frames a second.
+///
+/// Without a cap the window would redraw as fast as the machine allows
+/// whenever the display does not pace it (hidden, covered or on another screen).
+const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+/// The longest the window waits between draws while playing, in case the next change is unknown.
+const MAX_WAIT: Duration = Duration::from_millis(250);
+/// After Play or Stop is pressed, the window keeps looking for this long for the audio
+/// thread's answer, because it only picks the command up at its next buffer.
+const SETTLE_TIME: Duration = Duration::from_millis(250);
 
 /// The drumapp window.
 pub struct DrumApp {
@@ -37,6 +50,8 @@ pub struct DrumApp {
     eq_dirty: bool,
     /// The result of the last open, save or export, for the top bar.
     status: Option<Status>,
+    /// Until when the window keeps redrawing to see Play or Stop take effect.
+    settle_until: Option<Instant>,
 }
 
 impl DrumApp {
@@ -51,6 +66,7 @@ impl DrumApp {
             tempo_dirty: true,
             eq_dirty: true,
             status: None,
+            settle_until: None,
         }
     }
 
@@ -98,6 +114,7 @@ impl DrumApp {
 
         if top_bar.play_clicked || space_pressed {
             self.toggle_play();
+            self.settle_until = Some(Instant::now() + SETTLE_TIME);
         }
         if let Some(row) = wants_file {
             self.run_sound_dialog(row);
@@ -113,10 +130,48 @@ impl DrumApp {
         self.eq_dirty |= self.model.eq != eq_before;
         self.send_changes();
 
-        if playing {
-            // Keep drawing so the playhead moves.
-            ui.ctx().request_repaint();
+        self.schedule_repaint(ui.ctx(), playing, position);
+    }
+
+    /// Asks egui to draw the window again when it can look different, if ever.
+    fn schedule_repaint(&mut self, ctx: &egui::Context, playing: bool, position: Option<f64>) {
+        let settling = self
+            .settle_until
+            .is_some_and(|until| Instant::now() < until);
+        if !settling {
+            self.settle_until = None;
         }
+        if let Some(wait) = self.repaint_wait(playing, settling, position) {
+            ctx.request_repaint_after(wait);
+        }
+    }
+
+    /// How long until the window must be drawn again, or `None` if it can wait for input.
+    ///
+    /// While playing that is when a playhead square or the beat readout moves
+    /// on, but never sooner than [`FRAME_INTERVAL`] and never later than
+    /// [`MAX_WAIT`]. While `settling` after Play or Stop it is every frame
+    /// interval. Standing still, nothing is scheduled: input and file actions
+    /// wake the window by themselves.
+    fn repaint_wait(
+        &self,
+        playing: bool,
+        settling: bool,
+        position: Option<f64>,
+    ) -> Option<Duration> {
+        let wait = if playing {
+            position
+                .and_then(|beats| {
+                    seconds_until_visible_change(beats, &self.model.rows, self.model.bpm)
+                })
+                .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+                .unwrap_or(MAX_WAIT)
+        } else if settling {
+            FRAME_INTERVAL
+        } else {
+            return None;
+        };
+        Some(wait.clamp(FRAME_INTERVAL, MAX_WAIT))
     }
 
     /// Asks for a file with a native dialog and does what the button says.
@@ -767,6 +822,47 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn nothing_is_drawn_while_standing_still() {
+        let app = DrumApp::new(None, None);
+        assert_eq!(app.repaint_wait(false, false, None), None);
+    }
+
+    #[test]
+    fn playing_waits_for_the_next_visible_change() {
+        let app = DrumApp::new(None, None);
+        // Default pattern at 100 bpm: sixteenths of 150 ms.
+        assert_eq!(
+            app.repaint_wait(true, false, Some(0.0)),
+            Some(Duration::from_millis(150))
+        );
+    }
+
+    #[test]
+    fn playing_never_draws_faster_than_the_frame_interval() {
+        let app = DrumApp::new(None, None);
+        // A hair before a step: the wait would be microseconds, but is capped.
+        assert_eq!(
+            app.repaint_wait(true, false, Some(0.249_999)),
+            Some(FRAME_INTERVAL)
+        );
+        assert_eq!(
+            app.repaint_wait(false, true, None),
+            Some(FRAME_INTERVAL),
+            "settling after Play or Stop draws at the frame interval too"
+        );
+    }
+
+    #[test]
+    fn playing_without_a_known_position_still_polls() {
+        let app = DrumApp::new(None, None);
+        assert_eq!(app.repaint_wait(true, false, None), Some(MAX_WAIT));
+        assert_eq!(
+            app.repaint_wait(true, false, Some(f64::NAN)),
+            Some(MAX_WAIT)
+        );
+    }
+
     /// Presses Play against the real sound output and checks the UI follows.
     ///
     /// Ignored because it needs an audio device and makes a short sound: run
@@ -789,7 +885,7 @@ mod tests {
         harness.step();
         harness.step();
         harness.get_by_label("Stop");
-        harness.get_by_label_contains("Beat 2.");
+        harness.get_by_label_contains("Beat 2");
         let app = harness.state();
         assert!(app.audio_error.is_none());
         assert!(app.player.as_ref().is_some_and(Player::is_playing));

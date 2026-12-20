@@ -504,6 +504,35 @@ pub fn playhead_step(position_beats: f64, row: &TrackRow, master_bpm: u16) -> us
     float_to_index(steps.rem_euclid(length_f64), length)
 }
 
+/// How long until the playhead or the beat readout shows something new, in seconds.
+///
+/// The window only needs to be drawn again when this much time has passed, so
+/// the app asks for a repaint then instead of drawing as fast as it can. For
+/// display only, so floats are fine. Returns `None` when the position is not a
+/// sensible number or there is no track and no readout to wait for.
+#[must_use]
+pub fn seconds_until_visible_change(
+    position_beats: f64,
+    rows: &[TrackRow],
+    master_bpm: u16,
+) -> Option<f64> {
+    if !position_beats.is_finite() || position_beats < 0.0 || master_bpm == 0 {
+        return None;
+    }
+    // The playhead of a row moves on at every multiple of its step length;
+    // the beat readout, which shows whole beats, at every whole beat.
+    let step_lengths = rows
+        .iter()
+        .map(|row| step_beats(row.effective_step(master_bpm)));
+    let beats_left = step_lengths
+        .chain(std::iter::once(1.0))
+        .filter(|length| *length > 0.0)
+        .map(|length| ((position_beats / length).floor() + 1.0).mul_add(length, -position_beats))
+        .filter(|left| left.is_finite() && *left > 0.0)
+        .min_by(f64::total_cmp)?;
+    Some(beats_left * 60.0 / f64::from(master_bpm))
+}
+
 /// Turns a whole number in `0..length` into an index, staying below `length`.
 // The value is already floored, non-negative and below `length`, so neither
 // the truncation nor the sign change can lose anything.
@@ -978,5 +1007,69 @@ mod tests {
         assert_eq!(settings, EqSettings::new(-12.0, 0.0, 7.0));
         assert!(!settings.is_flat());
         assert!(!EqChoice::new(0, 1, 0).is_flat());
+    }
+
+    fn assert_seconds(actual: Option<f64>, expected: f64) -> Result<(), Box<dyn Error>> {
+        let actual = actual.ok_or("no change expected")?;
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_next_visible_change_is_the_next_sixteenth() -> Result<(), Box<dyn Error>> {
+        let model = Model::default();
+        // At 100 bpm a sixteenth is 0.25 beats: 0.15 s.
+        assert_seconds(seconds_until_visible_change(0.0, &model.rows, 100), 0.15)?;
+        // A tenth of a beat in, 0.15 beats are left: 0.09 s.
+        assert_seconds(seconds_until_visible_change(0.1, &model.rows, 100), 0.09)?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_next_visible_change_can_be_the_next_whole_beat() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.rows.truncate(1);
+        let row = model.rows.first_mut().ok_or("no row")?;
+        row.step = StepChoice::Tuplet {
+            strokes: 1,
+            beats: 8,
+        };
+        // Steps are 8 beats long, so the readout at beat 1 is next: 0.5 beats at 120 bpm.
+        assert_seconds(seconds_until_visible_change(0.5, &model.rows, 120), 0.25)?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_next_visible_change_follows_the_fastest_row() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        let row = model.rows.get_mut(1).ok_or("no second row")?;
+        row.step = StepChoice::Tuplet {
+            strokes: 32,
+            beats: 1,
+        };
+        // A step of 1/32 beat at 120 bpm is 1/64 s.
+        assert_seconds(
+            seconds_until_visible_change(0.0, &model.rows, 120),
+            1.0 / 64.0,
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_next_visible_change_waits_for_a_readout_without_tracks() -> Result<(), Box<dyn Error>> {
+        // No rows: only the beat readout can change. Half a beat at 60 bpm is half a second.
+        assert_seconds(seconds_until_visible_change(0.5, &[], 60), 0.5)
+    }
+
+    #[test]
+    fn the_next_visible_change_survives_nonsense() {
+        let model = Model::default();
+        for position in [f64::NAN, f64::INFINITY, -1.0] {
+            assert_eq!(
+                seconds_until_visible_change(position, &model.rows, 100),
+                None
+            );
+        }
+        assert_eq!(seconds_until_visible_change(0.0, &model.rows, 0), None);
     }
 }

@@ -1,15 +1,13 @@
 //! The drumapp desktop application.
 
 mod app;
-mod model;
-mod sound_library;
 mod storage;
 mod ui;
 
 use app::DrumApp;
+use drumapp::model::Model;
 use drumapp_audio::Player;
 use drumapp_engine::Tempo;
-use model::Model;
 
 /// Opens the sound output at `bpm`, describing any failure as text for the UI.
 fn open_player(bpm: u16) -> Result<Player, String> {

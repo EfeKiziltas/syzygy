@@ -283,11 +283,16 @@ impl Sequencer {
                 .sound(voice.track)
                 .map_or(&[][..], AsRef::as_ref);
             let heard = sound.get(voice.position..).unwrap_or_default();
-            let audible = out.iter_mut().skip(voice.start);
-            for (slot, sample) in audible.zip(heard) {
-                *slot += sample * voice.gain;
-                voice.position += 1;
+            let audible = out.get_mut(voice.start..).unwrap_or_default();
+            // Count first, add second: a loop whose body only touches the two
+            // slices (no counter to bump) is one the compiler turns into SIMD
+            // code, whatever the build profile inlines around it.
+            let played = audible.len().min(heard.len());
+            let gain = voice.gain;
+            for (slot, sample) in audible.iter_mut().zip(heard) {
+                *slot += sample * gain;
             }
+            voice.position += played;
             voice.start = 0;
             voice.active = voice.position < sound.len();
         }

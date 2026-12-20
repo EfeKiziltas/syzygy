@@ -10,7 +10,7 @@ use eframe::egui::{
     StrokeKind, TextEdit, TextStyle, Visuals, WidgetInfo,
 };
 
-use crate::model::{
+use drumapp::model::{
     EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, TrackRow, playhead_step, step_beats,
 };
 
@@ -100,8 +100,9 @@ pub fn top_bar(
                     ui.add(DragValue::new(bpm).range(BPM_RANGE).speed(0.5))
                         .accessible_name("Tempo in beats per minute");
                     if let Some(position) = beat {
-                        // Musicians count from beat 1.
-                        ui.label(format!("Beat {:.1}", position + 1.0));
+                        // Musicians count from beat 1. Whole beats only: a readout that
+                        // changed every tenth would force ten redraws per beat.
+                        ui.label(format!("Beat {:.0}", position.floor() + 1.0));
                     }
                     ui.separator();
                     ui.label(realignment);

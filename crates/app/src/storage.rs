@@ -35,7 +35,7 @@ use drumapp_engine::{Cell, Instrument, Tempo};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::model::{EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, TrackRow};
+use drumapp::model::{EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, TrackRow};
 
 /// The only file format version this app can read and write.
 const FORMAT_VERSION: u32 = 1;

@@ -37,6 +37,7 @@ pub struct SoundLibrary {
 
 impl SoundLibrary {
     /// An empty library.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
