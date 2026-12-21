@@ -2,6 +2,7 @@
 //! `cargo test` skips them, and this file is left out of the coverage
 //! measurement (see `COVERAGE.md`).
 
+use std::error::Error;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -348,4 +349,22 @@ fn snapshot_of_the_overview_of_a_pattern_that_is_too_long() {
         app.model.set_length(row, length);
     }
     snapshot_of_the_overview_of(app, "overview_too_long");
+}
+
+/// A snare in "3 over 4" against a kick in quarters: 28 beats in two lines of
+/// 14, and a snare step that crosses the end of the first line. Its first
+/// piece runs on to the edge with a square end, and its rest in the second
+/// line is a thin bar, so it is not taken for a stroke of its own.
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_the_overview_of_a_step_cut_at_the_end_of_a_line() -> Result<(), Box<dyn Error>> {
+    let mut app = silent();
+    app.model = super::ui_tests::model_from(super::ui_tests::THREE_OVER_FOUR)?;
+    snapshot_of(
+        app,
+        egui::Theme::Dark,
+        egui::vec2(1000.0, 960.0),
+        "overview_three_over_four",
+    );
+    Ok(())
 }

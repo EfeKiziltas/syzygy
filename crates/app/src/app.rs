@@ -965,7 +965,10 @@ impl DrumApp {
             mixed_number(overview.cycle()),
             unit(overview.cycle(), "beat"),
         );
-        let style = theme::overview_file_style(&instruments, self.file_stem(), subtitle);
+        let audible: Vec<bool> = (0..instruments.len())
+            .map(|lane| self.model.is_audible(lane))
+            .collect();
+        let style = theme::overview_file_style(&instruments, &audible, self.file_stem(), subtitle);
         self.start_export(ctx, path, None, move |out| {
             write_overview_svg(out, &sheet, &style)
         });
@@ -1821,6 +1824,218 @@ mod tests {
             .and_then(|y| y.parse().ok())
             .ok_or("no y")?;
         assert!(y > 54.0, "{y}");
+        Ok(())
+    }
+
+    /// The SVG of `model` as the export writes it, on a page `width` wide.
+    fn overview_svg(
+        model: &Model,
+        width: f32,
+        words: (&str, &str),
+    ) -> Result<String, Box<dyn Error>> {
+        let state = OverviewState::of(model);
+        let overview = state.overview().ok_or("no overview")?;
+        let sheet = overview_sheet(overview, width, HEADER_HEIGHT);
+        let instruments: Vec<_> = overview
+            .lanes()
+            .iter()
+            .map(|lane| lane.instrument)
+            .collect();
+        let audible: Vec<bool> = (0..instruments.len())
+            .map(|lane| model.is_audible(lane))
+            .collect();
+        let style = theme::overview_file_style(
+            &instruments,
+            &audible,
+            words.0.to_owned(),
+            words.1.to_owned(),
+        );
+        let mut bytes = Vec::new();
+        write_overview_svg(&mut bytes, &sheet, &style)?;
+        Ok(String::from_utf8(bytes)?)
+    }
+
+    /// The hex colour of `instrument` in the file.
+    fn file_colour(instrument: Instrument) -> String {
+        let colour = theme::instrument_accent(instrument, egui::Theme::Light);
+        format!("#{:02x}{:02x}{:02x}", colour.r(), colour.g(), colour.b())
+    }
+
+    /// Where an attack box of the file starts, as (x, y): a rounded box has
+    /// them as attributes, and a box that runs on to the next line is a path
+    /// that starts one corner in.
+    fn attack_start(node: &roxmltree::Node) -> Option<(f32, f32)> {
+        if node.has_tag_name("rect") {
+            return Some((
+                node.attribute("x")?.parse().ok()?,
+                node.attribute("y")?.parse().ok()?,
+            ));
+        }
+        let mut start = node.attribute("d")?.strip_prefix('M')?.split(' ');
+        let corner: f32 = start.next()?.parse().ok()?;
+        let y: f32 = start.next()?.parse().ok()?;
+        Some((corner - syzygy_export::look::STEP_RADIUS, y))
+    }
+
+    /// The attack boxes of the file drawn in `colour`: boxes as tall as a lane, rounded or run on.
+    fn file_attacks<'a>(
+        document: &'a roxmltree::Document<'_>,
+        colour: &str,
+    ) -> Vec<roxmltree::Node<'a, 'a>> {
+        document
+            .descendants()
+            .filter(|node| node.attribute("fill") == Some(colour))
+            .filter(|node| {
+                let box_of_a_lane =
+                    node.attribute("height") == Some("20") && node.attribute("rx") == Some("3");
+                (node.has_tag_name("rect") && box_of_a_lane) || node.has_tag_name("path")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_step_cut_at_the_end_of_a_line_is_one_attack_and_a_tail_in_the_file()
+    -> Result<(), Box<dyn Error>> {
+        let model = ui_tests::model_from(ui_tests::THREE_OVER_FOUR)?;
+        let (snare, kick) = (
+            file_colour(Instrument::Snare),
+            file_colour(Instrument::Kick),
+        );
+        for (width, cut) in [(1000.0, 1), (700.0, 1), (1500.0, 0)] {
+            let text = overview_svg(&model, width, ("T", "S"))?;
+            let document = roxmltree::Document::parse(&text)?;
+            // 21 snare strokes and 28 of the kick, however the lines cut them.
+            assert_eq!(file_attacks(&document, &snare).len(), 21, "{width}");
+            assert_eq!(file_attacks(&document, &kick).len(), 28, "{width}");
+            // The part of a cut step in the next line is a bar with no corners, a third as tall.
+            let tails: Vec<_> = document
+                .descendants()
+                .filter(|node| node.has_tag_name("rect") && node.attribute("rx") == Some("0"))
+                .collect();
+            assert_eq!(tails.len(), cut, "{width}");
+            for tail in &tails {
+                assert_eq!(tail.attribute("fill"), Some(snare.as_str()));
+                assert_eq!(tail.attribute("height"), Some("6.67"));
+            }
+            // Where it is cut the box runs on to the edge of its line.
+            let runs_on = document
+                .descendants()
+                .filter(|node| node.has_tag_name("path"))
+                .count();
+            assert_eq!(runs_on, cut, "{width}");
+            let bands = document
+                .descendants()
+                .filter(|node| node.attribute("rx") == Some("5"))
+                .count();
+            assert_eq!(bands, 7, "{width}");
+            // In the last beat only the kick has an attack box.
+            let beat_lines: Vec<f32> = document
+                .descendants()
+                .filter(|node| {
+                    node.has_tag_name("line") && node.attribute("stroke-opacity") == Some("0.18")
+                })
+                .filter_map(|node| node.attribute("x1")?.parse().ok())
+                .collect();
+            let last = *beat_lines.last().ok_or("no beat line")?;
+            let top: f32 = document
+                .descendants()
+                .filter(|node| {
+                    node.has_tag_name("line") && node.attribute("stroke-opacity") == Some("0.18")
+                })
+                .filter_map(|node| node.attribute("y1")?.parse().ok())
+                .fold(0.0, f32::max);
+            let late = |colour: &str| {
+                file_attacks(&document, colour)
+                    .iter()
+                    .filter_map(attack_start)
+                    .filter(|(x, y)| *x >= last - 0.5 && *y > top)
+                    .count()
+            };
+            assert_eq!((late(&snare), late(&kick)), (0, 1), "{width}");
+        }
+        // The file the export writes is this one.
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("overview.svg");
+        let (mut app, host) = quiet_with_host();
+        app.model = model.clone();
+        export(&mut app, &host, MenuAction::ExportOverview, &path);
+        let written = std::fs::read_to_string(&path)?;
+        let words = ("Untitled", "100 bpm, realigns every 28 beats");
+        let expected = overview_svg(&model, OVERVIEW_FILE_WIDTH, words)?;
+        assert_eq!(written, expected);
+        assert!(written.contains("<path "));
+        Ok(())
+    }
+
+    /// The labels of the lanes the file draws fainter, and the file with strengths taken out.
+    fn dimmed_in_file(text: &str) -> Result<(Vec<String>, Vec<String>), Box<dyn Error>> {
+        let document = roxmltree::Document::parse(text)?;
+        let dimmed = document
+            .descendants()
+            .filter(|node| node.has_tag_name("text") && node.attribute("font-size") == Some("11"))
+            .filter(|node| node.attribute("fill-opacity").is_some())
+            .filter_map(|node| node.text().map(str::to_owned))
+            .collect();
+        let shapes = document
+            .descendants()
+            .filter(roxmltree::Node::is_element)
+            .map(|node| {
+                let attributes: Vec<String> = node
+                    .attributes()
+                    .filter(|attribute| !attribute.name().ends_with("-opacity"))
+                    .map(|attribute| format!("{}={}", attribute.name(), attribute.value()))
+                    .collect();
+                format!("{} {attributes:?}", node.tag_name().name())
+            })
+            .collect();
+        Ok((dimmed, shapes))
+    }
+
+    #[test]
+    fn the_file_dims_the_lanes_that_are_not_heard_like_the_panel() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut files = Vec::new();
+        // All on, the snare muted, only the kick soloed.
+        for (name, edit) in [
+            ("on.svg", &(|_: &mut Model| {}) as &dyn Fn(&mut Model)),
+            ("muted.svg", &|model: &mut Model| {
+                for row in model.rows.iter_mut().take(1) {
+                    row.muted = true;
+                }
+            }),
+            ("solo.svg", &|model: &mut Model| {
+                for row in model.rows.iter_mut().skip(1).take(1) {
+                    row.solo = true;
+                }
+            }),
+        ] {
+            let path = directory.path().join(name);
+            let (mut app, host) = quiet_with_host();
+            app.model = ui_tests::model_from(ui_tests::COMBINED)?;
+            edit(&mut app.model);
+            export(&mut app, &host, MenuAction::ExportOverview, &path);
+            files.push(std::fs::read_to_string(&path)?);
+        }
+        // Three different files.
+        let distinct: std::collections::BTreeSet<&String> = files.iter().collect();
+        assert_eq!(distinct.len(), 3);
+        let reports: Vec<(Vec<String>, Vec<String>)> = files
+            .iter()
+            // A file that does not parse reports nothing, and the checks below fail.
+            .map(|text| dimmed_in_file(text).unwrap_or_default())
+            .collect();
+        let dimmed: Vec<Vec<String>> = reports.iter().map(|report| report.0.clone()).collect();
+        assert_eq!(
+            dimmed,
+            [vec![], vec!["1 Snare"], vec!["1 Snare", "3 Hi-hat"]]
+        );
+        // Everything is where it was, and the same meetings are marked.
+        assert!(
+            reports
+                .iter()
+                .zip(reports.iter().skip(1))
+                .all(|(a, b)| a.1 == b.1)
+        );
         Ok(())
     }
 

@@ -180,12 +180,17 @@ confirmed with Return.
   marks every place where that track's cell starts over, and a line in the
   accent colour marks the end of the cycle, where everything realigns. A
   ruler counts the beats, and long cycles wrap into lines that each start on
-  a beat. A step that crosses the end of a line is cut there. While playing,
-  a playhead moves across it, in step with what you hear. Tracks that are
-  muted or not soloed are dimmed. Click its heading to fold it away. "Export
-  overview…" writes the same picture as an SVG file, with the file name
-  (without its extension) as its title and the tempo and cycle length under
-  it. Limits: the overview is not shown while any track has its own tempo
+  a beat, as few and as even as the width allows (28 beats are two lines of
+  14, not 27 and 1). A step that crosses the end of a line is cut there: the
+  first piece runs on to the edge with a square end, and the rest, in the next
+  line, is a thin bar, so only the box with rounded corners is a stroke to
+  play. While playing, a playhead moves across it, in step with what you
+  hear. Tracks that are muted or not soloed are dimmed (their boxes, their
+  names and the rings round their boxes; the bands of meetings stay). Click
+  its heading to fold it away. "Export overview…" writes the same picture as
+  an SVG file on a page of fixed width, dimmed in the same way for the mute
+  and solo settings at the moment of the export, with the file name (without
+  its extension) as its title and the tempo and cycle length under it. Limits: the overview is not shown while any track has its own tempo
   (the tracks then do not share one beat), nor when one cycle holds more than
   20,000 steps (all tracks together) or lasts longer than 2,000 beats, so a
   few very long steps cannot make an enormous picture either; the panel says

@@ -374,14 +374,12 @@ pub fn restart_mark(theme: Theme) -> Color32 {
     palette(theme).text_muted.gamma_multiply(0.8)
 }
 
-/// How much of its colour a track that is not heard keeps in the overview.
-pub const INAUDIBLE_STRENGTH: f32 = 0.35;
-
 /// The colours and words of the overview file: a light page, the light
 /// theme's colour for each of `instruments` (one per lane) and its meeting colour.
 #[must_use]
 pub fn overview_file_style(
     instruments: &[Instrument],
+    audible: &[bool],
     title: String,
     subtitle: String,
 ) -> SheetStyle {
@@ -395,6 +393,7 @@ pub fn overview_file_style(
         background: Colour::rgb(255, 255, 255),
         text: colour(light.text),
         highlight: colour(meeting_mark(Theme::Light)),
+        audible: audible.to_vec(),
         title,
         subtitle,
     }
@@ -646,6 +645,7 @@ mod tests {
     fn the_overview_file_uses_the_light_colours_of_each_lane() {
         let style = overview_file_style(
             &[Instrument::Snare, Instrument::Kick],
+            &[true, false],
             "Groove".to_owned(),
             "100 bpm".to_owned(),
         );
@@ -655,6 +655,7 @@ mod tests {
             Some(&Colour::rgb(accent.r(), accent.g(), accent.b()))
         );
         assert_eq!(style.lanes.len(), 2);
+        assert_eq!(style.audible, vec![true, false]);
         assert_eq!(
             (style.title.as_str(), style.subtitle.as_str()),
             ("Groove", "100 bpm")
