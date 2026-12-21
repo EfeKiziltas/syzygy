@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc bf46d1a0884f0cbd0f7294c51bb31e31fa5830dac0a44e5b059120f9032241e9 # shrinks to specs = [([Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest], 0), ([Rest, Rest, Rest, Rest, Rest, Rest, Rest], 0), ([Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest], 0), ([Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest], 2)]
+cc f5bdfbb37920d8d8d1287a151d63eaa94928a968c089e1ddc79e2865d7f84326 # shrinks to specs = [([Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest], 0), ([Rest, Rest, Rest, Rest, Rest], 2), ([Rest, Rest, Rest, Rest, Rest, Rest, Rest], 0), ([Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest], 1)]
+cc ba1dabf21a3ee04715d50d344ccc423aa3189048b8cadef86c65713dca9252bf # shrinks to specs = [([Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest], 3), ([Rest, Rest, Rest, Rest, Rest], 0), ([Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest], 4), ([Rest], 3)]
