@@ -716,11 +716,27 @@ impl DrumApp {
             Answer::Cancel => {}
             Answer::Discard => self.carry_on(then, ctx),
             Answer::Save => {
-                if self.save(ctx) && !self.is_edited() {
+                if !self.save(ctx) {
+                    return;
+                }
+                // Invalid text is not in the file, so going on would lose it.
+                if self.is_edited() {
+                    self.hold_back(then);
+                } else {
                     self.carry_on(then, ctx);
                 }
             }
         }
+    }
+
+    /// Adds to the status of a save that left invalid text out why `then` did not follow.
+    fn hold_back(&mut self, then: Then) {
+        let why = match then {
+            Then::Open => "Not opening another pattern: correct or discard that text",
+            Then::Quit => "Not closing: correct or discard that text",
+        };
+        let saved = self.status.take().map(|status| status.text);
+        self.set_status(Ok(format!("{}. {why}", saved.unwrap_or_default())));
     }
 
     /// Keeps a close request from closing a window with unsaved changes: the
@@ -2421,7 +2437,7 @@ mod tests {
         assert!(app.transport.is_none());
     }
 
-    fn save_invalid_draft_before(then: Then) -> Result<(), Box<dyn Error>> {
+    fn save_invalid_draft_before(then: Then, status: &str) -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("practice.json");
         let (mut app, host) = quiet_with_host();
@@ -2434,21 +2450,31 @@ mod tests {
         app.answer(Answer::Save, &ctx);
 
         assert_eq!(app.window, Window::Open);
+        assert_eq!(app.confirm, None);
         assert_eq!(host.borrow().asked, []);
         assert_eq!(app.model.rows[0].notation, "Xx?");
         assert!(app.is_edited());
+        assert_eq!(status_text(&app)?, status);
         assert_eq!(storage::load(&path)?.rows[0].notation, "X...");
         Ok(())
     }
 
     #[test]
     fn saving_an_invalid_draft_does_not_quit() -> Result<(), Box<dyn Error>> {
-        save_invalid_draft_before(Then::Quit)
+        save_invalid_draft_before(
+            Then::Quit,
+            "Saved practice.json, without the invalid text in track 1. \
+             Not closing: correct or discard that text",
+        )
     }
 
     #[test]
     fn saving_an_invalid_draft_does_not_open_another_file() -> Result<(), Box<dyn Error>> {
-        save_invalid_draft_before(Then::Open)
+        save_invalid_draft_before(
+            Then::Open,
+            "Saved practice.json, without the invalid text in track 1. \
+             Not opening another pattern: correct or discard that text",
+        )
     }
 
     #[test]
