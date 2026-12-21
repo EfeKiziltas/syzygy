@@ -154,26 +154,59 @@ pub mod look {
     }
 }
 
+/// Which part of a step a [`Role::Step`] shape is. A step that crosses the
+/// end of a line is cut there, into one piece for each line it lies in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Piece {
+    /// The whole step: it lies in one line.
+    Whole,
+    /// The first piece of a step that goes on in the next line. It reaches
+    /// the right edge of its line with no gap, and has no rounded corners there.
+    First,
+    /// A piece between the first and the last: it continues a step from the
+    /// line before and goes on in the next.
+    Middle,
+    /// The last piece of a step that began in a line before.
+    Last,
+}
+
+impl Piece {
+    /// The piece that does or does not continue a step from the line before
+    /// (`continued`), and does or does not go on in the next line (`runs_on`).
+    const fn new(continued: bool, runs_on: bool) -> Self {
+        match (continued, runs_on) {
+            (false, false) => Self::Whole,
+            (false, true) => Self::First,
+            (true, true) => Self::Middle,
+            (true, false) => Self::Last,
+        }
+    }
+
+    /// Whether this piece continues a step from the line before. Such a piece
+    /// is not a stroke, so it is drawn as a tail: a thin bar (see
+    /// [`look::TAIL_HEIGHT_SHARE`]), fainter and with no corners.
+    #[must_use]
+    pub const fn is_tail(self) -> bool {
+        matches!(self, Self::Middle | Self::Last)
+    }
+}
+
 /// What a [`Shape`] stands for. The role says what to draw, not in which colour.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Role {
     /// One step (or, where a step crosses the end of a line, one piece of it)
     /// of a lane. The rectangle is as wide as the step lasts, less a small gap.
     ///
-    /// A piece that is `continued` is not a stroke: it is drawn as a thin
-    /// tail (see [`look::TAIL_HEIGHT_SHARE`]), and its rectangle is that
-    /// short. Only the first piece of a step is an attack with a full box, a
-    /// ring or a band.
+    /// A piece that is a tail (see [`Piece::is_tail`]) is not a stroke, and
+    /// its rectangle is as short as a tail is drawn. Only the first piece of
+    /// a step is an attack with a full box, a ring or a band.
     Step {
         /// The lane, counted from 0 in track order.
         lane: usize,
         /// The strength of the step; [`Step::Rest`] for a rest.
         kind: Step,
-        /// This piece continues a step from the end of the line before.
-        continued: bool,
-        /// The step goes on in the next line: this piece reaches the right
-        /// edge of the line with no gap, and has no rounded corners there.
-        runs_on: bool,
+        /// Which part of the step this is.
+        piece: Piece,
     },
     /// The track's cell starts over here: a short tick that stands a little
     /// above its own lane. The rectangle has no width.
@@ -427,9 +460,9 @@ impl SheetStyle {
 /// width exactly (a cycle that fits on one line fills it too), by at most
 /// four times, so a short cycle is not spread absurdly. The last line, if
 /// shorter, keeps the same scale. A step that crosses the end of a line is
-/// cut there: each piece lies in its own line, the first runs on to the edge
-/// of its line, and the later ones are marked as continued and drawn as thin
-/// tails, so that only the first looks like a stroke.
+/// cut there: each piece lies in its own line and says which [`Piece`] it
+/// is, the first runs on to the edge of its line, and the later ones are
+/// drawn as thin tails, so that only the first looks like a stroke.
 ///
 /// Every position is worked out from the exact time of the step, so two
 /// strokes at the same time are at the same `x`, to the last bit.
@@ -695,9 +728,10 @@ impl Builder<'_> {
         }
         let mut current = first;
         loop {
-            let mut rect = self.piece(lane, current, step.start, finish);
-            let continued = current > first;
-            if continued {
+            let mut rect = self.piece_rect(lane, current, step.start, finish);
+            let runs_on = finish > self.line_start(current + 1);
+            let piece = Piece::new(current > first, runs_on);
+            if piece.is_tail() {
                 let height = LANE_HEIGHT * look::TAIL_HEIGHT_SHARE;
                 rect.y += (LANE_HEIGHT - height) / 2.0;
                 rect.height = height;
@@ -705,11 +739,10 @@ impl Builder<'_> {
             let role = Role::Step {
                 lane,
                 kind: step.kind,
-                continued,
-                runs_on: finish > self.line_start(current + 1),
+                piece,
             };
             self.add(current, Layer::Steps, role, rect);
-            if finish <= self.line_start(current + 1) {
+            if !runs_on {
                 break;
             }
             current += 1;
@@ -718,7 +751,7 @@ impl Builder<'_> {
 
     /// The box of the part of a step, from `start` to `finish`, that lies in
     /// line `number`. Where the step goes on in the next line it has no gap at its right.
-    fn piece(&self, lane: usize, number: usize, start: Beats, finish: Beats) -> Rect {
+    fn piece_rect(&self, lane: usize, number: usize, start: Beats, finish: Beats) -> Rect {
         let begin = start.max(self.line_start(number));
         let end = finish.min(self.line_start(number + 1));
         let full = narrow(ratio_to_f64(end) - ratio_to_f64(begin)) * self.beat_width;
@@ -745,7 +778,7 @@ impl Builder<'_> {
                 let step = steps.get(steps.partition_point(|step| step.start < meeting.time))?;
                 Some((
                     lane,
-                    self.piece(lane, number, step.start, step.start + step.duration),
+                    self.piece_rect(lane, number, step.start, step.start + step.duration),
                 ))
             })
             .collect()
@@ -823,12 +856,7 @@ fn write_shape<W: Write>(
         )
     };
     match &shape.role {
-        Role::Step {
-            lane,
-            kind,
-            continued,
-            runs_on,
-        } => write_step(w, shape, style, (*lane, *kind), (*continued, *runs_on)),
+        Role::Step { lane, kind, piece } => write_step(w, shape, style, *lane, *kind, *piece),
         Role::Restart { .. } => vertical(w, text, look::RESTART_WIDTH, 0.55),
         Role::BeatLine => vertical(w, text, look::GRID_WIDTH, 0.18),
         Role::CycleEnd => vertical(w, text, look::CYCLE_END_WIDTH, 0.9),
@@ -880,8 +908,9 @@ fn write_step<W: Write>(
     w: &mut W,
     shape: &Shape,
     style: &SheetStyle,
-    (lane, kind): (usize, Step),
-    (continued, runs_on): (bool, bool),
+    lane: usize,
+    kind: Step,
+    piece: Piece,
 ) -> std::io::Result<()> {
     let rect = shape.rect;
     let (x, y) = (number(rect.x), number(rect.y));
@@ -890,14 +919,14 @@ fn write_step<W: Write>(
         .get(lane % style.lanes.len().max(1))
         .unwrap_or(&style.text);
     // A tail is a plain bar: fainter, and with no corners, so it cannot pass for a stroke.
-    let (tail, radius) = if continued {
+    let (tail, radius) = if piece.is_tail() {
         (look::TAIL_STRENGTH, 0.0)
     } else {
         (1.0, look::STEP_RADIUS)
     };
     let heard = look::lane_strength(style.is_audible(lane));
     let opacity = number(look::step_opacity(kind) * tail * heard);
-    if runs_on && !continued {
+    if piece == Piece::First {
         // Rounded at the left, square where it runs on to the next line.
         let round = look::STEP_RADIUS.min(rect.width / 2.0);
         let right = number(rect.right());
@@ -1287,17 +1316,17 @@ mod tests {
         // the page holds exactly one beat per line.
         let sheet = sheet_of(&tracks, 56.0 + 32.0 + MARGIN)?;
         assert_eq!(sheet.beats_per_line, 1);
-        let pieces: Vec<(usize, bool, f32)> = (0..sheet.lines.len())
+        let pieces: Vec<(usize, Piece, f32)> = (0..sheet.lines.len())
             .flat_map(|line| {
                 sheet
                     .line_shapes(line)
                     .iter()
                     .filter_map(move |shape| match shape.role {
                         Role::Step {
-                            continued,
+                            piece,
                             kind: Step::Stroke,
                             ..
-                        } => Some((line, continued, shape.rect.width)),
+                        } => Some((line, piece, shape.rect.width)),
                         _ => None,
                     })
                     .collect::<Vec<_>>()
@@ -1309,10 +1338,41 @@ mod tests {
             pieces.first().ok_or("no piece")?,
             pieces.get(1).ok_or("no piece")?,
         );
-        assert_eq!((first.0, first.1), (0, false));
-        assert_eq!((second.0, second.1), (1, true));
+        assert_eq!((first.0, first.1), (0, Piece::First));
+        assert_eq!((second.0, second.1), (1, Piece::Last));
         assert!(first.2 > 0.0 && second.2 > 0.0);
         assert!(first.2 < second.2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_is_whole_or_cut_into_a_first_piece_a_last_piece_and_those_between() -> TestResult {
+        // One beat to a line: a step of 5/2 beats lies in three lines, a step of half a beat in one.
+        let tracks = [
+            ("X", StepDuration::new(5, 2)?),
+            ("x.", StepDuration::EIGHTH),
+        ];
+        let sheet = sheet_of(&tracks, 56.0 + 32.0 + MARGIN)?;
+        assert_eq!(sheet.beats_per_line, 1);
+        let pieces = |lane: usize| -> Vec<Piece> {
+            sheet
+                .shapes()
+                .iter()
+                .filter_map(|shape| match shape.role {
+                    Role::Step {
+                        lane: of, piece, ..
+                    } if of == lane => Some(piece),
+                    _ => None,
+                })
+                .collect()
+        };
+        // The cycle is 5 beats: two long steps, each in three lines, and ten short ones.
+        let cut = [Piece::First, Piece::Middle, Piece::Last];
+        assert_eq!(pieces(0), [cut, cut].concat());
+        assert_eq!(pieces(1), vec![Piece::Whole; 10]);
+        // Only a piece that continues a step from the line before is a tail.
+        let all = [Piece::Whole, Piece::First, Piece::Middle, Piece::Last];
+        assert_eq!(all.map(Piece::is_tail), [false, false, true, true]);
         Ok(())
     }
 
@@ -2221,7 +2281,7 @@ mod tests {
     fn check_pieces(
         overview: &Overview,
         sheet: &Sheet,
-        pieces: &[Vec<Piece>],
+        pieces: &[Vec<Part>],
     ) -> Result<(), TestCaseError> {
         for (own, steps) in pieces.iter().zip(overview.lanes()) {
             let mut next = own.iter();
@@ -2233,7 +2293,7 @@ mod tests {
             // Boxes that are attacks are one for each stroke of the lane.
             let attacks = own
                 .iter()
-                .filter(|piece| !piece.continued && piece.kind.is_sounding())
+                .filter(|part| !part.piece.is_tail() && part.kind.is_sounding())
                 .count();
             let strokes = steps
                 .steps
@@ -2242,9 +2302,9 @@ mod tests {
                 .count();
             prop_assert_eq!(attacks, strokes);
             // A tail is thin and a box is not; a piece that runs on reaches the end of its line.
-            for piece in own {
-                let tail = piece.rect.height < LANE_HEIGHT - EPSILON;
-                prop_assert_eq!(tail, piece.continued);
+            for part in own {
+                let tail = part.rect.height < LANE_HEIGHT - EPSILON;
+                prop_assert_eq!(tail, part.piece.is_tail());
             }
             for step in &steps.steps {
                 let first = step.start.floor().to_integer() / sheet.beats_per_line();
@@ -2252,16 +2312,26 @@ mod tests {
                     / sheet.beats_per_line();
                 let mut sum = 0.0_f32;
                 for line in first..=last {
-                    let piece = next
+                    let part = next
                         .next()
                         .ok_or(TestCaseError::fail("a piece is missing"))?;
-                    prop_assert_eq!(piece.continued, line > first);
-                    prop_assert_eq!(piece.runs_on, line < last);
-                    prop_assert_eq!(piece.kind, step.kind);
-                    sum += if piece.runs_on {
-                        piece.rect.width
+                    // Which piece it is follows from where its line is among the lines of the step.
+                    let wanted = if first == last {
+                        Piece::Whole
+                    } else if line == first {
+                        Piece::First
+                    } else if line == last {
+                        Piece::Last
                     } else {
-                        full_width(piece.rect.width)
+                        Piece::Middle
+                    };
+                    prop_assert_eq!(part.piece, wanted);
+                    prop_assert_eq!(part.kind, step.kind);
+                    // Only the piece in the last line has a gap at its right.
+                    sum += if line < last {
+                        part.rect.width
+                    } else {
+                        full_width(part.rect.width)
                     };
                 }
                 let wanted = to_f32_ratio(step.duration) * sheet.beat_width();
@@ -2285,21 +2355,14 @@ mod tests {
         }
         // No two boxes of a lane overlap, and the pieces of each step add up to the step.
         // The pieces of each lane, in order.
-        let mut pieces: Vec<Vec<Piece>> = vec![Vec::new(); lanes];
+        let mut pieces: Vec<Vec<Part>> = vec![Vec::new(); lanes];
         for shape in sheet.shapes() {
-            if let Role::Step {
-                lane,
-                kind,
-                continued,
-                runs_on,
-            } = shape.role
-            {
+            if let Role::Step { lane, kind, piece } = shape.role {
                 pieces
                     .get_mut(lane)
                     .ok_or(TestCaseError::fail("lane"))?
-                    .push(Piece {
-                        continued,
-                        runs_on,
+                    .push(Part {
+                        piece,
                         kind,
                         rect: shape.rect,
                     });
@@ -2340,11 +2403,11 @@ mod tests {
         for shape in sheet.shapes() {
             if let Role::MeetingRing { lane } = shape.role {
                 let own = pieces.get(lane).ok_or(TestCaseError::fail("lane"))?;
-                let round = own.iter().find(|piece| {
-                    (piece.rect.x - RING_PAD - shape.rect.x).abs() < EPSILON
-                        && (piece.rect.y - RING_PAD - shape.rect.y).abs() < EPSILON
+                let round = own.iter().find(|part| {
+                    (part.rect.x - RING_PAD - shape.rect.x).abs() < EPSILON
+                        && (part.rect.y - RING_PAD - shape.rect.y).abs() < EPSILON
                 });
-                prop_assert!(round.is_some_and(|piece| !piece.continued));
+                prop_assert!(round.is_some_and(|part| !part.piece.is_tail()));
             }
         }
         // The cycle ends once, at the end of the last line.
@@ -2367,9 +2430,8 @@ mod tests {
 
     /// A piece of a step, as the property reads it.
     #[derive(Clone)]
-    struct Piece {
-        continued: bool,
-        runs_on: bool,
+    struct Part {
+        piece: Piece,
         kind: Step,
         rect: Rect,
     }
@@ -2417,7 +2479,7 @@ mod tests {
         ])
     }
 
-    /// The attack boxes (pieces that are not continued, of strokes) of `lane`.
+    /// The attack boxes (whole steps and first pieces, of strokes) of `lane`.
     fn attacks(sheet: &Sheet, lane: usize) -> Vec<Rect> {
         sheet
             .shapes()
@@ -2425,16 +2487,15 @@ mod tests {
             .filter_map(|shape| match shape.role {
                 Role::Step {
                     lane: of,
-                    continued: false,
+                    piece: Piece::Whole | Piece::First,
                     kind,
-                    ..
                 } if of == lane && kind.is_sounding() => Some(shape.rect),
                 _ => None,
             })
             .collect()
     }
 
-    /// The tails (continued pieces) of `lane`.
+    /// The tails (the pieces after the first) of `lane`.
     fn tails(sheet: &Sheet, lane: usize) -> Vec<Rect> {
         sheet
             .shapes()
@@ -2442,7 +2503,7 @@ mod tests {
             .filter_map(|shape| match shape.role {
                 Role::Step {
                     lane: of,
-                    continued: true,
+                    piece: Piece::Middle | Piece::Last,
                     ..
                 } if of == lane => Some(shape.rect),
                 _ => None,
@@ -2501,7 +2562,7 @@ mod tests {
                     matches!(
                         shape.role,
                         Role::Step {
-                            runs_on: true,
+                            piece: Piece::First | Piece::Middle,
                             lane: 0,
                             ..
                         }

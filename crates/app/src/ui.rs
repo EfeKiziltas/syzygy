@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 use syzygy_audio::{MAX_TRACKS, VARIANTS, variant_name};
 use syzygy_engine::{Instrument, Step, StepDuration, Tempo};
-use syzygy_export::{Role as Mark, Sheet, look};
+use syzygy_export::{Piece, Role as Mark, Sheet, look};
 
 use crate::menu::MenuAction;
 use crate::theme;
@@ -528,20 +528,9 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
                 Mark::BeatLine => {
                     painter.vline(rect.left(), rect.y_range(), grid);
                 }
-                Mark::Step {
-                    lane,
-                    kind,
-                    continued,
-                    runs_on,
-                } => {
+                Mark::Step { lane, kind, piece } => {
                     let step = theme::step_look(theme, instrument(*lane), *kind);
-                    paint_overview_step(
-                        painter,
-                        rect,
-                        &step,
-                        strength(*lane),
-                        (*continued, *runs_on),
-                    );
+                    paint_overview_step(painter, rect, &step, strength(*lane), *piece);
                 }
                 Mark::Restart { .. } => {
                     let stroke = Stroke::new(look::RESTART_WIDTH, theme::restart_mark(theme));
@@ -593,30 +582,29 @@ fn paint_label(painter: &egui::Painter, rect: Rect, text: &str, size: f32, colou
 
 /// Paints one piece of a step of the overview, `fade` as strong as `step` says.
 ///
-/// A box that runs on into the next line is square at the right. A continued
-/// piece is a tail: a plain bar, fainter, with no outline and no corners, so
-/// that it is not taken for a stroke of its own.
+/// A first piece, which runs on into the next line, is square at the right.
+/// A piece that continues a step is a tail: a plain bar, fainter, with no
+/// outline and no corners, so that it is not taken for a stroke of its own.
 fn paint_overview_step(
     painter: &egui::Painter,
     rect: Rect,
     step: &theme::StepLook,
     fade: f32,
-    (continued, runs_on): (bool, bool),
+    piece: Piece,
 ) {
-    if continued {
-        let tail = fade * look::TAIL_STRENGTH;
-        painter.rect_filled(rect, 0.0, step.fill.gamma_multiply(tail));
-        return;
-    }
     let round = egui::CornerRadius::from(look::STEP_RADIUS);
-    let corners = if runs_on {
-        egui::CornerRadius {
+    let corners = match piece {
+        Piece::Whole => round,
+        Piece::First => egui::CornerRadius {
             ne: 0,
             se: 0,
             ..round
+        },
+        Piece::Middle | Piece::Last => {
+            let tail = fade * look::TAIL_STRENGTH;
+            painter.rect_filled(rect, 0.0, step.fill.gamma_multiply(tail));
+            return;
         }
-    } else {
-        round
     };
     painter.rect_filled(rect, corners, step.fill.gamma_multiply(fade));
     let outline = Stroke::new(step.outline.width, step.outline.color.gamma_multiply(fade));
