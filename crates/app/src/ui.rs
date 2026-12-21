@@ -544,11 +544,15 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
                     );
                 }
                 Mark::Restart { .. } => {
-                    painter.vline(rect.left(), rect.y_range(), Stroke::new(1.0, colours.text));
+                    let stroke = Stroke::new(1.5, theme::restart_mark(theme));
+                    painter.vline(rect.left(), rect.y_range(), stroke);
                 }
                 Mark::Meeting { .. } => {
-                    let stroke = Stroke::new(3.0, theme::meeting_mark(theme));
-                    painter.vline(rect.left(), rect.y_range(), stroke);
+                    painter.rect_filled(rect, 5.0, theme::meeting_band(theme));
+                }
+                Mark::MeetingRing { .. } => {
+                    let stroke = Stroke::new(1.5, theme::meeting_mark(theme));
+                    painter.rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
                 }
                 Mark::CycleEnd => {
                     painter.vline(

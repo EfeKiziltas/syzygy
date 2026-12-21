@@ -499,9 +499,16 @@ struct Painted {
     colour: egui::Color32,
 }
 
-fn collect(shape: &egui::Shape, lines: &mut Vec<Painted>, fills: &mut Vec<egui::Color32>) {
+/// A rectangle the window painted, filled and outlined as it was asked to be.
+struct Boxed {
+    rect: egui::Rect,
+    fill: egui::Color32,
+    stroke: egui::Stroke,
+}
+
+fn collect(shape: &egui::Shape, lines: &mut Vec<Painted>, boxes: &mut Vec<Boxed>) {
     match shape {
-        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, lines, fills)),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, lines, boxes)),
         egui::Shape::LineSegment { points, stroke } => {
             let [from, to] = *points;
             lines.push(Painted {
@@ -511,18 +518,22 @@ fn collect(shape: &egui::Shape, lines: &mut Vec<Painted>, fills: &mut Vec<egui::
                 colour: stroke.color,
             });
         }
-        egui::Shape::Rect(rect) => fills.push(rect.fill),
+        egui::Shape::Rect(rect) => boxes.push(Boxed {
+            rect: rect.rect,
+            fill: rect.fill,
+            stroke: rect.stroke,
+        }),
         _ => {}
     }
 }
 
-/// Every straight line and every rectangle fill of the last frame.
-fn painted(harness: &Harness<'static, DrumApp>) -> (Vec<Painted>, Vec<egui::Color32>) {
-    let (mut lines, mut fills) = (Vec::new(), Vec::new());
+/// Every straight line and every rectangle of the last frame.
+fn painted(harness: &Harness<'static, DrumApp>) -> (Vec<Painted>, Vec<Boxed>) {
+    let (mut lines, mut boxes) = (Vec::new(), Vec::new());
     for clipped in &harness.output().shapes {
-        collect(&clipped.shape, &mut lines, &mut fills);
+        collect(&clipped.shape, &mut lines, &mut boxes);
     }
-    (lines, fills)
+    (lines, boxes)
 }
 
 /// The lines of one width and colour.
@@ -546,14 +557,43 @@ fn tall(app: DrumApp) -> Harness<'static, DrumApp> {
     harness
 }
 
-const MEETING_WIDTH: f32 = 3.0;
+/// The soft bands behind the meetings, as painted.
+fn meeting_marks(harness: &Harness<'static, DrumApp>) -> Vec<egui::Rect> {
+    let band = theme::meeting_band(egui::Theme::Dark);
+    painted(harness)
+        .1
+        .into_iter()
+        .filter(|painted| painted.fill == band)
+        .map(|painted| painted.rect)
+        .collect()
+}
 
-fn meeting_marks(harness: &Harness<'static, DrumApp>) -> Vec<Painted> {
+/// The rings round the boxes that take part in a meeting, as painted.
+fn meeting_rings(harness: &Harness<'static, DrumApp>) -> Vec<egui::Rect> {
+    let colour = theme::meeting_mark(egui::Theme::Dark);
+    painted(harness)
+        .1
+        .into_iter()
+        .filter(|painted| {
+            painted.stroke.color == colour && painted.stroke.width.to_bits() == 1.5_f32.to_bits()
+        })
+        .map(|painted| painted.rect)
+        .collect()
+}
+
+/// The x of every beat line, in the order painted, and so the first is the start of the first line.
+fn beat_xs(harness: &Harness<'static, DrumApp>) -> Vec<f32> {
     lines_of(
         harness,
-        MEETING_WIDTH,
-        theme::meeting_mark(egui::Theme::Dark),
+        1.0,
+        theme::palette(egui::Theme::Dark)
+            .text_muted
+            .gamma_multiply(0.3),
     )
+    .into_iter()
+    .filter(|line| line.from.x.to_bits() == line.to.x.to_bits())
+    .map(|line| line.from.x)
+    .collect()
 }
 
 #[test]
@@ -586,28 +626,38 @@ fn a_meeting_is_drawn_at_the_start_and_the_cycle_ends_the_last_line() -> TestRes
     let ends = lines_of(&harness, 2.0, theme::palette(egui::Theme::Dark).accent);
     assert_eq!(ends.len(), 1);
     // Beat lines are painted for each of the 30 beats.
-    let beat_lines = lines_of(
-        &harness,
-        1.0,
-        theme::palette(egui::Theme::Dark)
-            .text_muted
-            .gamma_multiply(0.3),
-    );
-    // One more than the beats: the single line rule between the two lines is horizontal.
-    let vertical = beat_lines
-        .iter()
-        .filter(|line| line.from.x.to_bits() == line.to.x.to_bits())
-        .count();
-    assert_eq!(vertical, 30);
-    assert_eq!(beat_lines.len() - vertical, 1);
-    // The first meeting is at the start of a line, the same x as the first beat line.
+    let beats = beat_xs(&harness);
+    assert_eq!(beats.len(), 30);
+    // The first meeting is at the start of a line, the same x as the first beat
+    // line (its band reaches 3 units to the left of the boxes).
     let first = meeting_marks(&harness)
         .into_iter()
         .next()
         .ok_or("no meeting")?;
-    let beat = beat_lines.first().ok_or("no beat line")?;
-    assert_eq!(first.from.x.to_bits(), beat.from.x.to_bits());
+    let beat = beats.first().ok_or("no beat line")?;
+    assert!((first.left() + 3.0 - beat).abs() < 0.01);
     Ok(())
+}
+
+#[test]
+fn a_meeting_rings_the_boxes_that_take_part_and_the_restart_is_only_a_tick() {
+    let harness = tall(quiet());
+    let bands = meeting_marks(&harness);
+    let rings = meeting_rings(&harness);
+    // Two or more rings in every meeting, and they sit inside the band's top and bottom.
+    assert!(rings.len() >= 2 * bands.len());
+    for ring in &rings {
+        assert!(
+            bands
+                .iter()
+                .any(|band| band.top() <= ring.top() && ring.bottom() <= band.bottom())
+        );
+    }
+    // A tick is short: no taller than the gap between two lanes and a few units into its lane.
+    let tick = theme::restart_mark(egui::Theme::Dark);
+    let ticks = lines_of(&harness, 1.5, tick);
+    assert!(!ticks.is_empty());
+    assert!(ticks.iter().all(|tick| (tick.to.y - tick.from.y) < 10.0));
 }
 
 #[test]
@@ -626,17 +676,19 @@ fn the_playhead_moves_across_the_overview_and_is_not_there_when_stopped() -> Tes
     }
     harness.step();
     harness.step();
-    // The first meeting is at beat 0, a beat is 40 units.
-    let start = meeting_marks(&harness).first().ok_or("no meeting")?.from.x;
+    // The first beat line is at beat 0.
+    let xs = beat_xs(&harness);
+    let start = *xs.first().ok_or("no beat line")?;
+    let beat = xs.get(1).ok_or("no second beat line")? - start;
     let first = head(&harness);
     assert_eq!(first.len(), 1);
-    assert!((first[0].from.x - (start + 2.5 * 40.0)).abs() < 0.01);
+    assert!((first[0].from.x - (start + 2.5 * beat)).abs() < 0.01);
     output.borrow_mut().position = 4.0;
     harness.step();
     harness.step();
     let second = head(&harness);
     assert_eq!(second.len(), 1);
-    assert!((second[0].from.x - (start + 4.0 * 40.0)).abs() < 0.01);
+    assert!((second[0].from.x - (start + 4.0 * beat)).abs() < 0.01);
     // Past the end of the first line it is on the second line, further down.
     output.borrow_mut().position = 25.5;
     harness.step();
@@ -662,7 +714,7 @@ fn a_track_that_is_not_heard_is_drawn_dimmed_in_the_overview() -> TestResult {
         painted(harness)
             .1
             .iter()
-            .filter(|fill| **fill == faded)
+            .filter(|painted| painted.fill == faded)
             .count()
     };
     let heard = tall(quiet());
@@ -683,7 +735,7 @@ fn a_track_with_its_own_tempo_hides_the_overview_and_the_export_says_why() {
     app.model.set_own_bpm(1, Some(Tempo::clamped(133)));
     let harness = tall(app);
     harness.get_by_label_contains("Overview hidden: a track has its own tempo");
-    assert!(meeting_marks(&harness).is_empty());
+    assert_eq!(meeting_marks(&harness).len(), 0);
     assert!(
         harness
             .get_by_label("Export overview…")
@@ -700,7 +752,7 @@ fn a_pattern_that_takes_too_long_hides_the_overview_and_says_why() {
     }
     let harness = tall(app);
     harness.get_by_label_contains("Overview hidden: the pattern takes too many steps");
-    assert!(meeting_marks(&harness).is_empty());
+    assert_eq!(meeting_marks(&harness).len(), 0);
 }
 
 #[test]
@@ -719,14 +771,14 @@ fn the_overview_can_be_folded_away_and_stays_folded_through_edits() {
     assert_eq!(meeting_marks(&harness).len(), 44);
     harness.get_by_label_contains("Overview: 30 beats").click();
     harness.run();
-    assert!(meeting_marks(&harness).is_empty());
+    assert_eq!(meeting_marks(&harness).len(), 0);
     // An edit changes the words of the heading, but not whether it is open.
     harness.get_by_label("Track 3 step 2: rest").click();
     harness.run();
-    assert!(meeting_marks(&harness).is_empty());
+    assert_eq!(meeting_marks(&harness).len(), 0);
     harness.get_by_label_contains("Overview: ").click();
     harness.run();
-    assert!(!meeting_marks(&harness).is_empty());
+    assert_ne!(meeting_marks(&harness).len(), 0);
 }
 
 #[test]

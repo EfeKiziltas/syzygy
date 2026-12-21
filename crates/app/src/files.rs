@@ -35,6 +35,14 @@ pub enum ReadError {
 
 /// The last part of `path` as text that is safe to show in the window.
 ///
+/// The name of the file without its extension, made safe to show in the same
+/// way as [`display_name`]. A path with no file name is shown whole.
+#[must_use]
+pub fn display_stem(path: &Path) -> String {
+    path.file_stem()
+        .map_or_else(|| display_name(path), |stem| display_name(Path::new(stem)))
+}
+
 /// A file name can hold anything, including line breaks and the invisible
 /// "right-to-left override" characters that make `kick\u{202e}vaw.exe` look
 /// like another name. Those are shown as the replacement character instead.
@@ -264,6 +272,19 @@ mod tests {
             [std::ffi::OsString::from("out.bin")]
         );
         Ok(())
+    }
+
+    #[test]
+    fn display_stems_drop_the_last_extension_and_are_as_safe_as_names() {
+        assert_eq!(
+            display_stem(Path::new("/music/default pattern.json")),
+            "default pattern"
+        );
+        assert_eq!(display_stem(Path::new("/music/a.b.json")), "a.b");
+        assert_eq!(display_stem(Path::new("/music/kick")), "kick");
+        assert_eq!(display_stem(Path::new("/music/a\nb.json")), "a\u{fffd}b");
+        // A path with no file name is shown as it is.
+        assert_eq!(display_stem(Path::new("/")), "/");
     }
 
     #[test]
