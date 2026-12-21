@@ -716,7 +716,7 @@ impl DrumApp {
             Answer::Cancel => {}
             Answer::Discard => self.carry_on(then, ctx),
             Answer::Save => {
-                if self.save(ctx) {
+                if self.save(ctx) && !self.is_edited() {
                     self.carry_on(then, ctx);
                 }
             }
@@ -2419,6 +2419,36 @@ mod tests {
         // Nor does a press with no output start one.
         app.send_transport(true, false);
         assert!(app.transport.is_none());
+    }
+
+    fn save_invalid_draft_before(then: Then) -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("practice.json");
+        let (mut app, host) = quiet_with_host();
+        let ctx = egui::Context::default();
+        assert!(app.save_to(&path));
+        app.model.set_notation(0, "Xx?");
+        app.ask_first(then, &ctx);
+        assert_eq!(app.confirm, Some(then));
+
+        app.answer(Answer::Save, &ctx);
+
+        assert_eq!(app.window, Window::Open);
+        assert_eq!(host.borrow().asked, []);
+        assert_eq!(app.model.rows[0].notation, "Xx?");
+        assert!(app.is_edited());
+        assert_eq!(storage::load(&path)?.rows[0].notation, "X...");
+        Ok(())
+    }
+
+    #[test]
+    fn saving_an_invalid_draft_does_not_quit() -> Result<(), Box<dyn Error>> {
+        save_invalid_draft_before(Then::Quit)
+    }
+
+    #[test]
+    fn saving_an_invalid_draft_does_not_open_another_file() -> Result<(), Box<dyn Error>> {
+        save_invalid_draft_before(Then::Open)
     }
 
     #[test]
