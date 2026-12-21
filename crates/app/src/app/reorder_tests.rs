@@ -15,8 +15,8 @@ use syzygy_engine::{Instrument, Pattern, Tempo};
 use syzygy_export::{export_span, midi_bytes};
 
 use super::ui_tests::{quiet, repaint_delay, row, tall, texts, window};
-use super::{Alignment, DrumApp, FRAME_INTERVAL, Layout, MAX_WAIT, MenuAction};
-use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
+use super::{Alignment, DrumApp, FRAME_INTERVAL, Layout, MAX_WAIT, MenuAction, OrderChange};
+use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -627,6 +627,95 @@ fn removing_a_track_while_playing_draws_once_more_when_the_audio_has_published_t
     fake::advance(&host, BUFFER + FRAME_INTERVAL);
     harness.run();
     assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    Ok(())
+}
+
+/// Like [`playing_with_own_tempo`], and says the output too.
+fn playing_with_output()
+-> Result<(Harness<'static, DrumApp>, SharedHost, SharedOutput), Box<dyn Error>> {
+    let mut model = Model {
+        bpm: Tempo::new(60)?,
+        ..Model::default()
+    };
+    model.set_own_bpm(1, Some(Tempo::new(30)?));
+    let (app, output, host) = with_sound(model);
+    output.borrow_mut().buffer = Some(BUFFER);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    start_playing(&output);
+    harness.run();
+    harness.get_by_label("Stop");
+    Ok((harness, host, output))
+}
+
+#[test]
+fn a_step_edit_while_playing_does_not_cut_the_wait_short() -> TestResult {
+    let (mut harness, _host) = playing_with_own_tempo()?;
+    harness.get_by_label("Track 3 step 2: rest").click();
+    harness.run();
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    assert!(harness.state().look_again.is_none());
+    assert_eq!(
+        harness.state().order_changed_while_playing,
+        OrderChange::Settled
+    );
+    Ok(())
+}
+
+#[test]
+fn adding_a_track_while_playing_draws_once_more() -> TestResult {
+    let (mut harness, _host) = playing_with_own_tempo()?;
+    harness.get_by_label("Remove track 4").click();
+    harness.run();
+    harness.get_by_label("Add track").click();
+    harness.run();
+    let soon = repaint_delay(&harness).ok_or("no repaint scheduled")?;
+    assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
+    Ok(())
+}
+
+#[test]
+fn the_extra_draw_waits_until_the_audio_has_taken_the_new_order() -> TestResult {
+    let (mut harness, host, output) = playing_with_output()?;
+    output.borrow_mut().queue = Queue::Full(1000);
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    // Refused: the audio does not have the new order, so there is nothing to wait for yet.
+    assert!(harness.state().look_again.is_none());
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    // Much later than one buffer, the queue takes it: the wait counts from now.
+    fake::advance(&host, Duration::from_secs(1));
+    output.borrow_mut().queue = Queue::Open;
+    harness.run();
+    let soon = repaint_delay(&harness).ok_or("no repaint scheduled")?;
+    assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
+    assert!(harness.state().look_again.is_some());
+    fake::advance(&host, BUFFER + FRAME_INTERVAL);
+    harness.run();
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    assert!(harness.state().look_again.is_none());
+    assert_eq!(
+        harness.state().order_changed_while_playing,
+        OrderChange::Settled
+    );
+    Ok(())
+}
+
+#[test]
+fn a_move_that_reaches_the_audio_after_it_stopped_draws_nothing_more() -> TestResult {
+    let (mut harness, host, output) = playing_with_output()?;
+    output.borrow_mut().queue = Queue::Full(1000);
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    output.borrow_mut().playing = false;
+    harness.run();
+    fake::advance(&host, Duration::from_secs(1));
+    output.borrow_mut().queue = Queue::Open;
+    harness.run();
+    assert!(harness.state().look_again.is_none());
+    assert_eq!(
+        harness.state().order_changed_while_playing,
+        OrderChange::Settled
+    );
+    assert_eq!(repaint_delay(&harness), Some(Duration::MAX));
     Ok(())
 }
 
