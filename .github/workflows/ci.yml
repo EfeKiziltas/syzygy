@@ -9,10 +9,13 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same ref makes the older run pointless.
+# A newer push to a pull request makes the older run pointless, so it is
+# cancelled. On main every commit keeps its own run: each commit there gets
+# its own group, so a release commit pushed right after another commit does
+# not cancel that commit's run, nor is one left waiting behind the other.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always

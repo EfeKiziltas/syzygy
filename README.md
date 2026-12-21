@@ -298,6 +298,10 @@ installed once:
 cargo install cargo-release --locked
 ```
 
+Commits that are not pushed yet can stay local: the release pushes `main`
+together with the tag, so one push starts one CI run and one release run.
+Pushing them first only adds a CI run that waits for the same macOS machines.
+
 On an up-to-date `main`, preview the next release. This is a dry run and
 changes nothing:
 
