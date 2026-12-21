@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::files::display_name;
 use syzygy_audio::{EqSettings, MAX_TRACKS, StripSettings, VARIANTS, variant_name};
@@ -915,6 +915,121 @@ impl Position {
     }
 }
 
+/// The slack on top of two audio buffers in [`glide_tolerance`]. It covers the
+/// jitter between the clock the window is drawn on and the clock of the audio
+/// thread.
+pub const GLIDE_SLACK: Duration = Duration::from_millis(10);
+
+/// How long the glide takes to close most of a gap when the published position
+/// is ahead of the line. The audio thread has just published it, so it is
+/// exactly right and the line is late.
+pub const GLIDE_CATCH_UP: Duration = Duration::from_millis(100);
+
+/// How long the glide takes to close most of a gap when the published position
+/// is behind the line. That may only be a stale value, up to one buffer old,
+/// so the line gives way slowly.
+pub const GLIDE_EASE_BACK: Duration = Duration::from_secs(3);
+
+/// How far, in time, the published position may be from the glide's prediction:
+/// two audio buffers (the position is published once per buffer, and a frame
+/// can land just before or just after a publication) plus [`GLIDE_SLACK`].
+#[must_use]
+pub fn glide_tolerance(buffer: Duration) -> Duration {
+    buffer.saturating_mul(2).saturating_add(GLIDE_SLACK)
+}
+
+/// What the glide remembers of its last call.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GlideAnchor {
+    /// When the last call was made.
+    moment: Instant,
+    /// The beats that the last call returned.
+    value: f64,
+    /// The published beats that the last call saw.
+    published: f64,
+}
+
+impl GlideAnchor {
+    /// The beats for `published` at `now`, `beats_per_second` fast, with `allowed` beats of leeway.
+    fn next(&self, published: f64, now: Instant, beats_per_second: f64, allowed: f64) -> f64 {
+        let elapsed = now.saturating_duration_since(self.moment);
+        let predicted = self.value + elapsed.as_secs_f64() * beats_per_second;
+        let error = published - predicted;
+        // A position that went backwards, or is not a number, starts over.
+        // Written so that a value that is not a number never counts as on.
+        let moving_on = published >= self.published;
+        if !moving_on || error > allowed {
+            published
+        } else if error < -allowed {
+            published + allowed
+        } else {
+            let time_constant = if error > 0.0 {
+                GLIDE_CATCH_UP
+            } else {
+                GLIDE_EASE_BACK
+            };
+            let share = 1.0 - (-elapsed.as_secs_f64() / time_constant.as_secs_f64()).exp();
+            predicted + error * share
+        }
+    }
+}
+
+/// A smooth version of the published master position, for the overview's playhead.
+///
+/// The audio thread publishes its position once per buffer, so the published
+/// value stands still between publications and is never ahead of the true
+/// position. The glide runs on the wall clock from the value it returned last.
+/// A published value far ahead of it, or one that went backwards, is followed
+/// at once. One far behind it holds it at the tolerance ahead of that value. In
+/// between, the glide is pulled towards the published value: fast when that is
+/// ahead, slowly when it is behind. For drawing only, so floats are fine: the
+/// musical time of the engine stays exact.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Glide {
+    /// What the last call saw and returned; `None` until there is one.
+    anchor: Option<GlideAnchor>,
+}
+
+impl Glide {
+    /// A glide with no anchor yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { anchor: None }
+    }
+
+    /// Forgets the last call, for when nothing is playing.
+    pub const fn reset(&mut self) {
+        self.anchor = None;
+    }
+
+    /// The smooth master position at `now`, given the `published` heard position.
+    ///
+    /// The prediction is the last returned value plus the time since then at
+    /// the `master` tempo. See [`Glide`] for what is done with the difference
+    /// to `published`, which is allowed to be `tolerance` either way before it
+    /// is followed or held. A published value that is not a number is returned
+    /// as it is, and the next good one is followed.
+    pub fn follow(
+        &mut self,
+        published: f64,
+        now: Instant,
+        master: Tempo,
+        tolerance: Duration,
+    ) -> f64 {
+        let beats_per_second = f64::from(master.bpm()) / 60.0;
+        let allowed = tolerance.as_secs_f64() * beats_per_second;
+        let value = self.anchor.map_or(published, |anchor| {
+            anchor.next(published, now, beats_per_second, allowed)
+        });
+        self.anchor = Some(GlideAnchor {
+            moment: now,
+            value,
+            published,
+        });
+        value
+    }
+}
+
 /// The text for the output latency in the window, or `None` while it is unknown.
 #[must_use]
 pub fn latency_text(latency: Option<Duration>) -> Option<String> {
@@ -995,6 +1110,244 @@ mod tests {
 
     fn tempo(bpm: u16) -> Tempo {
         Tempo::clamped(bpm)
+    }
+
+    fn millis(milliseconds: u64) -> Duration {
+        Duration::from_millis(milliseconds)
+    }
+
+    #[test]
+    fn the_glide_tolerance_is_two_buffers_and_the_slack() {
+        assert_eq!(glide_tolerance(Duration::ZERO), GLIDE_SLACK);
+        assert_eq!(glide_tolerance(millis(5)), millis(20));
+        assert_eq!(glide_tolerance(Duration::MAX), Duration::MAX);
+    }
+
+    #[test]
+    fn the_glide_starts_at_the_published_position() {
+        let mut glide = Glide::new();
+        let start = Instant::now();
+        assert!((glide.follow(3.0, start, tempo(120), millis(20)) - 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_glide_runs_on_the_clock_between_equal_published_values() {
+        let mut glide = Glide::new();
+        let start = Instant::now();
+        glide.follow(1.0, start, tempo(120), millis(100));
+        // 120 bpm is two beats a second; the published value stands still.
+        // The line is ahead of it, so it also eases back, by under a tenth
+        // of a percent of its distance here, which the bounds leave room for.
+        let mut last = 1.0;
+        for step in 1..=3_u32 {
+            let at = start + millis(10) * step;
+            let beats = glide.follow(1.0, at, tempo(120), millis(100));
+            let clock = 1.0 + 0.02 * f64::from(step);
+            assert!(beats > last, "{beats} after {last}");
+            assert!(beats <= clock && clock - beats < 1e-3, "{beats} {clock}");
+            last = beats;
+        }
+    }
+
+    #[test]
+    fn the_glide_moves_only_part_of_the_way_to_a_published_value_inside_the_tolerance() {
+        let mut glide = Glide::new();
+        let start = Instant::now();
+        glide.follow(0.0, start, tempo(120), millis(20));
+        // At 0.5 s the prediction is 1.0; 1.01 is 5 ms ahead, inside 20 ms.
+        let beats = glide.follow(1.01, start + millis(500), tempo(120), millis(20));
+        assert!(beats > 1.0 && beats < 1.01, "{beats}");
+        // Half a second is over three catch-up times: nearly all of the way.
+        assert!(1.01 - beats < 0.001, "{beats}");
+        // A value behind it moves it back, but only slowly: under a quarter
+        // of the way in half a second, where catching up went nearly all of it.
+        let mut behind = Glide::new();
+        behind.follow(0.0, start, tempo(120), millis(20));
+        let beats = behind.follow(0.99, start + millis(500), tempo(120), millis(20));
+        assert!(beats < 1.0 && 1.0 - beats < 0.25 * 0.01, "{beats}");
+    }
+
+    #[test]
+    fn the_glide_snaps_when_the_published_value_jumps_forwards() {
+        let mut glide = Glide::new();
+        let start = Instant::now();
+        glide.follow(0.0, start, tempo(120), millis(20));
+        // 0.5 s later the prediction is 1.0; 2.0 is 500 ms ahead.
+        let at = start + millis(500);
+        assert!((glide.follow(2.0, at, tempo(120), millis(20)) - 2.0).abs() < 1e-12);
+        // The anchor moved with it: 0.25 s on, 2.5.
+        let beats = glide.follow(2.5, at + millis(250), tempo(120), millis(20));
+        assert!((beats - 2.5).abs() < 1e-9, "{beats}");
+    }
+
+    #[test]
+    fn the_glide_snaps_when_the_published_value_goes_backwards() {
+        let mut glide = Glide::new();
+        let start = Instant::now();
+        glide.follow(2.0, start, tempo(120), millis(500));
+        // Only 0.1 beats behind the line, well inside the tolerance, but it
+        // is behind what was published before: a restart, as after Stop and Play.
+        let beats = glide.follow(1.9, start + millis(50), tempo(120), millis(500));
+        assert!((beats - 1.9).abs() < 1e-12, "{beats}");
+    }
+
+    #[test]
+    fn the_glide_snaps_to_the_published_value_after_a_reset() {
+        let mut glide = Glide::new();
+        let start = Instant::now();
+        glide.follow(5.0, start, tempo(120), millis(20));
+        glide.reset();
+        assert_eq!(glide, Glide::new());
+        // Without the reset, 5.0 at 10 ms would have been about 5.02.
+        let beats = glide.follow(5.0, start + millis(10), tempo(120), millis(20));
+        assert!((beats - 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_glide_never_follows_a_position_that_is_not_a_number() {
+        let mut glide = Glide::new();
+        let start = Instant::now();
+        glide.follow(1.0, start, tempo(120), millis(20));
+        assert!(
+            glide
+                .follow(f64::NAN, start + millis(5), tempo(120), millis(20))
+                .is_nan()
+        );
+        let beats = glide.follow(2.0, start + millis(10), tempo(120), millis(20));
+        assert!((beats - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_tempo_change_continues_from_where_the_line_was_at_the_new_speed() {
+        let mut glide = Glide::new();
+        let start = Instant::now();
+        let tolerance = millis(50);
+        glide.follow(0.0, start, tempo(120), tolerance);
+        // Run on at two beats a second, publishing what the line has reached.
+        let before = glide.follow(0.99, start + millis(500), tempo(120), tolerance);
+        assert!((before - 1.0).abs() < 0.01, "{before}");
+        // The tempo drops to 60: one beat a second from here on, and the
+        // 500 ms before it are not run again at the new speed.
+        let after = glide.follow(1.1, start + millis(600), tempo(60), tolerance);
+        assert!(after > before, "{after} after {before}");
+        assert!(
+            (after - before - 0.1).abs() < 0.01,
+            "{after} after {before}"
+        );
+    }
+
+    #[test]
+    fn a_stalled_publication_lets_the_line_run_on_by_the_tolerance_and_then_stand_still() {
+        let mut glide = Glide::new();
+        let start = Instant::now();
+        let tolerance = glide_tolerance(millis(46));
+        // 100 bpm; the published value freezes at 4.0.
+        let allowed = tolerance.as_secs_f64() * 100.0 / 60.0;
+        let published = 4.0;
+        glide.follow(published, start, tempo(100), tolerance);
+        let mut last = published;
+        let mut highest = published;
+        // Two seconds at 24 calls a second.
+        for call in 1..=48_u32 {
+            let at = start + Duration::from_micros(u64::from(call) * 41_667);
+            let beats = glide.follow(published, at, tempo(100), tolerance);
+            assert!(beats >= last, "went back: {beats} after {last}");
+            assert!(beats <= published + allowed + 1e-9, "{beats}");
+            last = beats;
+            highest = highest.max(beats);
+        }
+        assert!((last - (published + allowed)).abs() < 1e-9, "{last}");
+        assert!((highest - last).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_stalled_publication_holds_the_line_at_the_tolerance_even_from_far_ahead() {
+        let mut glide = Glide::new();
+        let start = Instant::now();
+        glide.follow(4.0, start, tempo(100), millis(50));
+        // A long gap with the same published value: the prediction is far
+        // ahead of it, so the line stands at published plus the tolerance.
+        let beats = glide.follow(4.0, start + millis(5_000), tempo(100), millis(50));
+        assert!(
+            (beats - (4.0 + 0.05 * 100.0 / 60.0)).abs() < 1e-9,
+            "{beats}"
+        );
+    }
+
+    /// The beats the true position has reached `microseconds` after the start, at 100 bpm.
+    fn truth(microseconds: u32) -> f64 {
+        f64::from(microseconds) * 100.0 / 60.0 / 1e6
+    }
+
+    /// What the audio thread has published at that moment: the truth at its
+    /// latest publication, one every 46 ms.
+    fn published_at(microseconds: u32) -> f64 {
+        truth(microseconds / 46_000 * 46_000)
+    }
+
+    /// Calls the glide every 41.667 ms from `first` on for `until` microseconds
+    /// and gives each call's moment and returned beats.
+    fn simulate(glide: &mut Glide, start: Instant, first: u32, until: u32) -> Vec<(u32, f64)> {
+        let tolerance = glide_tolerance(millis(46));
+        (0..=(until - first) / 41_667)
+            .map(|call| first + call * 41_667)
+            .map(|moment| {
+                let at = start + Duration::from_micros(u64::from(moment));
+                (
+                    moment,
+                    glide.follow(published_at(moment), at, tempo(100), tolerance),
+                )
+            })
+            .collect()
+    }
+
+    /// Whether the glide, from this start, is within `limit` of the truth on
+    /// every call between 3 and 5 seconds, and never goes back; gives the
+    /// largest distance seen.
+    fn settles(mut glide: Glide, first: u32, limit: Duration) -> (bool, f64) {
+        let calls = simulate(&mut glide, Instant::now(), first, first + 5_000_000);
+        let allowed = truth(u32::try_from(limit.as_micros()).unwrap_or(u32::MAX));
+        let worst = calls
+            .iter()
+            .filter(|(moment, _)| *moment >= first + 3_000_000)
+            .map(|(moment, beats)| (beats - truth(*moment)).abs())
+            .fold(0.0, f64::max);
+        let steady = calls
+            .iter()
+            .zip(calls.iter().skip(1))
+            .all(|((_, before), (_, after))| after >= before);
+        (steady && worst <= allowed, worst)
+    }
+
+    /// A glide as if its last call, at `moment`, had returned `offset` beats from the truth.
+    fn glide_off_by(offset: f64, moment: u32, start: Instant) -> Glide {
+        Glide {
+            anchor: Some(GlideAnchor {
+                moment: start + Duration::from_micros(u64::from(moment)),
+                value: truth(moment) + offset,
+                published: published_at(moment),
+            }),
+        }
+    }
+
+    #[test]
+    fn the_glide_settles_on_the_truth_from_a_late_start() {
+        // The first call at 45 ms sees the publication of 0 ms: the first value is 45 ms late.
+        let (settled, worst) = settles(Glide::new(), 45_000, millis(10));
+        assert!(settled, "worst {worst}");
+        // Or from a line that is 45 ms late by the time it is being followed.
+        let start = Instant::now();
+        let late = glide_off_by(-truth(45_000), 100_000, start);
+        let (settled, worst) = settles(late, 100_000 + 41_667, millis(10));
+        assert!(settled, "worst {worst}");
+    }
+
+    #[test]
+    fn the_glide_settles_on_the_truth_from_an_early_start() {
+        let start = Instant::now();
+        let early = glide_off_by(truth(50_000), 100_000, start);
+        let (settled, worst) = settles(early, 100_000 + 41_667, millis(10));
+        assert!(settled, "worst {worst}");
     }
 
     fn row(model: &Model, index: usize) -> Result<&TrackRow, &'static str> {

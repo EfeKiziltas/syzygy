@@ -3,11 +3,12 @@
 
 use std::error::Error;
 use std::rc::Rc;
+use std::time::Duration;
 
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use syzygy::model::{MAX_CELL_LEN, OverviewState, SoundChoice, StepChoice};
+use syzygy::model::{Glide, MAX_CELL_LEN, OverviewState, SoundChoice, StepChoice, glide_tolerance};
 use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::{Instrument, Tempo};
 
@@ -734,6 +735,93 @@ fn the_playhead_moves_across_the_overview_and_is_not_there_when_stopped() -> Tes
     harness.step();
     assert!(head(&harness).is_empty());
     Ok(())
+}
+
+/// An app on a fake output that plays at `position` and publishes every `buffer`, with its host.
+fn playing_at(
+    position: f64,
+    buffer: Duration,
+) -> (DrumApp, crate::fake::SharedOutput, crate::fake::SharedHost) {
+    let output = fake::output();
+    let host = fake::host([Ok(Rc::clone(&output))]);
+    let app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
+    {
+        let mut state = output.borrow_mut();
+        state.playing = true;
+        state.position = position;
+        state.buffer = Some(buffer);
+    }
+    (app, output, host)
+}
+
+#[test]
+fn the_window_draws_often_enough_for_the_overview_line_only_while_it_is_in_view() -> TestResult {
+    let (app, _output, _host) = playing_at(2.5, Duration::from_millis(5));
+    let mut harness = tall(app);
+    harness.step();
+    // The line is in view and fast: the glide's wait, not the 150 ms of the next step.
+    assert_eq!(repaint_delay(&harness), Some(super::GLIDE_MIN_WAIT));
+    // In a window too short to reach the overview, the line is not drawn, so
+    // only the steps and the readout set the pace.
+    harness.set_size(egui::vec2(1000.0, 200.0));
+    // A frame after a resize asks for the next at once, to lay out again.
+    harness.run_steps(4);
+    let wait = repaint_delay(&harness).ok_or("no delay")?;
+    assert!(wait > super::GLIDE_MIN_WAIT, "{wait:?}");
+    Ok(())
+}
+
+#[test]
+fn the_overview_line_runs_on_the_clock_while_the_published_position_stands_still() -> TestResult {
+    let (app, _output, host) = playing_at(2.0, Duration::from_millis(46));
+    let mut harness = tall(app);
+    let playhead = theme::playhead_ring(egui::Theme::Dark);
+    let line_x = |harness: &Harness<'static, DrumApp>| -> Result<f32, &'static str> {
+        lines_of(harness, playhead.width, playhead.color)
+            .first()
+            .map(|line| line.from.x)
+            .ok_or("no playhead")
+    };
+    harness.step();
+    let xs = beat_xs(&harness);
+    let beat = xs.get(1).ok_or("no second beat line")? - xs.first().ok_or("no beat line")?;
+    let before = line_x(&harness)?;
+    // 20 ms later and nothing new published: at 100 bpm the line has gone on by a thirtieth of a beat.
+    fake::advance(&host, Duration::from_millis(20));
+    harness.step();
+    let moved = line_x(&harness)? - before;
+    let expected = beat * 0.02 * 100.0 / 60.0;
+    assert!(
+        (moved - expected).abs() < 0.1,
+        "{moved} instead of {expected}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_glide_is_given_the_tolerance_of_the_audio_buffer() {
+    let buffer = Duration::from_millis(46);
+    let (app, output, host) = playing_at(2.0, buffer);
+    let mut harness = tall(app);
+    let first = host.borrow().clock;
+    harness.step();
+    // 41.667 ms later the audio thread publishes a position 60 ms of music
+    // ahead of where the line is: inside two buffers, outside the slack alone.
+    let step = Duration::from_micros(41_667);
+    fake::advance(&host, step);
+    output.borrow_mut().position = 2.0 + 0.060 * 100.0 / 60.0 + step.as_secs_f64() * 100.0 / 60.0;
+    let published = output.borrow().position;
+    harness.step();
+    let follow = |buffer: Duration| {
+        let tolerance = glide_tolerance(buffer);
+        let mut glide = Glide::new();
+        glide.follow(2.0, first, Tempo::clamped(100), tolerance);
+        glide.follow(published, first + step, Tempo::clamped(100), tolerance);
+        glide
+    };
+    assert_eq!(harness.state().glide, follow(buffer));
+    // The same frames with no buffer known would have snapped to the published position.
+    assert_ne!(follow(buffer), follow(Duration::ZERO));
 }
 
 #[test]

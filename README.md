@@ -176,7 +176,7 @@ confirmed with Return.
   - Long cycles wrap into lines of equal length that each start on a beat. A
     step cut at the end of a line continues on the next line as a thin bar, so
     only a box with rounded corners is a stroke to play.
-  - While playing, a playhead moves across it, one step at a time.
+  - While playing, a playhead line glides across it.
   - Tracks that are muted or not soloed are dimmed.
   - Click the heading to fold the panel away.
   - "Export overview…" saves the same picture as an SVG file, dimmed for the
@@ -236,6 +236,7 @@ four-track pattern:
 |---|---|---|
 | Idle | 0.1% | 30–60 MB |
 | Playing | 2–3.5% | 70–270 MB |
+| Playing, with the overview's playhead in view | about 15% | about 260 MB |
 
 The ranges are what repeated runs of the same build gave; the memory while
 playing is mostly graphics memory that macOS holds while frames are presented,
@@ -244,7 +245,11 @@ and it varies from run to run.
 While nothing moves the window is not redrawn at all. While playing it is
 redrawn at the next moment a playhead square or the beat readout moves on, as
 far as the audio thread's position, which is read once per audio buffer, can
-tell. Without a sound output it looks for one once a second. Rendering one
+tell. When the overview's playhead line is in view the window is also redrawn
+whenever the line has moved a point and a half, at most 24 times a second for
+the line itself; each redraw draws the whole window, which is where the extra
+CPU goes. Scrolling the overview out of view or folding it gives the lower
+figure back. Without a sound output the app looks for one once a second. Rendering one
 second of audio takes about 0.19 ms for 16 tracks, and about 2.1 ms when all
 16 tracks also use their volume and equalizer. A track whose volume and
 equalizer have nothing left to do costs nothing.
