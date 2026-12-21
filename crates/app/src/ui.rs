@@ -592,19 +592,20 @@ fn paint_overview_step(
     fade: f32,
     piece: Piece,
 ) {
+    if piece.is_tail() {
+        let tail = fade * look::TAIL_STRENGTH;
+        painter.rect_filled(rect, 0.0, step.fill.gamma_multiply(tail));
+        return;
+    }
     let round = egui::CornerRadius::from(look::STEP_RADIUS);
-    let corners = match piece {
-        Piece::Whole => round,
-        Piece::First => egui::CornerRadius {
+    let corners = if piece == Piece::First {
+        egui::CornerRadius {
             ne: 0,
             se: 0,
             ..round
-        },
-        Piece::Middle | Piece::Last => {
-            let tail = fade * look::TAIL_STRENGTH;
-            painter.rect_filled(rect, 0.0, step.fill.gamma_multiply(tail));
-            return;
         }
+    } else {
+        round
     };
     painter.rect_filled(rect, corners, step.fill.gamma_multiply(fade));
     let outline = Stroke::new(step.outline.width, step.outline.color.gamma_multiply(fade));
