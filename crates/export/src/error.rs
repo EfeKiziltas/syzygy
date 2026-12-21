@@ -18,6 +18,9 @@ pub enum ExportError {
     /// The MIDI writer failed.
     #[error("could not write the MIDI file: {0}")]
     Midi(#[from] io::Error),
+    /// The SVG could not be written.
+    #[error("could not write the SVG file: {0}")]
+    Svg(#[source] io::Error),
     /// The WAV writer failed.
     #[error("could not write the WAV file: {0}")]
     Wav(#[from] hound::Error),

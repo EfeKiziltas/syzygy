@@ -310,12 +310,11 @@ mod tests {
     #[test]
     fn a_cycle_with_too_many_steps_is_refused_before_anything_is_built()
     -> Result<(), Box<dyn Error>> {
-        let pattern = Pattern {
-            tracks: [32, 31, 29, 27]
-                .into_iter()
-                .map(|length| track(&"x".repeat(length), StepDuration::SIXTEENTH))
-                .collect::<Result<_, _>>()?,
-        };
+        let mut tracks = Vec::new();
+        for length in [32, 31, 29, 27] {
+            tracks.push(track(&"x".repeat(length), StepDuration::SIXTEENTH)?);
+        }
+        let pattern = Pattern { tracks };
         assert_eq!(Overview::new(&pattern), Err(OverviewError::TooLong));
         assert_eq!(
             OverviewError::TooLong.to_string(),
