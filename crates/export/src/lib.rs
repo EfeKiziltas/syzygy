@@ -7,6 +7,8 @@
 //! - [`export_span`] says how much music an export should cover.
 //! - [`write_midi`] writes the strokes as MIDI notes on the General MIDI
 //!   drum channel, one MIDI track at a time; [`midi_bytes`] keeps them in memory.
+//! - [`layout`] places the unrolled pattern (an [`Overview`](syzygy_engine::Overview)) on a page, and
+//!   [`write_overview_svg`] writes that page as an SVG file.
 //! - [`write_wav`] renders the pattern offline with the same code that plays
 //!   it live, a few thousand frames at a time; [`wav_bytes`] keeps the file in memory.
 //!
@@ -32,12 +34,17 @@
 
 mod error;
 mod midi;
+mod overview;
 mod span;
 mod wav;
 
 pub use error::ExportError;
 pub use midi::{
     MAX_MIDI_STROKES, midi_bytes, midi_note, midi_velocity, ticks_per_beat, write_midi,
+};
+pub use overview::{
+    Colour, HEADER_HEIGHT, LayoutOptions, Line, MARGIN, MIN_STEP_WIDTH, Playhead, Rect, Role,
+    Shape, Sheet, SheetStyle, layout, write_overview_svg,
 };
 pub use span::{FALLBACK_BEATS, MAX_CYCLE_BEATS, export_span};
 pub use wav::{MAX_TAIL_SECONDS, MAX_WAV_SECONDS, TAIL_SECONDS, wav_bytes, write_wav};

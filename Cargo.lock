@@ -4170,6 +4170,7 @@ dependencies = [
  "midly",
  "num-traits",
  "proptest",
+ "roxmltree",
  "syzygy-audio",
  "syzygy-engine",
  "thiserror 2.0.21",
