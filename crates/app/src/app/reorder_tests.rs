@@ -664,9 +664,15 @@ fn a_step_edit_while_playing_does_not_cut_the_wait_short() -> TestResult {
 
 #[test]
 fn adding_a_track_while_playing_draws_once_more() -> TestResult {
-    let (mut harness, _host) = playing_with_own_tempo()?;
+    let (mut harness, host) = playing_with_own_tempo()?;
     harness.get_by_label("Remove track 4").click();
     harness.run();
+    // The removal's own extra draw is over before the track is added, so
+    // what is asserted below is the addition's.
+    fake::advance(&host, BUFFER + FRAME_INTERVAL);
+    harness.run();
+    assert!(harness.state().look_again.is_none());
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
     harness.get_by_label("Add track").click();
     harness.run();
     let soon = repaint_delay(&harness).ok_or("no repaint scheduled")?;
