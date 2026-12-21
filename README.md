@@ -149,8 +149,9 @@ confirmed with Return.
   down; a line shows where it will land, the list scrolls when the pointer
   nears its edge, and Escape cancels. With the handle
   focused, the up and down arrow keys move the track one place. The overview,
-  the saved pattern and the exports follow the new order, and what is heard
-  while playing does not change.
+  the saved pattern and the exports follow the new order. Every track keeps
+  its place in time while playing, so what is heard does not change; only
+  when all 64 voices are ringing can the order decide which one is cut off.
 - **Steps**: left click cycles rest, stroke, accent and ghost. Right click
   clears a step. You can also type a cell such as `X.xx.` (`X` accent, `x`
   stroke, `g` ghost, `.` rest).

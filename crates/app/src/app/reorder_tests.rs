@@ -57,8 +57,9 @@ fn press_on_handle(harness: &mut Harness<'static, DrumApp>, number: usize, key: 
     harness.run();
 }
 
-/// Drags the handle of track `from` to where the handle of track `to` is, and lets go.
-fn drag_handle(harness: &mut Harness<'static, DrumApp>, from: usize, to: usize) {
+/// Presses the handle of track `from`, moves it to where the handle of track
+/// `to` is, and keeps the button down. Says where the pointer is.
+fn hold_handle(harness: &mut Harness<'static, DrumApp>, from: usize, to: usize) -> egui::Pos2 {
     let centre = |harness: &Harness<'static, DrumApp>, number: usize| {
         harness
             .get_by_label(&format!("Track {number} handle"))
@@ -74,8 +75,34 @@ fn drag_handle(harness: &mut Harness<'static, DrumApp>, from: usize, to: usize) 
     harness.step();
     harness.hover_at(end);
     harness.run();
+    end
+}
+
+/// Drags the handle of track `from` to where the handle of track `to` is, and lets go.
+fn drag_handle(harness: &mut Harness<'static, DrumApp>, from: usize, to: usize) {
+    let end = hold_handle(harness, from, to);
     harness.drop_at(end);
     harness.run();
+}
+
+/// A pattern whose first two tracks say the same thing.
+fn twins() -> Result<Model, Box<dyn Error>> {
+    let mut model = Model::default();
+    let copy = model.rows.first().ok_or("row")?.clone();
+    let second = model.rows.get_mut(1).ok_or("row")?;
+    let id = second.id;
+    *second = syzygy::model::TrackRow { id, ..copy };
+    Ok(model)
+}
+
+/// How many times the output was told to start playing.
+fn plays(output: &SharedOutput) -> usize {
+    output
+        .borrow()
+        .calls
+        .iter()
+        .filter(|call| **call == Call::Play)
+        .count()
 }
 
 /// Whether the button called `label` is switched off.
@@ -253,9 +280,11 @@ fn dragging_a_handle_takes_the_keyboard_from_a_text_field() -> TestResult {
     let typed = notations(&harness);
     let first = ids(&harness).first().copied().ok_or("no row")?;
     drag_handle(&mut harness, 1, 3);
-    // The track moved, and the handle that was dragged has the keyboard.
+    // The track moved, and the keyboard is on nothing at all: not in the field
+    // it was in, and not on the handle either, so that Space still plays.
     assert_eq!(ids(&harness).get(2), Some(&first));
-    assert!(harness.get_by_label("Track 3 handle").is_focused());
+    assert!(!harness.get_by_label("Track 3 handle").is_focused());
+    assert!(harness.ctx.memory(egui::Memory::focused).is_none());
     // Typing now goes to no field at all.
     harness.event(egui::Event::Text("zz".to_owned()));
     harness.run();
@@ -268,6 +297,49 @@ fn dragging_a_handle_takes_the_keyboard_from_a_text_field() -> TestResult {
     );
     assert!(after.iter().all(|text| !text.contains('z')), "{after:?}");
     Ok(())
+}
+
+#[test]
+fn space_plays_and_stops_after_a_track_was_dragged() {
+    let (app, output, _host) = with_sound(Model::default());
+    let mut harness = tall(app);
+    drag_handle(&mut harness, 1, 4);
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(plays(&output), 1);
+    // And it stops again.
+    start_playing(&output);
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(output.borrow().calls.last(), Some(&Call::Stop));
+}
+
+#[test]
+fn space_plays_after_a_drag_that_was_cancelled_with_escape() {
+    let (app, output, _host) = with_sound(Model::default());
+    let mut harness = tall(app);
+    let before = ids(&harness);
+    let end = hold_handle(&mut harness, 1, 4);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    harness.drop_at(end);
+    harness.run();
+    assert_eq!(ids(&harness), before);
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(plays(&output), 1);
+}
+
+#[test]
+fn a_handle_moved_with_the_arrow_keys_keeps_the_keyboard_and_space_does_not_play() {
+    let (app, output, _host) = with_sound(Model::default());
+    let mut harness = tall(app);
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    assert!(harness.get_by_label("Track 2 handle").is_focused());
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(plays(&output), 0);
 }
 
 #[test]
@@ -309,6 +381,31 @@ fn two_drags_one_after_the_other_are_two_steps() {
     harness.run();
     assert_eq!(ids(&harness), before);
     assert!(is_off(&harness, "Undo"));
+}
+
+#[test]
+fn undo_takes_back_a_swap_of_two_identical_tracks_and_not_the_edit_before_it() -> TestResult {
+    let mut app = quiet();
+    app.model = twins()?;
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Track 3 mute").click();
+    harness.run();
+    assert!(row(&harness, 2)?.muted);
+    let before = ids(&harness);
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    assert_eq!(ids(&harness), picked(&before, &[1, 0, 2, 3]));
+    // The swap is a step of its own: Undo puts the names back, and the mute stays.
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(ids(&harness), before);
+    assert!(row(&harness, 2)?.muted);
+    // The next Undo is the mute.
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert!(!row(&harness, 2)?.muted);
+    assert_eq!(ids(&harness), before);
+    Ok(())
 }
 
 // ---- what the audio is given ---------------------------------------------------
@@ -404,12 +501,7 @@ fn after_a_move_the_audio_gets_the_tracks_in_the_new_order_each_as_it_was() -> T
 
 #[test]
 fn a_move_changes_what_is_sent_even_between_two_rows_that_say_the_same() -> TestResult {
-    let mut model = Model::default();
-    let copy = model.rows.first().ok_or("row")?.clone();
-    let second = model.rows.get_mut(1).ok_or("row")?;
-    let id = second.id;
-    *second = syzygy::model::TrackRow { id, ..copy };
-    let (app, output, _host) = with_sound(model);
+    let (app, output, _host) = with_sound(twins()?);
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
     let before = last_arrangement(&output)?;

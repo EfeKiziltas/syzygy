@@ -527,7 +527,7 @@ pub fn track_list(
                         overview_panel(ui, overview, model, overview_beat);
                     ui.add_space(theme::GRID);
                     if let Some(drag) = drag.filter(|drag| !drag.dropped) {
-                        scroll_towards(ui, drag.pointer);
+                        scroll_towards(ui, drag.pointer, &cards);
                     }
                     TrackListOutput {
                         wants_file,
@@ -590,13 +590,17 @@ fn paint_drop_line(ui: &egui::Ui, y: f32) {
 }
 
 /// Scrolls the list while a dragged handle is near its top or bottom edge, the
-/// faster the nearer the edge, as long as there is more list to show that way.
+/// faster the nearer the edge, as long as a card is cut off that way: there is
+/// no use in scrolling to what is below the last card or above the first.
 /// Asks for another frame so that it goes on when the pointer is held still.
 ///
-/// Call it when the whole content has been drawn, so that its extent is known.
-fn scroll_towards(ui: &egui::Ui, pointer: f32) {
+/// Call it when the cards have been drawn, so that their extents are known.
+fn scroll_towards(ui: &egui::Ui, pointer: f32, cards: &[Extent]) {
     let view = ui.clip_rect();
-    let content = ui.min_rect();
+    let first = cards.first().map_or(view.top(), |card| card.top);
+    let last = cards
+        .last()
+        .map_or(view.bottom(), |card| card.bottom + theme::GRID);
     let reach = |depth: f32, room: f32| {
         if room > 0.0 {
             (depth / AUTO_SCROLL_MARGIN).clamp(0.0, 1.0)
@@ -606,11 +610,11 @@ fn scroll_towards(ui: &egui::Ui, pointer: f32) {
     };
     let up = reach(
         view.top() + AUTO_SCROLL_MARGIN - pointer,
-        view.top() - content.top(),
+        view.top() - first,
     );
     let down = reach(
         pointer - (view.bottom() - AUTO_SCROLL_MARGIN),
-        content.bottom() - view.bottom(),
+        last - view.bottom(),
     );
     if up > 0.0 || down > 0.0 {
         let seconds = ui.input(|input| input.stable_dt).min(0.1);
@@ -1025,10 +1029,12 @@ fn grip_of(ui: &egui::Ui, response: &egui::Response) -> Grip {
 
 /// The handle at the left of a row: a grip to drag the row up or down by.
 ///
-/// With the keyboard on it, the arrow keys up and down move the row one place.
-/// Starting a drag puts the keyboard on the handle, so that it does not stay
-/// in a text field that is somewhere else after the move. The handle is named
-/// for the row, so the keyboard stays with the track when it moves.
+/// With the keyboard on it, the arrow keys up and down move the row one place,
+/// but not while it is being dragged. Starting a drag puts the keyboard on the
+/// handle, so that it does not stay in a text field that is somewhere else
+/// after the move, and the end of the drag takes it off again, so that the
+/// shortcuts of the window work. The handle is named for the row, so the
+/// keyboard stays with the track when it moves.
 fn grip_handle(ui: &mut egui::Ui, theme: Theme, index: usize, row: RowId) -> GripOutput {
     let id = grip_id(row);
     let (_, rect) = ui.allocate_space(egui::vec2(GRIP_WIDTH, theme::CONTROL_HEIGHT));
@@ -1041,6 +1047,10 @@ fn grip_handle(ui: &mut egui::Ui, theme: Theme, index: usize, row: RowId) -> Gri
         .on_hover_cursor(CursorIcon::Grab);
     if response.drag_started() {
         response.request_focus();
+    }
+    // When it is over, the keyboard is nobody's, so that Space plays again.
+    if response.drag_stopped() {
+        response.surrender_focus();
     }
     // After a move by the keys, the handle is where the row went: show it.
     let reveal = id.with("reveal");
@@ -1067,8 +1077,13 @@ fn grip_handle(ui: &mut egui::Ui, theme: Theme, index: usize, row: RowId) -> Gri
         ..EventFilter::default()
     };
     ui.memory_mut(|memory| memory.set_focus_lock_filter(id, arrows));
+    // While the handle is being dragged the keys are taken and ignored, so that
+    // a move by the keys cannot be made under a drag that may still be cancelled.
+    let dragging = response.dragged();
     let pressed = |key| {
-        response.has_focus() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key))
+        response.has_focus()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key))
+            && !dragging
     };
     let place = if pressed(egui::Key::ArrowUp) {
         index.saturating_sub(1)
@@ -1476,7 +1491,9 @@ mod tests {
     use syzygy::model::{Model, OverviewCache, Position};
     use syzygy_export::Playhead;
 
-    use super::{DROP_LINE_WIDTH, Rect, TrackListOutput, line_in_view, track_list};
+    use super::{
+        AUTO_SCROLL_MARGIN, DROP_LINE_WIDTH, Rect, TrackListOutput, line_in_view, track_list,
+    };
     use crate::theme;
 
     /// What the track list is given, and what it said last.
@@ -2328,6 +2345,98 @@ mod tests {
         harness.hover_at(egui::pos2(start.x, 3.0));
         harness.run_steps(40);
         assert!(handle(&harness, 6).y > scrolled + 100.0);
+    }
+
+    #[test]
+    fn nothing_scrolls_while_every_card_is_in_view_however_long_the_page_is_below()
+    -> Result<(), Box<dyn Error>> {
+        let mut harness = panel(false, false, 900.0);
+        harness.run();
+        // A window that ends a little under the last card, and so cuts the
+        // button and the overview below it.
+        let last = cards(&harness, 4).last().copied().ok_or("no card")?;
+        let height = last.bottom() + 2.0 * theme::GRID + 16.0;
+        harness.set_size(egui::vec2(1000.0, height));
+        harness.run();
+        let below = harness.get_by_label("Add track").rect().bottom();
+        assert!(
+            below > height - AUTO_SCROLL_MARGIN,
+            "the page must go on below"
+        );
+        let (first_at, last_at) = (handle(&harness, 1), handle(&harness, 4));
+        harness.hover_at(first_at);
+        harness.step();
+        harness.drag_at(first_at);
+        harness.step();
+        harness.hover_at(first_at + egui::vec2(0.0, 20.0));
+        harness.step();
+        harness.hover_at(egui::pos2(first_at.x, height - 4.0));
+        harness.run_steps(60);
+        assert!((handle(&harness, 1).y - first_at.y).abs() < 0.5);
+        assert!((handle(&harness, 4).y - last_at.y).abs() < 0.5);
+        // The frames that follow are not asked for to scroll.
+        assert_ne!(repaint_delay(&harness), Some(std::time::Duration::ZERO));
+        Ok(())
+    }
+
+    #[test]
+    fn scrolling_stops_when_the_last_card_is_in_view() -> Result<(), Box<dyn Error>> {
+        let mut harness = panel(false, false, WINDOW);
+        grow(&mut harness, 10);
+        let start = handle(&harness, 1);
+        harness.hover_at(start);
+        harness.step();
+        harness.drag_at(start);
+        harness.step();
+        harness.hover_at(start + egui::vec2(0.0, 30.0));
+        harness.step();
+        harness.hover_at(egui::pos2(start.x, WINDOW - 4.0));
+        harness.run_steps(300);
+        let at = handle(&harness, 10);
+        let last = cards(&harness, 20)
+            .into_iter()
+            .find(|card| card.contains(at))
+            .ok_or("no card")?;
+        // The last card is whole in the window: the list went that far and no
+        // further than the card, whatever there is below it. (The test's frames
+        // are long, so it may go a little over before it stops.)
+        assert!(last.top() >= 0.0 && last.bottom() <= WINDOW, "{last:?}");
+        Ok(())
+    }
+
+    /// Holds the handle of track 1 down on that of track 4, presses `keys`, and says the pointer.
+    fn hold_and_press(harness: &mut Harness<'static, Panel>, keys: &[egui::Key]) -> egui::Pos2 {
+        let target = handle(harness, 4);
+        drag_between(harness, 1, target);
+        for key in keys {
+            harness.key_press(*key);
+            harness.run();
+        }
+        target
+    }
+
+    #[test]
+    fn the_arrow_keys_do_nothing_while_a_handle_is_dragged() {
+        let mut harness = panel(false, false, 900.0);
+        harness.run();
+        let before = ids(&harness);
+        let target = hold_and_press(&mut harness, &[egui::Key::ArrowDown]);
+        assert_eq!(ids(&harness), before);
+        // A drop is exactly what the drop says.
+        harness.drop_at(target);
+        harness.run();
+        assert_eq!(ids(&harness), picked(&before, &[1, 2, 3, 0]));
+    }
+
+    #[test]
+    fn the_arrow_keys_during_a_drag_do_not_survive_the_escape_that_cancels_it() {
+        let mut harness = panel(false, false, 900.0);
+        harness.run();
+        let before = ids(&harness);
+        let target = hold_and_press(&mut harness, &[egui::Key::ArrowDown, egui::Key::Escape]);
+        harness.drop_at(target);
+        harness.run();
+        assert_eq!(ids(&harness), before);
     }
 
     /// The pause the last frame asked for before the next one, if it asked.

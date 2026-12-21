@@ -32,6 +32,21 @@ pub enum Gesture {
     Typing,
 }
 
+/// Whether two patterns are the same for the history: they say the same thing
+/// and their rows have the same names in the same order.
+///
+/// Rows are equal when they say the same thing, so swapping two identical
+/// rows is no change to the pattern. It is one to the history, as the audio and
+/// the window know the rows by their names, and undo must bring the names back.
+fn same_state(a: &Model, b: &Model) -> bool {
+    a == b
+        && a.rows.len() == b.rows.len()
+        && a.rows
+            .iter()
+            .zip(&b.rows)
+            .all(|(one, other)| one.id == other.id)
+}
+
 /// The pattern's past and future.
 #[derive(Debug)]
 pub struct History {
@@ -81,7 +96,7 @@ impl History {
     /// until the field loses the keyboard or stops for [`TYPING_PAUSE`]. A new
     /// step ends the redo history, as the future it led to no longer exists.
     pub fn observe(&mut self, model: &Model, gesture: Gesture, now: Instant) {
-        if *model == self.current {
+        if same_state(model, &self.current) {
             // Nothing changed: an idle frame ends the gesture, and so does the
             // keyboard leaving the text field that was typed in.
             self.open = self.open.filter(|(open, _)| match open {
@@ -104,7 +119,11 @@ impl History {
                 self.undo.pop_front();
             }
             self.redo.clear();
-        } else if self.undo.back() == Some(model) {
+        } else if self
+            .undo
+            .back()
+            .is_some_and(|start| same_state(start, model))
+        {
             // The gesture came back to where it started, as when a text field
             // undoes its own typing: there is no step left to undo, and the
             // next change starts a new one.
@@ -144,15 +163,21 @@ impl History {
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+    use std::sync::LazyLock;
+
     use syzygy_engine::Tempo;
 
     use super::*;
 
     /// A model whose tempo is `bpm`: a change that is easy to make and to see.
+    ///
+    /// All of them have the same rows, with the same names.
     fn at(bpm: u16) -> Model {
+        static ROWS: LazyLock<Model> = LazyLock::new(Model::default);
         Model {
             bpm: Tempo::clamped(bpm),
-            ..Model::default()
+            ..ROWS.clone()
         }
     }
 
@@ -357,5 +382,60 @@ mod tests {
         assert!(history.undo(&mut model, now));
         let restored: Vec<_> = model.rows.iter().map(|row| row.id).collect();
         assert_eq!(restored, ids);
+    }
+
+    /// A pattern whose first two rows say the same thing, and a third that differs.
+    fn with_twins() -> Result<Model, Box<dyn Error>> {
+        let mut model = Model::default();
+        let copy = model.rows.first().ok_or("no row")?.clone();
+        let second = model.rows.get_mut(1).ok_or("no second row")?;
+        let id = second.id;
+        *second = crate::model::TrackRow { id, ..copy };
+        Ok(model)
+    }
+
+    /// The names of the rows, top to bottom.
+    fn names(model: &Model) -> Vec<crate::model::RowId> {
+        model.rows.iter().map(|row| row.id).collect()
+    }
+
+    #[test]
+    fn swapping_two_identical_rows_is_a_step_that_undo_takes_back() -> Result<(), Box<dyn Error>> {
+        let now = Instant::now();
+        let mut model = with_twins()?;
+        let mut history = History::new(&model);
+        model.rows.get_mut(2).ok_or("no third row")?.muted = true;
+        history.observe(&model, Gesture::Idle, now);
+        let before = names(&model);
+        model.move_row(0, 1);
+        history.observe(&model, Gesture::Idle, now);
+        assert_ne!(names(&model), before);
+        // The first Undo puts the names back and leaves the mute alone.
+        assert!(history.undo(&mut model, now));
+        assert_eq!(names(&model), before);
+        assert!(model.rows.get(2).ok_or("no third row")?.muted);
+        // The second Undo is the mute.
+        assert!(history.undo(&mut model, now));
+        assert!(!model.rows.get(2).ok_or("no third row")?.muted);
+        // And the swap can be done again.
+        assert!(history.redo(&mut model, now));
+        assert!(history.redo(&mut model, now));
+        assert_ne!(names(&model), before);
+        Ok(())
+    }
+
+    #[test]
+    fn a_swap_of_identical_rows_that_is_swapped_back_leaves_no_step() -> Result<(), Box<dyn Error>>
+    {
+        let now = Instant::now();
+        let mut model = with_twins()?;
+        let mut history = History::new(&model);
+        model.move_row(0, 1);
+        history.observe(&model, Gesture::Dragging, now);
+        assert!(history.can_undo());
+        model.move_row(0, 1);
+        history.observe(&model, Gesture::Dragging, now);
+        assert!(!history.can_undo());
+        Ok(())
     }
 }

@@ -964,6 +964,11 @@ struct GlideAnchor {
 impl GlideAnchor {
     /// The beats for `published` at `now`, `beats_per_second` fast, with `allowed` beats of leeway.
     fn next(&self, published: f64, now: Instant, beats_per_second: f64, allowed: f64) -> f64 {
+        // Nothing has been heard yet, as just after Play while the sound is on
+        // its way: the line waits at the start and does not run ahead.
+        if published <= 0.0 {
+            return published;
+        }
         let elapsed = now.saturating_duration_since(self.moment);
         let predicted = self.value + elapsed.as_secs_f64() * beats_per_second;
         let error = published - predicted;
@@ -994,7 +999,9 @@ impl GlideAnchor {
 /// A published value far ahead of it, or one that went backwards, is followed
 /// at once. One far behind it holds it at the tolerance ahead of that value. In
 /// between, the glide is pulled towards the published value: fast when that is
-/// ahead, slowly when it is behind. For drawing only, so floats are fine: the
+/// ahead, slowly when it is behind. While the published position is still zero,
+/// because the first sound has not been heard yet, the line waits at zero
+/// instead of running ahead of it. For drawing only, so floats are fine: the
 /// musical time of the engine stays exact.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Glide {
@@ -1360,6 +1367,52 @@ mod tests {
         let early = glide_off_by(truth(50_000), 100_000, start);
         let (settled, worst) = settles(early, 100_000 + 41_667, millis(10));
         assert!(settled, "worst {worst}");
+    }
+
+    /// The beats the listener has heard `microseconds` after Play at 180 bpm
+    /// when the sound takes 184 ms to arrive: none until it does.
+    fn heard_at_180(microseconds: u32) -> f64 {
+        f64::from(microseconds.saturating_sub(184_000)) * 180.0 / 60.0 / 1e6
+    }
+
+    #[test]
+    fn the_glide_waits_at_zero_until_the_first_sound_is_heard() -> Result<(), Box<dyn Error>> {
+        let tolerance = glide_tolerance(millis(46));
+        let start = Instant::now();
+        let mut glide = Glide::new();
+        // The position is published every 46 ms, and the glide is asked for
+        // every 41.667 ms, for five seconds.
+        let calls: Vec<(u32, f64, f64)> = (0..=120_u32)
+            .map(|call| call * 41_667)
+            .map(|moment| {
+                let published = heard_at_180(moment / 46_000 * 46_000);
+                let at = start + Duration::from_micros(u64::from(moment));
+                let beats = glide.follow(published, at, tempo(180), tolerance);
+                (moment, published, beats)
+            })
+            .collect();
+        let first_heard = calls
+            .iter()
+            .position(|(_, published, _)| *published > 0.0)
+            .ok_or("nothing was ever heard")?;
+        // Several calls come before it, and the line has not moved in any of them.
+        assert!(first_heard >= 5, "{first_heard}");
+        for (moment, _, beats) in calls.iter().take(first_heard) {
+            assert!(beats.abs() < 1e-12, "{beats} at {moment}");
+        }
+        // After that it follows the sound: it never goes back, and it has
+        // settled to within 10 ms (0.03 beats) of what is heard by 3 s.
+        assert!(
+            calls
+                .iter()
+                .zip(calls.iter().skip(1))
+                .all(|((_, _, before), (_, _, after))| after >= before)
+        );
+        for (moment, _, beats) in calls.iter().filter(|(moment, ..)| *moment >= 3_000_000) {
+            let off = (beats - heard_at_180(*moment)).abs();
+            assert!(off <= 0.03, "{off} off at {moment}");
+        }
+        Ok(())
     }
 
     fn row(model: &Model, index: usize) -> Result<&TrackRow, &'static str> {
