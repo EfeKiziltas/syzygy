@@ -20,6 +20,8 @@ pub enum MenuAction {
     ExportMidi,
     /// "Export WAV…": write a WAV file.
     ExportWav,
+    /// "Export overview…": write the overview as an SVG file.
+    ExportOverview,
     /// "Undo": take back the last change to the pattern.
     Undo,
     /// "Redo": do again what Undo took back.
@@ -34,12 +36,13 @@ pub enum MenuAction {
 
 impl MenuAction {
     /// Every action, in menu order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Open,
         Self::Save,
         Self::SaveAs,
         Self::ExportMidi,
         Self::ExportWav,
+        Self::ExportOverview,
         Self::Undo,
         Self::Redo,
         Self::TogglePlay,
@@ -56,6 +59,7 @@ impl MenuAction {
             Self::SaveAs => "save-as",
             Self::ExportMidi => "export-midi",
             Self::ExportWav => "export-wav",
+            Self::ExportOverview => "export-overview",
             Self::Undo => "undo",
             Self::Redo => "redo",
             Self::TogglePlay => "toggle-play",

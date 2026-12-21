@@ -11,24 +11,29 @@ use syzygy_audio::{
     Arrangement, ArrangementError, AudioError, MAX_TRACKS, Sound, StripSettings, TrackId,
 };
 use syzygy_engine::{Beats, Pattern, Tempo};
-use syzygy_export::{ExportError, export_span, write_midi, write_wav};
+use syzygy_export::{
+    ExportError, HEADER_HEIGHT, export_span, write_midi, write_overview_svg, write_wav,
+};
 
 use crate::host::{AudioOutput, FileRequest, Host};
 use crate::menu::{MenuAction, WEBSITE};
 use crate::recovery;
 use crate::storage;
 use crate::theme;
-use crate::ui::{self, Status, TopBarInfo};
+use crate::ui::{self, Exports, Status, TopBarInfo};
 use syzygy::files::{display_name, write_atomically_with};
 use syzygy::history::{Gesture, History};
 use syzygy::model::{
-    Model, OverviewCache, Position, SoundChoice, StripChoice, latency_text, mixed_number,
-    realignment_after_play_text, realignment_text, seconds_until_visible_change, unit,
+    Model, OverviewCache, OverviewState, Position, SoundChoice, StripChoice, latency_text,
+    mixed_number, overview_sheet, realignment_after_play_text, realignment_text,
+    seconds_until_visible_change, unit,
 };
 use syzygy::sound_library::SoundLibrary;
 
 /// The sample rate of exported WAV files, in frames per second.
 const EXPORT_SAMPLE_RATE: u32 = 48_000;
+/// The width of the page of an exported overview, in SVG units.
+const OVERVIEW_FILE_WIDTH: f32 = 1000.0;
 /// The window is never drawn more often than this while playing: 60 frames a second.
 ///
 /// Without a cap the window would redraw as fast as the machine allows
@@ -369,6 +374,7 @@ impl DrumApp {
             && self.recovered.is_none();
         let realignment = self.realignment(&before.layout);
         let notice = self.audio_notice();
+        let exports = self.exports();
         let top_bar = ui::top_bar(
             ui,
             &mut self.model.bpm,
@@ -379,7 +385,7 @@ impl DrumApp {
                 latency: latency.as_deref(),
                 audio_notice: notice.as_deref(),
                 status: self.status.as_ref(),
-                exporting: self.export.is_some(),
+                exports,
                 can_undo: self.history.can_undo(),
                 can_redo: self.history.can_redo(),
             },
@@ -433,6 +439,17 @@ impl DrumApp {
             buffer,
         };
         self.schedule_repaint(&ctx, now, activity);
+    }
+
+    /// Which export buttons can be pressed: none while a file is being written.
+    fn exports(&self) -> Exports {
+        if self.export.is_some() {
+            Exports::Busy
+        } else {
+            Exports::Ready {
+                overview_shown: self.overview.state().overview().is_some(),
+            }
+        }
     }
 
     /// How the pattern of `layout` lines up again, in words, for the top bar.
@@ -633,6 +650,7 @@ impl DrumApp {
             }
             MenuAction::ExportMidi => self.export_midi(ctx),
             MenuAction::ExportWav => self.export_wav(ctx),
+            MenuAction::ExportOverview => self.export_overview(ctx),
         }
     }
 
@@ -873,7 +891,7 @@ impl DrumApp {
             self.set_status(Err(text));
             return;
         }
-        self.start_export(ctx, path, span, move |out| {
+        self.start_export(ctx, path, Some(span), move |out| {
             write_midi(out, &pattern, tempo, span)
         });
     }
@@ -898,8 +916,43 @@ impl DrumApp {
             return;
         }
         let span = export_span(&self.model.pattern());
-        self.start_export(ctx, path, span, move |out| {
+        self.start_export(ctx, path, Some(span), move |out| {
             write_wav(out, &arrangement, tempo, span, EXPORT_SAMPLE_RATE, master)
+        });
+    }
+
+    /// Asks where to export the overview as an SVG file and starts writing it.
+    ///
+    /// The file has a page of a fixed width, the file's name as its title, and
+    /// the tempo and the length of the cycle under it. When the overview is
+    /// not shown, nothing is asked and the status says why.
+    fn export_overview(&mut self, ctx: &egui::Context) {
+        if self.export.is_some() {
+            return;
+        }
+        let state = OverviewState::of(&self.model);
+        let Some(overview) = state.overview() else {
+            let text = format!(
+                "Could not export the overview: {}",
+                state.reason().unwrap_or_default()
+            );
+            self.set_status(Err(text));
+            return;
+        };
+        let Some(path) = self.pick(ctx, FileRequest::ExportOverview) else {
+            return;
+        };
+        let sheet = overview_sheet(overview, OVERVIEW_FILE_WIDTH, HEADER_HEIGHT);
+        let instruments: Vec<_> = overview.lanes.iter().map(|lane| lane.instrument).collect();
+        let subtitle = format!(
+            "{} bpm, realigns every {} {}",
+            self.model.bpm.bpm(),
+            mixed_number(overview.cycle),
+            unit(overview.cycle, "beat"),
+        );
+        let style = theme::overview_file_style(&instruments, self.file_label(), subtitle);
+        self.start_export(ctx, path, None, move |out| {
+            write_overview_svg(out, &sheet, &style)
         });
     }
 
@@ -910,7 +963,7 @@ impl DrumApp {
         &mut self,
         ctx: &egui::Context,
         path: PathBuf,
-        span: Beats,
+        span: Option<Beats>,
         render: impl FnOnce(&mut BufWriter<File>) -> Result<(), ExportError> + Send + 'static,
     ) {
         let (sender, receiver) = mpsc::channel();
@@ -1172,20 +1225,27 @@ fn describe(error: &ArrangementError) -> String {
 /// runs on another thread. `render` writes the file a little at a time, so a
 /// long export needs no memory for the whole of it. The file is written whole
 /// or not at all (see [`write_atomically_with`]), so quitting during an export
-/// cannot leave a broken file. The result is the status text or the problem.
+/// cannot leave a broken file. The result is the status text or the problem:
+/// "Exported 15 beats to name.mid", or just "Exported name.svg" when the file
+/// does not cover a span of the music (`span` is `None`).
 fn export_file(
     path: &Path,
-    span: Beats,
+    span: Option<Beats>,
     render: impl FnOnce(&mut BufWriter<File>) -> Result<(), ExportError>,
 ) -> ExportResult {
     let written = write_atomically_with(path, |out| render(out).map_err(std::io::Error::other))
         .map_err(|error| error.to_string());
     match written {
-        Ok(()) => Ok(format!(
-            "Exported {} {} to {}",
-            mixed_number(span),
-            unit(span, "beat"),
-            file_name(path)
+        Ok(()) => Ok(span.map_or_else(
+            || format!("Exported {}", file_name(path)),
+            |span| {
+                format!(
+                    "Exported {} {} to {}",
+                    mixed_number(span),
+                    unit(span, "beat"),
+                    file_name(path)
+                )
+            },
         )),
         Err(error) => Err(format!("Could not export {}: {error}", file_name(path))),
     }
@@ -1654,6 +1714,88 @@ mod tests {
             assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
         }
         Ok(())
+    }
+
+    #[test]
+    fn exporting_the_overview_writes_an_svg_page() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("overview.svg");
+        let (mut app, host) = quiet_with_host();
+        export(&mut app, &host, MenuAction::ExportOverview, &path);
+        let text = std::fs::read_to_string(&path)?;
+        assert!(text.starts_with("<?xml"));
+        assert!(text.contains(r#"width="1000""#));
+        // The title is the name of the file the pattern is in, which is none yet.
+        assert!(text.contains("<title>Untitled</title>"));
+        assert!(text.contains("<desc>100 bpm, realigns every 30 beats</desc>"));
+        // The four tracks are named by number and instrument.
+        assert!(text.contains(">4 Ride bell</text>"));
+        assert_eq!(status_text(&app)?, "Exported overview.svg");
+        assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(false));
+        assert_eq!(host.borrow().asked, vec![FileRequest::ExportOverview]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_title_of_the_overview_file_is_escaped() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("overview.svg");
+        let (mut app, host) = quiet_with_host();
+        app.file = Some(PathBuf::from("a&b<script>\"c.json"));
+        export(&mut app, &host, MenuAction::ExportOverview, &path);
+        let text = std::fs::read_to_string(&path)?;
+        assert!(text.contains("<title>a&amp;b&lt;script&gt;&quot;c.json</title>"));
+        assert!(!text.contains("<script>"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_overview_that_is_not_shown_is_not_exported_and_says_why() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("overview.svg");
+        let mut with_own_tempo = quiet();
+        with_own_tempo
+            .model
+            .set_own_bpm(0, Some(Tempo::clamped(120)));
+        let mut too_long = quiet();
+        for (row, length) in [32, 31, 29, 27].into_iter().enumerate() {
+            too_long.model.set_length(row, length);
+        }
+        let mut empty = quiet();
+        empty.model.rows.clear();
+        for (mut app, reason) in [
+            (with_own_tempo, "a track has its own tempo"),
+            (too_long, "the pattern takes too many steps"),
+            (empty, "there are no tracks"),
+        ] {
+            let host = fake::host([]);
+            app.host = Box::new(FakeHost(Rc::clone(&host)));
+            export(&mut app, &host, MenuAction::ExportOverview, &path);
+            let text = status_text(&app)?;
+            assert!(
+                text.starts_with(&format!("Could not export the overview: {reason}")),
+                "{text}"
+            );
+            assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
+            // Nobody was asked for a file, and none was written.
+            assert_eq!(host.borrow().asked, Vec::new());
+            assert!(!path.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_the_overview_export_changes_nothing() {
+        let (mut app, host) = quiet_with_host();
+        app.perform(
+            MenuAction::ExportOverview,
+            &egui::Context::default(),
+            Instant::now(),
+        );
+        assert_eq!(host.borrow().asked, vec![FileRequest::ExportOverview]);
+        assert!(host.borrow().jobs.is_empty());
+        assert!(app.status.is_none());
+        assert!(app.export.is_none());
     }
 
     /// A short mono WAV file whose samples no built-in sound shares.
@@ -2255,6 +2397,7 @@ mod tests {
             MenuAction::Open,
             MenuAction::ExportMidi,
             MenuAction::ExportWav,
+            MenuAction::ExportOverview,
         ] {
             menu.send(action)?;
         }
@@ -2265,7 +2408,8 @@ mod tests {
                 FileRequest::SavePattern,
                 FileRequest::OpenPattern,
                 FileRequest::ExportMidi,
-                FileRequest::ExportWav
+                FileRequest::ExportWav,
+                FileRequest::ExportOverview
             ]
         );
         Ok(())
@@ -2805,13 +2949,23 @@ mod tests {
         harness.run();
         assert!(std::fs::read(&wav)?.starts_with(b"RIFF"));
 
+        let svg = directory.path().join("beat.svg");
+        answer(&host, svg.clone());
+        harness.get_by_label("Export overview…").click();
+        harness.run();
+        fake::run_jobs(&host);
+        harness.run();
+        assert!(std::fs::read_to_string(&svg)?.starts_with("<?xml"));
+        harness.get_by_label("Exported beat.svg");
+
         assert_eq!(
             host.borrow().asked,
             vec![
                 FileRequest::SavePattern,
                 FileRequest::OpenPattern,
                 FileRequest::ExportMidi,
-                FileRequest::ExportWav
+                FileRequest::ExportWav,
+                FileRequest::ExportOverview
             ]
         );
         Ok(())
@@ -2884,7 +3038,9 @@ mod tests {
     fn a_pattern_the_exporter_refuses_shows_the_reason() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("never.mid");
-        let result = export_file(&path, Beats::from_integer(1), |_| Err(ExportError::TooLong));
+        let result = export_file(&path, Some(Beats::from_integer(1)), |_| {
+            Err(ExportError::TooLong)
+        });
         assert!(!path.exists());
         assert_eq!(
             result,
@@ -3234,6 +3390,16 @@ mod tests {
             .state_mut()
             .perform(MenuAction::ExportWav, &ctx, Instant::now());
         assert_eq!(host.borrow().asked, vec![FileRequest::ExportWav]);
+        harness
+            .state_mut()
+            .perform(MenuAction::ExportOverview, &ctx, Instant::now());
+        assert_eq!(host.borrow().asked, vec![FileRequest::ExportWav]);
+        assert!(
+            harness
+                .get_by_label("Export overview…")
+                .accesskit_node()
+                .is_disabled()
+        );
 
         // The other thread finishes; the next frame shows the result.
         fake::run_jobs(&host);
@@ -3276,7 +3442,7 @@ mod tests {
     fn an_export_job_says_what_it_wrote_or_why_it_could_not() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("beat.bin");
-        let span = Beats::new(7, 2);
+        let span = Some(Beats::new(7, 2));
         assert_eq!(
             export_file(&path, span, write_data),
             Ok("Exported 3½ beats to beat.bin".to_owned())

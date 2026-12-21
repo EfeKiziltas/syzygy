@@ -28,6 +28,10 @@ pub fn pick(request: FileRequest) -> Option<PathBuf> {
             .add_filter("WAV audio", &["wav"])
             .set_file_name("pattern.wav")
             .save_file(),
+        FileRequest::ExportOverview => dialog
+            .add_filter("SVG image", &["svg"])
+            .set_file_name("overview.svg")
+            .save_file(),
         FileRequest::LoadSound => dialog.add_filter("WAV audio", &["wav"]).pick_file(),
     }
 }

@@ -15,6 +15,7 @@ use eframe::egui::{
     Stroke, Style, TextStyle, Theme, Vec2, epaint::Shadow, vec2,
 };
 use syzygy_engine::{Instrument, Step};
+use syzygy_export::{Colour, SheetStyle};
 
 /// The unit of the spacing grid, in points. Gaps and paddings are multiples of it.
 pub const GRID: f32 = 8.0;
@@ -358,6 +359,29 @@ pub const fn meeting_mark(theme: Theme) -> Color32 {
 /// How much of its colour a track that is not heard keeps in the overview.
 pub const INAUDIBLE_STRENGTH: f32 = 0.35;
 
+/// The colours and words of the overview file: a light page, the light
+/// theme's colour for each of `instruments` (one per lane) and its meeting mark.
+#[must_use]
+pub fn overview_file_style(
+    instruments: &[Instrument],
+    title: String,
+    subtitle: String,
+) -> SheetStyle {
+    let colour = |colour: Color32| Colour::rgb(colour.r(), colour.g(), colour.b());
+    let light = palette(Theme::Light);
+    SheetStyle {
+        lanes: instruments
+            .iter()
+            .map(|instrument| colour(instrument_accent(*instrument, Theme::Light)))
+            .collect(),
+        background: Colour::rgb(255, 255, 255),
+        text: colour(light.text),
+        highlight: colour(meeting_mark(Theme::Light)),
+        title,
+        subtitle,
+    }
+}
+
 /// The fill of the Play/Stop control.
 #[must_use]
 pub fn play_fill(theme: Theme, playing: bool, hovered: bool) -> Color32 {
@@ -566,6 +590,28 @@ mod tests {
                 assert!(contrast_ratio(meeting_mark(theme), surface) >= 3.0);
             }
         }
+    }
+
+    #[test]
+    fn the_overview_file_uses_the_light_colours_of_each_lane() {
+        let style = overview_file_style(
+            &[Instrument::Snare, Instrument::Kick],
+            "Groove".to_owned(),
+            "100 bpm".to_owned(),
+        );
+        let accent = instrument_accent(Instrument::Snare, Theme::Light);
+        assert_eq!(
+            style.lanes.first(),
+            Some(&Colour::rgb(accent.r(), accent.g(), accent.b()))
+        );
+        assert_eq!(style.lanes.len(), 2);
+        assert_eq!(
+            (style.title.as_str(), style.subtitle.as_str()),
+            ("Groove", "100 bpm")
+        );
+        let text = palette(Theme::Light).text;
+        assert_eq!(style.text, Colour::rgb(text.r(), text.g(), text.b()));
+        assert_eq!(style.background, Colour::rgb(255, 255, 255));
     }
 
     #[test]

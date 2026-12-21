@@ -164,7 +164,9 @@ fn snapshot_playing(theme: egui::Theme, name: &str) {
                     latency: None,
                     audio_notice: None,
                     status: None,
-                    exporting: false,
+                    exports: ui::Exports::Ready {
+                        overview_shown: true,
+                    },
                     can_undo: false,
                     can_redo: false,
                 };
