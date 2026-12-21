@@ -24,9 +24,9 @@ use crate::ui::{self, Exports, Status, TopBarInfo};
 use syzygy::files::{display_name, display_stem, write_atomically_with};
 use syzygy::history::{Gesture, History};
 use syzygy::model::{
-    Glide, Model, OverviewCache, OverviewState, Position, SoundChoice, StripChoice,
-    glide_tolerance, latency_text, mixed_number, overview_sheet, realignment_after_play_text,
-    realignment_text, seconds_until_visible_change, unit,
+    Model, OverviewCache, OverviewState, Position, SoundChoice, StripChoice, latency_text,
+    mixed_number, overview_sheet, realignment_after_play_text, realignment_text,
+    seconds_until_visible_change, unit,
 };
 use syzygy::sound_library::SoundLibrary;
 
@@ -41,14 +41,6 @@ const OVERVIEW_FILE_WIDTH: f32 = 1000.0;
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 /// The longest the window waits between draws while playing, in case the next change is unknown.
 const MAX_WAIT: Duration = Duration::from_millis(250);
-/// How far, in points, the overview's playhead line may move between two draws
-/// while it glides. The draw rate follows the speed of the line, so a slow
-/// line costs little.
-const GLIDE_STEP: f32 = 1.5;
-/// The shortest wait between two draws for the glide: 24 a second for the line
-/// itself, because every draw draws the whole window. A step square or the beat
-/// readout changing in between still gets its own draw.
-const GLIDE_MIN_WAIT: Duration = Duration::from_micros(41_667);
 /// After Play or Stop is pressed, the window keeps looking for this long for the audio
 /// thread's answer, because it only picks the command up at its next buffer.
 const SETTLE_TIME: Duration = Duration::from_millis(250);
@@ -208,40 +200,6 @@ struct Activity {
     position: Option<Position>,
     /// How often the audio thread publishes its position.
     buffer: Duration,
-    /// Whether, and at what scale, the overview's playhead line was drawn in view in this frame.
-    overview_line: OverviewLine,
-}
-
-/// Whether the overview's playhead line is on screen, where it is worth drawing
-/// often, and how fast it moves there.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum OverviewLine {
-    /// Not drawn, or out of view: the panel is folded away, hidden or scrolled off.
-    Hidden,
-    /// Drawn in view, on a sheet that is this many points wide for one beat.
-    InView(f32),
-}
-
-impl OverviewLine {
-    /// `InView` with the width of a beat if there is one, `Hidden` if not.
-    const fn of(beat_width: Option<f32>) -> Self {
-        match beat_width {
-            Some(width) => Self::InView(width),
-            None => Self::Hidden,
-        }
-    }
-}
-
-/// How long to wait between two draws for the line to move [`GLIDE_STEP`] points.
-///
-/// The line moves `beat_width` points a beat, `master` beats a minute. Never
-/// shorter than [`GLIDE_MIN_WAIT`] and never longer than [`MAX_WAIT`]; a speed
-/// that is zero, negative or not a number gives [`MAX_WAIT`].
-fn glide_wait(beat_width: f32, master: Tempo) -> Duration {
-    let speed = f64::from(beat_width) * f64::from(master.bpm()) / 60.0;
-    Duration::try_from_secs_f64(f64::from(GLIDE_STEP) / speed)
-        .ok()
-        .map_or(MAX_WAIT, |wait| wait.clamp(GLIDE_MIN_WAIT, MAX_WAIT))
 }
 
 /// Whether the window is still in use or is being closed for good.
@@ -306,8 +264,6 @@ pub struct DrumApp {
     export: Option<Receiver<ExportResult>>,
     /// The overview of the pattern, built again only when the pattern changes.
     overview: OverviewCache,
-    /// The smooth position of the overview's playhead line while playing.
-    glide: Glide,
 }
 
 impl DrumApp {
@@ -327,7 +283,6 @@ impl DrumApp {
             saved: model.clone(),
             history: History::new(&model),
             overview: OverviewCache::new(&model.pattern(), false),
-            glide: Glide::new(),
             model,
             file: None,
             host,
@@ -407,7 +362,11 @@ impl DrumApp {
                 .filter(|_| !lost)
                 .and_then(|output| output.output_latency()),
         );
-        let buffer = self.buffer_duration();
+        let buffer = self
+            .output
+            .as_ref()
+            .and_then(|output| output.buffer_duration())
+            .unwrap_or_default();
 
         let space_pressed = ui.input(|input| input.key_pressed(egui::Key::Space))
             && !ctx.egui_wants_keyboard_input()
@@ -431,12 +390,10 @@ impl DrumApp {
                 can_redo: self.history.can_redo(),
             },
         );
-        let overview_beat = self.overview_beat(position.filter(|_| playing), now, buffer);
-        let listed = ui::track_list(
+        let wants_file = ui::track_list(
             ui,
             &mut self.model,
             position.filter(|_| playing),
-            overview_beat,
             &mut self.overview,
         );
 
@@ -448,7 +405,7 @@ impl DrumApp {
         for action in requests {
             self.perform(action, &ctx, now);
         }
-        if let Some(row) = listed.wants_file {
+        if let Some(row) = wants_file {
             self.run_sound_dialog(row);
         }
         if let Some(answer) = self
@@ -477,38 +434,8 @@ impl DrumApp {
                 .map(|transport| transport.next_try.saturating_duration_since(now)),
             position,
             buffer,
-            overview_line: OverviewLine::of(listed.overview_line_beat_width),
         };
         self.schedule_repaint(&ctx, now, activity);
-    }
-
-    /// How often the audio thread publishes its position; zero without an output or before it is known.
-    fn buffer_duration(&self) -> Duration {
-        self.output
-            .as_ref()
-            .and_then(|output| output.buffer_duration())
-            .unwrap_or_default()
-    }
-
-    /// The master position the overview's playhead line is drawn at, if playing.
-    ///
-    /// The line glides on the clock between the positions the audio thread
-    /// publishes; the step squares and the beat readout keep to the published
-    /// ones. Not playing, the glide is forgotten.
-    fn overview_beat(
-        &mut self,
-        position: Option<Position>,
-        now: Instant,
-        buffer: Duration,
-    ) -> Option<f64> {
-        let beat = position.map(|position| {
-            self.glide
-                .follow(position.beats, now, self.model.bpm, glide_tolerance(buffer))
-        });
-        if beat.is_none() {
-            self.glide.reset();
-        }
-        beat
     }
 
     /// Which export buttons can be pressed: none while a file is being written.
@@ -677,13 +604,7 @@ impl DrumApp {
     ///
     /// While playing that is when a playhead square or the beat readout moves
     /// on, but never sooner than [`FRAME_INTERVAL`] and never later than
-    /// [`MAX_WAIT`]. With the overview's playhead line in view (`overview_line`)
-    /// it is the shorter of that and [`glide_wait`], so that the line moves
-    /// smoothly. The rate follows the speed of the line, so a slow line costs
-    /// little: 24 a second at most for the line itself, and a step square or
-    /// the beat readout changing in between gets its own draw on top.
-    ///
-    /// The audio thread publishes its position once per buffer,
+    /// [`MAX_WAIT`]. The audio thread publishes its position once per buffer,
     /// so the move only shows from the first buffer after it: the wake-up is
     /// one buffer later, which draws one frame for one move, where waking at
     /// the predicted moment would often find the old position and need a second
@@ -700,13 +621,7 @@ impl DrumApp {
                 })
                 .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
                 .map_or(MAX_WAIT, |wait| wait.saturating_add(activity.buffer));
-            let wait = wait.clamp(FRAME_INTERVAL, MAX_WAIT);
-            Some(match activity.overview_line {
-                OverviewLine::InView(beat_width) => {
-                    wait.min(glide_wait(beat_width, self.model.bpm))
-                }
-                OverviewLine::Hidden => wait,
-            })
+            Some(wait.clamp(FRAME_INTERVAL, MAX_WAIT))
         } else if activity.settling {
             Some(FRAME_INTERVAL)
         } else if let Some(wait) = activity.retrying {
@@ -2362,7 +2277,6 @@ mod tests {
             retrying: None,
             position,
             buffer: Duration::ZERO,
-            overview_line: OverviewLine::Hidden,
         }
     }
 
@@ -2390,112 +2304,6 @@ mod tests {
             ..activity(true, Some(steady(0.0)))
         };
         assert_eq!(app.repaint_wait(buffered), Some(Duration::from_millis(155)));
-    }
-
-    #[test]
-    fn a_fast_overview_line_in_view_draws_at_the_fastest_glide_rate_while_playing() {
-        let app = quiet();
-        let in_view = |activity: Activity| Activity {
-            overview_line: OverviewLine::InView(58.0),
-            ..activity
-        };
-        // The next visible change is 150 ms away: the line cannot wait that long.
-        assert_eq!(
-            app.repaint_wait(in_view(activity(true, Some(steady(0.0))))),
-            Some(GLIDE_MIN_WAIT)
-        );
-        // Without a position to wait for, too.
-        assert_eq!(
-            app.repaint_wait(in_view(activity(true, None))),
-            Some(GLIDE_MIN_WAIT)
-        );
-        // Hidden, nothing changes: the next visible change.
-        assert_eq!(
-            app.repaint_wait(activity(true, Some(steady(0.0)))),
-            Some(Duration::from_millis(150))
-        );
-        // Not playing, the line is not there to move: standing still stays idle.
-        assert_eq!(app.repaint_wait(in_view(activity(false, None))), None);
-        let settling = Activity {
-            settling: true,
-            ..in_view(activity(false, None))
-        };
-        assert_eq!(app.repaint_wait(settling), Some(FRAME_INTERVAL));
-    }
-
-    #[test]
-    fn the_glide_never_lengthens_the_wait_for_the_next_visible_change() {
-        let app = quiet();
-        // 3 points a beat at 100 bpm is 5 points a second: 300 ms, past the
-        // next visible change at 150 ms.
-        let slow = Activity {
-            overview_line: OverviewLine::InView(3.0),
-            ..activity(true, Some(steady(0.0)))
-        };
-        assert_eq!(app.repaint_wait(slow), Some(Duration::from_millis(150)));
-    }
-
-    #[test]
-    fn the_overview_line_is_in_view_or_hidden() {
-        assert_eq!(OverviewLine::of(Some(58.0)), OverviewLine::InView(58.0));
-        assert_eq!(OverviewLine::of(None), OverviewLine::Hidden);
-    }
-
-    #[test]
-    fn the_glide_wait_follows_the_speed_of_the_line_within_its_limits() {
-        let at = |bpm: u16| Tempo::clamped(bpm);
-        // 58 points a beat at 100 bpm: 96.7 points a second, a step every 15 ms.
-        assert_eq!(glide_wait(58.0, at(100)), GLIDE_MIN_WAIT);
-        // 12 points a beat at 60 bpm: 12 points a second, 1.5 points in 125 ms.
-        assert_eq!(glide_wait(12.0, at(60)), Duration::from_millis(125));
-        // 6 points a beat at 60 bpm: 250 ms, which is the longest wait.
-        assert_eq!(glide_wait(6.0, at(60)), MAX_WAIT);
-        assert_eq!(glide_wait(0.5, at(60)), MAX_WAIT);
-        // Not a speed at all.
-        assert_eq!(glide_wait(0.0, at(100)), MAX_WAIT);
-        assert_eq!(glide_wait(-5.0, at(100)), MAX_WAIT);
-        assert_eq!(glide_wait(f32::NAN, at(100)), MAX_WAIT);
-    }
-
-    #[test]
-    fn the_overview_beat_glides_between_publications_and_is_forgotten_when_stopped()
-    -> Result<(), Box<dyn Error>> {
-        let mut app = quiet();
-        let start = Instant::now();
-        let buffer = Duration::from_millis(5);
-        // Default 100 bpm: 5/3 beats a second.
-        let first = app.overview_beat(Some(steady(2.0)), start, buffer);
-        assert_eq!(first, Some(2.0));
-        let later = app
-            .overview_beat(Some(steady(2.0)), start + Duration::from_millis(12), buffer)
-            .ok_or("no beat")?;
-        // On the clock, less the slight easing back towards the published value.
-        let clock = 2.0 + 0.012 * 100.0 / 60.0;
-        assert!(
-            later > 2.0 && later <= clock && clock - later < 1e-3,
-            "{later}"
-        );
-        // Stopped: no beat, and the anchor is gone.
-        assert_eq!(app.overview_beat(None, start, buffer), None);
-        assert_eq!(app.glide, Glide::new());
-        Ok(())
-    }
-
-    #[test]
-    fn a_playing_window_glides_its_overview_line_and_the_glide_ends_with_the_playing() {
-        let (app, output, _host) = with_sound();
-        let mut harness = harness_for(app);
-        {
-            let mut state = output.borrow_mut();
-            state.playing = true;
-            state.position = 2.0;
-            state.buffer = Some(Duration::from_millis(5));
-        }
-        harness.step();
-        assert_ne!(harness.state().glide, Glide::new());
-        output.borrow_mut().playing = false;
-        harness.step();
-        assert_eq!(harness.state().glide, Glide::new());
     }
 
     #[test]

@@ -10,7 +10,7 @@ use eframe::egui::{
 };
 use syzygy_audio::{MAX_TRACKS, VARIANTS, variant_name};
 use syzygy_engine::{Instrument, Step, StepDuration, Tempo};
-use syzygy_export::{Piece, Playhead, Role as Mark, Sheet, look};
+use syzygy_export::{Piece, Role as Mark, Sheet, look};
 
 use crate::menu::MenuAction;
 use crate::reorder::{self, Extent};
@@ -449,30 +449,17 @@ fn channel_strip(
     }
 }
 
-/// What drawing the track list tells the app.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TrackListOutput {
-    /// The index of the row whose "Load WAV…" entry was chosen, if any, so the app can ask for a file.
-    pub wants_file: Option<usize>,
-    /// The width in points of one beat of the overview's sheet, if its
-    /// playhead line was drawn in view in this frame; `None` if not. It says
-    /// how fast the line moves on screen, so how often the window must be
-    /// drawn again for it to glide.
-    pub overview_line_beat_width: Option<f32>,
-}
-
 /// Draws one row per track, the "Add track" button and the overview.
 ///
-/// `position` is the playback position while playing, `None` otherwise; the
-/// rows and their playheads follow it. `overview_beat` is the master position
-/// that the overview's playhead line is drawn at, which the app may smooth.
+/// `position` is the playback position in beats while playing, `None` otherwise.
+/// Returns the index of the row whose "Load WAV…" entry was chosen, if any, so
+/// the app can ask for a file.
 pub fn track_list(
     ui: &mut egui::Ui,
     model: &mut Model,
     position: Option<Position>,
-    overview_beat: Option<f64>,
     overview: &mut OverviewCache,
-) -> TrackListOutput {
+) -> Option<usize> {
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
         .show(ui, |ui| {
@@ -523,16 +510,12 @@ pub fn track_list(
                     if add {
                         model.add_row();
                     }
-                    let overview_line_beat_width =
-                        overview_panel(ui, overview, model, overview_beat);
+                    overview_panel(ui, overview, model, position.map(|position| position.beats));
                     ui.add_space(theme::GRID);
                     if let Some(drag) = drag.filter(|drag| !drag.dropped) {
                         scroll_towards(ui, drag.pointer, &cards);
                     }
-                    TrackListOutput {
-                        wants_file,
-                        overview_line_beat_width,
-                    }
+                    wants_file
                 })
                 .inner
         })
@@ -630,23 +613,15 @@ fn scroll_towards(ui: &egui::Ui, pointer: f32, cards: &[Extent]) {
 /// The picture is painted from the [`Sheet`] that the SVG file is written
 /// from, only moved to where the panel is. A screen reader cannot see it, so
 /// the heading of the panel says in words what it shows. `beat` is the
-/// playback position in master beats while playing. Says the width of a beat of
-/// the sheet if the playhead line was drawn in view: `None` when there is no
-/// `beat`, when the overview is not shown or is folded away, or when the line
-/// is scrolled out of view.
-fn overview_panel(
-    ui: &mut egui::Ui,
-    cache: &mut OverviewCache,
-    model: &Model,
-    beat: Option<f64>,
-) -> Option<f32> {
+/// playback position in master beats while playing.
+fn overview_panel(ui: &mut egui::Ui, cache: &mut OverviewCache, model: &Model, beat: Option<f64>) {
     let theme = theme::theme_of(ui);
     let summary = cache.state().summary();
     glass_card(ui, theme, |ui| {
         if matches!(cache.state(), OverviewState::Shown(_)) {
             // The picture has its own lines; an indent line beside it would be one too many.
             ui.visuals_mut().indent_has_left_vline = false;
-            let panel = egui::CollapsingHeader::new(RichText::new(summary).strong())
+            egui::CollapsingHeader::new(RichText::new(summary).strong())
                 .id_salt("overview")
                 .default_open(true)
                 .show(ui, |ui| {
@@ -656,27 +631,16 @@ fn overview_panel(
                     cache
                         .sheet(width)
                         .into_iter()
-                        .find_map(|sheet| paint_overview(ui, sheet, model, beat))
+                        .for_each(|sheet| paint_overview(ui, sheet, model, beat));
                 });
-            // A folded panel never ran its body.
-            panel.body_returned.flatten()
         } else {
             ui.label(RichText::new(summary).small().weak());
-            None
         }
-    })
+    });
 }
 
 /// Paints `sheet` where the next free space is. Only the lines in view are painted.
-///
-/// Says the width of a beat of `sheet` if the playhead line at `beat` was drawn
-/// and lies in the visible area.
-fn paint_overview(
-    ui: &mut egui::Ui,
-    sheet: &Sheet,
-    model: &Model,
-    beat: Option<f64>,
-) -> Option<f32> {
+fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<f64>) {
     let theme = theme::theme_of(ui);
     let colours = theme::palette(theme);
     let (area, _) =
@@ -747,26 +711,11 @@ fn paint_overview(
             }
         }
     }
-    let head = beat.and_then(|beat| sheet.playhead(beat));
-    if let Some(head) = head {
+    if let Some(head) = beat.and_then(|beat| sheet.playhead(beat)) {
         let x = origin.x + head.x;
         let span = origin.y + head.top..=origin.y + head.bottom;
         painter.vline(x, span, theme::playhead_ring(theme));
     }
-    head.filter(|head| line_in_view(head, origin, visible))
-        .map(|_| sheet.beat_width())
-}
-
-/// Whether any of the playhead line, drawn at `origin` plus its place on the
-/// sheet, is inside `visible`.
-///
-/// The sheet is as wide as the window, but a pattern with very short steps
-/// makes it wider, and the line can then be off to the right. The panel
-/// scrolls only up and down, so the line can be above or below, too.
-fn line_in_view(head: &Playhead, origin: egui::Pos2, visible: Rect) -> bool {
-    visible.x_range().contains(origin.x + head.x)
-        && origin.y + head.top <= visible.bottom()
-        && origin.y + head.bottom >= visible.top()
 }
 
 /// Writes `text` at the left of `rect`, in the middle of its height.
@@ -1488,154 +1437,32 @@ mod tests {
     use eframe::egui;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
-    use syzygy::model::{Model, OverviewCache, Position};
-    use syzygy_export::Playhead;
+    use syzygy::model::{Model, OverviewCache};
 
-    use super::{
-        AUTO_SCROLL_MARGIN, DROP_LINE_WIDTH, Rect, TrackListOutput, line_in_view, track_list,
-    };
+    use super::{AUTO_SCROLL_MARGIN, DROP_LINE_WIDTH, Rect, track_list};
     use crate::theme;
 
-    /// What the track list is given, and what it said last.
+    /// What the track list is given.
     struct Panel {
         model: Model,
         overview: OverviewCache,
-        playing: bool,
-        said: Option<TrackListOutput>,
     }
 
-    /// A harness of `height` points that draws the track list of a default
-    /// pattern (or of one with a track on its own tempo), playing at beat 1.3 or not.
-    fn panel(playing: bool, own_tempo: bool, height: f32) -> Harness<'static, Panel> {
-        let mut model = Model::default();
-        if own_tempo {
-            model.set_own_bpm(0, Some(syzygy_engine::Tempo::clamped(150)));
-        }
-        let overview = OverviewCache::new(
-            &model.pattern(),
-            model.rows.iter().any(|row| row.own_bpm.is_some()),
-        );
-        let panel = Panel {
-            model,
-            overview,
-            playing,
-            said: None,
-        };
+    /// A harness of `height` points that draws the track list of a default pattern.
+    fn panel(height: f32) -> Harness<'static, Panel> {
+        let model = Model::default();
+        let overview = OverviewCache::new(&model.pattern(), false);
+        let panel = Panel { model, overview };
         let harness = Harness::builder()
             .with_size(egui::vec2(1000.0, height))
             .build_ui_state(
                 |ui, panel: &mut Panel| {
-                    let position = panel.playing.then(|| Position::steady(1.3));
-                    panel.said = Some(track_list(
-                        ui,
-                        &mut panel.model,
-                        position,
-                        position.map(|position| position.beats),
-                        &mut panel.overview,
-                    ));
+                    track_list(ui, &mut panel.model, None, &mut panel.overview);
                 },
                 panel,
             );
         theme::install(&harness.ctx);
         harness
-    }
-
-    /// The beat width the last frame reported; `None` before any frame, too.
-    fn in_view(harness: &Harness<'static, Panel>) -> Option<f32> {
-        harness
-            .state()
-            .said
-            .and_then(|said| said.overview_line_beat_width)
-    }
-
-    #[test]
-    fn the_overview_playhead_is_in_view_while_playing() {
-        let mut harness = panel(true, false, 900.0);
-        harness.run();
-        let width = in_view(&harness);
-        assert!(width.is_some_and(|width| width.is_finite() && width > 0.0));
-    }
-
-    #[test]
-    fn the_overview_beat_width_follows_the_width_of_the_window() {
-        let narrow = {
-            let mut harness = panel(true, false, 900.0);
-            harness.set_size(egui::vec2(700.0, 900.0));
-            harness.run();
-            in_view(&harness)
-        };
-        let mut harness = panel(true, false, 900.0);
-        harness.run();
-        let wide = in_view(&harness);
-        assert!(narrow.is_some() && wide.is_some(), "{narrow:?} {wide:?}");
-        assert!(narrow < wide);
-    }
-
-    #[test]
-    fn the_overview_playhead_is_not_in_view_when_not_playing() {
-        let mut harness = panel(false, false, 900.0);
-        harness.run();
-        assert_eq!(in_view(&harness), None);
-    }
-
-    #[test]
-    fn the_overview_playhead_is_not_in_view_without_an_overview() {
-        let mut harness = panel(true, true, 900.0);
-        harness.run();
-        assert_eq!(in_view(&harness), None);
-    }
-
-    #[test]
-    fn the_overview_playhead_is_not_in_view_when_the_panel_is_folded() {
-        let mut harness = panel(true, false, 900.0);
-        harness.run();
-        assert!(in_view(&harness).is_some());
-        harness.get_by_label_contains("Overview: ").click();
-        harness.run();
-        assert_eq!(in_view(&harness), None);
-    }
-
-    #[test]
-    fn the_overview_playhead_is_not_in_view_when_scrolled_out_of_view() {
-        // The window is too short to reach the overview below the rows.
-        let mut harness = panel(true, false, 120.0);
-        harness.run();
-        assert_eq!(in_view(&harness), None);
-    }
-
-    /// Scrolls the track list by `points` (positive is down), and lets it settle.
-    fn scroll_down(harness: &mut Harness<'static, Panel>, points: f32) {
-        harness.event(egui::Event::PointerMoved(egui::pos2(200.0, 100.0)));
-        harness.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -points),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Unknown,
-            modifiers: egui::Modifiers::NONE,
-        });
-        harness.run_steps(20);
-    }
-
-    #[test]
-    fn the_overview_playhead_is_not_in_view_when_scrolled_off_above() -> Result<(), Box<dyn Error>>
-    {
-        // A narrow window makes an overview of four lines, the first of which
-        // has the playhead at beat 1.3, in a window that shows less than two.
-        let mut harness = panel(true, false, 200.0);
-        harness.set_size(egui::vec2(500.0, 200.0));
-        harness.run();
-        assert_eq!(in_view(&harness), None, "below the window to begin with");
-        // Scrolling down brings the first line into view...
-        (0..30)
-            .find(|_| {
-                scroll_down(&mut harness, 60.0);
-                in_view(&harness).is_some()
-            })
-            .ok_or("the line never came into view")?;
-        // ...and scrolling on to the end of the list takes it out at the top.
-        scroll_down(&mut harness, 5_000.0);
-        assert_eq!(in_view(&harness), None);
-        Ok(())
     }
 
     // ---- reordering the tracks by their handles --------------------------------
@@ -1800,7 +1627,7 @@ mod tests {
 
     #[test]
     fn dragging_a_handle_onto_another_handle_puts_the_row_in_that_place() {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let before = ids(&harness);
         // The cards are of one height and the handles are at one place in them.
@@ -1817,7 +1644,7 @@ mod tests {
 
     #[test]
     fn dragging_a_handle_up_moves_the_row_before_the_one_it_is_over() {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let before = ids(&harness);
         let target = handle(&harness, 2) - egui::vec2(0.0, 20.0);
@@ -1829,7 +1656,7 @@ mod tests {
 
     #[test]
     fn dragging_to_the_very_end_puts_the_row_last_and_to_the_top_first() {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let before = ids(&harness);
         let below = handle(&harness, 4) + egui::vec2(0.0, 300.0);
@@ -1854,7 +1681,7 @@ mod tests {
     #[test]
     fn the_line_is_painted_in_the_gap_below_the_card_the_row_lands_by() -> Result<(), Box<dyn Error>>
     {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         assert!(drop_lines(&harness).is_empty());
         for to in [2, 3, 4] {
@@ -1878,7 +1705,7 @@ mod tests {
 
     #[test]
     fn dragging_up_paints_the_line_above_the_card_the_row_lands_by() -> Result<(), Box<dyn Error>> {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let target = handle(&harness, 2) - egui::vec2(0.0, 20.0);
         drag_between(&mut harness, 4, target);
@@ -1890,7 +1717,7 @@ mod tests {
 
     #[test]
     fn the_line_shows_only_while_a_row_is_dragged_to_another_place() -> Result<(), Box<dyn Error>> {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         assert!(drop_lines(&harness).is_empty());
         let own_place = handle(&harness, 2);
@@ -1919,7 +1746,7 @@ mod tests {
     #[test]
     fn the_line_can_be_seen_at_the_first_place_in_the_middle_and_at_the_last()
     -> Result<(), Box<dyn Error>> {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         // The first place: the line would be above the top of the list.
         let top = handle(&harness, 1) - egui::vec2(0.0, 10.0);
@@ -1950,7 +1777,7 @@ mod tests {
 
     #[test]
     fn the_dragged_row_is_drawn_faintly_and_only_while_it_is_held() {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let usual = faint_texts(&harness);
         let target = handle(&harness, 3);
@@ -1975,7 +1802,7 @@ mod tests {
 
     #[test]
     fn escape_cancels_a_drag_and_letting_go_afterwards_moves_nothing() {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let before = ids(&harness);
         let usual = faint_texts(&harness);
@@ -2006,7 +1833,7 @@ mod tests {
 
     #[test]
     fn the_handle_is_drawn_as_six_dots_and_rings_itself_while_it_has_the_keyboard() {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let area = harness.get_by_label("Track 2 handle").rect();
         let dots = |harness: &Harness<'static, Panel>| {
@@ -2046,7 +1873,7 @@ mod tests {
 
     #[test]
     fn the_handle_says_in_words_that_the_arrow_keys_move_the_row() -> Result<(), Box<dyn Error>> {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let node = harness.get_by_label("Track 1 handle");
         let description = node
@@ -2060,7 +1887,7 @@ mod tests {
 
     #[test]
     fn the_arrow_keys_on_a_handle_move_the_row_one_place_and_the_handle_keeps_the_keyboard() {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let before = ids(&harness);
         focus_handle(&mut harness, 2);
@@ -2079,7 +1906,7 @@ mod tests {
 
     #[test]
     fn the_arrow_keys_at_the_ends_of_the_list_change_nothing() {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let before = ids(&harness);
         focus_handle(&mut harness, 1);
@@ -2096,7 +1923,7 @@ mod tests {
 
     #[test]
     fn the_arrow_keys_do_nothing_to_a_row_unless_its_handle_has_the_keyboard() {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let before = ids(&harness);
         harness.key_press(egui::Key::ArrowDown);
@@ -2106,7 +1933,7 @@ mod tests {
 
     #[test]
     fn a_row_moved_far_down_by_the_keys_is_kept_in_view() -> Result<(), Box<dyn Error>> {
-        let mut harness = panel(false, false, 300.0);
+        let mut harness = panel(300.0);
         grow(&mut harness, 10);
         let window = 300.0;
         assert!(harness.get_by_label("Track 9 handle").rect().top() > window);
@@ -2131,7 +1958,7 @@ mod tests {
 
     /// A panel whose second row has its equalizer open, so it is taller than the others.
     fn with_tall_second_row() -> Harness<'static, Panel> {
-        let mut harness = panel(false, false, 1200.0);
+        let mut harness = panel(1200.0);
         harness.run();
         harness.get_by_label("Track 2 equalizer").click();
         harness.run();
@@ -2189,7 +2016,7 @@ mod tests {
 
     #[test]
     fn a_moved_tracks_text_field_does_not_lend_its_undo_to_the_one_that_took_its_place() {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let before = notations(&harness);
         harness.get_by_label("Track 1 notation").click();
@@ -2213,7 +2040,7 @@ mod tests {
     #[test]
     fn a_field_being_edited_keeps_its_text_and_caret_with_its_track_when_it_moves()
     -> Result<(), Box<dyn Error>> {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         harness.get_by_label("Track 1 notation").click();
         harness.run();
@@ -2238,7 +2065,7 @@ mod tests {
 
     #[test]
     fn every_control_of_a_row_keeps_the_keyboard_with_its_track_when_the_track_moves() {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         // These are named by what egui counts, not by anything of ours, unless the row is named.
         for control in [
@@ -2269,7 +2096,7 @@ mod tests {
     #[test]
     fn holding_a_handle_at_the_bottom_edge_scrolls_the_list_to_places_that_were_out_of_view()
     -> Result<(), Box<dyn Error>> {
-        let mut harness = panel(false, false, WINDOW);
+        let mut harness = panel(WINDOW);
         grow(&mut harness, 10);
         let in_view_at_first = (1..=10)
             .filter(|number| {
@@ -2330,7 +2157,7 @@ mod tests {
 
     #[test]
     fn holding_a_handle_at_the_top_edge_scrolls_back_up() {
-        let mut harness = panel(false, false, WINDOW);
+        let mut harness = panel(WINDOW);
         grow(&mut harness, 10);
         harness.get_by_label("Track 6 handle").scroll_to_me();
         harness.run_steps(40);
@@ -2350,7 +2177,7 @@ mod tests {
     #[test]
     fn nothing_scrolls_while_every_card_is_in_view_however_long_the_page_is_below()
     -> Result<(), Box<dyn Error>> {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         // A window that ends a little under the last card, and so cuts the
         // button and the overview below it.
@@ -2381,7 +2208,7 @@ mod tests {
 
     #[test]
     fn scrolling_stops_when_the_last_card_is_in_view() -> Result<(), Box<dyn Error>> {
-        let mut harness = panel(false, false, WINDOW);
+        let mut harness = panel(WINDOW);
         grow(&mut harness, 10);
         let start = handle(&harness, 1);
         harness.hover_at(start);
@@ -2417,7 +2244,7 @@ mod tests {
 
     #[test]
     fn the_arrow_keys_do_nothing_while_a_handle_is_dragged() {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let before = ids(&harness);
         let target = hold_and_press(&mut harness, &[egui::Key::ArrowDown]);
@@ -2430,7 +2257,7 @@ mod tests {
 
     #[test]
     fn the_arrow_keys_during_a_drag_do_not_survive_the_escape_that_cancels_it() {
-        let mut harness = panel(false, false, 900.0);
+        let mut harness = panel(900.0);
         harness.run();
         let before = ids(&harness);
         let target = hold_and_press(&mut harness, &[egui::Key::ArrowDown, egui::Key::Escape]);
@@ -2450,7 +2277,7 @@ mod tests {
 
     #[test]
     fn a_frame_is_asked_for_while_scrolling_and_not_when_the_handle_is_held_elsewhere() {
-        let mut harness = panel(false, false, WINDOW);
+        let mut harness = panel(WINDOW);
         grow(&mut harness, 10);
         let start = handle(&harness, 1);
         harness.hover_at(start);
@@ -2463,29 +2290,5 @@ mod tests {
         harness.hover_at(egui::pos2(start.x, WINDOW - 4.0));
         harness.step();
         assert_eq!(repaint_delay(&harness), Some(std::time::Duration::ZERO));
-    }
-
-    #[test]
-    fn a_line_is_in_view_only_where_the_window_shows_it() {
-        let origin = egui::pos2(10.0, 100.0);
-        let visible = Rect::from_min_max(egui::pos2(0.0, 150.0), egui::pos2(500.0, 400.0));
-        let line = |x: f32, top: f32, bottom: f32| Playhead {
-            line: 0,
-            x,
-            top,
-            bottom,
-        };
-        // Drawn from y = 160 to 260.
-        assert!(line_in_view(&line(100.0, 60.0, 160.0), origin, visible));
-        // Just above (its bottom at 140 is over the top edge at 150), and just below.
-        assert!(!line_in_view(&line(100.0, 0.0, 49.0), origin, visible));
-        assert!(!line_in_view(&line(100.0, 301.0, 400.0), origin, visible));
-        // Touching the top and bottom edges still counts.
-        assert!(line_in_view(&line(100.0, 0.0, 50.0), origin, visible));
-        assert!(line_in_view(&line(100.0, 300.0, 400.0), origin, visible));
-        // Off to the right (past 500) or the left (before 0).
-        assert!(!line_in_view(&line(491.0, 100.0, 200.0), origin, visible));
-        assert!(!line_in_view(&line(-11.0, 100.0, 200.0), origin, visible));
-        assert!(line_in_view(&line(490.0, 100.0, 200.0), origin, visible));
     }
 }

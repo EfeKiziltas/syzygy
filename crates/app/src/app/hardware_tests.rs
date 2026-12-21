@@ -199,7 +199,7 @@ fn snapshot_playing(theme: egui::Theme, size: egui::Vec2, name: &str) {
                     can_redo: false,
                 };
                 ui::top_bar(ui, &mut bpm, &mut model.master, Some(1.3), info);
-                ui::track_list(ui, model, Some(steady(1.3)), Some(1.3), overview);
+                ui::track_list(ui, model, Some(steady(1.3)), overview);
             },
             (
                 Model::default(),
