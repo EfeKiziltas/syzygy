@@ -15,14 +15,25 @@ use syzygy_engine::{Beats, LaneStep, Meeting, Overview, Step};
 use crate::error::ExportError;
 
 /// The empty space around the page, in units.
-pub const MARGIN: f32 = 16.0;
+const MARGIN: f32 = 16.0;
 
 /// The room [`LayoutOptions::header_height`] leaves for the title and subtitle of a file.
 pub const HEADER_HEIGHT: f32 = 56.0;
 
-/// The narrowest a step may be drawn, in units. The width of a beat is chosen
-/// so that the shortest step of the pattern is at least this wide.
-pub const MIN_STEP_WIDTH: f32 = 10.0;
+/// The narrowest a step is drawn, in units, when the page allows it. The width
+/// of a beat is chosen so that the shortest step of the pattern is at least this wide.
+const MIN_STEP_WIDTH: f32 = 10.0;
+
+/// The width a page gets when [`LayoutOptions::width`] is not a number.
+pub const DEFAULT_PAGE_WIDTH: f32 = 1000.0;
+
+/// The widest a page is made, in units, however much is asked for. A page
+/// grows beyond it only when not even one beat fits (see [`layout`]), and
+/// never beyond about three times this.
+pub const MAX_PAGE_WIDTH: f32 = 20_000.0;
+
+/// The most room [`LayoutOptions::label_width`] and [`LayoutOptions::header_height`] may take.
+const MAX_MARGIN_ROOM: f32 = 1000.0;
 
 /// The narrowest a beat may be drawn, in units, however long the shortest step.
 const MIN_BEAT_WIDTH: f32 = 32.0;
@@ -72,6 +83,47 @@ impl Rect {
     #[must_use]
     pub fn bottom(&self) -> f32 {
         self.y + self.height
+    }
+}
+
+/// How the shapes of a sheet are drawn, as far as the SVG file and the window
+/// must agree. Where a shape goes is in the [`Sheet`]; these are the widths,
+/// corner radii and strengths that both painters apply to it, defined once so
+/// the file and the window cannot drift apart. Colours are each painter's own.
+pub mod look {
+    use syzygy_engine::Step;
+
+    /// The corner radius of the box of a step.
+    pub const STEP_RADIUS: f32 = 3.0;
+    /// The corner radius of the ring round a box that meets another.
+    pub const RING_RADIUS: f32 = 4.0;
+    /// The corner radius of the band behind a meeting.
+    pub const BAND_RADIUS: f32 = 5.0;
+    /// The width of the beat lines and of the rules between lines.
+    pub const GRID_WIDTH: f32 = 1.0;
+    /// The width of the tick where a cell starts over.
+    pub const RESTART_WIDTH: f32 = 1.5;
+    /// The width of the ring round a box that meets another.
+    pub const RING_WIDTH: f32 = 1.5;
+    /// The width of the line that marks the end of the cycle.
+    pub const CYCLE_END_WIDTH: f32 = 2.0;
+    /// How much of the meeting colour the band behind a meeting keeps; the rest is see-through.
+    pub const BAND_STRENGTH: f32 = 0.3;
+    /// The size of the text of a lane label.
+    pub const LANE_LABEL_SIZE: f32 = 11.0;
+    /// The size of the text of a beat number.
+    pub const BEAT_NUMBER_SIZE: f32 = 10.0;
+
+    /// How opaque the file draws a step, from the loudest to a rest. (The
+    /// window shades steps like the tiles of the rows, with `theme::step_strength`.)
+    #[must_use]
+    pub const fn step_opacity(kind: Step) -> f32 {
+        match kind {
+            Step::Accent => 1.0,
+            Step::Stroke => 0.7,
+            Step::Ghost => 0.35,
+            Step::Rest => 0.1,
+        }
     }
 }
 
@@ -163,6 +215,9 @@ pub struct Playhead {
 }
 
 /// What [`layout`] needs to know besides the overview.
+///
+/// Any number may be given: [`layout`] makes it safe (see there), so a
+/// non-number or an infinite value cannot make a page that is not finite.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutOptions {
     /// The width the page may have, in units. It grows only if not even one beat fits.
@@ -176,28 +231,73 @@ pub struct LayoutOptions {
 }
 
 /// The overview laid out on a page.
+///
+/// Every number in it is finite, and the shapes and lines agree with each
+/// other (a line's range of shapes lies within the shapes). Unlike the open
+/// data of [`Shape`] and [`Rect`], a sheet carries those invariants, so its
+/// fields are private: only [`layout`] builds one, and the accessors read it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sheet {
-    /// The width of the page.
-    pub width: f32,
-    /// The height of the page.
-    pub height: f32,
-    /// The width of one beat.
-    pub beat_width: f32,
-    /// How many beats a line holds (the last may hold fewer).
-    pub beats_per_line: u64,
-    /// The left edge of the beats on every line.
-    pub left: f32,
-    /// The length of the cycle in beats, for placing a playhead.
-    pub cycle: f64,
-    /// The lines, from the top.
-    pub lines: Vec<Line>,
-    /// Every shape. Within a line they are in the order to draw them: the
-    /// ones drawn first are at the bottom.
-    pub shapes: Vec<Shape>,
+    width: f32,
+    height: f32,
+    beat_width: f32,
+    beats_per_line: u64,
+    left: f32,
+    cycle: f64,
+    lines: Vec<Line>,
+    shapes: Vec<Shape>,
 }
 
 impl Sheet {
+    /// The width of the page.
+    #[must_use]
+    pub const fn width(&self) -> f32 {
+        self.width
+    }
+
+    /// The height of the page.
+    #[must_use]
+    pub const fn height(&self) -> f32 {
+        self.height
+    }
+
+    /// The width of one beat.
+    #[must_use]
+    pub const fn beat_width(&self) -> f32 {
+        self.beat_width
+    }
+
+    /// How many beats a line holds (the last may hold fewer).
+    #[must_use]
+    pub const fn beats_per_line(&self) -> u64 {
+        self.beats_per_line
+    }
+
+    /// The left edge of the beats on every line.
+    #[must_use]
+    pub const fn left(&self) -> f32 {
+        self.left
+    }
+
+    /// The length of the cycle in beats, for placing a playhead.
+    #[must_use]
+    pub const fn cycle(&self) -> f64 {
+        self.cycle
+    }
+
+    /// The lines, from the top.
+    #[must_use]
+    pub fn lines(&self) -> &[Line] {
+        &self.lines
+    }
+
+    /// Every shape. Within a line they are in the order to draw them: the
+    /// ones drawn first are at the bottom.
+    #[must_use]
+    pub fn shapes(&self) -> &[Shape] {
+        &self.shapes
+    }
+
     /// The shapes of one line, or none if there is no such line.
     #[must_use]
     pub fn line_shapes(&self, line: usize) -> &[Shape] {
@@ -284,25 +384,39 @@ pub struct SheetStyle {
 ///
 /// Every position is worked out from the exact time of the step, so two
 /// strokes at the same time are at the same `x`, to the last bit.
+///
+/// The options are made safe first, so the sheet is always finite: a width
+/// that is not a number becomes [`DEFAULT_PAGE_WIDTH`], and the width, the
+/// label width and the header height are kept between 0 and
+/// [`MAX_PAGE_WIDTH`] (the room for labels and header: 1,000). A beat is at
+/// most [`MAX_PAGE_WIDTH`] wide, so a page that must grow to hold one beat
+/// does not grow without bound, even if the steps are absurdly short.
 #[must_use]
 pub fn layout(overview: &Overview, options: &LayoutOptions) -> Sheet {
+    let asked = options;
+    let options = &Safe {
+        label_width: safe(asked.label_width, 0.0, MAX_MARGIN_ROOM),
+        header_height: safe(asked.header_height, 0.0, MAX_MARGIN_ROOM),
+        labels: &asked.labels,
+    };
+    let page_width = safe(asked.width, DEFAULT_PAGE_WIDTH, MAX_PAGE_WIDTH);
     let shortest = overview
-        .lanes
+        .lanes()
         .iter()
         .flat_map(|lane| lane.steps.iter().map(|step| step.duration))
         .min()
         .unwrap_or(Beats::from_integer(1));
-    let narrowest = (MIN_STEP_WIDTH / to_f32_ratio(shortest)).max(MIN_BEAT_WIDTH);
+    let narrowest = (MIN_STEP_WIDTH / to_f32_ratio(shortest)).clamp(MIN_BEAT_WIDTH, MAX_PAGE_WIDTH);
     let left = MARGIN + options.label_width;
-    let width = options.width.max(left + narrowest + MARGIN);
+    let width = page_width.max(left + narrowest + MARGIN);
     let room = width - left - MARGIN;
     let beats_per_line = to_u64(floor_index(f64::from(room / narrowest))).max(1);
-    let total_beats = overview.cycle.ceil().to_integer();
+    let total_beats = ceil_beats(overview.cycle());
     // A full line fills the room, within reason: a cycle of one beat is not stretched across the page.
     let beat_width = (room / to_f32(usize::try_from(beats_per_line.min(total_beats)).unwrap_or(1)))
         .min(narrowest * MAX_STRETCH);
     let line_count = usize::try_from(total_beats.div_ceil(beats_per_line)).unwrap_or(usize::MAX);
-    let line_height = RULER_HEIGHT + to_f32(overview.lanes.len()) * (LANE_HEIGHT + LANE_GAP);
+    let line_height = RULER_HEIGHT + to_f32(overview.lanes().len()) * (LANE_HEIGHT + LANE_GAP);
     let mut builder = Builder {
         overview,
         options,
@@ -343,14 +457,30 @@ pub fn layout(overview: &Overview, options: &LayoutOptions) -> Sheet {
         beat_width,
         beats_per_line,
         left,
-        cycle: ratio_to_f64(overview.cycle),
+        cycle: ratio_to_f64(overview.cycle()),
         lines,
         shapes,
     }
 }
 
+/// The options as [`layout`] uses them: every number made safe.
+struct Safe<'a> {
+    label_width: f32,
+    header_height: f32,
+    labels: &'a [String],
+}
+
+/// `value` as a size between 0 and `most`; `fallback` if it is not a number.
+fn safe(value: f32, fallback: f32, most: f32) -> f32 {
+    if value.is_nan() {
+        fallback
+    } else {
+        value.clamp(0.0, most)
+    }
+}
+
 /// The top of line number `line`.
-fn line_top(options: &LayoutOptions, line_height: f32, line: usize) -> f32 {
+fn line_top(options: &Safe<'_>, line_height: f32, line: usize) -> f32 {
     MARGIN + options.header_height + to_f32(line) * (line_height + LINE_GAP)
 }
 
@@ -369,7 +499,7 @@ enum Layer {
 /// What the lines of one sheet have in common, and the shapes found so far.
 struct Builder<'a> {
     overview: &'a Overview,
-    options: &'a LayoutOptions,
+    options: &'a Safe<'a>,
     beat_width: f32,
     left: f32,
     beats_per_line: u64,
@@ -392,7 +522,8 @@ impl Builder<'_> {
 
     /// The `x` of `time` in `line`.
     fn x(&self, line: usize, time: Beats) -> f32 {
-        self.left + to_f32_ratio(time - self.line_start(line)) * self.beat_width
+        let into = ratio_to_f64(time) - to_f64(to_u64(line) * self.beats_per_line);
+        self.left + narrow(into) * self.beat_width
     }
 
     /// The top of `lane` in `line`.
@@ -410,7 +541,7 @@ impl Builder<'_> {
     /// Finds every shape of the sheet. Each step, divider and meeting is
     /// looked at once, however many lines there are.
     fn place(&mut self, total_beats: u64) {
-        let cycle = self.overview.cycle;
+        let cycle = self.overview.cycle();
         let ruler = RULER_HEIGHT;
         for line in 0..self.line_count {
             let top = line_top(self.options, self.line_height, line);
@@ -424,7 +555,7 @@ impl Builder<'_> {
                 };
                 self.add(line, Layer::Grid, Role::LineRule, rect);
             }
-            for lane in 0..self.overview.lanes.len() {
+            for lane in 0..self.overview.lanes().len() {
                 let text = self.options.labels.get(lane).cloned().unwrap_or_default();
                 let rect = Rect {
                     x: MARGIN,
@@ -454,12 +585,12 @@ impl Builder<'_> {
             };
             self.add(line, Layer::Text, Role::BeatNumber { beat: beat + 1 }, rect);
         }
-        for (lane, steps) in self.overview.lanes.iter().enumerate() {
+        for (lane, steps) in self.overview.lanes().iter().enumerate() {
             for step in &steps.steps {
                 self.place_step(lane, step);
             }
         }
-        for meeting in &self.overview.meetings {
+        for meeting in self.overview.meetings() {
             let line = self.line_of(meeting.time);
             let boxes = self.boxes_meeting(meeting, line);
             let left = boxes
@@ -543,7 +674,7 @@ impl Builder<'_> {
     fn piece(&self, lane: usize, number: usize, start: Beats, finish: Beats) -> Rect {
         let begin = start.max(self.line_start(number));
         let end = finish.min(self.line_start(number + 1));
-        let full = to_f32_ratio(end - begin) * self.beat_width;
+        let full = narrow(ratio_to_f64(end) - ratio_to_f64(begin)) * self.beat_width;
         Rect {
             x: self.x(number, begin),
             y: self.lane_top(number, lane),
@@ -558,7 +689,7 @@ impl Builder<'_> {
             .lanes
             .iter()
             .filter_map(|&lane| {
-                let steps = &self.overview.lanes.get(lane)?.steps;
+                let steps = &self.overview.lanes().get(lane)?.steps;
                 let step = steps.get(steps.partition_point(|step| step.start < meeting.time))?;
                 Some((
                     lane,
@@ -647,61 +778,63 @@ fn write_shape<W: Write>(
                 .unwrap_or(&style.text);
             writeln!(
                 w,
-                r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="3" fill="{}" fill-opacity="{}"/>"#,
+                r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="{}" fill="{}" fill-opacity="{}"/>"#,
                 number(rect.width),
                 number(rect.height),
+                number(look::STEP_RADIUS),
                 colour.hex(),
-                number(step_opacity(*kind))
+                number(look::step_opacity(*kind))
             )
         }
-        Role::Restart { .. } => vertical(w, text, 1.5, 0.55),
-        Role::BeatLine => vertical(w, text, 1.0, 0.18),
-        Role::CycleEnd => vertical(w, text, 2.0, 0.9),
+        Role::Restart { .. } => vertical(w, text, look::RESTART_WIDTH, 0.55),
+        Role::BeatLine => vertical(w, text, look::GRID_WIDTH, 0.18),
+        Role::CycleEnd => vertical(w, text, look::CYCLE_END_WIDTH, 0.9),
         Role::Meeting { .. } => writeln!(
             w,
-            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="5" fill="{}" fill-opacity="0.3"/>"#,
+            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="{}" fill="{}" fill-opacity="{}"/>"#,
             number(rect.width),
             number(rect.height),
-            style.highlight.hex()
+            number(look::BAND_RADIUS),
+            style.highlight.hex(),
+            number(look::BAND_STRENGTH)
         ),
         Role::MeetingRing { .. } => writeln!(
             w,
-            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="4" fill="none" stroke="{}" stroke-width="1.5"/>"#,
+            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="{}" fill="none" stroke="{}" stroke-width="{}"/>"#,
             number(rect.width),
             number(rect.height),
-            style.highlight.hex()
+            number(look::RING_RADIUS),
+            style.highlight.hex(),
+            number(look::RING_WIDTH)
         ),
         Role::LineRule => writeln!(
             w,
-            r#"<line x1="{x}" y1="{y}" x2="{}" y2="{y}" stroke="{text}" stroke-width="1" stroke-opacity="0.25"/>"#,
-            number(rect.right())
+            r#"<line x1="{x}" y1="{y}" x2="{}" y2="{y}" stroke="{text}" stroke-width="{}" stroke-opacity="0.25"/>"#,
+            number(rect.right()),
+            number(look::GRID_WIDTH)
         ),
         Role::LaneLabel { text: label, .. } => writeln!(
             w,
-            r#"<text x="{x}" y="{}" font-size="11" fill="{text}">{}</text>"#,
+            r#"<text x="{x}" y="{}" font-size="{}" fill="{text}">{}</text>"#,
             number(rect.y + rect.height / 2.0 + 4.0),
+            number(look::LANE_LABEL_SIZE),
             escape(label)
         ),
         Role::BeatNumber { beat } => writeln!(
             w,
-            r#"<text x="{x}" y="{}" font-size="10" fill="{text}" fill-opacity="0.7">{beat}</text>"#,
-            number(rect.bottom() - 4.0)
+            r#"<text x="{x}" y="{}" font-size="{}" fill="{text}" fill-opacity="0.7">{beat}</text>"#,
+            number(rect.bottom() - 4.0),
+            number(look::BEAT_NUMBER_SIZE)
         ),
     }
 }
 
-/// How opaque the step is drawn, from the loudest to a rest.
-const fn step_opacity(kind: Step) -> f32 {
-    match kind {
-        Step::Accent => 1.0,
-        Step::Stroke => 0.7,
-        Step::Ghost => 0.35,
-        Step::Rest => 0.1,
-    }
-}
-
-/// A number as short text: at most two decimals, none when whole.
+/// A number as short text: at most two decimals, none when whole. A value
+/// that is not finite is written as 0, so the file never holds `NaN` or `inf`.
 fn number(value: f32) -> String {
+    if !value.is_finite() {
+        return "0".to_owned();
+    }
     let text = format!("{value:.2}");
     let trimmed = text.trim_end_matches('0').trim_end_matches('.');
     // "-0" is what a tiny negative value rounds to.
@@ -734,9 +867,15 @@ fn escape(text: &str) -> String {
     escaped
 }
 
-/// A time in beats as `f64`, for drawing only.
-// Cycles of at most a few thousand beats, whose numerators and denominators
-// are far below the 2^53 an `f64` holds exactly.
+/// A time in beats rounded up to a whole number of beats.
+///
+/// Done by hand because `Ratio::ceil` overflows when numerator and denominator are both large.
+fn ceil_beats(value: Beats) -> u64 {
+    value.numer().div_ceil(*value.denom())
+}
+
+/// A time in beats as `f64`, for drawing only. Beyond the 2^53 that an `f64`
+/// holds exactly it is rounded, which no drawing can show.
 #[expect(clippy::cast_precision_loss)]
 fn ratio_to_f64(value: Beats) -> f64 {
     *value.numer() as f64 / *value.denom() as f64
@@ -1126,17 +1265,18 @@ mod tests {
                     .collect();
                 assert_eq!(rings.len(), lanes.len());
                 // The rings of one meeting start at the very same x, to the last bit.
+                let first = rings.first().ok_or("a meeting without rings")?;
                 assert!(
                     rings
                         .iter()
-                        .all(|ring| ring.rect.x.to_bits() == rings[0].rect.x.to_bits())
+                        .all(|ring| ring.rect.x.to_bits() == first.rect.x.to_bits())
                 );
                 checked += 1;
             }
         }
         // Every meeting of the overview was drawn, and was checked.
         let overview = Overview::new(&pattern(&showcase())?)?;
-        assert_eq!(checked, overview.meetings.len());
+        assert_eq!(checked, overview.meetings().len());
         assert!(checked > 1);
         Ok(())
     }
@@ -1508,6 +1648,426 @@ mod tests {
         assert_eq!((rect.right(), rect.bottom()), (4.0, 6.0));
     }
 
+    /// A pattern of tracks with cells of `x` strokes (`length` of them) and the given steps.
+    fn strokes(tracks: &[(usize, StepDuration)]) -> Result<Pattern, Box<dyn Error>> {
+        let mut built = Vec::new();
+        for (length, step) in tracks {
+            built.push(Track {
+                instrument: Instrument::Kick,
+                cell: "x".repeat(*length).parse()?,
+                step: *step,
+            });
+        }
+        Ok(Pattern { tracks: built })
+    }
+
+    /// Counts the bytes written and keeps none of them.
+    struct Counter(usize);
+
+    impl Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The most shapes of any sheet the caps let through, on the export page
+    /// and in a narrow panel; see [`MAX_OVERVIEW_BEATS`](syzygy_engine::MAX_OVERVIEW_BEATS).
+    const MOST_SHAPES: usize = 60_000;
+    /// The same on a page so narrow that it grows to hold one beat per line.
+    const MOST_SHAPES_ONE_BEAT_WIDE: usize = 120_000;
+    /// The most bytes of SVG on the export page.
+    const MOST_SVG_BYTES: usize = 6_000_000;
+
+    #[test]
+    fn the_largest_sheet_that_the_caps_let_through_stays_bounded() -> TestResult {
+        let sixteenth = StepDuration::SIXTEENTH;
+        // At the step cap: 16 tracks whose cells of 16, 25 and 24 steps realign
+        // after 1,200 steps, which is 19,200 steps of the 20,000 allowed.
+        let at_the_step_cap: Vec<(usize, StepDuration)> = [16, 25, 24]
+            .into_iter()
+            .cycle()
+            .take(16)
+            .map(|length| (length, sixteenth))
+            .collect();
+        // At the beat cap, with the most steps that fit besides: a cycle of
+        // exactly 2,000 beats from two tracks of sixteenths and 14 of one
+        // step of 2,000 beats.
+        let mut at_the_beat_cap = vec![(25, sixteenth), (32, sixteenth)];
+        for _ in 0..14 {
+            at_the_beat_cap.push((1, StepDuration::new(2000, 1)?));
+        }
+        // What the app can make: steps of 32 beats ("1 over 32") are the
+        // longest, and the cycle is 992 beats.
+        let mut with_long_steps: Vec<(usize, StepDuration)> =
+            (0..4).map(|_| (32, sixteenth)).collect();
+        for _ in 0..12 {
+            with_long_steps.push((31, StepDuration::tuplet(1, 32)?));
+        }
+        let cases = [
+            ("step cap", at_the_step_cap, None),
+            ("beat cap", at_the_beat_cap, Some(2000)),
+            ("long steps", with_long_steps, Some(992)),
+        ];
+        for (name, tracks, cycle) in cases {
+            assert_eq!(tracks.len(), 16, "{name}");
+            let overview = Overview::new(&strokes(&tracks)?)?;
+            let steps: usize = overview.lanes().iter().map(|lane| lane.steps.len()).sum();
+            // The case really is near its cap, so the bound means something.
+            assert!(steps >= 15_000, "{name}: {steps} steps");
+            if let Some(cycle) = cycle {
+                assert_eq!(overview.cycle(), Beats::from_integer(cycle), "{name}");
+            }
+            for (width, most) in [
+                (1000.0, MOST_SHAPES),
+                (300.0, MOST_SHAPES),
+                (60.0, MOST_SHAPES_ONE_BEAT_WIDE),
+            ] {
+                let sheet = layout(&overview, &options(width, 16));
+                assert!(
+                    sheet.shapes().len() <= most,
+                    "{name} at {width}: {} shapes",
+                    sheet.shapes().len()
+                );
+                if (width - 1000.0).abs() < EPSILON {
+                    let mut size = Counter(0);
+                    write_overview_svg(&mut size, &sheet, &style())?;
+                    size.flush()?;
+                    assert!(size.0 <= MOST_SVG_BYTES, "{name}: {} bytes", size.0);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_drawing_constants_are_pinned() {
+        assert_eq!(look::STEP_RADIUS, 3.0);
+        assert_eq!(look::RING_RADIUS, 4.0);
+        assert_eq!(look::BAND_RADIUS, 5.0);
+        assert_eq!(look::GRID_WIDTH, 1.0);
+        assert_eq!(look::RESTART_WIDTH, 1.5);
+        assert_eq!(look::RING_WIDTH, 1.5);
+        assert_eq!(look::CYCLE_END_WIDTH, 2.0);
+        assert_eq!(look::BAND_STRENGTH, 0.3);
+        assert_eq!(look::LANE_LABEL_SIZE, 11.0);
+        assert_eq!(look::BEAT_NUMBER_SIZE, 10.0);
+        let opacities =
+            [Step::Accent, Step::Stroke, Step::Ghost, Step::Rest].map(look::step_opacity);
+        assert_eq!(opacities, [1.0, 0.7, 0.35, 0.1]);
+    }
+
+    #[test]
+    fn the_file_draws_each_shape_the_way_the_constants_say() -> TestResult {
+        let tracks = [
+            ("Xxg.", StepDuration::QUARTER),
+            ("Xxg.", StepDuration::QUARTER),
+        ];
+        let text = svg(&sheet_of(&tracks, 600.0)?, &style())?;
+        let document = roxmltree::Document::parse(&text)?;
+        let attribute =
+            |node: &roxmltree::Node, name: &str| node.attribute(name).map(str::to_owned);
+        // The boxes of the first lane, in time order: accent, stroke, ghost, rest.
+        let radius = number(look::STEP_RADIUS);
+        let opacities: Vec<String> = document
+            .descendants()
+            .filter(|node| {
+                node.has_tag_name("rect") && node.attribute("rx") == Some(radius.as_str())
+            })
+            .filter_map(|node| attribute(&node, "fill-opacity"))
+            .collect();
+        assert_eq!(
+            opacities,
+            ["1", "0.7", "0.35", "0.1", "1", "0.7", "0.35", "0.1"]
+        );
+        let rect_with = |rx: f32| {
+            let rx = number(rx);
+            document
+                .descendants()
+                .find(|node| node.has_tag_name("rect") && node.attribute("rx") == Some(rx.as_str()))
+        };
+        let band = rect_with(look::BAND_RADIUS).ok_or("no band")?;
+        assert_eq!(
+            band.attribute("fill-opacity"),
+            Some(number(look::BAND_STRENGTH).as_str())
+        );
+        let ring = rect_with(look::RING_RADIUS).ok_or("no ring")?;
+        assert_eq!(
+            ring.attribute("stroke-width"),
+            Some(number(look::RING_WIDTH).as_str())
+        );
+        for (name, size) in [
+            ("11", look::LANE_LABEL_SIZE),
+            ("10", look::BEAT_NUMBER_SIZE),
+        ] {
+            assert_eq!(number(size), name);
+            assert!(text.contains(&format!(r#"font-size="{name}""#)));
+        }
+        Ok(())
+    }
+
+    /// The lines of the file with this stroke width and opacity: (x1, y1, x2, y2).
+    fn lines_with(text: &str, width: f32, opacity: &str) -> Result<Vec<[f32; 4]>, Box<dyn Error>> {
+        let document = roxmltree::Document::parse(text)?;
+        let width = number(width);
+        let mut found = Vec::new();
+        for node in document
+            .descendants()
+            .filter(|node| node.has_tag_name("line"))
+        {
+            if node.attribute("stroke-width") == Some(width.as_str())
+                && node.attribute("stroke-opacity") == Some(opacity)
+            {
+                let mut corners = [0.0; 4];
+                for (corner, name) in corners.iter_mut().zip(["x1", "y1", "x2", "y2"]) {
+                    *corner = node.attribute(name).ok_or("no corner")?.parse()?;
+                }
+                found.push(corners);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Where lane `lane` of line `line` starts, from the sheet's own numbers.
+    fn lane_top_of(sheet: &Sheet, line: usize, number: usize) -> Result<f32, Box<dyn Error>> {
+        let top = sheet.lines().get(line).ok_or("no such line")?.top;
+        Ok(top + RULER_HEIGHT + to_f32(number) * (LANE_HEIGHT + LANE_GAP))
+    }
+
+    #[test]
+    fn every_restart_tick_stands_over_its_own_lane_at_its_own_time() -> TestResult {
+        // Lanes of 1, 2 and 3 steps of a beat: the cycle is 6 beats, and the
+        // lanes start over 5, 2 and 1 times inside it, in several lines.
+        let tracks = [
+            ("X", StepDuration::QUARTER),
+            ("Xx", StepDuration::QUARTER),
+            ("Xxx", StepDuration::QUARTER),
+        ];
+        let sheet = sheet_of(&tracks, 56.0 + 4.0 * 40.0 + MARGIN)?;
+        assert!(sheet.lines().len() > 1);
+        let overview = Overview::new(&pattern(&tracks)?)?;
+        let mut expected = Vec::new();
+        for (lane, steps) in overview.lanes().iter().enumerate() {
+            for step in steps
+                .steps
+                .iter()
+                .filter(|s| s.restart && s.start > Beats::from_integer(0))
+            {
+                let beat = step.start.to_integer();
+                let line = usize::try_from(beat / sheet.beats_per_line())?;
+                let x = sheet.left()
+                    + to_f32_ratio(Beats::from_integer(
+                        beat - to_u64(line) * sheet.beats_per_line(),
+                    )) * sheet.beat_width();
+                expected.push((lane, line, x, lane_top_of(&sheet, line, lane)? - LANE_GAP));
+            }
+        }
+        assert_eq!(expected.len(), 5 + 2 + 1);
+        let mut found = Vec::new();
+        for (line, _) in sheet.lines().iter().enumerate() {
+            for shape in sheet.line_shapes(line) {
+                if let Role::Restart { lane } = shape.role {
+                    found.push((lane, line, shape.rect.x, shape.rect.y));
+                }
+            }
+        }
+        found.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)));
+        expected.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)));
+        assert_eq!(found.len(), expected.len());
+        for (found, expected) in found.iter().zip(&expected) {
+            assert_eq!((found.0, found.1), (expected.0, expected.1));
+            assert!(
+                (found.2 - expected.2).abs() < EPSILON,
+                "{found:?} {expected:?}"
+            );
+            assert!(
+                (found.3 - expected.3).abs() < EPSILON,
+                "{found:?} {expected:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn every_lane_label_sits_at_its_own_lane_in_every_line() -> TestResult {
+        let tracks = [
+            ("X", StepDuration::QUARTER),
+            ("Xx", StepDuration::QUARTER),
+            ("Xxx", StepDuration::QUARTER),
+        ];
+        let sheet = sheet_of(&tracks, 56.0 + 2.0 * 40.0 + MARGIN)?;
+        assert!(sheet.lines().len() > 2);
+        for line in 0..sheet.lines().len() {
+            let labels: Vec<(usize, &str, Rect)> = sheet
+                .line_shapes(line)
+                .iter()
+                .filter_map(|shape| match &shape.role {
+                    Role::LaneLabel { lane, text } => Some((*lane, text.as_str(), shape.rect)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels.len(), 3);
+            for (lane, text, rect) in labels {
+                assert_eq!(text, format!("Lane {}", lane + 1));
+                assert!((rect.y - lane_top_of(&sheet, line, lane)?).abs() < EPSILON);
+                assert_eq!(
+                    (rect.x, rect.width, rect.height),
+                    (MARGIN, 40.0, LANE_HEIGHT)
+                );
+            }
+        }
+        // In the file, each lane's text is one lane further down.
+        let text = svg(&sheet, &style())?;
+        let ys: Vec<f32> = roxmltree::Document::parse(&text)?
+            .descendants()
+            .filter(|node| node.attribute("font-size") == Some("11"))
+            .filter_map(|node| node.attribute("y")?.parse().ok())
+            .take(3)
+            .collect();
+        assert_eq!(ys.len(), 3);
+        assert!(ys.windows(2).all(|pair| matches!(
+            pair,
+            [above, below] if (below - above - (LANE_HEIGHT + LANE_GAP)).abs() < EPSILON
+        )));
+        Ok(())
+    }
+
+    #[test]
+    fn the_rule_between_lines_reaches_across_the_beats_of_the_line_below_it() -> TestResult {
+        // 15 beats, 4 to a line: the rules are 3 lines of 4, 4 and 3 beats wide.
+        let sheet = sheet_of(&showcase(), 56.0 + 4.0 * 40.0 + MARGIN)?;
+        let mut rules = Vec::new();
+        for line in 1..sheet.lines().len() {
+            let rule = sheet
+                .line_shapes(line)
+                .iter()
+                .find(|shape| shape.role == Role::LineRule)
+                .ok_or("no rule")?
+                .rect;
+            let first = sheet.lines().get(line).ok_or("no line")?.first_beat;
+            let beats = (first + sheet.beats_per_line()).min(15) - first;
+            let right =
+                sheet.left() + to_f32_ratio(Beats::from_integer(beats)) * sheet.beat_width();
+            assert_eq!((rule.x, rule.height), (MARGIN, 0.0));
+            assert!((rule.right() - right).abs() < EPSILON);
+            assert!(rule.width > 0.0);
+            let top = sheet.lines().get(line).ok_or("no line")?.top;
+            assert!((rule.y - (top - LINE_GAP / 2.0)).abs() < EPSILON);
+            rules.push(rule);
+        }
+        assert_eq!(rules.len(), 3);
+        // The file draws every one of them as a line with a width.
+        let drawn = lines_with(&svg(&sheet, &style())?, look::GRID_WIDTH, "0.25")?;
+        assert_eq!(drawn.len(), 3);
+        for ([x1, y1, x2, y2], rule) in drawn.iter().zip(&rules) {
+            assert!(x2 > x1);
+            assert!((y1 - y2).abs() < EPSILON);
+            assert!((x2 - rule.right()).abs() < 0.01);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_sheet_tells_its_numbers() -> TestResult {
+        let sheet = sheet_of(&[("Xx.", StepDuration::QUARTER)], 400.0)?;
+        assert_eq!(sheet.width(), 400.0);
+        assert!((sheet.height() - 72.0).abs() < EPSILON);
+        assert!((sheet.beat_width() - 328.0 / 3.0).abs() < EPSILON);
+        assert_eq!(sheet.beats_per_line(), 10);
+        assert_eq!(sheet.left(), 56.0);
+        assert_eq!(sheet.cycle(), 3.0);
+        assert_eq!(sheet.lines().len(), 1);
+        assert_eq!(sheet.shapes().len(), sheet.line_shapes(0).len());
+        Ok(())
+    }
+
+    #[test]
+    fn awkward_options_still_give_a_finite_page_and_a_file_without_nan_or_inf() -> TestResult {
+        let overview = Overview::new(&pattern(&showcase())?)?;
+        let awkward = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -5.0,
+            0.0,
+            f32::MAX,
+        ];
+        for width in awkward {
+            for label_width in awkward {
+                for header_height in awkward {
+                    let sheet = layout(
+                        &overview,
+                        &LayoutOptions {
+                            width,
+                            label_width,
+                            header_height,
+                            labels: vec!["a".to_owned()],
+                        },
+                    );
+                    let numbers = [
+                        sheet.width(),
+                        sheet.height(),
+                        sheet.beat_width(),
+                        sheet.left(),
+                    ];
+                    assert!(numbers.iter().all(|number| number.is_finite()));
+                    for shape in sheet.shapes() {
+                        let rect = shape.rect;
+                        assert!(
+                            [rect.x, rect.y, rect.width, rect.height]
+                                .iter()
+                                .all(|number| number.is_finite()),
+                            "{shape:?}"
+                        );
+                    }
+                    let text = svg(&sheet, &style())?;
+                    assert!(!text.contains("NaN") && !text.contains("inf"));
+                }
+            }
+        }
+        // A width that is not a number is the default, and an enormous one is the most.
+        let wide = |width| {
+            let mut options = options(width, 3);
+            options.label_width = 0.0;
+            layout(&overview, &options).width()
+        };
+        assert_eq!(wide(f32::NAN), DEFAULT_PAGE_WIDTH);
+        assert_eq!(wide(f32::INFINITY), MAX_PAGE_WIDTH);
+        assert_eq!(wide(f32::MAX), MAX_PAGE_WIDTH);
+        assert_eq!(
+            wide(-3.0),
+            MARGIN * 2.0 + 4.0 * 40.0 - 4.0 * 40.0 + 32.0 * 0.0 + 40.0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn steps_of_absurdly_short_duration_do_not_make_an_unbounded_page() -> TestResult {
+        // One step of 1/2^64 beat: ten units wide would need a beat of 10^20 units.
+        let tiny = StepDuration::new(1, u64::MAX)?;
+        let overview = Overview::new(&strokes(&[(1, tiny)])?)?;
+        let sheet = layout(&overview, &options(1000.0, 1));
+        assert!(sheet.width().is_finite());
+        assert!(sheet.width() <= MAX_PAGE_WIDTH + 100.0);
+        assert!(
+            sheet
+                .shapes()
+                .iter()
+                .all(|shape| shape.rect.right().is_finite())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn numbers_that_are_not_finite_are_written_as_zero() {
+        assert_eq!(number(f32::NAN), "0");
+        assert_eq!(number(f32::INFINITY), "0");
+        assert_eq!(number(f32::NEG_INFINITY), "0");
+    }
+
     fn any_step() -> impl Strategy<Value = Step> {
         prop_oneof![
             Just(Step::Rest),
@@ -1517,49 +2077,166 @@ mod tests {
         ]
     }
 
+    /// (cell, strokes, beats) of one track.
+    type Spec = (Vec<Step>, u64, u64);
+
+    fn cell(length: impl Strategy<Value = usize>) -> impl Strategy<Value = Vec<Step>> {
+        length.prop_flat_map(|length| proptest::collection::vec(any_step(), length..=length))
+    }
+
+    /// Patterns over the app's whole range: up to 16 tracks, cells of 1 to 32
+    /// steps, tuplets n over m with both in 1 to 32 (so steps of up to 32
+    /// beats). The wild ones mostly take too long to realign and are refused;
+    /// the tame ones, with cells of divisors of 96, mostly are not. The two
+    /// small families pack short and long steps into a few beats, so pieces
+    /// that span several lines are common.
+    fn specs() -> impl Strategy<Value = Vec<Spec>> {
+        let friendly = proptest::sample::select(vec![1_usize, 2, 3, 4, 6, 8, 12, 16, 24, 32]);
+        prop_oneof![
+            3 => proptest::collection::vec((cell(friendly), 1_u64..=32, 1_u64..=4), 1..=16),
+            1 => proptest::collection::vec((cell(1_usize..=32), 1_u64..=32, 1_u64..=32), 1..=16),
+            2 => proptest::collection::vec((cell(1_usize..=6), 1_u64..=3, 1_u64..=32), 1..=4),
+        ]
+    }
+
+    /// `x` of `time` on the line it falls in, from the sheet's numbers, and that line.
+    fn place(sheet: &Sheet, time: Beats) -> (usize, f32) {
+        let beat = time.floor().to_integer();
+        let line = usize::try_from(beat / sheet.beats_per_line()).unwrap_or(usize::MAX);
+        let into = ratio_to_f64(time) - to_f64(to_u64(line) * sheet.beats_per_line());
+        (line, sheet.left() + narrow(into) * sheet.beat_width())
+    }
+
+    /// Every property of a sheet laid out from `overview`, `lanes` lanes wide.
+    fn check_sheet(overview: &Overview, sheet: &Sheet) -> Result<(), TestCaseError> {
+        let lanes = overview.lanes().len();
+        // Everything is on the page.
+        for shape in sheet.shapes() {
+            let rect = shape.rect;
+            prop_assert!(rect.x >= 0.0 && rect.y >= 0.0);
+            prop_assert!(rect.right() <= sheet.width() + EPSILON);
+            prop_assert!(rect.bottom() <= sheet.height() + EPSILON);
+        }
+        // No two boxes of a lane overlap, and the pieces of each step add up to the step.
+        // The pieces of each lane, in order: (is a continuation, strength, box).
+        let mut pieces: Vec<Vec<(bool, Step, Rect)>> = vec![Vec::new(); lanes];
+        for shape in sheet.shapes() {
+            if let Role::Step {
+                lane,
+                kind,
+                continued,
+            } = shape.role
+            {
+                pieces
+                    .get_mut(lane)
+                    .ok_or(TestCaseError::fail("lane"))?
+                    .push((continued, kind, shape.rect));
+            }
+        }
+        for (own, steps) in pieces.iter().zip(overview.lanes()) {
+            let mut next = own.iter();
+            for (before, after) in own.iter().zip(own.iter().skip(1)) {
+                let same_line = (before.2.y - after.2.y).abs() < EPSILON;
+                prop_assert!(!same_line || before.2.right() <= after.2.x + EPSILON);
+            }
+            for step in &steps.steps {
+                let first = step.start.floor().to_integer() / sheet.beats_per_line();
+                let last = ceil_beats(step.start + step.duration).saturating_sub(1)
+                    / sheet.beats_per_line();
+                let mut sum = 0.0_f32;
+                for line in first..=last {
+                    let (continued, kind, rect) = next
+                        .next()
+                        .ok_or(TestCaseError::fail("a piece is missing"))?;
+                    prop_assert_eq!(*continued, line > first);
+                    prop_assert_eq!(*kind, step.kind);
+                    sum += full_width(rect.width);
+                }
+                let wanted = to_f32_ratio(step.duration) * sheet.beat_width();
+                let close = (sum - wanted).abs() <= 0.05 + wanted * 1e-4;
+                prop_assert!(close, "{sum} against {wanted}");
+            }
+            prop_assert!(next.next().is_none());
+        }
+        // Every meeting is drawn once, as a band and a ring for each lane, at the x of its strokes.
+        let bands: Vec<(usize, &Shape)> = (0..sheet.lines().len())
+            .flat_map(|line| {
+                sheet
+                    .line_shapes(line)
+                    .iter()
+                    .filter(|shape| matches!(shape.role, Role::Meeting { .. }))
+                    .map(move |shape| (line, shape))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        prop_assert_eq!(bands.len(), overview.meetings().len());
+        for (meeting, (line, band)) in overview.meetings().iter().zip(&bands) {
+            let (expected_line, x) = place(sheet, meeting.time);
+            prop_assert_eq!(*line, expected_line);
+            prop_assert_eq!(
+                &band.role,
+                &Role::Meeting {
+                    lanes: meeting.lanes.clone()
+                }
+            );
+            prop_assert!((band.rect.x + BAND_PAD - x).abs() < EPSILON);
+            for &lane in &meeting.lanes {
+                let ring = sheet.line_shapes(*line).iter().find(|shape| {
+                    shape.role == Role::MeetingRing { lane }
+                        && (shape.rect.x + RING_PAD - x).abs() < EPSILON
+                });
+                prop_assert!(ring.is_some(), "no ring for lane {lane} at {x}");
+            }
+        }
+        // The cycle ends once, at the end of the last line.
+        let ends: Vec<&Shape> = sheet
+            .shapes()
+            .iter()
+            .filter(|shape| shape.role == Role::CycleEnd)
+            .collect();
+        prop_assert_eq!(ends.len(), 1);
+        let end = ends.first().ok_or(TestCaseError::fail("no end"))?;
+        let last = sheet.lines().len() - 1;
+        let beats = ceil_beats(overview.cycle());
+        let into = ratio_to_f64(overview.cycle()) - to_f64(to_u64(last) * sheet.beats_per_line());
+        prop_assert!(beats > last as u64 * sheet.beats_per_line());
+        prop_assert!(
+            (end.rect.x - (sheet.left() + narrow(into) * sheet.beat_width())).abs() < EPSILON
+        );
+        Ok(())
+    }
+
+    /// The width a step piece had before the gap at its right was taken off.
+    fn full_width(width: f32) -> f32 {
+        if width >= 3.0 * STEP_GAP {
+            width + STEP_GAP
+        } else {
+            width * 4.0 / 3.0
+        }
+    }
+
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(96))]
+
         #[test]
-        fn any_pattern_fits_the_page_and_its_steps_never_overlap(
-            specs in proptest::collection::vec(
-                (proptest::collection::vec(any_step(), 1..=6), 0_usize..6),
-                1..=3,
-            ),
+        fn any_accepted_pattern_makes_a_sheet_that_is_sound(
+            specs in specs(),
             width in 60.0_f32..1500.0,
         ) {
-            let steps = [
-                StepDuration::QUARTER,
-                StepDuration::EIGHTH,
-                StepDuration::EIGHTH_TRIPLET,
-                StepDuration::SIXTEENTH,
-                StepDuration::tuplet(5, 4)?,
-                StepDuration::tuplet(3, 2)?,
-            ];
             let mut tracks = Vec::new();
-            for (cell, choice) in &specs {
+            for (steps, strokes, beats) in &specs {
                 tracks.push(Track {
                     instrument: Instrument::Snare,
-                    cell: Cell::new(cell.clone())?,
-                    step: *steps.get(*choice).ok_or(TestCaseError::fail("choice"))?,
+                    cell: Cell::new(steps.clone())?,
+                    step: StepDuration::tuplet(*strokes, *beats)?,
                 });
             }
-            let overview = Overview::new(&Pattern { tracks })?;
+            // Refusals are the engine's business (and tested there); here only what is accepted.
+            let Ok(overview) = Overview::new(&Pattern { tracks }) else {
+                return Ok(());
+            };
             let sheet = layout(&overview, &options(width, specs.len()));
-            for shape in &sheet.shapes {
-                prop_assert!(shape.rect.x >= 0.0 && shape.rect.y >= 0.0);
-                prop_assert!(shape.rect.right() <= sheet.width + EPSILON);
-                prop_assert!(shape.rect.bottom() <= sheet.height + EPSILON);
-            }
-            for line in 0..sheet.lines.len() {
-                for lane in 0..specs.len() {
-                    let steps = steps_of(&sheet, line, lane);
-                    for (before, after) in steps.iter().zip(steps.iter().skip(1)) {
-                        prop_assert!(before.0 + before.1 <= after.0 + EPSILON);
-                    }
-                }
-            }
-            // Every meeting of the overview is drawn, once, at the x of its strokes.
-            let drawn = sheet.shapes.iter().filter(|s| matches!(s.role, Role::Meeting { .. })).count();
-            prop_assert_eq!(drawn, overview.meetings.len());
+            check_sheet(&overview, &sheet)?;
         }
     }
 }

@@ -35,7 +35,9 @@ mod track;
 
 pub use arith::lcm;
 pub use cell::{Cell, CellError};
-pub use overview::{Lane, LaneStep, MAX_OVERVIEW_STEPS, Meeting, Overview, OverviewError};
+pub use overview::{
+    Lane, LaneStep, MAX_OVERVIEW_BEATS, MAX_OVERVIEW_STEPS, Meeting, Overview, OverviewError,
+};
 pub use pattern::{Event, Pattern};
 pub use step::{ParseStepError, Step};
 pub use time::{Beats, StepDuration, Tempo, TimeError, frame_at};

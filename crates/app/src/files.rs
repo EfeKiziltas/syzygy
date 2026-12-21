@@ -33,16 +33,16 @@ pub enum ReadError {
     Io(#[from] std::io::Error),
 }
 
-/// The last part of `path` as text that is safe to show in the window.
-///
-/// The name of the file without its extension, made safe to show in the same
-/// way as [`display_name`]. A path with no file name is shown whole.
+/// The name of the file at `path` without its extension, made safe to show in
+/// the same way as [`display_name`]. A path with no file name is shown whole.
 #[must_use]
 pub fn display_stem(path: &Path) -> String {
     path.file_stem()
         .map_or_else(|| display_name(path), |stem| display_name(Path::new(stem)))
 }
 
+/// The last part of `path` as text that is safe to show in the window.
+///
 /// A file name can hold anything, including line breaks and the invisible
 /// "right-to-left override" characters that make `kick\u{202e}vaw.exe` look
 /// like another name. Those are shown as the replacement character instead.

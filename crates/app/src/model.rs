@@ -637,7 +637,7 @@ pub enum OverviewState {
     Shown(Overview),
     /// A track has its own tempo, so the tracks do not share one beat.
     OwnTempo,
-    /// The cycle holds too many steps to draw in full.
+    /// The cycle holds too many steps, or lasts too many beats, to draw in full.
     TooLong,
     /// There are no tracks.
     Empty,
@@ -683,7 +683,9 @@ impl OverviewState {
             Self::OwnTempo => {
                 Some("a track has its own tempo, so the tracks do not share one beat")
             }
-            Self::TooLong => Some("the pattern takes too many steps to realign to draw in full"),
+            Self::TooLong => {
+                Some("the pattern takes too many steps or beats to realign to draw in full")
+            }
             Self::Empty => Some("there are no tracks"),
         }
     }
@@ -694,8 +696,8 @@ impl OverviewState {
     pub fn summary(&self) -> String {
         match (self, self.reason()) {
             (Self::Shown(overview), _) => {
-                let tracks = overview.lanes.len();
-                let meetings = overview.meetings.len();
+                let tracks = overview.lanes().len();
+                let meetings = overview.meetings().len();
                 let meet = match meetings {
                     0 => "limbs never meet".to_owned(),
                     1 => "limbs meet once".to_owned(),
@@ -703,8 +705,8 @@ impl OverviewState {
                 };
                 format!(
                     "Overview: {} {}, {tracks} {}, {meet}",
-                    mixed_number(overview.cycle),
-                    unit(overview.cycle, "beat"),
+                    mixed_number(overview.cycle()),
+                    unit(overview.cycle(), "beat"),
                     if tracks == 1 { "track" } else { "tracks" },
                 )
             }
@@ -723,7 +725,7 @@ const OVERVIEW_LABEL_WIDTH: f32 = 76.0;
 #[must_use]
 pub fn overview_sheet(overview: &Overview, width: f32, header_height: f32) -> Sheet {
     let labels = overview
-        .lanes
+        .lanes()
         .iter()
         .enumerate()
         .map(|(index, lane)| format!("{} {}", index + 1, lane.instrument.name()))
@@ -1943,7 +1945,7 @@ mod tests {
     fn the_default_pattern_has_an_overview_with_a_summary() {
         let state = OverviewState::of(&Model::default());
         assert_eq!(
-            state.overview().map(|overview| overview.cycle),
+            state.overview().map(Overview::cycle),
             Some(Beats::from_integer(30))
         );
         assert_eq!(
@@ -1999,7 +2001,30 @@ mod tests {
         assert!(
             state
                 .summary()
-                .starts_with("Overview hidden: the pattern takes too many steps")
+                .starts_with("Overview hidden: the pattern takes too many steps or beats")
+        );
+    }
+
+    #[test]
+    fn a_pattern_with_few_very_long_steps_is_too_long_too_and_the_reason_fits_both() {
+        // Two tracks of 41 steps in all, but they realign only after 285,696 beats.
+        let mut model = Model::default();
+        for _ in 0..2 {
+            model.remove_row(0);
+        }
+        for (index, length) in [32, 9].into_iter().enumerate() {
+            model.set_length(index, length);
+        }
+        // "1 over 32" and "1 over 31": one step in the space of 32 or 31 beats.
+        for (row, beats) in model.rows.iter_mut().zip([32_u64, 31]) {
+            row.step = StepChoice::Tuplet { strokes: 1, beats };
+        }
+        let state = OverviewState::of(&model);
+        assert_eq!(state, OverviewState::TooLong);
+        // The reason does not name a count of steps as the cause.
+        assert_eq!(
+            state.summary(),
+            "Overview hidden: the pattern takes too many steps or beats to realign to draw in full"
         );
     }
 
@@ -2041,9 +2066,9 @@ mod tests {
         assert!(first.is_some());
         // Less than a unit of difference is the same width.
         assert_eq!(cache.sheet(900.5).map(std::ptr::from_ref), first);
-        assert_eq!(cache.sheet(900.5).map(|sheet| sheet.width), Some(900.0));
+        assert_eq!(cache.sheet(900.5).map(Sheet::width), Some(900.0));
         // A new width is laid out again, with room for what it holds.
-        assert_eq!(cache.sheet(500.0).map(|sheet| sheet.width), Some(500.0));
+        assert_eq!(cache.sheet(500.0).map(Sheet::width), Some(500.0));
         // Nothing is laid out when the overview is not shown.
         let mut hidden = OverviewCache::new(&Model::default().pattern(), true);
         assert!(hidden.sheet(900.0).is_none());
@@ -2057,7 +2082,7 @@ mod tests {
             .ok_or("the default pattern has an overview")?;
         let sheet = overview_sheet(overview, 1000.0, 0.0);
         let labels: Vec<String> = sheet
-            .shapes
+            .shapes()
             .iter()
             .filter_map(|shape| match &shape.role {
                 syzygy_export::Role::LaneLabel { text, .. } => Some(text.clone()),
