@@ -187,7 +187,9 @@ confirmed with Return.
   (without its extension) as its title and the tempo and cycle length under
   it. Limits: the overview is not shown while any track has its own tempo
   (the tracks then do not share one beat), nor when one cycle holds more than
-  20,000 steps; the panel says which. The playhead jumps whenever any track
+  20,000 steps (all tracks together) or lasts longer than 2,000 beats, so a
+  few very long steps cannot make an enormous picture either; the panel says
+  why it is hidden. The playhead jumps whenever any track
   moves on to its next step, rather than gliding, so that a window standing
   still stays idle. The file is a picture, not sheet music.
 - **Open / Save / Save as**: patterns are stored as readable JSON. Save

@@ -419,10 +419,7 @@ impl DrumApp {
         {
             self.settle_offer(offer);
         }
-        if self.note_changes(&before, playing) {
-            // The overview was drawn from the pattern as it was; draw it once more from the new one.
-            ctx.request_repaint();
-        }
+        self.note_changes(&before, playing, &ctx);
         self.history
             .observe(&self.model, gesture_of(&ctx), self.host.now());
         self.send_changes();
@@ -463,18 +460,24 @@ impl DrumApp {
 
     /// Marks what the audio thread has not been given yet, after the frame
     /// changed the model from `before`; `playing` says whether it was playing.
-    /// Returns whether the pattern itself changed.
-    fn note_changes(&mut self, before: &Snapshot, playing: bool) -> bool {
+    ///
+    /// When the layout changed (the pattern, the ids of the rows, their own
+    /// tempos or the tempo those were converted for: more than the pattern,
+    /// and what the overview is drawn from), the window is drawn once more,
+    /// because the overview in this frame was drawn from the layout as it was.
+    fn note_changes(&mut self, before: &Snapshot, playing: bool, ctx: &egui::Context) {
         let now = Snapshot::of(&self.model);
         if playing && before.layout.shifts_alignment(&now.layout) {
             self.alignment = Alignment::LostUntilPlay;
         }
-        let pattern_changed = now.layout != before.layout;
-        self.arrangement_dirty |= pattern_changed || now.sounds != before.sounds;
+        let layout_changed = now.layout != before.layout;
+        self.arrangement_dirty |= layout_changed || now.sounds != before.sounds;
         self.tempo_dirty |= now.bpm != before.bpm;
         self.master_dirty |= now.master != before.master;
         self.mark_changed_strips(&before.strips);
-        pattern_changed
+        if layout_changed {
+            ctx.request_repaint();
+        }
     }
 
     /// What the keyboard and the menu bar asked for since the last frame.
@@ -951,12 +954,16 @@ impl DrumApp {
             return;
         };
         let sheet = overview_sheet(overview, OVERVIEW_FILE_WIDTH, HEADER_HEIGHT);
-        let instruments: Vec<_> = overview.lanes.iter().map(|lane| lane.instrument).collect();
+        let instruments: Vec<_> = overview
+            .lanes()
+            .iter()
+            .map(|lane| lane.instrument)
+            .collect();
         let subtitle = format!(
             "{} bpm, realigns every {} {}",
             self.model.bpm.bpm(),
-            mixed_number(overview.cycle),
-            unit(overview.cycle, "beat"),
+            mixed_number(overview.cycle()),
+            unit(overview.cycle(), "beat"),
         );
         let style = theme::overview_file_style(&instruments, self.file_stem(), subtitle);
         self.start_export(ctx, path, None, move |out| {
@@ -1745,6 +1752,79 @@ mod tests {
     }
 
     #[test]
+    fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
+        let (mut app, _host) = quiet_with_host();
+        let ctx = egui::Context::default();
+        // A frame with no input at all, in which `change` is done to the model after the snapshot.
+        let mut delay_after = |change: &dyn Fn(&mut Model)| {
+            let before = Snapshot::of(&app.model);
+            change(&mut app.model);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.note_changes(&before, false, ui.ctx());
+            });
+            output.textures_delta.clear();
+            output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map(|viewport| viewport.repaint_delay)
+        };
+        // The first frames of a window ask for more (its fonts, say); let them pass.
+        for _ in 0..3 {
+            delay_after(&|_| {});
+        }
+        assert_eq!(delay_after(&|_| {}), Some(Duration::MAX));
+        // The master volume is not part of the layout: nothing to draw again.
+        assert_eq!(
+            delay_after(&|model| model.master.volume = 50),
+            Some(Duration::MAX)
+        );
+        // The pattern, and also what is not the pattern but is drawn from the layout.
+        assert_eq!(
+            delay_after(&|model| model.set_notation(0, "X.x.")),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            delay_after(&|model| model.set_own_bpm(1, Some(Tempo::clamped(133)))),
+            Some(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn the_overview_file_leaves_room_for_its_title_above_the_first_line()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("overview.svg");
+        let (mut app, host) = quiet_with_host();
+        export(&mut app, &host, MenuAction::ExportOverview, &path);
+        let text = std::fs::read_to_string(&path)?;
+        // The page is as tall as the same overview laid out with the header's room.
+        let state = OverviewState::of(&app.model);
+        let overview = state.overview().ok_or("no overview")?;
+        let expected = overview_sheet(overview, OVERVIEW_FILE_WIDTH, HEADER_HEIGHT);
+        let tag = text.lines().nth(1).ok_or("no svg tag")?;
+        let height: f32 = tag
+            .split(r#" height=""#)
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|height| height.parse().ok())
+            .ok_or("no height")?;
+        assert!((height - expected.height()).abs() < 0.01, "{height}");
+        // And the lane labels start below the subtitle, which ends at y = 54.
+        let first_label = text
+            .lines()
+            .find(|line| line.contains(">1 Kick</text>"))
+            .ok_or("no label")?;
+        let y: f32 = first_label
+            .split(r#" y=""#)
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|y| y.parse().ok())
+            .ok_or("no y")?;
+        assert!(y > 54.0, "{y}");
+        Ok(())
+    }
+
+    #[test]
     fn the_title_of_the_overview_file_is_escaped() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("overview.svg");
@@ -1773,7 +1853,7 @@ mod tests {
         empty.model.rows.clear();
         for (mut app, reason) in [
             (with_own_tempo, "a track has its own tempo"),
-            (too_long, "the pattern takes too many steps"),
+            (too_long, "the pattern takes too many steps or beats"),
             (empty, "there are no tracks"),
         ] {
             let host = fake::host([]);

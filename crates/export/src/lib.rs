@@ -43,8 +43,8 @@ pub use midi::{
     MAX_MIDI_STROKES, midi_bytes, midi_note, midi_velocity, ticks_per_beat, write_midi,
 };
 pub use overview::{
-    Colour, HEADER_HEIGHT, LayoutOptions, Line, MARGIN, MIN_STEP_WIDTH, Playhead, Rect, Role,
-    Shape, Sheet, SheetStyle, layout, write_overview_svg,
+    Colour, DEFAULT_PAGE_WIDTH, HEADER_HEIGHT, LayoutOptions, Line, MAX_PAGE_WIDTH, Playhead, Rect,
+    Role, Shape, Sheet, SheetStyle, layout, look, write_overview_svg,
 };
 pub use span::{FALLBACK_BEATS, MAX_CYCLE_BEATS, export_span};
 pub use wav::{MAX_TAIL_SECONDS, MAX_WAV_SECONDS, TAIL_SECONDS, wav_bytes, write_wav};

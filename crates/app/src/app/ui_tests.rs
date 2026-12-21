@@ -13,6 +13,7 @@ use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
 use crate::fake::{self, FakeHost};
+use crate::menu::MenuAction;
 use crate::theme;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -536,6 +537,22 @@ fn painted(harness: &Harness<'static, DrumApp>) -> (Vec<Painted>, Vec<Boxed>) {
     (lines, boxes)
 }
 
+/// Every text of the last frame.
+fn texts(harness: &Harness<'static, DrumApp>) -> Vec<String> {
+    fn collect_text(shape: &egui::Shape, found: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect_text(shape, found)),
+            egui::Shape::Text(text) => found.push(text.galley.text().to_owned()),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for clipped in &harness.output().shapes {
+        collect_text(&clipped.shape, &mut found);
+    }
+    found
+}
+
 /// The lines of one width and colour.
 fn lines_of(
     harness: &Harness<'static, DrumApp>,
@@ -612,7 +629,7 @@ fn the_overview_draws_every_meeting_once_and_follows_the_pattern() -> TestResult
     harness.run();
     let state = OverviewState::of(&harness.state().model);
     assert_eq!(*harness.state().overview.state(), state);
-    let meetings = state.overview().ok_or("no overview")?.meetings.len();
+    let meetings = state.overview().ok_or("no overview")?.meetings().len();
     assert_ne!(meetings, 44);
     assert_eq!(meeting_marks(&harness).len(), meetings);
     harness.get_by_label(&state.summary());
@@ -681,21 +698,21 @@ fn the_playhead_moves_across_the_overview_and_is_not_there_when_stopped() -> Tes
     let start = *xs.first().ok_or("no beat line")?;
     let beat = xs.get(1).ok_or("no second beat line")? - start;
     let first = head(&harness);
-    assert_eq!(first.len(), 1);
-    assert!((first[0].from.x - (start + 2.5 * beat)).abs() < 0.01);
+    let first = first.first().ok_or("no playhead")?;
+    assert!((first.from.x - (start + 2.5 * beat)).abs() < 0.01);
     output.borrow_mut().position = 4.0;
     harness.step();
     harness.step();
     let second = head(&harness);
-    assert_eq!(second.len(), 1);
-    assert!((second[0].from.x - (start + 4.0 * beat)).abs() < 0.01);
+    let second = second.first().ok_or("no playhead")?;
+    assert!((second.from.x - (start + 4.0 * beat)).abs() < 0.01);
     // Past the end of the first line it is on the second line, further down.
     output.borrow_mut().position = 25.5;
     harness.step();
     harness.step();
     let later = head(&harness);
     assert_eq!(later.len(), 1);
-    assert!(later[0].from.y > first[0].to.y);
+    assert!(later.first().ok_or("no playhead")?.from.y > first.to.y);
     output.borrow_mut().playing = false;
     harness.step();
     assert!(head(&harness).is_empty());
@@ -751,7 +768,7 @@ fn a_pattern_that_takes_too_long_hides_the_overview_and_says_why() {
         app.model.set_length(row, length);
     }
     let harness = tall(app);
-    harness.get_by_label_contains("Overview hidden: the pattern takes too many steps");
+    harness.get_by_label_contains("Overview hidden: the pattern takes too many steps or beats");
     assert_eq!(meeting_marks(&harness).len(), 0);
 }
 
@@ -781,6 +798,15 @@ fn the_overview_can_be_folded_away_and_stays_folded_through_edits() {
     assert_ne!(meeting_marks(&harness).len(), 0);
 }
 
+/// How long the window said it can wait before the next frame, after the last one.
+fn repaint_delay(harness: &Harness<'static, DrumApp>) -> Option<std::time::Duration> {
+    harness
+        .output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|viewport| viewport.repaint_delay)
+}
+
 #[test]
 fn a_window_standing_still_asks_for_no_more_frames() {
     // With a sound output: without one the window looks for it once a second.
@@ -788,20 +814,86 @@ fn a_window_standing_still_asks_for_no_more_frames() {
     let mut harness = tall(DrumApp::new(Box::new(FakeHost(host))));
     // `run` gave up on nothing: no frame asked for another. Any further frame
     // changes nothing and asks for nothing either.
-    let delay = |harness: &Harness<'static, DrumApp>| {
-        harness
-            .output()
-            .viewport_output
-            .get(&egui::ViewportId::ROOT)
-            .map(|viewport| viewport.repaint_delay)
-    };
     harness.step();
-    assert_eq!(delay(&harness), Some(std::time::Duration::MAX));
+    assert_eq!(repaint_delay(&harness), Some(std::time::Duration::MAX));
     // After an edit, one more frame is asked for, and then none.
     harness.get_by_label("Track 3 step 2: rest").click();
     harness.step();
-    assert_eq!(delay(&harness), Some(std::time::Duration::ZERO));
+    assert_eq!(repaint_delay(&harness), Some(std::time::Duration::ZERO));
     harness.run();
     harness.step();
-    assert_eq!(delay(&harness), Some(std::time::Duration::MAX));
+    assert_eq!(repaint_delay(&harness), Some(std::time::Duration::MAX));
+}
+
+#[test]
+fn undoing_draws_the_overview_of_the_pattern_it_went_back_to() -> TestResult {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let host = fake::host([Ok(fake::output())]);
+    let app = DrumApp::new(Box::new(FakeHost(host))).with_menu_events(receiver);
+    let mut harness = tall(app);
+    harness.get_by_label("Track 3 step 2: rest").click();
+    harness.run();
+    assert_ne!(meeting_marks(&harness).len(), 44);
+    sender.send(MenuAction::Undo)?;
+    harness.step();
+    // The overview of this frame was drawn before the undo took the edit
+    // back, so another frame is asked for, and that one has the old meetings.
+    assert_eq!(repaint_delay(&harness), Some(std::time::Duration::ZERO));
+    harness.run();
+    assert_eq!(meeting_marks(&harness).len(), 44);
+    harness.step();
+    assert_eq!(repaint_delay(&harness), Some(std::time::Duration::MAX));
+    Ok(())
+}
+
+#[test]
+fn every_lane_is_painted_in_the_colour_of_its_own_instrument() -> TestResult {
+    let harness = tall(quiet());
+    let state = OverviewState::of(&harness.state().model);
+    let overview = state.overview().ok_or("no overview")?;
+    let boxes = painted(&harness).1;
+    let mut fills = Vec::new();
+    for (index, lane) in overview.lanes().iter().enumerate() {
+        let fill = theme::step_look(
+            egui::Theme::Dark,
+            lane.instrument,
+            syzygy_engine::Step::Accent,
+        )
+        .fill;
+        let accents = lane
+            .steps
+            .iter()
+            .filter(|step| step.kind == syzygy_engine::Step::Accent)
+            .count();
+        assert!(accents > 0, "lane {index} has no accent");
+        // Each accent is drawn once in the colour of the lane's own instrument.
+        let painted_in_it = boxes.iter().filter(|boxed| boxed.fill == fill).count();
+        assert!(
+            painted_in_it >= accents,
+            "lane {index}: {painted_in_it} of {accents}"
+        );
+        fills.push(fill);
+    }
+    // The four instruments really have four colours, or the check above proves nothing.
+    let distinct: std::collections::BTreeSet<[u8; 4]> =
+        fills.iter().map(egui::Color32::to_array).collect();
+    assert_eq!(distinct.len(), overview.lanes().len());
+    Ok(())
+}
+
+#[test]
+fn the_lanes_are_named_and_the_beats_counted_in_the_picture() {
+    let harness = tall(quiet());
+    let words = texts(&harness);
+    // 30 beats on two lines: each lane's name is at the left of both.
+    for name in ["1 Kick", "2 Snare", "3 Hi-hat", "4 Ride bell"] {
+        assert_eq!(
+            words.iter().filter(|word| *word == name).count(),
+            2,
+            "{name}"
+        );
+    }
+    for beat in ["1", "30"] {
+        assert!(words.iter().any(|word| word == beat), "beat {beat}");
+    }
 }

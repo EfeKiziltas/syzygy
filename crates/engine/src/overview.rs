@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use num_traits::CheckedDiv;
+use num_traits::{CheckedAdd, CheckedDiv};
 use thiserror::Error;
 
 use crate::pattern::Pattern;
@@ -12,13 +12,28 @@ use crate::track::Instrument;
 /// The most steps, summed over all tracks, that an [`Overview`] will hold.
 pub const MAX_OVERVIEW_STEPS: u64 = 20_000;
 
+/// The longest cycle, in beats, that an [`Overview`] will hold.
+///
+/// The steps are capped by [`MAX_OVERVIEW_STEPS`], but a picture has a mark for
+/// every beat (a line and a number), so a few very long steps could still make
+/// a cycle of hundreds of thousands of beats. With both caps, the largest
+/// picture that 16 tracks can make (measured by a test in `syzygy-export`) has
+/// about 47,000 shapes on the export page, a 4.7 MB SVG file, and about
+/// 107,000 shapes on a page so narrow that it holds one beat per line; in a
+/// release build it is laid out in under 10 ms and written in under 60 ms.
+/// Without the beat cap the same step count can need 650,000 shapes and a
+/// 63 MB file.
+pub const MAX_OVERVIEW_BEATS: u64 = 2_000;
+
 /// Reasons an [`Overview`] cannot be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum OverviewError {
     /// The pattern has no tracks.
     #[error("the pattern has no tracks")]
     Empty,
-    /// The cycle holds more than [`MAX_OVERVIEW_STEPS`] steps, or is too long to count.
+    /// The cycle holds more than [`MAX_OVERVIEW_STEPS`] steps, lasts longer
+    /// than [`MAX_OVERVIEW_BEATS`] beats, or is too long to count (its times
+    /// do not fit in the fractions that hold them).
     #[error("the cycle is too long to lay out in full")]
     TooLong,
 }
@@ -61,6 +76,11 @@ pub struct Meeting {
 /// Everything is exact, so two strokes meet only when their times are equal as
 /// fractions of a beat, never merely close.
 ///
+/// Unlike [`Pattern`] and [`Event`](crate::Event), which are plain open data,
+/// an overview carries invariants (every lane tiles the cycle exactly, every
+/// meeting has at least two lanes), so its fields are private: only
+/// [`Overview::new`] builds one, and the accessors read it.
+///
 /// # Example
 ///
 /// ```
@@ -76,48 +96,54 @@ pub struct Meeting {
 /// };
 /// let pattern = Pattern { tracks: vec![track("X...")?, track("X..")?] };
 /// let overview = Overview::new(&pattern)?;
-/// assert_eq!(overview.cycle, Beats::from_integer(3));
+/// assert_eq!(overview.cycle(), Beats::from_integer(3));
 /// // The two tracks hit together at the start. They meet again only when
 /// // they realign, which is the end of the cycle and so not part of it.
-/// assert_eq!(overview.meetings.len(), 1);
+/// assert_eq!(overview.meetings().len(), 1);
 /// # Ok(())
 /// # }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Overview {
-    /// The time after which every track is back at its first step, in beats.
-    pub cycle: Beats,
-    /// One lane per track, in track order.
-    pub lanes: Vec<Lane>,
-    /// The meetings, in time order.
-    pub meetings: Vec<Meeting>,
+    cycle: Beats,
+    lanes: Vec<Lane>,
+    meetings: Vec<Meeting>,
 }
 
 impl Overview {
     /// Unrolls `pattern` over one full cycle.
     ///
-    /// The steps are counted first, with checked arithmetic and without
-    /// building anything, so a huge cycle is refused before it can use memory.
+    /// The length of the cycle is checked first, and then the steps are
+    /// counted, with checked arithmetic and without building anything, so a
+    /// huge cycle is refused before it can use memory.
     ///
     /// # Errors
     ///
     /// [`OverviewError::Empty`] when there are no tracks, and
-    /// [`OverviewError::TooLong`] when the cycle holds more than
-    /// [`MAX_OVERVIEW_STEPS`] steps or its length does not fit.
+    /// [`OverviewError::TooLong`] when the cycle lasts longer than
+    /// [`MAX_OVERVIEW_BEATS`] beats, holds more than [`MAX_OVERVIEW_STEPS`]
+    /// steps, or its length does not fit.
     pub fn new(pattern: &Pattern) -> Result<Self, OverviewError> {
         if pattern.tracks.is_empty() {
             return Err(OverviewError::Empty);
         }
         let cycle = pattern.cycle().ok_or(OverviewError::TooLong)?;
+        if cycle > Beats::from_integer(MAX_OVERVIEW_BEATS) {
+            return Err(OverviewError::TooLong);
+        }
         let counts = step_counts(pattern, cycle)?;
         let mut lanes = Vec::with_capacity(counts.len());
         for (track, count) in pattern.tracks.iter().zip(counts) {
             let length = u64::try_from(track.cell.len().get()).unwrap_or(u64::MAX);
-            let mut steps = Vec::new();
+            let mut steps = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+            let duration = track.step.beats();
             for index in 0..count {
+                let start = track.step_time(index).ok_or(OverviewError::TooLong)?;
+                // Where the step ends is worked out by whoever draws it, so it must fit.
+                start.checked_add(&duration).ok_or(OverviewError::TooLong)?;
                 steps.push(LaneStep {
-                    start: track.step_time(index).ok_or(OverviewError::TooLong)?,
-                    duration: track.step.beats(),
+                    start,
+                    duration,
                     kind: track.cell.step_at(index),
                     restart: index % length == 0,
                 });
@@ -133,6 +159,24 @@ impl Overview {
             lanes,
             meetings,
         })
+    }
+
+    /// The time after which every track is back at its first step, in beats.
+    #[must_use]
+    pub const fn cycle(&self) -> Beats {
+        self.cycle
+    }
+
+    /// One lane per track, in track order.
+    #[must_use]
+    pub fn lanes(&self) -> &[Lane] {
+        &self.lanes
+    }
+
+    /// The meetings, in time order.
+    #[must_use]
+    pub fn meetings(&self) -> &[Meeting] {
+        &self.meetings
     }
 }
 
@@ -239,8 +283,12 @@ mod tests {
     #[test]
     fn the_showcase_unrolls_over_fifteen_beats() -> Result<(), Box<dyn Error>> {
         let overview = Overview::new(&showcase()?)?;
-        assert_eq!(overview.cycle, Beats::from_integer(15));
-        let counts: Vec<usize> = overview.lanes.iter().map(|lane| lane.steps.len()).collect();
+        assert_eq!(overview.cycle(), Beats::from_integer(15));
+        let counts: Vec<usize> = overview
+            .lanes()
+            .iter()
+            .map(|lane| lane.steps.len())
+            .collect();
         // 15 beats of sixteenths is 60 steps; each lane has a whole number of passes.
         assert_eq!(counts, vec![60, 60, 60]);
         let restarts: Vec<usize> = overview
@@ -267,12 +315,12 @@ mod tests {
             .find(|meeting| meeting.time == Beats::from_integer(3))
             .ok_or("no meeting at beat 3")?;
         assert_eq!(second.lanes, vec![0, 1, 2]);
-        assert!(overview.meetings.iter().all(|m| m.lanes.len() >= 2));
+        assert!(overview.meetings().iter().all(|m| m.lanes.len() >= 2));
         assert!(
             overview
                 .meetings
                 .iter()
-                .zip(overview.meetings.iter().skip(1))
+                .zip(overview.meetings().iter().skip(1))
                 .all(|(a, b)| a.time < b.time)
         );
         Ok(())
@@ -287,9 +335,9 @@ mod tests {
             ],
         };
         let overview = Overview::new(&pattern)?;
-        assert_eq!(overview.cycle, Beats::from_integer(1));
+        assert_eq!(overview.cycle(), Beats::from_integer(1));
         // Within one beat they share only beat 0: 1/4 and 1/3 steps coincide at 0 and 1.
-        let times: Vec<Beats> = overview.meetings.iter().map(|m| m.time).collect();
+        let times: Vec<Beats> = overview.meetings().iter().map(|m| m.time).collect();
         assert_eq!(times, vec![Beats::from_integer(0)]);
         Ok(())
     }
@@ -303,7 +351,7 @@ mod tests {
             ],
         };
         let overview = Overview::new(&pattern)?;
-        assert_eq!(overview.meetings, Vec::new());
+        assert_eq!(overview.meetings(), []);
         Ok(())
     }
 
@@ -336,23 +384,41 @@ mod tests {
     }
 
     #[test]
-    fn the_cap_itself_is_still_allowed() -> Result<(), Box<dyn Error>> {
-        // One track of exactly MAX_OVERVIEW_STEPS steps of a quarter, and one of 1 step more.
-        let build = |length: u64| -> Result<Pattern, Box<dyn Error>> {
-            let length = usize::try_from(length)?;
-            Ok(Pattern {
-                tracks: vec![track(&"x".repeat(length), StepDuration::QUARTER)?],
-            })
+    fn the_step_cap_itself_is_still_allowed() -> Result<(), Box<dyn Error>> {
+        // Every lane of tracks with cells of 25 and 32 steps has lcm(25, 32) =
+        // 800 steps, so 25 tracks hold exactly the 20,000 allowed.
+        let build = |tracks: usize| -> Result<Pattern, Box<dyn Error>> {
+            let mut built = Vec::new();
+            for number in 0..tracks {
+                let length = if number == 0 { 25 } else { 32 };
+                built.push(track(&"x".repeat(length), StepDuration::SIXTEENTH)?);
+            }
+            Ok(Pattern { tracks: built })
         };
-        let at_cap = Overview::new(&build(MAX_OVERVIEW_STEPS)?)?;
-        assert_eq!(
-            at_cap.lanes.first().map(|lane| lane.steps.len() as u64),
-            Some(MAX_OVERVIEW_STEPS)
-        );
-        assert_eq!(
-            Overview::new(&build(MAX_OVERVIEW_STEPS + 1)?),
-            Err(OverviewError::TooLong)
-        );
+        let at_cap = Overview::new(&build(25)?)?;
+        let total: u64 = at_cap
+            .lanes()
+            .iter()
+            .map(|lane| lane.steps.len() as u64)
+            .sum();
+        assert_eq!(total, MAX_OVERVIEW_STEPS);
+        assert_eq!(at_cap.cycle(), Beats::from_integer(200));
+        // One more track brings it to 20,800.
+        assert_eq!(Overview::new(&build(26)?), Err(OverviewError::TooLong));
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_whose_end_does_not_fit_in_a_fraction_is_too_long() -> Result<(), Box<dyn Error>> {
+        // Steps of just over a beat, with a denominator so large that the end
+        // of the third step (3n/d) overflows even though the cycle (3 beats
+        // less a hair) does not.
+        let d = 6_200_000_000_000_000_001_u64;
+        let pattern = Pattern {
+            tracks: vec![track("xxx", StepDuration::new(d + 1, d)?)?],
+        };
+        assert!(pattern.cycle().is_some());
+        assert_eq!(Overview::new(&pattern), Err(OverviewError::TooLong));
         Ok(())
     }
 
@@ -370,15 +436,42 @@ mod tests {
         Ok(())
     }
 
-    fn choices() -> Result<Vec<StepDuration>, crate::TimeError> {
-        Ok(vec![
-            StepDuration::QUARTER,
-            StepDuration::EIGHTH,
-            StepDuration::EIGHTH_TRIPLET,
-            StepDuration::SIXTEENTH,
-            StepDuration::tuplet(5, 4)?,
-            StepDuration::tuplet(3, 2)?,
-        ])
+    #[test]
+    fn a_few_long_steps_that_pass_the_step_cap_but_make_a_huge_cycle_are_refused()
+    -> Result<(), Box<dyn Error>> {
+        // 32 steps of 32 beats and 9 steps of 31 beats: 41 steps in all, but
+        // the two tracks only realign after 285,696 beats.
+        let pattern = Pattern {
+            tracks: vec![
+                track(&"x".repeat(32), StepDuration::tuplet(1, 32)?)?,
+                track(&"x".repeat(9), StepDuration::tuplet(1, 31)?)?,
+            ],
+        };
+        assert_eq!(pattern.cycle(), Some(Beats::from_integer(285_696)));
+        assert_eq!(Overview::new(&pattern), Err(OverviewError::TooLong));
+        Ok(())
+    }
+
+    #[test]
+    fn the_beat_limit_itself_is_allowed_and_a_fraction_over_it_is_not() -> Result<(), Box<dyn Error>>
+    {
+        let one_step = |beats: u64, over: u64| -> Result<Pattern, Box<dyn Error>> {
+            Ok(Pattern {
+                tracks: vec![track("x", StepDuration::new(beats, over)?)?],
+            })
+        };
+        let at_limit = Overview::new(&one_step(MAX_OVERVIEW_BEATS, 1)?)?;
+        assert_eq!(at_limit.cycle(), Beats::from_integer(MAX_OVERVIEW_BEATS));
+        assert_eq!(
+            Overview::new(&one_step(MAX_OVERVIEW_BEATS + 1, 1)?),
+            Err(OverviewError::TooLong)
+        );
+        // Exactness: two thousand beats and a thousandth is over, too.
+        assert_eq!(
+            Overview::new(&one_step(2_000_001, 1000)?),
+            Err(OverviewError::TooLong)
+        );
+        Ok(())
     }
 
     fn any_step() -> impl Strategy<Value = Step> {
@@ -390,49 +483,102 @@ mod tests {
         ]
     }
 
-    fn random_pattern(specs: &[(Vec<Step>, usize)]) -> Result<Pattern, TestCaseError> {
-        let choices = choices()?;
+    /// A step as the app allows it: `strokes` in the space of `beats`, each 1 to 32.
+    fn tuplet(strokes: u64, beats: u64) -> Result<StepDuration, TestCaseError> {
+        Ok(StepDuration::tuplet(strokes, beats)?)
+    }
+
+    /// The cell lengths that realign soon: divisors of 96.
+    const FRIENDLY_LENGTHS: [usize; 10] = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32];
+
+    /// (cell, strokes, beats) of one track.
+    type Spec = (Vec<Step>, u64, u64);
+
+    fn cell(length: impl Strategy<Value = usize>) -> impl Strategy<Value = Vec<Step>> {
+        length.prop_flat_map(|length| proptest::collection::vec(any_step(), length..=length))
+    }
+
+    /// Patterns over the app's whole range: up to 16 tracks, cells of 1 to 32
+    /// steps and tuplets n over m with both in 1 to 32. Wild ones mostly take
+    /// too long to realign; the tame ones, whose cells are divisors of 96, are
+    /// mostly accepted, so both outcomes are exercised.
+    fn specs() -> impl Strategy<Value = Vec<Spec>> {
+        let friendly = proptest::sample::select(FRIENDLY_LENGTHS.to_vec());
+        prop_oneof![
+            3 => proptest::collection::vec((cell(friendly), 1_u64..=32, 1_u64..=4), 1..=16),
+            1 => proptest::collection::vec((cell(1_usize..=32), 1_u64..=32, 1_u64..=32), 1..=16),
+            1 => proptest::collection::vec((cell(1_usize..=4), 1_u64..=3, 1_u64..=32), 1..=4),
+        ]
+    }
+
+    fn random_pattern(specs: &[Spec]) -> Result<Pattern, TestCaseError> {
         let mut tracks = Vec::new();
-        for (steps, choice) in specs {
-            let step = *choices
-                .get(*choice)
-                .ok_or(TestCaseError::fail("bad step choice"))?;
+        for (steps, strokes, beats) in specs {
             tracks.push(Track {
                 instrument: Instrument::Kick,
                 cell: Cell::new(steps.clone())?,
-                step,
+                step: tuplet(*strokes, *beats)?,
             });
         }
         Ok(Pattern { tracks })
     }
 
-    fn specs() -> impl Strategy<Value = Vec<(Vec<Step>, usize)>> {
-        proptest::collection::vec(
-            (proptest::collection::vec(any_step(), 1..=6), 0_usize..6),
-            1..=3,
-        )
+    /// Whether the cycle of `pattern` is within both caps, worked out without
+    /// `Overview`: the length with the pattern's own `cycle`, the steps in `u128`.
+    fn within_the_caps(pattern: &Pattern) -> bool {
+        pattern.cycle().is_some_and(|cycle| {
+            let steps: u128 = pattern
+                .tracks
+                .iter()
+                // The cycle holds (cycle / step) steps of a track, a whole number.
+                .map(|track| u128::from((cycle / track.step.beats()).to_integer()))
+                .sum();
+            cycle <= Beats::from_integer(MAX_OVERVIEW_BEATS)
+                && steps <= u128::from(MAX_OVERVIEW_STEPS)
+        })
+    }
+
+    /// The overview of `specs`, or `None` when the caps refuse it (and
+    /// everything agrees that they should).
+    fn accepted(specs: &[Spec]) -> Result<Option<(Pattern, Overview)>, TestCaseError> {
+        let pattern = random_pattern(specs)?;
+        match Overview::new(&pattern) {
+            Ok(overview) => {
+                prop_assert!(within_the_caps(&pattern));
+                Ok(Some((pattern, overview)))
+            }
+            Err(error) => {
+                prop_assert_eq!(error, OverviewError::TooLong);
+                prop_assert!(!within_the_caps(&pattern));
+                Ok(None)
+            }
+        }
     }
 
     proptest! {
         #[test]
+        fn the_caps_decide_what_is_accepted(specs in specs()) {
+            // Both outcomes are checked against an independent count.
+            accepted(&specs)?;
+        }
+
+        #[test]
         fn every_lane_tiles_the_cycle_exactly(specs in specs()) {
-            let pattern = random_pattern(&specs)?;
-            let overview = Overview::new(&pattern)?;
-            for lane in &overview.lanes {
+            let Some((_, overview)) = accepted(&specs)? else { return Ok(()) };
+            for lane in overview.lanes() {
                 let mut at = Beats::from_integer(0);
                 for step in &lane.steps {
                     prop_assert_eq!(step.start, at);
                     at += step.duration;
                 }
-                prop_assert_eq!(at, overview.cycle);
+                prop_assert_eq!(at, overview.cycle());
             }
         }
 
         #[test]
         fn strokes_and_restarts_follow_the_cell(specs in specs()) {
-            let pattern = random_pattern(&specs)?;
-            let overview = Overview::new(&pattern)?;
-            for (track, lane) in pattern.tracks.iter().zip(&overview.lanes) {
+            let Some((pattern, overview)) = accepted(&specs)? else { return Ok(()) };
+            for (track, lane) in pattern.tracks.iter().zip(overview.lanes()) {
                 let length = track.cell.len().get();
                 let passes = lane.steps.len() / length;
                 prop_assert_eq!(lane.steps.len(), passes * length);
@@ -446,43 +592,41 @@ mod tests {
 
         #[test]
         fn meetings_are_exactly_the_shared_stroke_times(specs in specs()) {
-            let pattern = random_pattern(&specs)?;
-            let overview = Overview::new(&pattern)?;
-            let strokes_at = |lane: &Lane, time: Beats| {
-                lane.steps.iter().any(|s| s.start == time && s.kind.is_sounding())
-            };
-            for meeting in &overview.meetings {
-                prop_assert!(meeting.lanes.len() >= 2);
-                for &lane in &meeting.lanes {
-                    let lane = overview.lanes.get(lane).ok_or(TestCaseError::fail("no lane"))?;
-                    prop_assert!(strokes_at(lane, meeting.time));
-                }
-            }
-            // Conversely, no time with strokes in two lanes is missing from the list.
-            for lane in &overview.lanes {
+            let Some((_, overview)) = accepted(&specs)? else { return Ok(()) };
+            // Group every stroke by its time: the lanes that sound then.
+            let mut by_time: std::collections::BTreeMap<Beats, Vec<usize>> =
+                std::collections::BTreeMap::new();
+            for (number, lane) in overview.lanes().iter().enumerate() {
                 for step in lane.steps.iter().filter(|s| s.kind.is_sounding()) {
-                    let count = overview.lanes.iter().filter(|l| strokes_at(l, step.start)).count();
-                    let listed = overview.meetings.iter().find(|m| m.time == step.start);
-                    prop_assert_eq!(listed.map_or(0, |m| m.lanes.len()), if count >= 2 { count } else { 0 });
+                    by_time.entry(step.start).or_default().push(number);
                 }
             }
-            prop_assert!(overview.meetings.iter().zip(overview.meetings.iter().skip(1)).all(|(a, b)| a.time < b.time));
+            let expected: Vec<(Beats, Vec<usize>)> = by_time
+                .into_iter()
+                .filter(|(_, lanes)| lanes.len() >= 2)
+                .collect();
+            let found: Vec<(Beats, Vec<usize>)> = overview
+                .meetings()
+                .iter()
+                .map(|meeting| (meeting.time, meeting.lanes.clone()))
+                .collect();
+            prop_assert_eq!(found, expected);
         }
 
         #[test]
         fn the_cap_is_honoured(
             lengths in proptest::collection::vec(1_usize..=64, 1..=4),
-            choice in 0_usize..6,
+            strokes in 1_u64..=32,
+            beats in 1_u64..=32,
         ) {
-            let specs: Vec<(Vec<Step>, usize)> =
-                lengths.iter().map(|&l| (vec![Step::Stroke; l], choice)).collect();
-            let pattern = random_pattern(&specs)?;
-            match Overview::new(&pattern) {
-                Ok(overview) => {
-                    let total: usize = overview.lanes.iter().map(|l| l.steps.len()).sum();
-                    prop_assert!(total as u64 <= MAX_OVERVIEW_STEPS);
-                }
-                Err(error) => prop_assert_eq!(error, OverviewError::TooLong),
+            let specs: Vec<Spec> = lengths
+                .iter()
+                .map(|&l| (vec![Step::Stroke; l.min(32)], strokes, beats))
+                .collect();
+            if let Some((_, overview)) = accepted(&specs)? {
+                let total: usize = overview.lanes().iter().map(|l| l.steps.len()).sum();
+                prop_assert!(total as u64 <= MAX_OVERVIEW_STEPS);
+                prop_assert!(overview.cycle() <= Beats::from_integer(MAX_OVERVIEW_BEATS));
             }
         }
     }

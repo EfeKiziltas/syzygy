@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 use syzygy_audio::{MAX_TRACKS, VARIANTS, variant_name};
 use syzygy_engine::{Instrument, Step, StepDuration, Tempo};
-use syzygy_export::{Role as Mark, Sheet};
+use syzygy_export::{Role as Mark, Sheet, look};
 
 use crate::menu::MenuAction;
 use crate::theme;
@@ -493,7 +493,8 @@ fn overview_panel(ui: &mut egui::Ui, cache: &mut OverviewCache, model: &Model, b
 fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<f64>) {
     let theme = theme::theme_of(ui);
     let colours = theme::palette(theme);
-    let (area, _) = ui.allocate_exact_size(egui::vec2(sheet.width, sheet.height), Sense::hover());
+    let (area, _) =
+        ui.allocate_exact_size(egui::vec2(sheet.width(), sheet.height()), Sense::hover());
     let painter = ui.painter();
     let visible = ui.clip_rect();
     let origin = area.min;
@@ -517,7 +518,7 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
             .get(lane)
             .map_or(Instrument::Kick, |row| row.instrument)
     };
-    for (number, line) in sheet.lines.iter().enumerate() {
+    for (number, line) in sheet.lines().iter().enumerate() {
         if origin.y + line.bottom < visible.top() || origin.y + line.top > visible.bottom() {
             continue;
         }
@@ -525,40 +526,42 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
             let rect = place(shape.rect);
             match &shape.role {
                 Mark::LineRule => {
-                    let stroke = Stroke::new(1.0, colours.text_muted.gamma_multiply(0.3));
+                    let stroke =
+                        Stroke::new(look::GRID_WIDTH, colours.text_muted.gamma_multiply(0.3));
                     painter.hline(rect.x_range(), rect.top(), stroke);
                 }
                 Mark::BeatLine => {
-                    let stroke = Stroke::new(1.0, colours.text_muted.gamma_multiply(0.3));
+                    let stroke =
+                        Stroke::new(look::GRID_WIDTH, colours.text_muted.gamma_multiply(0.3));
                     painter.vline(rect.left(), rect.y_range(), stroke);
                 }
                 Mark::Step { lane, kind, .. } => {
-                    let look = theme::step_look(theme, instrument(*lane), *kind);
+                    let step = theme::step_look(theme, instrument(*lane), *kind);
                     let fade = strength(*lane);
-                    painter.rect_filled(rect, 3.0, look.fill.gamma_multiply(fade));
+                    painter.rect_filled(rect, look::STEP_RADIUS, step.fill.gamma_multiply(fade));
                     painter.rect_stroke(
                         rect,
-                        3.0,
-                        Stroke::new(look.outline.width, look.outline.color.gamma_multiply(fade)),
+                        look::STEP_RADIUS,
+                        Stroke::new(step.outline.width, step.outline.color.gamma_multiply(fade)),
                         StrokeKind::Inside,
                     );
                 }
                 Mark::Restart { .. } => {
-                    let stroke = Stroke::new(1.5, theme::restart_mark(theme));
+                    let stroke = Stroke::new(look::RESTART_WIDTH, theme::restart_mark(theme));
                     painter.vline(rect.left(), rect.y_range(), stroke);
                 }
                 Mark::Meeting { .. } => {
-                    painter.rect_filled(rect, 5.0, theme::meeting_band(theme));
+                    painter.rect_filled(rect, look::BAND_RADIUS, theme::meeting_band(theme));
                 }
                 Mark::MeetingRing { .. } => {
-                    let stroke = Stroke::new(1.5, theme::meeting_mark(theme));
-                    painter.rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
+                    let stroke = Stroke::new(look::RING_WIDTH, theme::meeting_mark(theme));
+                    painter.rect_stroke(rect, look::RING_RADIUS, stroke, StrokeKind::Inside);
                 }
                 Mark::CycleEnd => {
                     painter.vline(
                         rect.left(),
                         rect.y_range(),
-                        Stroke::new(2.0, colours.accent),
+                        Stroke::new(look::CYCLE_END_WIDTH, colours.accent),
                     );
                 }
                 Mark::LaneLabel { lane, text } => {
@@ -567,7 +570,7 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
                         rect.left_center(),
                         Align2::LEFT_CENTER,
                         text,
-                        FontId::proportional(11.0),
+                        FontId::proportional(look::LANE_LABEL_SIZE),
                         colour,
                     );
                 }
@@ -576,7 +579,7 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
                         rect.left_center(),
                         Align2::LEFT_CENTER,
                         beat,
-                        FontId::proportional(10.0),
+                        FontId::proportional(look::BEAT_NUMBER_SIZE),
                         colours.text_muted,
                     );
                 }

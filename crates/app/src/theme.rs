@@ -15,7 +15,7 @@ use eframe::egui::{
     Stroke, Style, TextStyle, Theme, Vec2, epaint::Shadow, vec2,
 };
 use syzygy_engine::{Instrument, Step};
-use syzygy_export::{Colour, SheetStyle};
+use syzygy_export::{Colour, SheetStyle, look};
 
 /// The unit of the spacing grid, in points. Gaps and paddings are multiples of it.
 pub const GRID: f32 = 8.0;
@@ -364,11 +364,8 @@ pub const fn meeting_mark(theme: Theme) -> Color32 {
 /// The soft band behind a meeting: its colour, mostly see-through.
 #[must_use]
 pub fn meeting_band(theme: Theme) -> Color32 {
-    meeting_mark(theme).gamma_multiply(MEETING_BAND_STRENGTH)
+    meeting_mark(theme).gamma_multiply(look::BAND_STRENGTH)
 }
-
-/// How much of the meeting colour its band keeps.
-pub const MEETING_BAND_STRENGTH: f32 = 0.3;
 
 /// The tick where a track's cell starts over in the overview: a muted text
 /// colour, lighter than anything else drawn on a lane.
@@ -638,7 +635,7 @@ mod tests {
             let mark = meeting_mark(theme);
             assert_eq!(
                 meeting_band(theme),
-                mark.gamma_multiply(MEETING_BAND_STRENGTH)
+                mark.gamma_multiply(look::BAND_STRENGTH)
             );
             assert!(meeting_band(theme).a() < mark.a());
             assert!(restart_mark(theme).a() < palette(theme).text.a());
