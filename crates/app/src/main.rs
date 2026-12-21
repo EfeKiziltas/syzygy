@@ -11,6 +11,7 @@ mod menu;
 #[cfg(target_os = "macos")]
 mod native_menu;
 mod recovery;
+mod reorder;
 mod storage;
 mod theme;
 mod ui;

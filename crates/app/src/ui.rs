@@ -4,18 +4,20 @@
 //! cells go through [`Model`] methods, which keeps the rules in one place.
 
 use eframe::egui::{
-    self, Align, Align2, Color32, ComboBox, DragValue, FontId, Layout, Pos2, Rect, RichText, Role,
-    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, TextStyle, Theme, WidgetInfo,
+    self, Align, Align2, Color32, ComboBox, CursorIcon, DragValue, EventFilter, FontId, Layout,
+    Pos2, Rect, RichText, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, TextStyle,
+    Theme, WidgetInfo,
 };
 use syzygy_audio::{MAX_TRACKS, VARIANTS, variant_name};
 use syzygy_engine::{Instrument, Step, StepDuration, Tempo};
 use syzygy_export::{Piece, Playhead, Role as Mark, Sheet, look};
 
 use crate::menu::MenuAction;
+use crate::reorder::{self, Extent};
 use crate::theme;
 use syzygy::model::{
-    BPM_RANGE, EqChoice, MAX_CELL_LEN, Model, OverviewCache, OverviewState, Position, SoundChoice,
-    StepChoice, StripChoice, TUPLET_RANGE, TrackRow, playhead_step, step_beats,
+    BPM_RANGE, EqChoice, MAX_CELL_LEN, Model, OverviewCache, OverviewState, Position, RowId,
+    SoundChoice, StepChoice, StripChoice, TUPLET_RANGE, TrackRow, playhead_step, step_beats,
 };
 
 /// Width of one beat on screen. Step squares are sized from this, so tracks line up in time.
@@ -41,6 +43,13 @@ const ROW_EQ_BUTTON_WIDTH: f32 = 44.0;
 /// The width of a track's compact volume slider.
 const ROW_VOLUME_WIDTH: f32 = 56.0;
 
+/// The width of the handle that a track is dragged by.
+const GRIP_WIDTH: f32 = 16.0;
+/// How strongly the card of a track that is being dragged is drawn.
+const DRAGGED_OPACITY: f32 = 0.45;
+/// How thick the line that shows where a dragged track would land is.
+const DROP_LINE_WIDTH: f32 = 3.0;
+
 /// Something the user did to a row that needs the [`Model`] to act on it.
 enum RowEdit {
     /// Left click on the step with this index.
@@ -57,6 +66,27 @@ enum RowEdit {
     SetSound(SoundChoice),
     /// The remove button.
     Remove,
+    /// The row was moved, by its handle, to this place in the list.
+    MoveTo(usize),
+}
+
+/// What the user is doing with the handle of a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Grip {
+    /// Nothing, or a drag that was cancelled with Escape.
+    Resting,
+    /// The row is being dragged.
+    Held,
+    /// The row was let go of in this frame, to be dropped where the pointer is.
+    Dropped,
+}
+
+/// What a row's handle says after one frame.
+struct GripOutput {
+    /// What is being done with the handle.
+    grip: Grip,
+    /// The place that an arrow key asked for, if one did.
+    key_move: Option<usize>,
 }
 
 /// What the user did in a row's sound drop-down.
@@ -69,6 +99,10 @@ enum SoundPick {
 
 /// What a row asks for after one frame.
 struct RowOutput {
+    /// Where the card of the row is on screen.
+    card: Extent,
+    /// What is being done with the row's handle.
+    grip: Grip,
     /// A change for the model, if the user made one.
     edit: Option<RowEdit>,
     /// "Load WAV…" was chosen for this row.
@@ -417,6 +451,9 @@ pub struct TrackListOutput {
     /// how fast the line moves on screen, so how often the window must be
     /// drawn again for it to glide.
     pub overview_line_beat_width: Option<f32>,
+    /// The height at which the line that shows where a dragged track would
+    /// land was drawn; `None` when no track is being dragged to another place.
+    pub drop_line: Option<f32>,
 }
 
 /// Draws one row per track, the "Add track" button and the overview.
@@ -439,6 +476,8 @@ pub fn track_list(
                     ui.spacing_mut().item_spacing.y = theme::GRID;
                     let mut pending = None;
                     let mut wants_file = None;
+                    let mut cards = Vec::with_capacity(model.rows.len());
+                    let mut grips = Vec::with_capacity(model.rows.len());
                     let master_bpm = model.bpm;
                     for (index, row) in model.rows.iter_mut().enumerate() {
                         let playhead =
@@ -447,8 +486,22 @@ pub fn track_list(
                         if output.wants_file {
                             wants_file = Some(index);
                         }
+                        cards.push(output.card);
+                        grips.push(output.grip);
                         pending = output.edit.map(|edit| (index, edit)).or(pending);
                     }
+                    let drag = drag_of(ui.ctx(), &grips, &cards);
+                    let drop_line = drag.filter(|drag| !drag.dropped).and_then(|drag| {
+                        reorder::drop_line(&cards, drag.from, drag.to, theme::GRID / 2.0)
+                    });
+                    if let Some(y) = drop_line {
+                        paint_drop_line(ui, y);
+                    }
+                    // A track let go of moves; this wins over the edit of any row.
+                    pending = drag
+                        .filter(|drag| drag.dropped)
+                        .map(|drag| (drag.from, RowEdit::MoveTo(drag.to)))
+                        .or(pending);
                     if let Some((index, edit)) = pending {
                         apply(model, index, edit);
                     }
@@ -469,11 +522,47 @@ pub fn track_list(
                     TrackListOutput {
                         wants_file,
                         overview_line_beat_width,
+                        drop_line,
                     }
                 })
                 .inner
         })
         .inner
+}
+
+/// A track being dragged, and where it would land.
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    /// The place of the track now.
+    from: usize,
+    /// The place it would take if it were let go of now.
+    to: usize,
+    /// It was let go of in this frame.
+    dropped: bool,
+}
+
+/// The drag in progress or just ended, from what every handle did and where the cards are.
+///
+/// `None` when no handle is held, or when the pointer is not known.
+fn drag_of(ctx: &egui::Context, grips: &[Grip], cards: &[Extent]) -> Option<Drag> {
+    let from = grips.iter().position(|grip| *grip != Grip::Resting)?;
+    let y = ctx.input(|input| input.pointer.interact_pos())?.y;
+    Some(Drag {
+        from,
+        to: reorder::landing(cards, from, y),
+        dropped: grips.get(from) == Some(&Grip::Dropped),
+    })
+}
+
+/// Draws the line that shows, at height `y`, where a dragged track would land.
+fn paint_drop_line(ui: &egui::Ui, y: f32) {
+    let colour = theme::palette(theme::theme_of(ui)).accent;
+    let span = ui
+        .max_rect()
+        .shrink2(egui::vec2(f32::from(theme::SIDE_MARGIN), 0.0))
+        .x_range();
+    ui.painter()
+        .hline(span, y, Stroke::new(DROP_LINE_WIDTH, colour));
 }
 
 /// Draws the overview below the rows, or says why there is none.
@@ -673,10 +762,13 @@ fn apply(model: &mut Model, row: usize, edit: RowEdit) {
         RowEdit::SetOwnBpm(own_bpm) => model.set_own_bpm(row, own_bpm),
         RowEdit::SetSound(sound) => model.set_sound(row, sound),
         RowEdit::Remove => model.remove_row(row),
+        RowEdit::MoveTo(place) => model.move_row(row, place),
     }
 }
 
 /// Draws one track. Instrument and step-duration choices change the row directly.
+///
+/// While the row's handle is being dragged the whole card is drawn faintly.
 fn row_ui(
     ui: &mut egui::Ui,
     index: usize,
@@ -686,87 +778,195 @@ fn row_ui(
 ) -> RowOutput {
     let mut edit = None;
     let mut wants_file = false;
+    let mut grip = Grip::Resting;
     let theme = theme::theme_of(ui);
     let accent = theme::instrument_accent(row.instrument, theme);
-    glass_card(ui, theme, |ui| {
-        ui.spacing_mut().item_spacing.y = theme::GRID;
-        let eq_open_id = ui.make_persistent_id(("equalizer open", row.id));
-        let eq_open = ui
-            .data(|data| data.get_temp::<bool>(eq_open_id))
-            .unwrap_or(false);
-        // The tools sit in a fixed place at the card's right edge, found from
-        // the edge and not from where the controls on the left ended, so they
-        // line up from row to row however the controls wrap. The controls wrap
-        // in the room that is left.
-        ui.horizontal_top(|ui| {
-            let line = ui.available_rect_before_wrap();
-            let controls_width = (line.width() - ROW_TOOLS_WIDTH).max(0.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(controls_width, 0.0),
-                Layout::left_to_right(Align::Center).with_main_wrap(true),
-                |ui| {
-                    instrument_dot(ui, theme, row.instrument);
-                    instrument_picker(ui, index, row);
-                    match sound_picker(ui, index, row) {
-                        Some(SoundPick::Choose(sound)) => edit = Some(RowEdit::SetSound(sound)),
-                        Some(SoundPick::LoadFile) => wants_file = true,
-                        None => {}
-                    }
-                    step_picker(ui, index, row);
-                    if let Some(tempo_edit) = own_tempo_controls(ui, index, row.own_bpm, master_bpm)
-                    {
-                        edit = Some(tempo_edit);
-                    }
-                    if let Some(length) = length_buttons(ui, index, row.cell.len().get()) {
-                        edit = Some(RowEdit::SetLength(length));
-                    }
-                    let mut draft = row.notation.clone();
-                    let response = ui.add(
-                        TextEdit::singleline(&mut draft)
-                            .font(TextStyle::Monospace)
-                            .desired_width(128.0),
+    let card = ui.scope(|ui| {
+        if is_held(ui.ctx(), row.id) {
+            ui.multiply_opacity(DRAGGED_OPACITY);
+        }
+        glass_card(ui, theme, |ui| {
+            ui.spacing_mut().item_spacing.y = theme::GRID;
+            let eq_open_id = ui.make_persistent_id(("equalizer open", row.id));
+            let eq_open = ui
+                .data(|data| data.get_temp::<bool>(eq_open_id))
+                .unwrap_or(false);
+            // The tools sit in a fixed place at the card's right edge, found from
+            // the edge and not from where the controls on the left ended, so they
+            // line up from row to row however the controls wrap. The controls wrap
+            // in the room that is left.
+            ui.horizontal_top(|ui| {
+                let line = ui.available_rect_before_wrap();
+                let controls_width = (line.width() - ROW_TOOLS_WIDTH).max(0.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(controls_width, 0.0),
+                    Layout::left_to_right(Align::Center).with_main_wrap(true),
+                    |ui| {
+                        let handle = grip_handle(ui, theme, index, row.id);
+                        grip = handle.grip;
+                        edit = handle.key_move.map(RowEdit::MoveTo);
+                        instrument_dot(ui, theme, row.instrument);
+                        instrument_picker(ui, index, row);
+                        match sound_picker(ui, index, row) {
+                            Some(SoundPick::Choose(sound)) => {
+                                edit = Some(RowEdit::SetSound(sound));
+                            }
+                            Some(SoundPick::LoadFile) => wants_file = true,
+                            None => {}
+                        }
+                        step_picker(ui, index, row);
+                        if let Some(tempo_edit) =
+                            own_tempo_controls(ui, index, row.own_bpm, master_bpm)
+                        {
+                            edit = Some(tempo_edit);
+                        }
+                        if let Some(length) = length_buttons(ui, index, row.cell.len().get()) {
+                            edit = Some(RowEdit::SetLength(length));
+                        }
+                        let mut draft = row.notation.clone();
+                        let response = ui.add(
+                            TextEdit::singleline(&mut draft)
+                                .font(TextStyle::Monospace)
+                                .desired_width(128.0),
+                        );
+                        if response.changed() {
+                            edit = Some(RowEdit::SetNotation(draft));
+                        }
+                        response.accessible_name(format!("Track {} notation", index + 1));
+                    },
+                );
+                let tools = Rect::from_min_size(
+                    Pos2::new(line.right() - ROW_TOOLS_WIDTH, line.top()),
+                    egui::vec2(ROW_TOOLS_WIDTH, theme::CONTROL_HEIGHT),
+                );
+                let builder = egui::UiBuilder::new()
+                    .max_rect(tools)
+                    .layout(Layout::left_to_right(Align::Center));
+                let removed = ui
+                    .scope_builder(builder, |ui| row_tools(ui, index, row, accent, eq_open_id))
+                    .inner;
+                if removed {
+                    edit = Some(RowEdit::Remove);
+                }
+            });
+            if eq_open {
+                ui.horizontal_wrapped(|ui| {
+                    let scope = format!("Track {}", index + 1);
+                    channel_strip(
+                        ui,
+                        theme,
+                        &mut row.strip,
+                        &scope,
+                        Some(accent),
+                        StripPart::Equalizer,
                     );
-                    if response.changed() {
-                        edit = Some(RowEdit::SetNotation(draft));
-                    }
-                    response.accessible_name(format!("Track {} notation", index + 1));
-                },
-            );
-            let tools = Rect::from_min_size(
-                Pos2::new(line.right() - ROW_TOOLS_WIDTH, line.top()),
-                egui::vec2(ROW_TOOLS_WIDTH, theme::CONTROL_HEIGHT),
-            );
-            let builder = egui::UiBuilder::new()
-                .max_rect(tools)
-                .layout(Layout::left_to_right(Align::Center));
-            let removed = ui
-                .scope_builder(builder, |ui| row_tools(ui, index, row, accent, eq_open_id))
-                .inner;
-            if removed {
-                edit = Some(RowEdit::Remove);
+                });
+            }
+            if let Some(error) = &row.notation_error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            if let Some(step_edit) = step_grid(ui, index, row, master_bpm, playhead) {
+                edit = Some(step_edit);
             }
         });
-        if eq_open {
-            ui.horizontal_wrapped(|ui| {
-                let scope = format!("Track {}", index + 1);
-                channel_strip(
-                    ui,
-                    theme,
-                    &mut row.strip,
-                    &scope,
-                    Some(accent),
-                    StripPart::Equalizer,
-                );
-            });
-        }
-        if let Some(error) = &row.notation_error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        }
-        if let Some(step_edit) = step_grid(ui, index, row, master_bpm, playhead) {
-            edit = Some(step_edit);
-        }
     });
-    RowOutput { edit, wants_file }
+    let rect = card.response.rect;
+    RowOutput {
+        card: Extent {
+            top: rect.top(),
+            bottom: rect.bottom(),
+        },
+        grip,
+        edit,
+        wants_file,
+    }
+}
+
+/// What names the handle of a row for egui. It follows the row, not its place.
+fn grip_id(row: RowId) -> egui::Id {
+    egui::Id::NULL.with(("track handle", row))
+}
+
+/// Whether the handle of `row` is being dragged.
+fn is_held(ctx: &egui::Context, row: RowId) -> bool {
+    ctx.is_being_dragged(grip_id(row))
+}
+
+/// Works out what is being done with a handle: held, let go of, or cancelled.
+///
+/// egui ends a drag when Escape is pressed, and says so like a release; the
+/// row must not be dropped then.
+fn grip_of(ui: &egui::Ui, response: &egui::Response) -> Grip {
+    let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
+    match (response.dragged(), response.drag_stopped(), cancelled) {
+        (true, _, _) => Grip::Held,
+        (false, true, false) => Grip::Dropped,
+        (false, true, true) | (false, false, _) => Grip::Resting,
+    }
+}
+
+/// The handle at the left of a row: a grip to drag the row up or down by.
+///
+/// With the keyboard on it, the arrow keys up and down move the row one place.
+fn grip_handle(ui: &mut egui::Ui, theme: Theme, index: usize, row: RowId) -> GripOutput {
+    let id = grip_id(row);
+    let (_, rect) = ui.allocate_space(egui::vec2(GRIP_WIDTH, theme::CONTROL_HEIGHT));
+    let response = ui.interact(rect, id, Sense::drag());
+    let label = format!("Track {} handle", index + 1);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    let response = response
+        .on_hover_text("Drag to reorder")
+        .on_hover_cursor(CursorIcon::Grab);
+    if response.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+    let strength = if response.hovered() || response.has_focus() || response.dragged() {
+        1.0
+    } else {
+        0.55
+    };
+    let colour = theme::palette(theme).text_muted.gamma_multiply(strength);
+    paint_grip(ui.painter(), rect, colour);
+    paint_focus(ui, &response, rect);
+    // The arrow keys are this handle's while it has the keyboard, and do not move the focus on.
+    let arrows = EventFilter {
+        vertical_arrows: true,
+        ..EventFilter::default()
+    };
+    ui.memory_mut(|memory| memory.set_focus_lock_filter(id, arrows));
+    let pressed = |key| {
+        response.has_focus() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key))
+    };
+    let place = if pressed(egui::Key::ArrowUp) {
+        index.saturating_sub(1)
+    } else if pressed(egui::Key::ArrowDown) {
+        index + 1
+    } else {
+        index
+    };
+    GripOutput {
+        grip: grip_of(ui, &response),
+        key_move: (place != index).then_some(place),
+    }
+}
+
+/// Paints two columns of three dots in the middle of `rect`.
+fn paint_grip(painter: &egui::Painter, rect: Rect, colour: Color32) {
+    let centre = rect.center();
+    for column in [-3.0, 3.0] {
+        for line in [-6.0, 0.0, 6.0] {
+            painter.circle_filled(centre + egui::vec2(column, line), 1.5, colour);
+        }
+    }
+}
+
+/// Rings `rect` while the keyboard is on the handle, so it can be seen.
+fn paint_focus(ui: &egui::Ui, response: &egui::Response, rect: Rect) {
+    if response.has_focus() {
+        let stroke = ui.visuals().selection.stroke;
+        ui.painter()
+            .rect_stroke(rect.shrink(1.0), 4.0, stroke, StrokeKind::Inside);
+    }
 }
 
 /// The tools at the right of a row, left to right: the volume, Mute, Solo, the
@@ -1282,6 +1482,236 @@ mod tests {
         scroll_down(&mut harness, 5_000.0);
         assert_eq!(in_view(&harness), None);
         Ok(())
+    }
+
+    // ---- reordering the tracks by their handles --------------------------------
+
+    /// The names of the rows, top to bottom.
+    fn ids(harness: &Harness<'static, Panel>) -> Vec<u64> {
+        harness
+            .state()
+            .model
+            .rows
+            .iter()
+            .map(|row| row.id.get())
+            .collect()
+    }
+
+    /// The same names in the order `order` (indexes of `before`) picks.
+    fn picked(before: &[u64], order: &[usize]) -> Vec<u64> {
+        order
+            .iter()
+            .filter_map(|index| before.get(*index).copied())
+            .collect()
+    }
+
+    /// The middle of the handle of track `number`.
+    fn handle(harness: &Harness<'static, Panel>, number: usize) -> egui::Pos2 {
+        harness
+            .get_by_label(&format!("Track {number} handle"))
+            .rect()
+            .center()
+    }
+
+    /// Where the drop line was drawn in the last frame.
+    fn drop_line(harness: &Harness<'static, Panel>) -> Option<f32> {
+        harness.state().said.and_then(|said| said.drop_line)
+    }
+
+    /// Presses on the handle of track `from` and moves to `to` in two steps,
+    /// the way a hand does, and leaves the button down.
+    fn drag_between(harness: &mut Harness<'static, Panel>, from: usize, to: egui::Pos2) {
+        let start = handle(harness, from);
+        harness.hover_at(start);
+        harness.step();
+        harness.drag_at(start);
+        harness.step();
+        harness.hover_at(start + (to - start) * 0.5);
+        harness.step();
+        harness.hover_at(to);
+        harness.run();
+    }
+
+    #[test]
+    fn dragging_a_handle_down_past_a_row_moves_the_row_there() {
+        let mut harness = panel(false, false, 900.0);
+        harness.run();
+        let before = ids(&harness);
+        // Track 4's handle is in the upper half of its card: track 1 lands before track 4.
+        let target = handle(&harness, 4);
+        drag_between(&mut harness, 1, target);
+        assert!(drop_line(&harness).is_some(), "no line while dragging");
+        // Nothing moves until the button is let go.
+        assert_eq!(ids(&harness), before);
+        harness.drop_at(target);
+        harness.run();
+        assert_eq!(ids(&harness), picked(&before, &[1, 2, 0, 3]));
+        assert_eq!(drop_line(&harness), None);
+        harness.get_by_label("Track 3 handle");
+    }
+
+    #[test]
+    fn dragging_a_handle_up_moves_the_row_before_the_one_it_is_over() {
+        let mut harness = panel(false, false, 900.0);
+        harness.run();
+        let before = ids(&harness);
+        let target = handle(&harness, 2) - egui::vec2(0.0, 20.0);
+        drag_between(&mut harness, 4, target);
+        harness.drop_at(target);
+        harness.run();
+        assert_eq!(ids(&harness), picked(&before, &[0, 3, 1, 2]));
+    }
+
+    #[test]
+    fn dragging_to_the_very_end_puts_the_row_last_and_to_the_top_first() {
+        let mut harness = panel(false, false, 900.0);
+        harness.run();
+        let before = ids(&harness);
+        let below = handle(&harness, 4) + egui::vec2(0.0, 400.0);
+        drag_between(&mut harness, 1, below);
+        harness.drop_at(below);
+        harness.run();
+        assert_eq!(ids(&harness), picked(&before, &[1, 2, 3, 0]));
+        let above = handle(&harness, 1) - egui::vec2(0.0, 10.0);
+        drag_between(&mut harness, 4, above);
+        harness.drop_at(above);
+        harness.run();
+        assert_eq!(ids(&harness), before);
+    }
+
+    #[test]
+    fn the_line_shows_only_while_a_row_is_dragged_to_another_place() {
+        let mut harness = panel(false, false, 900.0);
+        harness.run();
+        assert_eq!(drop_line(&harness), None);
+        let own_place = handle(&harness, 2);
+        drag_between(&mut harness, 2, own_place);
+        // Over its own place the row would not move, so there is nothing to show.
+        assert_eq!(drop_line(&harness), None);
+        let other = handle(&harness, 4);
+        harness.hover_at(other);
+        harness.run();
+        let line = drop_line(&harness);
+        assert!(line.is_some_and(|y| y > own_place.y));
+        // Back over its own place the line goes again, and so it does when it is let go of.
+        harness.hover_at(own_place);
+        harness.run();
+        assert_eq!(drop_line(&harness), None);
+        harness.hover_at(other);
+        harness.run();
+        harness.drop_at(other);
+        harness.run();
+        assert_eq!(drop_line(&harness), None);
+    }
+
+    #[test]
+    fn the_dragged_row_is_drawn_faintly_and_only_while_it_is_held() {
+        let mut harness = panel(false, false, 900.0);
+        harness.run();
+        let usual = faint_texts(&harness);
+        let target = handle(&harness, 3);
+        drag_between(&mut harness, 1, target);
+        assert!(
+            faint_texts(&harness) > usual,
+            "nothing is faint while dragging"
+        );
+        harness.drop_at(target);
+        harness.run();
+        assert_eq!(faint_texts(&harness), usual);
+    }
+
+    /// How many texts of the last frame are not fully opaque. Dimming a card
+    /// makes all of its texts so.
+    fn faint_texts(harness: &Harness<'static, Panel>) -> usize {
+        fn count(shape: &egui::Shape, found: &mut usize) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| count(shape, found)),
+                egui::Shape::Text(text) => *found += usize::from(text.fallback_color.a() < 255),
+                _ => {}
+            }
+        }
+        let mut found = 0;
+        for clipped in &harness.output().shapes {
+            count(&clipped.shape, &mut found);
+        }
+        found
+    }
+
+    #[test]
+    fn escape_cancels_a_drag_and_letting_go_afterwards_moves_nothing() {
+        let mut harness = panel(false, false, 900.0);
+        harness.run();
+        let before = ids(&harness);
+        let usual = faint_texts(&harness);
+        let target = handle(&harness, 4);
+        drag_between(&mut harness, 1, target);
+        assert!(drop_line(&harness).is_some());
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert_eq!(drop_line(&harness), None);
+        assert_eq!(faint_texts(&harness), usual);
+        harness.drop_at(target);
+        harness.run();
+        assert_eq!(ids(&harness), before);
+        // The next drag is not cancelled by the one before.
+        drag_between(&mut harness, 1, target);
+        harness.drop_at(target);
+        harness.run();
+        assert_eq!(ids(&harness), picked(&before, &[1, 2, 0, 3]));
+    }
+
+    /// Puts the keyboard on the handle of track `number`.
+    fn focus_handle(harness: &mut Harness<'static, Panel>, number: usize) {
+        harness
+            .get_by_label(&format!("Track {number} handle"))
+            .focus();
+        harness.run();
+    }
+
+    #[test]
+    fn the_arrow_keys_on_a_handle_move_the_row_one_place_and_the_handle_keeps_the_keyboard() {
+        let mut harness = panel(false, false, 900.0);
+        harness.run();
+        let before = ids(&harness);
+        focus_handle(&mut harness, 2);
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        assert_eq!(ids(&harness), picked(&before, &[0, 2, 1, 3]));
+        // The same track's handle has the keyboard: it is the third now.
+        assert!(harness.get_by_label("Track 3 handle").is_focused());
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run();
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run();
+        assert_eq!(ids(&harness), picked(&before, &[1, 0, 2, 3]));
+        assert!(harness.get_by_label("Track 1 handle").is_focused());
+    }
+
+    #[test]
+    fn the_arrow_keys_at_the_ends_of_the_list_change_nothing() {
+        let mut harness = panel(false, false, 900.0);
+        harness.run();
+        let before = ids(&harness);
+        focus_handle(&mut harness, 1);
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run();
+        assert_eq!(ids(&harness), before);
+        assert!(harness.get_by_label("Track 1 handle").is_focused());
+        focus_handle(&mut harness, 4);
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        assert_eq!(ids(&harness), before);
+        assert!(harness.get_by_label("Track 4 handle").is_focused());
+    }
+
+    #[test]
+    fn the_arrow_keys_do_nothing_to_a_row_unless_its_handle_has_the_keyboard() {
+        let mut harness = panel(false, false, 900.0);
+        harness.run();
+        let before = ids(&harness);
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        assert_eq!(ids(&harness), before);
     }
 
     #[test]

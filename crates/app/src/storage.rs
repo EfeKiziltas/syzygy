@@ -559,6 +559,34 @@ mod tests {
     }
 
     #[test]
+    fn a_reordered_model_is_saved_in_the_new_order_and_opens_in_it() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.move_row(0, 2);
+        let text = to_json(&model, Path::new(""))?;
+        // The tracks of the file are in the order of the rows.
+        let places: Vec<_> = ["snare", "hi_hat", "kick", "ride_bell"]
+            .iter()
+            .map(|name| text.find(&format!("\"instrument\": \"{name}\"")))
+            .collect();
+        assert!(places.iter().all(Option::is_some), "{places:?}");
+        assert!(places.windows(2).all(|pair| pair.first() < pair.get(1)));
+        let opened = from_json(&text, Path::new(""))?;
+        assert_eq!(opened, model);
+        assert_ne!(opened, Model::default());
+        let instruments: Vec<_> = opened.rows.iter().map(|row| row.instrument).collect();
+        assert_eq!(
+            instruments,
+            [
+                Instrument::Snare,
+                Instrument::HiHat,
+                Instrument::Kick,
+                Instrument::RideBell
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_tuplet_row_with_its_own_tempo_round_trips() -> Result<(), Box<dyn Error>> {
         let model = tuplet_model()?;
         assert_eq!(

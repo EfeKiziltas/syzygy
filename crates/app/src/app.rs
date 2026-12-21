@@ -432,10 +432,7 @@ impl DrumApp {
             },
         );
         let overview_beat = self.overview_beat(position.filter(|_| playing), now, buffer);
-        let ui::TrackListOutput {
-            wants_file,
-            overview_line_beat_width,
-        } = ui::track_list(
+        let listed = ui::track_list(
             ui,
             &mut self.model,
             position.filter(|_| playing),
@@ -451,7 +448,7 @@ impl DrumApp {
         for action in requests {
             self.perform(action, &ctx, now);
         }
-        if let Some(row) = wants_file {
+        if let Some(row) = listed.wants_file {
             self.run_sound_dialog(row);
         }
         if let Some(answer) = self
@@ -480,7 +477,7 @@ impl DrumApp {
                 .map(|transport| transport.next_try.saturating_duration_since(now)),
             position,
             buffer,
-            overview_line: OverviewLine::of(overview_line_beat_width),
+            overview_line: OverviewLine::of(listed.overview_line_beat_width),
         };
         self.schedule_repaint(&ctx, now, activity);
     }
@@ -1476,6 +1473,9 @@ mod edit_tests;
 
 #[cfg(test)]
 mod hardware_tests;
+
+#[cfg(test)]
+mod reorder_tests;
 
 #[cfg(test)]
 mod replay_tests;
