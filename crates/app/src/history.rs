@@ -82,13 +82,19 @@ impl History {
     /// step ends the redo history, as the future it led to no longer exists.
     pub fn observe(&mut self, model: &Model, gesture: Gesture, now: Instant) {
         if *model == self.current {
-            // Nothing changed: an idle frame ends the gesture.
-            self.open = self.open.filter(|_| gesture != Gesture::Idle);
+            // Nothing changed: an idle frame ends the gesture, and so does the
+            // keyboard leaving the text field that was typed in.
+            self.open = self.open.filter(|(open, _)| match open {
+                Gesture::Typing => gesture == Gesture::Typing,
+                Gesture::Dragging | Gesture::Idle => gesture != Gesture::Idle,
+            });
             return;
         }
         let continues = match self.open {
             Some((Gesture::Dragging, _)) => true,
-            Some((_, last)) => now.saturating_duration_since(last) < TYPING_PAUSE,
+            Some((_, last)) => {
+                gesture == Gesture::Typing && now.saturating_duration_since(last) < TYPING_PAUSE
+            }
             None => false,
         };
         let mut open = (gesture != Gesture::Idle).then_some((gesture, now));
@@ -238,6 +244,36 @@ mod tests {
         // A frame without a change but without the keyboard.
         history.observe(&at(101), Gesture::Idle, now);
         history.observe(&at(102), Gesture::Typing, now);
+        let mut model = at(102);
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(101));
+    }
+
+    #[test]
+    fn a_change_made_while_the_keyboard_is_elsewhere_is_a_step_of_its_own() {
+        let now = Instant::now();
+        let soon = now + TYPING_PAUSE / 10;
+        // The keyboard left the field in a frame in which the mouse was down...
+        let mut history = History::new(&at(100));
+        history.observe(&at(101), Gesture::Typing, now);
+        history.observe(&at(101), Gesture::Dragging, now);
+        history.observe(&at(110), Gesture::Idle, soon);
+        let mut model = at(110);
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(101));
+        assert!(history.can_undo());
+        // ...and a change in the very frame it left is not typing either.
+        let mut history = History::new(&at(100));
+        history.observe(&at(101), Gesture::Typing, now);
+        history.observe(&at(110), Gesture::Dragging, soon);
+        let mut model = at(110);
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(101));
+        // Typing in another field after the keyboard was away is a step of its own, too.
+        let mut history = History::new(&at(100));
+        history.observe(&at(101), Gesture::Typing, now);
+        history.observe(&at(101), Gesture::Dragging, now);
+        history.observe(&at(102), Gesture::Typing, soon);
         let mut model = at(102);
         assert!(history.undo(&mut model, now));
         assert_eq!(model, at(101));

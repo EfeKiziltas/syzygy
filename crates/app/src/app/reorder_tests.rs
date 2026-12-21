@@ -138,15 +138,15 @@ fn a_drag_of_a_handle_is_one_step() {
     let mut harness = tall(quiet());
     let before = ids(&harness);
     drag_handle(&mut harness, 1, 4);
-    // Track 1 lands before the last one: the handle of track 4 is above its card's middle.
-    assert_eq!(ids(&harness), picked(&before, &[1, 2, 0, 3]));
+    // The handle is dragged onto the handle of the last track: track 1 takes its place.
+    assert_eq!(ids(&harness), picked(&before, &[1, 2, 3, 0]));
     harness.get_by_label("Undo").click();
     harness.run();
     assert_eq!(ids(&harness), before);
     assert!(is_off(&harness, "Undo"));
     harness.get_by_label("Redo").click();
     harness.run();
-    assert_eq!(ids(&harness), picked(&before, &[1, 2, 0, 3]));
+    assert_eq!(ids(&harness), picked(&before, &[1, 2, 3, 0]));
 }
 
 #[test]
@@ -213,7 +213,7 @@ fn the_lanes_of_the_overview_follow_the_new_order_at_once() {
     drag_handle(&mut harness, 1, 4);
     assert_eq!(
         lane_labels(&harness),
-        ["1 Kick", "2 Hi-hat", "3 Snare", "4 Ride bell"]
+        ["1 Kick", "2 Hi-hat", "3 Ride bell", "4 Snare"]
     );
     harness.get_by_label("Undo").click();
     harness.run();
@@ -223,6 +223,92 @@ fn the_lanes_of_the_overview_follow_the_new_order_at_once() {
         lane_labels(&harness),
         ["1 Kick", "2 Snare", "3 Hi-hat", "4 Ride bell"]
     );
+}
+
+// ---- the keyboard, text and undo ------------------------------------------------
+
+/// The notation texts of the rows, top to bottom.
+fn notations(harness: &Harness<'static, DrumApp>) -> Vec<String> {
+    harness
+        .state()
+        .model
+        .rows
+        .iter()
+        .map(|row| row.notation.clone())
+        .collect()
+}
+
+/// Types `text` into the notation field of track 1, which gets the keyboard first.
+fn type_in_first(harness: &mut Harness<'static, DrumApp>, text: &str) {
+    harness.get_by_label("Track 1 notation").click();
+    harness.run();
+    harness.get_by_label("Track 1 notation").type_text(text);
+    harness.run();
+}
+
+#[test]
+fn dragging_a_handle_takes_the_keyboard_from_a_text_field() -> TestResult {
+    let mut harness = tall(quiet());
+    type_in_first(&mut harness, "..");
+    let typed = notations(&harness);
+    let first = ids(&harness).first().copied().ok_or("no row")?;
+    drag_handle(&mut harness, 1, 3);
+    // The track moved, and the handle that was dragged has the keyboard.
+    assert_eq!(ids(&harness).get(2), Some(&first));
+    assert!(harness.get_by_label("Track 3 handle").is_focused());
+    // Typing now goes to no field at all.
+    harness.event(egui::Event::Text("zz".to_owned()));
+    harness.run();
+    let after = notations(&harness);
+    let mut expected = typed;
+    expected.rotate_left(1);
+    assert_eq!(
+        after.get(..2),
+        expected.get(..2).map(<[String]>::to_vec).as_deref()
+    );
+    assert!(after.iter().all(|text| !text.contains('z')), "{after:?}");
+    Ok(())
+}
+
+#[test]
+fn a_move_after_typing_is_a_step_of_its_own() {
+    let mut harness = tall(quiet());
+    let before = ids(&harness);
+    type_in_first(&mut harness, "..");
+    let typed = notations(&harness);
+    drag_handle(&mut harness, 1, 4);
+    assert_eq!(ids(&harness), picked(&before, &[1, 2, 3, 0]));
+    // One Undo takes back the move and only the move.
+    assert!(!is_off(&harness, "Undo"));
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(ids(&harness), before);
+    assert_eq!(notations(&harness), typed);
+    // The typing is a step still to undo, and the move can be done again.
+    assert!(!is_off(&harness, "Undo"));
+    assert!(!is_off(&harness, "Redo"));
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_ne!(notations(&harness), typed);
+    assert!(is_off(&harness, "Undo"));
+}
+
+#[test]
+fn two_drags_one_after_the_other_are_two_steps() {
+    let mut harness = tall(quiet());
+    let before = ids(&harness);
+    drag_handle(&mut harness, 1, 4);
+    let once = ids(&harness);
+    assert_eq!(once, picked(&before, &[1, 2, 3, 0]));
+    drag_handle(&mut harness, 2, 4);
+    assert_eq!(ids(&harness), picked(&once, &[0, 2, 3, 1]));
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(ids(&harness), once);
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(ids(&harness), before);
+    assert!(is_off(&harness, "Undo"));
 }
 
 // ---- what the audio is given ---------------------------------------------------

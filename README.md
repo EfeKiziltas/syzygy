@@ -146,7 +146,8 @@ confirmed with Return.
   tracks. A silent track starts no sounds at all, so it never takes a voice
   from one that is still ringing.
 - **Track order**: drag a track by the handle at its left to move it up or
-  down; a line shows where it will land, and Escape cancels. With the handle
+  down; a line shows where it will land, the list scrolls when the pointer
+  nears its edge, and Escape cancels. With the handle
   focused, the up and down arrow keys move the track one place. The overview,
   the saved pattern and the exports follow the new order, and what is heard
   while playing does not change.
