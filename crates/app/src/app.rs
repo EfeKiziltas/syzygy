@@ -21,7 +21,7 @@ use crate::recovery;
 use crate::storage;
 use crate::theme;
 use crate::ui::{self, Exports, Status, TopBarInfo};
-use syzygy::files::{display_name, write_atomically_with};
+use syzygy::files::{display_name, display_stem, write_atomically_with};
 use syzygy::history::{Gesture, History};
 use syzygy::model::{
     Model, OverviewCache, OverviewState, Position, SoundChoice, StripChoice, latency_text,
@@ -683,6 +683,14 @@ impl DrumApp {
             .map_or_else(|| "Untitled".to_owned(), file_name)
     }
 
+    /// The name of the file the pattern is in, without its extension, for the
+    /// title of an exported overview; "Untitled" before it has a file.
+    fn file_stem(&self) -> String {
+        self.file
+            .as_deref()
+            .map_or_else(|| "Untitled".to_owned(), display_stem)
+    }
+
     /// The text for the window's title bar: the file, whether it was edited, and the app.
     fn window_title(&self) -> String {
         let edited = if self.is_edited() { " (edited)" } else { "" };
@@ -950,7 +958,7 @@ impl DrumApp {
             mixed_number(overview.cycle),
             unit(overview.cycle, "beat"),
         );
-        let style = theme::overview_file_style(&instruments, self.file_label(), subtitle);
+        let style = theme::overview_file_style(&instruments, self.file_stem(), subtitle);
         self.start_export(ctx, path, None, move |out| {
             write_overview_svg(out, &sheet, &style)
         });
@@ -1741,10 +1749,10 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("overview.svg");
         let (mut app, host) = quiet_with_host();
-        app.file = Some(PathBuf::from("a&b<script>\"c.json"));
+        app.file = Some(PathBuf::from("a&b<script>\"c.tar.json"));
         export(&mut app, &host, MenuAction::ExportOverview, &path);
         let text = std::fs::read_to_string(&path)?;
-        assert!(text.contains("<title>a&amp;b&lt;script&gt;&quot;c.json</title>"));
+        assert!(text.contains("<title>a&amp;b&lt;script&gt;&quot;c.tar</title>"));
         assert!(!text.contains("<script>"));
         Ok(())
     }

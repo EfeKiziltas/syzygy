@@ -349,18 +349,39 @@ pub const fn playhead_glow(theme: Theme, instrument: Instrument) -> Shadow {
     }
 }
 
-/// The mark in the overview where two or more limbs hit together: the text
-/// colour, which is none of the instruments' colours.
+/// The colour of the ring round each box that takes part in a meeting in the
+/// overview, where two or more limbs hit together, and of the soft band
+/// behind them. A lime that is none of the instruments' colours, in a shade
+/// that stands out on the dark cards and on the light ones.
 #[must_use]
 pub const fn meeting_mark(theme: Theme) -> Color32 {
-    palette(theme).text
+    match theme {
+        Theme::Dark => Color32::from_rgb(0xb0, 0xff, 0x4a),
+        Theme::Light => Color32::from_rgb(0x5a, 0x8c, 0x00),
+    }
+}
+
+/// The soft band behind a meeting: its colour, mostly see-through.
+#[must_use]
+pub fn meeting_band(theme: Theme) -> Color32 {
+    meeting_mark(theme).gamma_multiply(MEETING_BAND_STRENGTH)
+}
+
+/// How much of the meeting colour its band keeps.
+pub const MEETING_BAND_STRENGTH: f32 = 0.3;
+
+/// The tick where a track's cell starts over in the overview: a muted text
+/// colour, lighter than anything else drawn on a lane.
+#[must_use]
+pub fn restart_mark(theme: Theme) -> Color32 {
+    palette(theme).text_muted.gamma_multiply(0.8)
 }
 
 /// How much of its colour a track that is not heard keeps in the overview.
 pub const INAUDIBLE_STRENGTH: f32 = 0.35;
 
 /// The colours and words of the overview file: a light page, the light
-/// theme's colour for each of `instruments` (one per lane) and its meeting mark.
+/// theme's colour for each of `instruments` (one per lane) and its meeting colour.
 #[must_use]
 pub fn overview_file_style(
     instruments: &[Instrument],
@@ -593,6 +614,38 @@ mod tests {
     }
 
     #[test]
+    fn the_meeting_mark_is_far_from_every_instrument_colour_and_from_the_text() {
+        let distance = |one: Color32, other: Color32| {
+            let channel = |one: u8, other: u8| (f32::from(one) - f32::from(other)).powi(2);
+            (channel(one.r(), other.r())
+                + channel(one.g(), other.g())
+                + channel(one.b(), other.b()))
+            .sqrt()
+        };
+        for theme in THEMES {
+            let mark = meeting_mark(theme);
+            for instrument in Instrument::ALL {
+                assert!(distance(mark, instrument_accent(instrument, theme)) > 90.0);
+            }
+            assert!(distance(mark, palette(theme).text) > 90.0);
+            assert!(distance(mark, palette(theme).accent) > 90.0);
+        }
+    }
+
+    #[test]
+    fn the_meeting_band_is_the_meeting_colour_made_see_through_and_the_tick_is_muted() {
+        for theme in THEMES {
+            let mark = meeting_mark(theme);
+            assert_eq!(
+                meeting_band(theme),
+                mark.gamma_multiply(MEETING_BAND_STRENGTH)
+            );
+            assert!(meeting_band(theme).a() < mark.a());
+            assert!(restart_mark(theme).a() < palette(theme).text.a());
+        }
+    }
+
+    #[test]
     fn the_overview_file_uses_the_light_colours_of_each_lane() {
         let style = overview_file_style(
             &[Instrument::Snare, Instrument::Kick],
@@ -612,6 +665,8 @@ mod tests {
         let text = palette(Theme::Light).text;
         assert_eq!(style.text, Colour::rgb(text.r(), text.g(), text.b()));
         assert_eq!(style.background, Colour::rgb(255, 255, 255));
+        let mark = meeting_mark(Theme::Light);
+        assert_eq!(style.highlight, Colour::rgb(mark.r(), mark.g(), mark.b()));
     }
 
     #[test]

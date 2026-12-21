@@ -10,7 +10,7 @@
 use std::io::Write;
 use std::ops::Range;
 
-use syzygy_engine::{Beats, LaneStep, Overview, Step};
+use syzygy_engine::{Beats, LaneStep, Meeting, Overview, Step};
 
 use crate::error::ExportError;
 
@@ -26,6 +26,13 @@ pub const MIN_STEP_WIDTH: f32 = 10.0;
 
 /// The narrowest a beat may be drawn, in units, however long the shortest step.
 const MIN_BEAT_WIDTH: f32 = 32.0;
+/// How many times wider than its minimum a beat is stretched, at most, to fill the page.
+const MAX_STRETCH: f32 = 4.0;
+/// How far the band of a meeting reaches beyond the boxes, and the ring from its box.
+const BAND_PAD: f32 = 3.0;
+const RING_PAD: f32 = 1.0;
+/// How far a restart tick reaches into its lane, and above it.
+const TICK_INSIDE: f32 = 4.0;
 /// The height of the beat ruler at the top of every line.
 const RULER_HEIGHT: f32 = 16.0;
 /// The height of one lane.
@@ -81,7 +88,8 @@ pub enum Role {
         /// This piece continues a step from the end of the line before.
         continued: bool,
     },
-    /// The track's cell starts over here. A line: the rectangle has no width.
+    /// The track's cell starts over here: a short tick that stands a little
+    /// above its own lane. The rectangle has no width.
     Restart {
         /// The lane, counted from 0 in track order.
         lane: usize,
@@ -100,11 +108,18 @@ pub enum Role {
         /// The text.
         text: String,
     },
-    /// Two or more lanes have a stroke at this time. A line from the first to
-    /// the last of those lanes: the rectangle has no width.
+    /// Two or more lanes have a stroke at this time: a soft band behind the
+    /// boxes, from the top of the first of those lanes to the bottom of the
+    /// last, as wide as the narrowest box that meets there. The lanes in
+    /// between that do not take part are spanned but have no ring.
     Meeting {
         /// The lanes that have a stroke, counted from 0.
         lanes: Vec<usize>,
+    },
+    /// A ring around the box of one lane that takes part in a meeting.
+    MeetingRing {
+        /// The lane, counted from 0 in track order.
+        lane: usize,
     },
     /// Everything is back at its first step here. A line: no width.
     CycleEnd,
@@ -258,9 +273,12 @@ pub struct SheetStyle {
 
 /// Lays `overview` out on a page.
 ///
-/// The width of a beat is chosen so that the shortest step is at least
-/// [`MIN_STEP_WIDTH`] wide (and a beat at least 32 units). Lines hold as many
-/// whole beats as fit in the width, and break only on a beat. A step that
+/// The width of a beat is at least what makes the shortest step
+/// [`MIN_STEP_WIDTH`] wide (and at least 32 units). Lines hold as many whole
+/// beats as fit in the width, and break only on a beat. A beat is then
+/// stretched so that a full line fills the width exactly (a cycle that fits
+/// on one line fills it too), by at most four times, so a short cycle is not
+/// spread absurdly. The last line, if shorter, keeps the same scale. A step that
 /// crosses the end of a line is cut there: each piece lies in its own line,
 /// and the second is marked as continued.
 ///
@@ -274,12 +292,15 @@ pub fn layout(overview: &Overview, options: &LayoutOptions) -> Sheet {
         .flat_map(|lane| lane.steps.iter().map(|step| step.duration))
         .min()
         .unwrap_or(Beats::from_integer(1));
-    let beat_width = (MIN_STEP_WIDTH / to_f32_ratio(shortest)).max(MIN_BEAT_WIDTH);
+    let narrowest = (MIN_STEP_WIDTH / to_f32_ratio(shortest)).max(MIN_BEAT_WIDTH);
     let left = MARGIN + options.label_width;
-    let width = options.width.max(left + beat_width + MARGIN);
-    let beats_per_line =
-        to_u64(floor_index(f64::from((width - left - MARGIN) / beat_width))).max(1);
+    let width = options.width.max(left + narrowest + MARGIN);
+    let room = width - left - MARGIN;
+    let beats_per_line = to_u64(floor_index(f64::from(room / narrowest))).max(1);
     let total_beats = overview.cycle.ceil().to_integer();
+    // A full line fills the room, within reason: a cycle of one beat is not stretched across the page.
+    let beat_width = (room / to_f32(usize::try_from(beats_per_line.min(total_beats)).unwrap_or(1)))
+        .min(narrowest * MAX_STRETCH);
     let line_count = usize::try_from(total_beats.div_ceil(beats_per_line)).unwrap_or(usize::MAX);
     let line_height = RULER_HEIGHT + to_f32(overview.lanes.len()) * (LANE_HEIGHT + LANE_GAP);
     let mut builder = Builder {
@@ -334,11 +355,12 @@ fn line_top(options: &LayoutOptions, line_height: f32, line: usize) -> f32 {
 }
 
 /// Which layer of a line a shape goes in: the line rule and beat lines, the
-/// steps, the dividers, meetings and end of the cycle, and the text.
+/// bands of meetings, the steps, the rings, ticks and end of the cycle, and the text.
 /// From the lowest, which is drawn first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
     Grid,
+    Band,
     Steps,
     Marks,
     Text,
@@ -439,19 +461,42 @@ impl Builder<'_> {
         }
         for meeting in &self.overview.meetings {
             let line = self.line_of(meeting.time);
-            let first = meeting.lanes.first().copied().unwrap_or(0);
-            let last = meeting.lanes.last().copied().unwrap_or(first);
-            let y = self.lane_top(line, first);
-            let rect = Rect {
-                x: self.x(line, meeting.time),
-                y,
-                width: 0.0,
-                height: self.lane_top(line, last) + LANE_HEIGHT - y,
+            let boxes = self.boxes_meeting(meeting, line);
+            let left = boxes
+                .iter()
+                .map(|(_, rect)| rect.x)
+                .fold(f32::MAX, f32::min);
+            let top = boxes
+                .iter()
+                .map(|(_, rect)| rect.y)
+                .fold(f32::MAX, f32::min);
+            let bottom = boxes
+                .iter()
+                .map(|(_, rect)| rect.bottom())
+                .fold(0.0, f32::max);
+            let narrow = boxes
+                .iter()
+                .map(|(_, rect)| rect.width)
+                .fold(f32::MAX, f32::min);
+            let band = Rect {
+                x: left - BAND_PAD,
+                y: top - BAND_PAD,
+                width: narrow + 2.0 * BAND_PAD,
+                height: bottom - top + 2.0 * BAND_PAD,
             };
             let role = Role::Meeting {
                 lanes: meeting.lanes.clone(),
             };
-            self.add(line, Layer::Marks, role, rect);
+            self.add(line, Layer::Band, role, band);
+            for (lane, rect) in boxes {
+                let ring = Rect {
+                    x: rect.x - RING_PAD,
+                    y: rect.y - RING_PAD,
+                    width: rect.width + 2.0 * RING_PAD,
+                    height: rect.height + 2.0 * RING_PAD,
+                };
+                self.add(line, Layer::Marks, Role::MeetingRing { lane }, ring);
+            }
         }
         // The cycle ends on the last line, where everything is at its first step again.
         let last = self.line_count.saturating_sub(1);
@@ -472,35 +517,55 @@ impl Builder<'_> {
         if step.restart && step.start > Beats::from_integer(0) {
             let rect = Rect {
                 x: self.x(first, step.start),
-                y: self.lane_top(first, lane),
+                y: self.lane_top(first, lane) - LANE_GAP,
                 width: 0.0,
-                height: LANE_HEIGHT,
+                height: LANE_GAP + TICK_INSIDE,
             };
             self.add(first, Layer::Marks, Role::Restart { lane }, rect);
         }
         let mut current = first;
         loop {
-            let (begin, end) = (self.line_start(current), self.line_start(current + 1));
-            let piece_start = step.start.max(begin);
-            let piece_end = finish.min(end);
-            let full = to_f32_ratio(piece_end - piece_start) * self.beat_width;
-            let rect = Rect {
-                x: self.x(current, piece_start),
-                y: self.lane_top(current, lane),
-                width: full - STEP_GAP.min(full / 4.0),
-                height: LANE_HEIGHT,
-            };
+            let rect = self.piece(lane, current, step.start, finish);
             let role = Role::Step {
                 lane,
                 kind: step.kind,
-                continued: piece_start > step.start,
+                continued: current > first,
             };
             self.add(current, Layer::Steps, role, rect);
-            if finish <= end {
+            if finish <= self.line_start(current + 1) {
                 break;
             }
             current += 1;
         }
+    }
+
+    /// The box of the part of a step, from `start` to `finish`, that lies in line `number`.
+    fn piece(&self, lane: usize, number: usize, start: Beats, finish: Beats) -> Rect {
+        let begin = start.max(self.line_start(number));
+        let end = finish.min(self.line_start(number + 1));
+        let full = to_f32_ratio(end - begin) * self.beat_width;
+        Rect {
+            x: self.x(number, begin),
+            y: self.lane_top(number, lane),
+            width: full - STEP_GAP.min(full / 4.0),
+            height: LANE_HEIGHT,
+        }
+    }
+
+    /// The boxes in line `number` of the strokes that make up `meeting`, with their lanes.
+    fn boxes_meeting(&self, meeting: &Meeting, number: usize) -> Vec<(usize, Rect)> {
+        meeting
+            .lanes
+            .iter()
+            .filter_map(|&lane| {
+                let steps = &self.overview.lanes.get(lane)?.steps;
+                let step = steps.get(steps.partition_point(|step| step.start < meeting.time))?;
+                Some((
+                    lane,
+                    self.piece(lane, number, step.start, step.start + step.duration),
+                ))
+            })
+            .collect()
     }
 }
 
@@ -589,13 +654,20 @@ fn write_shape<W: Write>(
                 number(step_opacity(*kind))
             )
         }
-        Role::Restart { .. } => vertical(w, text, 1.0, 0.8),
+        Role::Restart { .. } => vertical(w, text, 1.5, 0.55),
         Role::BeatLine => vertical(w, text, 1.0, 0.18),
         Role::CycleEnd => vertical(w, text, 2.0, 0.9),
         Role::Meeting { .. } => writeln!(
             w,
-            r#"<rect x="{}" y="{y}" width="3" height="{}" rx="1.5" fill="{}" fill-opacity="0.8"/>"#,
-            number(rect.x - 1.5),
+            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="5" fill="{}" fill-opacity="0.3"/>"#,
+            number(rect.width),
+            number(rect.height),
+            style.highlight.hex()
+        ),
+        Role::MeetingRing { .. } => writeln!(
+            w,
+            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="4" fill="none" stroke="{}" stroke-width="1.5"/>"#,
+            number(rect.width),
             number(rect.height),
             style.highlight.hex()
         ),
@@ -794,16 +866,42 @@ mod tests {
 <text x="16" y="34" font-size="18" font-weight="bold" fill="#000000">T</text>
 <text x="16" y="54" font-size="12" fill="#000000" fill-opacity="0.7">S</text>
 <line x1="56" y1="32" x2="56" y2="56" stroke="#000000" stroke-width="1" stroke-opacity="0.18"/>
-<line x1="88" y1="32" x2="88" y2="56" stroke="#000000" stroke-width="1" stroke-opacity="0.18"/>
-<rect x="56" y="32" width="30.5" height="20" rx="3" fill="#ff0000" fill-opacity="1"/>
-<rect x="88" y="32" width="30.5" height="20" rx="3" fill="#ff0000" fill-opacity="0.1"/>
-<line x1="120" y1="32" x2="120" y2="56" stroke="#000000" stroke-width="2" stroke-opacity="0.9"/>
+<line x1="120" y1="32" x2="120" y2="56" stroke="#000000" stroke-width="1" stroke-opacity="0.18"/>
+<rect x="56" y="32" width="62.5" height="20" rx="3" fill="#ff0000" fill-opacity="1"/>
+<rect x="120" y="32" width="62.5" height="20" rx="3" fill="#ff0000" fill-opacity="0.1"/>
+<line x1="184" y1="32" x2="184" y2="56" stroke="#000000" stroke-width="2" stroke-opacity="0.9"/>
 <text x="16" y="46" font-size="11" fill="#000000">Lane 1</text>
 <text x="59" y="28" font-size="10" fill="#000000" fill-opacity="0.7">1</text>
-<text x="91" y="28" font-size="10" fill="#000000" fill-opacity="0.7">2</text>
+<text x="123" y="28" font-size="10" fill="#000000" fill-opacity="0.7">2</text>
 </svg>
 "##;
         assert_eq!(svg(&sheet, &style())?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn a_meeting_is_a_soft_band_and_rings_and_a_restart_is_a_light_tick_in_the_file() -> TestResult
+    {
+        let tracks = [("X", StepDuration::QUARTER), ("Xx", StepDuration::QUARTER)];
+        let text = svg(&sheet_of(&tracks, 400.0)?, &style())?;
+        // The two lanes meet twice (at 0 and at 1): a band behind each pair and a ring round each box.
+        assert_eq!(
+            text.matches(r##"rx="5" fill="#ffff00" fill-opacity="0.3"/>"##)
+                .count(),
+            2
+        );
+        assert_eq!(
+            text.matches(r##"rx="4" fill="none" stroke="#ffff00" stroke-width="1.5"/>"##)
+                .count(),
+            4
+        );
+        // The tick is thin and light, and nothing is drawn as a bar of the highlight colour.
+        assert_eq!(
+            text.matches(r#"stroke-width="1.5" stroke-opacity="0.55"/>"#)
+                .count(),
+            1
+        );
+        assert!(!text.contains(r##"stroke="#ffff00" stroke-width="3""##));
         Ok(())
     }
 
@@ -828,15 +926,59 @@ mod tests {
         // The gap between steps is not part of the minimum.
         assert!(narrow + STEP_GAP >= MIN_STEP_WIDTH - EPSILON);
         assert!(wide > narrow);
-        // A thirty-second is 1/32 of a beat, which is 10 units, so a beat is 320.
-        assert!((sheet.beat_width - 320.0).abs() < EPSILON);
+        // A thirty-second is 1/32 of a beat, which is 10 units, so a beat is at
+        // least 320. The one beat of the cycle then fills the page (1000 less 56 and 16).
+        assert!((sheet.beat_width - 928.0).abs() < EPSILON);
         Ok(())
     }
 
     #[test]
     fn a_beat_is_never_narrower_than_the_minimum() -> TestResult {
-        let sheet = sheet_of(&[("X", StepDuration::QUARTER)], 1000.0)?;
+        // A page too narrow for one beat grows to hold it, and no more.
+        let sheet = sheet_of(&[("X", StepDuration::QUARTER)], 10.0)?;
         assert!((sheet.beat_width - MIN_BEAT_WIDTH).abs() < EPSILON);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cycle_that_fits_on_one_line_fills_the_width() -> TestResult {
+        // 3 beats on a page with 328 units of room: 328 / 3 per beat.
+        let sheet = sheet_of(&[("Xx.", StepDuration::QUARTER)], 400.0)?;
+        assert_eq!(sheet.lines.len(), 1);
+        assert!((sheet.beat_width - 328.0 / 3.0).abs() < EPSILON);
+        let end = sheet.left + 3.0 * sheet.beat_width;
+        assert!((end - (sheet.width - MARGIN)).abs() < EPSILON);
+        Ok(())
+    }
+
+    #[test]
+    fn a_beat_is_stretched_at_most_four_times() -> TestResult {
+        let sheet = sheet_of(&[("X", StepDuration::QUARTER)], 1000.0)?;
+        assert!((sheet.beat_width - 4.0 * MIN_BEAT_WIDTH).abs() < EPSILON);
+        assert!((sheet.width - 1000.0).abs() < EPSILON);
+        Ok(())
+    }
+
+    #[test]
+    fn full_lines_fill_the_width_and_the_last_line_keeps_the_scale() -> TestResult {
+        // The shortest step is a quarter of a beat, so a beat is 40 at least.
+        // A page with room for 4.5 of them holds 4 beats and stretches them to 45.
+        let sheet = sheet_of(&showcase(), 56.0 + 4.5 * 40.0 + MARGIN)?;
+        assert_eq!(sheet.beats_per_line, 4);
+        assert!((sheet.beat_width - 45.0).abs() < EPSILON);
+        assert!((sheet.left + 4.0 * sheet.beat_width - (sheet.width - MARGIN)).abs() < EPSILON);
+        // 15 beats: three full lines and one of 3 beats, at the same scale.
+        assert_eq!(sheet.lines.len(), 4);
+        let beat_xs: Vec<f32> = sheet
+            .line_shapes(3)
+            .iter()
+            .filter(|shape| shape.role == Role::BeatLine)
+            .map(|shape| shape.rect.x)
+            .collect();
+        assert_eq!(beat_xs.len(), 3);
+        for (first, second) in beat_xs.iter().zip(beat_xs.iter().skip(1)) {
+            assert!((second - first - sheet.beat_width).abs() < EPSILON);
+        }
         Ok(())
     }
 
@@ -965,7 +1107,7 @@ mod tests {
     }
 
     #[test]
-    fn a_meeting_sits_exactly_at_the_x_of_the_strokes_that_meet() -> TestResult {
+    fn the_boxes_of_a_meeting_are_at_exactly_the_same_x() -> TestResult {
         let sheet = sheet_of(&showcase(), 56.0 + 4.0 * 40.0 + MARGIN)?;
         let mut checked = 0;
         for line in 0..sheet.lines.len() {
@@ -975,20 +1117,20 @@ mod tests {
                     continue;
                 };
                 assert!(lanes.len() >= 2);
-                for lane in lanes {
-                    let stroke_here = shapes.iter().any(|other| {
-                        matches!(
-                            other.role,
-                            Role::Step { lane: of, kind, continued: false }
-                                if of == *lane && kind.is_sounding()
-                        ) && other.rect.x.to_bits() == shape.rect.x.to_bits()
-                    });
-                    assert!(
-                        stroke_here,
-                        "lane {lane} has no stroke at x {}",
-                        shape.rect.x
-                    );
-                }
+                let rings: Vec<&Shape> = shapes
+                    .iter()
+                    .filter(|other| {
+                        matches!(other.role, Role::MeetingRing { lane } if lanes.contains(&lane))
+                            && (other.rect.x + RING_PAD - (shape.rect.x + BAND_PAD)).abs() < EPSILON
+                    })
+                    .collect();
+                assert_eq!(rings.len(), lanes.len());
+                // The rings of one meeting start at the very same x, to the last bit.
+                assert!(
+                    rings
+                        .iter()
+                        .all(|ring| ring.rect.x.to_bits() == rings[0].rect.x.to_bits())
+                );
                 checked += 1;
             }
         }
@@ -999,30 +1141,91 @@ mod tests {
         Ok(())
     }
 
+    /// The step boxes of `lane` in the sheet, in the order of the shapes.
+    fn boxes_of(sheet: &Sheet, lane: usize) -> Vec<Rect> {
+        sheet
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape.role {
+                Role::Step { lane: of, .. } if of == lane => Some(shape.rect),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_meeting_spans_from_its_first_to_its_last_lane() -> TestResult {
+    fn a_meeting_rings_exactly_the_boxes_that_take_part() -> TestResult {
+        // The kick and the hi-hat meet at the start while the snare between them rests.
         let tracks = [
-            ("X", StepDuration::QUARTER),
-            ("x", StepDuration::new(1, 1)?),
-            ("X", StepDuration::QUARTER),
+            ("X.", StepDuration::QUARTER),
+            (".X", StepDuration::QUARTER),
+            ("X.", StepDuration::QUARTER),
         ];
         let sheet = sheet_of(&tracks, 1000.0)?;
-        let meeting = sheet
+        let bands: Vec<&Shape> = sheet
+            .shapes
+            .iter()
+            .filter(|shape| matches!(shape.role, Role::Meeting { .. }))
+            .collect();
+        assert_eq!(bands.len(), 1);
+        let band = bands.first().ok_or("no meeting")?;
+        assert_eq!(band.role, Role::Meeting { lanes: vec![0, 2] });
+        let rings: Vec<(usize, Rect)> = sheet
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape.role {
+                Role::MeetingRing { lane } => Some((lane, shape.rect)),
+                _ => None,
+            })
+            .collect();
+        // Lanes 0 and 2 have a ring, lane 1 does not, and each ring hugs its box.
+        assert_eq!(
+            rings.iter().map(|(lane, _)| *lane).collect::<Vec<_>>(),
+            [0, 2]
+        );
+        for (lane, ring) in &rings {
+            let first = *boxes_of(&sheet, *lane).first().ok_or("no box")?;
+            assert!((ring.x - (first.x - RING_PAD)).abs() < EPSILON);
+            assert!((ring.y - (first.y - RING_PAD)).abs() < EPSILON);
+            assert!((ring.width - (first.width + 2.0 * RING_PAD)).abs() < EPSILON);
+            assert!((ring.height - (first.height + 2.0 * RING_PAD)).abs() < EPSILON);
+        }
+        // The band spans from the top of lane 0 to the bottom of lane 2, passing lane 1.
+        let line_top = sheet.lines.first().ok_or("no line")?.top;
+        let top = line_top + RULER_HEIGHT;
+        assert!((band.rect.y - (top - BAND_PAD)).abs() < EPSILON);
+        let spanned = 3.0 * LANE_HEIGHT + 2.0 * LANE_GAP + 2.0 * BAND_PAD;
+        assert!((band.rect.height - spanned).abs() < EPSILON);
+        Ok(())
+    }
+
+    #[test]
+    fn a_meeting_band_is_as_wide_as_the_narrowest_box_that_meets() -> TestResult {
+        // A quarter and an eighth start together; the eighth is the narrower.
+        let tracks = [("X", StepDuration::QUARTER), ("X", StepDuration::EIGHTH)];
+        let sheet = sheet_of(&tracks, 1000.0)?;
+        let band = sheet
             .shapes
             .iter()
             .find(|shape| matches!(shape.role, Role::Meeting { .. }))
             .ok_or("no meeting")?;
-        assert_eq!(
-            meeting.role,
-            Role::Meeting {
-                lanes: vec![0, 1, 2]
-            }
-        );
-        assert_eq!(meeting.rect.width, 0.0);
-        // From the top of lane 0 to the bottom of lane 2.
-        let line_top = sheet.lines.first().ok_or("no line")?.top;
-        assert!((meeting.rect.y - (line_top + RULER_HEIGHT)).abs() < EPSILON);
-        assert!((meeting.rect.height - (3.0 * LANE_HEIGHT + 2.0 * LANE_GAP)).abs() < EPSILON);
+        let narrow = boxes_of(&sheet, 1).first().ok_or("no box")?.width;
+        let wide = boxes_of(&sheet, 0).first().ok_or("no box")?.width;
+        assert!(narrow < wide);
+        assert!((band.rect.width - (narrow + 2.0 * BAND_PAD)).abs() < EPSILON);
+        Ok(())
+    }
+
+    #[test]
+    fn the_band_of_a_meeting_is_drawn_behind_the_boxes_and_its_rings_in_front() -> TestResult {
+        let tracks = [("X", StepDuration::QUARTER), ("X", StepDuration::QUARTER)];
+        let sheet = sheet_of(&tracks, 1000.0)?;
+        let position =
+            |wanted: fn(&Role) -> bool| sheet.shapes.iter().position(|s| wanted(&s.role));
+        let band = position(|role| matches!(role, Role::Meeting { .. })).ok_or("no band")?;
+        let step = position(|role| matches!(role, Role::Step { .. })).ok_or("no step")?;
+        let ring = position(|role| matches!(role, Role::MeetingRing { .. })).ok_or("no ring")?;
+        assert!(band < step && step < ring);
         Ok(())
     }
 
@@ -1041,6 +1244,17 @@ mod tests {
             })
             .collect();
         assert_eq!(at, vec![(0, sheet.left + sheet.beat_width)]);
+        // A short tick: it starts above its lane, reaches only a little into it, and has no width.
+        let tick = sheet
+            .shapes
+            .iter()
+            .find(|shape| matches!(shape.role, Role::Restart { .. }))
+            .ok_or("no tick")?;
+        let lane_top = sheet.lines.first().ok_or("no line")?.top + RULER_HEIGHT;
+        assert!((tick.rect.y - (lane_top - LANE_GAP)).abs() < EPSILON);
+        assert!(tick.rect.bottom() < lane_top + LANE_HEIGHT);
+        assert!((tick.rect.bottom() - (lane_top + TICK_INSIDE)).abs() < EPSILON);
+        assert_eq!(tick.rect.width, 0.0);
         Ok(())
     }
 
