@@ -20,7 +20,7 @@ independently, and the app works out the overlap.
 - **Free cells**: every step is an accent, a stroke, a ghost stroke or a rest,
   so `X.xx.` is a valid 5-step cell.
 
-![The Syzygy window while playing](crates/app/tests/snapshots/playing_ui.png)
+![The Syzygy window while playing: four tracks with cells of different lengths, and below them the overview of the whole cycle](crates/app/tests/snapshots/readme_ui.png)
 
 Status: usable for practice. The built-in drum sounds are synthesised; you can
 load your own WAV file for any track.
@@ -31,9 +31,6 @@ macOS is the supported and tested platform. Linux and Windows are untested.
 There are two ways to get Syzygy: download it ready made, or build it yourself.
 
 ### Option 1: download the app (no building)
-
-A download exists only once the first version tag (such as `v0.1.0`) has been
-published. If the page in step 1 says there is no release yet, use option 2.
 
 1. Open <https://github.com/EfeKiziltas/syzygy/releases/latest> in your browser.
 2. Under "Assets", download `Syzygy-…-macos-universal.zip`. It works on both
@@ -132,9 +129,9 @@ confirmed with Return.
 - **Play / Stop**: the button or the space bar (not while typing in a text
   field).
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
-  Export MIDI (⌘E), Export WAV (⇧⌘E), Export Overview and Quit (⌘Q); Edit has Undo (⌘Z) and
-  Redo (⇧⌘Z); Window and Help are the usual ones, and Help links to the
-  project page. The buttons under the transport do the same.
+  Export MIDI (⌘E), Export WAV (⇧⌘E), Export Overview and Quit (⌘Q); Edit has
+  Undo (⌘Z) and Redo (⇧⌘Z); Window and Help are the usual ones, and Help links
+  to the project page. The buttons under the transport do the same.
 - **Undo and redo**: the Undo and Redo buttons, the Edit menu and ⌘Z / ⇧⌘Z
   step through the last 100 changes to the pattern: steps, sounds, volumes,
   equalizers, tempos, mute and solo, and adding or removing tracks. A drag
@@ -170,33 +167,24 @@ confirmed with Return.
 - **Realignment**: the top bar shows after how many beats every track is back
   at its first step together.
 - **Overview**: the panel below the tracks lays the pattern out over one whole
-  cycle, until every track is back at its first step. Each track is a lane
-  of boxes as wide as the steps last, so a triplet step is wider than a
-  sixteenth, and the beats are stretched to fill the width. Where two or
-  more tracks have a stroke at exactly the same time (decided on exact
-  fractions of a beat, never on pixels) a soft green band runs behind them
-  and a green ring is drawn round each box that takes part, so a track that
-  rests in between is spanned but not ringed. A short grey tick above a lane
-  marks every place where that track's cell starts over, and a line in the
-  accent colour marks the end of the cycle, where everything realigns. A
-  ruler counts the beats, and long cycles wrap into lines that each start on
-  a beat, as few and as even as the width allows (28 beats are two lines of
-  14, not 27 and 1). A step that crosses the end of a line is cut there: the
-  first piece runs on to the edge with a square end, and the rest, in the next
-  line, is a thin bar, so only the box with rounded corners is a stroke to
-  play. While playing, a playhead moves across it, in step with what you
-  hear. Tracks that are muted or not soloed are dimmed (their boxes, their
-  names and the rings round their boxes; the bands of meetings stay). Click
-  its heading to fold it away. "Export overview…" writes the same picture as
-  an SVG file on a page of fixed width, dimmed in the same way for the mute
-  and solo settings at the moment of the export, with the file name (without
-  its extension) as its title and the tempo and cycle length under it. Limits: the overview is not shown while any track has its own tempo
-  (the tracks then do not share one beat), nor when one cycle holds more than
-  20,000 steps (all tracks together) or lasts longer than 2,000 beats, so a
-  few very long steps cannot make an enormous picture either; the panel says
-  why it is hidden. The playhead jumps whenever any track
-  moves on to its next step, rather than gliding, so that a window standing
-  still stays idle. The file is a picture, not sheet music.
+  cycle, until every track is back at its first step. Each track is a lane of
+  boxes as wide as its steps last, so a triplet step is wider than a sixteenth.
+  - Strokes that land at exactly the same time get a green ring, joined by a
+    soft green band. A track that rests in between is spanned but not ringed.
+  - A short tick above a lane marks where that track's cell starts over, and a
+    line at the end marks where everything realigns.
+  - Long cycles wrap into lines of equal length that each start on a beat. A
+    step cut at the end of a line continues on the next line as a thin bar, so
+    only a box with rounded corners is a stroke to play.
+  - While playing, a playhead moves across it, one step at a time.
+  - Tracks that are muted or not soloed are dimmed.
+  - Click the heading to fold the panel away.
+  - "Export overview…" saves the same picture as an SVG file, dimmed for the
+    mute and solo settings at that moment, with the file name as its title.
+    It is a picture, not sheet music.
+  - The overview is hidden, and the panel says why, while any track has its
+    own tempo, or when one cycle has more than 20,000 steps or lasts longer
+    than 2,000 beats.
 - **Open / Save / Save as**: patterns are stored as readable JSON. Save
   writes to the file the pattern came from or was last saved to, and asks for a
   name the first time. The window title shows the file name and "(edited)"
@@ -246,7 +234,7 @@ four-track pattern:
 
 | State | CPU | Memory footprint |
 |---|---|---|
-| Idle | 0.1% | 40–60 MB |
+| Idle | 0.1% | 30–60 MB |
 | Playing | 2–3.5% | 70–270 MB |
 
 The ranges are what repeated runs of the same build gave; the memory while
@@ -293,8 +281,8 @@ Production code is held at 100% line and function coverage, checked in CI.
 [COVERAGE.md](COVERAGE.md) has the command and the few files left out because
 they need a real audio device, window, file dialog or menu bar.
 
-Sixteen tests are ignored by default because they need real hardware. Two use
-the real audio output and fourteen render the screenshots in
+Eighteen tests are ignored by default because they need real hardware. Two use
+the real audio output and sixteen render the screenshots in
 `crates/app/tests/snapshots`:
 
 ```bash

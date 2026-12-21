@@ -177,9 +177,9 @@ fn snapshot_of_the_light_ui() {
 /// Renders the window as it looks while playing, with the playhead part-way
 /// through the pattern. There is no sound output: the drawing code is
 /// simply handed a made-up position.
-fn snapshot_playing(theme: egui::Theme, name: &str) {
+fn snapshot_playing(theme: egui::Theme, size: egui::Vec2, name: &str) {
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(1000.0, 560.0))
+        .with_size(size)
         .with_theme(theme)
         .wgpu()
         .build_ui_state(
@@ -215,14 +215,27 @@ fn snapshot_playing(theme: egui::Theme, name: &str) {
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]
 fn snapshot_while_playing() {
-    snapshot_playing(egui::Theme::Dark, "playing_ui");
+    snapshot_playing(egui::Theme::Dark, egui::vec2(1000.0, 560.0), "playing_ui");
 }
 
 /// The playing window in the light theme; see [`snapshot_of_the_default_ui`].
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]
 fn snapshot_while_playing_light() {
-    snapshot_playing(egui::Theme::Light, "playing_ui_light");
+    snapshot_playing(
+        egui::Theme::Light,
+        egui::vec2(1000.0, 560.0),
+        "playing_ui_light",
+    );
+}
+
+/// The whole window while playing, tall enough to show every track and the
+/// overview below them: the picture in the README. See
+/// [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU"]
+fn snapshot_of_the_whole_window_while_playing() {
+    snapshot_playing(egui::Theme::Dark, egui::vec2(1000.0, 1080.0), "readme_ui");
 }
 
 /// A track with its equalizer section open, in the dark theme; see
