@@ -555,7 +555,7 @@ fn painted(harness: &Harness<'static, DrumApp>) -> (Vec<Painted>, Vec<Boxed>) {
 }
 
 /// Every text of the last frame.
-fn texts(harness: &Harness<'static, DrumApp>) -> Vec<String> {
+pub(super) fn texts(harness: &Harness<'static, DrumApp>) -> Vec<String> {
     fn collect_text(shape: &egui::Shape, found: &mut Vec<String>) {
         match shape {
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect_text(shape, found)),
@@ -584,7 +584,7 @@ fn lines_of(
 }
 
 /// A window tall enough to show the whole overview.
-fn tall(app: DrumApp) -> Harness<'static, DrumApp> {
+pub(super) fn tall(app: DrumApp) -> Harness<'static, DrumApp> {
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.set_size(egui::vec2(1000.0, 1600.0));
     harness.run();
@@ -818,7 +818,7 @@ fn the_overview_can_be_folded_away_and_stays_folded_through_edits() {
 }
 
 /// How long the window said it can wait before the next frame, after the last one.
-fn repaint_delay(harness: &Harness<'static, DrumApp>) -> Option<std::time::Duration> {
+pub(super) fn repaint_delay(harness: &Harness<'static, DrumApp>) -> Option<std::time::Duration> {
     harness
         .output()
         .viewport_output

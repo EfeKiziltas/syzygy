@@ -505,6 +505,18 @@ impl Model {
         }
     }
 
+    /// Moves the track at `from` to place `to`; the others keep their order.
+    ///
+    /// Afterwards the track is at index `to`. Does nothing if either place does
+    /// not exist, or if the track would stay where it is.
+    pub fn move_row(&mut self, from: usize, to: usize) {
+        let count = self.rows.len();
+        if from != to && from < count && to < count {
+            let row = self.rows.remove(from);
+            self.rows.insert(to, row);
+        }
+    }
+
     /// Moves a step to the next strength: rest, stroke, accent, ghost, rest...
     pub fn cycle_step(&mut self, row: usize, step_index: usize) {
         self.edit_step(row, step_index, |step| match step {
@@ -1864,6 +1876,7 @@ mod tests {
         ResetEq(Option<usize>),
         SetVolume(Option<usize>, u8),
         SetStep(usize, u64, u64),
+        MoveRow(usize, usize),
     }
 
     fn operation() -> impl Strategy<Value = Operation> {
@@ -1890,7 +1903,8 @@ mod tests {
                 .prop_map(|(s, a, b, c)| Operation::SetEq(s, a, b, c)),
             strip.clone().prop_map(Operation::ResetEq),
             (strip, any::<u8>()).prop_map(|(s, v)| Operation::SetVolume(s, v)),
-            (row, 0_u64..40, 0_u64..40).prop_map(|(r, a, b)| Operation::SetStep(r, a, b)),
+            (row.clone(), 0_u64..40, 0_u64..40).prop_map(|(r, a, b)| Operation::SetStep(r, a, b)),
+            (row.clone(), row).prop_map(|(from, to)| Operation::MoveRow(from, to)),
         ]
     }
 
@@ -1906,6 +1920,7 @@ mod tests {
         match operation {
             Operation::AddRow => model.add_row(),
             Operation::RemoveRow(row) => model.remove_row(*row),
+            Operation::MoveRow(from, to) => model.move_row(*from, *to),
             Operation::CycleStep(row, step) => model.cycle_step(*row, *step),
             Operation::ClearStep(row, step) => model.clear_step(*row, *step),
             Operation::SetLength(row, length) => model.set_length(*row, *length),
@@ -2098,6 +2113,172 @@ mod tests {
             .collect();
         assert_eq!(labels, ["1 Kick", "2 Snare", "3 Hi-hat", "4 Ride bell"]);
         Ok(())
+    }
+
+    /// The names of the rows, top to bottom.
+    fn row_ids(model: &Model) -> Vec<RowId> {
+        model.rows.iter().map(|row| row.id).collect()
+    }
+
+    /// A model with `count` rows (at least one), all different.
+    fn model_of(count: usize) -> Model {
+        let mut model = Model::default();
+        while model.rows.len() < count {
+            model.add_row();
+        }
+        model.rows.truncate(count);
+        model
+    }
+
+    #[test]
+    fn move_row_takes_the_first_to_the_last_place() {
+        let mut model = Model::default();
+        let ids = row_ids(&model);
+        model.move_row(0, 3);
+        let expected: Vec<RowId> = ids.iter().skip(1).chain(ids.first()).copied().collect();
+        assert_eq!(row_ids(&model), expected);
+    }
+
+    #[test]
+    fn move_row_takes_the_last_to_the_first_place() {
+        let mut model = Model::default();
+        let ids = row_ids(&model);
+        model.move_row(3, 0);
+        let expected: Vec<RowId> = ids
+            .last()
+            .into_iter()
+            .chain(&ids)
+            .take(4)
+            .copied()
+            .collect();
+        assert_eq!(row_ids(&model), expected);
+    }
+
+    #[test]
+    fn move_row_swaps_neighbours_in_either_direction() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        let [a, b, c, d]: [RowId; 4] = row_ids(&model).try_into().map_err(|_| "four rows")?;
+        model.move_row(1, 2);
+        assert_eq!(row_ids(&model), [a, c, b, d]);
+        model.move_row(2, 1);
+        assert_eq!(row_ids(&model), [a, b, c, d]);
+        Ok(())
+    }
+
+    #[test]
+    fn move_row_keeps_what_the_row_is_and_changes_only_its_place() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.rows.first_mut().ok_or("no row")?.muted = true;
+        let before = model.rows.first().ok_or("no row")?.clone();
+        model.move_row(0, 2);
+        let moved = model.rows.get(2).ok_or("no row")?;
+        assert_eq!(moved, &before);
+        assert_eq!(moved.id, before.id);
+        Ok(())
+    }
+
+    #[test]
+    fn move_row_to_the_same_place_or_out_of_range_does_nothing() {
+        let mut model = Model::default();
+        let before = model.clone();
+        let ids = row_ids(&model);
+        for (from, to) in [(2, 2), (0, 4), (4, 0), (99, 1), (1, 99), (usize::MAX, 0)] {
+            model.move_row(from, to);
+            assert_eq!(model, before);
+            assert_eq!(row_ids(&model), ids);
+        }
+    }
+
+    #[test]
+    fn move_row_with_a_single_row_or_none_does_nothing() {
+        let mut single = model_of(1);
+        let before = single.clone();
+        single.move_row(0, 0);
+        single.move_row(0, 1);
+        assert_eq!(single, before);
+        let mut none = Model::default();
+        none.rows.clear();
+        none.move_row(0, 0);
+        none.move_row(0, 1);
+        assert_eq!(none.rows.len(), 0);
+    }
+
+    #[test]
+    fn a_reorder_changes_the_pattern_and_the_overview_that_is_built_from_it()
+    -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        let mut cache = OverviewCache::new(&model.pattern(), false);
+        let first = cache.state().clone();
+        model.move_row(0, 3);
+        // The cache is built again, because the pattern is not what it was built for.
+        assert!(cache.refresh(&model.pattern(), false));
+        assert_eq!(*cache.state(), OverviewState::of(&model));
+        // The same tracks in another order are the same cycle, but the lanes follow the rows.
+        assert_eq!(
+            cache.state().overview().map(Overview::cycle),
+            first.overview().map(Overview::cycle)
+        );
+        let sheet = cache.sheet(1000.0).ok_or("no sheet")?;
+        let labels: Vec<&str> = sheet
+            .shapes()
+            .iter()
+            .filter_map(|shape| match &shape.role {
+                syzygy_export::Role::LaneLabel { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .take(4)
+            .collect();
+        assert_eq!(labels, ["1 Snare", "2 Hi-hat", "3 Ride bell", "4 Kick"]);
+        Ok(())
+    }
+
+    #[test]
+    fn two_rows_that_say_the_same_swap_without_the_pattern_noticing() -> Result<(), Box<dyn Error>>
+    {
+        // Rows are equal when they say the same thing, whatever their names.
+        let mut model = model_of(2);
+        let [first, second]: [RowId; 2] = row_ids(&model).try_into().map_err(|_| "two rows")?;
+        let copy = model.rows.first().ok_or("no row")?.clone();
+        let other = model.rows.get_mut(1).ok_or("no row")?;
+        *other = TrackRow { id: second, ..copy };
+        let pattern = model.pattern();
+        model.move_row(0, 1);
+        // Nothing the audio plays changed, but the names swapped: the app tells the
+        // two apart through the ids (see `Layout`), not through the pattern.
+        assert_eq!(model.pattern(), pattern);
+        assert_eq!(row_ids(&model), [second, first]);
+        Ok(())
+    }
+
+    proptest::proptest! {
+        /// A move changes nothing but the place of one row.
+        #[test]
+        fn move_row_moves_exactly_one_row(
+            count in 1..=MAX_TRACKS,
+            from in 0_usize..(MAX_TRACKS + 3),
+            to in 0_usize..(MAX_TRACKS + 3),
+        ) {
+            use proptest::prop_assert_eq;
+            let mut model = model_of(count);
+            let before = row_ids(&model);
+            model.move_row(from, to);
+            let after = row_ids(&model);
+            let mut sorted_before = before.iter().map(|id| id.get()).collect::<Vec<_>>();
+            let mut sorted_after = after.iter().map(|id| id.get()).collect::<Vec<_>>();
+            sorted_before.sort_unstable();
+            sorted_after.sort_unstable();
+            prop_assert_eq!(sorted_before, sorted_after);
+            if from < count && to < count {
+                prop_assert_eq!(after.get(to), before.get(from));
+                let others_before: Vec<_> =
+                    before.iter().enumerate().filter(|(i, _)| *i != from).map(|(_, id)| id).collect();
+                let others_after: Vec<_> =
+                    after.iter().enumerate().filter(|(i, _)| *i != to).map(|(_, id)| id).collect();
+                prop_assert_eq!(others_before, others_after);
+            } else {
+                prop_assert_eq!(before, after);
+            }
+        }
     }
 
     proptest::proptest! {

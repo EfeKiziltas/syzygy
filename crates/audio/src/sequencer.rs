@@ -1897,6 +1897,71 @@ mod tests {
         Ok(())
     }
 
+    /// What a track is in a test of reordering: its name, cell, own tempo and volume.
+    type Spec = (u64, &'static str, Option<Tempo>, f32);
+
+    /// The arrangement of the tracks `order` picks from `specs`, as the app
+    /// builds it: each track keeps its name and its volume.
+    fn in_order(specs: &[Spec], order: &[usize]) -> Result<Arrangement, TestCaseError> {
+        let picked: Vec<Spec> = order
+            .iter()
+            .filter_map(|&at| specs.get(at))
+            .copied()
+            .collect();
+        let tracks: Vec<_> = picked
+            .iter()
+            .map(|&(id, text, own, _)| (id, text, own))
+            .collect();
+        let strips = picked
+            .iter()
+            .map(|&(.., gain)| StripSettings::new(gain, EqSettings::FLAT))
+            .collect();
+        Ok(named(120, &tracks)?.with_strips(strips))
+    }
+
+    #[test]
+    fn reordering_the_tracks_keeps_every_clock_stroke_and_volume_with_its_track() -> TestResult {
+        let specs: [Spec; 3] = [
+            (1, "X.x", None, 1.0),
+            (2, "Xx.", Some(Tempo::new(60)?), 0.5),
+            (3, "x.X.", Some(Tempo::new(180)?), 0.25),
+        ];
+        let play = |order: &[usize]| -> Result<Sequencer, TestCaseError> {
+            let mut sequencer = Sequencer::new(1_000, Tempo::new(120)?);
+            let _ = sequencer.set_arrangement(in_order(&specs, order)?);
+            sequencer.play();
+            let _ = render(&mut sequencer, 2_300);
+            Ok(sequencer)
+        };
+        let mut steady = play(&[0, 1, 2])?;
+        let mut moved = play(&[0, 1, 2])?;
+        let before = [0, 1, 2].map(|at| moved.track_position_beats_f64(at));
+        // The tracks run at three speeds, so a clock in the wrong place shows.
+        let [first, second, third] = before;
+        assert!((first - second).abs() > 0.5 && (second - third).abs() > 0.5);
+
+        // The last track goes to the top, and the other two move down.
+        let order = [2, 0, 1];
+        let _ = moved.set_arrangement(in_order(&specs, &order)?);
+        for (slot, &was) in order.iter().enumerate() {
+            let now = moved.track_position_beats_f64(slot);
+            let then = before
+                .get(was)
+                .ok_or(TestCaseError::fail("no such track"))?;
+            assert!(
+                (now - then).abs() < 1e-9,
+                "slot {slot}: {now} for the track that was at {was}"
+            );
+        }
+        // And everything heard from then on is what it would have been with no reorder.
+        let (kept, reordered) = (render(&mut steady, 6_000), render(&mut moved, 6_000));
+        assert!(impulses(&kept).len() > 6);
+        for (frame, (a, b)) in kept.iter().zip(&reordered).enumerate() {
+            assert!((a - b).abs() < 1e-6, "frame {frame}: {a} against {b}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn removing_a_track_leaves_the_strips_of_the_others_where_they_were() -> TestResult {
         let long = sound(vec![0.1; 100_000]);

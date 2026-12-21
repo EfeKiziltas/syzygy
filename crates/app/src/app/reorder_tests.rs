@@ -1,0 +1,848 @@
+//! Moving a track to another place, through the whole window: the keyboard and
+//! the pointer, undo, what the audio is given, the overview and the files.
+
+use std::error::Error;
+use std::io::Cursor;
+use std::rc::Rc;
+use std::time::Duration;
+
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use syzygy::model::{Model, RowId, SoundChoice};
+use syzygy_audio::{Arrangement, TrackId};
+use syzygy_engine::{Instrument, Pattern, Tempo};
+use syzygy_export::{export_span, midi_bytes};
+
+use super::ui_tests::{quiet, repaint_delay, row, tall, texts, window};
+use super::{Alignment, DrumApp, FRAME_INTERVAL, Layout, MAX_WAIT, MenuAction, OrderChange};
+use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+/// An app with a fake sound output and a fake host, the test can look at both.
+fn with_sound(model: Model) -> (DrumApp, SharedOutput, SharedHost) {
+    let output = fake::output();
+    let host = fake::host([Ok(Rc::clone(&output))]);
+    let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
+    app.model = model;
+    (app, output, host)
+}
+
+/// The names of the rows, top to bottom.
+fn ids(harness: &Harness<'static, DrumApp>) -> Vec<RowId> {
+    harness
+        .state()
+        .model
+        .rows
+        .iter()
+        .map(|row| row.id)
+        .collect()
+}
+
+/// `names` in the order that `order` (places of `names`) picks.
+fn picked(names: &[RowId], order: &[usize]) -> Vec<RowId> {
+    order
+        .iter()
+        .filter_map(|place| names.get(*place).copied())
+        .collect()
+}
+
+/// Presses `key` while the keyboard is on the handle of track `number`.
+fn press_on_handle(harness: &mut Harness<'static, DrumApp>, number: usize, key: egui::Key) {
+    harness
+        .get_by_label(&format!("Track {number} handle"))
+        .focus();
+    harness.run();
+    harness.key_press(key);
+    harness.run();
+}
+
+/// Presses the handle of track `from`, moves it to where the handle of track
+/// `to` is, and keeps the button down. Says where the pointer is.
+fn hold_handle(harness: &mut Harness<'static, DrumApp>, from: usize, to: usize) -> egui::Pos2 {
+    let centre = |harness: &Harness<'static, DrumApp>, number: usize| {
+        harness
+            .get_by_label(&format!("Track {number} handle"))
+            .rect()
+            .center()
+    };
+    let (start, end) = (centre(harness, from), centre(harness, to));
+    harness.hover_at(start);
+    harness.step();
+    harness.drag_at(start);
+    harness.step();
+    harness.hover_at(start + (end - start) * 0.5);
+    harness.step();
+    harness.hover_at(end);
+    harness.run();
+    end
+}
+
+/// Drags the handle of track `from` to where the handle of track `to` is, and lets go.
+fn drag_handle(harness: &mut Harness<'static, DrumApp>, from: usize, to: usize) {
+    let end = hold_handle(harness, from, to);
+    harness.drop_at(end);
+    harness.run();
+}
+
+/// A pattern whose first two tracks say the same thing.
+fn twins() -> Result<Model, Box<dyn Error>> {
+    let mut model = Model::default();
+    let copy = model.rows.first().ok_or("row")?.clone();
+    let second = model.rows.get_mut(1).ok_or("row")?;
+    let id = second.id;
+    *second = syzygy::model::TrackRow { id, ..copy };
+    Ok(model)
+}
+
+/// How many times the output was told to start playing.
+fn plays(output: &SharedOutput) -> usize {
+    output
+        .borrow()
+        .calls
+        .iter()
+        .filter(|call| **call == Call::Play)
+        .count()
+}
+
+/// Whether the button called `label` is switched off.
+fn is_off(harness: &Harness<'static, DrumApp>, label: &str) -> bool {
+    harness.get_by_label(label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn the_handles_are_named_by_track_number() {
+    let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
+    harness.run();
+    for number in 1..=4 {
+        harness.get_by_label(&format!("Track {number} handle"));
+    }
+    assert!(harness.query_by_label("Track 5 handle").is_none());
+}
+
+#[test]
+fn a_move_is_one_step_that_undo_and_redo_take_back_and_forth() -> TestResult {
+    let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
+    harness.run();
+    let before = ids(&harness);
+    assert!(is_off(&harness, "Undo"));
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    let after = picked(&before, &[1, 0, 2, 3]);
+    assert_eq!(ids(&harness), after);
+    // The window shows the new order: the snare is track 1 now.
+    assert_eq!(row(&harness, 0)?.instrument, Instrument::Snare);
+
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(ids(&harness), before);
+    assert_eq!(row(&harness, 0)?.instrument, Instrument::Kick);
+    assert!(is_off(&harness, "Undo"));
+    harness.get_by_label("Redo").click();
+    harness.run();
+    assert_eq!(ids(&harness), after);
+    assert!(is_off(&harness, "Redo"));
+    Ok(())
+}
+
+#[test]
+fn two_moves_are_two_steps() {
+    let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
+    harness.run();
+    let before = ids(&harness);
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    press_on_handle(&mut harness, 2, egui::Key::ArrowDown);
+    assert_eq!(ids(&harness), picked(&before, &[1, 2, 0, 3]));
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(ids(&harness), picked(&before, &[1, 0, 2, 3]));
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(ids(&harness), before);
+}
+
+#[test]
+fn a_drag_of_a_handle_is_one_step() {
+    let mut harness = tall(quiet());
+    let before = ids(&harness);
+    drag_handle(&mut harness, 1, 4);
+    // The handle is dragged onto the handle of the last track: track 1 takes its place.
+    assert_eq!(ids(&harness), picked(&before, &[1, 2, 3, 0]));
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(ids(&harness), before);
+    assert!(is_off(&harness, "Undo"));
+    harness.get_by_label("Redo").click();
+    harness.run();
+    assert_eq!(ids(&harness), picked(&before, &[1, 2, 3, 0]));
+}
+
+#[test]
+fn an_open_equalizer_stays_with_its_track_when_the_track_moves() {
+    let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Track 1 equalizer").click();
+    harness.run();
+    harness.get_by_label("Track 1 equalizer low");
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    // The kick is track 2 now, and its equalizer is still open; the snare's is not.
+    harness.get_by_label("Track 2 equalizer low");
+    assert!(harness.query_by_label("Track 1 equalizer low").is_none());
+    // And back again, by undo.
+    harness.get_by_label("Undo").click();
+    harness.run();
+    harness.get_by_label("Track 1 equalizer low");
+    assert!(harness.query_by_label("Track 2 equalizer low").is_none());
+}
+
+#[test]
+fn the_names_of_the_controls_follow_the_new_places() -> TestResult {
+    let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Track 2 mute").click();
+    harness.run();
+    assert!(row(&harness, 1)?.muted);
+    press_on_handle(&mut harness, 2, egui::Key::ArrowUp);
+    // The muted snare is track 1 now, and so is its button.
+    assert!(row(&harness, 0)?.muted);
+    assert!(!row(&harness, 1)?.muted);
+    harness.get_by_label("Track 1 mute").click();
+    harness.run();
+    assert!(!row(&harness, 0)?.muted);
+    Ok(())
+}
+
+/// The names of the lanes of the overview as painted, from the top, by place and instrument.
+fn lane_labels(harness: &Harness<'static, DrumApp>) -> Vec<String> {
+    let instruments = Instrument::ALL.map(Instrument::name);
+    texts(harness)
+        .into_iter()
+        .filter(|text| {
+            text.split_once(' ').is_some_and(|(number, name)| {
+                number.parse::<usize>().is_ok() && instruments.contains(&name)
+            })
+        })
+        .take(4)
+        .collect()
+}
+
+#[test]
+fn the_lanes_of_the_overview_follow_the_new_order_at_once() {
+    let mut harness = tall(quiet());
+    assert_eq!(
+        lane_labels(&harness),
+        ["1 Kick", "2 Snare", "3 Hi-hat", "4 Ride bell"]
+    );
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    assert_eq!(
+        lane_labels(&harness),
+        ["1 Snare", "2 Kick", "3 Hi-hat", "4 Ride bell"]
+    );
+    drag_handle(&mut harness, 1, 4);
+    assert_eq!(
+        lane_labels(&harness),
+        ["1 Kick", "2 Hi-hat", "3 Ride bell", "4 Snare"]
+    );
+    harness.get_by_label("Undo").click();
+    harness.run();
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(
+        lane_labels(&harness),
+        ["1 Kick", "2 Snare", "3 Hi-hat", "4 Ride bell"]
+    );
+}
+
+// ---- the keyboard, text and undo ------------------------------------------------
+
+/// The notation texts of the rows, top to bottom.
+fn notations(harness: &Harness<'static, DrumApp>) -> Vec<String> {
+    harness
+        .state()
+        .model
+        .rows
+        .iter()
+        .map(|row| row.notation.clone())
+        .collect()
+}
+
+/// Types `text` into the notation field of track 1, which gets the keyboard first.
+fn type_in_first(harness: &mut Harness<'static, DrumApp>, text: &str) {
+    harness.get_by_label("Track 1 notation").click();
+    harness.run();
+    harness.get_by_label("Track 1 notation").type_text(text);
+    harness.run();
+}
+
+#[test]
+fn dragging_a_handle_takes_the_keyboard_from_a_text_field() -> TestResult {
+    let mut harness = tall(quiet());
+    type_in_first(&mut harness, "..");
+    let typed = notations(&harness);
+    let first = ids(&harness).first().copied().ok_or("no row")?;
+    drag_handle(&mut harness, 1, 3);
+    // The track moved, and the keyboard is on nothing at all: not in the field
+    // it was in, and not on the handle either, so that Space still plays.
+    assert_eq!(ids(&harness).get(2), Some(&first));
+    assert!(!harness.get_by_label("Track 3 handle").is_focused());
+    assert!(harness.ctx.memory(egui::Memory::focused).is_none());
+    // Typing now goes to no field at all.
+    harness.event(egui::Event::Text("zz".to_owned()));
+    harness.run();
+    let after = notations(&harness);
+    let mut expected = typed;
+    expected.rotate_left(1);
+    assert_eq!(
+        after.get(..2),
+        expected.get(..2).map(<[String]>::to_vec).as_deref()
+    );
+    assert!(after.iter().all(|text| !text.contains('z')), "{after:?}");
+    Ok(())
+}
+
+#[test]
+fn space_plays_and_stops_after_a_track_was_dragged() {
+    let (app, output, _host) = with_sound(Model::default());
+    let mut harness = tall(app);
+    drag_handle(&mut harness, 1, 4);
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(plays(&output), 1);
+    // And it stops again.
+    start_playing(&output);
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(output.borrow().calls.last(), Some(&Call::Stop));
+}
+
+#[test]
+fn space_plays_after_a_drag_that_was_cancelled_with_escape() {
+    let (app, output, _host) = with_sound(Model::default());
+    let mut harness = tall(app);
+    let before = ids(&harness);
+    let end = hold_handle(&mut harness, 1, 4);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    harness.drop_at(end);
+    harness.run();
+    assert_eq!(ids(&harness), before);
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(plays(&output), 1);
+}
+
+#[test]
+fn a_handle_moved_with_the_arrow_keys_keeps_the_keyboard_and_space_does_not_play() {
+    let (app, output, _host) = with_sound(Model::default());
+    let mut harness = tall(app);
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    assert!(harness.get_by_label("Track 2 handle").is_focused());
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(plays(&output), 0);
+}
+
+#[test]
+fn a_move_after_typing_is_a_step_of_its_own() {
+    let mut harness = tall(quiet());
+    let before = ids(&harness);
+    type_in_first(&mut harness, "..");
+    let typed = notations(&harness);
+    drag_handle(&mut harness, 1, 4);
+    assert_eq!(ids(&harness), picked(&before, &[1, 2, 3, 0]));
+    // One Undo takes back the move and only the move.
+    assert!(!is_off(&harness, "Undo"));
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(ids(&harness), before);
+    assert_eq!(notations(&harness), typed);
+    // The typing is a step still to undo, and the move can be done again.
+    assert!(!is_off(&harness, "Undo"));
+    assert!(!is_off(&harness, "Redo"));
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_ne!(notations(&harness), typed);
+    assert!(is_off(&harness, "Undo"));
+}
+
+#[test]
+fn two_drags_one_after_the_other_are_two_steps() {
+    let mut harness = tall(quiet());
+    let before = ids(&harness);
+    drag_handle(&mut harness, 1, 4);
+    let once = ids(&harness);
+    assert_eq!(once, picked(&before, &[1, 2, 3, 0]));
+    drag_handle(&mut harness, 2, 4);
+    assert_eq!(ids(&harness), picked(&once, &[0, 2, 3, 1]));
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(ids(&harness), once);
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(ids(&harness), before);
+    assert!(is_off(&harness, "Undo"));
+}
+
+#[test]
+fn undo_takes_back_a_swap_of_two_identical_tracks_and_not_the_edit_before_it() -> TestResult {
+    let mut app = quiet();
+    app.model = twins()?;
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Track 3 mute").click();
+    harness.run();
+    assert!(row(&harness, 2)?.muted);
+    let before = ids(&harness);
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    assert_eq!(ids(&harness), picked(&before, &[1, 0, 2, 3]));
+    // The swap is a step of its own: Undo puts the names back, and the mute stays.
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(ids(&harness), before);
+    assert!(row(&harness, 2)?.muted);
+    // The next Undo is the mute.
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert!(!row(&harness, 2)?.muted);
+    assert_eq!(ids(&harness), before);
+    Ok(())
+}
+
+// ---- what the audio is given ---------------------------------------------------
+
+/// A pattern whose rows differ in everything the audio is given.
+fn varied() -> Result<Model, Box<dyn Error>> {
+    let mut model = Model::default();
+    let rows = &mut model.rows;
+    rows.first_mut().ok_or("row")?.own_bpm = Some(Tempo::new(90)?);
+    rows.get_mut(1).ok_or("row")?.sound = SoundChoice::Builtin(1);
+    let third = rows.get_mut(2).ok_or("row")?;
+    third.strip.volume = 30;
+    third.strip.set_eq(3, -2, 6);
+    rows.get_mut(3).ok_or("row")?.muted = true;
+    Ok(model)
+}
+
+/// The arrangement of the last command that sent one.
+fn last_arrangement(output: &SharedOutput) -> Result<Arrangement, &'static str> {
+    output
+        .borrow()
+        .calls
+        .iter()
+        .rev()
+        .find_map(|call| call.arrangement().cloned())
+        .ok_or("no arrangement was sent")
+}
+
+/// `before` with its tracks in the order the rows `now` are in, each kept as it was.
+///
+/// Built from what the audio was given before, not from the model, so it
+/// says what should have stayed with each track.
+fn expected_after(
+    before: &Arrangement,
+    names_before: &[RowId],
+    model: &Model,
+) -> Result<Arrangement, Box<dyn Error>> {
+    let mut tracks = Vec::new();
+    let mut strips = Vec::new();
+    for row in &model.rows {
+        let slot = names_before
+            .iter()
+            .position(|name| *name == row.id)
+            .ok_or("a track that was not there")?;
+        let track = before.pattern().tracks.get(slot).ok_or("no track")?;
+        let sound = before.sound(slot).ok_or("no sound")?;
+        tracks.push((track.clone(), sound.clone()));
+        strips.push(before.strip(slot));
+    }
+    let ids = model.rows.iter().map(|row| TrackId(row.id.get())).collect();
+    let own = model.rows.iter().map(|row| row.own_bpm).collect();
+    Ok(Arrangement::from_tracks(tracks)?
+        .with_strips(strips)
+        .with_track_ids(ids)
+        .with_own_tempo_tracks(model.bpm, own))
+}
+
+#[test]
+fn after_a_move_the_audio_gets_the_tracks_in_the_new_order_each_as_it_was() -> TestResult {
+    let (app, output, _host) = with_sound(varied()?);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    let names = ids(&harness);
+    let before = last_arrangement(&output)?;
+    output.borrow_mut().calls.clear();
+
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    press_on_handle(&mut harness, 4, egui::Key::ArrowUp);
+    let order = [1, 0, 3, 2];
+    assert_eq!(ids(&harness), picked(&names, &order));
+    let expected = expected_after(&before, &names, &harness.state().model)?;
+    // One arrangement for each move, and nothing else: no tempo, no strips by place.
+    let calls = output.borrow().calls.clone();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let sent = calls
+        .last()
+        .and_then(Call::arrangement)
+        .ok_or("no arrangement")?;
+    assert_eq!(sent, &expected);
+    // Each slot is the track that was there before, by name.
+    for (slot, was) in order.iter().enumerate() {
+        let name = names.get(*was).ok_or("no name")?;
+        assert_eq!(sent.track_id(slot), TrackId(name.get()));
+        assert_eq!(sent.strip(slot), before.strip(*was));
+        assert_eq!(sent.sound(slot), before.sound(*was));
+    }
+    // The muted track's silence went with it: it is the third now.
+    let silent = before.strip(3);
+    assert_eq!(sent.strip(2), silent);
+    assert_ne!(silent, before.strip(2));
+    Ok(())
+}
+
+#[test]
+fn a_move_changes_what_is_sent_even_between_two_rows_that_say_the_same() -> TestResult {
+    let (app, output, _host) = with_sound(twins()?);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    let before = last_arrangement(&output)?;
+    output.borrow_mut().calls.clear();
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    // The pattern is the same, but the names swapped, and the audio is told.
+    let after = last_arrangement(&output)?;
+    assert_eq!(after.pattern(), before.pattern());
+    assert_eq!(after.track_id(0), before.track_id(1));
+    assert_eq!(after.track_id(1), before.track_id(0));
+    Ok(())
+}
+
+/// Plays `output`, as if Play was pressed and the audio thread answered.
+fn start_playing(output: &SharedOutput) {
+    output.borrow_mut().playing = true;
+}
+
+#[test]
+fn a_move_while_playing_does_not_lose_the_alignment() -> TestResult {
+    let mut model = Model::default();
+    model.set_own_bpm(0, Some(Tempo::new(80)?));
+    model.set_own_bpm(2, Some(Tempo::new(130)?));
+    let (app, output, _host) = with_sound(model);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    start_playing(&output);
+    harness.run();
+    harness.get_by_label("Stop");
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    press_on_handle(&mut harness, 4, egui::Key::ArrowUp);
+    assert_eq!(harness.state().alignment, Alignment::FromStart);
+    assert!(
+        harness
+            .query_by_label_contains("after the next Play")
+            .is_none()
+    );
+    // The same window does notice a change that does move a track against the others.
+    harness
+        .get_by_label("Track 4 own tempo BPM")
+        .set_value_accesskit(100.0);
+    harness.run();
+    assert_eq!(harness.state().alignment, Alignment::LostUntilPlay);
+    Ok(())
+}
+
+#[test]
+fn a_reorder_is_not_a_shift_of_the_alignment_but_is_a_new_layout() -> TestResult {
+    let mut model = Model::default();
+    model.set_own_bpm(1, Some(Tempo::new(80)?));
+    let before = Layout::of(&model);
+    for (from, to) in [(0, 3), (3, 0), (1, 2), (2, 1)] {
+        let mut moved = model.clone();
+        moved.move_row(from, to);
+        let after = Layout::of(&moved);
+        assert!(!before.shifts_alignment(&after), "{from} to {to}");
+        assert_ne!(before, after, "{from} to {to}");
+        assert!(!after.shifts_alignment(&before), "{to} to {from}");
+    }
+    Ok(())
+}
+
+// ---- the redraw after a change of the order -------------------------------------
+
+/// The buffer of the fake output in the tests below.
+const BUFFER: Duration = Duration::from_millis(46);
+
+/// A window playing at 60 bpm with the snare on its own 30 bpm, every position
+/// at a step, so that the next visible change is a quarter second away.
+fn playing_with_own_tempo() -> Result<(Harness<'static, DrumApp>, SharedHost), Box<dyn Error>> {
+    let mut model = Model {
+        bpm: Tempo::new(60)?,
+        ..Model::default()
+    };
+    model.set_own_bpm(1, Some(Tempo::new(30)?));
+    let (app, output, host) = with_sound(model);
+    output.borrow_mut().buffer = Some(BUFFER);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    start_playing(&output);
+    harness.run();
+    harness.get_by_label("Stop");
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    Ok((harness, host))
+}
+
+#[test]
+fn a_move_while_playing_draws_once_more_when_the_audio_has_published_the_new_order() -> TestResult {
+    let (mut harness, host) = playing_with_own_tempo()?;
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    let soon = repaint_delay(&harness).ok_or("no repaint scheduled")?;
+    assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
+    // Once that moment has passed, the extra draw is done and the usual wait is back.
+    fake::advance(&host, BUFFER + FRAME_INTERVAL);
+    harness.run();
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    assert!(harness.state().look_again.is_none());
+    Ok(())
+}
+
+#[test]
+fn undoing_a_move_while_playing_draws_once_more_too() -> TestResult {
+    let (mut harness, host) = playing_with_own_tempo()?;
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    fake::advance(&host, BUFFER + FRAME_INTERVAL);
+    harness.run();
+    harness.get_by_label("Undo").click();
+    harness.run();
+    let soon = repaint_delay(&harness).ok_or("no repaint scheduled")?;
+    assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
+    Ok(())
+}
+
+#[test]
+fn removing_a_track_while_playing_draws_once_more_when_the_audio_has_published_the_new_order()
+-> TestResult {
+    let (mut harness, host) = playing_with_own_tempo()?;
+    harness.get_by_label("Remove track 1").click();
+    harness.run();
+    let soon = repaint_delay(&harness).ok_or("no repaint scheduled")?;
+    assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
+    fake::advance(&host, BUFFER + FRAME_INTERVAL);
+    harness.run();
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    Ok(())
+}
+
+/// Like [`playing_with_own_tempo`], and says the output too.
+fn playing_with_output()
+-> Result<(Harness<'static, DrumApp>, SharedHost, SharedOutput), Box<dyn Error>> {
+    let mut model = Model {
+        bpm: Tempo::new(60)?,
+        ..Model::default()
+    };
+    model.set_own_bpm(1, Some(Tempo::new(30)?));
+    let (app, output, host) = with_sound(model);
+    output.borrow_mut().buffer = Some(BUFFER);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    start_playing(&output);
+    harness.run();
+    harness.get_by_label("Stop");
+    Ok((harness, host, output))
+}
+
+#[test]
+fn a_step_edit_while_playing_does_not_cut_the_wait_short() -> TestResult {
+    let (mut harness, _host) = playing_with_own_tempo()?;
+    harness.get_by_label("Track 3 step 2: rest").click();
+    harness.run();
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    assert!(harness.state().look_again.is_none());
+    assert_eq!(
+        harness.state().order_changed_while_playing,
+        OrderChange::Settled
+    );
+    Ok(())
+}
+
+#[test]
+fn adding_a_track_while_playing_draws_once_more() -> TestResult {
+    let (mut harness, host) = playing_with_own_tempo()?;
+    harness.get_by_label("Remove track 4").click();
+    harness.run();
+    // The removal's own extra draw is over before the track is added, so
+    // what is asserted below is the addition's.
+    fake::advance(&host, BUFFER + FRAME_INTERVAL);
+    harness.run();
+    assert!(harness.state().look_again.is_none());
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    harness.get_by_label("Add track").click();
+    harness.run();
+    let soon = repaint_delay(&harness).ok_or("no repaint scheduled")?;
+    assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
+    Ok(())
+}
+
+#[test]
+fn the_extra_draw_waits_until_the_audio_has_taken_the_new_order() -> TestResult {
+    let (mut harness, host, output) = playing_with_output()?;
+    output.borrow_mut().queue = Queue::Full(1000);
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    // Refused: the audio does not have the new order, so there is nothing to wait for yet.
+    assert!(harness.state().look_again.is_none());
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    // Much later than one buffer, the queue takes it: the wait counts from now.
+    fake::advance(&host, Duration::from_secs(1));
+    output.borrow_mut().queue = Queue::Open;
+    harness.run();
+    let soon = repaint_delay(&harness).ok_or("no repaint scheduled")?;
+    assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
+    assert!(harness.state().look_again.is_some());
+    fake::advance(&host, BUFFER + FRAME_INTERVAL);
+    harness.run();
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    assert!(harness.state().look_again.is_none());
+    assert_eq!(
+        harness.state().order_changed_while_playing,
+        OrderChange::Settled
+    );
+    Ok(())
+}
+
+#[test]
+fn a_move_that_reaches_the_audio_after_it_stopped_draws_nothing_more() -> TestResult {
+    let (mut harness, host, output) = playing_with_output()?;
+    output.borrow_mut().queue = Queue::Full(1000);
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    output.borrow_mut().playing = false;
+    harness.run();
+    fake::advance(&host, Duration::from_secs(1));
+    output.borrow_mut().queue = Queue::Open;
+    harness.run();
+    assert!(harness.state().look_again.is_none());
+    assert_eq!(
+        harness.state().order_changed_while_playing,
+        OrderChange::Settled
+    );
+    assert_eq!(repaint_delay(&harness), Some(Duration::MAX));
+    Ok(())
+}
+
+#[test]
+fn a_move_while_stopped_schedules_nothing() {
+    let (app, _output, _host) = with_sound(Model::default());
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(repaint_delay(&harness), Some(Duration::MAX));
+    assert!(harness.state().look_again.is_none());
+}
+
+// ---- the files --------------------------------------------------------------------
+
+/// Chooses `action` as a menu would, answering the file dialog with `name` in
+/// `directory`, lets the export run, and reads the file.
+fn exported(
+    app: &mut DrumApp,
+    host: &SharedHost,
+    directory: &std::path::Path,
+    action: MenuAction,
+    name: &str,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let path = directory.join(name);
+    host.borrow_mut().answers.push_back(path.clone());
+    app.perform(action, &egui::Context::default(), std::time::Instant::now());
+    fake::run_jobs(host);
+    app.collect_export();
+    Ok(std::fs::read(path)?)
+}
+
+/// The samples of a WAV file.
+fn samples(bytes: &[u8]) -> Result<Vec<i16>, Box<dyn Error>> {
+    Ok(hound::WavReader::new(Cursor::new(bytes))?
+        .samples::<i16>()
+        .collect::<Result<_, _>>()?)
+}
+
+#[test]
+fn the_exports_follow_the_order_of_the_rows() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let host = fake::host([]);
+    let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
+    app.audio_error = None;
+    let original = app.model.pattern();
+    let span = export_span(&original);
+    let bpm = app.model.bpm;
+    // The snare is muted, so a reorder that left that behind would be heard.
+    app.model.rows.get_mut(1).ok_or("row")?.muted = true;
+    let midi = exported(
+        &mut app,
+        &host,
+        directory.path(),
+        MenuAction::ExportMidi,
+        "a.mid",
+    )?;
+    let wav = exported(
+        &mut app,
+        &host,
+        directory.path(),
+        MenuAction::ExportWav,
+        "a.wav",
+    )?;
+    let svg = exported(
+        &mut app,
+        &host,
+        directory.path(),
+        MenuAction::ExportOverview,
+        "a.svg",
+    )?;
+    assert!(String::from_utf8(svg)?.contains(">2 Snare</text>"));
+
+    // The hi-hat goes to the top, and the muted snare to the bottom.
+    app.model.move_row(2, 0);
+    app.model.move_row(2, 3);
+    let moved_midi = exported(
+        &mut app,
+        &host,
+        directory.path(),
+        MenuAction::ExportMidi,
+        "b.mid",
+    )?;
+    let moved_wav = exported(
+        &mut app,
+        &host,
+        directory.path(),
+        MenuAction::ExportWav,
+        "b.wav",
+    )?;
+    let moved_svg = exported(
+        &mut app,
+        &host,
+        directory.path(),
+        MenuAction::ExportOverview,
+        "b.svg",
+    )?;
+
+    // MIDI: the tracks that are heard, in the order of the rows.
+    assert_ne!(moved_midi, midi);
+    let heard = Pattern {
+        tracks: [2, 0, 3]
+            .iter()
+            .filter_map(|place| original.tracks.get(*place).cloned())
+            .collect(),
+    };
+    assert_eq!(moved_midi, midi_bytes(&heard, bpm, span)?);
+    // WAV: the same mix, with the same track silent, whatever the order.
+    let (before, after) = (samples(&wav)?, samples(&moved_wav)?);
+    assert_eq!(before.len(), after.len());
+    assert!(before.iter().any(|sample| *sample != 0));
+    for (frame, (a, b)) in before.iter().zip(&after).enumerate() {
+        assert!((i32::from(*a) - i32::from(*b)).abs() <= 1, "frame {frame}");
+    }
+    // SVG: the lanes are named in the new order.
+    let moved_svg = String::from_utf8(moved_svg)?;
+    let names = ["1 Hi-hat", "2 Kick", "3 Ride bell", "4 Snare"];
+    let at = |name: &str| moved_svg.find(&format!(">{name}</text>"));
+    let found: Vec<_> = names.iter().map(|name| at(name)).collect();
+    assert!(found.iter().all(Option::is_some), "{found:?}");
+    assert!(found.windows(2).all(|pair| pair.first() < pair.get(1)));
+    Ok(())
+}

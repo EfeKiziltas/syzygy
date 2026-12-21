@@ -145,6 +145,15 @@ confirmed with Return.
   both off) and WAV export applies them. MIDI export leaves out silent
   tracks. A silent track starts no sounds at all, so it never takes a voice
   from one that is still ringing.
+- **Track order**: drag a track by the handle at its left to move it up or
+  down; a line shows where it will land, the list scrolls when the pointer
+  nears its edge, and Escape cancels. With the handle
+  focused, the up and down arrow keys move the track one place. The handle
+  keeps the keyboard so the keys can be pressed again; Escape gives it back,
+  and the space bar then plays and stops as usual. The overview,
+  the saved pattern and the exports follow the new order. Every track keeps
+  its place in time while playing, so what is heard does not change; only
+  when all 64 voices are ringing can the order decide which one is cut off.
 - **Steps**: left click cycles rest, stroke, accent and ghost. Right click
   clears a step. You can also type a cell such as `X.xx.` (`X` accent, `x`
   stroke, `g` ghost, `.` rest).

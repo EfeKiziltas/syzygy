@@ -403,3 +403,41 @@ fn what_moves_a_track_against_the_others() -> TestResult {
     assert!(!own.shifts_alignment(&Layout::of(&removed)));
     Ok(())
 }
+
+// ---- moving a track while playing ---------------------------------------------
+
+#[test]
+fn moving_a_track_while_playing_changes_nothing_that_is_heard_and_keeps_every_clock() -> TestResult
+{
+    // Three speeds: the master, and two tracks on clocks of their own.
+    let model = with_own_tempos(&Model::default(), &[Some(80), None, Some(130)])?;
+    let mut moved = Rig::new(model.clone())?;
+    let mut steady = Rig::new(model)?;
+    for rig in [&mut moved, &mut steady] {
+        rig.click("Play");
+        let _ = rig.render(1.3);
+    }
+    let before = [0, 1, 2, 3].map(|slot| moved.sequencer.track_position_beats_f64(slot));
+
+    // The first track goes down one place, by its handle's arrow key.
+    moved.harness.get_by_label("Track 1 handle").focus();
+    moved.run();
+    moved.harness.key_press(egui::Key::ArrowDown);
+    moved.run();
+    assert_eq!(row(&moved.harness, 0)?.instrument, Instrument::Snare);
+    // Every clock went with its track.
+    for (slot, was) in [1, 0, 2, 3].into_iter().enumerate() {
+        let now = moved.sequencer.track_position_beats_f64(slot);
+        let then = before.get(was).ok_or("no such track")?;
+        assert_close(now, *then);
+    }
+    // The pattern still realigns at its cycle, as from beat 0.
+    assert!(says_cycle(&moved));
+    // And what is heard is what would have been heard.
+    let (kept, reordered) = (steady.render(3.0), moved.render(3.0));
+    assert!(kept.iter().any(|sample| sample.abs() > 1e-3));
+    for (frame, (a, b)) in kept.iter().zip(&reordered).enumerate() {
+        assert!((a - b).abs() < 1e-5, "frame {frame}: {a} against {b}");
+    }
+    Ok(())
+}

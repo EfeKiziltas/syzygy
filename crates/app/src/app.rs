@@ -154,6 +154,16 @@ impl Layout {
     }
 }
 
+/// Whether a change of the order of the tracks is still on its way to the audio thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OrderChange {
+    /// Nothing is waiting for the audio thread.
+    Settled,
+    /// The order of the tracks changed while playing, and the audio thread has
+    /// not accepted the arrangement with it yet.
+    Unsent,
+}
+
 /// Whether the tracks line up as they would have from beat 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Alignment {
@@ -200,6 +210,9 @@ struct Activity {
     position: Option<Position>,
     /// How often the audio thread publishes its position.
     buffer: Duration,
+    /// How long until the window must be drawn once more, after the order of
+    /// the tracks changed while playing; `None` if no such look is waiting.
+    look_again: Option<Duration>,
 }
 
 /// Whether the window is still in use or is being closed for good.
@@ -249,6 +262,14 @@ pub struct DrumApp {
     status: Option<Status>,
     /// Until when the window keeps redrawing to see Play or Stop take effect.
     settle_until: Option<Instant>,
+    /// When the window is drawn once more after the order of the tracks changed while
+    /// playing: by then the audio thread has published its positions in the
+    /// new order, which the frame of the change still read in the old one.
+    look_again: Option<Instant>,
+    /// The order of the tracks changed while playing, and the audio thread has
+    /// not accepted the arrangement with it yet. The wait for `look_again`
+    /// starts when it does, not before.
+    order_changed_while_playing: OrderChange,
     /// Where the native menu bar sends what was chosen, if there is one.
     menu_events: Option<Receiver<MenuAction>>,
     /// What waits for the user's answer about unsaved changes, if the question is on screen.
@@ -298,6 +319,8 @@ impl DrumApp {
             strips_dirty: [false; MAX_TRACKS],
             status: None,
             settle_until: None,
+            look_again: None,
+            order_changed_while_playing: OrderChange::Settled,
             menu_events: None,
             confirm: None,
             recovered,
@@ -434,6 +457,7 @@ impl DrumApp {
                 .map(|transport| transport.next_try.saturating_duration_since(now)),
             position,
             buffer,
+            look_again: None,
         };
         self.schedule_repaint(&ctx, now, activity);
     }
@@ -465,6 +489,12 @@ impl DrumApp {
     /// tempos or the tempo those were converted for: more than the pattern,
     /// and what the overview is drawn from), the window is drawn once more,
     /// because the overview in this frame was drawn from the layout as it was.
+    /// When the ids of the rows changed while playing (a move, a removal, an
+    /// addition), that is not enough: the audio thread only takes the new
+    /// arrangement at its next buffer, and until then publishes the positions
+    /// in the old order. This only remembers it
+    /// (`order_changed_while_playing`); [`Self::send_changes`] starts the wait
+    /// for the one more draw (`look_again`) once the arrangement is accepted.
     fn note_changes(&mut self, before: &Snapshot, playing: bool, ctx: &egui::Context) {
         let now = Snapshot::of(&self.model);
         if playing && before.layout.shifts_alignment(&now.layout) {
@@ -477,6 +507,11 @@ impl DrumApp {
         self.mark_changed_strips(&before.strips);
         if layout_changed {
             ctx.request_repaint();
+        }
+        // Only a change of which track sits in which slot matters to the
+        // positions: an edit of a step leaves every slot as it was.
+        if playing && now.layout.ids != before.layout.ids {
+            self.order_changed_while_playing = OrderChange::Unsent;
         }
     }
 
@@ -592,8 +627,13 @@ impl DrumApp {
         if !settling {
             self.settle_until = None;
         }
+        let looking = self.look_again.filter(|at| now < *at);
+        if looking.is_none() {
+            self.look_again = None;
+        }
         if let Some(wait) = self.repaint_wait(Activity {
             settling,
+            look_again: looking.map(|at| at.saturating_duration_since(now)),
             ..activity
         }) {
             ctx.request_repaint_after(wait);
@@ -608,7 +648,9 @@ impl DrumApp {
     /// so the move only shows from the first buffer after it: the wake-up is
     /// one buffer later, which draws one frame for one move, where waking at
     /// the predicted moment would often find the old position and need a second
-    /// look. While `settling` after Play or Stop it is every frame interval.
+    /// look. After the order of the tracks changed, the wait is cut short to the
+    /// one more draw due then (`look_again`), which reads the positions in the
+    /// new order and which counts from when the audio accepted that order. While `settling` after Play or Stop it is every frame interval.
     /// While there is no sound output it is [`RECONNECT_INTERVAL`], to try a
     /// new one. Standing still, nothing is scheduled: input and file actions
     /// wake the window by themselves.
@@ -621,6 +663,7 @@ impl DrumApp {
                 })
                 .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
                 .map_or(MAX_WAIT, |wait| wait.saturating_add(activity.buffer));
+            let wait = activity.look_again.map_or(wait, |look| wait.min(look));
             Some(wait.clamp(FRAME_INTERVAL, MAX_WAIT))
         } else if activity.settling {
             Some(FRAME_INTERVAL)
@@ -1140,6 +1183,14 @@ impl DrumApp {
             result = output.set_arrangement(arrangement);
             self.arrangement_dirty = result.is_err();
             if result.is_ok() {
+                let unsent =
+                    std::mem::replace(&mut self.order_changed_while_playing, OrderChange::Settled);
+                if unsent == OrderChange::Unsent && output.is_playing() {
+                    // The audio thread publishes the positions in the new
+                    // order from its next buffer on: draw again after that.
+                    let buffer = output.buffer_duration().unwrap_or_default();
+                    self.look_again = Some(self.host.now() + buffer + FRAME_INTERVAL);
+                }
                 // The new arrangement carries every track's strip.
                 self.strips_dirty = [false; MAX_TRACKS];
             }
@@ -1388,6 +1439,9 @@ mod edit_tests;
 
 #[cfg(test)]
 mod hardware_tests;
+
+#[cfg(test)]
+mod reorder_tests;
 
 #[cfg(test)]
 mod replay_tests;
@@ -2274,6 +2328,7 @@ mod tests {
             retrying: None,
             position,
             buffer: Duration::ZERO,
+            look_again: None,
         }
     }
 
@@ -2301,6 +2356,33 @@ mod tests {
             ..activity(true, Some(steady(0.0)))
         };
         assert_eq!(app.repaint_wait(buffered), Some(Duration::from_millis(155)));
+    }
+
+    #[test]
+    fn playing_draws_once_more_when_the_new_order_is_due_even_if_the_next_change_is_far() {
+        let app = quiet();
+        let due = |look_again| Activity {
+            look_again,
+            buffer: Duration::from_millis(46),
+            ..activity(true, Some(steady(0.0)))
+        };
+        let soon = Duration::from_millis(60);
+        assert_eq!(app.repaint_wait(due(Some(soon))), Some(soon));
+        // Never sooner than a frame, and never later than the usual wait.
+        assert_eq!(
+            app.repaint_wait(due(Some(Duration::ZERO))),
+            Some(FRAME_INTERVAL)
+        );
+        assert_eq!(
+            app.repaint_wait(due(Some(Duration::from_secs(5)))),
+            app.repaint_wait(due(None))
+        );
+        // Not playing, there is nothing to look at again.
+        let stopped = Activity {
+            look_again: Some(soon),
+            ..activity(false, None)
+        };
+        assert_eq!(app.repaint_wait(stopped), None);
     }
 
     #[test]
