@@ -527,14 +527,25 @@ mod tests {
     /// `Overview`: the length with the pattern's own `cycle`, the steps in `u128`.
     fn within_the_caps(pattern: &Pattern) -> bool {
         pattern.cycle().is_some_and(|cycle| {
+            // The length first: the steps of a cycle past it need not be counted,
+            // and a very long cycle would not fit the fractions below.
+            if cycle > Beats::from_integer(MAX_OVERVIEW_BEATS) {
+                return false;
+            }
             let steps: u128 = pattern
                 .tracks
                 .iter()
                 // The cycle holds (cycle / step) steps of a track, a whole number.
-                .map(|track| u128::from((cycle / track.step.beats()).to_integer()))
+                // Divided by hand in `u128`: the fraction's own division multiplies
+                // in `u64`, which a cycle with a large denominator overflows.
+                .map(|track| {
+                    let step = track.step.beats();
+                    let numer = u128::from(*cycle.numer()) * u128::from(*step.denom());
+                    let denom = u128::from(*cycle.denom()) * u128::from(*step.numer());
+                    numer / denom
+                })
                 .sum();
-            cycle <= Beats::from_integer(MAX_OVERVIEW_BEATS)
-                && steps <= u128::from(MAX_OVERVIEW_STEPS)
+            steps <= u128::from(MAX_OVERVIEW_STEPS)
         })
     }
 

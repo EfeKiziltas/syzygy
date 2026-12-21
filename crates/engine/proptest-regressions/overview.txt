@@ -12,3 +12,4 @@ cc 6b17330555410a3c4950820233c531c5164d5c96181e87158a3fe19935b9d54c # shrinks to
 cc 01effcafa8b75d14f8e825600128b7f23eb8889bf4b7f7fc290b227cd013e9d1 # shrinks to lengths = [9, 7, 29], strokes = 1, beats = 2
 cc 4479b456428ca44fe84241ddedf03d4a0a6fcbc0216c53d0ee4d7b7019b05dd5 # shrinks to specs = [([Rest, Rest, Rest], 1, 21), ([Rest, Rest], 3, 16)]
 cc 7752e35cb39fe0e6ac5e1847d2e7f71cac6bb3803a31fdec22c0c921459986a8 # shrinks to specs = [([Rest, Rest, Rest], 7, 8), ([Rest, Rest, Rest, Rest, Rest], 1, 17)]
+cc 50ae71dc07d391435d2e38222f83684930b133d9a39c14ec6253217e0282ef95 # overflow found by CI on f8eb7e5
