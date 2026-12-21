@@ -18,6 +18,21 @@ use crate::theme;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
+/// A snare in "3 over 4" against a kick in quarters: 28 beats, whose last
+/// snare step runs across the end of a line at some widths. (Pattern file of an outside review.)
+pub(super) const THREE_OVER_FOUR: &str = r#"{"version":1,"bpm":100,"eq":{"low":0,"mid":0,"high":0},"volume":100,"tracks":[{"instrument":"snare","cell":"Xxx","step":{"tuplet":{"strokes":3,"beats":4}},"own_bpm":null,"sound":{"builtin":0},"volume":100,"eq":{"low":0,"mid":0,"high":0}},{"instrument":"kick","cell":"Xxxxxxx","step":"quarter","own_bpm":null,"sound":{"builtin":0},"volume":100,"eq":{"low":0,"mid":0,"high":0}}]}"#;
+
+/// A snare in "3 over 4", a kick in quarters and a hi-hat in eighths. (Pattern file of an outside review.)
+pub(super) const COMBINED: &str = r#"{"version":1,"bpm":72,"eq":{"low":0,"mid":0,"high":0},"volume":100,"tracks":[{"instrument":"snare","cell":"Xxx","step":{"tuplet":{"strokes":3,"beats":4}},"own_bpm":null,"sound":{"builtin":0},"volume":100,"eq":{"low":0,"mid":0,"high":0}},{"instrument":"kick","cell":"Xxxx","step":"quarter","own_bpm":null,"sound":{"builtin":0},"volume":100,"eq":{"low":0,"mid":0,"high":0}},{"instrument":"hi_hat","cell":"Xxx","step":"eighth","own_bpm":null,"sound":{"builtin":0},"volume":100,"eq":{"low":0,"mid":0,"high":0}}]}"#;
+
+/// The model of the pattern file whose content is `json`, loaded as a file is.
+pub(super) fn model_from(json: &str) -> Result<syzygy::model::Model, Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("pattern.json");
+    std::fs::write(&path, json)?;
+    Ok(crate::storage::load(&path)?)
+}
+
 /// An app with no sound output and no banner.
 pub(super) fn quiet() -> DrumApp {
     let mut app = DrumApp::new(Box::new(FakeHost(fake::host([]))));
@@ -503,6 +518,7 @@ struct Painted {
 /// A rectangle the window painted, filled and outlined as it was asked to be.
 struct Boxed {
     rect: egui::Rect,
+    corners: egui::CornerRadius,
     fill: egui::Color32,
     stroke: egui::Stroke,
 }
@@ -521,6 +537,7 @@ fn collect(shape: &egui::Shape, lines: &mut Vec<Painted>, boxes: &mut Vec<Boxed>
         }
         egui::Shape::Rect(rect) => boxes.push(Boxed {
             rect: rect.rect,
+            corners: rect.corner_radius,
             fill: rect.fill,
             stroke: rect.stroke,
         }),
@@ -727,7 +744,9 @@ fn a_track_that_is_not_heard_is_drawn_dimmed_in_the_overview() -> TestResult {
             Instrument::Kick,
             syzygy_engine::Step::Accent,
         );
-        let faded = look.fill.gamma_multiply(theme::INAUDIBLE_STRENGTH);
+        let faded = look
+            .fill
+            .gamma_multiply(syzygy_export::look::INAUDIBLE_STRENGTH);
         painted(harness)
             .1
             .iter()
@@ -896,4 +915,159 @@ fn the_lanes_are_named_and_the_beats_counted_in_the_picture() {
     for beat in ["1", "30"] {
         assert!(words.iter().any(|word| word == beat), "beat {beat}");
     }
+}
+
+/// A window `width` wide and tall enough to show the whole overview.
+fn tall_at(app: DrumApp, width: f32) -> Harness<'static, DrumApp> {
+    let mut harness = window(app, width, egui::Theme::Dark);
+    harness.set_size(egui::vec2(width, 2400.0));
+    harness.run();
+    harness
+}
+
+/// The app with the pattern file whose content is `json`.
+fn app_with(json: &str) -> Result<DrumApp, Box<dyn Error>> {
+    let mut app = quiet();
+    app.model = model_from(json)?;
+    Ok(app)
+}
+
+/// The boxes painted in the dark theme in the colour `instrument` gives a
+/// stroke or an accent, `strength` as strong, with the height of `tall` boxes or not.
+fn boxes_of(
+    harness: &Harness<'static, DrumApp>,
+    instrument: Instrument,
+    strength: f32,
+    tall: bool,
+) -> Vec<egui::Rect> {
+    let fills: Vec<egui::Color32> = [syzygy_engine::Step::Accent, syzygy_engine::Step::Stroke]
+        .into_iter()
+        .map(|kind| {
+            theme::step_look(egui::Theme::Dark, instrument, kind)
+                .fill
+                .gamma_multiply(strength)
+        })
+        .collect();
+    // Only what is below the heading of the overview, not the tiles of the rows above it.
+    let below = harness.get_by_label_contains("Overview: ").rect().bottom();
+    painted(harness)
+        .1
+        .into_iter()
+        .filter(|boxed| boxed.rect.top() > below)
+        .filter(|boxed| fills.contains(&boxed.fill) && (boxed.rect.height() > 15.0) == tall)
+        .map(|boxed| boxed.rect)
+        .collect()
+}
+
+#[test]
+fn a_step_cut_at_the_end_of_a_line_is_one_attack_and_a_tail_in_the_panel() -> TestResult {
+    let tail = syzygy_export::look::TAIL_STRENGTH;
+    for width in [1000.0, 700.0] {
+        let harness = tall_at(app_with(THREE_OVER_FOUR)?, width);
+        // 21 snare attacks, however the lines cut the steps, and 28 of the kick.
+        assert_eq!(boxes_of(&harness, Instrument::Snare, 1.0, true).len(), 21);
+        assert_eq!(boxes_of(&harness, Instrument::Kick, 1.0, true).len(), 28);
+        // A step is cut: its rest is a bar, thinner than any box, in a fainter colour.
+        let tails = boxes_of(&harness, Instrument::Snare, tail, false);
+        assert!(!tails.is_empty(), "{width}");
+        assert!(tails.iter().all(|bar| bar.height() < 10.0));
+        // Each cut step ran on to the edge: a box with a square right side, rounded at the left.
+        let snare_fills = [syzygy_engine::Step::Accent, syzygy_engine::Step::Stroke]
+            .map(|kind| theme::step_look(egui::Theme::Dark, Instrument::Snare, kind).fill);
+        let running = painted(&harness)
+            .1
+            .iter()
+            .filter(|boxed| snare_fills.contains(&boxed.fill) && boxed.rect.height() > 15.0)
+            .filter(|boxed| boxed.corners.ne == 0 && boxed.corners.nw > 0)
+            .count();
+        // (The tiles of the track row above are square-cornered at neither side.)
+        assert_eq!(running, tails.len(), "{width}");
+        // The seven meetings are those of the pattern; none is drawn on a tail.
+        assert_eq!(meeting_marks(&harness).len(), 7);
+        for bar in &tails {
+            assert!(
+                !meeting_rings(&harness)
+                    .iter()
+                    .any(|ring| ring.contains_rect(*bar))
+            );
+        }
+        // In the last beat only the kick has an attack: the snare's last step began before it.
+        let muted = theme::palette(egui::Theme::Dark)
+            .text_muted
+            .gamma_multiply(0.3);
+        let beat_lines = lines_of(&harness, 1.0, muted);
+        let last_beat = beat_lines.last().ok_or("no beat line")?;
+        let late = |instrument| {
+            boxes_of(&harness, instrument, 1.0, true)
+                .iter()
+                .filter(|boxed| {
+                    boxed.left() >= last_beat.from.x - 0.5 && boxed.top() > last_beat.from.y
+                })
+                .count()
+        };
+        assert_eq!((late(Instrument::Snare), late(Instrument::Kick)), (0, 1));
+    }
+    // Wide enough for one line, nothing is cut and the count is the same.
+    let harness = tall_at(app_with(THREE_OVER_FOUR)?, 1500.0);
+    assert_eq!(boxes_of(&harness, Instrument::Snare, 1.0, true).len(), 21);
+    assert_eq!(boxes_of(&harness, Instrument::Snare, tail, false), []);
+    Ok(())
+}
+
+/// Which of the three lanes of `COMBINED` are drawn dimmed in the panel.
+fn dimmed_lanes(harness: &Harness<'static, DrumApp>) -> Vec<usize> {
+    let strength = syzygy_export::look::INAUDIBLE_STRENGTH;
+    [Instrument::Snare, Instrument::Kick, Instrument::HiHat]
+        .into_iter()
+        .enumerate()
+        .filter(|(_, instrument)| !boxes_of(harness, *instrument, strength, true).is_empty())
+        .map(|(lane, _)| lane)
+        .collect()
+}
+
+#[test]
+fn the_panel_dims_the_lanes_that_are_not_heard_and_their_rings_too() -> TestResult {
+    let mut muted = app_with(COMBINED)?;
+    muted.model.rows.first_mut().ok_or("no row")?.muted = true;
+    let mut soloed = app_with(COMBINED)?;
+    soloed.model.rows.get_mut(1).ok_or("no row")?.solo = true;
+    let ring_colours = |harness: &Harness<'static, DrumApp>| {
+        let full = theme::meeting_mark(egui::Theme::Dark);
+        let dim = full.gamma_multiply(syzygy_export::look::INAUDIBLE_STRENGTH);
+        let all = painted(harness).1;
+        let count = |colour| {
+            all.iter()
+                .filter(|boxed| {
+                    boxed.stroke.color == colour && (boxed.stroke.width - 1.5).abs() < 0.01
+                })
+                .count()
+        };
+        (count(full), count(dim))
+    };
+    let everything = tall(app_with(COMBINED)?);
+    assert_eq!(dimmed_lanes(&everything), Vec::<usize>::new());
+    let (full, dim) = ring_colours(&everything);
+    assert!(full > 0);
+    assert_eq!(dim, 0);
+    let muted = tall(muted);
+    assert_eq!(dimmed_lanes(&muted), vec![0]);
+    let soloed = tall(soloed);
+    assert_eq!(dimmed_lanes(&soloed), vec![0, 2]);
+    // With only the kick heard, the rings of the other two lanes are dimmed and its own are not.
+    let (full_solo, dim_solo) = ring_colours(&soloed);
+    let state = OverviewState::of(&soloed.state().model);
+    let overview = state.overview().ok_or("no overview")?;
+    let kick_rings: usize = overview
+        .meetings()
+        .iter()
+        .filter(|meeting| meeting.lanes.contains(&1))
+        .count();
+    assert_eq!(full_solo, kick_rings);
+    assert_eq!(full_solo + dim_solo, full);
+    // The bands do not change.
+    assert_eq!(
+        meeting_marks(&soloed).len(),
+        meeting_marks(&everything).len()
+    );
+    Ok(())
 }

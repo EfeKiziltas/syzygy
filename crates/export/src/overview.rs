@@ -114,6 +114,16 @@ pub mod look {
     /// The size of the text of a beat number.
     pub const BEAT_NUMBER_SIZE: f32 = 10.0;
 
+    /// How tall a continued piece of a step is, as a share of a lane: a thin
+    /// bar along the middle, so it is not mistaken for a stroke of its own.
+    pub const TAIL_HEIGHT_SHARE: f32 = 1.0 / 3.0;
+    /// How much of its strength a continued piece keeps.
+    pub const TAIL_STRENGTH: f32 = 0.6;
+    /// How much of its strength a lane that is not heard (muted, or not
+    /// soloed) keeps: its boxes, its label and the rings round its boxes.
+    /// Positions and the bands of meetings do not change.
+    pub const INAUDIBLE_STRENGTH: f32 = 0.5;
+
     /// How opaque the file draws a step, from the loudest to a rest. (The
     /// window shades steps like the tiles of the rows, with `theme::step_strength`.)
     #[must_use]
@@ -132,6 +142,11 @@ pub mod look {
 pub enum Role {
     /// One step (or, where a step crosses the end of a line, one piece of it)
     /// of a lane. The rectangle is as wide as the step lasts, less a small gap.
+    ///
+    /// A piece that is `continued` is not a stroke: it is drawn as a thin
+    /// tail (see [`look::TAIL_HEIGHT_SHARE`]), and its rectangle is that
+    /// short. Only the first piece of a step is an attack with a full box, a
+    /// ring or a band.
     Step {
         /// The lane, counted from 0 in track order.
         lane: usize,
@@ -139,6 +154,9 @@ pub enum Role {
         kind: Step,
         /// This piece continues a step from the end of the line before.
         continued: bool,
+        /// The step goes on in the next line: this piece reaches the right
+        /// edge of the line with no gap, and has no rounded corners there.
+        runs_on: bool,
     },
     /// The track's cell starts over here: a short tick that stands a little
     /// above its own lane. The rectangle has no width.
@@ -365,6 +383,10 @@ pub struct SheetStyle {
     pub text: Colour,
     /// The marks where lanes meet.
     pub highlight: Colour,
+    /// Whether each lane is heard, in lane order; a lane past the end of the
+    /// list is heard. A lane that is not heard is drawn with only
+    /// [`look::INAUDIBLE_STRENGTH`] of its strength, in the same places.
+    pub audible: Vec<bool>,
     /// The title, which is also the name of the picture for screen readers.
     pub title: String,
     /// A line under the title.
@@ -374,13 +396,16 @@ pub struct SheetStyle {
 /// Lays `overview` out on a page.
 ///
 /// The width of a beat is at least what makes the shortest step
-/// [`MIN_STEP_WIDTH`] wide (and at least 32 units). Lines hold as many whole
-/// beats as fit in the width, and break only on a beat. A beat is then
-/// stretched so that a full line fills the width exactly (a cycle that fits
-/// on one line fills it too), by at most four times, so a short cycle is not
-/// spread absurdly. The last line, if shorter, keeps the same scale. A step that
-/// crosses the end of a line is cut there: each piece lies in its own line,
-/// and the second is marked as continued.
+/// [`MIN_STEP_WIDTH`] wide (and at least 32 units). Lines hold whole beats
+/// and break only on a beat. As few lines are made as the width needs, and
+/// they are balanced: 28 beats that would fit 27 to a line are two lines of
+/// 14, not 27 and 1. A beat is then stretched so that a full line fills the
+/// width exactly (a cycle that fits on one line fills it too), by at most
+/// four times, so a short cycle is not spread absurdly. The last line, if
+/// shorter, keeps the same scale. A step that crosses the end of a line is
+/// cut there: each piece lies in its own line, the first runs on to the edge
+/// of its line, and the later ones are marked as continued and drawn as thin
+/// tails, so that only the first looks like a stroke.
 ///
 /// Every position is worked out from the exact time of the step, so two
 /// strokes at the same time are at the same `x`, to the last bit.
@@ -410,8 +435,11 @@ pub fn layout(overview: &Overview, options: &LayoutOptions) -> Sheet {
     let left = MARGIN + options.label_width;
     let width = page_width.max(left + narrowest + MARGIN);
     let room = width - left - MARGIN;
-    let beats_per_line = to_u64(floor_index(f64::from(room / narrowest))).max(1);
+    let most_per_line = to_u64(floor_index(f64::from(room / narrowest))).max(1);
     let total_beats = ceil_beats(overview.cycle());
+    // The lines are balanced: as many as the widest line needs, each as short as that allows.
+    let lines_needed = total_beats.div_ceil(most_per_line).max(1);
+    let beats_per_line = total_beats.div_ceil(lines_needed).max(1);
     // A full line fills the room, within reason: a cycle of one beat is not stretched across the page.
     let beat_width = (room / to_f32(usize::try_from(beats_per_line.min(total_beats)).unwrap_or(1)))
         .min(narrowest * MAX_STRETCH);
@@ -656,11 +684,18 @@ impl Builder<'_> {
         }
         let mut current = first;
         loop {
-            let rect = self.piece(lane, current, step.start, finish);
+            let mut rect = self.piece(lane, current, step.start, finish);
+            let continued = current > first;
+            if continued {
+                let height = LANE_HEIGHT * look::TAIL_HEIGHT_SHARE;
+                rect.y += (LANE_HEIGHT - height) / 2.0;
+                rect.height = height;
+            }
             let role = Role::Step {
                 lane,
                 kind: step.kind,
-                continued: current > first,
+                continued,
+                runs_on: finish > self.line_start(current + 1),
             };
             self.add(current, Layer::Steps, role, rect);
             if finish <= self.line_start(current + 1) {
@@ -670,15 +705,21 @@ impl Builder<'_> {
         }
     }
 
-    /// The box of the part of a step, from `start` to `finish`, that lies in line `number`.
+    /// The box of the part of a step, from `start` to `finish`, that lies in
+    /// line `number`. Where the step goes on in the next line it has no gap at its right.
     fn piece(&self, lane: usize, number: usize, start: Beats, finish: Beats) -> Rect {
         let begin = start.max(self.line_start(number));
         let end = finish.min(self.line_start(number + 1));
         let full = narrow(ratio_to_f64(end) - ratio_to_f64(begin)) * self.beat_width;
+        let gap = if finish > end {
+            0.0
+        } else {
+            STEP_GAP.min(full / 4.0)
+        };
         Rect {
             x: self.x(number, begin),
             y: self.lane_top(number, lane),
-            width: full - STEP_GAP.min(full / 4.0),
+            width: full - gap,
             height: LANE_HEIGHT,
         }
     }
@@ -771,21 +812,12 @@ fn write_shape<W: Write>(
         )
     };
     match &shape.role {
-        Role::Step { lane, kind, .. } => {
-            let colour = style
-                .lanes
-                .get(lane % style.lanes.len().max(1))
-                .unwrap_or(&style.text);
-            writeln!(
-                w,
-                r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="{}" fill="{}" fill-opacity="{}"/>"#,
-                number(rect.width),
-                number(rect.height),
-                number(look::STEP_RADIUS),
-                colour.hex(),
-                number(look::step_opacity(*kind))
-            )
-        }
+        Role::Step {
+            lane,
+            kind,
+            continued,
+            runs_on,
+        } => write_step(w, shape, style, (*lane, *kind), (*continued, *runs_on)),
         Role::Restart { .. } => vertical(w, text, look::RESTART_WIDTH, 0.55),
         Role::BeatLine => vertical(w, text, look::GRID_WIDTH, 0.18),
         Role::CycleEnd => vertical(w, text, look::CYCLE_END_WIDTH, 0.9),
@@ -798,14 +830,15 @@ fn write_shape<W: Write>(
             style.highlight.hex(),
             number(look::BAND_STRENGTH)
         ),
-        Role::MeetingRing { .. } => writeln!(
+        Role::MeetingRing { lane } => writeln!(
             w,
-            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="{}" fill="none" stroke="{}" stroke-width="{}"/>"#,
+            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="{}" fill="none" stroke="{}" stroke-width="{}"{}/>"#,
             number(rect.width),
             number(rect.height),
             number(look::RING_RADIUS),
             style.highlight.hex(),
-            number(look::RING_WIDTH)
+            number(look::RING_WIDTH),
+            dimmed_attribute(style, *lane, "stroke-opacity"),
         ),
         Role::LineRule => writeln!(
             w,
@@ -813,11 +846,12 @@ fn write_shape<W: Write>(
             number(rect.right()),
             number(look::GRID_WIDTH)
         ),
-        Role::LaneLabel { text: label, .. } => writeln!(
+        Role::LaneLabel { lane, text: label } => writeln!(
             w,
-            r#"<text x="{x}" y="{}" font-size="{}" fill="{text}">{}</text>"#,
+            r#"<text x="{x}" y="{}" font-size="{}" fill="{text}"{}>{}</text>"#,
             number(rect.y + rect.height / 2.0 + 4.0),
             number(look::LANE_LABEL_SIZE),
+            dimmed_attribute(style, *lane, "fill-opacity"),
             escape(label)
         ),
         Role::BeatNumber { beat } => writeln!(
@@ -826,6 +860,78 @@ fn write_shape<W: Write>(
             number(rect.bottom() - 4.0),
             number(look::BEAT_NUMBER_SIZE)
         ),
+    }
+}
+
+/// Writes one piece of a step: a rounded box, a box that runs on to the next
+/// line (square at the right), or a tail (a plain thin bar).
+fn write_step<W: Write>(
+    w: &mut W,
+    shape: &Shape,
+    style: &SheetStyle,
+    (lane, kind): (usize, Step),
+    (continued, runs_on): (bool, bool),
+) -> std::io::Result<()> {
+    let rect = shape.rect;
+    let (x, y) = (number(rect.x), number(rect.y));
+    let colour = style
+        .lanes
+        .get(lane % style.lanes.len().max(1))
+        .unwrap_or(&style.text);
+    let tail = if continued { look::TAIL_STRENGTH } else { 1.0 };
+    let opacity = number(look::step_opacity(kind) * tail * heard(style, lane));
+    if continued {
+        // A tail is a plain bar: no corners, so it cannot pass for a stroke.
+        writeln!(
+            w,
+            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="0" fill="{}" fill-opacity="{opacity}"/>"#,
+            number(rect.width),
+            number(rect.height),
+            colour.hex(),
+        )
+    } else if runs_on {
+        // Rounded at the left, square where it runs on to the next line.
+        let round = look::STEP_RADIUS.min(rect.width / 2.0);
+        let right = number(rect.right());
+        let bottom = number(rect.bottom());
+        writeln!(
+            w,
+            r#"<path d="M{} {y} H{right} V{bottom} H{} A{r} {r} 0 0 1 {x} {} V{} A{r} {r} 0 0 1 {} {y} Z" fill="{}" fill-opacity="{opacity}"/>"#,
+            number(rect.x + round),
+            number(rect.x + round),
+            number(rect.bottom() - round),
+            number(rect.y + round),
+            number(rect.x + round),
+            colour.hex(),
+            r = number(round),
+        )
+    } else {
+        writeln!(
+            w,
+            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="{}" fill="{}" fill-opacity="{opacity}"/>"#,
+            number(rect.width),
+            number(rect.height),
+            number(look::STEP_RADIUS),
+            colour.hex(),
+        )
+    }
+}
+
+/// How much of its strength `lane` is drawn with: 1 when it is heard.
+fn heard(style: &SheetStyle, lane: usize) -> f32 {
+    if style.audible.get(lane).copied().unwrap_or(true) {
+        1.0
+    } else {
+        look::INAUDIBLE_STRENGTH
+    }
+}
+
+/// ` name="strength"` for a lane that is not heard, and nothing for one that is.
+fn dimmed_attribute(style: &SheetStyle, lane: usize, name: &str) -> String {
+    if style.audible.get(lane).copied().unwrap_or(true) {
+        String::new()
+    } else {
+        format!(r#" {name}="{}""#, number(look::INAUDIBLE_STRENGTH))
     }
 }
 
@@ -971,6 +1077,7 @@ mod tests {
             background: Colour::rgb(255, 255, 255),
             text: Colour::rgb(0, 0, 0),
             highlight: Colour::rgb(255, 255, 0),
+            audible: Vec::new(),
             title: "T".to_owned(),
             subtitle: "S".to_owned(),
         }
@@ -1755,6 +1862,9 @@ mod tests {
         assert_eq!(look::BAND_STRENGTH, 0.3);
         assert_eq!(look::LANE_LABEL_SIZE, 11.0);
         assert_eq!(look::BEAT_NUMBER_SIZE, 10.0);
+        assert_eq!(look::TAIL_HEIGHT_SHARE, 1.0 / 3.0);
+        assert_eq!(look::TAIL_STRENGTH, 0.6);
+        assert_eq!(look::INAUDIBLE_STRENGTH, 0.5);
         let opacities =
             [Step::Accent, Step::Stroke, Step::Ghost, Step::Rest].map(look::step_opacity);
         assert_eq!(opacities, [1.0, 0.7, 0.35, 0.1]);
@@ -1976,7 +2086,7 @@ mod tests {
         assert_eq!(sheet.width(), 400.0);
         assert!((sheet.height() - 72.0).abs() < EPSILON);
         assert!((sheet.beat_width() - 328.0 / 3.0).abs() < EPSILON);
-        assert_eq!(sheet.beats_per_line(), 10);
+        assert_eq!(sheet.beats_per_line(), 3);
         assert_eq!(sheet.left(), 56.0);
         assert_eq!(sheet.cycle(), 3.0);
         assert_eq!(sheet.lines().len(), 1);
@@ -2107,6 +2217,63 @@ mod tests {
         (line, sheet.left() + narrow(into) * sheet.beat_width())
     }
 
+    /// No two boxes of a lane overlap, the attacks are the strokes of the
+    /// lane, and the pieces of each step add up to the step.
+    fn check_pieces(
+        overview: &Overview,
+        sheet: &Sheet,
+        pieces: &[Vec<Piece>],
+    ) -> Result<(), TestCaseError> {
+        for (own, steps) in pieces.iter().zip(overview.lanes()) {
+            let mut next = own.iter();
+            for (before, after) in own.iter().zip(own.iter().skip(1)) {
+                // A tail is thinner than a box, so lines are told apart by the lane's height.
+                let same_line = (before.rect.y - after.rect.y).abs() < LANE_HEIGHT;
+                prop_assert!(!same_line || before.rect.right() <= after.rect.x + EPSILON);
+            }
+            // Boxes that are attacks are one for each stroke of the lane.
+            let attacks = own
+                .iter()
+                .filter(|piece| !piece.continued && piece.kind.is_sounding())
+                .count();
+            let strokes = steps
+                .steps
+                .iter()
+                .filter(|step| step.kind.is_sounding())
+                .count();
+            prop_assert_eq!(attacks, strokes);
+            // A tail is thin and a box is not; a piece that runs on reaches the end of its line.
+            for piece in own {
+                let tail = piece.rect.height < LANE_HEIGHT - EPSILON;
+                prop_assert_eq!(tail, piece.continued);
+            }
+            for step in &steps.steps {
+                let first = step.start.floor().to_integer() / sheet.beats_per_line();
+                let last = ceil_beats(step.start + step.duration).saturating_sub(1)
+                    / sheet.beats_per_line();
+                let mut sum = 0.0_f32;
+                for line in first..=last {
+                    let piece = next
+                        .next()
+                        .ok_or(TestCaseError::fail("a piece is missing"))?;
+                    prop_assert_eq!(piece.continued, line > first);
+                    prop_assert_eq!(piece.runs_on, line < last);
+                    prop_assert_eq!(piece.kind, step.kind);
+                    sum += if piece.runs_on {
+                        piece.rect.width
+                    } else {
+                        full_width(piece.rect.width)
+                    };
+                }
+                let wanted = to_f32_ratio(step.duration) * sheet.beat_width();
+                let close = (sum - wanted).abs() <= 0.05 + wanted * 1e-4;
+                prop_assert!(close, "{sum} against {wanted}");
+            }
+            prop_assert!(next.next().is_none());
+        }
+        Ok(())
+    }
+
     /// Every property of a sheet laid out from `overview`, `lanes` lanes wide.
     fn check_sheet(overview: &Overview, sheet: &Sheet) -> Result<(), TestCaseError> {
         let lanes = overview.lanes().len();
@@ -2118,46 +2285,28 @@ mod tests {
             prop_assert!(rect.bottom() <= sheet.height() + EPSILON);
         }
         // No two boxes of a lane overlap, and the pieces of each step add up to the step.
-        // The pieces of each lane, in order: (is a continuation, strength, box).
-        let mut pieces: Vec<Vec<(bool, Step, Rect)>> = vec![Vec::new(); lanes];
+        // The pieces of each lane, in order.
+        let mut pieces: Vec<Vec<Piece>> = vec![Vec::new(); lanes];
         for shape in sheet.shapes() {
             if let Role::Step {
                 lane,
                 kind,
                 continued,
+                runs_on,
             } = shape.role
             {
                 pieces
                     .get_mut(lane)
                     .ok_or(TestCaseError::fail("lane"))?
-                    .push((continued, kind, shape.rect));
+                    .push(Piece {
+                        continued,
+                        runs_on,
+                        kind,
+                        rect: shape.rect,
+                    });
             }
         }
-        for (own, steps) in pieces.iter().zip(overview.lanes()) {
-            let mut next = own.iter();
-            for (before, after) in own.iter().zip(own.iter().skip(1)) {
-                let same_line = (before.2.y - after.2.y).abs() < EPSILON;
-                prop_assert!(!same_line || before.2.right() <= after.2.x + EPSILON);
-            }
-            for step in &steps.steps {
-                let first = step.start.floor().to_integer() / sheet.beats_per_line();
-                let last = ceil_beats(step.start + step.duration).saturating_sub(1)
-                    / sheet.beats_per_line();
-                let mut sum = 0.0_f32;
-                for line in first..=last {
-                    let (continued, kind, rect) = next
-                        .next()
-                        .ok_or(TestCaseError::fail("a piece is missing"))?;
-                    prop_assert_eq!(*continued, line > first);
-                    prop_assert_eq!(*kind, step.kind);
-                    sum += full_width(rect.width);
-                }
-                let wanted = to_f32_ratio(step.duration) * sheet.beat_width();
-                let close = (sum - wanted).abs() <= 0.05 + wanted * 1e-4;
-                prop_assert!(close, "{sum} against {wanted}");
-            }
-            prop_assert!(next.next().is_none());
-        }
+        check_pieces(overview, sheet, &pieces)?;
         // Every meeting is drawn once, as a band and a ring for each lane, at the x of its strokes.
         let bands: Vec<(usize, &Shape)> = (0..sheet.lines().len())
             .flat_map(|line| {
@@ -2188,6 +2337,17 @@ mod tests {
                 prop_assert!(ring.is_some(), "no ring for lane {lane} at {x}");
             }
         }
+        // A ring is round a box that is an attack, never a tail.
+        for shape in sheet.shapes() {
+            if let Role::MeetingRing { lane } = shape.role {
+                let own = pieces.get(lane).ok_or(TestCaseError::fail("lane"))?;
+                let round = own.iter().find(|piece| {
+                    (piece.rect.x - RING_PAD - shape.rect.x).abs() < EPSILON
+                        && (piece.rect.y - RING_PAD - shape.rect.y).abs() < EPSILON
+                });
+                prop_assert!(round.is_some_and(|piece| !piece.continued));
+            }
+        }
         // The cycle ends once, at the end of the last line.
         let ends: Vec<&Shape> = sheet
             .shapes()
@@ -2204,6 +2364,15 @@ mod tests {
             (end.rect.x - (sheet.left() + narrow(into) * sheet.beat_width())).abs() < EPSILON
         );
         Ok(())
+    }
+
+    /// A piece of a step, as the property reads it.
+    #[derive(Clone)]
+    struct Piece {
+        continued: bool,
+        runs_on: bool,
+        kind: Step,
+        rect: Rect,
     }
 
     /// The width a step piece had before the gap at its right was taken off.
@@ -2238,5 +2407,238 @@ mod tests {
             let sheet = layout(&overview, &options(width, specs.len()));
             check_sheet(&overview, &sheet)?;
         }
+    }
+
+    /// A snare in "3 over 4" (21 strokes, a step of 4/3 beat) against a kick in
+    /// quarters: 28 beats, 7 meetings, and steps that cross the end of a line.
+    fn three_over_four() -> Result<[(&'static str, StepDuration); 2], Box<dyn Error>> {
+        Ok([
+            ("Xxx", StepDuration::tuplet(3, 4)?),
+            ("Xxxxxxx", StepDuration::QUARTER),
+        ])
+    }
+
+    /// The attack boxes (pieces that are not continued, of strokes) of `lane`.
+    fn attacks(sheet: &Sheet, lane: usize) -> Vec<Rect> {
+        sheet
+            .shapes()
+            .iter()
+            .filter_map(|shape| match shape.role {
+                Role::Step {
+                    lane: of,
+                    continued: false,
+                    kind,
+                    ..
+                } if of == lane && kind.is_sounding() => Some(shape.rect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The tails (continued pieces) of `lane`.
+    fn tails(sheet: &Sheet, lane: usize) -> Vec<Rect> {
+        sheet
+            .shapes()
+            .iter()
+            .filter_map(|shape| match shape.role {
+                Role::Step {
+                    lane: of,
+                    continued: true,
+                    ..
+                } if of == lane => Some(shape.rect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lines_are_balanced_and_no_line_is_left_with_a_single_beat() -> TestResult {
+        // 28 beats of 32 units at least: a line of 940 units holds 27, so 14 and 14, not 27 and 1.
+        let sheet = sheet_of(&three_over_four()?, 940.0)?;
+        assert_eq!((sheet.lines().len(), sheet.beats_per_line()), (2, 14));
+        let firsts: Vec<u64> = sheet.lines().iter().map(|line| line.first_beat).collect();
+        assert_eq!(firsts, vec![0, 14]);
+        // The beats are stretched to fill a full line.
+        assert!(
+            (sheet.left() + 14.0 * sheet.beat_width() - (sheet.width() - MARGIN)).abs() < EPSILON
+        );
+        // Wide enough for all of it, it is one line.
+        assert_eq!(sheet_of(&three_over_four()?, 1100.0)?.lines().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_cut_at_the_end_of_a_line_runs_on_and_goes_on_as_a_thin_tail() -> TestResult {
+        for width in [940.0, 700.0, 300.0] {
+            let sheet = sheet_of(&three_over_four()?, width)?;
+            // 21 snare strokes, each one attack box, however many lines cut them.
+            assert_eq!(attacks(&sheet, 0).len(), 21, "{width}");
+            assert_eq!(attacks(&sheet, 1).len(), 28, "{width}");
+            let cut = tails(&sheet, 0);
+            assert!(!cut.is_empty(), "{width}");
+            for tail in &cut {
+                // A bar along the middle of the lane, a third as tall as a box, and at the start of a line.
+                assert!((tail.height - LANE_HEIGHT * look::TAIL_HEIGHT_SHARE).abs() < EPSILON);
+                assert!((tail.x - sheet.left()).abs() < EPSILON);
+                let lane_top = sheet
+                    .lines()
+                    .iter()
+                    .map(|line| line.top + RULER_HEIGHT)
+                    .find(|top| {
+                        (tail.y + tail.height / 2.0 - (top + LANE_HEIGHT / 2.0)).abs() < EPSILON
+                    });
+                assert!(
+                    lane_top.is_some(),
+                    "{width}: the tail is not centred in its lane"
+                );
+            }
+            // The piece before a tail reaches the edge of its line with no gap, and has no ring, band or tick.
+            let line_end = sheet.left()
+                + to_f32(usize::try_from(sheet.beats_per_line())?) * sheet.beat_width();
+            let running = sheet
+                .shapes()
+                .iter()
+                .filter(|shape| {
+                    matches!(
+                        shape.role,
+                        Role::Step {
+                            runs_on: true,
+                            lane: 0,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(running, cut.len(), "{width}");
+            let reaching = attacks(&sheet, 0)
+                .iter()
+                .filter(|rect| (rect.right() - line_end).abs() < EPSILON)
+                .count();
+            assert_eq!(reaching, cut.len(), "{width}");
+            // The meetings are those of the pattern, and none is drawn at a tail.
+            let meetings = sheet
+                .shapes()
+                .iter()
+                .filter(|shape| matches!(shape.role, Role::Meeting { .. }))
+                .count();
+            assert_eq!(meetings, 7, "{width}");
+            // On the last beat only the kick has an attack: the snare's last step began before it.
+            let last = sheet.lines().last().ok_or("no line")?;
+            let beat_x = sheet.left()
+                + to_f32(usize::try_from(
+                    Overview::new(&pattern(&three_over_four()?)?)?
+                        .cycle()
+                        .to_integer()
+                        - 1
+                        - last.first_beat,
+                )?) * sheet.beat_width();
+            let in_last_beat = |lane: usize| {
+                attacks(&sheet, lane)
+                    .iter()
+                    .filter(|rect| rect.x >= beat_x - EPSILON && rect.y > last.top)
+                    .count()
+            };
+            assert_eq!((in_last_beat(0), in_last_beat(1)), (0, 1), "{width}");
+        }
+        // With no line break there is nothing to cut.
+        let whole = sheet_of(&three_over_four()?, 1100.0)?;
+        assert_eq!(attacks(&whole, 0).len(), 21);
+        assert_eq!(tails(&whole, 0), []);
+        Ok(())
+    }
+
+    #[test]
+    fn the_file_draws_a_tail_as_a_plain_bar_and_a_run_on_as_a_square_ended_shape() -> TestResult {
+        let sheet = sheet_of(&three_over_four()?, 940.0)?;
+        let mut look_of_it = style();
+        look_of_it.lanes = vec![Colour::rgb(255, 0, 0), Colour::rgb(0, 0, 255)];
+        let text = svg(&sheet, &look_of_it)?;
+        let document = roxmltree::Document::parse(&text)?;
+        let red = |node: &roxmltree::Node| node.attribute("fill") == Some("#ff0000");
+        let height = number(LANE_HEIGHT);
+        // Attacks of the snare: boxes of the lane's height, rounded or (where they run on) a path.
+        let boxes = document
+            .descendants()
+            .filter(|node| {
+                node.has_tag_name("rect")
+                    && red(node)
+                    && node.attribute("height") == Some(height.as_str())
+            })
+            .count();
+        let runs_on = document
+            .descendants()
+            .filter(|node| node.has_tag_name("path") && red(node))
+            .count();
+        assert_eq!((boxes, runs_on), (20, 1));
+        // The tail is a bar with no rounding, a third as tall, and fainter.
+        let bars: Vec<_> = document
+            .descendants()
+            .filter(|node| {
+                node.has_tag_name("rect") && red(node) && node.attribute("rx") == Some("0")
+            })
+            .collect();
+        assert_eq!(bars.len(), 1);
+        let bar = bars.first().ok_or("no tail")?;
+        assert_eq!(
+            bar.attribute("height"),
+            Some(number(LANE_HEIGHT * look::TAIL_HEIGHT_SHARE).as_str())
+        );
+        let opacity: f32 = bar.attribute("fill-opacity").ok_or("no opacity")?.parse()?;
+        assert!((opacity - 0.6 * look::step_opacity(Step::Stroke)).abs() < 0.01);
+        Ok(())
+    }
+
+    #[test]
+    fn a_lane_that_is_not_heard_is_drawn_fainter_in_the_same_places() -> TestResult {
+        let tracks = [("Xx", StepDuration::QUARTER), ("Xx", StepDuration::QUARTER)];
+        let sheet = sheet_of(&tracks, 600.0)?;
+        let loud = svg(&sheet, &style())?;
+        let mut quiet_style = style();
+        quiet_style.audible = vec![false, true];
+        let quiet = svg(&sheet, &quiet_style)?;
+        assert_ne!(loud, quiet);
+        // The same, once the strengths are taken out: nothing moved, nothing was added.
+        let without_strengths = |text: &str| -> Result<Vec<String>, Box<dyn Error>> {
+            let document = roxmltree::Document::parse(text)?;
+            Ok(document
+                .descendants()
+                .filter(roxmltree::Node::is_element)
+                .map(|node| {
+                    let attributes: Vec<String> = node
+                        .attributes()
+                        .filter(|attribute| !attribute.name().ends_with("-opacity"))
+                        .map(|attribute| format!("{}={}", attribute.name(), attribute.value()))
+                        .collect();
+                    format!(
+                        "{} {attributes:?} {:?}",
+                        node.tag_name().name(),
+                        node.text()
+                    )
+                })
+                .collect())
+        };
+        assert_eq!(without_strengths(&loud)?, without_strengths(&quiet)?);
+        // Lane 0 only: its boxes keep half their strength, its two rings and its label are marked.
+        assert_eq!(
+            quiet
+                .matches(r#"stroke-width="1.5" stroke-opacity="0.5"/>"#)
+                .count(),
+            2
+        );
+        assert_eq!(
+            quiet.matches(r#"fill-opacity="0.5">Lane 1</text>"#).count(),
+            1
+        );
+        assert_eq!(quiet.matches(">Lane 2</text>").count(), 1);
+        assert!(!quiet.contains(r#"fill-opacity="0.5">Lane 2"#));
+        // The accent of the dimmed lane is half, of the heard lane full.
+        assert!(quiet.contains(r##"fill="#ff0000" fill-opacity="0.5""##));
+        assert!(quiet.contains(r##"fill="#ff0000" fill-opacity="1""##));
+        // The bands of the meetings are what they were.
+        assert_eq!(
+            loud.matches(r#"rx="5""#).count(),
+            quiet.matches(r#"rx="5""#).count()
+        );
+        Ok(())
     }
 }

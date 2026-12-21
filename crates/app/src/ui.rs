@@ -509,7 +509,7 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
         if model.is_audible(lane) {
             1.0
         } else {
-            theme::INAUDIBLE_STRENGTH
+            look::INAUDIBLE_STRENGTH
         }
     };
     let instrument = |lane: usize| {
@@ -535,15 +535,19 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
                         Stroke::new(look::GRID_WIDTH, colours.text_muted.gamma_multiply(0.3));
                     painter.vline(rect.left(), rect.y_range(), stroke);
                 }
-                Mark::Step { lane, kind, .. } => {
+                Mark::Step {
+                    lane,
+                    kind,
+                    continued,
+                    runs_on,
+                } => {
                     let step = theme::step_look(theme, instrument(*lane), *kind);
-                    let fade = strength(*lane);
-                    painter.rect_filled(rect, look::STEP_RADIUS, step.fill.gamma_multiply(fade));
-                    painter.rect_stroke(
+                    paint_overview_step(
+                        painter,
                         rect,
-                        look::STEP_RADIUS,
-                        Stroke::new(step.outline.width, step.outline.color.gamma_multiply(fade)),
-                        StrokeKind::Inside,
+                        &step,
+                        strength(*lane),
+                        (*continued, *runs_on),
                     );
                 }
                 Mark::Restart { .. } => {
@@ -553,8 +557,9 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
                 Mark::Meeting { .. } => {
                     painter.rect_filled(rect, look::BAND_RADIUS, theme::meeting_band(theme));
                 }
-                Mark::MeetingRing { .. } => {
-                    let stroke = Stroke::new(look::RING_WIDTH, theme::meeting_mark(theme));
+                Mark::MeetingRing { lane } => {
+                    let colour = theme::meeting_mark(theme).gamma_multiply(strength(*lane));
+                    let stroke = Stroke::new(look::RING_WIDTH, colour);
                     painter.rect_stroke(rect, look::RING_RADIUS, stroke, StrokeKind::Inside);
                 }
                 Mark::CycleEnd => {
@@ -566,22 +571,11 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
                 }
                 Mark::LaneLabel { lane, text } => {
                     let colour = colours.text.gamma_multiply(strength(*lane));
-                    painter.text(
-                        rect.left_center(),
-                        Align2::LEFT_CENTER,
-                        text,
-                        FontId::proportional(look::LANE_LABEL_SIZE),
-                        colour,
-                    );
+                    paint_label(painter, rect, text, look::LANE_LABEL_SIZE, colour);
                 }
                 Mark::BeatNumber { beat } => {
-                    painter.text(
-                        rect.left_center(),
-                        Align2::LEFT_CENTER,
-                        beat,
-                        FontId::proportional(look::BEAT_NUMBER_SIZE),
-                        colours.text_muted,
-                    );
+                    let size = look::BEAT_NUMBER_SIZE;
+                    paint_label(painter, rect, &beat.to_string(), size, colours.text_muted);
                 }
             }
         }
@@ -591,6 +585,49 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
         let span = origin.y + head.top..=origin.y + head.bottom;
         painter.vline(x, span, theme::playhead_ring(theme));
     }
+}
+
+/// Writes `text` at the left of `rect`, in the middle of its height.
+fn paint_label(painter: &egui::Painter, rect: Rect, text: &str, size: f32, colour: Color32) {
+    painter.text(
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(size),
+        colour,
+    );
+}
+
+/// Paints one piece of a step of the overview, `fade` as strong as `step` says.
+///
+/// A box that runs on into the next line is square at the right. A continued
+/// piece is a tail: a plain bar, fainter, with no outline and no corners, so
+/// that it is not taken for a stroke of its own.
+fn paint_overview_step(
+    painter: &egui::Painter,
+    rect: Rect,
+    step: &theme::StepLook,
+    fade: f32,
+    (continued, runs_on): (bool, bool),
+) {
+    if continued {
+        let tail = fade * look::TAIL_STRENGTH;
+        painter.rect_filled(rect, 0.0, step.fill.gamma_multiply(tail));
+        return;
+    }
+    let round = egui::CornerRadius::from(look::STEP_RADIUS);
+    let corners = if runs_on {
+        egui::CornerRadius {
+            ne: 0,
+            se: 0,
+            ..round
+        }
+    } else {
+        round
+    };
+    painter.rect_filled(rect, corners, step.fill.gamma_multiply(fade));
+    let outline = Stroke::new(step.outline.width, step.outline.color.gamma_multiply(fade));
+    painter.rect_stroke(rect, corners, outline, StrokeKind::Inside);
 }
 
 /// Hands a row edit to the model.
