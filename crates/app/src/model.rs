@@ -694,8 +694,8 @@ impl OverviewState {
     /// shown. It is also what a screen reader reads, since the picture is not.
     #[must_use]
     pub fn summary(&self) -> String {
-        match (self, self.reason()) {
-            (Self::Shown(overview), _) => {
+        match self {
+            Self::Shown(overview) => {
                 let tracks = overview.lanes().len();
                 let meetings = overview.meetings().len();
                 let meet = match meetings {
@@ -710,8 +710,10 @@ impl OverviewState {
                     if tracks == 1 { "track" } else { "tracks" },
                 )
             }
-            (Self::Empty, _) => "Overview: add a track to see it".to_owned(),
-            (_, reason) => format!("Overview hidden: {}", reason.unwrap_or_default()),
+            Self::Empty => "Overview: add a track to see it".to_owned(),
+            Self::OwnTempo | Self::TooLong => {
+                format!("Overview hidden: {}", self.reason().unwrap_or_default())
+            }
         }
     }
 }
@@ -1948,6 +1950,8 @@ mod tests {
             state.overview().map(Overview::cycle),
             Some(Beats::from_integer(30))
         );
+        // It is shown, so there is no reason why it would not be.
+        assert_eq!(state.reason(), None);
         assert_eq!(
             state.summary(),
             "Overview: 30 beats, 4 tracks, limbs meet 44 times"
@@ -2037,6 +2041,8 @@ mod tests {
         let state = OverviewState::of(&model);
         assert_eq!(state, OverviewState::Empty);
         assert_eq!(state.summary(), "Overview: add a track to see it");
+        // The panel does not show the reason; an export that is refused does.
+        assert_eq!(state.reason(), Some("there are no tracks"));
     }
 
     #[test]

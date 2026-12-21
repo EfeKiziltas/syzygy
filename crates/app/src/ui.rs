@@ -478,6 +478,7 @@ fn overview_panel(ui: &mut egui::Ui, cache: &mut OverviewCache, model: &Model, b
                 .show(ui, |ui| {
                     let width = ui.available_width();
                     // The panel only gets here when there is an overview, and so a sheet.
+                    // (Not an `if let`: its else would be a line that no test can reach.)
                     cache
                         .sheet(width)
                         .into_iter()
@@ -505,13 +506,9 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
         )
     };
     // How strongly a lane is drawn: a track that is not heard is dimmed.
-    let strength = |lane: usize| {
-        if model.is_audible(lane) {
-            1.0
-        } else {
-            look::INAUDIBLE_STRENGTH
-        }
-    };
+    let strength = |lane: usize| look::lane_strength(model.is_audible(lane));
+    // The beat lines and the rules between lines are drawn alike.
+    let grid = Stroke::new(look::GRID_WIDTH, colours.text_muted.gamma_multiply(0.3));
     let instrument = |lane: usize| {
         model
             .rows
@@ -526,14 +523,10 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
             let rect = place(shape.rect);
             match &shape.role {
                 Mark::LineRule => {
-                    let stroke =
-                        Stroke::new(look::GRID_WIDTH, colours.text_muted.gamma_multiply(0.3));
-                    painter.hline(rect.x_range(), rect.top(), stroke);
+                    painter.hline(rect.x_range(), rect.top(), grid);
                 }
                 Mark::BeatLine => {
-                    let stroke =
-                        Stroke::new(look::GRID_WIDTH, colours.text_muted.gamma_multiply(0.3));
-                    painter.vline(rect.left(), rect.y_range(), stroke);
+                    painter.vline(rect.left(), rect.y_range(), grid);
                 }
                 Mark::Step {
                     lane,

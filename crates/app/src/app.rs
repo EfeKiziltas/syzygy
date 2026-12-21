@@ -942,7 +942,7 @@ impl DrumApp {
             return;
         }
         let state = OverviewState::of(&self.model);
-        let Some(overview) = state.overview() else {
+        let OverviewState::Shown(overview) = state else {
             let text = format!(
                 "Could not export the overview: {}",
                 state.reason().unwrap_or_default()
@@ -953,7 +953,6 @@ impl DrumApp {
         let Some(path) = self.pick(ctx, FileRequest::ExportOverview) else {
             return;
         };
-        let sheet = overview_sheet(overview, OVERVIEW_FILE_WIDTH, HEADER_HEIGHT);
         let instruments: Vec<_> = overview
             .lanes()
             .iter()
@@ -969,7 +968,9 @@ impl DrumApp {
             .map(|lane| self.model.is_audible(lane))
             .collect();
         let style = theme::overview_file_style(&instruments, &audible, self.file_stem(), subtitle);
+        // The page is laid out on the export's thread too, like the other files are rendered.
         self.start_export(ctx, path, None, move |out| {
+            let sheet = overview_sheet(&overview, OVERVIEW_FILE_WIDTH, HEADER_HEIGHT);
             write_overview_svg(out, &sheet, &style)
         });
     }

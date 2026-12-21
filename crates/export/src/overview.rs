@@ -84,6 +84,16 @@ impl Rect {
     pub fn bottom(&self) -> f32 {
         self.y + self.height
     }
+
+    /// The rectangle made `pad` larger on every side.
+    fn grown(self, pad: f32) -> Self {
+        Self {
+            x: self.x - pad,
+            y: self.y - pad,
+            width: self.width + 2.0 * pad,
+            height: self.height + 2.0 * pad,
+        }
+    }
 }
 
 /// How the shapes of a sheet are drawn, as far as the SVG file and the window
@@ -123,6 +133,13 @@ pub mod look {
     /// soloed) keeps: its boxes, its label and the rings round its boxes.
     /// Positions and the bands of meetings do not change.
     pub const INAUDIBLE_STRENGTH: f32 = 0.5;
+
+    /// How much of its strength a lane keeps: all of it when it is heard,
+    /// [`INAUDIBLE_STRENGTH`] when it is not.
+    #[must_use]
+    pub const fn lane_strength(audible: bool) -> f32 {
+        if audible { 1.0 } else { INAUDIBLE_STRENGTH }
+    }
 
     /// How opaque the file draws a step, from the loudest to a rest. (The
     /// window shades steps like the tiles of the rows, with `theme::step_strength`.)
@@ -393,6 +410,13 @@ pub struct SheetStyle {
     pub subtitle: String,
 }
 
+impl SheetStyle {
+    /// Whether `lane` is heard: a lane past the end of [`Self::audible`] is.
+    fn is_audible(&self, lane: usize) -> bool {
+        self.audible.get(lane).copied().unwrap_or(true)
+    }
+}
+
 /// Lays `overview` out on a page.
 ///
 /// The width of a beat is at least what makes the shortest step
@@ -458,7 +482,8 @@ pub fn layout(overview: &Overview, options: &LayoutOptions) -> Sheet {
     builder.place(total_beats);
 
     // Within a line the lowest layer comes first, and shapes of one layer stay in the order found.
-    let mut placed = builder.placed;
+    // The shapes are taken out of the builder, which is still asked where each line is.
+    let mut placed = std::mem::take(&mut builder.placed);
     placed.sort_by_key(|(line, layer, _)| (*line, *layer));
     let mut placed = placed.into_iter().peekable();
     let mut shapes = Vec::new();
@@ -468,7 +493,7 @@ pub fn layout(overview: &Overview, options: &LayoutOptions) -> Sheet {
         while let Some((_, _, shape)) = placed.next_if(|(line, _, _)| *line == number) {
             shapes.push(shape);
         }
-        let top = line_top(options, line_height, number);
+        let top = builder.line_top(number);
         lines.push(Line {
             first_beat: to_u64(number) * beats_per_line,
             top,
@@ -505,11 +530,6 @@ fn safe(value: f32, fallback: f32, most: f32) -> f32 {
     } else {
         value.clamp(0.0, most)
     }
-}
-
-/// The top of line number `line`.
-fn line_top(options: &Safe<'_>, line_height: f32, line: usize) -> f32 {
-    MARGIN + options.header_height + to_f32(line) * (line_height + LINE_GAP)
 }
 
 /// Which layer of a line a shape goes in: the line rule and beat lines, the
@@ -554,11 +574,14 @@ impl Builder<'_> {
         self.left + narrow(into) * self.beat_width
     }
 
+    /// The top of line number `line`.
+    fn line_top(&self, line: usize) -> f32 {
+        MARGIN + self.options.header_height + to_f32(line) * (self.line_height + LINE_GAP)
+    }
+
     /// The top of `lane` in `line`.
     fn lane_top(&self, number: usize, lane: usize) -> f32 {
-        line_top(self.options, self.line_height, number)
-            + RULER_HEIGHT
-            + to_f32(lane) * (LANE_HEIGHT + LANE_GAP)
+        self.line_top(number) + RULER_HEIGHT + to_f32(lane) * (LANE_HEIGHT + LANE_GAP)
     }
 
     /// Adds a shape to a layer of `line`.
@@ -570,9 +593,8 @@ impl Builder<'_> {
     /// looked at once, however many lines there are.
     fn place(&mut self, total_beats: u64) {
         let cycle = self.overview.cycle();
-        let ruler = RULER_HEIGHT;
         for line in 0..self.line_count {
-            let top = line_top(self.options, self.line_height, line);
+            let top = self.line_top(line);
             if line > 0 {
                 let end = self.line_start(line + 1).min(cycle);
                 let rect = Rect {
@@ -596,20 +618,20 @@ impl Builder<'_> {
         }
         for beat in 0..total_beats {
             let line = self.line_of(Beats::from_integer(beat));
-            let top = line_top(self.options, self.line_height, line);
+            let top = self.line_top(line);
             let x = self.x(line, Beats::from_integer(beat));
             let rect = Rect {
                 x,
-                y: top + ruler,
+                y: top + RULER_HEIGHT,
                 width: 0.0,
-                height: self.line_height - ruler,
+                height: self.line_height - RULER_HEIGHT,
             };
             self.add(line, Layer::Grid, Role::BeatLine, rect);
             let rect = Rect {
                 x: x + BEAT_NUMBER_INDENT,
                 y: top,
                 width: BEAT_NUMBER_WIDTH,
-                height: ruler,
+                height: RULER_HEIGHT,
             };
             self.add(line, Layer::Text, Role::BeatNumber { beat: beat + 1 }, rect);
         }
@@ -621,39 +643,28 @@ impl Builder<'_> {
         for meeting in self.overview.meetings() {
             let line = self.line_of(meeting.time);
             let boxes = self.boxes_meeting(meeting, line);
-            let left = boxes
-                .iter()
-                .map(|(_, rect)| rect.x)
-                .fold(f32::MAX, f32::min);
-            let top = boxes
-                .iter()
-                .map(|(_, rect)| rect.y)
-                .fold(f32::MAX, f32::min);
-            let bottom = boxes
-                .iter()
-                .map(|(_, rect)| rect.bottom())
-                .fold(0.0, f32::max);
-            let narrow = boxes
-                .iter()
-                .map(|(_, rect)| rect.width)
-                .fold(f32::MAX, f32::min);
+            // From the leftmost and topmost box to the lowest, as wide as the narrowest.
+            let (mut left, mut top, mut bottom, mut narrow) =
+                (f32::MAX, f32::MAX, 0.0_f32, f32::MAX);
+            for (_, rect) in &boxes {
+                left = left.min(rect.x);
+                top = top.min(rect.y);
+                bottom = bottom.max(rect.bottom());
+                narrow = narrow.min(rect.width);
+            }
             let band = Rect {
-                x: left - BAND_PAD,
-                y: top - BAND_PAD,
-                width: narrow + 2.0 * BAND_PAD,
-                height: bottom - top + 2.0 * BAND_PAD,
-            };
+                x: left,
+                y: top,
+                width: narrow,
+                height: bottom - top,
+            }
+            .grown(BAND_PAD);
             let role = Role::Meeting {
                 lanes: meeting.lanes.clone(),
             };
             self.add(line, Layer::Band, role, band);
             for (lane, rect) in boxes {
-                let ring = Rect {
-                    x: rect.x - RING_PAD,
-                    y: rect.y - RING_PAD,
-                    width: rect.width + 2.0 * RING_PAD,
-                    height: rect.height + 2.0 * RING_PAD,
-                };
+                let ring = rect.grown(RING_PAD);
                 self.add(line, Layer::Marks, Role::MeetingRing { lane }, ring);
             }
         }
@@ -661,9 +672,9 @@ impl Builder<'_> {
         let last = self.line_count.saturating_sub(1);
         let rect = Rect {
             x: self.x(last, cycle),
-            y: line_top(self.options, self.line_height, last) + ruler,
+            y: self.line_top(last) + RULER_HEIGHT,
             width: 0.0,
-            height: self.line_height - ruler,
+            height: self.line_height - RULER_HEIGHT,
         };
         self.add(last, Layer::Marks, Role::CycleEnd, rect);
     }
@@ -878,18 +889,15 @@ fn write_step<W: Write>(
         .lanes
         .get(lane % style.lanes.len().max(1))
         .unwrap_or(&style.text);
-    let tail = if continued { look::TAIL_STRENGTH } else { 1.0 };
-    let opacity = number(look::step_opacity(kind) * tail * heard(style, lane));
-    if continued {
-        // A tail is a plain bar: no corners, so it cannot pass for a stroke.
-        writeln!(
-            w,
-            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="0" fill="{}" fill-opacity="{opacity}"/>"#,
-            number(rect.width),
-            number(rect.height),
-            colour.hex(),
-        )
-    } else if runs_on {
+    // A tail is a plain bar: fainter, and with no corners, so it cannot pass for a stroke.
+    let (tail, radius) = if continued {
+        (look::TAIL_STRENGTH, 0.0)
+    } else {
+        (1.0, look::STEP_RADIUS)
+    };
+    let heard = look::lane_strength(style.is_audible(lane));
+    let opacity = number(look::step_opacity(kind) * tail * heard);
+    if runs_on && !continued {
         // Rounded at the left, square where it runs on to the next line.
         let round = look::STEP_RADIUS.min(rect.width / 2.0);
         let right = number(rect.right());
@@ -911,24 +919,15 @@ fn write_step<W: Write>(
             r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="{}" fill="{}" fill-opacity="{opacity}"/>"#,
             number(rect.width),
             number(rect.height),
-            number(look::STEP_RADIUS),
+            number(radius),
             colour.hex(),
         )
     }
 }
 
-/// How much of its strength `lane` is drawn with: 1 when it is heard.
-fn heard(style: &SheetStyle, lane: usize) -> f32 {
-    if style.audible.get(lane).copied().unwrap_or(true) {
-        1.0
-    } else {
-        look::INAUDIBLE_STRENGTH
-    }
-}
-
 /// ` name="strength"` for a lane that is not heard, and nothing for one that is.
 fn dimmed_attribute(style: &SheetStyle, lane: usize, name: &str) -> String {
-    if style.audible.get(lane).copied().unwrap_or(true) {
+    if style.is_audible(lane) {
         String::new()
     } else {
         format!(r#" {name}="{}""#, number(look::INAUDIBLE_STRENGTH))
