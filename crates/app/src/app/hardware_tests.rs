@@ -2,6 +2,9 @@
 //! `cargo test` skips them, and this file is left out of the coverage
 //! measurement (see `COVERAGE.md`).
 
+use std::path::PathBuf;
+use std::time::Instant;
+
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
@@ -12,6 +15,7 @@ use syzygy_engine::Tempo;
 
 use super::DrumApp;
 use crate::fake::{self, FakeHost};
+use crate::host::{AudioOutput, FileRequest, Host};
 use crate::{NativeHost, theme, ui};
 
 /// A playback position with every track at `beats`.
@@ -19,11 +23,34 @@ fn steady(beats: f64) -> Position {
     Position::steady(beats)
 }
 
-/// The real machine, as far as these tests need it.
-fn native() -> NativeHost {
-    NativeHost {
-        ctx: egui::Context::default(),
+/// The real machine, as far as these tests need it: its sound output, but
+/// not the copy of an unsaved pattern the user of this machine may have, which
+/// would put a question in front of the window and must not be touched.
+struct RealSound(NativeHost);
+
+impl Host for RealSound {
+    fn open_audio(&mut self, tempo: Tempo) -> Result<Box<dyn AudioOutput>, String> {
+        self.0.open_audio(tempo)
     }
+    fn pick_file(&mut self, request: FileRequest) -> Option<PathBuf> {
+        self.0.pick_file(request)
+    }
+    fn now(&self) -> Instant {
+        self.0.now()
+    }
+    fn recovery_file(&self) -> Option<PathBuf> {
+        None
+    }
+    fn spawn(&mut self, job: Box<dyn FnOnce() + Send>) {
+        self.0.spawn(job);
+    }
+}
+
+/// The real machine, as far as these tests need it.
+fn native() -> RealSound {
+    RealSound(NativeHost {
+        ctx: egui::Context::default(),
+    })
 }
 
 /// An app without sound output, for the pictures.
