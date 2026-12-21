@@ -5,7 +5,9 @@
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use syzygy::model::{EqChoice, Model, Position, StepChoice, StripChoice, realignment_text};
+use syzygy::model::{
+    EqChoice, Model, OverviewCache, Position, StepChoice, StripChoice, realignment_text,
+};
 use syzygy_engine::Tempo;
 
 use super::DrumApp;
@@ -153,7 +155,7 @@ fn snapshot_playing(theme: egui::Theme, name: &str) {
         .with_theme(theme)
         .wgpu()
         .build_ui_state(
-            |ui, model: &mut Model| {
+            |ui, (model, overview): &mut (Model, OverviewCache)| {
                 theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
                 let mut bpm = model.bpm;
                 let realignment = realignment_text(&model.pattern());
@@ -167,9 +169,12 @@ fn snapshot_playing(theme: egui::Theme, name: &str) {
                     can_redo: false,
                 };
                 ui::top_bar(ui, &mut bpm, &mut model.master, Some(1.3), info);
-                ui::track_list(ui, model, Some(steady(1.3)));
+                ui::track_list(ui, model, Some(steady(1.3)), overview);
             },
-            Model::default(),
+            (
+                Model::default(),
+                OverviewCache::new(&Model::default().pattern(), false),
+            ),
         );
     theme::install(&harness.ctx);
     harness.run();
@@ -258,4 +263,60 @@ fn snapshot_of_a_narrow_ui_with_a_long_realignment_text() {
 fn snapshot_of_a_wide_ui() {
     let size = egui::vec2(1400.0, 640.0);
     snapshot_of(busy_app(), egui::Theme::Dark, size, "wide_ui");
+}
+
+/// A tall window with the overview at the bottom of it; see [`snapshot_of_the_default_ui`].
+fn snapshot_of_the_overview_of(app: DrumApp, name: &str) {
+    snapshot_of(app, egui::Theme::Dark, egui::vec2(1000.0, 960.0), name);
+}
+
+/// Three limbs of 4, 3 and 5 sixteenths: where they hit together and where
+/// the cells start over, in the overview.
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_the_overview_of_four_three_and_five() {
+    let mut app = silent();
+    app.model.remove_row(3);
+    for (row, notation) in ["X...", "X..", "X.xx."].into_iter().enumerate() {
+        app.model.set_notation(row, notation);
+    }
+    snapshot_of_the_overview_of(app, "overview_four_three_five");
+}
+
+/// Sixteenths against triplets: steps of different widths in one picture.
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_the_overview_of_sixteenths_against_triplets() {
+    let mut app = silent();
+    app.model.remove_row(3);
+    for (row, notation) in ["X.xx", "X.x", "Xg.x."].into_iter().enumerate() {
+        app.model.set_notation(row, notation);
+    }
+    if let Some(row) = app.model.rows.get_mut(1) {
+        row.step = StepChoice::EighthTriplet;
+    }
+    if let Some(row) = app.model.rows.get_mut(2) {
+        row.step = StepChoice::Eighth;
+    }
+    snapshot_of_the_overview_of(app, "overview_mixed_steps");
+}
+
+/// A track with its own tempo: the overview is not drawn and says why.
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_the_overview_hidden_by_an_own_tempo() {
+    let mut app = silent();
+    app.model.set_own_bpm(1, Some(Tempo::clamped(133)));
+    snapshot_of_the_overview_of(app, "overview_own_tempo");
+}
+
+/// A pattern that takes too many steps to draw: the overview says so.
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_the_overview_of_a_pattern_that_is_too_long() {
+    let mut app = silent();
+    for (row, length) in [32, 31, 29, 27].into_iter().enumerate() {
+        app.model.set_length(row, length);
+    }
+    snapshot_of_the_overview_of(app, "overview_too_long");
 }
