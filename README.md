@@ -132,7 +132,7 @@ confirmed with Return.
 - **Play / Stop**: the button or the space bar (not while typing in a text
   field).
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
-  Export MIDI (⌘E), Export WAV (⇧⌘E) and Quit (⌘Q); Edit has Undo (⌘Z) and
+  Export MIDI (⌘E), Export WAV (⇧⌘E), Export Overview and Quit (⌘Q); Edit has Undo (⌘Z) and
   Redo (⇧⌘Z); Window and Help are the usual ones, and Help links to the
   project page. The buttons under the transport do the same.
 - **Undo and redo**: the Undo and Redo buttons, the Edit menu and ⌘Z / ⇧⌘Z
@@ -169,6 +169,23 @@ confirmed with Return.
   track gives up its own sounds before a long cymbal is cut.
 - **Realignment**: the top bar shows after how many beats every track is back
   at its first step together.
+- **Overview**: the panel below the tracks lays the pattern out over one whole
+  cycle, until every track is back at its first step. Each track is a lane
+  of boxes as wide as the steps last, so a triplet step is wider than a
+  sixteenth. A thin divider marks every place where a track's cell starts
+  over, a white bar joins the lanes that have a stroke at exactly the same
+  time (decided on exact fractions of a beat, never on pixels), and a blue
+  line marks the end of the cycle, where everything realigns. A ruler counts
+  the beats, and long cycles wrap into lines that each start on a beat. A step
+  that crosses the end of a line is cut there. While playing, a playhead moves
+  across it, in step with what you hear. Tracks that are muted or not soloed
+  are dimmed. Click its heading to fold it away. "Export overview…" writes the
+  same picture as an SVG file, with the file name as its title and the tempo
+  and cycle length under it. Limits: the overview is not shown while any
+  track has its own tempo (the tracks then do not share one beat), nor when
+  one cycle holds more than 20,000 steps; the panel says which. The playhead
+  jumps whenever any track moves on to its next step, rather than gliding,
+  so that a window standing still stays idle. The file is a picture, not sheet music.
 - **Open / Save / Save as**: patterns are stored as readable JSON. Save
   writes to the file the pattern came from or was last saved to, and asks for a
   name the first time. The window title shows the file name and "(edited)"
@@ -200,7 +217,7 @@ A Cargo workspace of four crates. Dependencies point one way only.
 | Crate | Path | Role |
 |---|---|---|
 | `syzygy` | `crates/app` | Desktop GUI |
-| `syzygy-export` | `crates/export` | MIDI and WAV file contents |
+| `syzygy-export` | `crates/export` | MIDI and WAV file contents, and the overview as a picture (SVG) |
 | `syzygy-audio` | `crates/audio` | Real-time playback |
 | `syzygy-engine` | `crates/engine` | Pattern logic, no audio and no UI |
 
@@ -265,8 +282,8 @@ Production code is held at 100% line and function coverage, checked in CI.
 [COVERAGE.md](COVERAGE.md) has the command and the few files left out because
 they need a real audio device, window, file dialog or menu bar.
 
-Twelve tests are ignored by default because they need real hardware. Two use
-the real audio output and ten render the screenshots in
+Sixteen tests are ignored by default because they need real hardware. Two use
+the real audio output and fourteen render the screenshots in
 `crates/app/tests/snapshots`:
 
 ```bash

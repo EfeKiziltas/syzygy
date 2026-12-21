@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy::model::{MAX_CELL_LEN, OverviewState, SoundChoice, StepChoice};
 use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::{Instrument, Tempo};
@@ -684,6 +684,12 @@ fn a_track_with_its_own_tempo_hides_the_overview_and_the_export_says_why() {
     let harness = tall(app);
     harness.get_by_label_contains("Overview hidden: a track has its own tempo");
     assert!(meeting_marks(&harness).is_empty());
+    assert!(
+        harness
+            .get_by_label("Export overview…")
+            .accesskit_node()
+            .is_disabled()
+    );
 }
 
 #[test]

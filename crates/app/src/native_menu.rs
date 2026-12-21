@@ -80,6 +80,7 @@ pub fn install(ctx: &egui::Context) -> Result<Receiver<MenuAction>> {
                 MenuAction::ExportWav,
                 Some((command_shift, Code::KeyE)),
             ),
+            &item("Export Overview…", MenuAction::ExportOverview, None),
         ],
     )?;
     // Only Undo and Redo, no Cut, Copy, Paste or Select All: those keys reach the

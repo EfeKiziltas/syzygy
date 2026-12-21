@@ -97,6 +97,8 @@ pub enum FileRequest {
     ExportMidi,
     /// Where to write the WAV export.
     ExportWav,
+    /// Where to write the overview, an SVG file.
+    ExportOverview,
     /// A WAV file to use as a track's sound.
     LoadSound,
 }

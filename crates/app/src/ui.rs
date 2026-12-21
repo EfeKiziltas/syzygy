@@ -84,6 +84,18 @@ pub struct Status {
     pub is_error: bool,
 }
 
+/// Which of the export buttons can be pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exports {
+    /// A file is being exported, so none of them can.
+    Busy,
+    /// MIDI and WAV can. The overview can only while it is shown.
+    Ready {
+        /// The overview is shown.
+        overview_shown: bool,
+    },
+}
+
 /// What the top bar shows besides the controls.
 #[derive(Debug, Clone, Copy)]
 pub struct TopBarInfo<'a> {
@@ -95,8 +107,8 @@ pub struct TopBarInfo<'a> {
     pub audio_notice: Option<&'a str>,
     /// The result of the last file action.
     pub status: Option<&'a Status>,
-    /// A file is being exported, so the export buttons are off.
-    pub exporting: bool,
+    /// Which of the export buttons can be pressed.
+    pub exports: Exports,
     /// There is a change to undo.
     pub can_undo: bool,
     /// There is an undone change to redo.
@@ -228,13 +240,20 @@ fn tempo_control(ui: &mut egui::Ui, tempo: &mut Tempo) -> egui::Response {
 /// The file buttons, in reading order, then Undo and Redo. The exports wait
 /// while one is running, and Undo and Redo while there is nothing to do.
 fn file_buttons(ui: &mut egui::Ui, info: TopBarInfo<'_>) -> Option<MenuAction> {
-    let exporting = info.exporting;
+    let idle = !matches!(info.exports, Exports::Busy);
+    let overview = matches!(
+        info.exports,
+        Exports::Ready {
+            overview_shown: true
+        }
+    );
     let buttons = [
         ("Open…", MenuAction::Open, true),
         ("Save", MenuAction::Save, true),
         ("Save as…", MenuAction::SaveAs, true),
-        ("Export MIDI…", MenuAction::ExportMidi, !exporting),
-        ("Export WAV…", MenuAction::ExportWav, !exporting),
+        ("Export MIDI…", MenuAction::ExportMidi, idle),
+        ("Export WAV…", MenuAction::ExportWav, idle),
+        ("Export overview…", MenuAction::ExportOverview, overview),
         ("Undo", MenuAction::Undo, info.can_undo),
         ("Redo", MenuAction::Redo, info.can_redo),
     ];
