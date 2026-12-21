@@ -20,9 +20,13 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# Every job has a time limit, many times what it takes with a warm cache
+# (about 2 minutes), so a job that hangs is stopped and one that builds
+# everything afresh is not.
 jobs:
   check:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,6 +47,7 @@ jobs:
   # (rust-version in Cargo.toml). Keep MSRV below in step with it.
   msrv:
     runs-on: macos-latest
+    timeout-minutes: 30
     env:
       MSRV: "1.100"
       # Overrides rust-toolchain.toml, which asks for stable.
@@ -70,6 +75,7 @@ jobs:
 
   coverage:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,6 +97,7 @@ jobs:
 
   audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
