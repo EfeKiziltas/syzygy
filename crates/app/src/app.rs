@@ -22,7 +22,7 @@ use crate::ui::{self, Status, TopBarInfo};
 use syzygy::files::{display_name, write_atomically_with};
 use syzygy::history::{Gesture, History};
 use syzygy::model::{
-    Model, Position, SoundChoice, StripChoice, latency_text, mixed_number,
+    Model, OverviewCache, Position, SoundChoice, StripChoice, latency_text, mixed_number,
     realignment_after_play_text, realignment_text, seconds_until_visible_change, unit,
 };
 use syzygy::sound_library::SoundLibrary;
@@ -257,6 +257,8 @@ pub struct DrumApp {
     title: String,
     /// Where the result of an export that is running arrives.
     export: Option<Receiver<ExportResult>>,
+    /// The overview of the pattern, built again only when the pattern changes.
+    overview: OverviewCache,
 }
 
 impl DrumApp {
@@ -275,6 +277,7 @@ impl DrumApp {
         Self {
             saved: model.clone(),
             history: History::new(&model),
+            overview: OverviewCache::new(&model.pattern(), false),
             model,
             file: None,
             host,
@@ -333,6 +336,8 @@ impl DrumApp {
         let mut requests = self.early_requests(&ctx);
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ctx.content_rect());
         let before = Snapshot::of(&self.model);
+        self.overview
+            .refresh(&before.layout.pattern, before.layout.has_own_tempo());
 
         // A lost output still says "playing", so it is ignored until replaced.
         let lost = self.output_lost();
@@ -362,12 +367,7 @@ impl DrumApp {
             && !ctx.egui_wants_keyboard_input()
             && self.confirm.is_none()
             && self.recovered.is_none();
-        let realignment =
-            if self.alignment == Alignment::LostUntilPlay && before.layout.has_own_tempo() {
-                realignment_after_play_text(&before.layout.pattern)
-            } else {
-                realignment_text(&before.layout.pattern)
-            };
+        let realignment = self.realignment(&before.layout);
         let notice = self.audio_notice();
         let top_bar = ui::top_bar(
             ui,
@@ -384,7 +384,12 @@ impl DrumApp {
                 can_redo: self.history.can_redo(),
             },
         );
-        let wants_file = ui::track_list(ui, &mut self.model, position.filter(|_| playing));
+        let wants_file = ui::track_list(
+            ui,
+            &mut self.model,
+            position.filter(|_| playing),
+            &mut self.overview,
+        );
 
         // The buttons, the keys and the menu bar all end up in `perform`.
         if top_bar.play_clicked || space_pressed {
@@ -408,7 +413,10 @@ impl DrumApp {
         {
             self.settle_offer(offer);
         }
-        self.note_changes(&before, playing);
+        if self.note_changes(&before, playing) {
+            // The overview was drawn from the pattern as it was; draw it once more from the new one.
+            ctx.request_repaint();
+        }
         self.history
             .observe(&self.model, gesture_of(&ctx), self.host.now());
         self.send_changes();
@@ -427,17 +435,29 @@ impl DrumApp {
         self.schedule_repaint(&ctx, now, activity);
     }
 
+    /// How the pattern of `layout` lines up again, in words, for the top bar.
+    fn realignment(&self, layout: &Layout) -> String {
+        if self.alignment == Alignment::LostUntilPlay && layout.has_own_tempo() {
+            realignment_after_play_text(&layout.pattern)
+        } else {
+            realignment_text(&layout.pattern)
+        }
+    }
+
     /// Marks what the audio thread has not been given yet, after the frame
     /// changed the model from `before`; `playing` says whether it was playing.
-    fn note_changes(&mut self, before: &Snapshot, playing: bool) {
+    /// Returns whether the pattern itself changed.
+    fn note_changes(&mut self, before: &Snapshot, playing: bool) -> bool {
         let now = Snapshot::of(&self.model);
         if playing && before.layout.shifts_alignment(&now.layout) {
             self.alignment = Alignment::LostUntilPlay;
         }
-        self.arrangement_dirty |= now.layout != before.layout || now.sounds != before.sounds;
+        let pattern_changed = now.layout != before.layout;
+        self.arrangement_dirty |= pattern_changed || now.sounds != before.sounds;
         self.tempo_dirty |= now.bpm != before.bpm;
         self.master_dirty |= now.master != before.master;
         self.mark_changed_strips(&before.strips);
+        pattern_changed
     }
 
     /// What the keyboard and the menu bar asked for since the last frame.

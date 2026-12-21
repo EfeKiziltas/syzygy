@@ -9,12 +9,13 @@ use eframe::egui::{
 };
 use syzygy_audio::{MAX_TRACKS, VARIANTS, variant_name};
 use syzygy_engine::{Instrument, Step, StepDuration, Tempo};
+use syzygy_export::{Role as Mark, Sheet};
 
 use crate::menu::MenuAction;
 use crate::theme;
 use syzygy::model::{
-    BPM_RANGE, EqChoice, MAX_CELL_LEN, Model, Position, SoundChoice, StepChoice, StripChoice,
-    TUPLET_RANGE, TrackRow, playhead_step, step_beats,
+    BPM_RANGE, EqChoice, MAX_CELL_LEN, Model, OverviewCache, OverviewState, Position, SoundChoice,
+    StepChoice, StripChoice, TUPLET_RANGE, TrackRow, playhead_step, step_beats,
 };
 
 /// Width of one beat on screen. Step squares are sized from this, so tracks line up in time.
@@ -387,7 +388,7 @@ fn channel_strip(
     }
 }
 
-/// Draws one row per track plus the "Add track" button.
+/// Draws one row per track, the "Add track" button and the overview.
 ///
 /// `position` is the playback position in beats while playing, `None` otherwise.
 /// Returns the index of the row whose "Load WAV…" entry was chosen, if any, so
@@ -396,6 +397,7 @@ pub fn track_list(
     ui: &mut egui::Ui,
     model: &mut Model,
     position: Option<Position>,
+    overview: &mut OverviewCache,
 ) -> Option<usize> {
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
@@ -429,12 +431,140 @@ pub fn track_list(
                     if add {
                         model.add_row();
                     }
+                    overview_panel(ui, overview, model, position.map(|position| position.beats));
                     ui.add_space(theme::GRID);
                     wants_file
                 })
                 .inner
         })
         .inner
+}
+
+/// Draws the overview below the rows, or says why there is none.
+///
+/// The picture is painted from the [`Sheet`] that the SVG file is written
+/// from, only moved to where the panel is. A screen reader cannot see it, so
+/// the heading of the panel says in words what it shows. `beat` is the
+/// playback position in master beats while playing.
+fn overview_panel(ui: &mut egui::Ui, cache: &mut OverviewCache, model: &Model, beat: Option<f64>) {
+    let theme = theme::theme_of(ui);
+    let summary = cache.state().summary();
+    glass_card(ui, theme, |ui| {
+        if matches!(cache.state(), OverviewState::Shown(_)) {
+            // The picture has its own lines; an indent line beside it would be one too many.
+            ui.visuals_mut().indent_has_left_vline = false;
+            egui::CollapsingHeader::new(RichText::new(summary).strong())
+                .id_salt("overview")
+                .default_open(true)
+                .show(ui, |ui| {
+                    let width = ui.available_width();
+                    // The panel only gets here when there is an overview, and so a sheet.
+                    cache
+                        .sheet(width)
+                        .into_iter()
+                        .for_each(|sheet| paint_overview(ui, sheet, model, beat));
+                });
+        } else {
+            ui.label(RichText::new(summary).small().weak());
+        }
+    });
+}
+
+/// Paints `sheet` where the next free space is. Only the lines in view are painted.
+fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<f64>) {
+    let theme = theme::theme_of(ui);
+    let colours = theme::palette(theme);
+    let (area, _) = ui.allocate_exact_size(egui::vec2(sheet.width, sheet.height), Sense::hover());
+    let painter = ui.painter();
+    let visible = ui.clip_rect();
+    let origin = area.min;
+    let place = |rect: syzygy_export::Rect| {
+        Rect::from_min_size(
+            origin + egui::vec2(rect.x, rect.y),
+            egui::vec2(rect.width, rect.height),
+        )
+    };
+    // How strongly a lane is drawn: a track that is not heard is dimmed.
+    let strength = |lane: usize| {
+        if model.is_audible(lane) {
+            1.0
+        } else {
+            theme::INAUDIBLE_STRENGTH
+        }
+    };
+    let instrument = |lane: usize| {
+        model
+            .rows
+            .get(lane)
+            .map_or(Instrument::Kick, |row| row.instrument)
+    };
+    for (number, line) in sheet.lines.iter().enumerate() {
+        if origin.y + line.bottom < visible.top() || origin.y + line.top > visible.bottom() {
+            continue;
+        }
+        for shape in sheet.line_shapes(number) {
+            let rect = place(shape.rect);
+            match &shape.role {
+                Mark::LineRule => {
+                    let stroke = Stroke::new(1.0, colours.text_muted.gamma_multiply(0.3));
+                    painter.hline(rect.x_range(), rect.top(), stroke);
+                }
+                Mark::BeatLine => {
+                    let stroke = Stroke::new(1.0, colours.text_muted.gamma_multiply(0.3));
+                    painter.vline(rect.left(), rect.y_range(), stroke);
+                }
+                Mark::Step { lane, kind, .. } => {
+                    let look = theme::step_look(theme, instrument(*lane), *kind);
+                    let fade = strength(*lane);
+                    painter.rect_filled(rect, 3.0, look.fill.gamma_multiply(fade));
+                    painter.rect_stroke(
+                        rect,
+                        3.0,
+                        Stroke::new(look.outline.width, look.outline.color.gamma_multiply(fade)),
+                        StrokeKind::Inside,
+                    );
+                }
+                Mark::Restart { .. } => {
+                    painter.vline(rect.left(), rect.y_range(), Stroke::new(1.0, colours.text));
+                }
+                Mark::Meeting { .. } => {
+                    let stroke = Stroke::new(3.0, theme::meeting_mark(theme));
+                    painter.vline(rect.left(), rect.y_range(), stroke);
+                }
+                Mark::CycleEnd => {
+                    painter.vline(
+                        rect.left(),
+                        rect.y_range(),
+                        Stroke::new(2.0, colours.accent),
+                    );
+                }
+                Mark::LaneLabel { lane, text } => {
+                    let colour = colours.text.gamma_multiply(strength(*lane));
+                    painter.text(
+                        rect.left_center(),
+                        Align2::LEFT_CENTER,
+                        text,
+                        FontId::proportional(11.0),
+                        colour,
+                    );
+                }
+                Mark::BeatNumber { beat } => {
+                    painter.text(
+                        rect.left_center(),
+                        Align2::LEFT_CENTER,
+                        beat,
+                        FontId::proportional(10.0),
+                        colours.text_muted,
+                    );
+                }
+            }
+        }
+    }
+    if let Some(head) = beat.and_then(|beat| sheet.playhead(beat)) {
+        let x = origin.x + head.x;
+        let span = origin.y + head.top..=origin.y + head.bottom;
+        painter.vline(x, span, theme::playhead_ring(theme));
+    }
 }
 
 /// Hands a row edit to the model.

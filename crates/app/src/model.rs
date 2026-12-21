@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use crate::files::display_name;
 use syzygy_audio::{EqSettings, MAX_TRACKS, StripSettings, VARIANTS, variant_name};
-use syzygy_engine::{Beats, Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
+use syzygy_engine::{
+    Beats, Cell, Instrument, Overview, OverviewError, Pattern, Step, StepDuration, Tempo, Track,
+};
+use syzygy_export::{LayoutOptions, Sheet, layout};
 
 /// The longest cell a track can have when it is resized with the buttons.
 pub const MAX_CELL_LEN: usize = 32;
@@ -622,6 +625,176 @@ fn realignment(pattern: &Pattern, after_play: bool) -> String {
         unit(cycle, "beat"),
         unit(cycle / Beats::from_integer(4), "bar"),
     )
+}
+
+/// What the Overview panel shows for a pattern, and if it shows nothing, why.
+///
+/// The overview needs every track to follow one beat, so it is only drawn
+/// when no track has its own tempo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverviewState {
+    /// The pattern, unrolled over one cycle.
+    Shown(Overview),
+    /// A track has its own tempo, so the tracks do not share one beat.
+    OwnTempo,
+    /// The cycle holds too many steps to draw in full.
+    TooLong,
+    /// There are no tracks.
+    Empty,
+}
+
+impl OverviewState {
+    /// What to show for `model`.
+    #[must_use]
+    pub fn of(model: &Model) -> Self {
+        Self::new(
+            &model.pattern(),
+            model.rows.iter().any(|row| row.own_bpm.is_some()),
+        )
+    }
+
+    /// What to show for `pattern`, whose tracks have an own tempo or not.
+    #[must_use]
+    pub fn new(pattern: &Pattern, has_own_tempo: bool) -> Self {
+        if has_own_tempo {
+            return Self::OwnTempo;
+        }
+        match Overview::new(pattern) {
+            Ok(overview) => Self::Shown(overview),
+            Err(OverviewError::Empty) => Self::Empty,
+            Err(OverviewError::TooLong) => Self::TooLong,
+        }
+    }
+
+    /// The overview, if it is shown.
+    #[must_use]
+    pub const fn overview(&self) -> Option<&Overview> {
+        match self {
+            Self::Shown(overview) => Some(overview),
+            Self::OwnTempo | Self::TooLong | Self::Empty => None,
+        }
+    }
+
+    /// Why the overview is not shown, or `None` while it is.
+    #[must_use]
+    pub const fn reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Shown(_) => None,
+            Self::OwnTempo => {
+                Some("a track has its own tempo, so the tracks do not share one beat")
+            }
+            Self::TooLong => Some("the pattern takes too many steps to realign to draw in full"),
+            Self::Empty => Some("there are no tracks"),
+        }
+    }
+
+    /// One sentence for the panel: what the overview holds, or why it is not
+    /// shown. It is also what a screen reader reads, since the picture is not.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        match (self, self.reason()) {
+            (Self::Shown(overview), _) => {
+                let tracks = overview.lanes.len();
+                let meetings = overview.meetings.len();
+                let meet = match meetings {
+                    0 => "limbs never meet".to_owned(),
+                    1 => "limbs meet once".to_owned(),
+                    many => format!("limbs meet {many} times"),
+                };
+                format!(
+                    "Overview: {} {}, {tracks} {}, {meet}",
+                    mixed_number(overview.cycle),
+                    unit(overview.cycle, "beat"),
+                    if tracks == 1 { "track" } else { "tracks" },
+                )
+            }
+            (Self::Empty, _) => "Overview: add a track to see it".to_owned(),
+            (_, reason) => format!("Overview hidden: {}", reason.unwrap_or_default()),
+        }
+    }
+}
+
+/// The room for the track names at the left of every line of the overview.
+const OVERVIEW_LABEL_WIDTH: f32 = 76.0;
+
+/// The overview laid out on a page `width` units wide, with `header_height`
+/// units free above it for a title. Each lane is named by its track number and
+/// instrument.
+#[must_use]
+pub fn overview_sheet(overview: &Overview, width: f32, header_height: f32) -> Sheet {
+    let labels = overview
+        .lanes
+        .iter()
+        .enumerate()
+        .map(|(index, lane)| format!("{} {}", index + 1, lane.instrument.name()))
+        .collect();
+    layout(
+        overview,
+        &LayoutOptions {
+            width,
+            label_width: OVERVIEW_LABEL_WIDTH,
+            header_height,
+            labels,
+        },
+    )
+}
+
+/// The overview for the window, built when the pattern changes and not on every frame.
+///
+/// It remembers the pattern it was built for, and the sheet it laid out for the
+/// last width, so neither is worked out again until something they depend on changes.
+#[derive(Debug, Clone)]
+pub struct OverviewCache {
+    pattern: Pattern,
+    own_tempo: bool,
+    state: OverviewState,
+    /// The width the sheet was laid out for, and the sheet.
+    sheet: Option<(f32, Sheet)>,
+}
+
+impl OverviewCache {
+    /// Builds the overview of `pattern`; see [`OverviewState::new`].
+    #[must_use]
+    pub fn new(pattern: &Pattern, has_own_tempo: bool) -> Self {
+        Self {
+            pattern: pattern.clone(),
+            own_tempo: has_own_tempo,
+            state: OverviewState::new(pattern, has_own_tempo),
+            sheet: None,
+        }
+    }
+
+    /// Builds the overview again if `pattern` or `has_own_tempo` is not what
+    /// it was built for. Returns whether it did.
+    pub fn refresh(&mut self, pattern: &Pattern, has_own_tempo: bool) -> bool {
+        let changed = self.pattern != *pattern || self.own_tempo != has_own_tempo;
+        if changed {
+            *self = Self::new(pattern, has_own_tempo);
+        }
+        changed
+    }
+
+    /// What the panel shows.
+    #[must_use]
+    pub const fn state(&self) -> &OverviewState {
+        &self.state
+    }
+
+    /// The sheet for a panel `width` units wide, if the overview is shown.
+    ///
+    /// Laid out again only when `width` is a unit or more away from the width
+    /// of the sheet kept.
+    pub fn sheet(&mut self, width: f32) -> Option<&Sheet> {
+        let overview = self.state.overview()?;
+        let stale = self
+            .sheet
+            .as_ref()
+            .is_none_or(|(kept, _)| (kept - width).abs() >= 1.0);
+        if stale {
+            self.sheet = Some((width, overview_sheet(overview, width, 0.0)));
+        }
+        self.sheet.as_ref().map(|(_, sheet)| sheet)
+    }
 }
 
 /// `noun`, pluralised unless `amount` is one or less.
@@ -1764,6 +1937,136 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_default_pattern_has_an_overview_with_a_summary() {
+        let state = OverviewState::of(&Model::default());
+        assert_eq!(
+            state.overview().map(|overview| overview.cycle),
+            Some(Beats::from_integer(30))
+        );
+        assert_eq!(
+            state.summary(),
+            "Overview: 30 beats, 4 tracks, limbs meet 44 times"
+        );
+    }
+
+    #[test]
+    fn the_summary_counts_meetings_and_tracks_in_the_singular() {
+        let mut model = Model::default();
+        for _ in 0..3 {
+            model.remove_row(0);
+        }
+        // One track that never meets another: a quarter of a beat.
+        model.set_notation(0, "X");
+        assert_eq!(
+            OverviewState::of(&model).summary(),
+            "Overview: ¼ beat, 1 track, limbs never meet"
+        );
+        model.add_row();
+        model.set_notation(0, "X..");
+        model.set_notation(1, "X...");
+        // 3 and 4 steps meet at the start, and again only when they realign.
+        assert_eq!(
+            OverviewState::of(&model).summary(),
+            "Overview: 3 beats, 2 tracks, limbs meet once"
+        );
+    }
+
+    #[test]
+    fn a_track_with_its_own_tempo_hides_the_overview_and_says_why() {
+        let mut model = Model::default();
+        model.set_own_bpm(1, Some(tempo(133)));
+        let state = OverviewState::of(&model);
+        assert_eq!(state, OverviewState::OwnTempo);
+        assert_eq!(state.overview(), None);
+        assert!(
+            state
+                .summary()
+                .starts_with("Overview hidden: a track has its own tempo")
+        );
+    }
+
+    #[test]
+    fn a_pattern_that_takes_too_many_steps_hides_the_overview_and_says_why() {
+        let mut model = Model::default();
+        for (row, length) in [32, 31, 29, 27].into_iter().enumerate() {
+            model.set_length(row, length);
+        }
+        let state = OverviewState::of(&model);
+        assert_eq!(state, OverviewState::TooLong);
+        assert!(
+            state
+                .summary()
+                .starts_with("Overview hidden: the pattern takes too many steps")
+        );
+    }
+
+    #[test]
+    fn no_tracks_give_an_empty_overview() {
+        let mut model = Model::default();
+        while !model.rows.is_empty() {
+            model.remove_row(0);
+        }
+        let state = OverviewState::of(&model);
+        assert_eq!(state, OverviewState::Empty);
+        assert_eq!(state.summary(), "Overview: add a track to see it");
+    }
+
+    #[test]
+    fn the_overview_is_built_again_only_when_the_pattern_changes() {
+        let mut model = Model::default();
+        let mut cache = OverviewCache::new(&model.pattern(), false);
+        let first = cache.state().clone();
+        assert_eq!(first, OverviewState::of(&model));
+        // The same pattern: nothing is built.
+        assert!(!cache.refresh(&model.pattern(), false));
+        // Something that is not in the pattern, like the master volume, changes nothing.
+        model.master.volume = 50;
+        assert!(!cache.refresh(&model.pattern(), false));
+        model.set_notation(0, "X.x.");
+        assert!(cache.refresh(&model.pattern(), false));
+        assert_ne!(*cache.state(), first);
+        assert_eq!(*cache.state(), OverviewState::of(&model));
+        // The same pattern, but a track now has an own tempo: that is what hides it.
+        assert!(cache.refresh(&model.pattern(), true));
+        assert_eq!(*cache.state(), OverviewState::OwnTempo);
+    }
+
+    #[test]
+    fn the_sheet_is_laid_out_again_only_when_the_width_changes() {
+        let mut cache = OverviewCache::new(&Model::default().pattern(), false);
+        let first = cache.sheet(900.0).map(std::ptr::from_ref);
+        assert!(first.is_some());
+        // Less than a unit of difference is the same width.
+        assert_eq!(cache.sheet(900.5).map(std::ptr::from_ref), first);
+        assert_eq!(cache.sheet(900.5).map(|sheet| sheet.width), Some(900.0));
+        // A new width is laid out again, with room for what it holds.
+        assert_eq!(cache.sheet(500.0).map(|sheet| sheet.width), Some(500.0));
+        // Nothing is laid out when the overview is not shown.
+        let mut hidden = OverviewCache::new(&Model::default().pattern(), true);
+        assert!(hidden.sheet(900.0).is_none());
+    }
+
+    #[test]
+    fn lanes_are_named_by_track_number_and_instrument() -> Result<(), Box<dyn Error>> {
+        let state = OverviewState::of(&Model::default());
+        let overview = state
+            .overview()
+            .ok_or("the default pattern has an overview")?;
+        let sheet = overview_sheet(overview, 1000.0, 0.0);
+        let labels: Vec<String> = sheet
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.role {
+                syzygy_export::Role::LaneLabel { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .take(4)
+            .collect();
+        assert_eq!(labels, ["1 Kick", "2 Snare", "3 Hi-hat", "4 Ride bell"]);
+        Ok(())
     }
 
     proptest::proptest! {

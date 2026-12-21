@@ -348,6 +348,16 @@ pub const fn playhead_glow(theme: Theme, instrument: Instrument) -> Shadow {
     }
 }
 
+/// The mark in the overview where two or more limbs hit together: the text
+/// colour, which is none of the instruments' colours.
+#[must_use]
+pub const fn meeting_mark(theme: Theme) -> Color32 {
+    palette(theme).text
+}
+
+/// How much of its colour a track that is not heard keeps in the overview.
+pub const INAUDIBLE_STRENGTH: f32 = 0.35;
+
 /// The fill of the Play/Stop control.
 #[must_use]
 pub fn play_fill(theme: Theme, playing: bool, hovered: bool) -> Color32 {
@@ -547,6 +557,15 @@ mod tests {
             .iter()
             .map(|behind| behind.blend(colours.card_fill))
             .collect()
+    }
+
+    #[test]
+    fn the_meeting_mark_stands_out_on_every_card() {
+        for theme in THEMES {
+            for surface in card_surfaces(theme) {
+                assert!(contrast_ratio(meeting_mark(theme), surface) >= 3.0);
+            }
+        }
     }
 
     #[test]
