@@ -818,7 +818,7 @@ fn the_overview_can_be_folded_away_and_stays_folded_through_edits() {
 }
 
 /// How long the window said it can wait before the next frame, after the last one.
-fn repaint_delay(harness: &Harness<'static, DrumApp>) -> Option<std::time::Duration> {
+pub(super) fn repaint_delay(harness: &Harness<'static, DrumApp>) -> Option<std::time::Duration> {
     harness
         .output()
         .viewport_output

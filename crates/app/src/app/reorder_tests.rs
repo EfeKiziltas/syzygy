@@ -4,6 +4,7 @@
 use std::error::Error;
 use std::io::Cursor;
 use std::rc::Rc;
+use std::time::Duration;
 
 use eframe::egui;
 use egui_kittest::Harness;
@@ -13,8 +14,8 @@ use syzygy_audio::{Arrangement, TrackId};
 use syzygy_engine::{Instrument, Pattern, Tempo};
 use syzygy_export::{export_span, midi_bytes};
 
-use super::ui_tests::{quiet, row, tall, texts, window};
-use super::{Alignment, DrumApp, Layout, MenuAction};
+use super::ui_tests::{quiet, repaint_delay, row, tall, texts, window};
+use super::{Alignment, DrumApp, FRAME_INTERVAL, Layout, MAX_WAIT, MenuAction};
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -562,6 +563,82 @@ fn a_reorder_is_not_a_shift_of_the_alignment_but_is_a_new_layout() -> TestResult
         assert!(!after.shifts_alignment(&before), "{to} to {from}");
     }
     Ok(())
+}
+
+// ---- the redraw after a change of the order -------------------------------------
+
+/// The buffer of the fake output in the tests below.
+const BUFFER: Duration = Duration::from_millis(46);
+
+/// A window playing at 60 bpm with the snare on its own 30 bpm, every position
+/// at a step, so that the next visible change is a quarter second away.
+fn playing_with_own_tempo() -> Result<(Harness<'static, DrumApp>, SharedHost), Box<dyn Error>> {
+    let mut model = Model {
+        bpm: Tempo::new(60)?,
+        ..Model::default()
+    };
+    model.set_own_bpm(1, Some(Tempo::new(30)?));
+    let (app, output, host) = with_sound(model);
+    output.borrow_mut().buffer = Some(BUFFER);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    start_playing(&output);
+    harness.run();
+    harness.get_by_label("Stop");
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    Ok((harness, host))
+}
+
+#[test]
+fn a_move_while_playing_draws_once_more_when_the_audio_has_published_the_new_order() -> TestResult {
+    let (mut harness, host) = playing_with_own_tempo()?;
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    let soon = repaint_delay(&harness).ok_or("no repaint scheduled")?;
+    assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
+    // Once that moment has passed, the extra draw is done and the usual wait is back.
+    fake::advance(&host, BUFFER + FRAME_INTERVAL);
+    harness.run();
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    assert!(harness.state().look_again.is_none());
+    Ok(())
+}
+
+#[test]
+fn undoing_a_move_while_playing_draws_once_more_too() -> TestResult {
+    let (mut harness, host) = playing_with_own_tempo()?;
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    fake::advance(&host, BUFFER + FRAME_INTERVAL);
+    harness.run();
+    harness.get_by_label("Undo").click();
+    harness.run();
+    let soon = repaint_delay(&harness).ok_or("no repaint scheduled")?;
+    assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
+    Ok(())
+}
+
+#[test]
+fn removing_a_track_while_playing_draws_once_more_when_the_audio_has_published_the_new_order()
+-> TestResult {
+    let (mut harness, host) = playing_with_own_tempo()?;
+    harness.get_by_label("Remove track 1").click();
+    harness.run();
+    let soon = repaint_delay(&harness).ok_or("no repaint scheduled")?;
+    assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
+    fake::advance(&host, BUFFER + FRAME_INTERVAL);
+    harness.run();
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    Ok(())
+}
+
+#[test]
+fn a_move_while_stopped_schedules_nothing() {
+    let (app, _output, _host) = with_sound(Model::default());
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(repaint_delay(&harness), Some(Duration::MAX));
+    assert!(harness.state().look_again.is_none());
 }
 
 // ---- the files --------------------------------------------------------------------
