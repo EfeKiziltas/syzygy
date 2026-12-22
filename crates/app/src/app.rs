@@ -1230,7 +1230,8 @@ impl DrumApp {
     ///
     /// One case shows nothing. With `again`, nothing asked for this
     /// arrangement: it is the last one once more, for an audio thread that
-    /// refused it or for a new output. If it then has the same to say about
+    /// refused it, for a new output, or because an export looked at a sound
+    /// file again. If it then has the same to say about
     /// the same files, that is no news, and it does not replace a file
     /// problem that was reported in between.
     fn build_arrangement(&mut self, sample_rate: u32, again: bool) -> Arrangement {

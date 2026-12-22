@@ -391,9 +391,11 @@ impl AudioLink {
 
     /// Whether the arrangement that `wanted` needs now was built from the
     /// same pattern and sounds once already, and is only needed again because
-    /// the audio thread refused it or the output was replaced. Nothing asked
-    /// for it, so building it has nothing new to say unless a sound file
-    /// changed meanwhile.
+    /// the audio thread refused it, the output was replaced, or an export
+    /// looked at a sound file again
+    /// ([`resend_arrangement`](Self::resend_arrangement)). Nothing asked for
+    /// it, so building it has nothing new to say unless a sound file changed
+    /// meanwhile.
     #[must_use]
     pub fn repeats_the_last_offer(&self, wanted: &Snapshot) -> bool {
         !self.sent.accepted && self.sent.offered(wanted)
