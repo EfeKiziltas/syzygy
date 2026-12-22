@@ -191,8 +191,6 @@ struct Voice {
     /// How many samples of the sound have been played; also its age.
     position: usize,
     gain: f32,
-    /// Where in the current block the sound begins.
-    start: usize,
     /// How many frames of its fade-out are left; only the voices in the
     /// fading pool use it.
     fade_left: u16,
@@ -204,7 +202,6 @@ impl Voice {
         track: 0,
         position: 0,
         gain: 0.0,
-        start: 0,
         fade_left: 0,
     };
 }
@@ -252,7 +249,7 @@ pub struct Sequencer {
     /// Where the voices of a track with an active strip are mixed before
     /// that strip, one block per track slot.
     buses: [[f32; RENDER_CHUNK]; MAX_TRACKS],
-    /// The first frame of every block in which a sound was stolen.
+    /// The frame of every stroke that took the voice of a sound that was ringing.
     #[cfg(test)]
     steals: Vec<u64>,
 }
@@ -463,30 +460,64 @@ impl Sequencer {
 
     /// Fills `out` with mono audio, replacing what was in it, and advances time by its length.
     pub fn render(&mut self, out: &mut [f32]) {
-        // Small chunks keep the voice pool from filling up with strokes that
-        // started in the same big block but have long since finished.
+        // No more at a time than a track's bus holds.
         for chunk in out.chunks_mut(RENDER_CHUNK) {
             self.render_chunk(chunk);
         }
     }
 
+    /// Renders one block of at most [`RENDER_CHUNK`] frames.
+    ///
+    /// The block is mixed in runs, each of which ends where the next step of
+    /// a track is due, and a stroke starts its voice at the head of a run. So
+    /// a sound that has to make room rings up to the very frame of the stroke
+    /// that takes its voice, a sound that ends before that frame has freed
+    /// its voice by then, and the audio does not depend on how the output is
+    /// cut into blocks.
     fn render_chunk(&mut self, out: &mut [f32]) {
         out.fill(0.0);
-        if self.playing {
-            let length = u64::try_from(out.len()).unwrap_or(u64::MAX);
-            let block = self.frames.checked_add(length);
-            let played = self.elapsed.checked_add(length);
-            if let (Some(block_end), Some(played_end)) = (block, played) {
-                self.schedule((self.elapsed, played_end));
-                self.frames = block_end;
-                self.elapsed = played_end;
-            } else {
+        let mut rest = out;
+        while self.playing && !rest.is_empty() {
+            self.schedule(self.elapsed);
+            // At least one frame, so that every turn moves on.
+            let run = self.frames_until_step(rest.len()).max(1);
+            let frames = u64::try_from(run).unwrap_or(u64::MAX);
+            let ends = (
+                self.frames.checked_add(frames),
+                self.elapsed.checked_add(frames),
+            );
+            let (Some(block_end), Some(played_end)) = ends else {
                 self.playing = false;
-            }
+                break;
+            };
+            self.frames = block_end;
+            self.elapsed = played_end;
+            let (now, later) = mem::take(&mut rest)
+                .split_at_mut_checked(run)
+                .unwrap_or_default();
+            // No clipping here: the mix may pass full scale, because the
+            // master volume comes after this and the limiter closes the chain.
+            self.mix(now);
+            rest = later;
         }
-        // No clipping here: the mix may pass full scale, because the master
-        // volume comes after this and the limiter closes the chain.
-        self.mix(out);
+        // Not playing: what is still ringing rings out.
+        if !rest.is_empty() {
+            self.mix(rest);
+        }
+    }
+
+    /// How many of the next `frames` frames pass before the next step of any
+    /// track is due: `frames` if none is due that soon.
+    fn frames_until_step(&self, frames: usize) -> usize {
+        let tracks = self.arrangement.pattern().tracks.iter();
+        tracks
+            .zip(&self.lanes)
+            .filter_map(|(_, lane)| {
+                let due = lane.base.saturating_add(lane.next_frame?);
+                usize::try_from(due.saturating_sub(self.elapsed)).ok()
+            })
+            .min()
+            .map_or(frames, |wait| wait.min(frames))
     }
 
     /// Makes the current position the new anchor, so the tempo or pattern can change.
@@ -549,29 +580,23 @@ impl Sequencer {
         }
     }
 
-    /// Starts a voice for every stroke that falls in a block of frames
-    /// `[start, end)`, counted since playback began.
-    fn schedule(&mut self, (start, end): (u64, u64)) {
-        #[cfg(test)]
-        let start_of_block = start;
+    /// Starts a voice for every stroke that is due at the frame `now`,
+    /// counted since playback began, or was due before it.
+    fn schedule(&mut self, now: u64) {
         let tracks = self.arrangement.pattern().tracks.iter();
         for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
-            let (start, end) = (
-                start.saturating_sub(lane.base),
-                end.saturating_sub(lane.base),
-            );
-            while let Some(frame) = lane.next_frame.filter(|&frame| frame < end) {
+            let now_in_lane = now.saturating_sub(lane.base);
+            while lane.next_frame.is_some_and(|frame| frame <= now_in_lane) {
                 let step = track.cell.step_at(lane.next_index);
                 // A silenced track starts nothing, so it takes no voice from
                 // the sounds that can be heard.
                 let silenced = self.strips.get(index).is_some_and(ChannelStrip::is_silent);
                 if step.is_sounding() && !silenced {
-                    let offset = usize::try_from(frame.saturating_sub(start)).unwrap_or(0);
-                    let stolen = start_voice(&mut self.voices, index, gain(step), offset);
+                    let stolen = start_voice(&mut self.voices, index, gain(step));
                     if let Some(stolen) = stolen {
                         fade_out(&mut self.fading, stolen, self.fade_frames);
                         #[cfg(test)]
-                        self.steals.push(start_of_block);
+                        self.steals.push(now);
                     }
                 }
                 lane.point_at(lane.next_index.checked_add(1));
@@ -670,17 +695,15 @@ fn sound_of(arrangement: &Arrangement, track: usize) -> &[f32] {
 /// Adds the rest of `sound` that `voice` has not played to `target`, and moves the voice on.
 fn add_voice(voice: &mut Voice, sound: &[f32], target: &mut [f32]) {
     let heard = sound.get(voice.position..).unwrap_or_default();
-    let audible = target.get_mut(voice.start..).unwrap_or_default();
     // Count first, add second: a loop whose body only touches the two
     // slices (no counter to bump) is one the compiler turns into SIMD
     // code, whatever the build profile inlines around it.
-    let played = audible.len().min(heard.len());
+    let played = target.len().min(heard.len());
     let gain = voice.gain;
-    for (slot, sample) in audible.iter_mut().zip(heard) {
+    for (slot, sample) in target.iter_mut().zip(heard) {
         *slot += sample * gain;
     }
     voice.position += played;
-    voice.start = 0;
     voice.active = voice.position < sound.len();
 }
 
@@ -688,10 +711,9 @@ fn add_voice(voice: &mut Voice, sound: &[f32], target: &mut [f32]) {
 /// its volume falls in a straight line to nothing over the frames it has left.
 fn add_fading_voice(voice: &mut Voice, sound: &[f32], target: &mut [f32], fade_len: u16) {
     let heard = sound.get(voice.position..).unwrap_or_default();
-    let audible = target.get_mut(voice.start..).unwrap_or_default();
     let length = f32::from(fade_len);
     let mut played = 0;
-    for (slot, sample) in audible.iter_mut().zip(heard) {
+    for (slot, sample) in target.iter_mut().zip(heard) {
         if voice.fade_left == 0 {
             break;
         }
@@ -700,7 +722,6 @@ fn add_fading_voice(voice: &mut Voice, sound: &[f32], target: &mut [f32], fade_l
         played += 1;
     }
     voice.position += played;
-    voice.start = 0;
     voice.active = voice.fade_left > 0 && voice.position < sound.len();
 }
 
@@ -713,7 +734,7 @@ fn add_fading_voice(voice: &mut Voice, sound: &[f32], target: &mut [f32], fade_l
 ///
 /// Returns the sound that was taken over, if it was still ringing, so it can
 /// fade out instead of stopping with a click.
-fn start_voice(voices: &mut [Voice], track: usize, gain: f32, start: usize) -> Option<Voice> {
+fn start_voice(voices: &mut [Voice], track: usize, gain: f32) -> Option<Voice> {
     let any_free = voices.iter().any(|voice| !voice.active);
     let slot = if any_free {
         voices.iter_mut().find(|voice| !voice.active)
@@ -741,7 +762,6 @@ fn start_voice(voices: &mut [Voice], track: usize, gain: f32, start: usize) -> O
         track,
         position: 0,
         gain,
-        start,
         ..Voice::IDLE
     };
     stolen
@@ -2105,6 +2125,117 @@ mod tests {
         Ok(())
     }
 
+    /// Renders `frames` frames in buffers of `buffer` frames, as an audio device asks for them.
+    fn render_in_buffers(sequencer: &mut Sequencer, frames: usize, buffer: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames];
+        for part in out.chunks_mut(buffer) {
+            sequencer.render(part);
+        }
+        out
+    }
+
+    /// Three tracks that strike a long sound at different, short distances,
+    /// so that the voices run out and strokes take voices at many places in
+    /// a block, some of them in the same frame.
+    fn crowd(strips: Vec<StripSettings>) -> Result<Sequencer, TestCaseError> {
+        let long: Vec<f32> = (0..20_000_u16)
+            .map(|index| f32::from(index % 97) / 97.0 * 0.01)
+            .collect();
+        let mut tracks = Vec::new();
+        for parts in [64, 48, 40] {
+            let step = StepDuration::new(1, parts)?;
+            tracks.push((track("Xxg", step)?, sound(long.clone())));
+        }
+        busy_sequencer(Arrangement::from_tracks(tracks)?.with_strips(strips))
+    }
+
+    #[test]
+    fn the_size_of_the_buffers_does_not_matter_when_voices_run_out() -> TestResult {
+        let through_a_strip = StripSettings::new(0.8, EqSettings::new(6.0, -4.0, 3.0));
+        for strips in [Vec::new(), vec![through_a_strip; 3]] {
+            let mut whole = crowd(strips.clone())?;
+            let expected = render(&mut whole, 12_000);
+            assert!(whole.steals.len() > 20, "{} steals", whole.steals.len());
+            // A stroke that takes a voice somewhere inside a block of the sequencer.
+            assert!(whole.steals.iter().any(|frame| frame % 128 != 0));
+            for buffer in [1, 64, 96, 97, 128, 192, 256, 512, 7_199] {
+                let mut split = crowd(strips.clone())?;
+                let actual = render_in_buffers(&mut split, 12_000, buffer);
+                let differs = actual
+                    .iter()
+                    .zip(&expected)
+                    .position(|(a, b)| a.to_bits() != b.to_bits());
+                assert_eq!(differs, None, "buffers of {buffer} frames");
+                assert_eq!(split.steals, whole.steals, "buffers of {buffer} frames");
+            }
+        }
+        Ok(())
+    }
+
+    /// `tracks` tracks that strike the same long, level sound every `1/parts`
+    /// of a beat, at 48 kHz and 400 beats a minute.
+    fn level_crowd(tracks: usize, parts: u64) -> Result<Sequencer, TestCaseError> {
+        let step = StepDuration::new(1, parts)?;
+        let level = sound(vec![0.01; 20_000]);
+        let mut crowd = Vec::new();
+        for _ in 0..tracks {
+            crowd.push((track("X", step)?, Arc::clone(&level)));
+        }
+        busy_sequencer(Arrangement::from_tracks(crowd)?)
+    }
+
+    /// The frame, 32 frames into a block, of the first stroke that finds
+    /// every voice taken in [`level_crowd`] when 64 strokes went before it.
+    const FULL_AT: usize = 7_200;
+
+    /// That nothing is heard of a stroke before its frame: the 64 sounds
+    /// that are ringing ring on level up to it.
+    fn assert_level_until_full(out: &[f32]) {
+        let before = sample_at(out, FULL_AT - 1);
+        assert!(before > 0.0);
+        for frame in FULL_AT - 100..FULL_AT {
+            assert_eq!(
+                sample_at(out, frame).to_bits(),
+                before.to_bits(),
+                "frame {frame}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sound_that_makes_room_rings_up_to_the_stroke_that_takes_its_voice() -> TestResult {
+        // One stroke every 112.5 frames: the 65th falls on frame 7200.
+        let mut sequencer = level_crowd(1, 64)?;
+        let out = render(&mut sequencer, FULL_AT + 100);
+        assert_eq!(sequencer.steals, vec![7_200]);
+        assert_level_until_full(&out);
+        // From the stroke on, the new sound is there and the old one fades:
+        // 65 for a moment where there were 64.
+        let one = sample_at(&out, FULL_AT - 1) / 64.0;
+        assert!((sample_at(&out, FULL_AT) - 65.0 * one).abs() < one / 100.0);
+        assert!(sample_at(&out, FULL_AT + 99) < sample_at(&out, FULL_AT));
+        Ok(())
+    }
+
+    #[test]
+    fn more_sounds_than_can_fade_are_cut_at_the_stroke_and_not_before() -> TestResult {
+        // Sixteen tracks strike together every 1800 frames: four times fill
+        // the voices, and the fifth time sixteen sounds make room at once.
+        let mut sequencer = level_crowd(16, 4)?;
+        let out = render(&mut sequencer, FULL_AT + 1);
+        assert_eq!(sequencer.steals, vec![7_200; 16]);
+        assert_level_until_full(&out);
+        // Eight of them fade, and eight had to be cut off.
+        let fading = sequencer.fading.iter().filter(|voice| voice.active);
+        assert_eq!(fading.count(), MAX_FADING);
+        let one = sample_at(&out, FULL_AT - 1) / 64.0;
+        assert!((sample_at(&out, FULL_AT) - 72.0 * one).abs() < one / 100.0);
+        // When the fade is over, 64 sounds ring again.
+        let later = render(&mut sequencer, 200);
+        assert!((sample_at(&later, 199) - 64.0 * one).abs() < one / 100.0);
+        Ok(())
+    }
+
     /// A busy track: a stroke every 1/64 beat of a short, quiet sound.
     fn busy_track() -> Result<(Track, Sound), TestCaseError> {
         Ok((
@@ -2201,7 +2332,7 @@ mod tests {
             voice(0, 100),
             voice(2, 700),
         ];
-        let stolen = start_voice(&mut voices, 2, 1.0, 0);
+        let stolen = start_voice(&mut voices, 2, 1.0);
         // The oldest voice of track 0 goes, not the oldest of all.
         assert_eq!(stolen.map(|v| (v.track, v.position)), Some((0, 500)));
         assert_eq!(voices.map(|v| v.track), [1, 2, 0, 0, 2]);
@@ -2222,14 +2353,14 @@ mod tests {
             voice(2, 999),
         ];
         // Tracks 0 and 1 hold two each, track 2 one.
-        let stolen = start_voice(&mut voices, 3, 1.0, 0);
+        let stolen = start_voice(&mut voices, 3, 1.0);
         assert_eq!(stolen.map(|v| (v.track, v.position)), Some((1, 800)));
     }
 
     #[test]
     fn a_free_voice_is_used_before_any_is_taken() {
         let mut voices = [voice(0, 500), Voice::IDLE, voice(0, 300)];
-        assert!(start_voice(&mut voices, 1, 1.0, 0).is_none());
+        assert!(start_voice(&mut voices, 1, 1.0).is_none());
         assert_eq!(voices.map(|v| v.active), [true; 3]);
         assert_eq!(voices.map(|v| v.position), [500, 0, 300]);
     }

@@ -53,7 +53,16 @@ const RATE: u32 = 48_000;
 ///   sound, so that it still fills the pool and steals);
 /// - nothing else: `without_stealing_or_overshoot_the_mix_is_exactly_the_sum_of_its_strokes`
 ///   shows the output is untouched where none of that applies.
-const DRY_HASH: u64 = 0x70d9_466f_12b3_6880;
+///
+/// Changed once more, from `0x70d9_466f_12b3_6880`, when a stroke that takes
+/// a voice began to do so at its own frame. Before, strokes were handled 128
+/// frames at a time: a sound that lost its voice began to fade at the start
+/// of those frames, up to 2.7 ms early, and which sound went could depend on
+/// where they began. The new output is, bit for bit, what the old sequencer
+/// gave when it handled one frame at a time, which was compared when the
+/// change was made; the same test as above shows that nothing changed where
+/// no voice is taken.
+const DRY_HASH: u64 = 0x02a1_dab3_1d96_efe4;
 
 /// The hash of the whole chain (sequencer and equalizer) in the reference
 /// scene, from Apple silicon macOS. Only change it on purpose, and say why.
@@ -63,9 +72,10 @@ const DRY_HASH: u64 = 0x70d9_466f_12b3_6880;
 /// equalizer: it no longer clips its output, and it sets a filter memory below
 /// 1e-20 to exactly 0 (which the `f64` reference of
 /// `the_equalizer_matches_a_reference_within_tolerance` shows changes nothing
-/// audible).
+/// audible). And from `0x746f_a230_1c9e_75cd` with the last change of
+/// [`DRY_HASH`], for the reason given there.
 #[cfg(target_os = "macos")]
-const GOLDEN_HASH: u64 = 0x746f_a230_1c9e_75cd;
+const GOLDEN_HASH: u64 = 0x333b_4e19_c3c2_dda1;
 
 /// FNV-1a over the bit patterns of the samples (64-bit variant).
 fn fnv1a(hash: &mut u64, samples: &[f32]) {

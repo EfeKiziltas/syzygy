@@ -81,6 +81,39 @@ fn benches(criterion: &mut Criterion) -> Result<(), Box<dyn Error>> {
         bencher.iter(|| render_one_second(&mut sequencer, &mut out));
     });
 
+    // Sixteen tracks of 128th notes at 200 beats a minute, with long sounds
+    // and every strip in force: the voices run out at once, so nearly every
+    // stroke takes the voice of a sound that is ringing.
+    let mut tracks = Vec::new();
+    for (instrument, variant) in Instrument::ALL.iter().cycle().zip((0..3).cycle()).take(16) {
+        let track = Track {
+            instrument: *instrument,
+            cell: "Xxgx".parse::<Cell>()?,
+            step: StepDuration::new(1, 32)?,
+        };
+        let long: Sound = synthesise(*instrument, variant, RATE)
+            .into_iter()
+            .cycle()
+            .take(RATE as usize)
+            .collect();
+        tracks.push((track, long));
+    }
+    let mut sequencer = Sequencer::new(RATE, Tempo::new(200)?);
+    let _ =
+        sequencer.set_arrangement(Arrangement::from_tracks(tracks)?.with_strips(vec![strip; 16]));
+    sequencer.play();
+    for buffer in [64, BLOCK] {
+        let mut out = vec![0.0_f32; buffer];
+        let name = format!("sequencer_render_1s_16_crowded_tracks_in_buffers_of_{buffer}");
+        criterion.bench_function(&name, |bencher| {
+            bencher.iter(|| {
+                for _ in 0..(RATE as usize / buffer) {
+                    sequencer.render(black_box(&mut out));
+                }
+            });
+        });
+    }
+
     let mut equalizer = Equalizer::new(RATE);
     equalizer.set(EqSettings::new(6.0, -4.0, 3.0));
     let mut samples = vec![0.25_f32; RATE as usize];
