@@ -439,7 +439,6 @@ impl DrumApp {
         let now = self.host.now();
         self.reconnect_if_needed(now);
         self.collect_export();
-        self.retry_transport(now);
         self.handle_close_request(&ctx);
         // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
         let mut requests = self.early_requests(&ctx);
@@ -521,6 +520,8 @@ impl DrumApp {
         self.note_changes(&before, playing, &ctx);
         self.history
             .observe(&self.model, gesture_of(&ctx), self.host.now());
+        // A Play that is tried again waits for them as well.
+        self.retry_transport(now);
         for action in transport {
             self.perform(action, &ctx, now);
         }
@@ -999,8 +1000,9 @@ impl DrumApp {
                 self.history.reset(&model);
                 self.model = model;
                 self.file = Some(path.to_owned());
-                // A sound file replaced since it was read is read again.
-                self.library.forget_changed();
+                // A sound file of this pattern replaced since it was read is read again.
+                self.library.retain_used(&self.model.rows);
+                self.library.reread_changed();
                 // The comparison in `show` cannot see a replaced model, so say so explicitly.
                 self.arrangement_dirty = true;
                 self.tempo_dirty = true;
@@ -1082,7 +1084,9 @@ impl DrumApp {
             return;
         }
         let (master, tempo) = (self.model.master.to_settings(), self.model.bpm);
-        if self.library.forget_changed() {
+        // Only a file that sounds different now is news for playback: the
+        // same sound keeps its buffer, and what is ringing rings on.
+        if self.library.reread_changed() {
             self.arrangement_dirty = true;
         }
         let (arrangement, problems) =
@@ -2842,6 +2846,70 @@ mod tests {
     }
 
     #[test]
+    fn exporting_leaves_playback_alone_when_a_file_read_again_is_the_same()
+    -> Result<(), Box<dyn Error>> {
+        for playback_rate in [44_100, EXPORT_SAMPLE_RATE] {
+            let directory = tempfile::tempdir()?;
+            // Written a moment before it is loaded, so its look is not trusted.
+            let sound = write_wav(directory.path(), "ride.wav")?;
+            let exported = directory.path().join("loop.wav");
+            let (mut app, output, host) = with_sound();
+            output.borrow_mut().sample_rate = playback_rate;
+            app.set_custom_sound(0, sound);
+            app.send_changes();
+            output.borrow_mut().calls.clear();
+            let reads = app.library.reads();
+
+            export(&mut app, &host, MenuAction::ExportWav, &exported);
+            assert!(exported.is_file());
+            // The file was read again, and is the same: playback is not given
+            // its sound anew, which would cut off a hit that is ringing.
+            assert!(app.library.reads() > reads);
+            assert!(!app.arrangement_dirty);
+            app.send_changes();
+            assert_eq!(calls(&output), Vec::new());
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bad_sound_file_replaced_by_a_good_one_that_looks_alike_is_played_and_exported()
+    -> Result<(), Box<dyn Error>> {
+        let then = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let set_time = |path: &Path| -> Result<(), Box<dyn Error>> {
+            let file = std::fs::File::options().write(true).open(path)?;
+            Ok(file.set_modified(then)?)
+        };
+        let directory = tempfile::tempdir()?;
+        let good = write_wav(directory.path(), "good.wav")?;
+        set_time(&good)?;
+        // As long as the good one, with the same time, and not a WAV file.
+        let sound = directory.path().join("take.wav");
+        let length = usize::try_from(std::fs::metadata(&good)?.len())?;
+        std::fs::write(&sound, vec![b'x'; length])?;
+        set_time(&sound)?;
+        let exported = directory.path().join("loop.wav");
+
+        // Playback and the export both find it bad, each at its own rate.
+        let (mut app, output, host) = with_sound();
+        output.borrow_mut().sample_rate = 44_100;
+        app.set_custom_sound(0, sound.clone());
+        app.send_changes();
+        assert!(matches!(app.sounds, Sounds::StandIn(_)));
+        export(&mut app, &host, MenuAction::ExportWav, &exported);
+        assert!(!exported.exists());
+
+        // The good file is moved into its place: Play and the export use it.
+        std::fs::rename(&good, &sound)?;
+        app.toggle_play();
+        assert!(matches!(app.sounds, Sounds::AsChosen));
+        export(&mut app, &host, MenuAction::ExportWav, &exported);
+        assert!(exported.is_file());
+        Ok(())
+    }
+
+    #[test]
     fn exporting_reads_a_replaced_sound_file_again_for_playback_too() -> Result<(), Box<dyn Error>>
     {
         for playback_rate in [44_100, EXPORT_SAMPLE_RATE] {
@@ -4150,6 +4218,47 @@ mod tests {
         assert_eq!(calls(&output), vec![Call::Play]);
     }
 
+    /// Pressing or letting go of the mouse button at `pos`.
+    fn mouse_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Pressing the space bar.
+    fn space_bar() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// That the first track was muted, and that the audio output heard of it before Play.
+    fn assert_muted_before_play(
+        harness: &Harness<'_, DrumApp>,
+        output: &SharedOutput,
+    ) -> Result<(), Box<dyn Error>> {
+        let sent = calls(output);
+        let muted = sent
+            .iter()
+            .position(|call| matches!(call, Call::TrackStrip(0, _)))
+            .ok_or("the mute was not sent")?;
+        let played = sent
+            .iter()
+            .position(|call| *call == Call::Play)
+            .ok_or("Play was not sent")?;
+        assert!(muted < played, "{sent:?}");
+        let rows = &harness.state().model.rows;
+        assert!(rows.first().is_some_and(|row| row.muted));
+        Ok(())
+    }
+
     #[test]
     fn a_track_muted_in_the_frame_of_play_is_muted_before_play() -> Result<(), Box<dyn Error>> {
         let (app, output, _host) = with_sound();
@@ -4162,44 +4271,43 @@ mod tests {
         // are put into the frames by hand: the button is pressed in one, and
         // let go in the next, the one in which the space bar is pressed too.
         let pos = harness.get_by_label("Track 1 mute").rect().center();
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let space = egui::Event::Key {
-            key: egui::Key::Space,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
         let events = &mut harness.input_mut().events;
-        events.extend([egui::Event::PointerMoved(pos), button(true)]);
+        events.extend([egui::Event::PointerMoved(pos), mouse_button(pos, true)]);
         harness.step();
         assert_eq!(calls(&output), Vec::new());
-        harness.input_mut().events.extend([button(false), space]);
+        let events = &mut harness.input_mut().events;
+        events.extend([mouse_button(pos, false), space_bar()]);
         harness.step();
-        let sent = calls(&output);
-        let muted = sent
-            .iter()
-            .position(|call| matches!(call, Call::TrackStrip(0, _)))
-            .ok_or("the mute was not sent")?;
-        let played = sent
-            .iter()
-            .position(|call| *call == Call::Play)
-            .ok_or("Play was not sent")?;
-        assert!(muted < played, "{sent:?}");
-        assert!(
-            harness
-                .state()
-                .model
-                .rows
-                .first()
-                .is_some_and(|row| row.muted)
-        );
-        Ok(())
+        assert_muted_before_play(&harness, &output)
+    }
+
+    #[test]
+    fn a_track_muted_in_the_frame_that_tries_play_again_is_muted_before_play()
+    -> Result<(), Box<dyn Error>> {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        harness.step();
+        output.borrow_mut().calls.clear();
+
+        // The space bar while the Mute button is held down: the audio thread
+        // does not take Play, so it waits for the next frame.
+        let pos = harness.get_by_label("Track 1 mute").rect().center();
+        output.borrow_mut().queue = Queue::Full(1);
+        harness.input_mut().events.extend([
+            egui::Event::PointerMoved(pos),
+            mouse_button(pos, true),
+            space_bar(),
+        ]);
+        harness.step();
+        assert!(harness.state().transport.is_some());
+        assert_eq!(calls(&output), Vec::new());
+
+        // The button is let go in the frame that tries Play again.
+        harness.input_mut().events.push(mouse_button(pos, false));
+        harness.step();
+        assert!(harness.state().transport.is_none());
+        assert_muted_before_play(&harness, &output)
     }
 
     #[test]
