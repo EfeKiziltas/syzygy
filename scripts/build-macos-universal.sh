@@ -37,7 +37,10 @@ lipo -create -output target/release/syzygy \
   target/aarch64-apple-darwin/release/syzygy \
   target/x86_64-apple-darwin/release/syzygy
 
-named="$(strings -a target/release/syzygy | grep -c -F "$HOME/" || true)"
+# Counted with awk, which ends well whether it finds a line or not: if the
+# binary cannot be read, `strings` fails, and so does the build.
+named="$(strings -a target/release/syzygy |
+  LC_ALL=C awk 'index($0, ENVIRON["HOME"] "/") { n++ } END { print n+0 }')"
 if [[ "$named" != "0" ]]; then
   echo "error: target/release/syzygy names the home folder $named times" >&2
   exit 1
