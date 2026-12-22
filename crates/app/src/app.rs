@@ -216,12 +216,13 @@ struct Activity {
 }
 
 /// Whether the sounds last built for playback are the ones the tracks ask for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Sounds {
     /// Every track has the sound it asks for.
     AsChosen,
-    /// A default sound stands in for a file that could not be loaded.
-    StandIn,
+    /// A default sound stands in for a file that could not be loaded. Holds
+    /// the warning that was shown about it, to take it away again.
+    StandIn(String),
 }
 
 /// Whether the window is still in use or is being closed for good.
@@ -1188,9 +1189,19 @@ impl DrumApp {
         let play = !output.is_playing();
         if play {
             self.alignment = Alignment::FromStart;
-            if self.sounds == Sounds::StandIn {
+            if matches!(self.sounds, Sounds::StandIn(_)) {
                 self.arrangement_dirty = true;
                 self.send_changes();
+                if self.arrangement_dirty {
+                    // The audio thread did not take the sounds. Play waits
+                    // for them, or the first hit would be the stand-in.
+                    let next_try = self.host.now();
+                    self.transport = Some(Transport {
+                        play: true,
+                        next_try,
+                    });
+                    return;
+                }
             }
         }
         self.send_transport(play, false);
@@ -1214,7 +1225,8 @@ impl DrumApp {
 
     /// Sends a Play or Stop again that the audio thread did not take, until it
     /// is heard: that is, until the output says what the command asked for.
-    /// Gives up when the output is gone.
+    /// A Play waits until the audio thread has the latest pattern and sounds,
+    /// so that it never starts with older ones. Gives up when the output is gone.
     fn retry_transport(&mut self, now: Instant) {
         let Some(transport) = self.transport else {
             return;
@@ -1226,7 +1238,18 @@ impl DrumApp {
         if self.output_lost() || heard {
             self.transport = None;
         } else if now >= transport.next_try {
-            self.send_transport(transport.play, true);
+            if transport.play && self.arrangement_dirty {
+                // The sounds go before Play. Stop never waits.
+                self.send_changes();
+            }
+            if transport.play && self.arrangement_dirty {
+                self.transport = Some(Transport {
+                    play: true,
+                    next_try: now + RETRY_INTERVAL,
+                });
+            } else {
+                self.send_transport(transport.play, true);
+            }
         }
     }
 
@@ -1261,16 +1284,20 @@ impl DrumApp {
     /// sound problem in the status line.
     fn build_arrangement(&mut self, sample_rate: u32) -> Arrangement {
         let (arrangement, problems) = self.resolve_arrangement(sample_rate);
-        self.sounds = if problems.is_empty() {
-            Sounds::AsChosen
-        } else {
-            Sounds::StandIn
-        };
+        let before = std::mem::replace(&mut self.sounds, Sounds::AsChosen);
         if !problems.is_empty() {
-            self.set_status(Err(format!(
-                "{}; using the default sound instead",
-                problems.join("; ")
-            )));
+            let warning = format!("{}; using the default sound instead", problems.join("; "));
+            self.set_status(Err(warning.clone()));
+            self.sounds = Sounds::StandIn(warning);
+        } else if let Sounds::StandIn(warning) = before
+            && self
+                .status
+                .as_ref()
+                .is_some_and(|shown| shown.text == warning)
+        {
+            // The file is back: the warning about it is no longer true. A
+            // status about anything else stays.
+            self.status = None;
         }
         arrangement
     }
@@ -2435,7 +2462,8 @@ mod tests {
         let (mut app, output, _host) = with_sound();
         app.set_custom_sound(0, directory.path().join("hit.wav"));
         app.send_changes();
-        assert_eq!(app.sounds, Sounds::StandIn);
+        assert!(matches!(app.sounds, Sounds::StandIn(_)));
+        assert!(status_text(&app)?.ends_with("using the default sound instead"));
         write_wav(directory.path(), "hit.wav")?;
         output.borrow_mut().calls.clear();
 
@@ -2454,12 +2482,72 @@ mod tests {
             &stand_in
         ));
         assert_eq!(app.sounds, Sounds::AsChosen);
+        // The warning about the file is gone with its cause.
+        assert_eq!(app.status, None);
 
         // With every sound in order, Play sends nothing but itself.
         output.borrow_mut().calls.clear();
         output.borrow_mut().playing = false;
         app.toggle_play();
         assert_eq!(calls(&output), vec![Call::Play]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_status_about_something_else_stays_when_the_sound_is_back() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (mut app, _output, _host) = with_sound();
+        app.set_custom_sound(0, directory.path().join("hit.wav"));
+        app.send_changes();
+        write_wav(directory.path(), "hit.wav")?;
+        app.set_status(Ok("Saved".to_owned()));
+        app.toggle_play();
+        assert_eq!(app.sounds, Sounds::AsChosen);
+        assert_eq!(status_text(&app)?, "Saved");
+        Ok(())
+    }
+
+    #[test]
+    fn play_waits_for_sounds_that_the_audio_thread_did_not_take() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (mut app, output, host) = with_sound();
+        app.set_custom_sound(0, directory.path().join("hit.wav"));
+        app.send_changes();
+        write_wav(directory.path(), "hit.wav")?;
+        output.borrow_mut().calls.clear();
+
+        // The queue refuses the sounds: Play is not sent ahead of them.
+        output.borrow_mut().queue = Queue::Full(1);
+        app.toggle_play();
+        assert_eq!(calls(&output), vec![]);
+        assert!(app.arrangement_dirty);
+
+        // Still full at the next try: Play goes on waiting.
+        output.borrow_mut().queue = Queue::Full(1);
+        let now = host.borrow().clock;
+        app.retry_transport(now);
+        assert_eq!(calls(&output), vec![]);
+        // Not before the next try is due.
+        app.retry_transport(now);
+        assert_eq!(calls(&output), vec![]);
+
+        // Once there is room, the sounds go first and Play after them.
+        app.retry_transport(now + RETRY_INTERVAL);
+        let sent = calls(&output);
+        assert!(sent.first().and_then(Call::arrangement).is_some());
+        assert_eq!(sent.last(), Some(&Call::Play));
+        assert_eq!(sent.len(), 2);
+
+        // A Stop that was not taken never waits for the sounds.
+        app.arrangement_dirty = true;
+        app.transport = Some(Transport {
+            play: false,
+            next_try: now,
+        });
+        output.borrow_mut().playing = true;
+        output.borrow_mut().calls.clear();
+        app.retry_transport(now);
+        assert_eq!(calls(&output), vec![Call::Stop]);
         Ok(())
     }
 
