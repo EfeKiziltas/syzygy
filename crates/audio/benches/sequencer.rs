@@ -34,11 +34,41 @@ fn arrangement(count: usize) -> Result<Arrangement, Box<dyn Error>> {
     Ok(Arrangement::new(Pattern { tracks }, sounds)?)
 }
 
-/// Renders one second of audio in device-sized blocks.
+/// Renders one second of audio in buffers as long as `out`, and a shorter
+/// last one where a second is not a whole number of them.
 fn render_one_second(sequencer: &mut Sequencer, out: &mut [f32]) {
-    for _ in 0..(RATE as usize / BLOCK) {
-        sequencer.render(black_box(&mut *out));
+    let mut left = RATE as usize;
+    while left > 0 {
+        let frames = left.min(out.len()).max(1);
+        sequencer.render(black_box(out.get_mut(..frames).unwrap_or_default()));
+        left = left.saturating_sub(frames);
     }
+}
+
+/// Sixteen tracks of 128th notes with sounds a second long and `strip` in
+/// force on each: the voices run out at once, so nearly every stroke takes
+/// the voice of a sound that is ringing. Track `index` has the step
+/// `step(index)`.
+fn crowd(
+    strip: StripSettings,
+    step: impl Fn(u16) -> Option<StepDuration>,
+) -> Result<Arrangement, Box<dyn Error>> {
+    let mut tracks = Vec::new();
+    let parts = Instrument::ALL.iter().cycle().zip((0..3).cycle());
+    for (index, (instrument, variant)) in (0..16).zip(parts) {
+        let track = Track {
+            instrument: *instrument,
+            cell: "Xxgx".parse::<Cell>()?,
+            step: step(index).ok_or("no such step")?,
+        };
+        let long: Sound = synthesise(*instrument, variant, RATE)
+            .into_iter()
+            .cycle()
+            .take(RATE as usize)
+            .collect();
+        tracks.push((track, long));
+    }
+    Ok(Arrangement::from_tracks(tracks)?.with_strips(vec![strip; 16]))
 }
 
 /// A one-second stereo 16-bit WAV file at 44.1 kHz.
@@ -81,37 +111,26 @@ fn benches(criterion: &mut Criterion) -> Result<(), Box<dyn Error>> {
         bencher.iter(|| render_one_second(&mut sequencer, &mut out));
     });
 
-    // Sixteen tracks of 128th notes at 200 beats a minute, with long sounds
-    // and every strip in force: the voices run out at once, so nearly every
-    // stroke takes the voice of a sound that is ringing.
-    let mut tracks = Vec::new();
-    for (instrument, variant) in Instrument::ALL.iter().cycle().zip((0..3).cycle()).take(16) {
-        let track = Track {
-            instrument: *instrument,
-            cell: "Xxgx".parse::<Cell>()?,
-            step: StepDuration::new(1, 32)?,
-        };
-        let long: Sound = synthesise(*instrument, variant, RATE)
-            .into_iter()
-            .cycle()
-            .take(RATE as usize)
-            .collect();
-        tracks.push((track, long));
-    }
-    let mut sequencer = Sequencer::new(RATE, Tempo::new(200)?);
-    let _ =
-        sequencer.set_arrangement(Arrangement::from_tracks(tracks)?.with_strips(vec![strip; 16]));
-    sequencer.play();
-    for buffer in [64, BLOCK] {
-        let mut out = vec![0.0_f32; buffer];
-        let name = format!("sequencer_render_1s_16_crowded_tracks_in_buffers_of_{buffer}");
-        criterion.bench_function(&name, |bencher| {
-            bencher.iter(|| {
-                for _ in 0..(RATE as usize / buffer) {
-                    sequencer.render(black_box(&mut out));
-                }
+    // Every track strikes on the same frames, at 200 beats a minute: the
+    // mixer has few places to stop at.
+    let step = StepDuration::new(1, 32)?;
+    let together = (Tempo::new(200)?, crowd(strip, |_| Some(step))?);
+    // Every track has a tempo of its own, from 385 to 400 beats a minute, so
+    // hardly two strokes share a frame: the mixer stops at nearly every one.
+    let master = Tempo::new(400)?;
+    let own = |index: u16| step.at_tempo(Tempo::new(385 + index).ok()?, master);
+    let staggered = (master, crowd(strip, own)?);
+    for (name, (tempo, arrangement)) in [("crowded", together), ("staggered", staggered)] {
+        for buffer in [64, BLOCK] {
+            let mut sequencer = Sequencer::new(RATE, tempo);
+            let _ = sequencer.set_arrangement(arrangement.clone());
+            sequencer.play();
+            let mut out = vec![0.0_f32; buffer];
+            let name = format!("sequencer_render_1s_16_{name}_tracks_in_buffers_of_{buffer}");
+            criterion.bench_function(&name, |bencher| {
+                bencher.iter(|| render_one_second(&mut sequencer, &mut out));
             });
-        });
+        }
     }
 
     let mut equalizer = Equalizer::new(RATE);

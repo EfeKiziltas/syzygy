@@ -13,17 +13,29 @@ use crate::limiter::limit;
 use crate::sequencer::{MAX_TRACKS, Sequencer};
 use crate::strip::{ChannelStrip, StripSettings};
 
-/// How many commands can wait for the audio thread.
+/// How many commands can wait for the audio thread, a Stop aside.
 const COMMAND_CAPACITY: usize = 64;
+/// One more place in the queue, which only a Stop may take.
+///
+/// A Stop that is refused is sent again by the window, but not while a file
+/// dialog keeps the window waiting, and the pattern would play on behind the
+/// dialog. So other commands cannot fill the queue against a Stop.
+const STOP_RESERVE: usize = 1;
 /// How many replaced arrangements can wait to be dropped on the UI thread.
 ///
-/// As many as there are commands: the UI empties this queue before it sends
-/// each arrangement, so at most one arrangement per waiting command can come
-/// back between two of those clear-outs and the queue can never be full. With
-/// a smaller queue, a hiccup of the audio thread (the UI sending ten
-/// arrangements while it waited) filled it, and then every later command,
-/// even Stop, waited until the next arrangement was sent.
-const RETIRED_CAPACITY: usize = COMMAND_CAPACITY;
+/// The UI empties this queue right before it sends each arrangement. Between
+/// two of those clear-outs the audio thread can hand back, at most: one
+/// arrangement it had taken off the command queue before the first clear-out
+/// and not handed back yet, one for every arrangement that was waiting then
+/// (`COMMAND_CAPACITY`), and one for the arrangement the UI sent after it.
+/// That is two more than the commands, and with room for them the queue can
+/// never be full.
+///
+/// When it was full, the audio thread kept the arrangement that did not fit
+/// and left every later command waiting until the UI sent another
+/// arrangement: a Stop that was accepted did nothing until the next edit. A
+/// queue as long as the command queue was two short for that.
+const RETIRED_CAPACITY: usize = COMMAND_CAPACITY + 2;
 /// Frames rendered at a time; bigger device buffers are processed in chunks.
 const SCRATCH_FRAMES: usize = 4096;
 /// The device buffer size asked for, in frames: about 5 ms at 48 kHz.
@@ -229,20 +241,28 @@ impl Callback {
             let Ok(command) = self.commands.pop() else {
                 break;
             };
-            match command {
-                Command::Play => self.sequencer.play(),
-                Command::Stop => self.sequencer.stop(),
-                Command::SetTempo(tempo) => self.sequencer.set_tempo(tempo),
-                Command::SetTrackStrip(track, settings) => {
-                    self.sequencer.set_track_strip(track, settings);
-                }
-                Command::SetMaster(settings) => self.master.set(settings),
-                Command::SetArrangement(arrangement) => {
-                    let old = self.sequencer.set_arrangement(arrangement);
-                    self.retire(old);
-                }
+            if let Some(replaced) = self.apply(command) {
+                self.retire(replaced);
             }
         }
+    }
+
+    /// Carries out one command, and returns the arrangement it replaced, if
+    /// any, which must go back to the UI thread to be dropped there.
+    fn apply(&mut self, command: Command) -> Option<Arrangement> {
+        match command {
+            Command::Play => self.sequencer.play(),
+            Command::Stop => self.sequencer.stop(),
+            Command::SetTempo(tempo) => self.sequencer.set_tempo(tempo),
+            Command::SetTrackStrip(track, settings) => {
+                self.sequencer.set_track_strip(track, settings);
+            }
+            Command::SetMaster(settings) => self.master.set(settings),
+            Command::SetArrangement(arrangement) => {
+                return Some(self.sequencer.set_arrangement(arrangement));
+            }
+        }
+        None
     }
 
     /// Hands a replaced arrangement back to the UI thread, or parks it in `spare`.
@@ -293,9 +313,13 @@ impl Player {
 
     /// Stops new strokes; sounds already playing ring out.
     ///
+    /// A place in the queue is kept for it, so other commands that wait
+    /// cannot keep a Stop out.
+    ///
     /// # Errors
     ///
-    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind and
+    /// a Stop is already waiting in that place.
     pub fn stop(&mut self) -> Result<(), AudioError> {
         self.send(Command::Stop)
     }
@@ -422,9 +446,15 @@ impl Player {
     }
 
     fn send(&mut self, command: Command) -> Result<(), AudioError> {
-        self.commands
-            .push(command)
-            .map_err(|_| AudioError::QueueFull)
+        // The last free place is for a Stop alone.
+        let kept_free = match command {
+            Command::Stop => 0,
+            _ => STOP_RESERVE,
+        };
+        if self.commands.slots() <= kept_free {
+            return Err(AudioError::QueueFull);
+        }
+        self.commands.push(command).or(Err(AudioError::QueueFull))
     }
 }
 
@@ -441,7 +471,7 @@ pub(crate) fn connect(
     tempo: Tempo,
     notifier: Option<Notifier>,
 ) -> (Callback, Player) {
-    let (command_tx, command_rx) = RingBuffer::new(COMMAND_CAPACITY);
+    let (command_tx, command_rx) = RingBuffer::new(COMMAND_CAPACITY + STOP_RESERVE);
     let (retired_tx, retired_rx) = RingBuffer::new(RETIRED_CAPACITY);
     let shared = Arc::new(Shared::new(notifier));
     let callback = Callback {
@@ -558,12 +588,18 @@ mod tests {
     #[test]
     fn a_retired_arrangement_that_does_not_fit_waits_and_blocks_later_commands() -> TestResult {
         let (mut callback, mut player) = wired()?;
-        // Fill the return queue: the UI is busy and does not empty it.
-        for _ in 0..RETIRED_CAPACITY {
+        // Fill the return queue, which the public calls never do: here
+        // nothing empties it before an arrangement is sent.
+        for _ in 0..RETIRED_CAPACITY / 2 {
+            player.send(Command::SetArrangement(arrangement()?))?;
+        }
+        render(&mut callback, 64);
+        for _ in 0..RETIRED_CAPACITY / 2 {
             player.send(Command::SetArrangement(arrangement()?))?;
         }
         render(&mut callback, 64);
         assert!(callback.spare.is_none());
+        assert_eq!(callback.retired.slots(), 0);
         // One more replaced arrangement has nowhere to go, so it is parked, and
         // the command behind it is left alone instead of retiring another.
         player.send(Command::SetArrangement(arrangement()?))?;
@@ -585,9 +621,8 @@ mod tests {
     fn a_full_command_queue_is_reported_and_clears_itself() -> TestResult {
         let (mut callback, mut player) = wired()?;
         for _ in 0..COMMAND_CAPACITY {
-            player.stop()?;
+            player.set_tempo(Tempo::new(100)?)?;
         }
-        assert!(matches!(player.stop(), Err(AudioError::QueueFull)));
         assert!(matches!(player.play(), Err(AudioError::QueueFull)));
         assert!(matches!(
             player.set_tempo(Tempo::new(90)?),
@@ -607,6 +642,67 @@ mod tests {
         ));
         render(&mut callback, 64);
         player.play()?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_place_is_kept_for_stop_when_other_commands_fill_the_queue() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(arrangement()?)?;
+        player.play()?;
+        render(&mut callback, 64);
+        assert!(published_playing(&callback));
+        for _ in 0..COMMAND_CAPACITY {
+            player.set_tempo(Tempo::new(100)?)?;
+        }
+        assert!(matches!(player.play(), Err(AudioError::QueueFull)));
+        // Stop still goes in, behind the commands that wait, and only once.
+        player.stop()?;
+        assert!(matches!(player.stop(), Err(AudioError::QueueFull)));
+        assert!(matches!(player.play(), Err(AudioError::QueueFull)));
+        render(&mut callback, 64);
+        assert!(!published_playing(&callback));
+        player.play()?;
+        Ok(())
+    }
+
+    /// The most replaced arrangements that can come back between two
+    /// clear-outs of the UI: the audio thread is interrupted in the middle of
+    /// one arrangement while the UI sends one and begins to send another.
+    #[test]
+    fn the_return_queue_holds_the_worst_case_so_an_accepted_stop_is_heard() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(arrangement()?)?;
+        player.play()?;
+        render(&mut callback, 64);
+        assert!(published_playing(&callback));
+        // The audio thread falls behind, and the UI sends all that fits.
+        for _ in 0..COMMAND_CAPACITY {
+            player.set_arrangement(arrangement()?)?;
+        }
+        // It takes the first, and is held up before it hands the old one back.
+        let taken = callback.commands.pop().ok().ok_or("no command")?;
+        let held = callback.apply(taken).ok_or("nothing replaced")?;
+        // The UI sends one more into the free place, and begins another:
+        // it empties the return queue, which has nothing in it yet.
+        player.set_arrangement(arrangement()?)?;
+        assert!(player.retired.pop().is_err());
+        // The audio thread goes on with that one and the next.
+        callback.retire(held);
+        let taken = callback.commands.pop().ok().ok_or("no command")?;
+        let replaced = callback.apply(taken).ok_or("nothing replaced")?;
+        callback.retire(replaced);
+        // The UI ends what it began: there is a free place again.
+        player.send(Command::SetArrangement(arrangement()?))?;
+
+        // Every one that waits comes back, and exactly fills the queue.
+        render(&mut callback, 64);
+        assert!(callback.spare.is_none());
+        assert_eq!(callback.retired.slots(), 0);
+        // So a Stop that is accepted now is heard, with no further edit.
+        player.stop()?;
+        render(&mut callback, 64);
+        assert!(!published_playing(&callback));
         Ok(())
     }
 
