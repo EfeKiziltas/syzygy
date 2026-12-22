@@ -47,16 +47,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
-      - name: Build for Apple silicon and Intel
-        run: |
-          set -euo pipefail
-          cargo build --release --locked --target aarch64-apple-darwin
-          cargo build --release --locked --target x86_64-apple-darwin
-      - name: Join both into one universal binary
-        run: >
-          lipo -create -output target/release/syzygy
-          target/aarch64-apple-darwin/release/syzygy
-          target/x86_64-apple-darwin/release/syzygy
+      # The script is what a release made by hand runs too. It keeps the paths
+      # of the machine that builds out of the binary, and fails if any is left.
+      - name: Build one binary for Apple silicon and Intel
+        run: ./scripts/build-macos-universal.sh
       - name: Make Syzygy.app
         run: ./scripts/bundle-macos.sh target/release/syzygy
       - name: Zip the app
