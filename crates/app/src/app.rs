@@ -125,13 +125,22 @@ struct Activity {
     look_again: Option<Duration>,
 }
 
+/// Where the sentence in the top bar comes from, which says what may replace it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// The result of opening, saving, exporting or recovering.
+    Files,
+    /// What playback says about a sound file that could not be loaded.
+    Sounds,
+}
+
 /// Whether the sounds last built for playback are the ones the tracks ask for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Sounds {
     /// Every track has the sound it asks for.
     AsChosen,
     /// A default sound stands in for a file that could not be loaded. Holds
-    /// the warning that was shown about it, to take it away again.
+    /// the warning about it, to tell whether the next one only repeats it.
     StandIn(String),
 }
 
@@ -142,6 +151,42 @@ enum Which {
     EveryTrack,
     /// Only the tracks that are heard, as a WAV export does.
     HeardTracks,
+}
+
+/// Where the pattern was last safe: what "edited" is measured against, and
+/// where Save writes.
+#[derive(Debug)]
+enum SavePoint {
+    /// Never saved or opened: an untitled pattern, as it was at the start.
+    Untitled(Model),
+    /// In a file.
+    File {
+        /// Which file.
+        path: PathBuf,
+        /// The pattern the file holds.
+        holds: Model,
+    },
+    /// Brought back from the copy of a session that ended without saving: in no file.
+    Recovered,
+}
+
+impl SavePoint {
+    /// The file the pattern is in, if it is in one.
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::File { path, .. } => Some(path),
+            Self::Untitled(_) | Self::Recovered => None,
+        }
+    }
+
+    /// Whether `model` says something that is not safe here. A recovered
+    /// pattern is nowhere safe, whatever it says.
+    fn differs_from(&self, model: &Model) -> bool {
+        match self {
+            Self::Untitled(holds) | Self::File { holds, .. } => holds != model,
+            Self::Recovered => true,
+        }
+    }
 }
 
 /// Whether the window is still in use or is being closed for good.
@@ -161,12 +206,10 @@ enum Window {
 pub struct DrumApp {
     /// What the user is editing.
     model: Model,
-    /// The pattern as it was last saved or opened, to tell whether there is anything to lose.
-    saved: Model,
+    /// Where the pattern was last saved or opened.
+    save_point: SavePoint,
     /// What can be undone and redone.
     history: History,
-    /// The file the pattern was last saved to or opened from, if any.
-    file: Option<PathBuf>,
     /// The real machine, or a fake one in tests.
     host: Box<dyn Host>,
     /// The sound output and what it was last given.
@@ -177,8 +220,8 @@ pub struct DrumApp {
     sounds: Sounds,
     /// Whether the tracks with their own tempo still line up as from beat 0.
     alignment: Alignment,
-    /// The result of the last open, save or export, for the top bar.
-    status: Option<Status>,
+    /// The sentence for the top bar, if there is one, and where it comes from.
+    status: Option<(Source, Status)>,
     /// Until when the window keeps redrawing to see Play or Stop take effect.
     settle_until: Option<Instant>,
     /// When the window is drawn once more after the order of the tracks changed while
@@ -238,11 +281,10 @@ impl DrumApp {
             Found::Kept => (None, true),
         };
         let mut app = Self {
-            saved: model.clone(),
+            save_point: SavePoint::Untitled(model.clone()),
             history: History::new(&model),
             overview: OverviewCache::new(&model.pattern(), false),
             model,
-            file: None,
             host,
             audio,
             library: SoundLibrary::new(),
@@ -353,7 +395,7 @@ impl DrumApp {
                 realignment: &realignment,
                 latency: latency.as_deref(),
                 audio_notice: notice.as_deref(),
-                status: self.status.as_ref(),
+                status: self.status.as_ref().map(|(_, status)| status),
                 exports,
                 can_undo: self.history.can_undo(),
                 can_redo: self.history.can_redo(),
@@ -611,24 +653,24 @@ impl DrumApp {
         }
     }
 
-    /// Whether there is anything to lose: the pattern differs from the one
-    /// last saved or opened, or a notation field holds text that no save can keep.
+    /// Whether there is anything to lose: the pattern is not what was last
+    /// saved or opened, or a notation field holds text that no save can keep.
     fn is_edited(&self) -> bool {
-        self.model != self.saved || !self.model.invalid_notation_rows().is_empty()
+        self.save_point.differs_from(&self.model) || !self.model.invalid_notation_rows().is_empty()
     }
 
     /// The name of the current file, or "Untitled".
     fn file_label(&self) -> String {
-        self.file
-            .as_deref()
+        self.save_point
+            .path()
             .map_or_else(|| "Untitled".to_owned(), file_name)
     }
 
     /// The name of the file the pattern is in, without its extension, for the
     /// title of an exported overview; "Untitled" before it has a file.
     fn file_stem(&self) -> String {
-        self.file
-            .as_deref()
+        self.save_point
+            .path()
             .map_or_else(|| "Untitled".to_owned(), display_stem)
     }
 
@@ -700,7 +742,7 @@ impl DrumApp {
         {
             self.history.reset(&model);
             self.model = model;
-            self.file = None;
+            self.save_point = SavePoint::Recovered;
             self.audio.forget_everything();
             self.set_status(Ok("Restored the pattern that was not saved".to_owned()));
         }
@@ -734,7 +776,7 @@ impl DrumApp {
             Then::Open => "Not opening another pattern: correct or discard that text",
             Then::Quit => "Not closing: correct or discard that text",
         };
-        let saved = self.status.take().map(|status| status.text);
+        let saved = self.status.take().map(|(_, status)| status.text);
         self.set_status(Ok(format!("{}. {why}", saved.unwrap_or_default())));
     }
 
@@ -767,7 +809,7 @@ impl DrumApp {
 
     /// Shows the dialog for `request`, proposing a name and folder after the open file.
     fn ask_for_file(&mut self, request: FileRequest) -> Option<PathBuf> {
-        let proposed = suggestion(request, self.file.as_deref());
+        let proposed = suggestion(request, self.save_point.path());
         self.host.pick_file(request, &proposed)
     }
 
@@ -803,10 +845,12 @@ impl DrumApp {
     fn open_from(&mut self, path: &Path) {
         match storage::load(path) {
             Ok(model) => {
-                self.saved = model.clone();
+                self.save_point = SavePoint::File {
+                    path: path.to_owned(),
+                    holds: model.clone(),
+                };
                 self.history.reset(&model);
                 self.model = model;
-                self.file = Some(path.to_owned());
                 // A sound file of this pattern replaced since it was read is read again.
                 self.library.retain_used(&self.model.rows);
                 self.library.reread_changed();
@@ -824,7 +868,7 @@ impl DrumApp {
     /// Saves to the current file, or asks where to when there is none.
     /// Returns whether the pattern was saved.
     fn save(&mut self, ctx: &egui::Context) -> bool {
-        match self.file.clone() {
+        match self.save_point.path().map(Path::to_owned) {
             Some(path) => self.save_to(&path),
             None => self.save_as(ctx),
         }
@@ -842,8 +886,10 @@ impl DrumApp {
         let result = storage::save(path, &self.model);
         let saved = result.is_ok();
         if saved {
-            self.file = Some(path.to_owned());
-            self.saved = self.model.clone();
+            self.save_point = SavePoint::File {
+                path: path.to_owned(),
+                holds: self.model.as_saved(),
+            };
         }
         self.set_status(match result {
             Ok(()) => Ok(saved_text(path, &self.model.invalid_notation_rows())),
@@ -1031,7 +1077,7 @@ impl DrumApp {
 
     /// Shows the outcome of a file action: `Ok` text normally, `Err` text as a warning.
     fn set_status(&mut self, result: Result<String, String>) {
-        self.status = Some(match result {
+        let status = match result {
             Ok(text) => Status {
                 text,
                 is_error: false,
@@ -1040,7 +1086,23 @@ impl DrumApp {
                 text,
                 is_error: true,
             },
-        });
+        };
+        self.status = Some((Source::Files, status));
+    }
+
+    /// Shows what playback has to say about a sound file that could not be loaded.
+    fn warn_about_sounds(&mut self, text: String) {
+        let status = Status {
+            text,
+            is_error: true,
+        };
+        self.status = Some((Source::Sounds, status));
+    }
+
+    /// The sentence the top bar shows, without where it comes from.
+    #[cfg(test)]
+    fn shown(&self) -> Option<&Status> {
+        self.status.as_ref().map(|(_, status)| status)
     }
 
     /// Starts playback, or stops it if it is running. Does nothing without sound.
@@ -1162,16 +1224,24 @@ impl DrumApp {
             )),
         };
         if let Some(warning) = warning {
-            self.set_status(Err(warning.clone()));
-            self.sounds = Sounds::StandIn(warning);
-        } else if let Sounds::StandIn(warning) = before
-            && self
+            // Every arrangement built while the file stays away brings the same
+            // warning. It must not hide a file problem that was reported since.
+            let repeated = matches!(&before, Sounds::StandIn(earlier) if *earlier == warning);
+            let file_error = self
                 .status
                 .as_ref()
-                .is_some_and(|shown| shown.text == warning)
+                .is_some_and(|(source, shown)| *source == Source::Files && shown.is_error);
+            if !(repeated && file_error) {
+                self.warn_about_sounds(warning.clone());
+            }
+            self.sounds = Sounds::StandIn(warning);
+        } else if self
+            .status
+            .as_ref()
+            .is_some_and(|(source, _)| *source == Source::Sounds)
         {
             // The file is back: the warning about it is no longer true. A
-            // status about anything else stays.
+            // sentence about anything else stays.
             self.status = None;
         }
         arrangement
@@ -1669,8 +1739,7 @@ mod tests {
     }
 
     fn status_text(app: &DrumApp) -> Result<&str, &'static str> {
-        app.status
-            .as_ref()
+        app.shown()
             .map(|status| status.text.as_str())
             .ok_or("no status")
     }
@@ -1703,7 +1772,7 @@ mod tests {
         opener.send_changes();
         assert_eq!(calls(&output).len(), 3);
         assert_eq!(status_text(&opener)?, "Opened pattern.json");
-        assert_eq!(opener.status.as_ref().map(|s| s.is_error), Some(false));
+        assert_eq!(opener.shown().map(|s| s.is_error), Some(false));
         Ok(())
     }
 
@@ -1718,7 +1787,7 @@ mod tests {
         app.send_changes();
         assert_eq!(calls(&output), Vec::new());
         assert!(status_text(&app)?.starts_with("Could not open missing.json"));
-        assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
+        assert_eq!(app.shown().map(|s| s.is_error), Some(true));
         Ok(())
     }
 
@@ -1790,7 +1859,7 @@ mod tests {
             export(&mut app, &host, action, &path);
             assert!(!path.exists());
             assert!(status_text(&app)?.starts_with("Could not export"));
-            assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
+            assert_eq!(app.shown().map(|s| s.is_error), Some(true));
         }
         Ok(())
     }
@@ -1810,7 +1879,7 @@ mod tests {
         // The four tracks are named by number and instrument.
         assert!(text.contains(">4 Ride bell</text>"));
         assert_eq!(status_text(&app)?, "Exported overview.svg");
-        assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(false));
+        assert_eq!(app.shown().map(|s| s.is_error), Some(false));
         assert_eq!(host.borrow().asked, vec![FileRequest::ExportOverview]);
         Ok(())
     }
@@ -2105,7 +2174,10 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("overview.svg");
         let (mut app, host) = quiet_with_host();
-        app.file = Some(PathBuf::from("a&b<script>\"c.tar.json"));
+        app.save_point = SavePoint::File {
+            path: PathBuf::from("a&b<script>\"c.tar.json"),
+            holds: app.model.clone(),
+        };
         export(&mut app, &host, MenuAction::ExportOverview, &path);
         let text = std::fs::read_to_string(&path)?;
         assert!(text.contains("<title>a&amp;b&lt;script&gt;&quot;c.tar</title>"));
@@ -2140,7 +2212,7 @@ mod tests {
                 text.starts_with(&format!("Could not export the overview: {reason}")),
                 "{text}"
             );
-            assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
+            assert_eq!(app.shown().map(|s| s.is_error), Some(true));
             // Nobody was asked for a file, and none was written.
             assert_eq!(host.borrow().asked, Vec::new());
             assert!(!path.exists());
@@ -2296,7 +2368,7 @@ mod tests {
         ));
         assert_eq!(arrangement.sounds().len(), 4);
         assert!(status_text(&app)?.starts_with("could not read gone.wav"));
-        assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
+        assert_eq!(app.shown().map(|s| s.is_error), Some(true));
         Ok(())
     }
 
@@ -2348,6 +2420,40 @@ mod tests {
         app.toggle_play();
         assert_eq!(app.sounds, Sounds::AsChosen);
         assert_eq!(status_text(&app)?, "Saved");
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeated_warning_still_replaces_news_that_is_no_error() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (mut app, _output, _host) = with_sound();
+        app.set_custom_sound(0, directory.path().join("gone.wav"));
+        app.send_changes();
+        app.set_status(Ok("Saved".to_owned()));
+        app.audio.forget_arrangement();
+        app.send_changes();
+        assert!(status_text(&app)?.ends_with("using the default sound instead"));
+        Ok(())
+    }
+
+    /// The warning comes back with every arrangement that is built, and one is
+    /// built again when the audio thread had no room for it.
+    #[test]
+    fn a_warning_built_again_does_not_hide_why_nothing_was_exported() -> Result<(), Box<dyn Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let exported = directory.path().join("loop.wav");
+        let (mut app, output, host) = with_sound();
+        app.send_changes();
+        let missing = directory.path().join("missing.wav");
+        app.model.set_sound(0, SoundChoice::Custom(missing));
+        output.borrow_mut().queue = Queue::Full(1);
+        export(&mut app, &host, MenuAction::ExportWav, &exported);
+        assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
+        // What the next frame does.
+        app.send_changes();
+        assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
+        assert_eq!(app.shown().map(|shown| shown.is_error), Some(true));
         Ok(())
     }
 
@@ -2940,7 +3046,7 @@ mod tests {
         assert!(
             status_text(&app)?.starts_with("Could not export groove.wav: could not read gone.wav")
         );
-        assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
+        assert_eq!(app.shown().map(|s| s.is_error), Some(true));
         Ok(())
     }
 
@@ -3717,7 +3823,7 @@ mod tests {
         let ctx = egui::Context::default();
         answer(&host, path.clone());
         assert!(app.save_as(&ctx));
-        let status = |app: &DrumApp| app.status.as_ref().map(|s| (s.text.clone(), s.is_error));
+        let status = |app: &DrumApp| app.shown().map(|s| (s.text.clone(), s.is_error));
         assert_eq!(status(&app), Some(("Saved p.json".to_owned(), false)));
         assert!(!app.is_edited());
 
@@ -4484,12 +4590,43 @@ mod tests {
         // A directory cannot be written as a file.
         assert!(!app.save_to(directory.path()));
         assert!(status_text(&app)?.starts_with("Could not save"));
-        assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
-        assert!(app.file.is_none());
+        assert_eq!(app.shown().map(|s| s.is_error), Some(true));
+        assert!(app.save_point.path().is_none());
         Ok(())
     }
 
     // ---- unsaved changes -----------------------------------------------------
+
+    /// The file holds the last valid cell, so typing exactly that again leaves
+    /// nothing to save.
+    #[test]
+    fn correcting_invalid_text_to_what_was_saved_leaves_nothing_to_save()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut app = quiet();
+        let cell = app.model.rows.first().ok_or("no row")?.cell.to_string();
+        app.model.set_notation(0, "Xq");
+        assert!(app.save_to(&directory.path().join("p.json")));
+        assert!(app.is_edited());
+        app.model.set_notation(0, &cell);
+        assert!(!app.is_edited());
+        Ok(())
+    }
+
+    /// The recovered pattern is in no file, even when it says the same as the
+    /// pattern a new window starts with.
+    #[test]
+    fn a_restored_pattern_like_the_starting_one_is_still_edited() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut app = quiet();
+        app.recovered = Some(app.model.clone());
+        app.settle_offer(Offer::Restore);
+        assert!(app.is_edited());
+        assert_eq!(app.window_title(), "Untitled (edited) — Syzygy");
+        assert!(app.save_to(&directory.path().join("p.json")));
+        assert!(!app.is_edited());
+        Ok(())
+    }
 
     /// The commands the last frame sent to the window.
     fn window_commands(harness: &Harness<'static, DrumApp>) -> Vec<egui::ViewportCommand> {
@@ -4583,7 +4720,7 @@ mod tests {
         answer(&host, other.clone());
         harness.get_by_label("Save as…").click();
         harness.run();
-        assert_eq!(harness.state().file.as_deref(), Some(other.as_path()));
+        assert_eq!(harness.state().save_point.path(), Some(other.as_path()));
         Ok(())
     }
 
@@ -4599,7 +4736,7 @@ mod tests {
         answer(&host, directory.path().to_owned());
         assert!(!app.save(&ctx));
         assert!(app.is_edited());
-        assert!(app.file.is_none());
+        assert!(app.save_point.path().is_none());
         Ok(())
     }
 
@@ -4675,7 +4812,10 @@ mod tests {
     fn a_save_that_fails_keeps_the_question_from_going_on() -> Result<(), Box<dyn Error>> {
         let (mut harness, host, _path) = asking_about_open()?;
         // The current file's folder is gone, so saving fails.
-        harness.state_mut().file = Some(PathBuf::from("/nonexistent-folder/kept.json"));
+        harness.state_mut().save_point = SavePoint::File {
+            path: PathBuf::from("/nonexistent-folder/kept.json"),
+            holds: Model::default(),
+        };
         harness.get_by_label("Save changes").click();
         harness.run();
         assert_eq!(host.borrow().asked, []);

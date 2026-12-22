@@ -1111,7 +1111,7 @@ fn many_missing_sounds_leave_the_tracks_in_sight() -> TestResult {
     }
     for size in [egui::vec2(820.0, 480.0), egui::vec2(1000.0, 560.0)] {
         let harness = small_window(model.clone(), size);
-        let status = harness.state().status.as_ref().ok_or("no status")?;
+        let status = harness.state().shown().ok_or("no status")?;
         let start = format!(
             "16 sound files could not be loaded; using the default sounds instead (first: could not read {long}0.wav"
         );

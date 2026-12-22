@@ -459,6 +459,19 @@ impl Model {
         })
     }
 
+    /// The model as a file holds it: a row whose notation text is invalid
+    /// shows the last valid cell instead. Rows keep their ids.
+    #[must_use]
+    pub fn as_saved(&self) -> Model {
+        let mut saved = self.clone();
+        for row in &mut saved.rows {
+            if row.notation_error.is_some() {
+                row.set_cell(row.cell.clone());
+            }
+        }
+        saved
+    }
+
     /// The numbers of the tracks (from 0) whose notation text cannot be
     /// understood, so that the track still plays its last valid cell.
     #[must_use]
@@ -1398,6 +1411,21 @@ mod tests {
         model.cycle_step(0, 1);
         assert_eq!(row(&model, 0)?.notation, "Xx..");
         assert_eq!(row(&model, 0)?.notation_error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn as_saved_drops_invalid_text_and_keeps_the_rows() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        model.set_notation(0, "X.q");
+        let saved = model.as_saved();
+        let kick = row(&saved, 0)?;
+        assert_eq!(kick.notation, "X...");
+        assert_eq!(kick.notation_error, None);
+        assert_eq!(kick.id, row(&model, 0)?.id);
+        // Nothing else differs, and the model keeps what was typed.
+        assert_eq!(saved.rows.get(1..), model.rows.get(1..));
+        assert_eq!(row(&model, 0)?.notation, "X.q");
         Ok(())
     }
 

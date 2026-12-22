@@ -598,7 +598,7 @@ fn a_midi_export_of_a_pattern_where_nothing_is_heard_says_so() -> TestResult {
         &egui::Context::default(),
         std::time::Instant::now(),
     );
-    let status = app.status.as_ref().ok_or("no status")?;
+    let status = app.shown().ok_or("no status")?;
     assert!(status.is_error);
     assert!(
         status.text.contains("every track is muted"),
@@ -649,10 +649,7 @@ fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult 
     app.perform(MenuAction::ExportWav, &ctx, std::time::Instant::now());
     fake::run_jobs(&host);
     app.collect_export();
-    assert_eq!(
-        app.status.as_ref().map(|status| status.is_error),
-        Some(true)
-    );
+    assert_eq!(app.shown().map(|status| status.is_error), Some(true));
     // A folder where the file should go: the move fails after the whole file was written.
     let folder = directory.path().join("groove.mid");
     std::fs::create_dir(&folder)?;
@@ -660,10 +657,7 @@ fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult 
     app.perform(MenuAction::ExportMidi, &ctx, std::time::Instant::now());
     fake::run_jobs(&host);
     app.collect_export();
-    assert_eq!(
-        app.status.as_ref().map(|status| status.is_error),
-        Some(true)
-    );
+    assert_eq!(app.shown().map(|status| status.is_error), Some(true));
     assert!(folder.is_dir());
     let mut names = Vec::new();
     for entry in std::fs::read_dir(directory.path())? {
@@ -802,7 +796,7 @@ fn a_copy_from_a_newer_version_survives_the_copy_of_this_session() -> TestResult
     let (mut app, _host) = with_recovery(&path);
     assert_eq!(app.recovered, None);
     assert_eq!(std::fs::read_to_string(&kept)?, newer);
-    let status = app.status.as_ref().map(|status| status.text.as_str());
+    let status = app.shown().map(|status| status.text.as_str());
     assert_eq!(
         status,
         Some("A recovery copy that this version cannot read was kept as recovery-kept.json")
@@ -840,16 +834,13 @@ fn a_copy_that_cannot_be_moved_aside_is_never_overwritten() -> TestResult {
         let (mut app, _host) = with_recovery(&path);
         assert_eq!(app.recovered, None);
         assert_eq!(
-            app.status.as_ref().map(|status| status.text.as_str()),
+            app.shown().map(|status| status.text.as_str()),
             Some(
                 "A recovery copy that this version cannot read was left in place; \
                  this session keeps its own copy as recovery-session.json"
             )
         );
-        assert_eq!(
-            app.status.as_ref().map(|status| status.is_error),
-            Some(true)
-        );
+        assert_eq!(app.shown().map(|status| status.is_error), Some(true));
         app.model.cycle_step(1, 0);
         app.on_exit();
         assert_eq!(std::fs::read_to_string(&path)?, NEWER);
@@ -886,7 +877,7 @@ fn with_both_copies_blocked_none_is_written() -> TestResult {
     let (mut app, _host) = with_recovery(&path);
     assert_eq!(app.recovered, None);
     assert_eq!(
-        app.status.as_ref().map(|status| status.text.as_str()),
+        app.shown().map(|status| status.text.as_str()),
         Some(
             "Recovery copies that this version cannot read were left in place; \
              this session keeps no copy"
