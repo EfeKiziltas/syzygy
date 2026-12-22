@@ -27,7 +27,8 @@ load your own WAV file for any track.
 
 ## Getting the app
 
-macOS is the supported and tested platform. Linux and Windows are untested.
+macOS is the supported platform. On Linux the code is built and its tests run
+in CI, but the app itself is not tried there. Windows is untested.
 There are two ways to get Syzygy: download it ready made, or build it yourself.
 
 ### Option 1: download the app (no building)
@@ -293,6 +294,8 @@ cargo test --workspace
 ```
 
 Production code is held at 100% line and function coverage, checked in CI.
+CI runs on Linux, where a machine is free within seconds; the release
+workflow runs the lints and the tests on a Mac before it builds the app.
 [COVERAGE.md](COVERAGE.md) has the command and the few files left out because
 they need a real audio device, window, file dialog or menu bar.
 
@@ -315,9 +318,9 @@ cargo install cargo-release --locked
 
 Commits that are not pushed yet can stay local: the release pushes `main`
 together with the tag, so one push starts one CI run and one release run.
-Pushing them first only adds a CI run that waits for the same macOS machines.
+Pushing them first only adds a CI run for a commit that the release tests anyway.
 The release does not wait for CI: it checks the formatting, the lints and the
-tests itself before it builds, and the build with the oldest supported Rust,
+tests itself, on a Mac, before it builds, and the build with the oldest supported Rust,
 the coverage gate and the audit are CI's alone, so look at them after a
 release.
 
