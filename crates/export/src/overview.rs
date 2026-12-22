@@ -453,7 +453,7 @@ impl SheetStyle {
 /// Lays `overview` out on a page.
 ///
 /// The width of a beat is at least what makes the shortest step
-/// [`MIN_STEP_WIDTH`] wide (and at least 32 units). Lines hold whole beats
+/// 10 units wide (and at least 32 units). Lines hold whole beats
 /// and break only on a beat. As few lines are made as the width needs, and
 /// they are balanced: 28 beats that would fit 27 to a line are two lines of
 /// 14, not 27 and 1. A beat is then stretched so that a full line fills the

@@ -347,7 +347,7 @@ impl Player {
     /// arrangement. The volume slides to its new value, so a slider can be
     /// dragged without clicks.
     ///
-    /// A track number past [`MAX_TRACKS`](crate::MAX_TRACKS) is ignored. The
+    /// A track number past [`MAX_TRACKS`] is ignored. The
     /// next arrangement brings the strips it carries.
     ///
     /// # Errors
@@ -386,7 +386,7 @@ impl Player {
     /// For a track that follows the master tempo it is the master position.
     /// A track with its own tempo keeps its place when that tempo changes. Like
     /// [`position_beats`](Self::position_beats) it is the position at the start
-    /// of the last buffer. A track number past [`MAX_TRACKS`](crate::MAX_TRACKS)
+    /// of the last buffer. A track number past [`MAX_TRACKS`]
     /// gets the master position.
     #[must_use]
     pub fn track_position_beats(&self, track: usize) -> f64 {

@@ -185,8 +185,8 @@ impl SoundLibrary {
     /// reading the file, for as long as the file looks the same from outside.
     /// A file that appeared, changed or was replaced is tried again, as is
     /// one passed to [`reread`](Self::reread). So is one that was read too
-    /// soon after it was written for its look to be trusted (see
-    /// [`UNSETTLED`]): once, when that time has passed, and whenever
+    /// soon after it was written for its look to be trusted (within three
+    /// seconds): once, when that time has passed, and whenever
     /// [`reread_changed`](Self::reread_changed) is asked.
     pub fn sound_for(&mut self, row: &TrackRow, sample_rate: u32) -> Result<Sound, String> {
         match &row.sound {
@@ -218,8 +218,8 @@ impl SoundLibrary {
 
     /// Reads again every loaded file that may have changed: one that no
     /// longer looks as it did when it was read, or whose look could not be
-    /// trusted then (see [`UNSETTLED`]). Returns whether any sound is, or may
-    /// be, different now.
+    /// trusted then (it was read within three seconds of its last change).
+    /// Returns whether any sound is, or may be, different now.
     ///
     /// A file whose sound turns out to be the same keeps the very buffer it
     /// had, so a sound that is ringing is not cut off: the audio thread lets
