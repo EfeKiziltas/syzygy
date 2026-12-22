@@ -135,6 +135,10 @@ impl Sent {
     /// Gives `output` what differs from `wanted`: the `arrangement`, if one is
     /// given, then the tempo, the master and the strips. Stops at the first
     /// refusal, and counts only what was accepted as sent.
+    ///
+    /// An arrangement that is refused is asked for again, even if the model
+    /// goes back to what the output has. Building one says which sound files
+    /// could not be loaded, and only building the next one takes that back.
     fn send(
         &mut self,
         output: &mut dyn AudioOutput,
@@ -142,6 +146,7 @@ impl Sent {
         arrangement: Option<Arrangement>,
     ) -> Result<(), AudioError> {
         if let Some(arrangement) = arrangement {
+            self.arrangement = None;
             output.set_arrangement(arrangement)?;
             self.arrangement = Some((wanted.layout.clone(), wanted.sounds.clone()));
             // The new arrangement carries every track's strip.
@@ -336,7 +341,10 @@ impl AudioLink {
     /// asked for.
     ///
     /// A part counts as sent only once it was accepted, so a full queue just
-    /// means trying again on the next frame. Nothing is sent to a lost output:
+    /// means trying again on the next frame. After a refused arrangement, a
+    /// new one is asked for whatever the model says by then, because building
+    /// one has effects of its own (the warning about a sound file that failed)
+    /// that only the next one takes back. Nothing is sent to a lost output:
     /// its replacement gets everything. Returns whether the queue refused
     /// something.
     pub fn send(&mut self, wanted: &Snapshot, arrangement: Option<Arrangement>) -> bool {
@@ -513,6 +521,38 @@ mod tests {
         assert!(link.pending(&wanted));
         assert!(!send(&mut link, &wanted));
         assert_eq!(heard(&output), ["tempo", "master"]);
+    }
+
+    #[test]
+    fn a_refusal_after_the_arrangement_keeps_the_arrangement_as_sent() {
+        let (mut link, output, _host) = linked();
+        let wanted = Snapshot::of(&Model::default());
+        output.borrow_mut().queue = Queue::FullAfter(1);
+        assert!(send(&mut link, &wanted));
+        assert_eq!(heard(&output), ["arrangement"]);
+        assert!(link.has_arrangement(&wanted));
+        assert!(link.pending(&wanted));
+        assert_eq!(link.arrangement_needed(&wanted), None);
+        assert!(!send(&mut link, &wanted));
+        assert_eq!(heard(&output), ["tempo", "master"]);
+        assert!(!link.pending(&wanted));
+    }
+
+    #[test]
+    fn a_refused_arrangement_is_asked_for_again_even_for_the_model_as_it_was() {
+        let (mut link, output, _host) = linked();
+        let mut model = Model::default();
+        let as_it_was = Snapshot::of(&model);
+        send(&mut link, &as_it_was);
+        heard(&output);
+        model.add_row();
+        output.borrow_mut().queue = Queue::Full(1);
+        assert!(send(&mut link, &Snapshot::of(&model)));
+        // The change is undone before the audio thread took it.
+        assert!(link.arrangement_needed(&as_it_was).is_some());
+        assert!(!send(&mut link, &as_it_was));
+        assert_eq!(heard(&output), ["arrangement"]);
+        assert!(!link.pending(&as_it_was));
     }
 
     #[test]

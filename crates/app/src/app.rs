@@ -2392,7 +2392,7 @@ mod tests {
         Ok(())
     }
 
-    /// A change made in a stopped window, as the frame that made it notes it.
+    /// A change made to the model of a stopped window.
     type Change = fn(&mut DrumApp);
 
     /// Whether a command is the one that carries a certain change.
@@ -3245,12 +3245,20 @@ mod tests {
     fn a_new_arrangement_carries_every_strip_and_clears_the_pending_ones()
     -> Result<(), Box<dyn Error>> {
         let (mut app, output, _host) = with_sound();
+        app.send_changes();
+        // A strip on its own that the audio thread has no room for waits.
         app.model.rows.get_mut(2).ok_or("no row")?.strip =
             StripChoice::new(60, syzygy::model::EqChoice::new(1, 2, 3));
         let expected = StripSettings::new(0.36, EqSettings::new(1.0, 2.0, 3.0));
+        output.borrow_mut().queue = Queue::Full(1);
+        assert!(app.send_changes());
         assert!(is_pending(&app));
+        output.borrow_mut().calls.clear();
+        // Then the pattern changes too.
+        app.model.remove_row(3);
         app.send_changes();
         let sent = calls(&output);
+        assert_eq!(sent.len(), 1);
         let arrangement = sent
             .first()
             .and_then(Call::arrangement)
@@ -3264,6 +3272,48 @@ mod tests {
         );
         assert!(!is_pending(&app));
         Ok(())
+    }
+
+    #[test]
+    fn a_warning_about_a_sound_that_was_refused_and_then_undone_does_not_stay()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (mut app, output, _host) = with_sound();
+        app.send_changes();
+        output.borrow_mut().calls.clear();
+        let chosen = app.model.rows.first().ok_or("no row")?.sound.clone();
+        // A file that is not there, as a Redo brings it back: the arrangement
+        // with its stand-in is built, and the audio thread has no room for it.
+        let missing = directory.path().join("missing.wav");
+        app.model.set_sound(0, SoundChoice::Custom(missing));
+        output.borrow_mut().queue = Queue::Full(1);
+        assert!(app.send_changes());
+        assert!(status_text(&app)?.contains("using the default sound instead"));
+        assert!(matches!(app.sounds, Sounds::StandIn(_)));
+
+        // Undone before it was taken: the model is what the audio thread has.
+        app.model.set_sound(0, chosen);
+        assert!(!app.send_changes());
+        assert!(matches!(calls(&output).as_slice(), [Call::Arrangement(_)]));
+        assert!(app.status.is_none());
+        assert_eq!(app.sounds, Sounds::AsChosen);
+        assert!(!is_pending(&app));
+        Ok(())
+    }
+
+    #[test]
+    fn a_restored_pattern_is_given_to_the_audio_thread_whole() {
+        let (mut app, output, _host) = with_sound();
+        app.send_changes();
+        output.borrow_mut().calls.clear();
+        // The same pattern as the one that is playing: nothing differs.
+        app.recovered = Some(app.model.clone());
+        app.settle_offer(Offer::Restore);
+        app.send_changes();
+        assert!(matches!(
+            calls(&output).as_slice(),
+            [Call::Arrangement(_), Call::Tempo(_), Call::Master(_)]
+        ));
     }
 
     #[test]

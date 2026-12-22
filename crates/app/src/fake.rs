@@ -42,6 +42,8 @@ pub enum Queue {
     Open,
     /// The next this many commands are refused as if the audio thread were behind.
     Full(usize),
+    /// The next this many commands are accepted, and the one after them is refused.
+    FullAfter(usize),
     /// Every command fails with a real audio error.
     Broken,
 }
@@ -101,6 +103,15 @@ impl FakeOutput {
                     Queue::Full(refused - 1)
                 };
                 Err(AudioError::QueueFull)
+            }
+            Queue::FullAfter(0) => {
+                state.queue = Queue::Open;
+                Err(AudioError::QueueFull)
+            }
+            Queue::FullAfter(accepted) => {
+                state.queue = Queue::FullAfter(accepted - 1);
+                state.calls.push(call);
+                Ok(())
             }
             Queue::Broken => Err(AudioError::NoOutputDevice),
         }
