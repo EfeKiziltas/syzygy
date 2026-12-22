@@ -7,15 +7,14 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use syzygy_audio::{
-    Arrangement, ArrangementError, AudioError, MAX_TRACKS, Sound, StripSettings, TrackId,
-};
-use syzygy_engine::{Beats, Pattern, Tempo};
+use syzygy_audio::{Arrangement, ArrangementError, Sound};
+use syzygy_engine::Beats;
 use syzygy_export::{
     ExportError, HEADER_HEIGHT, export_span, write_midi, write_overview_svg, write_wav,
 };
 
-use crate::host::{AudioOutput, FileRequest, Host, suggestion};
+use crate::audio_link::{AudioLink, Command, Layout, RECONNECT_INTERVAL, RETRY_INTERVAL, Snapshot};
+use crate::host::{FileRequest, Host, suggestion};
 use crate::menu::{MenuAction, WEBSITE};
 use crate::recovery::{self, Found};
 use crate::storage;
@@ -24,9 +23,9 @@ use crate::ui::{self, Exports, Status, TopBarInfo};
 use syzygy::files::{display_name, display_stem, write_atomically_with};
 use syzygy::history::{Field, Gesture, History};
 use syzygy::model::{
-    Model, OverviewCache, OverviewState, Position, SoundChoice, StripChoice, latency_text,
-    mixed_number, overview_sheet, realignment_after_play_text, realignment_text,
-    seconds_until_visible_change, unit,
+    Model, OverviewCache, OverviewState, Position, SoundChoice, latency_text, mixed_number,
+    overview_sheet, realignment_after_play_text, realignment_text, seconds_until_visible_change,
+    unit,
 };
 use syzygy::sound_library::SoundLibrary;
 
@@ -44,14 +43,6 @@ const MAX_WAIT: Duration = Duration::from_millis(250);
 /// After Play or Stop is pressed, the window keeps looking for this long for the audio
 /// thread's answer, because it only picks the command up at its next buffer.
 const SETTLE_TIME: Duration = Duration::from_millis(250);
-/// While there is no sound output (none could be opened, or it was lost), a
-/// new one is tried at most this often, so a device that stays away cannot
-/// keep the program busy.
-const RECONNECT_INTERVAL: Duration = Duration::from_secs(1);
-/// A Play or Stop that the audio thread did not take is sent again, but not
-/// more often than this, so a thread that stays behind cannot keep the program busy.
-const RETRY_INTERVAL: Duration = Duration::from_millis(50);
-
 /// What the user asked for that waits for an answer about unsaved changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Then {
@@ -94,66 +85,6 @@ impl Drop for Wake {
     }
 }
 
-/// A Play or Stop the audio thread did not take, which is sent again until it is heard.
-#[derive(Debug, Clone, Copy)]
-struct Transport {
-    /// Whether it is Play (`true`) or Stop (`false`).
-    play: bool,
-    /// The earliest moment to send it again.
-    next_try: Instant,
-}
-
-/// Everything of the model that goes into the arrangement besides the sounds and strips.
-///
-/// [`arrange`] is built from it, and so is the check whether the audio thread
-/// must be given a new arrangement, so a part of the model that reaches the
-/// audio cannot be left out of that check.
-#[derive(Debug, Clone, PartialEq)]
-struct Layout {
-    /// The tracks as the audio plays them, in master beats.
-    pattern: Pattern,
-    /// The name of each track, which the audio keeps its clock and its sound under.
-    ids: Vec<TrackId>,
-    /// The own tempo of each track, if it has one.
-    own_tempos: Vec<Option<Tempo>>,
-    /// The master tempo the steps of the own-tempo tracks were converted for;
-    /// `None` when no track has an own tempo, as nothing then depends on it.
-    converted_for: Option<Tempo>,
-}
-
-impl Layout {
-    fn of(model: &Model) -> Self {
-        let own_tempos: Vec<Option<Tempo>> = model.rows.iter().map(|row| row.own_bpm).collect();
-        Self {
-            pattern: model.pattern(),
-            ids: model.rows.iter().map(|row| TrackId(row.id.get())).collect(),
-            converted_for: own_tempos.iter().any(Option::is_some).then_some(model.bpm),
-            own_tempos,
-        }
-    }
-
-    /// Whether any track has an own tempo.
-    fn has_own_tempo(&self) -> bool {
-        self.converted_for.is_some()
-    }
-
-    /// Whether going from this layout to `later`, while playing, moves a track
-    /// with its own tempo against the others: the master tempo changed with
-    /// such a track around, or a track that is still there got, lost or
-    /// changed its own tempo. From then on the tracks no longer line up as
-    /// they would have from beat 0, until the next Play.
-    fn shifts_alignment(&self, later: &Self) -> bool {
-        let master_moved = later.has_own_tempo() && self.converted_for != later.converted_for;
-        let own_moved = later.ids.iter().zip(&later.own_tempos).any(|(id, own)| {
-            match self.ids.iter().position(|before| before == id) {
-                Some(index) => self.own_tempos.get(index) != Some(own),
-                None => own.is_some(),
-            }
-        });
-        master_moved || own_moved
-    }
-}
-
 /// Whether a change of the order of the tracks is still on its way to the audio thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OrderChange {
@@ -172,27 +103,6 @@ enum Alignment {
     /// A tempo changed while playing, so a track with its own tempo no longer
     /// sits where it would have from beat 0. The next Play starts over.
     LostUntilPlay,
-}
-
-/// What the model said at the start of a frame, to tell what the frame changed.
-struct Snapshot {
-    layout: Layout,
-    sounds: Vec<SoundChoice>,
-    bpm: Tempo,
-    master: StripChoice,
-    strips: Vec<Option<StripSettings>>,
-}
-
-impl Snapshot {
-    fn of(model: &Model) -> Self {
-        Self {
-            layout: Layout::of(model),
-            sounds: sound_choices(model),
-            bpm: model.bpm,
-            master: model.master,
-            strips: strips_of(model),
-        }
-    }
 }
 
 /// How the window is being used right now, which says when it must be drawn again.
@@ -223,15 +133,6 @@ enum Sounds {
     /// A default sound stands in for a file that could not be loaded. Holds
     /// the warning that was shown about it, to take it away again.
     StandIn(String),
-}
-
-/// What the transport can be told to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Command {
-    /// Start playing.
-    Play,
-    /// Stop playing.
-    Stop,
 }
 
 /// Which tracks need the sound they ask for when an arrangement is made.
@@ -268,30 +169,14 @@ pub struct DrumApp {
     file: Option<PathBuf>,
     /// The real machine, or a fake one in tests.
     host: Box<dyn Host>,
-    /// The sound output, or `None` when it could not be opened.
-    output: Option<Box<dyn AudioOutput>>,
-    /// Why there is no sound, or the last audio problem, for the banner.
-    audio_error: Option<String>,
-    /// When a sound output was last tried while there was none.
-    last_reconnect: Option<Instant>,
+    /// The sound output and what it was last given.
+    audio: AudioLink,
     /// Ready-made sounds, shared between playback and export.
     library: SoundLibrary,
-    /// The audio thread has not yet been given the latest pattern or sounds.
-    arrangement_dirty: bool,
     /// Whether the sounds last built for playback are the ones asked for.
     sounds: Sounds,
-    /// The last Play or Stop the audio thread did not take, to be sent again.
-    transport: Option<Transport>,
     /// Whether the tracks with their own tempo still line up as from beat 0.
     alignment: Alignment,
-    /// The audio thread has not yet been given the latest tempo.
-    tempo_dirty: bool,
-    /// The audio thread has not yet been given the latest master volume and equalizer.
-    master_dirty: bool,
-    /// Per track: the audio thread has not yet been given its latest volume and
-    /// equalizer. Only set by a change of the strip alone: a new arrangement
-    /// carries every strip, so sending one clears these.
-    strips_dirty: [bool; MAX_TRACKS],
     /// The result of the last open, save or export, for the top bar.
     status: Option<Status>,
     /// Until when the window keeps redrawing to see Play or Stop take effect.
@@ -331,11 +216,7 @@ impl DrumApp {
     /// exporting, and says why. It keeps looking for one.
     pub fn new(mut host: Box<dyn Host>) -> Self {
         let model = Model::default();
-        let (output, audio_error) = match host.open_audio(model.bpm) {
-            Ok(output) => (Some(output), None),
-            Err(error) => (None, Some(error)),
-        };
-        let last_reconnect = output.is_none().then(|| host.now());
+        let audio = AudioLink::new(host.as_mut(), model.bpm);
         let mut recovery_path = host.recovery_file();
         let mut found = recovery_path
             .as_deref()
@@ -363,17 +244,10 @@ impl DrumApp {
             model,
             file: None,
             host,
-            output,
-            audio_error,
-            last_reconnect,
+            audio,
             library: SoundLibrary::new(),
-            arrangement_dirty: true,
             sounds: Sounds::AsChosen,
-            transport: None,
             alignment: Alignment::FromStart,
-            tempo_dirty: true,
-            master_dirty: true,
-            strips_dirty: [false; MAX_TRACKS],
             status: None,
             settle_until: None,
             look_again: None,
@@ -446,47 +320,29 @@ impl DrumApp {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let now = self.host.now();
-        self.reconnect_if_needed(now);
+        self.audio
+            .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
         self.collect_export();
         self.retry(Command::Stop, now);
         self.handle_close_request(&ctx);
         // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
         let mut requests = self.early_requests(&ctx);
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ctx.content_rect());
-        let before = Snapshot::of(&self.model);
+        let before = Layout::of(&self.model);
         self.overview
-            .refresh(&before.layout.pattern, before.layout.has_own_tempo());
+            .refresh(&before.pattern, before.has_own_tempo());
 
-        // A lost output still says "playing", so it is ignored until replaced.
-        let lost = self.output_lost();
-        let playing = !lost
-            && self
-                .output
-                .as_ref()
-                .is_some_and(|output| output.is_playing());
-        let position = self
-            .output
-            .as_ref()
-            .filter(|_| !lost)
-            .map(|output| self.heard_position(output.as_ref()));
-        let latency = latency_text(
-            self.output
-                .as_ref()
-                .filter(|_| !lost)
-                .and_then(|output| output.output_latency()),
-        );
-        let buffer = self
-            .output
-            .as_ref()
-            .and_then(|output| output.buffer_duration())
-            .unwrap_or_default();
+        let playing = self.audio.playing() == Some(true);
+        let position = self.heard_position();
+        let latency = latency_text(self.audio.latency());
+        let buffer = self.audio.buffer_duration();
 
         let space_pressed = ui.input(space_was_pressed)
             && !ctx.egui_wants_keyboard_input()
             && self.confirm.is_none()
             && self.recovered.is_none();
-        let realignment = self.realignment(&before.layout);
-        let notice = self.audio_notice();
+        let realignment = self.realignment(&before);
+        let notice = self.audio.notice();
         let exports = self.exports();
         let top_bar = ui::top_bar(
             ui,
@@ -545,10 +401,8 @@ impl DrumApp {
         let activity = Activity {
             playing,
             settling: false,
-            searching: self.output.is_none() || lost,
-            retrying: self
-                .transport
-                .map(|transport| transport.next_try.saturating_duration_since(now)),
+            searching: self.audio.searching(),
+            retrying: self.audio.retry_wait(now),
             position,
             buffer,
             look_again: None,
@@ -576,8 +430,10 @@ impl DrumApp {
         }
     }
 
-    /// Marks what the audio thread has not been given yet, after the frame
-    /// changed the model from `before`; `playing` says whether it was playing.
+    /// Takes note of what a change of the model means beyond sending it, after
+    /// the frame changed the model from `before`; `playing` says whether it
+    /// was playing. What has to be sent needs no note: [`AudioLink`] compares
+    /// the model with what it last gave the audio thread.
     ///
     /// When the layout changed (the pattern, the ids of the rows, their own
     /// tempos or the tempo those were converted for: more than the pattern,
@@ -589,22 +445,17 @@ impl DrumApp {
     /// in the old order. This only remembers it
     /// (`order_changed_while_playing`); [`Self::send_changes`] starts the wait
     /// for the one more draw (`look_again`) once the arrangement is accepted.
-    fn note_changes(&mut self, before: &Snapshot, playing: bool, ctx: &egui::Context) {
-        let now = Snapshot::of(&self.model);
-        if playing && before.layout.shifts_alignment(&now.layout) {
+    fn note_changes(&mut self, before: &Layout, playing: bool, ctx: &egui::Context) {
+        let now = Layout::of(&self.model);
+        if playing && before.shifts_alignment(&now) {
             self.alignment = Alignment::LostUntilPlay;
         }
-        let layout_changed = now.layout != before.layout;
-        self.arrangement_dirty |= layout_changed || now.sounds != before.sounds;
-        self.tempo_dirty |= now.bpm != before.bpm;
-        self.master_dirty |= now.master != before.master;
-        self.mark_changed_strips(&before.strips);
-        if layout_changed {
+        if now != *before {
             ctx.request_repaint();
         }
         // Only a change of which track sits in which slot matters to the
         // positions: an edit of a step leaves every slot as it was.
-        if playing && now.layout.ids != before.layout.ids {
+        if playing && now.ids != before.ids {
             self.order_changed_while_playing = OrderChange::Unsent;
         }
     }
@@ -644,75 +495,12 @@ impl DrumApp {
 
     /// Where playback is in what is being heard: the position the audio thread
     /// published for the master and for every track, one output latency ago.
-    fn heard_position(&self, output: &dyn AudioOutput) -> Position {
-        let rendered = Position {
-            beats: output.position_beats(),
-            tracks: std::array::from_fn(|track| output.track_position_beats(track)),
-        };
-        output.output_latency().map_or(rendered, |latency| {
+    /// `None` without an output that works.
+    fn heard_position(&self) -> Option<Position> {
+        let rendered = self.audio.rendered_position()?;
+        Some(self.audio.latency().map_or(rendered, |latency| {
             rendered.delayed(latency, self.model.bpm, &self.model.rows)
-        })
-    }
-
-    /// Whether the sound output reported that it is gone, such as unplugged headphones.
-    fn output_lost(&self) -> bool {
-        self.output
-            .as_ref()
-            .is_some_and(|output| output.has_failed())
-    }
-
-    /// The sentence for the banner at the top, if there is a problem with the sound.
-    fn audio_notice(&self) -> Option<String> {
-        if self.output_lost() {
-            Some(
-                "Audio device was lost. Trying to reconnect… You can still edit patterns."
-                    .to_owned(),
-            )
-        } else {
-            self.audio_error
-                .as_ref()
-                .map(|error| format!("No sound: {error}. You can still edit patterns."))
-        }
-    }
-
-    /// If there is no sound output, or it was lost, tries to open a new one, at
-    /// most once per [`RECONNECT_INTERVAL`].
-    ///
-    /// The new output knows nothing yet, so everything is marked as not sent.
-    /// It starts stopped: whoever was playing presses Play again. Until it
-    /// works, the old output stays in place so the banner keeps saying why
-    /// there is no sound.
-    fn reconnect_if_needed(&mut self, now: Instant) {
-        if self.output.is_some() && !self.output_lost() {
-            return;
-        }
-        let too_soon = self
-            .last_reconnect
-            .is_some_and(|last| now.saturating_duration_since(last) < RECONNECT_INTERVAL);
-        if too_soon {
-            return;
-        }
-        self.last_reconnect = Some(now);
-        if let Ok(output) = self.host.open_audio(self.model.bpm) {
-            self.output = Some(output);
-            self.audio_error = None;
-            self.arrangement_dirty = true;
-            self.tempo_dirty = true;
-            self.master_dirty = true;
-        }
-    }
-
-    /// Marks every track whose strip, as the audio plays it, differs from the one in `before`.
-    ///
-    /// That includes a track that a mute or a solo somewhere else silenced or released.
-    fn mark_changed_strips(&mut self, before: &[Option<StripSettings>]) {
-        for index in 0..self.model.rows.len() {
-            if before.get(index) != Some(&self.model.strip_settings(index))
-                && let Some(dirty) = self.strips_dirty.get_mut(index)
-            {
-                *dirty = true;
-            }
-        }
+        }))
     }
 
     /// Asks egui to draw the window again when it can look different, if ever.
@@ -913,9 +701,7 @@ impl DrumApp {
             self.history.reset(&model);
             self.model = model;
             self.file = None;
-            self.arrangement_dirty = true;
-            self.tempo_dirty = true;
-            self.master_dirty = true;
+            self.audio.forget_everything();
             self.set_status(Ok("Restored the pattern that was not saved".to_owned()));
         }
     }
@@ -1006,8 +792,9 @@ impl DrumApp {
         // ringing on any track that uses it rings on.
         self.library.reread(&path);
         self.model.set_sound(row, SoundChoice::Custom(path));
-        // The comparison in `show` would catch this too, but the dialog runs after it.
-        self.arrangement_dirty = true;
+        // The same file picked again leaves the model as it was, although
+        // what is in the file may have changed.
+        self.audio.forget_arrangement();
     }
 
     /// Replaces the model with the pattern in the file at `path` and tells the status line.
@@ -1023,10 +810,9 @@ impl DrumApp {
                 // A sound file of this pattern replaced since it was read is read again.
                 self.library.retain_used(&self.model.rows);
                 self.library.reread_changed();
-                // The comparison in `show` cannot see a replaced model, so say so explicitly.
-                self.arrangement_dirty = true;
-                self.tempo_dirty = true;
-                self.master_dirty = true;
+                // The audio thread is given an opened pattern whole, even one
+                // that equals what it has: its sound files may have changed.
+                self.audio.forget_everything();
                 self.set_status(Ok(format!("Opened {}", file_name(path))));
             }
             Err(error) => {
@@ -1108,7 +894,7 @@ impl DrumApp {
         // loaded and may be back, is news for playback: the same sound keeps
         // its buffer, and what is ringing rings on.
         if self.library.reread_changed() {
-            self.arrangement_dirty = true;
+            self.audio.forget_arrangement();
         }
         let (arrangement, problems) =
             self.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::HeardTracks);
@@ -1266,83 +1052,41 @@ impl DrumApp {
     /// of a change the audio thread has no room for yet (see
     /// [`ready_to_play`](Self::ready_to_play)).
     fn toggle_play(&mut self) {
-        if self.output_lost() {
-            return;
-        }
-        let Some(output) = self.output.as_ref() else {
+        let Some(playing) = self.audio.playing() else {
             return;
         };
-        let play = !output.is_playing();
-        if play {
+        let command = if playing {
+            Command::Stop
+        } else {
             self.alignment = Alignment::FromStart;
             if matches!(self.sounds, Sounds::StandIn(_)) {
-                self.arrangement_dirty = true;
+                self.audio.forget_arrangement();
             }
             if !self.ready_to_play() {
-                let next_try = self.host.now();
-                self.transport = Some(Transport {
-                    play: true,
-                    next_try,
-                });
+                self.audio.hold(Command::Play, self.host.now());
                 return;
             }
-        }
-        self.send_transport(play, false);
-    }
-
-    /// Sends Play or Stop. If the audio thread's queue is full the command is
-    /// dropped, and remembered to be sent again by
-    /// [`retry`](Self::retry).
-    fn send_transport(&mut self, play: bool, retry: bool) {
-        let now = self.host.now();
-        let Some(output) = self.output.as_mut() else {
-            return;
+            Command::Play
         };
-        let result = if play { output.play() } else { output.stop() };
-        // The first retry is on the next frame; after that, every `RETRY_INTERVAL`.
-        let next_try = if retry { now + RETRY_INTERVAL } else { now };
-        self.transport =
-            matches!(result, Err(AudioError::QueueFull)).then_some(Transport { play, next_try });
-        self.report(result);
+        self.audio.send_transport(command, false, self.host.now());
     }
 
-    /// Sends `command` again if it is the one the audio thread did not take,
-    /// until it is heard: that is, until the output says what it asked for.
-    /// Gives up when the output is gone.
+    /// Sends `command` again if it is the one the audio thread did not take
+    /// and its time has come (see [`AudioLink::due`]).
     ///
     /// A Stop never waits. It is tried again before anything else in a frame,
     /// ahead of a file dialog that the frame may open. A Play waits until it
     /// is [ready](Self::ready_to_play), so that it never starts with older
     /// settings, and is tried again at the end of the frame, after its edits.
     fn retry(&mut self, command: Command, now: Instant) {
-        let play = command == Command::Play;
-        let Some(transport) = self.transport.filter(|waiting| waiting.play == play) else {
+        if !self.audio.due(command, now) {
             return;
-        };
-        let heard = self
-            .output
-            .as_ref()
-            .is_none_or(|output| output.is_playing() == transport.play);
-        if self.output_lost() || heard {
-            self.transport = None;
-        } else if now >= transport.next_try {
-            if transport.play && !self.ready_to_play() {
-                self.transport = Some(Transport {
-                    play: true,
-                    next_try: now + RETRY_INTERVAL,
-                });
-            } else {
-                self.send_transport(transport.play, true);
-            }
         }
-    }
-
-    /// Whether there is a change the audio thread has not been given yet.
-    fn pending_changes(&self) -> bool {
-        self.arrangement_dirty
-            || self.tempo_dirty
-            || self.master_dirty
-            || self.strips_dirty.iter().any(|dirty| *dirty)
+        if command == Command::Play && !self.ready_to_play() {
+            self.audio.hold(command, now + RETRY_INTERVAL);
+        } else {
+            self.audio.send_transport(command, true, self.host.now());
+        }
     }
 
     /// Whether Play can be sent now. Pending changes are sent first, and Play
@@ -1350,7 +1094,7 @@ impl DrumApp {
     /// the first beats would be played without it. Another kind of problem
     /// does not hold Play back.
     fn ready_to_play(&mut self) -> bool {
-        !self.pending_changes() || !self.send_changes()
+        !self.audio.pending(&Snapshot::of(&self.model)) || !self.send_changes()
     }
 
     /// The pattern with the sound of every track at `sample_rate`.
@@ -1433,81 +1177,28 @@ impl DrumApp {
         arrangement
     }
 
-    /// Gives the audio thread any pattern, sounds, tempo, volume or equalizer it has not seen yet.
-    ///
-    /// A flag is only cleared once the command was accepted, so a full queue
-    /// just means trying again on the next frame. Nothing is sent to a lost
-    /// output: its replacement gets everything. Returns whether the queue
-    /// refused something.
+    /// Gives the audio thread any pattern, sounds, tempo, volume or equalizer
+    /// it has not seen yet (see [`AudioLink::send`]). Returns whether the
+    /// queue refused something.
     fn send_changes(&mut self) -> bool {
-        if self.output_lost() {
-            return false;
-        }
-        // Taken out while sending: building the arrangement needs `self` as a whole.
-        let Some(mut output) = self.output.take() else {
-            return false;
-        };
+        let wanted = Snapshot::of(&self.model);
+        // In two steps: building the arrangement needs `self` as a whole.
         let arrangement = self
-            .arrangement_dirty
-            .then(|| self.build_arrangement(output.sample_rate()));
-        let mut result = Ok(());
-        if let Some(arrangement) = arrangement {
-            result = output.set_arrangement(arrangement);
-            self.arrangement_dirty = result.is_err();
-            if result.is_ok() {
-                let unsent =
-                    std::mem::replace(&mut self.order_changed_while_playing, OrderChange::Settled);
-                if unsent == OrderChange::Unsent && output.is_playing() {
-                    // The audio thread publishes the positions in the new
-                    // order from its next buffer on: draw again after that.
-                    let buffer = output.buffer_duration().unwrap_or_default();
-                    self.look_again = Some(self.host.now() + buffer + FRAME_INTERVAL);
-                }
-                // The new arrangement carries every track's strip.
-                self.strips_dirty = [false; MAX_TRACKS];
+            .audio
+            .arrangement_needed(&wanted)
+            .map(|sample_rate| self.build_arrangement(sample_rate));
+        let refused = self.audio.send(&wanted, arrangement);
+        if self.audio.has_arrangement(&wanted) {
+            let unsent =
+                std::mem::replace(&mut self.order_changed_while_playing, OrderChange::Settled);
+            if unsent == OrderChange::Unsent && self.audio.playing() == Some(true) {
+                // The audio thread publishes the positions in the new
+                // order from its next buffer on: draw again after that.
+                let buffer = self.audio.buffer_duration();
+                self.look_again = Some(self.host.now() + buffer + FRAME_INTERVAL);
             }
         }
-        if self.tempo_dirty && result.is_ok() {
-            result = output.set_tempo(self.model.bpm);
-            self.tempo_dirty = result.is_err();
-        }
-        if self.master_dirty && result.is_ok() {
-            result = output.set_master(self.model.master.to_settings());
-            self.master_dirty = result.is_err();
-        }
-        if result.is_ok() {
-            result = self.send_track_strips(output.as_mut());
-        }
-        self.output = Some(output);
-        let refused = matches!(result, Err(AudioError::QueueFull));
-        self.report(result);
         refused
-    }
-
-    /// Gives `output` the strip of every track that changed on its own.
-    ///
-    /// Stops at the first refusal and keeps that track marked, so a full
-    /// queue just means trying again on the next frame.
-    fn send_track_strips(&mut self, output: &mut dyn AudioOutput) -> Result<(), AudioError> {
-        for (index, dirty) in self.strips_dirty.iter_mut().enumerate() {
-            if !*dirty {
-                continue;
-            }
-            // A track that is gone has nothing to send.
-            if let Some(settings) = self.model.strip_settings(index) {
-                output.set_track_strip(index, settings)?;
-            }
-            *dirty = false;
-        }
-        Ok(())
-    }
-
-    /// Shows a real audio problem in the banner. A full queue is not one: it clears itself.
-    fn report(&mut self, result: Result<(), AudioError>) {
-        match result {
-            Ok(()) | Err(AudioError::QueueFull) => {}
-            Err(error) => self.audio_error = Some(error.to_string()),
-        }
     }
 }
 
@@ -1688,18 +1379,6 @@ fn ask_about_unsaved(ctx: &egui::Context, name: &str) -> Option<Answer> {
     answer
 }
 
-/// Every row's strip as the audio plays it, to notice when one changes.
-fn strips_of(model: &Model) -> Vec<Option<StripSettings>> {
-    (0..model.rows.len())
-        .map(|index| model.strip_settings(index))
-        .collect()
-}
-
-/// Every row's sound choice, to notice when one changes.
-fn sound_choices(model: &Model) -> Vec<SoundChoice> {
-    model.rows.iter().map(|row| row.sound.clone()).collect()
-}
-
 /// The last part of a path, for messages. Falls back to the whole path.
 fn file_name(path: &Path) -> String {
     display_name(path)
@@ -1757,7 +1436,7 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use syzygy::model::StripChoice;
-    use syzygy_audio::{EqSettings, StripSettings};
+    use syzygy_audio::{EqSettings, StripSettings, TrackId};
     use syzygy_engine::{Instrument, Tempo, Track};
 
     use super::*;
@@ -1791,7 +1470,7 @@ mod tests {
     /// Like [`quiet`], with its host.
     fn quiet_with_host() -> (DrumApp, SharedHost) {
         let (mut app, host) = silent_with_host();
-        app.audio_error = None;
+        app.audio.dismiss_error();
         (app, host)
     }
 
@@ -1883,18 +1562,21 @@ mod tests {
     }
 
     #[test]
-    fn choosing_a_builtin_sound_changes_the_model_and_marks_it_dirty() -> Result<(), Box<dyn Error>>
-    {
-        let mut harness = harness();
+    fn choosing_a_builtin_sound_changes_the_model_and_sends_it() -> Result<(), Box<dyn Error>> {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
         harness.run();
-        harness.state_mut().arrangement_dirty = false;
+        output.borrow_mut().calls.clear();
         harness.get_by_label("Track 1 sound").click();
         harness.run();
         harness.get_by_label("Punchy").click();
         harness.run();
         let kick = harness.state().model.rows.first().ok_or("no kick row")?;
         assert_eq!(kick.sound, SoundChoice::Builtin(1));
-        assert!(harness.state().arrangement_dirty);
+        assert!(
+            matches!(calls(&output).as_slice(), [Call::Arrangement(_)]),
+            "the new sound is sent"
+        );
         Ok(())
     }
 
@@ -1909,28 +1591,33 @@ mod tests {
     }
 
     #[test]
-    fn changing_the_master_in_the_window_marks_it_dirty() {
-        let mut harness = harness();
+    fn changing_the_master_in_the_window_sends_it() {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
         harness.state_mut().model.master.set_eq(3, 0, -3);
         harness.run();
-        harness.state_mut().master_dirty = false;
+        output.borrow_mut().calls.clear();
         harness.run();
-        assert!(!harness.state().master_dirty);
+        assert_eq!(calls(&output), Vec::new());
         // The Reset button is a change made through the window.
         harness.get_by_label("Reset master equalizer").click();
         harness.run();
-        assert!(harness.state().master_dirty);
+        assert_eq!(calls(&output), vec![Call::Master(StripSettings::NEUTRAL)]);
     }
 
     #[test]
     fn the_reset_button_makes_the_master_equalizer_flat() {
-        let mut harness = harness();
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
         harness.state_mut().model.master.set_eq(3, 0, -3);
         harness.run();
         harness.get_by_label("Reset master equalizer").click();
         harness.run();
         assert!(harness.state().model.master.eq.is_flat());
-        assert!(harness.state().master_dirty);
+        assert_eq!(
+            calls(&output).last(),
+            Some(&Call::Master(StripSettings::NEUTRAL))
+        );
     }
 
     #[test]
@@ -1971,6 +1658,16 @@ mod tests {
         harness.get_by_label("Export WAV…");
     }
 
+    /// Whether the audio thread was given the arrangement the model asks for.
+    fn has_arrangement(app: &DrumApp) -> bool {
+        app.audio.has_arrangement(&Snapshot::of(&app.model))
+    }
+
+    /// Whether something of the model has not been given to the audio thread.
+    fn is_pending(app: &DrumApp) -> bool {
+        app.audio.pending(&Snapshot::of(&app.model))
+    }
+
     fn status_text(app: &DrumApp) -> Result<&str, &'static str> {
         app.status
             .as_ref()
@@ -1989,12 +1686,22 @@ mod tests {
         saver.save_to(&path);
         assert_eq!(status_text(&saver)?, "Saved pattern.json");
 
-        let mut opener = quiet();
-        opener.arrangement_dirty = false;
-        opener.tempo_dirty = false;
+        let (mut opener, output, _host) = with_sound();
+        opener.send_changes();
+        output.borrow_mut().calls.clear();
         opener.open_from(&path);
         assert_eq!(opener.model, saver.model);
-        assert!(opener.arrangement_dirty && opener.tempo_dirty && opener.master_dirty);
+        opener.send_changes();
+        // Everything is sent again, the master too, although it did not change.
+        assert!(matches!(
+            calls(&output).as_slice(),
+            [Call::Arrangement(_), Call::Tempo(87), Call::Master(_)]
+        ));
+        // So is a pattern that equals the one already playing.
+        output.borrow_mut().calls.clear();
+        opener.open_from(&path);
+        opener.send_changes();
+        assert_eq!(calls(&output).len(), 3);
         assert_eq!(status_text(&opener)?, "Opened pattern.json");
         assert_eq!(opener.status.as_ref().map(|s| s.is_error), Some(false));
         Ok(())
@@ -2003,12 +1710,13 @@ mod tests {
     #[test]
     fn opening_a_missing_file_keeps_the_model() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
-        let mut app = quiet();
-        app.arrangement_dirty = false;
-        app.tempo_dirty = false;
+        let (mut app, output, _host) = with_sound();
+        app.send_changes();
+        output.borrow_mut().calls.clear();
         app.open_from(&directory.path().join("missing.json"));
         assert_eq!(app.model, Model::default());
-        assert!(!app.arrangement_dirty && !app.tempo_dirty);
+        app.send_changes();
+        assert_eq!(calls(&output), Vec::new());
         assert!(status_text(&app)?.starts_with("Could not open missing.json"));
         assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
         Ok(())
@@ -2113,7 +1821,7 @@ mod tests {
         let ctx = egui::Context::default();
         // A frame with no input at all, in which `change` is done to the model after the snapshot.
         let mut delay_after = |change: &dyn Fn(&mut Model)| {
-            let before = Snapshot::of(&app.model);
+            let before = Layout::of(&app.model);
             change(&mut app.model);
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 app.note_changes(&before, false, ui.ctx());
@@ -2475,13 +2183,13 @@ mod tests {
     fn a_custom_wav_replaces_the_builtin_sound_of_its_track() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = write_wav(directory.path(), "hit.wav")?;
-        let mut app = quiet();
+        let (mut app, _output, _host) = with_sound();
+        app.send_changes();
         let (before, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
         assert_eq!(problems, Vec::<String>::new());
 
-        app.arrangement_dirty = false;
         app.set_custom_sound(0, path.clone());
-        assert!(app.arrangement_dirty);
+        assert!(!has_arrangement(&app));
         assert_eq!(
             app.model.rows.first().map(|row| row.sound.clone()),
             Some(SoundChoice::Custom(path))
@@ -2656,7 +2364,7 @@ mod tests {
         output.borrow_mut().queue = Queue::Full(1);
         app.toggle_play();
         assert_eq!(calls(&output), vec![]);
-        assert!(app.arrangement_dirty);
+        assert!(!has_arrangement(&app));
 
         // Still full at the next try: Play goes on waiting.
         output.borrow_mut().queue = Queue::Full(1);
@@ -2675,11 +2383,8 @@ mod tests {
         assert_eq!(sent.len(), 2);
 
         // A Stop that was not taken never waits for the sounds.
-        app.arrangement_dirty = true;
-        app.transport = Some(Transport {
-            play: false,
-            next_try: now,
-        });
+        app.audio.forget_arrangement();
+        app.audio.hold(Command::Stop, now);
         output.borrow_mut().playing = true;
         output.borrow_mut().calls.clear();
         retry_any(&mut app, now);
@@ -2694,11 +2399,9 @@ mod tests {
     type IsThe = fn(&Call) -> bool;
 
     fn mute_the_kick(app: &mut DrumApp) {
-        let before = strips_of(&app.model);
         for row in app.model.rows.iter_mut().take(1) {
             row.muted = true;
         }
-        app.mark_changed_strips(&before);
     }
 
     /// Sends the command that waits again, whichever it is, as a frame does.
@@ -2709,17 +2412,14 @@ mod tests {
 
     fn slow_down(app: &mut DrumApp) {
         app.model.bpm = tempo(73);
-        app.tempo_dirty = true;
     }
 
     fn turn_the_master_down(app: &mut DrumApp) {
         app.model.master.volume = 40;
-        app.master_dirty = true;
     }
 
     fn add_a_track(app: &mut DrumApp) {
         app.model.add_row();
-        app.arrangement_dirty = true;
     }
 
     #[test]
@@ -2808,8 +2508,8 @@ mod tests {
         output.borrow_mut().queue = Queue::Broken;
         app.toggle_play();
         // Play was tried at once, and nothing is left waiting.
-        assert!(app.transport.is_none());
-        assert!(app.audio_error.is_some());
+        assert!(app.audio.retry_wait(Instant::now()).is_none());
+        assert!(app.audio.error().is_some());
     }
 
     /// Writes another take over the file at `path`: longer than [`write_wav`]'s.
@@ -2897,7 +2597,7 @@ mod tests {
             // The file was read again, and is the same: playback is not given
             // its sound anew, which would cut off a hit that is ringing.
             assert!(app.library.reads() > reads);
-            assert!(!app.arrangement_dirty);
+            assert!(has_arrangement(&app));
             app.send_changes();
             assert_eq!(calls(&output), Vec::new());
         }
@@ -3013,7 +2713,7 @@ mod tests {
         output.borrow_mut().queue = Queue::Full(1);
         menu.send(MenuAction::TogglePlay)?;
         harness.step();
-        assert!(harness.state().transport.is_some());
+        assert!(harness.state().audio.retry_wait(Instant::now()).is_some());
         output.borrow_mut().calls.clear();
 
         // The next frame opens a file dialog, and what follows from it is
@@ -3079,7 +2779,7 @@ mod tests {
             app.send_changes();
             // Warm the export's own cache, and see that an unchanged file changes nothing.
             export(&mut app, &host, MenuAction::ExportWav, &exported);
-            assert!(!app.arrangement_dirty);
+            assert!(has_arrangement(&app));
             let old = std::fs::read(&exported)?;
 
             replace_wav(&sound)?;
@@ -3125,7 +2825,7 @@ mod tests {
         assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
         assert!(!exported.exists());
         assert!(matches!(app.sounds, Sounds::StandIn(_)));
-        assert!(!app.arrangement_dirty);
+        assert!(has_arrangement(&app));
         Ok(())
     }
 
@@ -3414,17 +3114,17 @@ mod tests {
             host.borrow().open_attempts,
             vec![Model::default().bpm.bpm()]
         );
-        assert!(app.output.is_some());
-        assert!(app.audio_error.is_none());
-        assert!(app.audio_notice().is_none());
+        assert!(app.audio.has_output());
+        assert!(app.audio.error().is_none());
+        assert!(app.audio.notice().is_none());
     }
 
     #[test]
     fn without_a_sound_output_the_window_says_why() {
         let app = silent();
-        assert!(app.output.is_none());
+        assert!(!app.audio.has_output());
         assert_eq!(
-            app.audio_notice().as_deref(),
+            app.audio.notice().as_deref(),
             Some("No sound: no audio output device available. You can still edit patterns.")
         );
     }
@@ -3466,10 +3166,9 @@ mod tests {
         harness.step();
         output.borrow_mut().calls.clear();
 
-        // A tempo change sends the tempo and nothing else. (The model is changed
-        // directly here, as opening a file does, so the flag is set by hand.)
+        // A tempo change sends the tempo and nothing else, however the model
+        // came to change.
         harness.state_mut().model.bpm = tempo(133);
-        harness.state_mut().tempo_dirty = true;
         harness.step();
         assert_eq!(calls(&output), vec![Call::Tempo(133)]);
         output.borrow_mut().calls.clear();
@@ -3489,7 +3188,6 @@ mod tests {
 
         // A master change sends the master settings.
         harness.state_mut().model.master.set_eq(3, 0, -3);
-        harness.state_mut().master_dirty = true;
         harness.step();
         assert_eq!(
             calls(&output),
@@ -3515,7 +3213,7 @@ mod tests {
         harness.step();
         let expected = StripSettings::new(0.25, EqSettings::FLAT);
         assert_eq!(calls(&output), vec![Call::TrackStrip(1, expected)]);
-        assert!(harness.state().strips_dirty.iter().all(|dirty| !dirty));
+        assert!(!is_pending(harness.state()));
         output.borrow_mut().calls.clear();
 
         // The master's volume and equalizer too.
@@ -3550,8 +3248,7 @@ mod tests {
         app.model.rows.get_mut(2).ok_or("no row")?.strip =
             StripChoice::new(60, syzygy::model::EqChoice::new(1, 2, 3));
         let expected = StripSettings::new(0.36, EqSettings::new(1.0, 2.0, 3.0));
-        app.mark_changed_strips(&[]);
-        assert!(app.strips_dirty.iter().any(|dirty| *dirty));
+        assert!(is_pending(&app));
         app.send_changes();
         let sent = calls(&output);
         let arrangement = sent
@@ -3565,31 +3262,31 @@ mod tests {
             sent.iter()
                 .all(|call| !matches!(call, Call::TrackStrip(..)))
         );
-        assert!(app.strips_dirty.iter().all(|dirty| !dirty));
+        assert!(!is_pending(&app));
         Ok(())
     }
 
     #[test]
-    fn a_strip_of_a_track_that_is_gone_is_dropped_and_a_refusal_is_retried()
+    fn a_track_that_is_gone_leaves_no_strip_to_send_and_a_refused_strip_is_retried()
     -> Result<(), Box<dyn Error>> {
         let (mut app, output, _host) = with_sound();
         app.send_changes();
         output.borrow_mut().calls.clear();
-        // A pending strip for a track that no longer exists sends nothing.
-        *app.strips_dirty.get_mut(10).ok_or("no slot")? = true;
+        // A track that is gone has no strip to send: the arrangement without it is all.
+        app.model.remove_row(3);
         app.send_changes();
-        assert_eq!(calls(&output).len(), 0);
-        assert!(app.strips_dirty.iter().all(|dirty| !dirty));
+        assert!(matches!(calls(&output).as_slice(), [Call::Arrangement(_)]));
+        assert!(!is_pending(&app));
+        output.borrow_mut().calls.clear();
 
         // A full queue keeps the strip pending for the next frame.
         app.model.rows.first_mut().ok_or("no row")?.strip.volume = 10;
-        *app.strips_dirty.get_mut(0).ok_or("no slot")? = true;
         output.borrow_mut().queue = Queue::Full(1);
         app.send_changes();
-        assert!(app.strips_dirty.first().copied().unwrap_or(false));
+        assert!(is_pending(&app));
         app.send_changes();
         assert_eq!(calls(&output).len(), 1);
-        assert!(app.strips_dirty.iter().all(|dirty| !dirty));
+        assert!(!is_pending(&app));
         Ok(())
     }
 
@@ -3600,13 +3297,13 @@ mod tests {
         output.borrow_mut().queue = Queue::Full(1);
         app.send_changes();
         assert_eq!(calls(&output).len(), 0);
-        assert!(app.arrangement_dirty);
+        assert!(!has_arrangement(&app));
         // Not an error the user needs to see.
-        assert!(app.audio_error.is_none());
+        assert!(app.audio.error().is_none());
         app.send_changes();
         let sent = calls(&output);
         assert_eq!(sent.len(), 3, "{sent:?}");
-        assert!(!app.arrangement_dirty);
+        assert!(has_arrangement(&app));
     }
 
     #[test]
@@ -3617,19 +3314,17 @@ mod tests {
         output.borrow_mut().calls.clear();
 
         harness.state_mut().model.bpm = tempo(90);
-        harness.state_mut().tempo_dirty = true;
         output.borrow_mut().queue = Queue::Full(1);
         harness.step();
-        assert!(harness.state().tempo_dirty);
+        assert!(is_pending(harness.state()));
         harness.step();
         assert_eq!(calls(&output), vec![Call::Tempo(90)]);
         output.borrow_mut().calls.clear();
 
         harness.state_mut().model.master.set_eq(1, 1, 1);
-        harness.state_mut().master_dirty = true;
         output.borrow_mut().queue = Queue::Full(1);
         harness.step();
-        assert!(harness.state().master_dirty);
+        assert!(is_pending(harness.state()));
         harness.step();
         assert_eq!(
             calls(&output),
@@ -3645,7 +3340,7 @@ mod tests {
         let (app, output, _host) = with_sound();
         let mut harness = harness_for(app);
         output.borrow_mut().queue = Queue::Broken;
-        harness.state_mut().arrangement_dirty = true;
+        harness.state_mut().audio.forget_arrangement();
         harness.step();
         harness.step();
         harness.get_by_label_contains("no audio output device available");
@@ -3802,7 +3497,7 @@ mod tests {
         harness.step();
         // Dropped: nothing arrived, and nothing is said about it.
         assert_eq!(calls(&output).len(), 0);
-        assert!(harness.state().audio_error.is_none());
+        assert!(harness.state().audio.error().is_none());
         // The button still tells the truth: the audio is playing.
         assert_eq!(play_button(&harness), Some("Stop"));
         // The next frame sends it again.
@@ -3819,7 +3514,7 @@ mod tests {
         harness.step();
         assert_eq!(calls(&output), vec![Call::Stop]);
         assert_eq!(play_button(&harness), Some("Play"));
-        assert!(harness.state().transport.is_none());
+        assert!(harness.state().audio.retry_wait(Instant::now()).is_none());
     }
 
     #[test]
@@ -3904,25 +3599,23 @@ mod tests {
         output.borrow_mut().queue = Queue::Full(5);
         harness.get_by_label("Stop").click();
         harness.step();
-        assert!(harness.state().transport.is_some());
+        assert!(harness.state().audio.retry_wait(Instant::now()).is_some());
         output.borrow_mut().failed = true;
         harness.step();
-        assert!(harness.state().transport.is_none());
+        assert!(harness.state().audio.retry_wait(Instant::now()).is_none());
         assert_eq!(calls(&output).len(), 0);
     }
 
     #[test]
     fn a_command_without_an_output_waits_for_nothing() {
         let mut app = silent();
-        app.transport = Some(Transport {
-            play: true,
-            next_try: Instant::now(),
-        });
+        app.audio.hold(Command::Play, Instant::now());
         retry_any(&mut app, Instant::now());
-        assert!(app.transport.is_none());
+        assert!(app.audio.retry_wait(Instant::now()).is_none());
         // Nor does a press with no output start one.
-        app.send_transport(true, false);
-        assert!(app.transport.is_none());
+        app.audio
+            .send_transport(Command::Play, false, Instant::now());
+        assert!(app.audio.retry_wait(Instant::now()).is_none());
     }
 
     fn save_invalid_draft_before(then: Then, status: &str) -> Result<(), Box<dyn Error>> {
@@ -4202,7 +3895,7 @@ mod tests {
         assert!(matches!(sent.first(), Some(Call::Arrangement(_))));
         assert_eq!(sent.get(1), Some(&Call::Tempo(133)));
         assert!(matches!(sent.get(2), Some(Call::Master(_))));
-        assert!(harness.state().audio_error.is_none());
+        assert!(harness.state().audio.error().is_none());
         // It starts stopped.
         harness.get_by_label("Play");
     }
@@ -4470,13 +4163,13 @@ mod tests {
             space_bar(),
         ]);
         harness.step();
-        assert!(harness.state().transport.is_some());
+        assert!(harness.state().audio.retry_wait(Instant::now()).is_some());
         assert_eq!(calls(&output), Vec::new());
 
         // The button is let go in the frame that tries Play again.
         harness.input_mut().events.push(mouse_button(pos, false));
         harness.step();
-        assert!(harness.state().transport.is_none());
+        assert!(harness.state().audio.retry_wait(Instant::now()).is_none());
         assert_muted_before_play(&harness, &output)
     }
 
@@ -5177,8 +4870,8 @@ mod tests {
         fake::advance(&host, Duration::from_secs(1));
         harness.step();
         harness.step();
-        assert!(harness.state().output.is_some());
-        assert!(harness.state().audio_error.is_none());
+        assert!(harness.state().audio.has_output());
+        assert!(harness.state().audio.error().is_none());
         assert!(harness.query_by_label_contains("No sound").is_none());
         assert_eq!(calls(&output).len(), 3);
         // Working audio is not looked for again.
@@ -5200,8 +4893,7 @@ mod tests {
             state.track_positions = vec![4.0, 4.0, 6.5];
             state.latency = Some(Duration::from_millis(300));
         }
-        let output = app.output.as_ref().ok_or("no output")?;
-        let heard = app.heard_position(output.as_ref());
+        let heard = app.heard_position().ok_or("no output")?;
         // 0.3 s is half a beat at 100 bpm (master) and a beat at 200 bpm (own).
         assert!((heard.beats - 3.5).abs() < 1e-9);
         assert!((heard.of_track(1) - 3.5).abs() < 1e-9);

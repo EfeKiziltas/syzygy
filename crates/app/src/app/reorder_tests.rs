@@ -767,7 +767,7 @@ fn the_exports_follow_the_order_of_the_rows() -> TestResult {
     let directory = tempfile::tempdir()?;
     let host = fake::host([]);
     let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
-    app.audio_error = None;
+    app.audio.dismiss_error();
     let original = app.model.pattern();
     let span = export_span(&original);
     let bpm = app.model.bpm;

@@ -5,6 +5,7 @@
 //! `COVERAGE.md`). Everything it connects is tested through fakes.
 
 mod app;
+mod audio_link;
 mod dialogs;
 mod host;
 mod menu;

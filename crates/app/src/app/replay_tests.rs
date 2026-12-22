@@ -39,7 +39,7 @@ impl Rig {
         output.borrow_mut().sample_rate = RATE;
         let host = fake::host([Ok(Rc::clone(&output))]);
         let mut app = DrumApp::new(Box::new(FakeHost(host)));
-        app.audio_error = None;
+        app.audio.dismiss_error();
         app.model = model;
         let mut rig = Self {
             harness: window(app, 1000.0, egui::Theme::Dark),

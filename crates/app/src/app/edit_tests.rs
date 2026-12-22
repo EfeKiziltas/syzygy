@@ -34,7 +34,7 @@ fn with_sound() -> (DrumApp, SharedOutput, SharedHost) {
 fn quiet_with_host() -> (DrumApp, SharedHost) {
     let host = fake::host([]);
     let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
-    app.audio_error = None;
+    app.audio.dismiss_error();
     (app, host)
 }
 
@@ -199,7 +199,7 @@ fn only_the_last_hundred_steps_are_kept() {
 fn typing_is_one_step_until_the_field_is_left_or_a_pause() -> TestResult {
     let host = fake::host([]);
     let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
-    app.audio_error = None;
+    app.audio.dismiss_error();
     let (mut harness, menu) = with_menu(app);
     harness.get_by_label("Track 1 notation").click();
     harness.run();
@@ -681,7 +681,7 @@ fn with_recovery(path: &Path) -> (DrumApp, SharedHost) {
     let host = fake::host([]);
     host.borrow_mut().recovery = Some(path.to_owned());
     let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
-    app.audio_error = None;
+    app.audio.dismiss_error();
     (app, host)
 }
 

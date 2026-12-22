@@ -82,12 +82,8 @@ fn plays_through_the_real_output() {
     harness.get_by_label("Stop");
     harness.get_by_label_contains("Beat 2");
     let app = harness.state();
-    assert!(app.audio_error.is_none());
-    assert!(
-        app.output
-            .as_ref()
-            .is_some_and(|output| output.is_playing())
-    );
+    assert!(app.audio.error().is_none());
+    assert_eq!(app.audio.playing(), Some(true));
 }
 
 /// The most output latency accepted from the real output, for a built-in or
@@ -102,13 +98,10 @@ const MAX_OUTPUT_LATENCY: std::time::Duration = std::time::Duration::from_millis
 #[ignore = "needs an audio output device and is audible"]
 fn reports_a_small_latency_through_the_real_output() {
     let mut app = DrumApp::new(Box::new(native()));
-    assert!(app.audio_error.is_none(), "{:?}", app.audio_error);
+    assert!(app.audio.error().is_none(), "{:?}", app.audio.error());
     app.toggle_play();
     std::thread::sleep(std::time::Duration::from_millis(500));
-    let latency = app
-        .output
-        .as_ref()
-        .and_then(|output| output.output_latency());
+    let latency = app.audio.latency();
     println!("measured output latency: {latency:?} (limit {MAX_OUTPUT_LATENCY:?})");
     assert!(latency.is_some(), "the output reported no latency");
     assert!(

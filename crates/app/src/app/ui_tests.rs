@@ -12,7 +12,7 @@ use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
-use crate::fake::{self, FakeHost};
+use crate::fake::{self, Call, FakeHost, SharedOutput};
 use crate::menu::MenuAction;
 use crate::theme;
 
@@ -36,7 +36,7 @@ pub(super) fn model_from(json: &str) -> Result<syzygy::model::Model, Box<dyn Err
 /// An app with no sound output and no banner.
 pub(super) fn quiet() -> DrumApp {
     let mut app = DrumApp::new(Box::new(FakeHost(fake::host([]))));
-    app.audio_error = None;
+    app.audio.dismiss_error();
     app
 }
 
@@ -51,6 +51,18 @@ pub(super) fn window(app: DrumApp, width: f32, theme: egui::Theme) -> Harness<'s
 
 fn dark() -> Harness<'static, DrumApp> {
     window(quiet(), 1000.0, egui::Theme::Dark)
+}
+
+/// Like [`dark`], with a sound output that has been given the whole pattern,
+/// so that what it is told next is only what the test changed.
+fn dark_with_sound() -> (Harness<'static, DrumApp>, SharedOutput) {
+    let output = fake::output();
+    let host = fake::host([Ok(Rc::clone(&output))]);
+    let app = DrumApp::new(Box::new(FakeHost(host)));
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    output.borrow_mut().calls.clear();
+    (harness, output)
 }
 
 pub(super) fn row<'a>(
@@ -116,18 +128,18 @@ fn app_like(app: &DrumApp) -> DrumApp {
 
 #[test]
 fn the_tempo_control_changes_the_tempo() {
-    let mut harness = dark();
+    let (mut harness, output) = dark_with_sound();
     harness
         .get_by_label("Tempo in beats per minute")
         .set_value_accesskit(133.0);
     harness.run();
     assert_eq!(harness.state().model.bpm, Tempo::clamped(133));
-    assert!(harness.state().tempo_dirty);
+    assert_eq!(output.borrow().calls, vec![Call::Tempo(133)]);
 }
 
 #[test]
 fn the_master_equalizer_sliders_change_the_bands() {
-    let mut harness = dark();
+    let (mut harness, output) = dark_with_sound();
     harness
         .get_by_label("Master equalizer low")
         .set_value_accesskit(6.0);
@@ -140,7 +152,8 @@ fn the_master_equalizer_sliders_change_the_bands() {
     harness.run();
     let eq = harness.state().model.master.eq;
     assert_eq!((eq.low, eq.mid, eq.high), (6, -3, 12));
-    assert!(harness.state().master_dirty);
+    let master = harness.state().model.master.to_settings();
+    assert_eq!(output.borrow().calls.last(), Some(&Call::Master(master)));
     // Reset is only enabled while something is changed, and puts everything back.
     harness.get_by_label("Reset master equalizer").click();
     harness.run();
@@ -149,13 +162,14 @@ fn the_master_equalizer_sliders_change_the_bands() {
 
 #[test]
 fn the_master_volume_slider_changes_the_volume() {
-    let mut harness = dark();
+    let (mut harness, output) = dark_with_sound();
     harness
         .get_by_label("Master volume")
         .set_value_accesskit(40.0);
     harness.run();
     assert_eq!(harness.state().model.master.volume, 40);
-    assert!(harness.state().master_dirty);
+    let master = harness.state().model.master.to_settings();
+    assert_eq!(output.borrow().calls, vec![Call::Master(master)]);
     // The slider does not go past its ends.
     harness
         .get_by_label("Master volume")
@@ -166,7 +180,7 @@ fn the_master_volume_slider_changes_the_volume() {
 
 #[test]
 fn every_track_has_a_volume_slider() -> TestResult {
-    let mut harness = dark();
+    let (mut harness, output) = dark_with_sound();
     for track in 1..=4 {
         harness.get_by_label(&format!("Track {track} volume"));
     }
@@ -175,21 +189,16 @@ fn every_track_has_a_volume_slider() -> TestResult {
         .set_value_accesskit(35.0);
     harness.run();
     assert_eq!(row(&harness, 1)?.strip.volume, 35);
-    // Only that track, and only its strip, is marked.
-    assert_eq!(harness.state().strips_dirty, {
-        let mut expected = [false; MAX_TRACKS];
-        if let Some(flag) = expected.get_mut(1) {
-            *flag = true;
-        }
-        expected
-    });
+    // Only that track, and only its strip, is sent.
+    let strip = harness.state().model.strip_settings(1).ok_or("no strip")?;
+    assert_eq!(output.borrow().calls, vec![Call::TrackStrip(1, strip)]);
     assert_eq!(row(&harness, 0)?.strip.volume, 100);
     Ok(())
 }
 
 #[test]
 fn a_tracks_equalizer_is_folded_away_until_it_is_opened() -> TestResult {
-    let mut harness = dark();
+    let (mut harness, output) = dark_with_sound();
     assert!(harness.query_by_label("Track 1 equalizer low").is_none());
     harness.get_by_label("Track 1 equalizer").click();
     harness.run();
@@ -209,13 +218,10 @@ fn a_tracks_equalizer_is_folded_away_until_it_is_opened() -> TestResult {
     harness.run();
     let eq = row(&harness, 0)?.strip.eq;
     assert_eq!((eq.low, eq.mid, eq.high), (-6, 3, 9));
-    assert!(
-        harness
-            .state()
-            .strips_dirty
-            .first()
-            .copied()
-            .unwrap_or(false)
+    let strip = harness.state().model.strip_settings(0).ok_or("no strip")?;
+    assert_eq!(
+        output.borrow().calls.last(),
+        Some(&Call::TrackStrip(0, strip))
     );
     assert!(row(&harness, 1)?.strip.eq.is_flat());
 
@@ -377,11 +383,17 @@ fn typing_notation_changes_the_cell_and_shows_mistakes() -> TestResult {
 
 #[test]
 fn the_remove_button_removes_its_track() {
-    let mut harness = dark();
+    let (mut harness, output) = dark_with_sound();
     harness.get_by_label("Remove track 2").click();
     harness.run();
     assert_eq!(harness.state().model.rows.len(), 3);
-    assert!(harness.state().arrangement_dirty);
+    assert!(
+        output
+            .borrow()
+            .calls
+            .iter()
+            .any(|call| call.arrangement().is_some())
+    );
     assert!(harness.query_by_label("Track 4 notation").is_none());
 }
 
@@ -440,7 +452,6 @@ fn the_playhead_is_drawn_for_every_kind_of_row() {
             state.position = 1.3;
         }
         harness.state_mut().model = app.model.clone();
-        harness.state_mut().arrangement_dirty = true;
         harness.step();
         harness.step();
         harness.get_by_label("Stop");
