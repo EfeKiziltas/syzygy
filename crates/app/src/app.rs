@@ -15,7 +15,7 @@ use syzygy_export::{
     ExportError, HEADER_HEIGHT, export_span, write_midi, write_overview_svg, write_wav,
 };
 
-use crate::host::{AudioOutput, FileRequest, Host};
+use crate::host::{AudioOutput, FileRequest, Host, suggestion};
 use crate::menu::{MenuAction, WEBSITE};
 use crate::recovery;
 use crate::storage;
@@ -216,10 +216,14 @@ struct Activity {
 }
 
 /// Whether the window is still in use or is being closed for good.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Window {
     /// In use: closing it asks about unsaved changes first.
     Open,
+    /// The user asked to close while an export was running. The window closes
+    /// when the export ends. Holds the pattern as it was then, so that later
+    /// changes are asked about.
+    ClosingAfterExport(Box<Model>),
     /// Closing, with the user's say already had.
     Closing,
 }
@@ -357,7 +361,7 @@ impl DrumApp {
         let ctx = ui.ctx().clone();
         let now = self.host.now();
         self.reconnect_if_needed(now);
-        self.collect_export();
+        self.collect_export(&ctx);
         self.retry_transport(now);
         self.handle_close_request(&ctx);
         // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
@@ -391,7 +395,7 @@ impl DrumApp {
             .and_then(|output| output.buffer_duration())
             .unwrap_or_default();
 
-        let space_pressed = ui.input(|input| input.key_pressed(egui::Key::Space))
+        let space_pressed = ui.input(space_was_pressed)
             && !ctx.egui_wants_keyboard_input()
             && self.confirm.is_none()
             && self.recovered.is_none();
@@ -677,7 +681,15 @@ impl DrumApp {
     }
 
     /// Does what a menu item, a button or a key press asked for.
+    ///
+    /// While a question is on screen (about unsaved changes, or whether to
+    /// restore a pattern) only Quit and the project page work: anything else
+    /// would change what is being asked about, or act behind the question.
     pub fn perform(&mut self, action: MenuAction, ctx: &egui::Context, now: Instant) {
+        let asking = self.confirm.is_some() || self.recovered.is_some();
+        if asking && !matches!(action, MenuAction::Quit | MenuAction::OpenWebsite) {
+            return;
+        }
         match action {
             MenuAction::TogglePlay => {
                 self.toggle_play();
@@ -702,16 +714,15 @@ impl DrumApp {
 
     /// Undoes or redoes one step of the pattern, using `step` of the history.
     ///
-    /// Nothing happens while the question about unsaved changes is on screen,
-    /// or when there is nothing to undo or redo. The window is drawn again
-    /// either way, since it was drawn before the pattern changed.
+    /// Nothing happens when there is nothing to undo or redo. Otherwise the
+    /// window is drawn again, since it was drawn before the pattern changed.
     fn step_back(
         &mut self,
         ctx: &egui::Context,
         now: Instant,
         step: fn(&mut History, &mut Model, Instant) -> bool,
     ) {
-        if self.confirm.is_none() && step(&mut self.history, &mut self.model, now) {
+        if step(&mut self.history, &mut self.model, now) {
             ctx.request_repaint();
         }
     }
@@ -754,6 +765,8 @@ impl DrumApp {
 
     /// Does `then` now, or first asks what to do about the unsaved changes there are.
     fn ask_first(&mut self, then: Then, ctx: &egui::Context) {
+        // A new request replaces a close that was waiting for an export.
+        self.window = Window::Open;
         if self.is_edited() {
             self.confirm = Some(then);
             ctx.request_repaint();
@@ -770,11 +783,23 @@ impl DrumApp {
                     self.open_from(&path);
                 }
             }
-            Then::Quit => {
-                self.window = Window::Closing;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+            Then::Quit if self.export.is_some() => self.close_after_export(ctx),
+            Then::Quit => self.close(ctx),
         }
+    }
+
+    /// Closes the window, with the user's say already had.
+    fn close(&mut self, ctx: &egui::Context) {
+        self.window = Window::Closing;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Keeps the window open until the running export has finished, so that the
+    /// export is not cut off and no temporary file is left behind.
+    fn close_after_export(&mut self, ctx: &egui::Context) {
+        self.window = Window::ClosingAfterExport(Box::new(self.model.clone()));
+        self.set_status(Ok("Closing when the export has finished…".to_owned()));
+        ctx.request_repaint();
     }
 
     /// Acts on the answer to the offer to bring back the pattern of the last session.
@@ -831,13 +856,21 @@ impl DrumApp {
         self.set_status(Ok(format!("{}. {why}", saved.unwrap_or_default())));
     }
 
-    /// Keeps a close request from closing a window with unsaved changes: the
-    /// question is asked first. A close the user already answered goes through.
+    /// Keeps a close request from closing a window with unsaved changes or with
+    /// an export running: the question is asked first, then the export is
+    /// waited for. A close the app sent itself goes through.
     fn handle_close_request(&mut self, ctx: &egui::Context) {
         let requested = ctx.input(|input| input.viewport().close_requested());
-        if requested && self.window == Window::Open && self.is_edited() {
+        if !requested || self.window == Window::Closing {
+            return;
+        }
+        if self.is_edited() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.window = Window::Open;
             self.confirm = Some(Then::Quit);
+        } else if self.export.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_after_export(ctx);
         }
     }
 
@@ -845,9 +878,15 @@ impl DrumApp {
     ///
     /// Either way the window is drawn again, to show what the answer changed.
     fn pick(&mut self, ctx: &egui::Context, request: FileRequest) -> Option<PathBuf> {
-        let path = self.host.pick_file(request);
+        let path = self.ask_for_file(request);
         ctx.request_repaint();
         path
+    }
+
+    /// Shows the dialog for `request`, proposing a name and folder after the open file.
+    fn ask_for_file(&mut self, request: FileRequest) -> Option<PathBuf> {
+        let proposed = suggestion(request, self.file.as_deref());
+        self.host.pick_file(request, &proposed)
     }
 
     /// Asks for a WAV file with a native dialog and gives it to `row`.
@@ -855,7 +894,7 @@ impl DrumApp {
     /// Nothing happens if the dialog is cancelled. The work itself is in
     /// [`set_custom_sound`](Self::set_custom_sound), which needs no dialog.
     fn run_sound_dialog(&mut self, row: usize) {
-        if let Some(path) = self.host.pick_file(FileRequest::LoadSound) {
+        if let Some(path) = self.ask_for_file(FileRequest::LoadSound) {
             self.set_custom_sound(row, path);
         }
     }
@@ -882,6 +921,8 @@ impl DrumApp {
                 self.history.reset(&model);
                 self.model = model;
                 self.file = Some(path.to_owned());
+                // A sound file may have been fixed since it failed to load.
+                self.library.forget_failures();
                 // The comparison in `show` cannot see a replaced model, so say so explicitly.
                 self.arrangement_dirty = true;
                 self.tempo_dirty = true;
@@ -937,12 +978,7 @@ impl DrumApp {
         // long as the WAV file; only the tracks that are heard have notes.
         let span = export_span(&self.model.pattern());
         let (pattern, tempo) = (self.model.audible_pattern(), self.model.bpm);
-        if pattern.tracks.is_empty() && !self.model.rows.is_empty() {
-            let text = format!(
-                "Could not export {}: every track is muted or not soloed",
-                file_name(&path)
-            );
-            self.set_status(Err(text));
+        if self.refuse_silent_export(&path) {
             return;
         }
         self.start_export(ctx, path, Some(span), move |out| {
@@ -962,6 +998,9 @@ impl DrumApp {
         let Some(path) = self.pick(ctx, FileRequest::ExportWav) else {
             return;
         };
+        if self.refuse_silent_export(&path) {
+            return;
+        }
         let (master, tempo) = (self.model.master.to_settings(), self.model.bpm);
         let (arrangement, problems) = self.resolve_arrangement(EXPORT_SAMPLE_RATE);
         if let Some(problem) = problems.first() {
@@ -973,6 +1012,20 @@ impl DrumApp {
         self.start_export(ctx, path, Some(span), move |out| {
             write_wav(out, &arrangement, tempo, span, EXPORT_SAMPLE_RATE, master)
         });
+    }
+
+    /// Refuses to write `path` when there are tracks but none is heard, and
+    /// says so. Returns whether it did.
+    fn refuse_silent_export(&mut self, path: &Path) -> bool {
+        let silent = !self.model.rows.is_empty() && self.model.audible_pattern().tracks.is_empty();
+        if silent {
+            let text = format!(
+                "Could not export {}: every track is muted or not soloed",
+                file_name(path)
+            );
+            self.set_status(Err(text));
+        }
+        silent
     }
 
     /// Asks where to export the overview as an SVG file and starts writing it.
@@ -1039,20 +1092,38 @@ impl DrumApp {
         self.set_status(Ok("Exporting…".to_owned()));
     }
 
-    /// Shows the result of the export that was running, once it has finished.
-    fn collect_export(&mut self) {
+    /// Shows the result of the export that was running, once it has finished,
+    /// and then closes the window if a close was waiting for it. An export
+    /// that failed keeps the window open instead, so the problem can be read.
+    fn collect_export(&mut self, ctx: &egui::Context) {
         let Some(outcome) = self.export.as_ref().map(Receiver::try_recv) else {
             return;
         };
-        match outcome {
-            Ok(result) => {
-                self.export = None;
-                self.set_status(result);
-            }
-            Err(TryRecvError::Empty) => {}
+        let result = match outcome {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {
-                self.export = None;
-                self.set_status(Err("The export stopped before it was finished".to_owned()));
+                Err("The export stopped before it was finished".to_owned())
+            }
+        };
+        let failed = result.is_err();
+        self.export = None;
+        self.set_status(result);
+        if failed && matches!(self.window, Window::ClosingAfterExport(_)) {
+            // The window stays, so that the problem can be read.
+            self.window = Window::Open;
+        }
+        self.close_if_waiting(ctx);
+    }
+
+    /// Carries out a close that waited for an export. A pattern changed during
+    /// the wait is asked about again.
+    fn close_if_waiting(&mut self, ctx: &egui::Context) {
+        if let Window::ClosingAfterExport(agreed) = &self.window {
+            if **agreed == self.model {
+                self.close(ctx);
+            } else {
+                self.ask_first(Then::Quit, ctx);
             }
         }
     }
@@ -1294,8 +1365,10 @@ fn describe(error: &ArrangementError) -> String {
 /// Renders an export and writes it to `path`. This is the slow part, which
 /// runs on another thread. `render` writes the file a little at a time, so a
 /// long export needs no memory for the whole of it. The file is written whole
-/// or not at all (see [`write_atomically_with`]), so quitting during an export
-/// cannot leave a broken file. The result is the status text or the problem:
+/// or not at all (see [`write_atomically_with`]), so an app that is ended
+/// during an export cannot leave a broken file. The window waits for the export
+/// before it closes, so the temporary file is only left behind when the system
+/// ends the app. The result is the status text or the problem:
 /// "Exported 15 beats to name.mid", or just "Exported name.svg" when the file
 /// does not cover a span of the music (`span` is `None`).
 fn export_file(
@@ -1319,6 +1392,21 @@ fn export_file(
         )),
         Err(error) => Err(format!("Could not export {}: {error}", file_name(path))),
     }
+}
+
+/// Whether Space was pressed in this frame. The repeats of a held key do not count.
+fn space_was_pressed(input: &egui::InputState) -> bool {
+    input.events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::Key {
+                key: egui::Key::Space,
+                pressed: true,
+                repeat: false,
+                ..
+            }
+        )
+    })
 }
 
 /// Draws the offer to bring back the pattern of the last session over the window and returns the answer, once given.
@@ -1425,8 +1513,14 @@ impl eframe::App for DrumApp {
     /// changes that the user did not give up (Discard) is then kept in the
     /// recovery file, to be offered at the next launch.
     fn on_exit(&mut self) {
+        // A change the user did not agree to leave behind is kept.
+        let unanswered = match &self.window {
+            Window::Open => true,
+            Window::ClosingAfterExport(agreed) => **agreed != self.model,
+            Window::Closing => false,
+        };
         if self.is_edited()
-            && self.window == Window::Open
+            && unanswered
             && let Some(path) = self.host.recovery_file()
         {
             // Nothing can be reported while quitting; the pattern is lost as it would have been.
@@ -1505,7 +1599,7 @@ mod tests {
         host.borrow_mut().answers.push_back(path.to_owned());
         app.perform(action, &ctx, Instant::now());
         fake::run_jobs(host);
-        app.collect_export();
+        app.collect_export(&ctx);
     }
 
     /// An app with a fake sound output, which the test can look at and change.
@@ -3418,6 +3512,224 @@ mod tests {
         assert_eq!(sent.len(), 1);
         harness.get_by_label("Track 2 sound");
         assert_eq!(host.borrow().asked, vec![FileRequest::LoadSound; 2]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_held_space_bar_toggles_only_once() {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        output.borrow_mut().calls.clear();
+
+        // Down and held: the second press without a release is a repeat.
+        harness.key_down(egui::Key::Space);
+        harness.step();
+        assert_eq!(calls(&output), vec![Call::Play]);
+        output.borrow_mut().playing = true;
+        harness.key_down(egui::Key::Space);
+        harness.step();
+        assert_eq!(calls(&output), vec![Call::Play]);
+    }
+
+    #[test]
+    fn a_menu_choice_is_ignored_while_the_quit_question_is_up() {
+        let (mut app, host) = quiet_with_host();
+        let ctx = egui::Context::default();
+        app.model.cycle_step(0, 1);
+        app.perform(MenuAction::Quit, &ctx, Instant::now());
+        for action in [MenuAction::Open, MenuAction::Save, MenuAction::ExportMidi] {
+            app.perform(action, &ctx, Instant::now());
+        }
+        assert_eq!(app.confirm, Some(Then::Quit));
+        assert_eq!(host.borrow().asked, []);
+    }
+
+    #[test]
+    fn a_menu_choice_is_ignored_while_the_recovery_offer_is_up() {
+        let (mut app, host) = quiet_with_host();
+        let ctx = egui::Context::default();
+        app.recovered = Some(Model::default());
+        for action in [
+            MenuAction::Save,
+            MenuAction::SaveAs,
+            MenuAction::ExportWav,
+            MenuAction::ExportOverview,
+            MenuAction::TogglePlay,
+        ] {
+            app.perform(action, &ctx, Instant::now());
+        }
+        assert_eq!(host.borrow().asked, []);
+        assert!(app.settle_until.is_none());
+    }
+
+    #[test]
+    fn exporting_wav_with_every_track_muted_is_refused() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("quiet.wav");
+        let (mut app, host) = quiet_with_host();
+        for row in &mut app.model.rows {
+            row.muted = true;
+        }
+        export(&mut app, &host, MenuAction::ExportWav, &path);
+        assert!(!path.exists());
+        assert_eq!(
+            status_text(&app)?,
+            "Could not export quiet.wav: every track is muted or not soloed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn dialogs_propose_the_name_and_folder_of_the_open_file() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("seven.json");
+        let (mut app, host) = quiet_with_host();
+        let ctx = egui::Context::default();
+        app.perform(MenuAction::SaveAs, &ctx, Instant::now());
+        assert!(app.save_to(&path));
+        app.perform(MenuAction::ExportMidi, &ctx, Instant::now());
+        app.run_sound_dialog(0);
+        let proposed: Vec<_> = host
+            .borrow()
+            .suggested
+            .iter()
+            .map(|proposed| (proposed.name.clone(), proposed.folder.clone()))
+            .collect();
+        let folder = Some(directory.path().to_owned());
+        assert_eq!(
+            proposed,
+            [
+                (Some("pattern.json".to_owned()), None),
+                (Some("seven.mid".to_owned()), folder.clone()),
+                (None, folder),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn opening_a_file_tries_a_failed_sound_again() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let pattern = directory.path().join("kit.json");
+        let mut app = quiet();
+        app.set_custom_sound(0, directory.path().join("hit.wav"));
+        assert!(app.save_to(&pattern));
+        assert_eq!(app.resolve_arrangement(EXPORT_SAMPLE_RATE).1.len(), 1);
+        write_wav(directory.path(), "hit.wav")?;
+        app.open_from(&pattern);
+        let (_, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
+        assert_eq!(problems, Vec::<String>::new());
+        Ok(())
+    }
+
+    /// A window with an export of `name` in `directory` started and not yet run.
+    fn exporting(directory: &Path, name: &str) -> (Harness<'static, DrumApp>, SharedHost) {
+        let (app, host) = quiet_with_host();
+        let mut harness = harness_for(app);
+        harness.run();
+        answer(&host, directory.join(name));
+        harness.get_by_label("Export MIDI…").click();
+        harness.run();
+        assert_eq!(host.borrow().jobs.len(), 1);
+        (harness, host)
+    }
+
+    #[test]
+    fn closing_during_an_export_waits_for_it() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (mut harness, host) = exporting(directory.path(), "late.mid");
+        press_close(&mut harness);
+        assert!(window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
+        assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+        harness.run();
+        harness.get_by_label("Closing when the export has finished…");
+
+        // Asking again keeps waiting.
+        press_close(&mut harness);
+        assert!(window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
+
+        fake::run_jobs(&host);
+        harness.step();
+        assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
+        assert_eq!(harness.state().window, Window::Closing);
+        assert!(directory.path().join("late.mid").exists());
+        // The close that the app sent is let through.
+        press_close(&mut harness);
+        assert!(!window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_export_keeps_the_window_that_waited_for_it_open() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (mut harness, host) = exporting(directory.path(), "never.mid");
+        let ctx = harness.ctx.clone();
+        harness
+            .state_mut()
+            .perform(MenuAction::Quit, &ctx, Instant::now());
+        harness.step();
+        assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+        // The job is dropped without running: the export failed, so the
+        // window stays open and says so.
+        host.borrow_mut().jobs.clear();
+        harness.step();
+        assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+        assert_eq!(harness.state().window, Window::Open);
+        assert_eq!(
+            status_text(harness.state())?,
+            "The export stopped before it was finished"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_made_while_waiting_to_close_is_asked_about() -> Result<(), Box<dyn Error>> {
+        use eframe::App as _;
+        let directory = tempfile::tempdir()?;
+        let recovery = directory.path().join("recovery.json");
+        let (mut harness, host) = exporting(directory.path(), "late.mid");
+        host.borrow_mut().recovery = Some(recovery.clone());
+        // Changes are asked about first; only then is the export waited for.
+        harness.state_mut().model.cycle_step(0, 1);
+        press_close(&mut harness);
+        harness.run();
+        harness.get_by_label("Discard changes").click();
+        harness.run();
+        assert!(matches!(
+            harness.state().window,
+            Window::ClosingAfterExport(_)
+        ));
+        // What was given up is not kept if the system ends the app now.
+        harness.state_mut().on_exit();
+        assert!(!recovery.exists());
+        // A later change is.
+        harness.state_mut().model.cycle_step(0, 1);
+        harness.state_mut().on_exit();
+        assert!(recovery.exists());
+
+        fake::run_jobs(&host);
+        harness.run();
+        assert_eq!(harness.state().window, Window::Open);
+        assert_eq!(harness.state().confirm, Some(Then::Quit));
+        harness.get_by_label("Unsaved changes");
+        Ok(())
+    }
+
+    #[test]
+    fn opening_another_file_while_waiting_to_close_keeps_the_window() -> Result<(), Box<dyn Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let (mut harness, host) = exporting(directory.path(), "late.mid");
+        let ctx = harness.ctx.clone();
+        press_close(&mut harness);
+        harness
+            .state_mut()
+            .perform(MenuAction::Open, &ctx, Instant::now());
+        fake::run_jobs(&host);
+        harness.step();
+        assert_eq!(harness.state().window, Window::Open);
+        assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
         Ok(())
     }
 

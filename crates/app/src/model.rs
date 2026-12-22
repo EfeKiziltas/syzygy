@@ -562,6 +562,8 @@ impl Model {
     ///
     /// Valid text replaces the cell. Invalid text keeps the old cell, so the
     /// music never breaks while the user is typing, and records the problem.
+    /// The whole typed text is kept, also when it has more than
+    /// [`MAX_CELL_LEN`] steps, so what is shown is what is wrong.
     pub fn set_notation(&mut self, row: usize, text: &str) {
         let Some(row) = self.rows.get_mut(row) else {
             return;
@@ -570,7 +572,7 @@ impl Model {
         // most `MAX_CELL_LEN` steps everywhere (the length buttons, the file
         // format), and a longer one could be saved but not opened again.
         if text.chars().nth(MAX_CELL_LEN).is_some() {
-            row.notation = text.chars().take(MAX_CELL_LEN).collect();
+            text.clone_into(&mut row.notation);
             row.notation_error = Some(format!("a cell has at most {MAX_CELL_LEN} steps"));
             return;
         }
@@ -1334,11 +1336,12 @@ mod tests {
         model.set_notation(0, &"X".repeat(MAX_CELL_LEN + 1));
         let kick = row(&model, 0)?;
         assert_eq!(kick.cell, before);
-        assert_eq!(kick.notation.chars().count(), MAX_CELL_LEN);
-        assert!(kick.notation_error.is_some());
-        // A pasted megabyte must not end up stored either.
-        model.set_notation(0, &"X".repeat(1_000_000));
-        assert_eq!(row(&model, 0)?.notation.chars().count(), MAX_CELL_LEN);
+        // The text is kept whole, so what is shown is what is wrong.
+        assert_eq!(kick.notation, "X".repeat(MAX_CELL_LEN + 1));
+        assert_eq!(
+            kick.notation_error.as_deref(),
+            Some("a cell has at most 32 steps")
+        );
         // Exactly the limit is fine.
         model.set_notation(0, &"X".repeat(MAX_CELL_LEN));
         assert_eq!(row(&model, 0)?.cell.len().get(), MAX_CELL_LEN);
@@ -2304,8 +2307,8 @@ mod tests {
                     prop_assert!((1..=MAX_CELL_LEN).contains(&row.cell.len().get()));
                     if row.notation_error.is_none() {
                         prop_assert_eq!(row.notation.clone(), row.cell.to_string());
+                        prop_assert!(row.notation.chars().count() <= MAX_CELL_LEN);
                     }
-                    prop_assert!(row.notation.chars().count() <= MAX_CELL_LEN);
                                         if let SoundChoice::Builtin(variant) = row.sound {
                         prop_assert!(variant < VARIANTS);
                     }

@@ -48,17 +48,23 @@ pub fn write(path: &Path, model: &Model) -> Result<(), StorageError> {
     storage::save(path, model)
 }
 
-/// The pattern kept at `path`, if there is one. A file that cannot be read
-/// as a pattern is of no use to anyone, so it is removed.
+/// The pattern kept at `path`, if there is one. A file whose content is not a
+/// pattern is of no use to anyone, so it is removed. A file that could not be
+/// read, or that a newer version of the app wrote, is kept for a later try.
 pub fn read(path: &Path) -> Option<Model> {
     if !path.exists() {
         return None;
     }
-    let model = storage::load(path).ok();
-    if model.is_none() {
-        remove(path);
-    }
-    model
+    storage::load(path)
+        .inspect_err(|error| {
+            if matches!(
+                error,
+                StorageError::Json(_) | StorageError::Invalid(_) | StorageError::NotText
+            ) {
+                remove(path);
+            }
+        })
+        .ok()
 }
 
 /// Removes the copy at `path`, if any.
@@ -132,6 +138,16 @@ mod tests {
         std::fs::write(&path, "not a pattern")?;
         assert_eq!(read(&path), None);
         assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_from_a_newer_version_is_not_offered_but_is_kept() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("recovery.json");
+        std::fs::write(&path, r#"{ "version": 99 }"#)?;
+        assert_eq!(read(&path), None);
+        assert!(path.exists());
         Ok(())
     }
 

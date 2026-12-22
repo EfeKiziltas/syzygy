@@ -131,7 +131,9 @@ confirmed with Return.
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
   Export MIDI (⌘E), Export WAV (⇧⌘E), Export Overview and Quit (⌘Q); Edit has
   Undo (⌘Z) and Redo (⇧⌘Z); Window and Help are the usual ones, and Help links
-  to the project page. The buttons under the transport do the same.
+  to the project page. The buttons under the transport do the same. While the
+  app asks about unsaved changes or offers to restore a pattern, only Quit and
+  the project page link work.
 - **Undo and redo**: the Undo and Redo buttons, the Edit menu and ⌘Z / ⇧⌘Z
   step through the last 100 changes to the pattern: steps, sounds, volumes,
   equalizers, tempos, mute and solo, and adding or removing tracks. A drag
@@ -160,7 +162,8 @@ confirmed with Return.
 - **Step duration**: pick a note value, or "Tuplet" for N strokes over M beats.
   Step squares are drawn as wide as they last, so tracks line up in time.
 - **Sound**: every instrument has three built-in sounds, and "Load WAV…"
-  uses a file of your own (up to 10 seconds).
+  uses a file of your own (up to 10 seconds). A file that could not be loaded
+  is not read again until you pick it again or open a pattern.
 - **Own tempo**: tick it to give a track its own BPM, so it drifts against
   the others. Changing the master tempo does not disturb it.
 - **Volume and equalizer**: every track has a volume slider and, behind its
@@ -196,7 +199,8 @@ confirmed with Return.
     than 2,000 beats.
 - **Open / Save / Save as**: patterns are stored as readable JSON. Save
   writes to the file the pattern came from or was last saved to, and asks for a
-  name the first time. The window title shows the file name and "(edited)"
+  name the first time. The file dialogs start in the folder of the open
+  pattern and propose its name for new files. The window title shows the file name and "(edited)"
   while there are changes that are not saved. Opening a file or closing the
   window then asks whether to save, discard or cancel. If the app is ended
   another way, such as Quit in the Dock menu, it keeps a copy of the pattern
@@ -212,9 +216,11 @@ confirmed with Return.
   the export buttons wait until it is done. The file is written to disk as it
   is made, a piece at a time, so even a very long export needs only a few
   megabytes of memory. It goes under a temporary name next to the file and is
-  moved into place when complete, so quitting
-  during an export never leaves a partly written file (an existing file of
-  that name stays as it was).
+  moved into place when complete, so there is never a partly written file (an
+  existing file of that name stays as it was). Quitting or closing the window
+  during an export waits for it to finish first. If the system ends the app
+  (Quit in the Dock menu, logging out), the temporary file can be left behind.
+  With every track muted or not soloed, neither export writes a file.
 
 The window follows the system's light or dark theme.
 

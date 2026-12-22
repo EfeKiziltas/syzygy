@@ -98,6 +98,8 @@ pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
 /// over `path`. A failure, or a program that is stopped half way, never
 /// leaves a broken or half-written file at `path`: it is either the old file
 /// or the whole new one. The temporary file is removed again if anything fails.
+/// A file that is replaced keeps its permissions, and a symbolic link stays a
+/// link: the file it points to is the one replaced.
 ///
 /// # Errors
 ///
@@ -114,6 +116,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// be in memory. When it returns `Ok`, the buffer is flushed (a failure here
 /// is reported like any other) and the file is moved over `path`; when it
 /// returns an error, nothing is moved and the temporary file is removed.
+/// Permissions and symbolic links are kept as in [`write_atomically`].
 ///
 /// # Errors
 ///
@@ -123,6 +126,8 @@ pub fn write_atomically_with(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    // The file behind any symbolic links. A file that does not exist yet has none.
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let name = path.file_name().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -139,12 +144,21 @@ pub fn write_atomically_with(
             write(&mut writer)?;
             writer.flush()
         })
-        .and_then(|()| fs::rename(&temporary, path));
+        .and_then(|()| copy_permissions(&path, &temporary))
+        .and_then(|()| fs::rename(&temporary, &path));
     if written.is_err() {
         // Nothing to do if even the clean-up fails; the original error is the one to report.
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+/// Gives `to` the permissions of the file at `from`, if there is one.
+fn copy_permissions(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Ok(metadata) = fs::metadata(from) {
+        fs::set_permissions(to, metadata.permissions())?;
+    }
+    Ok(())
 }
 
 /// Refuses anything that is not a regular file of at most `limit` bytes.
@@ -271,6 +285,40 @@ mod tests {
             names(directory.path())?,
             [std::ffi::OsString::from("out.bin")]
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_through_a_link_replaces_the_linked_file_and_keeps_the_link()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("real");
+        fs::create_dir(&folder)?;
+        let real = folder.join("out.bin");
+        fs::write(&real, b"old")?;
+        let link = directory.path().join("link.bin");
+        std::os::unix::fs::symlink(&real, &link)?;
+        write_atomically(&link, b"new")?;
+        assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
+        assert_eq!(fs::read(&real)?, b"new");
+        assert_eq!(names(&folder)?, [std::ffi::OsString::from("out.bin")]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_keeps_its_permissions() -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("out.bin");
+        // A new file is written as usual.
+        write_atomically(&path, b"old")?;
+        assert_eq!(fs::read(&path)?, b"old");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        write_atomically(&path, b"new")?;
+        assert_eq!(fs::read(&path)?, b"new");
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
         Ok(())
     }
 

@@ -538,7 +538,7 @@ fn a_muted_track_is_left_out_of_the_midi_file_and_silent_in_the_wav_file() -> Te
             host.borrow_mut().answers.push_back(path.clone());
             app.perform(action, &ctx, std::time::Instant::now());
             fake::run_jobs(&host);
-            app.collect_export();
+            app.collect_export(&egui::Context::default());
             Ok(std::fs::read(path)?)
         };
     let all_midi = export(&mut app, MenuAction::ExportMidi, "all.mid")?;
@@ -627,7 +627,7 @@ fn a_finished_export_leaves_no_temporary_file() -> TestResult {
             .push_back(directory.path().join(name));
         app.perform(action, &ctx, std::time::Instant::now());
         fake::run_jobs(&host);
-        app.collect_export();
+        app.collect_export(&egui::Context::default());
     }
     let mut names = Vec::new();
     for entry in std::fs::read_dir(directory.path())? {
@@ -648,7 +648,7 @@ fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult 
     host.borrow_mut().answers.push_back(missing);
     app.perform(MenuAction::ExportWav, &ctx, std::time::Instant::now());
     fake::run_jobs(&host);
-    app.collect_export();
+    app.collect_export(&egui::Context::default());
     assert_eq!(
         app.status.as_ref().map(|status| status.is_error),
         Some(true)
@@ -659,7 +659,7 @@ fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult 
     host.borrow_mut().answers.push_back(folder.clone());
     app.perform(MenuAction::ExportMidi, &ctx, std::time::Instant::now());
     fake::run_jobs(&host);
-    app.collect_export();
+    app.collect_export(&egui::Context::default());
     assert_eq!(
         app.status.as_ref().map(|status| status.is_error),
         Some(true)

@@ -34,6 +34,8 @@ type FileKey = (PathBuf, u32);
 pub struct SoundLibrary {
     builtin: HashMap<BuiltinKey, Sound>,
     files: HashMap<FileKey, Sound>,
+    /// Why a file could not be loaded, so it is not read again and again.
+    failures: HashMap<FileKey, String>,
 }
 
 impl SoundLibrary {
@@ -61,8 +63,9 @@ impl SoundLibrary {
     ///
     /// For a custom sound, returns a sentence for the status line when the
     /// file is missing, unreadable, bigger than [`MAX_FILE_BYTES`] or not a
-    /// usable WAV file. A failure is not remembered, so fixing the file and
-    /// trying again works.
+    /// usable WAV file. A failure is remembered and returned again without
+    /// reading the file. To try again, call [`forget`](Self::forget) or
+    /// [`forget_failures`](Self::forget_failures).
     pub fn sound_for(&mut self, row: &TrackRow, sample_rate: u32) -> Result<Sound, String> {
         match &row.sound {
             SoundChoice::Builtin(variant) => {
@@ -72,24 +75,32 @@ impl SoundLibrary {
         }
     }
 
-    /// Forgets a loaded file, so the next request reads it from disk again.
+    /// Forgets a loaded or failed file, so the next request reads it from disk again.
     ///
     /// Used when the user picks a file again, which usually means it changed.
     pub fn forget(&mut self, path: &Path) {
         self.files.retain(|(cached, _), _| cached != path);
+        self.failures.retain(|(failed, _), _| failed != path);
     }
 
-    /// Drops every cached file that no row uses any more.
+    /// Forgets every failure, so each file that failed is read again.
+    pub fn forget_failures(&mut self) {
+        self.failures.clear();
+    }
+
+    /// Drops every cached file and failure that no row uses any more.
     ///
     /// Without this the cache only grew: each WAV is up to 10 seconds of
     /// audio (about 2 MB), and opening pattern files that name different
     /// sounds, or picking many files, kept every one of them for the whole
     /// session. Built-in sounds are few (instrument, variant, sample rate) and stay.
     pub fn retain_used(&mut self, rows: &[TrackRow]) {
-        self.files.retain(|(cached, _), _| {
+        let used = |cached: &Path| {
             rows.iter()
                 .any(|row| matches!(&row.sound, SoundChoice::Custom(path) if path == cached))
-        });
+        };
+        self.files.retain(|(cached, _), _| used(cached));
+        self.failures.retain(|(failed, _), _| used(failed));
     }
 
     /// How many decoded files are cached (one per file and sample rate).
@@ -98,12 +109,29 @@ impl SoundLibrary {
         self.files.len()
     }
 
-    /// Reads, checks and decodes the WAV file at `path`.
+    /// The sound of the file at `path`, from the cache or from the disk.
     fn file(&mut self, path: &Path, sample_rate: u32) -> Result<Sound, String> {
         let key = (path.to_path_buf(), sample_rate);
         if let Some(sound) = self.files.get(&key) {
             return Ok(Arc::clone(sound));
         }
+        if let Some(failure) = self.failures.get(&key) {
+            return Err(failure.clone());
+        }
+        match Self::load(path, sample_rate) {
+            Ok(sound) => {
+                self.files.insert(key, Arc::clone(&sound));
+                Ok(sound)
+            }
+            Err(failure) => {
+                self.failures.insert(key, failure.clone());
+                Err(failure)
+            }
+        }
+    }
+
+    /// Reads, checks and decodes the WAV file at `path`.
+    fn load(path: &Path, sample_rate: u32) -> Result<Sound, String> {
         let name = display_name(path);
         // Not `std::fs::read`: the path may come from a pattern file and name a
         // device or a pipe, which would never end or never open.
@@ -117,9 +145,7 @@ impl SoundLibrary {
         })?;
         let decoded = decode_wav(&bytes, sample_rate)
             .map_err(|error| format!("could not use {name}: {error}"))?;
-        let sound: Sound = Arc::from(decoded);
-        self.files.insert(key, Arc::clone(&sound));
-        Ok(sound)
+        Ok(Arc::from(decoded))
     }
 }
 
@@ -239,6 +265,48 @@ mod tests {
         let row = row_with(SoundChoice::Custom(path))?;
         let message = library.sound_for(&row, 48_000).err().ok_or("it loaded")?;
         assert!(message.starts_with("could not use notes.wav"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_is_remembered_until_the_file_is_forgotten() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("hit.wav");
+        std::fs::write(&path, b"just some text")?;
+        let mut library = SoundLibrary::new();
+        let row = row_with(SoundChoice::Custom(path.clone()))?;
+        let first = library.sound_for(&row, 48_000).err().ok_or("it loaded")?;
+
+        // The file is good now, but the disk is not looked at again.
+        write_wav(directory.path(), "hit.wav")?;
+        assert_eq!(library.sound_for(&row, 48_000).err(), Some(first.clone()));
+        // A row that still uses the file keeps the failure.
+        library.retain_used(std::slice::from_ref(&row));
+        assert_eq!(library.sound_for(&row, 48_000).err(), Some(first));
+
+        library.forget(&path);
+        assert!(library.sound_for(&row, 48_000).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn failures_are_dropped_when_unused_or_all_forgotten() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("hit.wav");
+        let mut library = SoundLibrary::new();
+        let row = row_with(SoundChoice::Custom(path))?;
+
+        assert!(library.sound_for(&row, 48_000).is_err());
+        write_wav(directory.path(), "hit.wav")?;
+        library.retain_used(&[]);
+        assert!(library.sound_for(&row, 48_000).is_ok());
+
+        std::fs::remove_file(directory.path().join("hit.wav"))?;
+        assert!(library.sound_for(&row, 44_100).is_err());
+        write_wav(directory.path(), "hit.wav")?;
+        assert!(library.sound_for(&row, 44_100).is_err());
+        library.forget_failures();
+        assert!(library.sound_for(&row, 44_100).is_ok());
         Ok(())
     }
 

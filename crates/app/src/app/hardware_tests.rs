@@ -16,7 +16,7 @@ use syzygy_engine::Tempo;
 
 use super::DrumApp;
 use crate::fake::{self, FakeHost};
-use crate::host::{AudioOutput, FileRequest, Host};
+use crate::host::{AudioOutput, FileRequest, Host, Suggestion};
 use crate::{NativeHost, theme, ui};
 
 /// A playback position with every track at `beats`.
@@ -33,8 +33,8 @@ impl Host for RealSound {
     fn open_audio(&mut self, tempo: Tempo) -> Result<Box<dyn AudioOutput>, String> {
         self.0.open_audio(tempo)
     }
-    fn pick_file(&mut self, request: FileRequest) -> Option<PathBuf> {
-        self.0.pick_file(request)
+    fn pick_file(&mut self, request: FileRequest, suggestion: &Suggestion) -> Option<PathBuf> {
+        self.0.pick_file(request, suggestion)
     }
     fn now(&self) -> Instant {
         self.0.now()

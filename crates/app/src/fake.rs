@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use syzygy_audio::{Arrangement, AudioError, StripSettings};
 use syzygy_engine::Tempo;
 
-use crate::host::{AudioOutput, FileRequest, Host};
+use crate::host::{AudioOutput, FileRequest, Host, Suggestion};
 
 /// One command the window sent to the sound output.
 #[derive(Debug, Clone, PartialEq)]
@@ -167,6 +167,8 @@ pub struct HostState {
     pub answers: VecDeque<PathBuf>,
     /// Every file the window asked for.
     pub asked: Vec<FileRequest>,
+    /// What was proposed with each of those questions.
+    pub suggested: Vec<Suggestion>,
     /// What the clock says; tests move it forward.
     pub clock: Instant,
     /// Where the fake host keeps the recovery copy, if the test wants one.
@@ -186,6 +188,7 @@ pub fn host(outputs: impl IntoIterator<Item = Result<SharedOutput, String>>) -> 
         open_attempts: Vec::new(),
         answers: VecDeque::new(),
         asked: Vec::new(),
+        suggested: Vec::new(),
         clock: Instant::now(),
         recovery: None,
         jobs: Vec::new(),
@@ -220,9 +223,10 @@ impl Host for FakeHost {
         }
     }
 
-    fn pick_file(&mut self, request: FileRequest) -> Option<PathBuf> {
+    fn pick_file(&mut self, request: FileRequest, suggestion: &Suggestion) -> Option<PathBuf> {
         let mut state = self.0.borrow_mut();
         state.asked.push(request);
+        state.suggested.push(suggestion.clone());
         state.answers.pop_front()
     }
 

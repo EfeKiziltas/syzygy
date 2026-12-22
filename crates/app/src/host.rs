@@ -11,7 +11,7 @@
 //! indirect call per frame or per click that a trait object costs is far too
 //! small to measure.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use syzygy_audio::{Arrangement, AudioError, StripSettings};
@@ -103,6 +103,40 @@ pub enum FileRequest {
     LoadSound,
 }
 
+/// What a file dialog should propose to the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    /// The file name to fill in, if any.
+    pub name: Option<String>,
+    /// The folder to start in, if any.
+    pub folder: Option<PathBuf>,
+}
+
+/// What to propose for `request` while the pattern belongs to `file`.
+///
+/// A new file is named after the open one, or gets a general name when there is
+/// none. Every dialog starts in the folder of the open file.
+pub fn suggestion(request: FileRequest, file: Option<&Path>) -> Suggestion {
+    let folder = file
+        .and_then(Path::parent)
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .map(Path::to_owned);
+    let name = match request {
+        FileRequest::OpenPattern | FileRequest::LoadSound => None,
+        FileRequest::SavePattern => Some(("pattern", "json")),
+        FileRequest::ExportMidi => Some(("pattern", "mid")),
+        FileRequest::ExportWav => Some(("pattern", "wav")),
+        FileRequest::ExportOverview => Some(("overview", "svg")),
+    }
+    .map(|(general, extension)| {
+        let stem = file
+            .and_then(Path::file_stem)
+            .map_or_else(|| general.into(), |stem| stem.to_string_lossy());
+        format!("{stem}.{extension}")
+    });
+    Suggestion { name, folder }
+}
+
 /// The parts of the machine the window cannot do without a person or a device.
 pub trait Host {
     /// Opens the sound output, or says in a sentence why it cannot.
@@ -112,8 +146,9 @@ pub trait Host {
     /// Returns the reason as text, ready to show in the window.
     fn open_audio(&mut self, tempo: Tempo) -> Result<Box<dyn AudioOutput>, String>;
 
-    /// Asks the user for a file. `None` means they cancelled.
-    fn pick_file(&mut self, request: FileRequest) -> Option<PathBuf>;
+    /// Asks the user for a file, proposing what `suggestion` says. `None` means
+    /// they cancelled.
+    fn pick_file(&mut self, request: FileRequest, suggestion: &Suggestion) -> Option<PathBuf>;
 
     /// The current time, for work that must not happen too often.
     fn now(&self) -> Instant;
@@ -125,4 +160,52 @@ pub trait Host {
 
     /// Runs `job` on another thread, so that slow work does not freeze the window.
     fn spawn(&mut self, job: Box<dyn FnOnce() + Send>);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The name and folder proposed for `request`.
+    fn proposed(request: FileRequest, file: Option<&str>) -> (Option<String>, Option<PathBuf>) {
+        let Suggestion { name, folder } = suggestion(request, file.map(Path::new));
+        (name, folder)
+    }
+
+    #[test]
+    fn with_no_file_the_general_names_are_proposed() {
+        for (request, name) in [
+            (FileRequest::OpenPattern, None),
+            (FileRequest::LoadSound, None),
+            (FileRequest::SavePattern, Some("pattern.json")),
+            (FileRequest::ExportMidi, Some("pattern.mid")),
+            (FileRequest::ExportWav, Some("pattern.wav")),
+            (FileRequest::ExportOverview, Some("overview.svg")),
+        ] {
+            assert_eq!(proposed(request, None), (name.map(str::to_owned), None));
+        }
+    }
+
+    #[test]
+    fn with_a_file_its_name_and_folder_are_proposed() {
+        for (request, name) in [
+            (FileRequest::OpenPattern, None),
+            (FileRequest::LoadSound, None),
+            (FileRequest::SavePattern, Some("seven.json")),
+            (FileRequest::ExportMidi, Some("seven.mid")),
+            (FileRequest::ExportWav, Some("seven.wav")),
+            (FileRequest::ExportOverview, Some("seven.svg")),
+        ] {
+            assert_eq!(
+                proposed(request, Some("/music/seven.json")),
+                (name.map(str::to_owned), Some(PathBuf::from("/music")))
+            );
+        }
+        // A bare file name has no folder to start in. The name is taken as it is,
+        // not as the window would show it.
+        assert_eq!(
+            proposed(FileRequest::ExportWav, Some("a\u{202e}b.c.json")),
+            (Some("a\u{202e}b.c.wav".to_owned()), None)
+        );
+    }
 }

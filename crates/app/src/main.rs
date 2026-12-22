@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app::DrumApp;
-use host::{AudioOutput, FileRequest, Host};
+use host::{AudioOutput, FileRequest, Host, Suggestion};
 use syzygy_audio::{Arrangement, AudioError, Notifier, Player, StripSettings};
 use syzygy_engine::Tempo;
 
@@ -86,8 +86,8 @@ impl Host for NativeHost {
         Ok(Box::new(player))
     }
 
-    fn pick_file(&mut self, request: FileRequest) -> Option<PathBuf> {
-        dialogs::pick(request)
+    fn pick_file(&mut self, request: FileRequest, suggestion: &Suggestion) -> Option<PathBuf> {
+        dialogs::pick(request, suggestion)
     }
 
     fn now(&self) -> Instant {
