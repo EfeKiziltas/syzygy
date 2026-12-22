@@ -698,6 +698,26 @@ fn ending_the_app_with_unsaved_changes_keeps_a_copy() -> TestResult {
 }
 
 #[test]
+fn text_that_no_copy_can_hold_is_no_reason_for_a_copy() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("recovery.json");
+    let (mut app, _host) = with_recovery(&path);
+    app.model.set_notation(0, "X.q");
+    assert!(app.is_edited());
+    app.on_exit();
+    // The copy would hold the pattern as it started, and be offered for nothing.
+    assert!(!path.exists());
+
+    // A pattern that was brought back is in no file, so it is kept again.
+    app.recovered = Some(Model::default());
+    app.settle_offer(super::Offer::Restore);
+    app.on_exit();
+    assert!(path.exists());
+    Ok(())
+}
+
+#[test]
 fn a_window_closed_after_the_users_answer_keeps_no_copy() -> TestResult {
     use eframe::App as _;
     let directory = tempfile::tempdir()?;

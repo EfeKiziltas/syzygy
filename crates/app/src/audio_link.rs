@@ -122,6 +122,9 @@ struct Sent {
     /// The strip of each track. An arrangement carries every one, so this has
     /// one entry per track of the arrangement.
     strips: Vec<StripSettings>,
+    /// The arrangement offered last was refused, and nothing asked for another
+    /// since: the next one is that one again.
+    refused: bool,
 }
 
 impl Sent {
@@ -147,7 +150,9 @@ impl Sent {
     ) -> Result<(), AudioError> {
         if let Some(arrangement) = arrangement {
             self.arrangement = None;
+            self.refused = true;
             output.set_arrangement(arrangement)?;
+            self.refused = false;
             self.arrangement = Some((wanted.layout.clone(), wanted.sounds.clone()));
             // The new arrangement carries every track's strip.
             self.strips.clone_from(&wanted.strips);
@@ -364,6 +369,15 @@ impl AudioLink {
     /// changed: the sounds behind it did, or may have.
     pub fn forget_arrangement(&mut self) {
         self.sent.arrangement = None;
+        self.sent.refused = false;
+    }
+
+    /// Whether the arrangement that is needed now is only wanted because the
+    /// audio thread refused the last one, and not because something asked for
+    /// a new one. Building it says nothing that the refused one did not say.
+    #[must_use]
+    pub fn repeats_a_refused_arrangement(&self) -> bool {
+        self.sent.refused
     }
 
     /// Has everything sent again, as to an output that was given nothing.
@@ -551,11 +565,21 @@ mod tests {
         model.add_row();
         output.borrow_mut().queue = Queue::Full(1);
         assert!(send(&mut link, &Snapshot::of(&model)));
+        assert!(link.repeats_a_refused_arrangement());
         // The change is undone before the audio thread took it.
         assert!(link.arrangement_needed(&as_it_was).is_some());
         assert!(!send(&mut link, &as_it_was));
         assert_eq!(heard(&output), ["arrangement"]);
         assert!(!link.pending(&as_it_was));
+        assert!(!link.repeats_a_refused_arrangement());
+
+        // One that is asked for after a refusal is no repeat.
+        output.borrow_mut().queue = Queue::Full(1);
+        link.forget_arrangement();
+        assert!(send(&mut link, &as_it_was));
+        assert!(link.repeats_a_refused_arrangement());
+        link.forget_arrangement();
+        assert!(!link.repeats_a_refused_arrangement());
     }
 
     #[test]

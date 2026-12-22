@@ -827,7 +827,7 @@ impl DrumApp {
     ///
     /// A file that is new to the pattern is not read here: that happens when
     /// the arrangement is built, where a problem falls back to the built-in
-    /// sound and shows in the status line.
+    /// sound and is reported in the status line.
     fn set_custom_sound(&mut self, row: usize, path: PathBuf) {
         // Picking a file again usually means it changed, so it is read
         // afresh. If it is the same, its sound keeps its buffer, and what is
@@ -1212,6 +1212,10 @@ impl DrumApp {
     /// Like [`resolve_arrangement`](Self::resolve_arrangement), and shows any
     /// sound problem in the status line. Several problems are summed up, so
     /// that the line stays short however many tracks there are.
+    ///
+    /// One case shows nothing: an arrangement that is only built again because
+    /// the audio thread refused the last one has the same to say as that one,
+    /// and it does not replace a file problem that was reported in between.
     fn build_arrangement(&mut self, sample_rate: u32) -> Arrangement {
         let (arrangement, problems) = self.resolve_arrangement(sample_rate, Which::EveryTrack);
         let before = std::mem::replace(&mut self.sounds, Sounds::AsChosen);
@@ -1224,14 +1228,17 @@ impl DrumApp {
             )),
         };
         if let Some(warning) = warning {
-            // Every arrangement built while the file stays away brings the same
-            // warning. It must not hide a file problem that was reported since.
+            // A refused arrangement that is built again brings the warning it
+            // brought before. That is no news, and must not hide a file
+            // problem that was reported since. One that was asked for (Play, a
+            // sound picked, an edit) does report, whatever is shown.
+            let retried = self.audio.repeats_a_refused_arrangement();
             let repeated = matches!(&before, Sounds::StandIn(earlier) if *earlier == warning);
             let file_error = self
                 .status
                 .as_ref()
                 .is_some_and(|(source, shown)| *source == Source::Files && shown.is_error);
-            if !(repeated && file_error) {
+            if !(retried && repeated && file_error) {
                 self.warn_about_sounds(warning.clone());
             }
             self.sounds = Sounds::StandIn(warning);
@@ -1471,7 +1478,9 @@ impl eframe::App for DrumApp {
             Window::ClosingAfterExport(agreed) => **agreed != self.model,
             Window::Closing => false,
         };
-        if self.is_edited()
+        // Text that no notation understands is in no copy either, so on its
+        // own it is no reason for one: the copy would hold what is saved.
+        if self.save_point.differs_from(&self.model.as_saved())
             && unanswered
             && let Some(path) = &self.recovery_path
         {
@@ -2436,6 +2445,34 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_warning_that_was_asked_for_is_shown_over_a_file_error() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (mut app, output, _host) = with_sound();
+        app.set_custom_sound(0, directory.path().join("gone.wav"));
+        app.send_changes();
+        // Play tries the file again: the same warning, and it is shown.
+        app.set_status(Err("Could not save loop.json".to_owned()));
+        app.toggle_play();
+        assert!(status_text(&app)?.ends_with("using the default sound instead"));
+        // So is the same warning about a file that was picked.
+        app.set_status(Err("Could not save loop.json".to_owned()));
+        app.set_custom_sound(0, directory.path().join("gone.wav"));
+        app.send_changes();
+        assert!(status_text(&app)?.ends_with("using the default sound instead"));
+
+        // And a refused arrangement that has more to say when it is built again.
+        output.borrow_mut().queue = Queue::Full(1);
+        app.audio.forget_arrangement();
+        assert!(app.send_changes());
+        app.set_status(Err("Could not save loop.json".to_owned()));
+        app.model
+            .set_sound(1, SoundChoice::Custom(directory.path().join("lost.wav")));
+        app.send_changes();
+        assert!(status_text(&app)?.starts_with("2 sound files could not be loaded"));
+        Ok(())
+    }
+
     /// The warning comes back with every arrangement that is built, and one is
     /// built again when the audio thread had no room for it.
     #[test]
@@ -2447,13 +2484,20 @@ mod tests {
         app.send_changes();
         let missing = directory.path().join("missing.wav");
         app.model.set_sound(0, SoundChoice::Custom(missing));
-        output.borrow_mut().queue = Queue::Full(1);
+        output.borrow_mut().queue = Queue::Full(2);
         export(&mut app, &host, MenuAction::ExportWav, &exported);
         assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
-        // What the next frame does.
-        app.send_changes();
+        // What the next frames do: one more refusal, then it is taken.
+        assert!(app.send_changes());
+        assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
+        assert!(!app.send_changes());
         assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
         assert_eq!(app.shown().map(|shown| shown.is_error), Some(true));
+        // The warning that was held back still counts: the file is tried
+        // again at the next Play, which then reports it.
+        assert!(matches!(app.sounds, Sounds::StandIn(_)));
+        app.toggle_play();
+        assert!(status_text(&app)?.ends_with("using the default sound instead"));
         Ok(())
     }
 
