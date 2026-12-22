@@ -171,7 +171,8 @@ confirmed with Return.
   again, for playback too. A file that was loaded within three seconds of
   being written is read again at that check in any case, since a second
   writing that soon can look the same from outside. If it is the same,
-  playback is left alone, so a sound that is ringing rings on.
+  playback is left alone, so a sound that is ringing rings on. The same
+  check lets playback try a file again that could not be loaded before.
 - **Own tempo**: tick it to give a track its own BPM, so it drifts against
   the others. Changing the master tempo does not disturb it.
 - **Volume and equalizer**: every track has a volume slider and, behind its

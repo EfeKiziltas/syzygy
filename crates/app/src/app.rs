@@ -439,6 +439,7 @@ impl DrumApp {
         let now = self.host.now();
         self.reconnect_if_needed(now);
         self.collect_export();
+        self.retry_stop(now);
         self.handle_close_request(&ctx);
         // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
         let mut requests = self.early_requests(&ctx);
@@ -1084,8 +1085,9 @@ impl DrumApp {
             return;
         }
         let (master, tempo) = (self.model.master.to_settings(), self.model.bpm);
-        // Only a file that sounds different now is news for playback: the
-        // same sound keeps its buffer, and what is ringing rings on.
+        // Only a file that sounds different now, or one that could not be
+        // loaded and may be back, is news for playback: the same sound keeps
+        // its buffer, and what is ringing rings on.
         if self.library.reread_changed() {
             self.arrangement_dirty = true;
         }
@@ -1308,6 +1310,16 @@ impl DrumApp {
             } else {
                 self.send_transport(transport.play, true);
             }
+        }
+    }
+
+    /// Sends a Stop again that the audio thread did not take. This is done
+    /// before anything else in a frame: a Stop does not wait for a file
+    /// dialog that the frame may open. A Play is tried again at the end of the
+    /// frame, after its edits.
+    fn retry_stop(&mut self, now: Instant) {
+        if self.transport.is_some_and(|transport| !transport.play) {
+            self.retry_transport(now);
         }
     }
 
@@ -2869,6 +2881,70 @@ mod tests {
             app.send_changes();
             assert_eq!(calls(&output), Vec::new());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn exporting_tells_playback_of_a_missing_sound_file_that_is_back() -> Result<(), Box<dyn Error>>
+    {
+        for playback_rate in [44_100, EXPORT_SAMPLE_RATE] {
+            let directory = tempfile::tempdir()?;
+            let sound = directory.path().join("hit.wav");
+            let exported = directory.path().join("loop.wav");
+            let (mut app, output, host) = with_sound();
+            output.borrow_mut().sample_rate = playback_rate;
+            app.set_custom_sound(0, sound.clone());
+            app.send_changes();
+            assert!(matches!(app.sounds, Sounds::StandIn(_)));
+
+            // The file is put back while the pattern plays, and a WAV is exported.
+            write_wav(directory.path(), "hit.wav")?;
+            output.borrow_mut().calls.clear();
+            export(&mut app, &host, MenuAction::ExportWav, &exported);
+            assert!(exported.is_file());
+
+            // What the end of the frame does: playback gets the file too.
+            app.send_changes();
+            assert!(matches!(app.sounds, Sounds::AsChosen));
+            let sent = calls(&output);
+            let arrangement = sent
+                .first()
+                .and_then(Call::arrangement)
+                .ok_or("no arrangement was sent")?;
+            assert_eq!(
+                arrangement.sound(0),
+                Some(&fresh_sound(&sound, playback_rate)?)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_stop_that_is_tried_again_does_not_wait_for_a_file_dialog() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let sound = write_wav(directory.path(), "hit.wav")?;
+        let exported = directory.path().join("loop.wav");
+        let (mut harness, menu, output, host) = with_menu();
+        harness.state_mut().set_custom_sound(0, sound.clone());
+        harness.step();
+
+        // Stop is asked for while playing, and the audio thread does not take it.
+        output.borrow_mut().playing = true;
+        output.borrow_mut().queue = Queue::Full(1);
+        menu.send(MenuAction::TogglePlay)?;
+        harness.step();
+        assert!(harness.state().transport.is_some());
+        output.borrow_mut().calls.clear();
+
+        // The next frame opens a file dialog, and what follows from it is
+        // sent to the audio thread: Stop went before.
+        std::fs::remove_file(&sound)?;
+        host.borrow_mut().answers.push_back(exported);
+        menu.send(MenuAction::ExportWav)?;
+        harness.step();
+        let sent = calls(&output);
+        assert_eq!(sent.first(), Some(&Call::Stop), "{sent:?}");
+        assert!(sent.iter().any(|call| call.arrangement().is_some()));
         Ok(())
     }
 
