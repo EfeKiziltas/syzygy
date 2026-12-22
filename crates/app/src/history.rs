@@ -21,6 +21,10 @@ pub const MAX_STEPS: usize = 100;
 /// While typing, a pause this long starts a new step even if the field still has focus.
 pub const TYPING_PAUSE: Duration = Duration::from_secs(1);
 
+/// Which text field has the keyboard, as a number that is the field's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Field(pub u64);
+
 /// What the user is doing with the pattern while a frame is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gesture {
@@ -28,8 +32,8 @@ pub enum Gesture {
     Idle,
     /// A mouse button is down, as when dragging a slider or a number.
     Dragging,
-    /// A text field has the keyboard.
-    Typing,
+    /// This text field has the keyboard.
+    Typing(Field),
 }
 
 /// Whether two patterns are the same for the history: they say the same thing
@@ -93,22 +97,23 @@ impl History {
     ///
     /// A change starts a new step, unless it continues the gesture that made
     /// the last one: dragging goes on until the button is released, typing
-    /// until the field loses the keyboard or stops for [`TYPING_PAUSE`]. A new
+    /// in one field until it loses the keyboard or stops for [`TYPING_PAUSE`]. A new
     /// step ends the redo history, as the future it led to no longer exists.
     pub fn observe(&mut self, model: &Model, gesture: Gesture, now: Instant) {
         if same_state(model, &self.current) {
             // Nothing changed: an idle frame ends the gesture, and so does the
             // keyboard leaving the text field that was typed in.
             self.open = self.open.filter(|(open, _)| match open {
-                Gesture::Typing => gesture == Gesture::Typing,
+                Gesture::Typing(_) => gesture == *open,
                 Gesture::Dragging | Gesture::Idle => gesture != Gesture::Idle,
             });
             return;
         }
         let continues = match self.open {
             Some((Gesture::Dragging, _)) => true,
-            Some((_, last)) => {
-                gesture == Gesture::Typing && now.saturating_duration_since(last) < TYPING_PAUSE
+            // The open gesture is typing: only the same field goes on with it.
+            Some((open, last)) => {
+                gesture == open && now.saturating_duration_since(last) < TYPING_PAUSE
             }
             None => false,
         };
@@ -169,6 +174,12 @@ mod tests {
     use syzygy_engine::Tempo;
 
     use super::*;
+
+    /// Typing in one text field.
+    const TYPING: Gesture = Gesture::Typing(Field(1));
+
+    /// Typing in another text field.
+    const TYPING_ELSEWHERE: Gesture = Gesture::Typing(Field(2));
 
     /// A model whose tempo is `bpm`: a change that is easy to make and to see.
     ///
@@ -248,11 +259,11 @@ mod tests {
     fn typing_is_one_step_until_a_pause() {
         let now = Instant::now();
         let mut history = History::new(&at(100));
-        history.observe(&at(101), Gesture::Typing, now);
-        history.observe(&at(102), Gesture::Typing, now + TYPING_PAUSE / 2);
+        history.observe(&at(101), TYPING, now);
+        history.observe(&at(102), TYPING, now + TYPING_PAUSE / 2);
         // The pause is counted from the last change, not from the first.
-        history.observe(&at(103), Gesture::Typing, now + TYPING_PAUSE);
-        history.observe(&at(104), Gesture::Typing, now + TYPING_PAUSE * 3);
+        history.observe(&at(103), TYPING, now + TYPING_PAUSE);
+        history.observe(&at(104), TYPING, now + TYPING_PAUSE * 3);
         let mut model = at(104);
         assert!(history.undo(&mut model, now));
         assert_eq!(model, at(103));
@@ -262,13 +273,40 @@ mod tests {
     }
 
     #[test]
+    fn typing_in_another_field_at_once_is_a_step_of_its_own() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        history.observe(&at(101), TYPING, now);
+        history.observe(&at(102), TYPING_ELSEWHERE, now);
+        history.observe(&at(103), TYPING_ELSEWHERE, now);
+        let mut model = at(103);
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(101));
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(100));
+        assert!(!history.can_undo());
+    }
+
+    #[test]
+    fn a_visit_to_another_field_without_a_change_ends_the_step() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        history.observe(&at(101), TYPING, now);
+        history.observe(&at(101), TYPING_ELSEWHERE, now);
+        history.observe(&at(102), TYPING, now);
+        let mut model = at(102);
+        assert!(history.undo(&mut model, now));
+        assert_eq!(model, at(101));
+    }
+
+    #[test]
     fn leaving_the_text_field_ends_the_step() {
         let now = Instant::now();
         let mut history = History::new(&at(100));
-        history.observe(&at(101), Gesture::Typing, now);
+        history.observe(&at(101), TYPING, now);
         // A frame without a change but without the keyboard.
         history.observe(&at(101), Gesture::Idle, now);
-        history.observe(&at(102), Gesture::Typing, now);
+        history.observe(&at(102), TYPING, now);
         let mut model = at(102);
         assert!(history.undo(&mut model, now));
         assert_eq!(model, at(101));
@@ -280,7 +318,7 @@ mod tests {
         let soon = now + TYPING_PAUSE / 10;
         // The keyboard left the field in a frame in which the mouse was down...
         let mut history = History::new(&at(100));
-        history.observe(&at(101), Gesture::Typing, now);
+        history.observe(&at(101), TYPING, now);
         history.observe(&at(101), Gesture::Dragging, now);
         history.observe(&at(110), Gesture::Idle, soon);
         let mut model = at(110);
@@ -289,16 +327,16 @@ mod tests {
         assert!(history.can_undo());
         // ...and a change in the very frame it left is not typing either.
         let mut history = History::new(&at(100));
-        history.observe(&at(101), Gesture::Typing, now);
+        history.observe(&at(101), TYPING, now);
         history.observe(&at(110), Gesture::Dragging, soon);
         let mut model = at(110);
         assert!(history.undo(&mut model, now));
         assert_eq!(model, at(101));
         // Typing in another field after the keyboard was away is a step of its own, too.
         let mut history = History::new(&at(100));
-        history.observe(&at(101), Gesture::Typing, now);
+        history.observe(&at(101), TYPING, now);
         history.observe(&at(101), Gesture::Dragging, now);
-        history.observe(&at(102), Gesture::Typing, soon);
+        history.observe(&at(102), TYPING, soon);
         let mut model = at(102);
         assert!(history.undo(&mut model, now));
         assert_eq!(model, at(101));
@@ -308,11 +346,11 @@ mod tests {
     fn a_gesture_that_ends_where_it_began_leaves_no_step() {
         let now = Instant::now();
         let mut history = History::new(&at(100));
-        history.observe(&at(101), Gesture::Typing, now);
-        history.observe(&at(100), Gesture::Typing, now);
+        history.observe(&at(101), TYPING, now);
+        history.observe(&at(100), TYPING, now);
         assert!(!history.can_undo());
         // The next change in the same gesture starts the step again.
-        history.observe(&at(102), Gesture::Typing, now);
+        history.observe(&at(102), TYPING, now);
         let mut model = at(102);
         assert!(history.undo(&mut model, now));
         assert_eq!(model, at(100));

@@ -22,7 +22,7 @@ use crate::storage;
 use crate::theme;
 use crate::ui::{self, Exports, Status, TopBarInfo};
 use syzygy::files::{display_name, display_stem, write_atomically_with};
-use syzygy::history::{Gesture, History};
+use syzygy::history::{Field, Gesture, History};
 use syzygy::model::{
     Model, OverviewCache, OverviewState, Position, SoundChoice, StripChoice, latency_text,
     mixed_number, overview_sheet, realignment_after_play_text, realignment_text,
@@ -1345,12 +1345,13 @@ fn offer_recovery(ctx: &egui::Context) -> Option<Offer> {
 
 /// What the user is doing that decides how changes to the pattern are grouped into undo steps.
 fn gesture_of(ctx: &egui::Context) -> Gesture {
-    if ctx.text_edit_focused() {
-        Gesture::Typing
-    } else if ctx.input(|input| input.pointer.any_down()) {
-        Gesture::Dragging
-    } else {
-        Gesture::Idle
+    let field = ctx
+        .memory(egui::Memory::focused)
+        .filter(|_| ctx.text_edit_focused());
+    match field {
+        Some(id) => Gesture::Typing(Field(id.value())),
+        None if ctx.input(|input| input.pointer.any_down()) => Gesture::Dragging,
+        None => Gesture::Idle,
     }
 }
 

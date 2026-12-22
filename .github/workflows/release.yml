@@ -37,7 +37,14 @@ jobs:
         with:
           toolchain: stable
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+          components: rustfmt, clippy
       # No cache here: a release must not consume a cache another run could have written.
+      # The release does not wait for CI, which may see this commit for the
+      # first time too, so the checks of its `check` job are made here as well.
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
       - name: Build for Apple silicon and Intel

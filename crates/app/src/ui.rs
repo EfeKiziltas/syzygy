@@ -472,10 +472,11 @@ pub fn track_list(
                     let mut grips = Vec::with_capacity(model.rows.len());
                     let mut grabs = Vec::with_capacity(model.rows.len());
                     let master_bpm = model.bpm;
+                    let count = model.rows.len();
                     for (index, row) in model.rows.iter_mut().enumerate() {
                         let playhead =
                             position.map(|position| playhead_step(position.of_track(index), row));
-                        let output = row_ui(ui, index, row, master_bpm, playhead);
+                        let output = row_ui(ui, index, count, row, master_bpm, playhead);
                         if output.wants_file {
                             wants_file = Some(index);
                         }
@@ -784,6 +785,7 @@ fn apply(model: &mut Model, row: usize, edit: RowEdit) {
 fn row_ui(
     ui: &mut egui::Ui,
     index: usize,
+    count: usize,
     row: &mut TrackRow,
     master_bpm: Tempo,
     playhead: Option<usize>,
@@ -815,7 +817,7 @@ fn row_ui(
                     .allocate_ui_with_layout(
                         egui::vec2(controls_width, 0.0),
                         Layout::left_to_right(Align::Center).with_main_wrap(true),
-                        |ui| row_controls(ui, theme, index, row, master_bpm),
+                        |ui| row_controls(ui, theme, index, count, row, master_bpm),
                     )
                     .inner;
                 grip = controls.grip;
@@ -886,10 +888,11 @@ fn row_controls(
     ui: &mut egui::Ui,
     theme: Theme,
     index: usize,
+    count: usize,
     row: &mut TrackRow,
     master_bpm: Tempo,
 ) -> RowControls {
-    let handle = grip_handle(ui, theme, index, row.id);
+    let handle = grip_handle(ui, theme, index, count, row.id);
     let mut controls = RowControls {
         grip: handle.grip,
         edit: handle.key_move.map(RowEdit::MoveTo),
@@ -978,13 +981,20 @@ fn grip_of(ui: &egui::Ui, response: &egui::Response) -> Grip {
 
 /// The handle at the left of a row: a grip to drag the row up or down by.
 ///
-/// With the keyboard on it, the arrow keys up and down move the row one place,
-/// but not while it is being dragged. Starting a drag puts the keyboard on the
+/// With the keyboard on it, the arrow keys up and down move the row one place
+/// among the `count` rows, but not past either end and not while it is being
+/// dragged. Starting a drag puts the keyboard on the
 /// handle, so that it does not stay in a text field that is somewhere else
 /// after the move, and the end of the drag takes it off again, so that the
 /// shortcuts of the window work. The handle is named for the row, so the
 /// keyboard stays with the track when it moves.
-fn grip_handle(ui: &mut egui::Ui, theme: Theme, index: usize, row: RowId) -> GripOutput {
+fn grip_handle(
+    ui: &mut egui::Ui,
+    theme: Theme,
+    index: usize,
+    count: usize,
+    row: RowId,
+) -> GripOutput {
     let id = grip_id(row);
     let (_, rect) = ui.allocate_space(egui::vec2(GRIP_WIDTH, theme::CONTROL_HEIGHT));
     let response = ui.interact(rect, id, Sense::drag());
@@ -996,6 +1006,9 @@ fn grip_handle(ui: &mut egui::Ui, theme: Theme, index: usize, row: RowId) -> Gri
         .on_hover_cursor(CursorIcon::Grab);
     if response.drag_started() {
         response.request_focus();
+        // What an earlier drag left behind, say because its row was removed
+        // while held, is not about this one: see `grab_of`.
+        ui.data_mut(|data| data.remove_temp::<f32>(id));
     }
     // When it is over, the keyboard is nobody's, so that Space plays again.
     if response.drag_stopped() {
@@ -1037,7 +1050,7 @@ fn grip_handle(ui: &mut egui::Ui, theme: Theme, index: usize, row: RowId) -> Gri
     let place = if pressed(egui::Key::ArrowUp) {
         index.saturating_sub(1)
     } else if pressed(egui::Key::ArrowDown) {
-        index + 1
+        (index + 1).min(count.saturating_sub(1))
     } else {
         index
     };
@@ -1439,7 +1452,7 @@ mod tests {
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use syzygy::model::{Model, OverviewCache};
 
-    use super::{AUTO_SCROLL_MARGIN, DROP_LINE_WIDTH, Rect, track_list};
+    use super::{AUTO_SCROLL_MARGIN, DROP_LINE_WIDTH, Rect, grip_id, track_list};
     use crate::theme;
 
     /// What the track list is given.
@@ -2290,5 +2303,77 @@ mod tests {
         harness.hover_at(egui::pos2(start.x, WINDOW - 4.0));
         harness.step();
         assert_eq!(repaint_delay(&harness), Some(std::time::Duration::ZERO));
+    }
+
+    /// Where the handle of track `number` notes that it must be shown after a
+    /// move by the keys, and what is noted there now.
+    fn reveal_noted(harness: &Harness<'static, Panel>, number: usize) -> Option<bool> {
+        let row = harness.state().model.rows.get(number - 1)?.id;
+        let id = grip_id(row).with("reveal");
+        harness.ctx.data_mut(|data| data.get_temp::<bool>(id))
+    }
+
+    /// Puts the keyboard on the handle of track `number` and presses `key` down
+    /// for exactly one frame.
+    fn key_down_on_handle(harness: &mut Harness<'static, Panel>, number: usize, key: egui::Key) {
+        harness
+            .get_by_label(&format!("Track {number} handle"))
+            .focus();
+        harness.run();
+        harness.event(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+
+    #[test]
+    fn arrow_down_on_the_last_handle_asks_for_no_move() {
+        let mut harness = panel(900.0);
+        harness.run();
+        // The note is seen after a key that does move a row...
+        key_down_on_handle(&mut harness, 1, egui::Key::ArrowDown);
+        assert_eq!(reveal_noted(&harness, 2), Some(true));
+        harness.run();
+        // ...and is not made for one that has nowhere to move the row to.
+        let before = ids(&harness);
+        key_down_on_handle(&mut harness, 4, egui::Key::ArrowDown);
+        assert_eq!(reveal_noted(&harness, 4), None);
+        assert_eq!(ids(&harness), before);
+        // The key was the handle's all the same.
+        let left = harness
+            .ctx
+            .input(|input| input.key_pressed(egui::Key::ArrowDown));
+        assert!(!left);
+    }
+
+    #[test]
+    fn a_drag_measures_its_grab_anew_whatever_was_left_from_before() -> Result<(), Box<dyn Error>> {
+        let mut harness = panel(900.0);
+        harness.run();
+        let row = harness.state().model.rows.first().ok_or("no row")?.id;
+        let card = cards(&harness, 4).first().copied().ok_or("no card")?;
+        let start = handle(&harness, 1);
+        harness.hover_at(start);
+        harness.step();
+        // As left by a drag whose row was removed while it was held.
+        harness
+            .ctx
+            .data_mut(|data| data.insert_temp(grip_id(row), 1000.0_f32));
+        harness.drag_at(start);
+        harness.step();
+        let kept = harness
+            .ctx
+            .data_mut(|data| data.get_temp::<f32>(grip_id(row)))
+            .ok_or("no grab kept")?;
+        let expected = card.center().y - start.y;
+        assert!(
+            (kept - expected).abs() < 0.5,
+            "{kept} instead of {expected}"
+        );
+        Ok(())
     }
 }

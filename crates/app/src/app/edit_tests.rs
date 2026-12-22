@@ -229,6 +229,31 @@ fn typing_is_one_step_until_the_field_is_left_or_a_pause() -> TestResult {
 }
 
 #[test]
+fn typing_in_the_next_field_at_once_is_a_step_of_its_own() -> TestResult {
+    let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
+    harness.run();
+    let second =
+        |harness: &Harness<'static, DrumApp>| row(harness, 1).map(|row| row.notation.clone());
+    let untouched = second(&harness)?;
+    harness.get_by_label("Track 1 notation").click();
+    harness.run();
+    harness.get_by_label("Track 1 notation").type_text(".");
+    harness.run();
+    let first = notation(&harness)?;
+    // The keyboard goes straight on to the next field, as with Tab.
+    harness.get_by_label("Track 2 notation").focus();
+    harness.run();
+    harness.get_by_label("Track 2 notation").type_text(".");
+    harness.run();
+    assert_ne!(second(&harness)?, untouched);
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(second(&harness)?, untouched);
+    assert_eq!(notation(&harness)?, first);
+    Ok(())
+}
+
+#[test]
 fn undo_from_the_menu_goes_to_the_text_field_that_has_the_keyboard() -> TestResult {
     let (mut harness, menu) = with_menu(quiet());
     harness.get_by_label("Track 1 notation").click();
