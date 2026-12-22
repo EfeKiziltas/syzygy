@@ -1071,3 +1071,57 @@ fn the_panel_dims_the_lanes_that_are_not_heard_and_their_rings_too() -> TestResu
     );
     Ok(())
 }
+
+/// A window of `size` with a sound output, showing `model`, after its first frames.
+fn small_window(model: syzygy::model::Model, size: egui::Vec2) -> Harness<'static, DrumApp> {
+    let output = fake::output();
+    let host = fake::host([Ok(Rc::clone(&output))]);
+    let mut app = DrumApp::new(Box::new(FakeHost(host)));
+    app.model = model;
+    let mut harness = Harness::builder()
+        .with_size(size)
+        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
+    theme::install(&harness.ctx);
+    harness.run();
+    harness
+}
+
+#[test]
+fn many_missing_sounds_leave_the_tracks_in_sight() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let long = "a very long name of a sound file ".repeat(6);
+    let mut model = quiet().model;
+    while model.rows.len() < MAX_TRACKS {
+        model.add_row();
+    }
+    for index in 0..MAX_TRACKS {
+        let path = directory.path().join(format!("{long}{index}.wav"));
+        model.set_sound(index, SoundChoice::Custom(path));
+    }
+    for size in [egui::vec2(820.0, 480.0), egui::vec2(1000.0, 560.0)] {
+        let harness = small_window(model.clone(), size);
+        let status = harness.state().status.as_ref().ok_or("no status")?;
+        let start = format!(
+            "16 sound files could not be loaded; using the default sounds instead (first: could not read {long}0.wav"
+        );
+        assert!(status.text.starts_with(&start), "{}", status.text);
+        assert!(!status.text.contains(&format!("{long}1.wav")));
+
+        // The chip is one line high, as one with a short text is.
+        let chip = harness.get_by_label(&status.text).rect();
+        let mut short = small_window(quiet().model, size);
+        short.state_mut().set_status(Ok("Saved".to_owned()));
+        short.run();
+        let one_line = short.get_by_label("Saved").rect().height();
+        assert!(
+            (chip.height() - one_line).abs() < 0.5,
+            "{chip:?} {one_line}"
+        );
+        assert!(chip.right() <= size.x, "{chip:?}");
+
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let field = harness.get_by_label("Track 1 notation").rect();
+        assert!(window.contains_rect(field), "{field:?} outside {size:?}");
+    }
+    Ok(())
+}

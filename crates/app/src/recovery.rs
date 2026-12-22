@@ -40,6 +40,11 @@ pub fn kept_path(path: &Path) -> PathBuf {
     path.with_file_name("recovery-kept.json")
 }
 
+/// Where a session keeps its own copy, next to a copy at `path` that is [`Found::Blocked`].
+pub fn session_path(path: &Path) -> PathBuf {
+    path.with_file_name("recovery-session.json")
+}
+
 /// What [`read`] found.
 #[derive(Debug, PartialEq)]
 pub enum Found {
@@ -49,6 +54,8 @@ pub enum Found {
     Pattern(Model),
     /// A copy that cannot be read, now moved to [`kept_path`].
     Kept,
+    /// A copy that cannot be read and could not be moved, so it is still there.
+    Blocked,
 }
 
 /// Writes `model` to `path`, making its folder first.
@@ -68,7 +75,7 @@ pub fn write(path: &Path, model: &Model) -> Result<(), StorageError> {
 /// to anyone, so it is removed. A file that could not be read, or that a newer
 /// version of the app wrote, is moved to [`kept_path`], replacing an older one,
 /// so that the copy of this session cannot overwrite it. If it cannot be moved
-/// it stays where it is.
+/// it stays where it is, and the caller must not write or remove it.
 pub fn read(path: &Path) -> Found {
     if !path.exists() {
         return Found::Nothing;
@@ -83,9 +90,23 @@ pub fn read(path: &Path) -> Found {
             if std::fs::rename(path, kept_path(path)).is_ok() {
                 Found::Kept
             } else {
-                Found::Nothing
+                Found::Blocked
             }
         }
+    }
+}
+
+/// What is kept at `path`, as [`read`] tells it. When there is nothing, a copy
+/// that an earlier session had to keep at [`session_path`] is moved to `path`
+/// and read: another copy was in its way then, and is gone now.
+///
+/// Only when there is nothing: while another copy is still at `path`, or was
+/// just moved aside, the session's copy waits for a later launch, so that no
+/// copy is ever put in the place of another.
+pub fn read_or_adopt(path: &Path) -> Found {
+    match read(path) {
+        Found::Nothing if std::fs::rename(session_path(path), path).is_ok() => read(path),
+        found => found,
     }
 }
 
@@ -186,9 +207,50 @@ mod tests {
         // A folder is in the way.
         std::fs::create_dir(kept_path(&path))?;
         std::fs::write(&path, r#"{ "version": 99 }"#)?;
-        assert_eq!(read(&path), Found::Nothing);
+        assert_eq!(read(&path), Found::Blocked);
         assert_eq!(std::fs::read_to_string(&path)?, r#"{ "version": 99 }"#);
         Ok(())
+    }
+
+    #[test]
+    fn a_copy_left_by_a_blocked_session_is_found_once_the_way_is_free() -> Result<(), Box<dyn Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("recovery.json");
+        let session = session_path(&path);
+        let mut model = Model::default();
+        model.cycle_step(0, 1);
+
+        // Nothing anywhere: nothing is found, and nothing appears.
+        assert_eq!(read_or_adopt(&path), Found::Nothing);
+        assert!(!path.exists());
+
+        // The session's copy alone: it is moved into place and offered.
+        write(&session, &model)?;
+        assert_eq!(read_or_adopt(&path), Found::Pattern(model.clone()));
+        assert!(path.exists());
+        assert!(!session.exists());
+
+        // While a copy is in place, the session's copy waits.
+        write(&session, &Model::default())?;
+        assert_eq!(read_or_adopt(&path), Found::Pattern(model));
+        assert!(session.exists());
+
+        // A copy that was just moved aside is not followed by the session's
+        // copy at once, which could then take the place of the kept one.
+        std::fs::write(&path, r#"{ "version": 99 }"#)?;
+        assert_eq!(read_or_adopt(&path), Found::Kept);
+        assert!(session.exists());
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn the_copy_of_a_session_lies_next_to_the_blocked_one() {
+        assert_eq!(
+            session_path(Path::new("/data/syzygy/recovery.json")),
+            PathBuf::from("/data/syzygy/recovery-session.json")
+        );
     }
 
     #[test]

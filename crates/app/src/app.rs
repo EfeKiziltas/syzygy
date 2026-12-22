@@ -225,6 +225,15 @@ enum Sounds {
     StandIn(String),
 }
 
+/// Which tracks need the sound they ask for when an arrangement is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Which {
+    /// Every track, as playback does: a mute can be taken off at any moment.
+    EveryTrack,
+    /// Only the tracks that are heard, as a WAV export does.
+    HeardTracks,
+}
+
 /// Whether the window is still in use or is being closed for good.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Window {
@@ -293,6 +302,9 @@ pub struct DrumApp {
     /// The pattern the last session was ended with, without the user having
     /// been asked about it, while the offer to restore it is on screen.
     recovered: Option<Model>,
+    /// Where this session reads, removes and writes its recovery copy, chosen
+    /// at startup; `None` when there is nowhere it may write one.
+    recovery_path: Option<PathBuf>,
     /// Whether the window is on its way out, in which case a close request is not asked about again.
     window: Window,
     /// The window title last sent, so it is only sent when it changes.
@@ -315,11 +327,23 @@ impl DrumApp {
             Err(error) => (None, Some(error)),
         };
         let last_reconnect = output.is_none().then(|| host.now());
-        let found = host
-            .recovery_file()
-            .map_or(Found::Nothing, |path| recovery::read(&path));
+        let mut recovery_path = host.recovery_file();
+        let mut found = recovery_path
+            .as_deref()
+            .map_or(Found::Nothing, recovery::read_or_adopt);
+        // A copy that must stay where it is: this session uses another file.
+        let blocked = found == Found::Blocked;
+        if blocked {
+            recovery_path = recovery_path.map(|path| recovery::session_path(&path));
+            found = recovery_path
+                .as_deref()
+                .map_or(Found::Nothing, recovery::read);
+            if found == Found::Blocked {
+                recovery_path = None;
+            }
+        }
         let (recovered, kept) = match found {
-            Found::Nothing => (None, false),
+            Found::Nothing | Found::Blocked => (None, false),
             Found::Pattern(model) => (Some(model), false),
             Found::Kept => (None, true),
         };
@@ -348,11 +372,21 @@ impl DrumApp {
             menu_events: None,
             confirm: None,
             recovered,
+            recovery_path,
             window: Window::Open,
             title: String::new(),
             export: None,
         };
-        if kept {
+        if blocked {
+            let text = if app.recovery_path.is_some() {
+                "A recovery copy that this version cannot read was left in place; \
+                 this session keeps its own copy as recovery-session.json"
+            } else {
+                "Recovery copies that this version cannot read were left in place; \
+                 this session keeps no copy"
+            };
+            app.set_status(Err(text.to_owned()));
+        } else if kept {
             app.set_status(Err(
                 "A recovery copy that this version cannot read was kept as recovery-kept.json"
                     .to_owned(),
@@ -837,8 +871,8 @@ impl DrumApp {
     /// Either way the copy is deleted. A restored pattern belongs to no file
     /// and counts as edited, so closing the window asks about it.
     fn settle_offer(&mut self, offer: Offer) {
-        if let Some(path) = self.host.recovery_file() {
-            recovery::remove(&path);
+        if let Some(path) = &self.recovery_path {
+            recovery::remove(path);
         }
         let recovered = self.recovered.take();
         if offer == Offer::Restore
@@ -951,6 +985,8 @@ impl DrumApp {
                 self.history.reset(&model);
                 self.model = model;
                 self.file = Some(path.to_owned());
+                // A sound file replaced since it was read is read again.
+                self.library.forget_changed();
                 // The comparison in `show` cannot see a replaced model, so say so explicitly.
                 self.arrangement_dirty = true;
                 self.tempo_dirty = true;
@@ -1018,7 +1054,9 @@ impl DrumApp {
     ///
     /// The sounds are the ones the tracks play, made at the export's own sample rate.
     /// A sound that cannot be loaded stops the export, so a file is never
-    /// written with a sound the user did not choose.
+    /// written with a sound the user did not choose. Tracks that are not heard
+    /// need no sound file. A file replaced since it was read is read again, for
+    /// the export and for playback, so that both sound the same.
     fn export_wav(&mut self, ctx: &egui::Context) {
         if self.export.is_some() {
             return;
@@ -1030,8 +1068,15 @@ impl DrumApp {
             return;
         }
         let (master, tempo) = (self.model.master.to_settings(), self.model.bpm);
-        let (arrangement, problems) = self.resolve_arrangement(EXPORT_SAMPLE_RATE);
+        if self.library.forget_changed() {
+            self.arrangement_dirty = true;
+        }
+        let (arrangement, problems) =
+            self.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::HeardTracks);
         if let Some(problem) = problems.first() {
+            // Playback takes a changed file first, so that what it says about
+            // it does not hide why nothing was exported.
+            self.send_changes();
             let text = format!("Could not export {}: {problem}", file_name(&path));
             self.set_status(Err(text));
             return;
@@ -1178,7 +1223,9 @@ impl DrumApp {
     /// Starting is from beat 0, so every track lines up again. A sound file
     /// that could not be loaded is tried again first, so that a file put back
     /// since then is heard, as it would be in an export. Only then: nothing
-    /// looks at the disk while all sounds are in order.
+    /// looks at the disk while all sounds are in order. Play is not sent ahead
+    /// of a change the audio thread has no room for yet (see
+    /// [`ready_to_play`](Self::ready_to_play)).
     fn toggle_play(&mut self) {
         if self.output_lost() {
             return;
@@ -1191,17 +1238,14 @@ impl DrumApp {
             self.alignment = Alignment::FromStart;
             if matches!(self.sounds, Sounds::StandIn(_)) {
                 self.arrangement_dirty = true;
-                self.send_changes();
-                if self.arrangement_dirty {
-                    // The audio thread did not take the sounds. Play waits
-                    // for them, or the first hit would be the stand-in.
-                    let next_try = self.host.now();
-                    self.transport = Some(Transport {
-                        play: true,
-                        next_try,
-                    });
-                    return;
-                }
+            }
+            if !self.ready_to_play() {
+                let next_try = self.host.now();
+                self.transport = Some(Transport {
+                    play: true,
+                    next_try,
+                });
+                return;
             }
         }
         self.send_transport(play, false);
@@ -1225,8 +1269,8 @@ impl DrumApp {
 
     /// Sends a Play or Stop again that the audio thread did not take, until it
     /// is heard: that is, until the output says what the command asked for.
-    /// A Play waits until the audio thread has the latest pattern and sounds,
-    /// so that it never starts with older ones. Gives up when the output is gone.
+    /// A Play waits until it is [ready](Self::ready_to_play), so that it never
+    /// starts with older settings. Stop never waits. Gives up when the output is gone.
     fn retry_transport(&mut self, now: Instant) {
         let Some(transport) = self.transport else {
             return;
@@ -1238,11 +1282,7 @@ impl DrumApp {
         if self.output_lost() || heard {
             self.transport = None;
         } else if now >= transport.next_try {
-            if transport.play && self.arrangement_dirty {
-                // The sounds go before Play. Stop never waits.
-                self.send_changes();
-            }
-            if transport.play && self.arrangement_dirty {
+            if transport.play && !self.ready_to_play() {
                 self.transport = Some(Transport {
                     play: true,
                     next_try: now + RETRY_INTERVAL,
@@ -1253,18 +1293,47 @@ impl DrumApp {
         }
     }
 
+    /// Whether there is a change the audio thread has not been given yet.
+    fn pending_changes(&self) -> bool {
+        self.arrangement_dirty
+            || self.tempo_dirty
+            || self.master_dirty
+            || self.strips_dirty.iter().any(|dirty| *dirty)
+    }
+
+    /// Whether Play can be sent now. Pending changes are sent first, and Play
+    /// has to wait only if the audio thread's queue refused one of them, or
+    /// the first beats would be played without it. Another kind of problem
+    /// does not hold Play back.
+    fn ready_to_play(&mut self) -> bool {
+        !self.pending_changes() || !self.send_changes()
+    }
+
     /// The pattern with the sound of every track at `sample_rate`.
     ///
     /// A custom sound that cannot be loaded is replaced by the instrument's
     /// first built-in sound, so playback always works. Each such problem is
     /// also returned as a sentence.
-    fn resolve_arrangement(&mut self, sample_rate: u32) -> (Arrangement, Vec<String>) {
+    ///
+    /// With [`Which::HeardTracks`], a track that is not heard gets the built-in
+    /// sound too, and its file is not looked at. It stays in the arrangement,
+    /// silent, so the length of the pattern does not change. Its file no longer
+    /// counts for how long a WAV export lets the last sounds ring out.
+    fn resolve_arrangement(
+        &mut self,
+        sample_rate: u32,
+        which: Which,
+    ) -> (Arrangement, Vec<String>) {
         let mut problems = Vec::new();
         let sounds: Vec<Sound> = self
             .model
             .rows
             .iter()
-            .map(|row| {
+            .enumerate()
+            .map(|(index, row)| {
+                if which == Which::HeardTracks && !self.model.is_audible(index) {
+                    return self.library.builtin(row.instrument, 0, sample_rate);
+                }
                 self.library
                     .sound_for(row, sample_rate)
                     .unwrap_or_else(|problem| {
@@ -1281,12 +1350,27 @@ impl DrumApp {
     }
 
     /// Like [`resolve_arrangement`](Self::resolve_arrangement), and shows any
-    /// sound problem in the status line.
+    /// sound problem in the status line. Several problems are summed up, so
+    /// that the line stays short however many tracks there are.
     fn build_arrangement(&mut self, sample_rate: u32) -> Arrangement {
-        let (arrangement, problems) = self.resolve_arrangement(sample_rate);
+        let (arrangement, problems) = self.resolve_arrangement(sample_rate, Which::EveryTrack);
         let before = std::mem::replace(&mut self.sounds, Sounds::AsChosen);
-        if !problems.is_empty() {
-            let warning = format!("{}; using the default sound instead", problems.join("; "));
+        // Two tracks with the same file have the same problem: say it once.
+        let mut distinct: Vec<&String> = Vec::new();
+        for problem in &problems {
+            if !distinct.contains(&problem) {
+                distinct.push(problem);
+            }
+        }
+        let warning = match distinct.as_slice() {
+            [] => None,
+            [one] => Some(format!("{one}; using the default sound instead")),
+            [first, ..] => Some(format!(
+                "{} sound files could not be loaded; using the default sounds instead (first: {first})",
+                distinct.len()
+            )),
+        };
+        if let Some(warning) = warning {
             self.set_status(Err(warning.clone()));
             self.sounds = Sounds::StandIn(warning);
         } else if let Sounds::StandIn(warning) = before
@@ -1306,14 +1390,15 @@ impl DrumApp {
     ///
     /// A flag is only cleared once the command was accepted, so a full queue
     /// just means trying again on the next frame. Nothing is sent to a lost
-    /// output: its replacement gets everything.
-    fn send_changes(&mut self) {
+    /// output: its replacement gets everything. Returns whether the queue
+    /// refused something.
+    fn send_changes(&mut self) -> bool {
         if self.output_lost() {
-            return;
+            return false;
         }
         // Taken out while sending: building the arrangement needs `self` as a whole.
         let Some(mut output) = self.output.take() else {
-            return;
+            return false;
         };
         let arrangement = self
             .arrangement_dirty
@@ -1347,7 +1432,9 @@ impl DrumApp {
             result = self.send_track_strips(output.as_mut());
         }
         self.output = Some(output);
+        let refused = matches!(result, Err(AudioError::QueueFull));
         self.report(result);
+        refused
     }
 
     /// Gives `output` the strip of every track that changed on its own.
@@ -1590,10 +1677,10 @@ impl eframe::App for DrumApp {
         };
         if self.is_edited()
             && unanswered
-            && let Some(path) = self.host.recovery_file()
+            && let Some(path) = &self.recovery_path
         {
             // Nothing can be reported while quitting; the pattern is lost as it would have been.
-            let _ = recovery::write(&path, &self.model);
+            let _ = recovery::write(path, &self.model);
         }
     }
 }
@@ -2342,7 +2429,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = write_wav(directory.path(), "hit.wav")?;
         let mut app = quiet();
-        let (before, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
+        let (before, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
         assert_eq!(problems, Vec::<String>::new());
 
         app.arrangement_dirty = false;
@@ -2352,7 +2439,7 @@ mod tests {
             app.model.rows.first().map(|row| row.sound.clone()),
             Some(SoundChoice::Custom(path))
         );
-        let (after, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
+        let (after, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
         assert_eq!(problems, Vec::<String>::new());
         assert_eq!(after.sounds().len(), 4);
         let first = after.sound(0).ok_or("no sound")?;
@@ -2377,21 +2464,22 @@ mod tests {
         let mut app = quiet();
         app.set_custom_sound(0, first);
         app.set_custom_sound(1, second.clone());
-        let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
+        let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
         assert_eq!(app.library.cached_files(), 2);
 
         // Track 1 goes back to a built-in sound: its file is not needed.
         app.model.set_sound(1, SoundChoice::Builtin(0));
-        let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
+        let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
         assert_eq!(app.library.cached_files(), 1);
 
         // Replacing the whole model (as opening a file does) frees the rest.
         app.model = Model::default();
-        let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
+        let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
         assert_eq!(app.library.cached_files(), 0);
         // A file that is used again is simply read again.
         app.set_custom_sound(0, second);
-        let (arrangement, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
+        let (arrangement, problems) =
+            app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
         assert_eq!(problems, Vec::<String>::new());
         assert_eq!(arrangement.sound(0).map(|sound| sound.len()), Some(5));
         Ok(())
@@ -2414,7 +2502,7 @@ mod tests {
             app.model.bpm = tempo(100);
             app.model.set_own_bpm(0, Some(tempo(120)));
             let mut sequencer = Sequencer::new(RATE, Tempo::new(100)?);
-            let _ = sequencer.set_arrangement(app.resolve_arrangement(RATE).0);
+            let _ = sequencer.set_arrangement(app.resolve_arrangement(RATE, Which::EveryTrack).0);
             sequencer.play();
             let mut out = Vec::new();
             let mut done = 0;
@@ -2425,7 +2513,8 @@ mod tests {
                 done = frame;
                 // What `send_changes` does when the tempo box changes.
                 app.model.bpm = tempo(bpm);
-                let _ = sequencer.set_arrangement(app.resolve_arrangement(RATE).0);
+                let _ =
+                    sequencer.set_arrangement(app.resolve_arrangement(RATE, Which::EveryTrack).0);
                 sequencer.set_tempo(Tempo::new(bpm)?);
             }
             Ok(out)
@@ -2548,6 +2637,323 @@ mod tests {
         output.borrow_mut().calls.clear();
         app.retry_transport(now);
         assert_eq!(calls(&output), vec![Call::Stop]);
+        Ok(())
+    }
+
+    /// A change made in a stopped window, as the frame that made it notes it.
+    type Change = fn(&mut DrumApp);
+
+    /// Whether a command is the one that carries a certain change.
+    type IsThe = fn(&Call) -> bool;
+
+    fn mute_the_kick(app: &mut DrumApp) {
+        let before = strips_of(&app.model);
+        for row in app.model.rows.iter_mut().take(1) {
+            row.muted = true;
+        }
+        app.mark_changed_strips(&before);
+    }
+
+    fn slow_down(app: &mut DrumApp) {
+        app.model.bpm = tempo(73);
+        app.tempo_dirty = true;
+    }
+
+    fn turn_the_master_down(app: &mut DrumApp) {
+        app.model.master.volume = 40;
+        app.master_dirty = true;
+    }
+
+    fn add_a_track(app: &mut DrumApp) {
+        app.model.add_row();
+        app.arrangement_dirty = true;
+    }
+
+    #[test]
+    fn play_waits_for_any_change_that_the_audio_thread_did_not_take() {
+        let changes: [(Change, IsThe); 4] = [
+            (mute_the_kick, |call| matches!(call, Call::TrackStrip(0, _))),
+            (slow_down, |call| *call == Call::Tempo(73)),
+            (turn_the_master_down, |call| matches!(call, Call::Master(_))),
+            (add_a_track, |call| call.arrangement().is_some()),
+        ];
+        for (change, is_the_change) in changes {
+            let (mut app, output, host) = with_sound();
+            app.send_changes();
+            output.borrow_mut().calls.clear();
+            change(&mut app);
+
+            output.borrow_mut().queue = Queue::Full(1);
+            app.toggle_play();
+            assert_eq!(calls(&output), vec![]);
+            // Still full at the next try: Play goes on waiting.
+            output.borrow_mut().queue = Queue::Full(1);
+            let now = host.borrow().clock;
+            app.retry_transport(now);
+            assert_eq!(calls(&output), vec![]);
+
+            app.retry_transport(now + RETRY_INTERVAL);
+            let sent = calls(&output);
+            assert_eq!(sent.len(), 2, "{sent:?}");
+            assert!(sent.first().is_some_and(is_the_change), "{sent:?}");
+            assert_eq!(sent.last(), Some(&Call::Play));
+
+            // The frame of the change was refused, and there is room again when
+            // Play is pressed: the change still goes first, at once.
+            let (mut app, output, _host) = with_sound();
+            app.send_changes();
+            output.borrow_mut().calls.clear();
+            change(&mut app);
+            output.borrow_mut().queue = Queue::Full(1);
+            app.send_changes();
+            app.toggle_play();
+            let sent = calls(&output);
+            assert_eq!(sent.len(), 2, "{sent:?}");
+            assert!(sent.first().is_some_and(is_the_change), "{sent:?}");
+            assert_eq!(sent.last(), Some(&Call::Play));
+        }
+    }
+
+    #[test]
+    fn a_change_made_while_play_waits_is_sent_before_it() {
+        let (mut app, output, host) = with_sound();
+        app.send_changes();
+        output.borrow_mut().calls.clear();
+        mute_the_kick(&mut app);
+        output.borrow_mut().queue = Queue::Full(1);
+        app.toggle_play();
+
+        slow_down(&mut app);
+        let now = host.borrow().clock;
+        app.retry_transport(now);
+        let sent = calls(&output);
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Call::Tempo(73), Call::TrackStrip(0, _), Call::Play]
+            ),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_stop_does_not_wait_for_pending_changes() {
+        let (mut app, output, host) = with_sound();
+        app.send_changes();
+        output.borrow_mut().playing = true;
+        output.borrow_mut().calls.clear();
+        output.borrow_mut().queue = Queue::Full(1);
+        app.toggle_play();
+        slow_down(&mut app);
+        app.retry_transport(host.borrow().clock);
+        assert_eq!(calls(&output), vec![Call::Stop]);
+    }
+
+    #[test]
+    fn a_problem_that_is_not_a_full_queue_does_not_hold_play_back() {
+        let (mut app, output, _host) = with_sound();
+        output.borrow_mut().queue = Queue::Broken;
+        app.toggle_play();
+        // Play was tried at once, and nothing is left waiting.
+        assert!(app.transport.is_none());
+        assert!(app.audio_error.is_some());
+    }
+
+    /// Writes another take over the file at `path`: longer than [`write_wav`]'s.
+    fn replace_wav(path: &Path) -> Result<(), Box<dyn Error>> {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec)?;
+        for sample in [3_000_i16; 40] {
+            writer.write_sample(sample)?;
+        }
+        writer.finalize()?;
+        Ok(())
+    }
+
+    /// The sound the first track gets at `rate` from a library that has read nothing yet.
+    fn fresh_sound(path: &Path, rate: u32) -> Result<Sound, Box<dyn Error>> {
+        let mut app = quiet();
+        app.set_custom_sound(0, path.to_owned());
+        let (arrangement, problems) = app.resolve_arrangement(rate, Which::EveryTrack);
+        assert_eq!(problems, Vec::<String>::new());
+        Ok(Arc::clone(arrangement.sound(0).ok_or("no sound")?))
+    }
+
+    #[test]
+    fn opening_a_pattern_reads_a_replaced_sound_file_again() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let replaced = write_wav(directory.path(), "hit.wav")?;
+        let kept = write_wav(directory.path(), "kept.wav")?;
+        let pattern = directory.path().join("pattern.json");
+        let mut app = quiet();
+        app.set_custom_sound(0, replaced.clone());
+        app.set_custom_sound(1, kept);
+        assert!(app.save_to(&pattern));
+        let (old, _) = app.resolve_arrangement(44_100, Which::EveryTrack);
+        let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+
+        replace_wav(&replaced)?;
+        app.open_from(&pattern);
+        for rate in [44_100, EXPORT_SAMPLE_RATE] {
+            let (new, problems) = app.resolve_arrangement(rate, Which::EveryTrack);
+            assert_eq!(problems, Vec::<String>::new());
+            assert_eq!(new.sound(0), Some(&fresh_sound(&replaced, rate)?));
+        }
+        // The file that did not change was not read again.
+        let (new, _) = app.resolve_arrangement(44_100, Which::EveryTrack);
+        let (before, after) = (old.sound(1), new.sound(1));
+        assert!(before.zip(after).is_some_and(|(a, b)| Arc::ptr_eq(a, b)));
+        Ok(())
+    }
+
+    #[test]
+    fn exporting_reads_a_replaced_sound_file_again_for_playback_too() -> Result<(), Box<dyn Error>>
+    {
+        for playback_rate in [44_100, EXPORT_SAMPLE_RATE] {
+            let directory = tempfile::tempdir()?;
+            let sound = write_wav(directory.path(), "hit.wav")?;
+            let exported = directory.path().join("loop.wav");
+            let (mut app, output, host) = with_sound();
+            output.borrow_mut().sample_rate = playback_rate;
+            app.set_custom_sound(0, sound.clone());
+            app.send_changes();
+            // Warm the export's own cache, and see that an unchanged file changes nothing.
+            export(&mut app, &host, MenuAction::ExportWav, &exported);
+            assert!(!app.arrangement_dirty);
+            let old = std::fs::read(&exported)?;
+
+            replace_wav(&sound)?;
+            output.borrow_mut().calls.clear();
+            export(&mut app, &host, MenuAction::ExportWav, &exported);
+
+            let control = directory.path().join("control.wav");
+            let (mut fresh, fresh_host) = quiet_with_host();
+            fresh.set_custom_sound(0, sound.clone());
+            export(&mut fresh, &fresh_host, MenuAction::ExportWav, &control);
+            let new = std::fs::read(&exported)?;
+            assert_ne!(new, old);
+            assert_eq!(new, std::fs::read(&control)?);
+
+            // What the end of the frame does.
+            app.send_changes();
+            let sent = calls(&output);
+            let arrangement = sent
+                .first()
+                .and_then(Call::arrangement)
+                .ok_or("no arrangement was sent")?;
+            assert_eq!(
+                arrangement.sound(0),
+                Some(&fresh_sound(&sound, playback_rate)?)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_export_says_why_even_when_playback_changes_too() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let sound = write_wav(directory.path(), "hit.wav")?;
+        let exported = directory.path().join("loop.wav");
+        let (mut app, _output, host) = with_sound();
+        app.set_custom_sound(0, sound.clone());
+        app.send_changes();
+
+        std::fs::remove_file(&sound)?;
+        export(&mut app, &host, MenuAction::ExportWav, &exported);
+        // What the end of the frame does.
+        app.send_changes();
+        assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
+        assert!(!exported.exists());
+        assert!(matches!(app.sounds, Sounds::StandIn(_)));
+        assert!(!app.arrangement_dirty);
+        Ok(())
+    }
+
+    #[test]
+    fn a_wav_export_needs_no_file_for_a_track_that_is_not_heard() -> Result<(), Box<dyn Error>> {
+        let silencers: [Change; 2] = [
+            |app| {
+                for snare in app.model.rows.iter_mut().skip(1).take(1) {
+                    snare.solo = true;
+                }
+            },
+            |app| {
+                for kick in app.model.rows.iter_mut().take(1) {
+                    kick.muted = true;
+                }
+            },
+        ];
+        for silence_the_kick in silencers {
+            let directory = tempfile::tempdir()?;
+            let missing = directory.path().join("gone.wav");
+            let exported = directory.path().join("loop.wav");
+            let control = directory.path().join("control.wav");
+            // A kick of five steps against a snare of four: without the kick
+            // the pattern would be shorter.
+            let groove = || {
+                let (mut app, host) = quiet_with_host();
+                app.model.rows.truncate(2);
+                app.model.set_notation(0, "X....");
+                app.model.set_notation(1, "..X.");
+                silence_the_kick(&mut app);
+                (app, host)
+            };
+            let (mut with_builtin, host) = groove();
+            export(&mut with_builtin, &host, MenuAction::ExportWav, &control);
+
+            let (mut app, host) = groove();
+            app.set_custom_sound(0, missing.clone());
+            export(&mut app, &host, MenuAction::ExportWav, &exported);
+            assert_eq!(std::fs::read(&exported)?, std::fs::read(&control)?);
+            // Playback still needs the file, and says that it is not there.
+            let (_, problems) = app.resolve_arrangement(44_100, Which::EveryTrack);
+            assert_eq!(problems.len(), 1);
+
+            // A file that is there is not read for a track that is not heard.
+            app.set_custom_sound(0, write_wav(directory.path(), "gone.wav")?);
+            export(&mut app, &host, MenuAction::ExportWav, &exported);
+            assert_eq!(app.library.cached_files(), 0);
+
+            // Heard again, a missing file refuses the export.
+            std::fs::remove_file(&missing)?;
+            std::fs::remove_file(&exported)?;
+            for row in &mut app.model.rows {
+                row.muted = false;
+                row.solo = false;
+            }
+            export(&mut app, &host, MenuAction::ExportWav, &exported);
+            assert!(!exported.exists());
+            assert!(
+                status_text(&app)?
+                    .starts_with("Could not export loop.wav: could not read gone.wav")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_file_on_two_tracks_is_one_problem() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut app = quiet();
+        app.set_custom_sound(0, directory.path().join("gone.wav"));
+        app.set_custom_sound(2, directory.path().join("gone.wav"));
+        let _ = app.build_arrangement(EXPORT_SAMPLE_RATE);
+        let one = status_text(&app)?.to_owned();
+        assert!(one.starts_with("could not read gone.wav"), "{one}");
+        assert!(one.ends_with("; using the default sound instead"), "{one}");
+
+        app.set_custom_sound(1, directory.path().join("lost.wav"));
+        let _ = app.build_arrangement(EXPORT_SAMPLE_RATE);
+        assert!(
+            status_text(&app)?.starts_with("2 sound files could not be loaded"),
+            "{}",
+            status_text(&app)?
+        );
         Ok(())
     }
 
@@ -3352,7 +3758,20 @@ mod tests {
         let output = fake::output();
         let host = fake::host([Ok(Rc::clone(&output))]);
         let app = DrumApp::new(Box::new(FakeHost(host))).with_autoplay(true);
-        assert_eq!(calls(&output), vec![Call::Play]);
+        // A new window has sent nothing yet: all of it goes before Play.
+        let sent = calls(&output);
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [
+                    Call::Arrangement(_),
+                    Call::Tempo(_),
+                    Call::Master(_),
+                    Call::Play
+                ]
+            ),
+            "{sent:?}"
+        );
 
         let output = fake::output();
         let host = fake::host([Ok(Rc::clone(&output))]);
@@ -3777,13 +4196,16 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let (mut app, host) = quiet_with_host();
         app.set_custom_sound(0, directory.path().join("hit.wav"));
-        assert_eq!(app.resolve_arrangement(44_100).1.len(), 1);
+        assert_eq!(
+            app.resolve_arrangement(44_100, Which::EveryTrack).1.len(),
+            1
+        );
         write_wav(directory.path(), "hit.wav")?;
         let exported = directory.path().join("loop.wav");
         export(&mut app, &host, MenuAction::ExportWav, &exported);
         assert!(exported.exists());
         for rate in [44_100, EXPORT_SAMPLE_RATE] {
-            let (arrangement, problems) = app.resolve_arrangement(rate);
+            let (arrangement, problems) = app.resolve_arrangement(rate, Which::EveryTrack);
             assert_eq!(problems, Vec::<String>::new());
             let fallback = app.library.builtin(Instrument::Kick, 0, rate);
             let kick = arrangement.sound(0).ok_or("no sound")?;
@@ -3858,7 +4280,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let recovery = directory.path().join("recovery.json");
         let (mut harness, host) = exporting(directory.path(), "late.mid");
-        host.borrow_mut().recovery = Some(recovery.clone());
+        harness.state_mut().recovery_path = Some(recovery.clone());
         // Changes are asked about first; only then is the export waited for.
         harness.state_mut().model.cycle_step(0, 1);
         press_close(&mut harness);
@@ -4455,7 +4877,7 @@ mod tests {
     #[test]
     fn the_arrangement_names_tracks_by_their_row_and_not_their_place() {
         let mut app = quiet();
-        let (before, _) = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
+        let (before, _) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
         let names: Vec<_> = (0..4).map(|track| before.track_id(track)).collect();
         assert_eq!(
             names,
@@ -4466,7 +4888,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         app.model.remove_row(1);
-        let (after, _) = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
+        let (after, _) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
         // The third track is the second now, and still has its name.
         assert_eq!(after.track_id(1), before.track_id(2));
         assert_eq!(after.track_id(2), before.track_id(3));

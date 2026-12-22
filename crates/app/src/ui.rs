@@ -207,14 +207,17 @@ pub fn top_bar(
 }
 
 /// A glass chip with one line of text; `warn` gives it the warm warning tint.
+///
+/// A text too long for the line is cut off with "…" rather than wrapped, so it
+/// cannot push the rest of the window down. The whole text shows on hover.
 fn chip(ui: &mut egui::Ui, theme: Theme, warn: bool, text: &str) {
     let colours = theme::palette(theme);
     theme::chip_frame(theme, warn).show(ui, |ui| {
+        let mut shown = RichText::new(text);
         if warn {
-            ui.colored_label(colours.warn, text);
-        } else {
-            ui.label(text);
+            shown = shown.color(colours.warn);
         }
+        ui.add(egui::Label::new(shown).truncate());
     });
 }
 

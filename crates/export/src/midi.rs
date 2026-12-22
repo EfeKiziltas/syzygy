@@ -128,10 +128,9 @@ fn with_deltas(
         });
         previous = note.tick;
     }
-    // The track ends at the span's end, or at the last note if that is later.
-    let end = end_tick.max(previous);
+    // No note is later than the span's end, so the track ends exactly there.
     events.push(TrackEvent {
-        delta: delta(previous, end)?,
+        delta: delta(previous, end_tick)?,
         kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
     });
     Ok(events)
@@ -143,11 +142,15 @@ fn delta(from: u32, to: u32) -> Result<u28, ExportError> {
 
 /// The notes of one pattern track: every stroke with its note-off.
 ///
-/// `strokes` are the events of that track alone.
+/// `strokes` are the events of that track alone. Nothing lies after
+/// `end_tick`, the end of the span, so that the file is as long as the span: a
+/// note that would end later ends there, and a stroke that rounds to the end
+/// or past it is moved one tick before it.
 fn track_notes(
     strokes: &[Event],
     step_beats: Beats,
     ticks_per_beat: u16,
+    end_tick: u32,
 ) -> Result<Vec<Note>, ExportError> {
     let length = tick_at(step_beats.min(MAX_NOTE_BEATS), ticks_per_beat)
         .ok_or(ExportError::TooLong)?
@@ -155,7 +158,7 @@ fn track_notes(
     let mut hits = Vec::new();
     for event in strokes {
         let tick = tick_at(event.time, ticks_per_beat).ok_or(ExportError::TooLong)?;
-        hits.push((tick, event));
+        hits.push((tick.min(end_tick.saturating_sub(1)), event));
     }
     // Only when rounding is needed can two strokes share a tick; keep the first.
     hits.dedup_by_key(|(tick, _)| *tick);
@@ -163,9 +166,10 @@ fn track_notes(
     let mut notes = Vec::new();
     for (index, (tick, event)) in hits.iter().enumerate() {
         let key = u7::new(midi_note(event.instrument));
-        // A note ends after its length, but never after the next stroke starts.
+        // A note ends after its length, but never after the next stroke starts
+        // or the span ends.
         let next = hits.get(index + 1).map_or(u32::MAX, |(next, _)| *next);
-        let off = tick.saturating_add(length).min(next);
+        let off = tick.saturating_add(length).min(next).min(end_tick);
         notes.push(Note {
             tick: *tick,
             key,
@@ -308,7 +312,7 @@ fn write_midi_limited(
             delta: u28::new(0),
             kind: TrackEventKind::Meta(MetaMessage::TrackName(track.instrument.name().as_bytes())),
         }];
-        let notes = track_notes(&strokes, track.step.beats(), resolution)?;
+        let notes = track_notes(&strokes, track.step.beats(), resolution, end_tick)?;
         let events = with_deltas(&notes, end_tick, name)?;
         write_track(&mut out, header, &events, &mut chunk)?;
     }
@@ -413,7 +417,7 @@ mod tests {
                 .filter(|event| event.track == index)
                 .copied()
                 .collect();
-            let notes = track_notes(&of_track, track.step.beats(), resolution)?;
+            let notes = track_notes(&of_track, track.step.beats(), resolution, end_tick)?;
             smf.tracks.push(with_deltas(&notes, end_tick, name)?);
         }
         let mut bytes = Vec::new();
@@ -681,6 +685,62 @@ mod tests {
                 Some(TrackEventKind::Meta(MetaMessage::EndOfTrack))
             ));
         }
+        Ok(())
+    }
+
+    /// Every event's absolute tick, ending with the End-of-Track.
+    fn length_of(track: &[TrackEvent<'_>]) -> u32 {
+        track.iter().map(|event| event.delta.as_int()).sum()
+    }
+
+    /// Checks that every track of the file ends at `end`, and that every note
+    /// starts before it and ends later than it started.
+    fn ends_with_the_span(smf: &Smf<'_>, end: u32) -> TestResult {
+        for track in &smf.tracks {
+            assert_eq!(length_of(track), end);
+        }
+        for index in 1..smf.tracks.len() {
+            let notes = notes_of(track_at(smf, index)?);
+            assert_eq!(notes.len() % 2, 0);
+            for pair in notes.chunks(2) {
+                let [on, off] = <&[Parsed; 2]>::try_from(pair)?;
+                assert!(on.4 && !off.4 && on.1 == off.1, "{on:?} {off:?}");
+                assert!(on.0 < end && on.0 < off.0 && off.0 <= end, "{on:?} {off:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_note_that_would_cross_the_end_ends_with_the_span() -> TestResult {
+        // Sixteenths at 120 bpm under a master tempo of 100: the last stroke
+        // that starts within 64 beats would end after them.
+        let step = StepDuration::SIXTEENTH
+            .at_tempo(tempo(120)?, tempo(100)?)
+            .ok_or("overflow")?;
+        let pattern = kick("Xxxxxxxxxxx", step)?;
+        let bytes = midi_bytes(&pattern, tempo(100)?, Beats::from_integer(64))?;
+        let smf = Smf::parse(&bytes)?;
+        let end = 64 * 96;
+        ends_with_the_span(&smf, end)?;
+        // Every stroke is where it was: each 5/24 of a beat, or 20 ticks.
+        let notes = notes_of(track_at(&smf, 1)?);
+        let ticks: Vec<u32> = ons(&notes).iter().map(|note| note.0).collect();
+        assert_eq!(ticks, (0..308).map(|index| index * 20).collect::<Vec<_>>());
+        assert_eq!(notes.last().map(|note| note.0), Some(end));
+        Ok(())
+    }
+
+    #[test]
+    fn a_stroke_that_rounds_to_the_end_is_moved_before_it() -> TestResult {
+        // 400 strokes in a hundredth of a beat, at 30240 ticks a beat: the
+        // span ends at tick 302, and the last stroke rounds up to it.
+        let pattern = kick("X", step(1, 40_000)?)?;
+        let bytes = midi_bytes(&pattern, tempo(120)?, Beats::new(1, 100))?;
+        let smf = Smf::parse(&bytes)?;
+        ends_with_the_span(&smf, 302)?;
+        let notes = notes_of(track_at(&smf, 1)?);
+        assert_eq!(ons(&notes).last().map(|note| note.0), Some(301));
         Ok(())
     }
 

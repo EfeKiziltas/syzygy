@@ -166,6 +166,9 @@ confirmed with Return.
   uses a file of your own (up to 10 seconds). A file that could not be loaded
   is not read again until it changes on disk or you pick it again. Pressing Play
   looks for it again too, so a file you put back is heard without picking it.
+  A file that was loaded stays in memory. Opening a pattern and exporting a
+  WAV file check whether it changed on disk since, and read a changed one
+  again, for playback too.
 - **Own tempo**: tick it to give a track its own BPM, so it drifts against
   the others. Changing the master tempo does not disturb it.
 - **Volume and equalizer**: every track has a volume slider and, behind its
@@ -209,6 +212,9 @@ confirmed with Return.
   that was not saved and offers to restore it the next time it starts.
   A copy that this version cannot read, such as one from a newer version, is
   moved to `recovery-kept.json` next to it and is not offered by itself.
+  If it cannot be moved, it is left alone and the session keeps its own copy
+  in `recovery-session.json` instead (or none, if that one is blocked too). Once the
+  blocking copy is gone, the next start offers that copy as usual.
 - **Sound files in a pattern**: a WAV file inside the pattern file's folder is
   saved with a path relative to that folder, so the folder can be moved or
   shared as a whole. Any other file is saved with its full path. A relative
@@ -225,6 +231,8 @@ confirmed with Return.
   during an export waits for it to finish first. If the system ends the app
   (Quit in the Dock menu, logging out), the temporary file can be left behind.
   With every track muted or not soloed, neither export writes a file.
+  A WAV export stops when the sound file of a track that is heard cannot be
+  loaded; muted and not soloed tracks need none.
 
 The window follows the system's light or dark theme.
 

@@ -4,7 +4,7 @@
 //! sounds are needed again every time the pattern changes. This module is
 //! plain logic, with no drawing and no audio device, so it can be tested alone.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -44,7 +44,8 @@ fn stamp(path: &Path) -> Stamp {
 #[derive(Default)]
 pub struct SoundLibrary {
     builtin: HashMap<BuiltinKey, Sound>,
-    files: HashMap<FileKey, Sound>,
+    /// The loaded files, each with how it looked just before it was read.
+    files: HashMap<FileKey, (Stamp, Sound)>,
     /// How a file looked when it could not be loaded, and why it could not,
     /// so it is not read again while it stays the same.
     failures: HashMap<FileKey, (Stamp, String)>,
@@ -96,6 +97,25 @@ impl SoundLibrary {
         self.failures.retain(|(failed, _), _| failed != path);
     }
 
+    /// Forgets every loaded file that no longer looks as it did when it was
+    /// read, at all sample rates, so that the next request reads the new one.
+    /// Returns whether there was such a file.
+    ///
+    /// This asks the system about each cached file once, and reads none. It is
+    /// not done on every request: playing must not keep looking at the disk.
+    pub fn forget_changed(&mut self) -> bool {
+        let mut looks: HashMap<&Path, Stamp> = HashMap::new();
+        let mut changed: HashSet<PathBuf> = HashSet::new();
+        for ((path, _), (then, _)) in &self.files {
+            if looks.entry(path).or_insert_with(|| stamp(path)) != then {
+                changed.insert(path.clone());
+            }
+        }
+        self.files
+            .retain(|(cached, _), _| !changed.contains(cached));
+        !changed.is_empty()
+    }
+
     /// Drops every cached file and failure that no row uses any more.
     ///
     /// Without this the cache only grew: each WAV is up to 10 seconds of
@@ -120,7 +140,7 @@ impl SoundLibrary {
     /// The sound of the file at `path`, from the cache or from the disk.
     fn file(&mut self, path: &Path, sample_rate: u32) -> Result<Sound, String> {
         let key = (path.to_path_buf(), sample_rate);
-        if let Some(sound) = self.files.get(&key) {
+        if let Some((_, sound)) = self.files.get(&key) {
             return Ok(Arc::clone(sound));
         }
         // Taken before the file is read, so a change during the read is noticed next time.
@@ -133,7 +153,7 @@ impl SoundLibrary {
         match Self::load(path, sample_rate) {
             Ok(sound) => {
                 self.failures.remove(&key);
-                self.files.insert(key, Arc::clone(&sound));
+                self.files.insert(key, (now, Arc::clone(&sound)));
                 Ok(sound)
             }
             Err(failure) => {
@@ -177,18 +197,24 @@ mod tests {
     /// A short mono 16-bit WAV file at 22,050 Hz in `directory`.
     fn write_wav(directory: &Path, name: &str) -> Result<PathBuf, Box<dyn Error>> {
         let path = directory.join(name);
+        write_samples(&path, &[0, 8_000, -8_000, 16_000])?;
+        Ok(path)
+    }
+
+    /// Writes a mono 16-bit WAV file at 22,050 Hz with these samples.
+    fn write_samples(path: &Path, samples: &[i16]) -> TestResult {
         let spec = WavSpec {
             channels: 1,
             sample_rate: 22_050,
             bits_per_sample: 16,
             sample_format: SampleFormat::Int,
         };
-        let mut writer = WavWriter::create(&path, spec)?;
-        for sample in [0_i16, 8_000, -8_000, 16_000] {
+        let mut writer = WavWriter::create(path, spec)?;
+        for &sample in samples {
             writer.write_sample(sample)?;
         }
         writer.finalize()?;
-        Ok(path)
+        Ok(())
     }
 
     fn row_with(sound: SoundChoice) -> Result<TrackRow, Box<dyn Error>> {
@@ -365,6 +391,45 @@ mod tests {
             assert!(library.sound_for(&row, 48_000).is_err());
             drop_it(&mut library, &path);
             assert!(library.sound_for(&row, 48_000).is_ok());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_replaced_file_is_forgotten_at_every_rate() -> TestResult {
+        let loaded = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        // The new take is longer with the same time, or as long with another time.
+        let replacements: [(&[i16], SystemTime); 2] = [
+            (&[500, -500, 500, -500, 500, -500], loaded),
+            (&[500, -500, 500, -500], loaded + Duration::from_secs(60)),
+        ];
+        for (samples, changed) in replacements {
+            let directory = tempfile::tempdir()?;
+            let path = write_wav(directory.path(), "hit.wav")?;
+            set_changed(&path, loaded)?;
+            let other = write_wav(directory.path(), "other.wav")?;
+            let row = row_with(SoundChoice::Custom(path.clone()))?;
+            let kept = row_with(SoundChoice::Custom(other))?;
+            let mut library = SoundLibrary::new();
+            let old_low = library.sound_for(&row, 44_100)?;
+            let old_high = library.sound_for(&row, 48_000)?;
+            let unchanged = library.sound_for(&kept, 48_000)?;
+            assert!(!library.forget_changed());
+            assert!(Arc::ptr_eq(&old_low, &library.sound_for(&row, 44_100)?));
+
+            write_samples(&path, samples)?;
+            set_changed(&path, changed)?;
+            // Nothing is looked at until asked.
+            assert!(Arc::ptr_eq(&old_low, &library.sound_for(&row, 44_100)?));
+            // A rate first asked for now reads the new file. It is dropped with
+            // the others, so that every rate comes from one reading of the file.
+            let late = library.sound_for(&row, 22_050)?;
+            assert!(library.forget_changed());
+            assert!(!Arc::ptr_eq(&late, &library.sound_for(&row, 22_050)?));
+            assert_ne!(old_low, library.sound_for(&row, 44_100)?);
+            assert_ne!(old_high, library.sound_for(&row, 48_000)?);
+            assert!(Arc::ptr_eq(&unchanged, &library.sound_for(&kept, 48_000)?));
+            assert!(!library.forget_changed());
         }
         Ok(())
     }

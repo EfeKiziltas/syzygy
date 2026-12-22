@@ -818,6 +818,87 @@ fn a_copy_from_a_newer_version_survives_the_copy_of_this_session() -> TestResult
     Ok(())
 }
 
+/// A recovery copy from a newer version.
+const NEWER: &str = r#"{"version":99,"tracks":[]}"#;
+
+/// Puts a [`NEWER`] copy at `path` that cannot be moved aside: a folder is in the way.
+fn block(path: &Path) -> TestResult {
+    std::fs::create_dir(crate::recovery::kept_path(path))?;
+    std::fs::write(path, NEWER)?;
+    Ok(())
+}
+
+#[test]
+fn a_copy_that_cannot_be_moved_aside_is_never_overwritten() -> TestResult {
+    use eframe::App as _;
+    for offer in [super::Offer::Restore, super::Offer::Discard] {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("recovery.json");
+        let own = directory.path().join("recovery-session.json");
+        block(&path)?;
+
+        let (mut app, _host) = with_recovery(&path);
+        assert_eq!(app.recovered, None);
+        assert_eq!(
+            app.status.as_ref().map(|status| status.text.as_str()),
+            Some(
+                "A recovery copy that this version cannot read was left in place; \
+                 this session keeps its own copy as recovery-session.json"
+            )
+        );
+        assert_eq!(
+            app.status.as_ref().map(|status| status.is_error),
+            Some(true)
+        );
+        app.model.cycle_step(1, 0);
+        app.on_exit();
+        assert_eq!(std::fs::read_to_string(&path)?, NEWER);
+        let lost = app.model.clone();
+        assert_eq!(
+            crate::recovery::read(&own),
+            crate::recovery::Found::Pattern(lost.clone())
+        );
+
+        // The next start offers what that session kept, and settles it there.
+        let (mut app, _host) = with_recovery(&path);
+        assert_eq!(app.recovered, Some(lost));
+        app.settle_offer(offer);
+        assert!(!own.exists());
+        assert_eq!(std::fs::read_to_string(&path)?, NEWER);
+        // A later copy of this session goes to its own file too.
+        app.model.cycle_step(2, 0);
+        app.on_exit();
+        assert!(own.exists());
+        assert_eq!(std::fs::read_to_string(&path)?, NEWER);
+    }
+    Ok(())
+}
+
+#[test]
+fn with_both_copies_blocked_none_is_written() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("recovery.json");
+    let own = directory.path().join("recovery-session.json");
+    block(&path)?;
+    std::fs::write(&own, NEWER)?;
+
+    let (mut app, _host) = with_recovery(&path);
+    assert_eq!(app.recovered, None);
+    assert_eq!(
+        app.status.as_ref().map(|status| status.text.as_str()),
+        Some(
+            "Recovery copies that this version cannot read were left in place; \
+             this session keeps no copy"
+        )
+    );
+    app.model.cycle_step(1, 0);
+    app.on_exit();
+    assert_eq!(std::fs::read_to_string(&path)?, NEWER);
+    assert_eq!(std::fs::read_to_string(&own)?, NEWER);
+    Ok(())
+}
+
 #[test]
 fn a_tempo_of_the_restored_pattern_reaches_the_audio() -> TestResult {
     let directory = tempfile::tempdir()?;
