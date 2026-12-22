@@ -225,6 +225,15 @@ enum Sounds {
     StandIn(String),
 }
 
+/// What the transport can be told to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    /// Start playing.
+    Play,
+    /// Stop playing.
+    Stop,
+}
+
 /// Which tracks need the sound they ask for when an arrangement is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Which {
@@ -439,7 +448,7 @@ impl DrumApp {
         let now = self.host.now();
         self.reconnect_if_needed(now);
         self.collect_export();
-        self.retry_stop(now);
+        self.retry(Command::Stop, now);
         self.handle_close_request(&ctx);
         // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
         let mut requests = self.early_requests(&ctx);
@@ -506,11 +515,12 @@ impl DrumApp {
             requests.push(MenuAction::TogglePlay);
         }
         requests.extend(top_bar.file_action);
-        // Play and Stop wait until this frame's changes are known: a track
-        // muted in the same frame as Play must be silent from the first beat.
-        let (transport, others): (Vec<_>, Vec<_>) = requests
+        // Play waits until this frame's changes are known: a track muted in
+        // the same frame as Play must be silent from the first beat. Stop
+        // keeps its place, ahead of a file dialog that was asked for after it.
+        let (plays, others): (Vec<_>, Vec<_>) = requests
             .into_iter()
-            .partition(|action| *action == MenuAction::TogglePlay);
+            .partition(|action| !playing && *action == MenuAction::TogglePlay);
         for action in others {
             self.perform(action, &ctx, now);
         }
@@ -522,8 +532,8 @@ impl DrumApp {
         self.history
             .observe(&self.model, gesture_of(&ctx), self.host.now());
         // A Play that is tried again waits for them as well.
-        self.retry_transport(now);
-        for action in transport {
+        self.retry(Command::Play, now);
+        for action in plays {
             self.perform(action, &ctx, now);
         }
         self.send_changes();
@@ -734,7 +744,10 @@ impl DrumApp {
     /// the predicted moment would often find the old position and need a second
     /// look. After the order of the tracks changed, the wait is cut short to the
     /// one more draw due then (`look_again`), which reads the positions in the
-    /// new order and which counts from when the audio accepted that order. While `settling` after Play or Stop it is every frame interval.
+    /// new order and which counts from when the audio accepted that order. So
+    /// it is to the moment a Play or Stop that the audio thread did not take
+    /// is sent again (`retrying`). While `settling` after Play or Stop it is
+    /// every frame interval.
     /// While there is no sound output it is [`RECONNECT_INTERVAL`], to try a
     /// new one. Standing still, nothing is scheduled: input and file actions
     /// wake the window by themselves.
@@ -748,6 +761,9 @@ impl DrumApp {
                 .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
                 .map_or(MAX_WAIT, |wait| wait.saturating_add(activity.buffer));
             let wait = activity.look_again.map_or(wait, |look| wait.min(look));
+            // A Stop that waits to be sent again is not kept waiting for the
+            // next thing to draw.
+            let wait = activity.retrying.map_or(wait, |retry| wait.min(retry));
             Some(wait.clamp(FRAME_INTERVAL, MAX_WAIT))
         } else if activity.settling {
             Some(FRAME_INTERVAL)
@@ -981,11 +997,14 @@ impl DrumApp {
 
     /// Makes `row` play the WAV file at `path`.
     ///
-    /// The file is not read here: that happens when the arrangement is built,
-    /// where a problem falls back to the built-in sound and shows in the status line.
+    /// A file that is new to the pattern is not read here: that happens when
+    /// the arrangement is built, where a problem falls back to the built-in
+    /// sound and shows in the status line.
     fn set_custom_sound(&mut self, row: usize, path: PathBuf) {
-        // Picking a file again usually means it changed, so read it afresh.
-        self.library.forget(&path);
+        // Picking a file again usually means it changed, so it is read
+        // afresh. If it is the same, its sound keeps its buffer, and what is
+        // ringing on any track that uses it rings on.
+        self.library.reread(&path);
         self.model.set_sound(row, SoundChoice::Custom(path));
         // The comparison in `show` would catch this too, but the dialog runs after it.
         self.arrangement_dirty = true;
@@ -1273,7 +1292,7 @@ impl DrumApp {
 
     /// Sends Play or Stop. If the audio thread's queue is full the command is
     /// dropped, and remembered to be sent again by
-    /// [`retry_transport`](Self::retry_transport).
+    /// [`retry`](Self::retry).
     fn send_transport(&mut self, play: bool, retry: bool) {
         let now = self.host.now();
         let Some(output) = self.output.as_mut() else {
@@ -1287,12 +1306,17 @@ impl DrumApp {
         self.report(result);
     }
 
-    /// Sends a Play or Stop again that the audio thread did not take, until it
-    /// is heard: that is, until the output says what the command asked for.
-    /// A Play waits until it is [ready](Self::ready_to_play), so that it never
-    /// starts with older settings. Stop never waits. Gives up when the output is gone.
-    fn retry_transport(&mut self, now: Instant) {
-        let Some(transport) = self.transport else {
+    /// Sends `command` again if it is the one the audio thread did not take,
+    /// until it is heard: that is, until the output says what it asked for.
+    /// Gives up when the output is gone.
+    ///
+    /// A Stop never waits. It is tried again before anything else in a frame,
+    /// ahead of a file dialog that the frame may open. A Play waits until it
+    /// is [ready](Self::ready_to_play), so that it never starts with older
+    /// settings, and is tried again at the end of the frame, after its edits.
+    fn retry(&mut self, command: Command, now: Instant) {
+        let play = command == Command::Play;
+        let Some(transport) = self.transport.filter(|waiting| waiting.play == play) else {
             return;
         };
         let heard = self
@@ -1310,16 +1334,6 @@ impl DrumApp {
             } else {
                 self.send_transport(transport.play, true);
             }
-        }
-    }
-
-    /// Sends a Stop again that the audio thread did not take. This is done
-    /// before anything else in a frame: a Stop does not wait for a file
-    /// dialog that the frame may open. A Play is tried again at the end of the
-    /// frame, after its edits.
-    fn retry_stop(&mut self, now: Instant) {
-        if self.transport.is_some_and(|transport| !transport.play) {
-            self.retry_transport(now);
         }
     }
 
@@ -2647,14 +2661,14 @@ mod tests {
         // Still full at the next try: Play goes on waiting.
         output.borrow_mut().queue = Queue::Full(1);
         let now = host.borrow().clock;
-        app.retry_transport(now);
+        retry_any(&mut app, now);
         assert_eq!(calls(&output), vec![]);
         // Not before the next try is due.
-        app.retry_transport(now);
+        retry_any(&mut app, now);
         assert_eq!(calls(&output), vec![]);
 
         // Once there is room, the sounds go first and Play after them.
-        app.retry_transport(now + RETRY_INTERVAL);
+        retry_any(&mut app, now + RETRY_INTERVAL);
         let sent = calls(&output);
         assert!(sent.first().and_then(Call::arrangement).is_some());
         assert_eq!(sent.last(), Some(&Call::Play));
@@ -2668,7 +2682,7 @@ mod tests {
         });
         output.borrow_mut().playing = true;
         output.borrow_mut().calls.clear();
-        app.retry_transport(now);
+        retry_any(&mut app, now);
         assert_eq!(calls(&output), vec![Call::Stop]);
         Ok(())
     }
@@ -2685,6 +2699,12 @@ mod tests {
             row.muted = true;
         }
         app.mark_changed_strips(&before);
+    }
+
+    /// Sends the command that waits again, whichever it is, as a frame does.
+    fn retry_any(app: &mut DrumApp, now: Instant) {
+        app.retry(Command::Stop, now);
+        app.retry(Command::Play, now);
     }
 
     fn slow_down(app: &mut DrumApp) {
@@ -2722,10 +2742,10 @@ mod tests {
             // Still full at the next try: Play goes on waiting.
             output.borrow_mut().queue = Queue::Full(1);
             let now = host.borrow().clock;
-            app.retry_transport(now);
+            retry_any(&mut app, now);
             assert_eq!(calls(&output), vec![]);
 
-            app.retry_transport(now + RETRY_INTERVAL);
+            retry_any(&mut app, now + RETRY_INTERVAL);
             let sent = calls(&output);
             assert_eq!(sent.len(), 2, "{sent:?}");
             assert!(sent.first().is_some_and(is_the_change), "{sent:?}");
@@ -2758,7 +2778,7 @@ mod tests {
 
         slow_down(&mut app);
         let now = host.borrow().clock;
-        app.retry_transport(now);
+        retry_any(&mut app, now);
         let sent = calls(&output);
         assert!(
             matches!(
@@ -2778,7 +2798,7 @@ mod tests {
         output.borrow_mut().queue = Queue::Full(1);
         app.toggle_play();
         slow_down(&mut app);
-        app.retry_transport(host.borrow().clock);
+        retry_any(&mut app, host.borrow().clock);
         assert_eq!(calls(&output), vec![Call::Stop]);
     }
 
@@ -2881,6 +2901,66 @@ mod tests {
             app.send_changes();
             assert_eq!(calls(&output), Vec::new());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn picking_a_loaded_sound_file_again_keeps_what_is_ringing() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let sound = write_wav(directory.path(), "ride.wav")?;
+        let (mut app, output, _host) = with_sound();
+        let rate = output.borrow().sample_rate;
+        app.set_custom_sound(0, sound.clone());
+        app.send_changes();
+        let first = fresh_sound(&sound, rate)?;
+        let sent_sound = |output: &SharedOutput, track| {
+            let sent = calls(output);
+            let arrangement = sent.iter().rev().find_map(Call::arrangement)?;
+            arrangement.sound(track).map(Arc::clone)
+        };
+        let ringing = sent_sound(&output, 0).ok_or("no sound was sent")?;
+        assert_eq!(ringing, first);
+
+        // For another track, and for its own track once more: the file is
+        // read again, and every track that uses it keeps the very same buffer,
+        // on which the audio thread lets a sound ring on.
+        for row in [1, 0] {
+            output.borrow_mut().calls.clear();
+            let reads = app.library.reads();
+            app.set_custom_sound(row, sound.clone());
+            assert_eq!(app.library.reads(), reads + 1);
+            app.send_changes();
+            for track in [0, row] {
+                let now = sent_sound(&output, track).ok_or("no sound was sent")?;
+                assert!(Arc::ptr_eq(&now, &ringing));
+            }
+        }
+
+        // Another take in the file, picked again: that one is played.
+        replace_wav(&sound)?;
+        app.set_custom_sound(0, sound.clone());
+        app.send_changes();
+        let now = sent_sound(&output, 0).ok_or("no sound was sent")?;
+        assert_ne!(now, ringing);
+        assert_eq!(now, fresh_sound(&sound, rate)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stop_asked_for_before_a_file_dialog_is_sent_before_it_opens() -> Result<(), Box<dyn Error>>
+    {
+        let (mut harness, menu, output, host) = with_menu();
+        host.borrow_mut().watched = Some(Rc::clone(&output));
+        output.borrow_mut().playing = true;
+        harness.step();
+        output.borrow_mut().calls.clear();
+
+        // Both in one frame, Stop first.
+        menu.send(MenuAction::TogglePlay)?;
+        menu.send(MenuAction::SaveAs)?;
+        harness.step();
+        assert_eq!(host.borrow().asked.len(), 1);
+        assert_eq!(host.borrow().heard_when_asked, vec![vec![Call::Stop]]);
         Ok(())
     }
 
@@ -3802,6 +3882,20 @@ mod tests {
             app.repaint_wait(waiting(RETRY_INTERVAL)),
             Some(RETRY_INTERVAL)
         );
+        // While playing too, when nothing is drawn for longer than that.
+        let playing = |retrying| Activity {
+            retrying,
+            ..activity(true, None)
+        };
+        assert_eq!(app.repaint_wait(playing(None)), Some(MAX_WAIT));
+        assert_eq!(
+            app.repaint_wait(playing(Some(RETRY_INTERVAL))),
+            Some(RETRY_INTERVAL)
+        );
+        assert_eq!(
+            app.repaint_wait(playing(Some(Duration::ZERO))),
+            Some(FRAME_INTERVAL)
+        );
     }
 
     #[test]
@@ -3824,7 +3918,7 @@ mod tests {
             play: true,
             next_try: Instant::now(),
         });
-        app.retry_transport(Instant::now());
+        retry_any(&mut app, Instant::now());
         assert!(app.transport.is_none());
         // Nor does a press with no output start one.
         app.send_transport(true, false);

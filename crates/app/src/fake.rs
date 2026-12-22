@@ -167,6 +167,11 @@ pub struct HostState {
     pub answers: VecDeque<PathBuf>,
     /// Every file the window asked for.
     pub asked: Vec<FileRequest>,
+    /// A sound output to look at whenever a file is asked for, if the test
+    /// wants to know what it had been told by then.
+    pub watched: Option<SharedOutput>,
+    /// What the watched output had been told at each of those questions.
+    pub heard_when_asked: Vec<Vec<Call>>,
     /// What was proposed with each of those questions.
     pub suggested: Vec<Suggestion>,
     /// What the clock says; tests move it forward.
@@ -188,6 +193,8 @@ pub fn host(outputs: impl IntoIterator<Item = Result<SharedOutput, String>>) -> 
         open_attempts: Vec::new(),
         answers: VecDeque::new(),
         asked: Vec::new(),
+        watched: None,
+        heard_when_asked: Vec::new(),
         suggested: Vec::new(),
         clock: Instant::now(),
         recovery: None,
@@ -226,6 +233,11 @@ impl Host for FakeHost {
     fn pick_file(&mut self, request: FileRequest, suggestion: &Suggestion) -> Option<PathBuf> {
         let mut state = self.0.borrow_mut();
         state.asked.push(request);
+        let heard = state
+            .watched
+            .as_ref()
+            .map(|output| output.borrow().calls.clone());
+        state.heard_when_asked.extend(heard);
         state.suggested.push(suggestion.clone());
         state.answers.pop_front()
     }

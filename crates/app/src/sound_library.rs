@@ -184,7 +184,7 @@ impl SoundLibrary {
     /// usable WAV file. A failure is remembered and returned again without
     /// reading the file, for as long as the file looks the same from outside.
     /// A file that appeared, changed or was replaced is tried again, as is
-    /// one passed to [`forget`](Self::forget). So is one that was read too
+    /// one passed to [`reread`](Self::reread). So is one that was read too
     /// soon after it was written for its look to be trusted (see
     /// [`UNSETTLED`]): once, when that time has passed, and whenever
     /// [`reread_changed`](Self::reread_changed) is asked.
@@ -197,12 +197,23 @@ impl SoundLibrary {
         }
     }
 
-    /// Forgets a loaded or failed file, so the next request reads it from disk again.
+    /// Reads the file at `path` again now, however it looks, for every rate
+    /// it was loaded at, and forgets that it could not be loaded.
     ///
     /// Used when the user picks a file again, which usually means it changed.
-    pub fn forget(&mut self, path: &Path) {
-        self.files.retain(|(cached, _), _| cached != path);
+    /// A sound that turns out to be the same keeps the very buffer it had, so
+    /// what is ringing on any track that uses the file rings on.
+    pub fn reread(&mut self, path: &Path) {
         self.failures.retain(|(failed, _), _| failed != path);
+        let rates: Vec<u32> = self
+            .files
+            .keys()
+            .filter(|(cached, _)| cached == path)
+            .map(|(_, sample_rate)| *sample_rate)
+            .collect();
+        if !rates.is_empty() {
+            self.reread_file(path, &look(path), rates);
+        }
     }
 
     /// Reads again every loaded file that may have changed: one that no
@@ -242,27 +253,37 @@ impl SoundLibrary {
         let mut different = self.failures.len() != failures;
 
         for (path, (look, rates)) in stale {
-            self.reads += 1;
-            let bytes = Self::read(&path);
-            for sample_rate in rates {
-                let key = (path.clone(), sample_rate);
-                let old = self.files.remove(&key);
-                let sound = match &bytes {
-                    Ok(bytes) => Self::decode(&path, bytes, sample_rate),
-                    Err(failure) => Err(failure.clone()),
-                };
-                let seen = Seen::just_now(look.clone());
-                match sound {
-                    Ok(sound) => {
-                        let same = old.filter(|old| old.sound == sound);
-                        different |= same.is_none();
-                        let sound = same.map_or(sound, |old| old.sound);
-                        self.files.insert(key, Loaded { seen, sound });
-                    }
-                    Err(failure) => {
-                        different = true;
-                        self.failures.insert(key, (seen, failure));
-                    }
+            different |= self.reread_file(&path, &look, rates);
+        }
+        different
+    }
+
+    /// Reads the file at `path`, which looks like `look`, once, and decodes
+    /// it for each of the `rates` it was loaded at. Returns whether any of
+    /// those sounds is different now. One that is the same keeps its buffer;
+    /// one that can no longer be loaded becomes a failure.
+    fn reread_file(&mut self, path: &Path, look: &Look, rates: Vec<u32>) -> bool {
+        self.reads += 1;
+        let bytes = Self::read(path);
+        let mut different = false;
+        for sample_rate in rates {
+            let key = (path.to_path_buf(), sample_rate);
+            let old = self.files.remove(&key);
+            let sound = match &bytes {
+                Ok(bytes) => Self::decode(path, bytes, sample_rate),
+                Err(failure) => Err(failure.clone()),
+            };
+            let seen = Seen::just_now(look.clone());
+            match sound {
+                Ok(sound) => {
+                    let same = old.filter(|old| old.sound == sound);
+                    different |= same.is_none();
+                    let sound = same.map_or(sound, |old| old.sound);
+                    self.files.insert(key, Loaded { seen, sound });
+                }
+                Err(failure) => {
+                    different = true;
+                    self.failures.insert(key, (seen, failure));
                 }
             }
         }
@@ -443,11 +464,21 @@ mod tests {
         let other = library.sound_for(&row, 48_000)?;
         assert!(!Arc::ptr_eq(&first, &other));
 
-        // Forgetting makes the next request read the file again.
-        library.forget(&path);
-        let again = library.sound_for(&row, 44_100)?;
-        assert!(!Arc::ptr_eq(&first, &again));
-        assert_eq!(first, again);
+        // A file that is picked again is read again, at every rate, in one
+        // reading. It is the same, so the very same buffers stay.
+        let reads = library.reads();
+        library.reread(&path);
+        assert_eq!(library.reads(), reads + 1);
+        assert!(Arc::ptr_eq(&first, &library.sound_for(&row, 44_100)?));
+        assert!(Arc::ptr_eq(&other, &library.sound_for(&row, 48_000)?));
+
+        // Another take in the file, picked again: other sounds.
+        write_samples(&path, &[700, -700, 700, -700])?;
+        library.reread(&path);
+        assert_eq!(library.reads(), reads + 2);
+        assert_ne!(first, library.sound_for(&row, 44_100)?);
+        assert_ne!(other, library.sound_for(&row, 48_000)?);
+        assert_eq!(library.reads(), reads + 2);
         Ok(())
     }
 
@@ -557,9 +588,9 @@ mod tests {
         assert!(library.sound_for(&row, 48_000).is_ok());
         assert!(library.sound_for(&row, 44_100).is_ok());
 
-        // Bad, then replaced by a file of another length.
-        library.forget(&path);
+        // Bad when it is picked again, then replaced by a file of another length.
         std::fs::write(&path, b"just some text")?;
+        library.reread(&path);
         assert!(library.sound_for(&row, 44_100).is_err());
         write_wav(directory.path(), "hit.wav")?;
         assert!(library.sound_for(&row, 44_100).is_ok());
@@ -575,7 +606,7 @@ mod tests {
         let mut library = SoundLibrary::new();
         let row = row_with(SoundChoice::Custom(path.clone()))?;
         let drop_failure: [fn(&mut SoundLibrary, &Path); 2] =
-            [SoundLibrary::forget, |library, _| library.retain_used(&[])];
+            [SoundLibrary::reread, |library, _| library.retain_used(&[])];
 
         for drop_it in drop_failure {
             assert!(library.sound_for(&row, 48_000).is_err());
