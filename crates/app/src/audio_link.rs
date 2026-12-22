@@ -113,8 +113,11 @@ impl Snapshot {
 /// or has to be given again, is `None`.
 #[derive(Debug, Default)]
 struct Sent {
-    /// What the arrangement was built from.
-    arrangement: Option<(Layout, Vec<SoundChoice>)>,
+    /// What the arrangement offered last was built from, whether the output
+    /// took it or not; `None` once something asked for another one.
+    offered: Option<(Layout, Vec<SoundChoice>)>,
+    /// Whether the output has that arrangement.
+    accepted: bool,
     /// The tempo.
     tempo: Option<Tempo>,
     /// The master volume and equalizer.
@@ -122,17 +125,19 @@ struct Sent {
     /// The strip of each track. An arrangement carries every one, so this has
     /// one entry per track of the arrangement.
     strips: Vec<StripSettings>,
-    /// The arrangement offered last was refused, and nothing asked for another
-    /// since: the next one is that one again.
-    refused: bool,
 }
 
 impl Sent {
-    /// Whether the arrangement given last is the one `wanted` asks for.
-    fn has_arrangement(&self, wanted: &Snapshot) -> bool {
-        self.arrangement
+    /// Whether the arrangement offered last was built from what `wanted` asks for.
+    fn offered(&self, wanted: &Snapshot) -> bool {
+        self.offered
             .as_ref()
             .is_some_and(|(layout, sounds)| *layout == wanted.layout && *sounds == wanted.sounds)
+    }
+
+    /// Whether the arrangement given last is the one `wanted` asks for.
+    fn has_arrangement(&self, wanted: &Snapshot) -> bool {
+        self.accepted && self.offered(wanted)
     }
 
     /// Gives `output` what differs from `wanted`: the `arrangement`, if one is
@@ -149,11 +154,10 @@ impl Sent {
         arrangement: Option<Arrangement>,
     ) -> Result<(), AudioError> {
         if let Some(arrangement) = arrangement {
-            self.arrangement = None;
-            self.refused = true;
+            self.offered = Some((wanted.layout.clone(), wanted.sounds.clone()));
+            self.accepted = false;
             output.set_arrangement(arrangement)?;
-            self.refused = false;
-            self.arrangement = Some((wanted.layout.clone(), wanted.sounds.clone()));
+            self.accepted = true;
             // The new arrangement carries every track's strip.
             self.strips.clone_from(&wanted.strips);
         }
@@ -284,7 +288,12 @@ impl AudioLink {
             self.output = Some(output);
             self.error = None;
             self.transport = None;
-            self.forget_everything();
+            // Nothing asked for another arrangement: the one that is built for
+            // the new output is the last one again, unless the model changed.
+            self.sent = Sent {
+                offered: self.sent.offered.take(),
+                ..Sent::default()
+            };
         }
     }
 
@@ -368,16 +377,18 @@ impl AudioLink {
     /// Has the arrangement sent again, although the model may not have
     /// changed: the sounds behind it did, or may have.
     pub fn forget_arrangement(&mut self) {
-        self.sent.arrangement = None;
-        self.sent.refused = false;
+        self.sent.offered = None;
+        self.sent.accepted = false;
     }
 
-    /// Whether the arrangement that is needed now is only wanted because the
-    /// audio thread refused the last one, and not because something asked for
-    /// a new one. Building it says nothing that the refused one did not say.
+    /// Whether the arrangement that `wanted` needs now was built from the
+    /// same pattern and sounds once already, and is only needed again because
+    /// the audio thread refused it or the output was replaced. Nothing asked
+    /// for it, so building it has nothing new to say unless a sound file
+    /// changed meanwhile.
     #[must_use]
-    pub fn repeats_a_refused_arrangement(&self) -> bool {
-        self.sent.refused
+    pub fn repeats_the_last_offer(&self, wanted: &Snapshot) -> bool {
+        !self.sent.accepted && self.sent.offered(wanted)
     }
 
     /// Has everything sent again, as to an output that was given nothing.
@@ -563,23 +574,28 @@ mod tests {
         send(&mut link, &as_it_was);
         heard(&output);
         model.add_row();
+        let changed = Snapshot::of(&model);
+        assert!(!link.repeats_the_last_offer(&changed));
         output.borrow_mut().queue = Queue::Full(1);
-        assert!(send(&mut link, &Snapshot::of(&model)));
-        assert!(link.repeats_a_refused_arrangement());
-        // The change is undone before the audio thread took it.
+        assert!(send(&mut link, &changed));
+        // The same one again would be a repeat. The one before it is not: the
+        // change is undone before the audio thread took it.
+        assert!(link.repeats_the_last_offer(&changed));
+        assert!(!link.repeats_the_last_offer(&as_it_was));
         assert!(link.arrangement_needed(&as_it_was).is_some());
         assert!(!send(&mut link, &as_it_was));
         assert_eq!(heard(&output), ["arrangement"]);
         assert!(!link.pending(&as_it_was));
-        assert!(!link.repeats_a_refused_arrangement());
+        // What the output has is not needed again.
+        assert!(!link.repeats_the_last_offer(&as_it_was));
 
         // One that is asked for after a refusal is no repeat.
         output.borrow_mut().queue = Queue::Full(1);
         link.forget_arrangement();
         assert!(send(&mut link, &as_it_was));
-        assert!(link.repeats_a_refused_arrangement());
+        assert!(link.repeats_the_last_offer(&as_it_was));
         link.forget_arrangement();
-        assert!(!link.repeats_a_refused_arrangement());
+        assert!(!link.repeats_the_last_offer(&as_it_was));
     }
 
     #[test]
@@ -632,8 +648,28 @@ mod tests {
         let now = host.borrow().clock;
         link.reconnect_if_needed(&mut FakeHost(Rc::clone(&host)), wanted.bpm, now);
         assert!(!link.searching());
+        // The arrangement was asked for before the output was lost.
+        assert!(!link.repeats_the_last_offer(&wanted));
         send(&mut link, &wanted);
         assert_eq!(heard(&next), ["arrangement", "tempo", "master"]);
+    }
+
+    #[test]
+    fn what_a_new_output_needs_is_the_last_arrangement_again() {
+        let (mut link, output, host) = linked();
+        let mut model = Model::default();
+        let wanted = Snapshot::of(&model);
+        send(&mut link, &wanted);
+        output.borrow_mut().failed = true;
+        host.borrow_mut().outputs.push_back(Ok(fake::output()));
+        let now = host.borrow().clock;
+        link.reconnect_if_needed(&mut FakeHost(Rc::clone(&host)), wanted.bpm, now);
+        // It has to be built, although nothing asked for another one.
+        assert!(link.arrangement_needed(&wanted).is_some());
+        assert!(link.repeats_the_last_offer(&wanted));
+        // A pattern that changed meanwhile is another one.
+        model.add_row();
+        assert!(!link.repeats_the_last_offer(&Snapshot::of(&model)));
     }
 
     #[test]
