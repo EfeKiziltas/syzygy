@@ -260,7 +260,9 @@ impl AudioLink {
     /// most once per [`RECONNECT_INTERVAL`].
     ///
     /// The new output knows nothing yet, so everything is sent to it. It starts
-    /// stopped: whoever was playing presses Play again. Until it works, the old
+    /// stopped: whoever was playing presses Play again. A command that was still
+    /// waiting is given up, so that sound does not start on another device
+    /// without being asked for. Until it works, the old
     /// output stays in place so the banner keeps saying why there is no sound.
     pub fn reconnect_if_needed(&mut self, host: &mut dyn Host, tempo: Tempo, now: Instant) {
         if !self.searching() {
@@ -276,6 +278,7 @@ impl AudioLink {
         if let Ok(output) = host.open_audio(tempo) {
             self.output = Some(output);
             self.error = None;
+            self.transport = None;
             self.forget_everything();
         }
     }
@@ -607,6 +610,19 @@ mod tests {
         assert!(!link.searching());
         send(&mut link, &wanted);
         assert_eq!(heard(&next), ["arrangement", "tempo", "master"]);
+    }
+
+    #[test]
+    fn a_play_that_waited_does_not_start_on_a_new_output() {
+        let (mut link, output, host) = linked();
+        let now = host.borrow().clock;
+        link.hold(Command::Play, now);
+        output.borrow_mut().failed = true;
+        host.borrow_mut().outputs.push_back(Ok(fake::output()));
+        link.reconnect_if_needed(&mut FakeHost(Rc::clone(&host)), Model::default().bpm, now);
+        assert!(!link.searching());
+        assert_eq!(link.retry_wait(now), None);
+        assert!(!link.due(Command::Play, now));
     }
 
     #[test]
