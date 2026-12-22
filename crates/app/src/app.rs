@@ -395,6 +395,22 @@ impl DrumApp {
         app
     }
 
+    /// Shows the question that is open, if any, and acts on an answer to it:
+    /// what to do with changes that are not saved, or with a recovered pattern.
+    fn show_questions(&mut self, ctx: &egui::Context) {
+        if let Some(answer) = self
+            .confirm
+            .and_then(|_| ask_about_unsaved(ctx, &self.file_label()))
+        {
+            self.answer(answer, ctx);
+        }
+        if self.recovered.is_some()
+            && let Some(offer) = offer_recovery(ctx)
+        {
+            self.settle_offer(offer);
+        }
+    }
+
     /// Listens for what the native menu bar asks for.
     ///
     /// The sender is expected to wake the window after each send, since an idle
@@ -490,26 +506,24 @@ impl DrumApp {
             requests.push(MenuAction::TogglePlay);
         }
         requests.extend(top_bar.file_action);
-        for action in requests {
+        // Play and Stop wait until this frame's changes are known: a track
+        // muted in the same frame as Play must be silent from the first beat.
+        let (transport, others): (Vec<_>, Vec<_>) = requests
+            .into_iter()
+            .partition(|action| *action == MenuAction::TogglePlay);
+        for action in others {
             self.perform(action, &ctx, now);
         }
         if let Some(row) = wants_file {
             self.run_sound_dialog(row);
         }
-        if let Some(answer) = self
-            .confirm
-            .and_then(|_| ask_about_unsaved(&ctx, &self.file_label()))
-        {
-            self.answer(answer, &ctx);
-        }
-        if self.recovered.is_some()
-            && let Some(offer) = offer_recovery(&ctx)
-        {
-            self.settle_offer(offer);
-        }
+        self.show_questions(&ctx);
         self.note_changes(&before, playing, &ctx);
         self.history
             .observe(&self.model, gesture_of(&ctx), self.host.now());
+        for action in transport {
+            self.perform(action, &ctx, now);
+        }
         self.send_changes();
         // Only now, with everything this frame changed: a close that waited
         // for an export must not miss an edit made in the frame it ended.
@@ -1325,6 +1339,10 @@ impl DrumApp {
         which: Which,
     ) -> (Arrangement, Vec<String>) {
         let mut problems = Vec::new();
+        // The files that could not be loaded. Two tracks with the same file
+        // have one problem; two files of the same name in different folders
+        // have two, although the sentences read the same.
+        let mut failed: Vec<&Path> = Vec::new();
         let sounds: Vec<Sound> = self
             .model
             .rows
@@ -1337,7 +1355,13 @@ impl DrumApp {
                 self.library
                     .sound_for(row, sample_rate)
                     .unwrap_or_else(|problem| {
-                        problems.push(problem);
+                        // Only a sound from a file can fail.
+                        if let SoundChoice::Custom(path) = &row.sound
+                            && !failed.contains(&path.as_path())
+                        {
+                            failed.push(path);
+                            problems.push(problem);
+                        }
                         self.library.builtin(row.instrument, 0, sample_rate)
                     })
             })
@@ -1355,19 +1379,12 @@ impl DrumApp {
     fn build_arrangement(&mut self, sample_rate: u32) -> Arrangement {
         let (arrangement, problems) = self.resolve_arrangement(sample_rate, Which::EveryTrack);
         let before = std::mem::replace(&mut self.sounds, Sounds::AsChosen);
-        // Two tracks with the same file have the same problem: say it once.
-        let mut distinct: Vec<&String> = Vec::new();
-        for problem in &problems {
-            if !distinct.contains(&problem) {
-                distinct.push(problem);
-            }
-        }
-        let warning = match distinct.as_slice() {
+        let warning = match problems.as_slice() {
             [] => None,
             [one] => Some(format!("{one}; using the default sound instead")),
             [first, ..] => Some(format!(
                 "{} sound files could not be loaded; using the default sounds instead (first: {first})",
-                distinct.len()
+                problems.len()
             )),
         };
         if let Some(warning) = warning {
@@ -2775,6 +2792,18 @@ mod tests {
         Ok(())
     }
 
+    /// Makes the file at `path` an hour old, so the sound library trusts how
+    /// it looks: a file written a moment ago is read again at the next check.
+    fn age(path: &Path) -> Result<(), Box<dyn Error>> {
+        let hour = Duration::from_secs(3600);
+        let then = std::time::SystemTime::now() - hour;
+        std::fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(then)?;
+        Ok(())
+    }
+
     /// The sound the first track gets at `rate` from a library that has read nothing yet.
     fn fresh_sound(path: &Path, rate: u32) -> Result<Sound, Box<dyn Error>> {
         let mut app = quiet();
@@ -2789,6 +2818,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let replaced = write_wav(directory.path(), "hit.wav")?;
         let kept = write_wav(directory.path(), "kept.wav")?;
+        age(&kept)?;
         let pattern = directory.path().join("pattern.json");
         let mut app = quiet();
         app.set_custom_sound(0, replaced.clone());
@@ -2817,6 +2847,7 @@ mod tests {
         for playback_rate in [44_100, EXPORT_SAMPLE_RATE] {
             let directory = tempfile::tempdir()?;
             let sound = write_wav(directory.path(), "hit.wav")?;
+            age(&sound)?;
             let exported = directory.path().join("loop.wav");
             let (mut app, output, host) = with_sound();
             output.borrow_mut().sample_rate = playback_rate;
@@ -2947,7 +2978,11 @@ mod tests {
         assert!(one.starts_with("could not read gone.wav"), "{one}");
         assert!(one.ends_with("; using the default sound instead"), "{one}");
 
-        app.set_custom_sound(1, directory.path().join("lost.wav"));
+        // A file of the same name in another folder is another file, although
+        // what is said about it reads the same.
+        let elsewhere = directory.path().join("other");
+        std::fs::create_dir(&elsewhere)?;
+        app.set_custom_sound(1, elsewhere.join("gone.wav"));
         let _ = app.build_arrangement(EXPORT_SAMPLE_RATE);
         assert!(
             status_text(&app)?.starts_with("2 sound files could not be loaded"),
@@ -4113,6 +4148,58 @@ mod tests {
         harness.key_down(egui::Key::Space);
         harness.step();
         assert_eq!(calls(&output), vec![Call::Play]);
+    }
+
+    #[test]
+    fn a_track_muted_in_the_frame_of_play_is_muted_before_play() -> Result<(), Box<dyn Error>> {
+        let (app, output, _host) = with_sound();
+        let mut harness = harness_for(app);
+        harness.step();
+        harness.step();
+        output.borrow_mut().calls.clear();
+
+        // The harness gives every queued event a frame of its own, so these
+        // are put into the frames by hand: the button is pressed in one, and
+        // let go in the next, the one in which the space bar is pressed too.
+        let pos = harness.get_by_label("Track 1 mute").rect().center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let space = egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let events = &mut harness.input_mut().events;
+        events.extend([egui::Event::PointerMoved(pos), button(true)]);
+        harness.step();
+        assert_eq!(calls(&output), Vec::new());
+        harness.input_mut().events.extend([button(false), space]);
+        harness.step();
+        let sent = calls(&output);
+        let muted = sent
+            .iter()
+            .position(|call| matches!(call, Call::TrackStrip(0, _)))
+            .ok_or("the mute was not sent")?;
+        let played = sent
+            .iter()
+            .position(|call| *call == Call::Play)
+            .ok_or("Play was not sent")?;
+        assert!(muted < played, "{sent:?}");
+        assert!(
+            harness
+                .state()
+                .model
+                .rows
+                .first()
+                .is_some_and(|row| row.muted)
+        );
+        Ok(())
     }
 
     #[test]

@@ -168,7 +168,9 @@ confirmed with Return.
   looks for it again too, so a file you put back is heard without picking it.
   A file that was loaded stays in memory. Opening a pattern and exporting a
   WAV file check whether it changed on disk since, and read a changed one
-  again, for playback too.
+  again, for playback too. A file that was loaded within three seconds of
+  being written is read again at that check in any case, since a second
+  writing that soon can look the same from outside.
 - **Own tempo**: tick it to give a track its own BPM, so it drifts against
   the others. Changing the master tempo does not disturb it.
 - **Volume and equalizer**: every track has a volume slider and, behind its
