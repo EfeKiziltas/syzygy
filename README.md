@@ -309,6 +309,7 @@ cargo test --workspace
 ```
 
 Production code is held at 100% line and function coverage, checked in CI.
+CI also builds the docs, and a link in a comment that leads nowhere fails it.
 CI runs on Linux, where a machine is free within seconds; the release
 workflow runs the lints and the tests on a Mac before it builds the app.
 [COVERAGE.md](COVERAGE.md) has the command and the few files left out because

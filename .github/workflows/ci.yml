@@ -72,6 +72,17 @@ jobs:
           --summary-only --fail-under-lines 100 --fail-under-functions 100
       - name: Doc tests
         run: cargo test --workspace --doc --locked
+      # A link in a comment that leads nowhere fails here. The app's library
+      # and its program have the same name, so the build of the workspace
+      # documents the library alone; the program, which holds most of the
+      # app's code, is built by itself. Cargo warns that both are written to
+      # the same place, which does no harm: the pages are not kept.
+      - name: Docs without a broken link
+        run: |
+          cargo doc --workspace --no-deps --document-private-items --locked
+          cargo doc --package syzygy --bin syzygy --no-deps --document-private-items --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
       - name: Declared rust-version matches the tested one
         run: |
           set -euo pipefail
