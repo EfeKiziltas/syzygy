@@ -374,10 +374,18 @@ impl AudioLink {
         refused
     }
 
-    /// Has the arrangement sent again, although the model may not have
-    /// changed: the sounds behind it did, or may have.
+    /// Has the arrangement sent again because something asked about its
+    /// sounds, although the model may not have changed: Play, or a sound file
+    /// that was picked. The next one is a new one, whatever it is built from.
     pub fn forget_arrangement(&mut self) {
         self.sent.offered = None;
+        self.sent.accepted = false;
+    }
+
+    /// Has the arrangement sent again because a sound file behind it changed,
+    /// without anything having asked about the sounds. Built from the same
+    /// pattern and sounds, the next one is still the last one again.
+    pub fn resend_arrangement(&mut self) {
         self.sent.accepted = false;
     }
 
@@ -629,6 +637,12 @@ mod tests {
         link.forget_everything();
         send(&mut link, &wanted);
         assert_eq!(heard(&output), ["arrangement", "tempo", "master"]);
+        // Sent again without being asked for, it is the last one again.
+        assert!(!link.repeats_the_last_offer(&wanted));
+        link.resend_arrangement();
+        assert!(link.repeats_the_last_offer(&wanted));
+        send(&mut link, &wanted);
+        assert_eq!(heard(&output), ["arrangement"]);
     }
 
     #[test]

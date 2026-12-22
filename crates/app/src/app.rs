@@ -951,8 +951,10 @@ impl DrumApp {
         // Only a file that sounds different now, or one that could not be
         // loaded and may be back, is news for playback: the same sound keeps
         // its buffer, and what is ringing rings on.
+        // Nothing asked playback about its sounds, so what it has to say
+        // about them is news only if it differs from the last time.
         if self.library.reread_changed() {
-            self.audio.forget_arrangement();
+            self.audio.resend_arrangement();
         }
         let (arrangement, problems) =
             self.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::HeardTracks);
@@ -2558,6 +2560,41 @@ mod tests {
         ));
         assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
         // Play asks about the sound again, and is told.
+        app.toggle_play();
+        assert!(status_text(&app)?.ends_with("using the default sound instead"));
+        Ok(())
+    }
+
+    /// A file written a moment ago is looked at again by every export, which
+    /// has the arrangement sent again: that alone is no news either.
+    #[test]
+    fn an_output_that_comes_back_after_a_refused_export_does_not_hide_why()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let broken = directory.path().join("hit.wav");
+        std::fs::write(&broken, b"not a sound")?;
+        let (mut app, output, host) = with_sound();
+        app.set_custom_sound(0, broken);
+        app.send_changes();
+        assert!(status_text(&app)?.ends_with("using the default sound instead"));
+        // The device goes away, and nothing takes its place yet.
+        output.borrow_mut().failed = true;
+        let exported = directory.path().join("loop.wav");
+        export(&mut app, &host, MenuAction::ExportWav, &exported);
+        assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
+
+        let next = fake::output();
+        host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+        let later = host.borrow().clock + RECONNECT_INTERVAL;
+        app.audio
+            .reconnect_if_needed(app.host.as_mut(), app.model.bpm, later);
+        app.send_changes();
+        assert!(matches!(
+            calls(&next).as_slice(),
+            [Call::Arrangement(_), Call::Tempo(_), Call::Master(_)]
+        ));
+        assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
+        // Play asks about the sound, and is told.
         app.toggle_play();
         assert!(status_text(&app)?.ends_with("using the default sound instead"));
         Ok(())
