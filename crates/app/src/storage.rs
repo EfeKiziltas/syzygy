@@ -47,7 +47,7 @@ use syzygy_audio::{MAX_TRACKS, VARIANTS};
 use syzygy_engine::{Cell, Instrument, Tempo};
 use thiserror::Error;
 
-use syzygy::files::{ReadError, read_limited, write_atomically};
+use syzygy::files::{ReadError, read_limited, real_path, write_atomically};
 use syzygy::model::{
     BPM_RANGE, EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, StripChoice, TUPLET_RANGE,
     TrackRow,
@@ -472,17 +472,21 @@ pub fn from_json(text: &str, dir: &Path) -> Result<Model, StorageError> {
 ///
 /// The text is written to a temporary file next to `path` and moved over it,
 /// so a failure half way never leaves a broken or half-written pattern behind.
+/// When `path` is a symbolic link, the file it points to is written, and sound
+/// paths are written from that file's folder.
 ///
 /// # Errors
 ///
 /// Returns [`StorageError::Io`] if the file cannot be written, or any error of [`to_json`].
 pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
-    let dir = path.parent().unwrap_or(Path::new(""));
+    let real = real_path(path)?;
+    let dir = real.parent().unwrap_or(Path::new(""));
     let text = to_json(model, dir)?;
-    Ok(write_atomically(path, text.as_bytes())?)
+    Ok(write_atomically(&real, text.as_bytes())?)
 }
 
-/// Loads a model from the file at `path`.
+/// Loads a model from the file at `path`. When `path` is a symbolic link,
+/// relative sound paths start at the folder of the file it points to.
 ///
 /// # Errors
 ///
@@ -498,7 +502,8 @@ pub fn load(path: &Path) -> Result<Model, StorageError> {
         other => StorageError::Unreadable(other),
     })?;
     let text = String::from_utf8(bytes).map_err(|_| StorageError::NotText)?;
-    from_json(&text, path.parent().unwrap_or(Path::new("")))
+    let real = real_path(path)?;
+    from_json(&text, real.parent().unwrap_or(Path::new("")))
 }
 
 #[cfg(test)]
@@ -1314,6 +1319,79 @@ mod tests {
             moved.rows.first().map(|row| row.sound.clone()),
             Some(SoundChoice::Custom(second.join("sounds").join("kick.wav")))
         );
+        Ok(())
+    }
+
+    /// The sound file of the first track, with every link resolved.
+    #[cfg(unix)]
+    fn first_sound_file(model: &Model) -> Result<PathBuf, Box<dyn Error>> {
+        let path = model.rows.first().and_then(|row| match &row.sound {
+            SoundChoice::Custom(path) => Some(path),
+            SoundChoice::Builtin(_) => None,
+        });
+        Ok(std::fs::canonicalize(path.ok_or("no sound file")?)?)
+    }
+
+    /// A pattern in `songs`, a link to it in `shortcuts`, and the folder of both.
+    #[cfg(unix)]
+    fn linked_pattern() -> Result<(tempfile::TempDir, PathBuf, PathBuf), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let songs = directory.path().join("songs");
+        let shortcuts = directory.path().join("shortcuts");
+        std::fs::create_dir(&songs)?;
+        std::fs::create_dir(&shortcuts)?;
+        let real = songs.join("practice.json");
+        let link = shortcuts.join("practice.json");
+        save(&real, &Model::default())?;
+        std::os::unix::fs::symlink(&real, &link)?;
+        Ok((directory, real, link))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_link_writes_sound_paths_for_the_real_file() -> Result<(), Box<dyn Error>> {
+        let (_directory, real, link) = linked_pattern()?;
+        // No sound file is chosen yet.
+        assert!(first_sound_file(&load(&link)?).is_err());
+        // The sound is next to the link, not next to the real file.
+        let hit = link.with_file_name("kick.wav");
+        std::fs::write(&hit, "")?;
+        let mut model = Model::default();
+        model.set_sound(0, SoundChoice::Custom(hit.clone()));
+        save(&link, &model)?;
+        assert!(std::fs::symlink_metadata(&link)?.is_symlink());
+        let hit = std::fs::canonicalize(hit)?;
+        assert_eq!(first_sound_file(&load(&real)?)?, hit);
+        assert_eq!(first_sound_file(&load(&link)?)?, hit);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loading_through_a_link_finds_sounds_next_to_the_real_file() -> Result<(), Box<dyn Error>> {
+        let (_directory, real, link) = linked_pattern()?;
+        let hit = real.with_file_name("kick.wav");
+        std::fs::write(&hit, "")?;
+        let mut model = Model::default();
+        model.set_sound(0, SoundChoice::Custom(hit.clone()));
+        save(&real, &model)?;
+        assert_eq!(
+            first_sound_file(&load(&link)?)?,
+            std::fs::canonicalize(hit)?
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_link_to_a_missing_file_is_refused() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let link = directory.path().join("shortcut.json");
+        std::os::unix::fs::symlink(directory.path().join("practice.json"), &link)?;
+        let error = save(&link, &Model::default()).err().ok_or("it was saved")?;
+        assert!(matches!(error, StorageError::Io(_)), "{error}");
+        assert!(std::fs::symlink_metadata(&link)?.is_symlink());
+        assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
         Ok(())
     }
 

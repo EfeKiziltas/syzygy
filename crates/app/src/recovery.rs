@@ -35,6 +35,22 @@ pub fn path(
     Some(folder.join("recovery.json"))
 }
 
+/// Where a copy that cannot be read is moved to, next to the copy at `path`.
+pub fn kept_path(path: &Path) -> PathBuf {
+    path.with_file_name("recovery-kept.json")
+}
+
+/// What [`read`] found.
+#[derive(Debug, PartialEq)]
+pub enum Found {
+    /// There is no copy to offer.
+    Nothing,
+    /// A pattern to offer.
+    Pattern(Model),
+    /// A copy that cannot be read, now moved to [`kept_path`].
+    Kept,
+}
+
 /// Writes `model` to `path`, making its folder first.
 ///
 /// # Errors
@@ -48,23 +64,29 @@ pub fn write(path: &Path, model: &Model) -> Result<(), StorageError> {
     storage::save(path, model)
 }
 
-/// The pattern kept at `path`, if there is one. A file whose content is not a
-/// pattern is of no use to anyone, so it is removed. A file that could not be
-/// read, or that a newer version of the app wrote, is kept for a later try.
-pub fn read(path: &Path) -> Option<Model> {
+/// What is kept at `path`. A file whose content is not a pattern is of no use
+/// to anyone, so it is removed. A file that could not be read, or that a newer
+/// version of the app wrote, is moved to [`kept_path`], replacing an older one,
+/// so that the copy of this session cannot overwrite it. If it cannot be moved
+/// it stays where it is.
+pub fn read(path: &Path) -> Found {
     if !path.exists() {
-        return None;
+        return Found::Nothing;
     }
-    storage::load(path)
-        .inspect_err(|error| {
-            if matches!(
-                error,
-                StorageError::Json(_) | StorageError::Invalid(_) | StorageError::NotText
-            ) {
-                remove(path);
+    match storage::load(path) {
+        Ok(model) => Found::Pattern(model),
+        Err(StorageError::Json(_) | StorageError::Invalid(_) | StorageError::NotText) => {
+            remove(path);
+            Found::Nothing
+        }
+        Err(_) => {
+            if std::fs::rename(path, kept_path(path)).is_ok() {
+                Found::Kept
+            } else {
+                Found::Nothing
             }
-        })
-        .ok()
+        }
+    }
 }
 
 /// Removes the copy at `path`, if any.
@@ -124,10 +146,10 @@ mod tests {
         let mut model = Model::default();
         model.set_notation(0, "Xx.x");
         write(&path, &model)?;
-        assert_eq!(read(&path), Some(model));
+        assert_eq!(read(&path), Found::Pattern(model));
         remove(&path);
         assert!(!path.exists());
-        assert_eq!(read(&path), None);
+        assert_eq!(read(&path), Found::Nothing);
         Ok(())
     }
 
@@ -136,18 +158,36 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("recovery.json");
         std::fs::write(&path, "not a pattern")?;
-        assert_eq!(read(&path), None);
+        assert_eq!(read(&path), Found::Nothing);
         assert!(!path.exists());
+        assert!(!kept_path(&path).exists());
         Ok(())
     }
 
     #[test]
-    fn a_copy_from_a_newer_version_is_not_offered_but_is_kept() -> Result<(), Box<dyn Error>> {
+    fn a_copy_from_a_newer_version_is_not_offered_but_is_moved_aside() -> Result<(), Box<dyn Error>>
+    {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("recovery.json");
+        let kept = directory.path().join("recovery-kept.json");
+        // An older kept copy is replaced.
+        std::fs::write(&kept, "older")?;
         std::fs::write(&path, r#"{ "version": 99 }"#)?;
-        assert_eq!(read(&path), None);
-        assert!(path.exists());
+        assert_eq!(read(&path), Found::Kept);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_to_string(&kept)?, r#"{ "version": 99 }"#);
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_moved_aside_stays_where_it_is() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("recovery.json");
+        // A folder is in the way.
+        std::fs::create_dir(kept_path(&path))?;
+        std::fs::write(&path, r#"{ "version": 99 }"#)?;
+        assert_eq!(read(&path), Found::Nothing);
+        assert_eq!(std::fs::read_to_string(&path)?, r#"{ "version": 99 }"#);
         Ok(())
     }
 

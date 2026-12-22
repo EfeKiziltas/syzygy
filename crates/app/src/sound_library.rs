@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use syzygy_audio::{Sound, VARIANTS, decode_wav, synthesise};
 use syzygy_engine::Instrument;
@@ -24,6 +25,16 @@ pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 type BuiltinKey = (Instrument, usize, u32);
 /// Loaded files are identified by path and sample rate.
 type FileKey = (PathBuf, u32);
+/// The length and last change of a file, or `None` when the system cannot
+/// tell, such as for a file that is not there.
+type Stamp = Option<(u64, Option<SystemTime>)>;
+
+/// How the file at `path` looks right now. This does not read the file.
+fn stamp(path: &Path) -> Stamp {
+    std::fs::metadata(path)
+        .ok()
+        .map(|metadata| (metadata.len(), metadata.modified().ok()))
+}
 
 /// Hands out [`Sound`]s, remembering the ones it has already made.
 ///
@@ -34,8 +45,9 @@ type FileKey = (PathBuf, u32);
 pub struct SoundLibrary {
     builtin: HashMap<BuiltinKey, Sound>,
     files: HashMap<FileKey, Sound>,
-    /// Why a file could not be loaded, so it is not read again and again.
-    failures: HashMap<FileKey, String>,
+    /// How a file looked when it could not be loaded, and why it could not,
+    /// so it is not read again while it stays the same.
+    failures: HashMap<FileKey, (Stamp, String)>,
 }
 
 impl SoundLibrary {
@@ -64,8 +76,9 @@ impl SoundLibrary {
     /// For a custom sound, returns a sentence for the status line when the
     /// file is missing, unreadable, bigger than [`MAX_FILE_BYTES`] or not a
     /// usable WAV file. A failure is remembered and returned again without
-    /// reading the file. To try again, call [`forget`](Self::forget) or
-    /// [`forget_failures`](Self::forget_failures).
+    /// reading the file, for as long as its length and time of last change
+    /// stay the same. A file that appeared or changed is tried again, as is
+    /// one passed to [`forget`](Self::forget).
     pub fn sound_for(&mut self, row: &TrackRow, sample_rate: u32) -> Result<Sound, String> {
         match &row.sound {
             SoundChoice::Builtin(variant) => {
@@ -81,11 +94,6 @@ impl SoundLibrary {
     pub fn forget(&mut self, path: &Path) {
         self.files.retain(|(cached, _), _| cached != path);
         self.failures.retain(|(failed, _), _| failed != path);
-    }
-
-    /// Forgets every failure, so each file that failed is read again.
-    pub fn forget_failures(&mut self) {
-        self.failures.clear();
     }
 
     /// Drops every cached file and failure that no row uses any more.
@@ -115,16 +123,21 @@ impl SoundLibrary {
         if let Some(sound) = self.files.get(&key) {
             return Ok(Arc::clone(sound));
         }
-        if let Some(failure) = self.failures.get(&key) {
+        // Taken before the file is read, so a change during the read is noticed next time.
+        let now = stamp(path);
+        if let Some((then, failure)) = self.failures.get(&key)
+            && *then == now
+        {
             return Err(failure.clone());
         }
         match Self::load(path, sample_rate) {
             Ok(sound) => {
+                self.failures.remove(&key);
                 self.files.insert(key, Arc::clone(&sound));
                 Ok(sound)
             }
             Err(failure) => {
-                self.failures.insert(key, failure.clone());
+                self.failures.insert(key, (now, failure.clone()));
                 Err(failure)
             }
         }
@@ -152,6 +165,7 @@ impl SoundLibrary {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::time::Duration;
 
     use hound::{SampleFormat, WavSpec, WavWriter};
 
@@ -268,45 +282,90 @@ mod tests {
         Ok(())
     }
 
+    /// Writes a file at `path` that is as long as the one [`write_wav`] makes
+    /// but is not a WAV file, and gives it the time `changed`.
+    fn write_bad(path: &Path, changed: SystemTime) -> TestResult {
+        let length =
+            std::fs::metadata(write_wav(path.parent().ok_or("no folder")?, "length.wav")?)?.len();
+        std::fs::write(path, vec![b'x'; usize::try_from(length)?])?;
+        set_changed(path, changed)
+    }
+
+    /// Sets the time of the last change of the file at `path`.
+    fn set_changed(path: &Path, changed: SystemTime) -> TestResult {
+        std::fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(changed)?;
+        Ok(())
+    }
+
     #[test]
-    fn a_failure_is_remembered_until_the_file_is_forgotten() -> TestResult {
+    fn a_file_that_looks_the_same_is_not_read_again() -> TestResult {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("hit.wav");
-        std::fs::write(&path, b"just some text")?;
+        let changed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        write_bad(&path, changed)?;
         let mut library = SoundLibrary::new();
         let row = row_with(SoundChoice::Custom(path.clone()))?;
         let first = library.sound_for(&row, 48_000).err().ok_or("it loaded")?;
 
-        // The file is good now, but the disk is not looked at again.
+        // A good file with the same length and time: reading it would work.
         write_wav(directory.path(), "hit.wav")?;
+        set_changed(&path, changed)?;
         assert_eq!(library.sound_for(&row, 48_000).err(), Some(first.clone()));
         // A row that still uses the file keeps the failure.
         library.retain_used(std::slice::from_ref(&row));
         assert_eq!(library.sound_for(&row, 48_000).err(), Some(first));
 
-        library.forget(&path);
+        // Only the time differs now.
+        set_changed(&path, changed + Duration::from_secs(60))?;
         assert!(library.sound_for(&row, 48_000).is_ok());
         Ok(())
     }
 
     #[test]
-    fn failures_are_dropped_when_unused_or_all_forgotten() -> TestResult {
+    fn a_file_that_appears_or_changes_is_tried_again_at_every_rate() -> TestResult {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("hit.wav");
         let mut library = SoundLibrary::new();
-        let row = row_with(SoundChoice::Custom(path))?;
+        let row = row_with(SoundChoice::Custom(path.clone()))?;
 
-        assert!(library.sound_for(&row, 48_000).is_err());
+        // Missing, then there.
+        assert!(library.sound_for(&row, 44_100).is_err());
         write_wav(directory.path(), "hit.wav")?;
-        library.retain_used(&[]);
         assert!(library.sound_for(&row, 48_000).is_ok());
+        assert!(library.sound_for(&row, 44_100).is_ok());
 
-        std::fs::remove_file(directory.path().join("hit.wav"))?;
+        // Bad, then replaced by a file of another length.
+        library.forget(&path);
+        std::fs::write(&path, b"just some text")?;
         assert!(library.sound_for(&row, 44_100).is_err());
         write_wav(directory.path(), "hit.wav")?;
-        assert!(library.sound_for(&row, 44_100).is_err());
-        library.forget_failures();
         assert!(library.sound_for(&row, 44_100).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_is_dropped_when_the_file_is_forgotten_or_unused() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("hit.wav");
+        let changed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut library = SoundLibrary::new();
+        let row = row_with(SoundChoice::Custom(path.clone()))?;
+        let drop_failure: [fn(&mut SoundLibrary, &Path); 2] =
+            [SoundLibrary::forget, |library, _| library.retain_used(&[])];
+
+        for drop_it in drop_failure {
+            library.forget(&path);
+            write_bad(&path, changed)?;
+            assert!(library.sound_for(&row, 48_000).is_err());
+            write_wav(directory.path(), "hit.wav")?;
+            set_changed(&path, changed)?;
+            assert!(library.sound_for(&row, 48_000).is_err());
+            drop_it(&mut library, &path);
+            assert!(library.sound_for(&row, 48_000).is_ok());
+        }
         Ok(())
     }
 

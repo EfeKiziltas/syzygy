@@ -164,7 +164,7 @@ confirmed with Return.
   Step squares are drawn as wide as they last, so tracks line up in time.
 - **Sound**: every instrument has three built-in sounds, and "Load WAV…"
   uses a file of your own (up to 10 seconds). A file that could not be loaded
-  is not read again until you pick it again or open a pattern.
+  is not read again until it changes on disk or you pick it again.
 - **Own tempo**: tick it to give a track its own BPM, so it drifts against
   the others. Changing the master tempo does not disturb it.
 - **Volume and equalizer**: every track has a volume slider and, behind its
@@ -206,6 +206,8 @@ confirmed with Return.
   window then asks whether to save, discard or cancel. If the app is ended
   another way, such as Quit in the Dock menu, it keeps a copy of the pattern
   that was not saved and offers to restore it the next time it starts.
+  A copy that this version cannot read, such as one from a newer version, is
+  moved to `recovery-kept.json` next to it and is not offered by itself.
 - **Sound files in a pattern**: a WAV file inside the pattern file's folder is
   saved with a path relative to that folder, so the folder can be moved or
   shared as a whole. Any other file is saved with its full path. A relative

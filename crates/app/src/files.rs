@@ -10,7 +10,7 @@
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
@@ -92,6 +92,27 @@ pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
     read_at_most(&mut file, limit)
 }
 
+/// The file that `path` stands for: the target when `path` is a symbolic link,
+/// else `path` as it is.
+///
+/// Ordinary paths are not rewritten, so links in the folders above stay as
+/// the user wrote them.
+///
+/// # Errors
+///
+/// When `path` is a link whose target cannot be found.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) {
+        return Ok(path.to_owned());
+    }
+    fs::canonicalize(path).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("the link points to a file that cannot be found: {error}"),
+        )
+    })
+}
+
 /// Writes `bytes` to the file at `path`, replacing it if it exists.
 ///
 /// The bytes go to a temporary file in the same folder, which is then moved
@@ -99,12 +120,13 @@ pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
 /// leaves a broken or half-written file at `path`: it is either the old file
 /// or the whole new one. The temporary file is removed again if anything fails.
 /// A file that is replaced keeps its permissions, and a symbolic link stays a
-/// link: the file it points to is the one replaced.
+/// link: the file it points to is the one replaced. A link to a file that
+/// cannot be found is left alone, and nothing is written.
 ///
 /// # Errors
 ///
 /// The error of the system when the temporary file cannot be written or moved,
-/// or `InvalidInput` when `path` has no file name.
+/// the error of [`real_path`], or `InvalidInput` when `path` has no file name.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_atomically_with(path, |writer| writer.write_all(bytes))
 }
@@ -121,13 +143,13 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// # Errors
 ///
 /// What `write` returns, or the error of the system when the temporary file
-/// cannot be made, flushed or moved, or `InvalidInput` when `path` has no file name.
+/// cannot be made, flushed or moved, the error of [`real_path`], or
+/// `InvalidInput` when `path` has no file name.
 pub fn write_atomically_with(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    // The file behind any symbolic links. A file that does not exist yet has none.
-    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let path = real_path(path)?;
     let name = path.file_name().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -303,6 +325,41 @@ mod tests {
         assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
         assert_eq!(fs::read(&real)?, b"new");
         assert_eq!(names(&folder)?, [std::ffi::OsString::from("out.bin")]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_missing_file_is_an_error_and_stays_a_link() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let link = directory.path().join("link.bin");
+        std::os::unix::fs::symlink(directory.path().join("gone.bin"), &link)?;
+        let error = write_atomically(&link, b"new")
+            .err()
+            .ok_or("it was written")?;
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert!(
+            error
+                .to_string()
+                .starts_with("the link points to a file that cannot be found"),
+            "{error}"
+        );
+        assert!(fs::symlink_metadata(&link)?.is_symlink());
+        assert_eq!(
+            names(directory.path())?,
+            [std::ffi::OsString::from("link.bin")]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_path_that_is_not_a_link_is_left_as_it_is() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        // On macOS the temporary folder is itself behind a link, which stays.
+        let path = directory.path().join("out.bin");
+        assert_eq!(real_path(&path)?, path);
+        fs::write(&path, b"old")?;
+        assert_eq!(real_path(&path)?, path);
         Ok(())
     }
 

@@ -16,6 +16,12 @@ use syzygy_export::{LayoutOptions, Sheet, layout};
 
 /// The longest cell a track can have when it is resized with the buttons.
 pub const MAX_CELL_LEN: usize = 32;
+/// The most characters of typed notation that are kept.
+///
+/// A cell that is too long is kept as typed, so it can be corrected. It must
+/// still have an end: every undo step keeps a copy of the pattern, so one huge
+/// paste would be held many times over.
+pub const MAX_DRAFT_LEN: usize = 256;
 /// The notation a freshly added track starts with.
 const NEW_TRACK_NOTATION: &str = "X...";
 /// The tempo the app starts at.
@@ -562,8 +568,9 @@ impl Model {
     ///
     /// Valid text replaces the cell. Invalid text keeps the old cell, so the
     /// music never breaks while the user is typing, and records the problem.
-    /// The whole typed text is kept, also when it has more than
-    /// [`MAX_CELL_LEN`] steps, so what is shown is what is wrong.
+    /// The typed text is kept, also when it has more than [`MAX_CELL_LEN`]
+    /// steps, so what is shown is what is wrong. Only text longer than
+    /// [`MAX_DRAFT_LEN`] characters is cut to that many.
     pub fn set_notation(&mut self, row: usize, text: &str) {
         let Some(row) = self.rows.get_mut(row) else {
             return;
@@ -572,7 +579,7 @@ impl Model {
         // most `MAX_CELL_LEN` steps everywhere (the length buttons, the file
         // format), and a longer one could be saved but not opened again.
         if text.chars().nth(MAX_CELL_LEN).is_some() {
-            text.clone_into(&mut row.notation);
+            row.notation = text.chars().take(MAX_DRAFT_LEN).collect();
             row.notation_error = Some(format!("a cell has at most {MAX_CELL_LEN} steps"));
             return;
         }
@@ -1346,6 +1353,25 @@ mod tests {
         model.set_notation(0, &"X".repeat(MAX_CELL_LEN));
         assert_eq!(row(&model, 0)?.cell.len().get(), MAX_CELL_LEN);
         assert_eq!(row(&model, 0)?.notation_error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_draft_is_kept_whole_and_a_huge_one_is_cut() -> Result<(), Box<dyn Error>> {
+        let mut model = Model::default();
+        let before = row(&model, 0)?.cell.clone();
+        model.set_notation(0, &"X".repeat(40));
+        assert_eq!(row(&model, 0)?.notation, "X".repeat(40));
+
+        // Characters of more than one byte: the cut is between characters.
+        model.set_notation(0, &"é".repeat(100_000));
+        let kick = row(&model, 0)?;
+        assert_eq!(kick.notation, "é".repeat(MAX_DRAFT_LEN));
+        assert_eq!(
+            kick.notation_error.as_deref(),
+            Some("a cell has at most 32 steps")
+        );
+        assert_eq!(kick.cell, before);
         Ok(())
     }
 
@@ -2305,6 +2331,7 @@ mod tests {
                 }
                 for row in &model.rows {
                     prop_assert!((1..=MAX_CELL_LEN).contains(&row.cell.len().get()));
+                    prop_assert!(row.notation.chars().count() <= MAX_DRAFT_LEN);
                     if row.notation_error.is_none() {
                         prop_assert_eq!(row.notation.clone(), row.cell.to_string());
                         prop_assert!(row.notation.chars().count() <= MAX_CELL_LEN);

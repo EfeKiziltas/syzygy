@@ -751,7 +751,7 @@ fn exported(
     host.borrow_mut().answers.push_back(path.clone());
     app.perform(action, &egui::Context::default(), std::time::Instant::now());
     fake::run_jobs(host);
-    app.collect_export(&egui::Context::default());
+    app.collect_export();
     Ok(std::fs::read(path)?)
 }
 
