@@ -164,7 +164,8 @@ confirmed with Return.
   Step squares are drawn as wide as they last, so tracks line up in time.
 - **Sound**: every instrument has three built-in sounds, and "Load WAV…"
   uses a file of your own (up to 10 seconds). A file that could not be loaded
-  is not read again until it changes on disk or you pick it again.
+  is not read again until it changes on disk or you pick it again. Pressing Play
+  looks for it again too, so a file you put back is heard without picking it.
 - **Own tempo**: tick it to give a track its own BPM, so it drifts against
   the others. Changing the master tempo does not disturb it.
 - **Volume and equalizer**: every track has a volume slider and, behind its

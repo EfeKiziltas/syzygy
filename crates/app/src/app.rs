@@ -215,6 +215,15 @@ struct Activity {
     look_again: Option<Duration>,
 }
 
+/// Whether the sounds last built for playback are the ones the tracks ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sounds {
+    /// Every track has the sound it asks for.
+    AsChosen,
+    /// A default sound stands in for a file that could not be loaded.
+    StandIn,
+}
+
 /// Whether the window is still in use or is being closed for good.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Window {
@@ -250,6 +259,8 @@ pub struct DrumApp {
     library: SoundLibrary,
     /// The audio thread has not yet been given the latest pattern or sounds.
     arrangement_dirty: bool,
+    /// Whether the sounds last built for playback are the ones asked for.
+    sounds: Sounds,
     /// The last Play or Stop the audio thread did not take, to be sent again.
     transport: Option<Transport>,
     /// Whether the tracks with their own tempo still line up as from beat 0.
@@ -323,6 +334,7 @@ impl DrumApp {
             last_reconnect,
             library: SoundLibrary::new(),
             arrangement_dirty: true,
+            sounds: Sounds::AsChosen,
             transport: None,
             alignment: Alignment::FromStart,
             tempo_dirty: true,
@@ -1162,7 +1174,10 @@ impl DrumApp {
 
     /// Starts playback, or stops it if it is running. Does nothing without sound.
     ///
-    /// Starting is from beat 0, so every track lines up again.
+    /// Starting is from beat 0, so every track lines up again. A sound file
+    /// that could not be loaded is tried again first, so that a file put back
+    /// since then is heard, as it would be in an export. Only then: nothing
+    /// looks at the disk while all sounds are in order.
     fn toggle_play(&mut self) {
         if self.output_lost() {
             return;
@@ -1173,6 +1188,10 @@ impl DrumApp {
         let play = !output.is_playing();
         if play {
             self.alignment = Alignment::FromStart;
+            if self.sounds == Sounds::StandIn {
+                self.arrangement_dirty = true;
+                self.send_changes();
+            }
         }
         self.send_transport(play, false);
     }
@@ -1242,6 +1261,11 @@ impl DrumApp {
     /// sound problem in the status line.
     fn build_arrangement(&mut self, sample_rate: u32) -> Arrangement {
         let (arrangement, problems) = self.resolve_arrangement(sample_rate);
+        self.sounds = if problems.is_empty() {
+            Sounds::AsChosen
+        } else {
+            Sounds::StandIn
+        };
         if !problems.is_empty() {
             self.set_status(Err(format!(
                 "{}; using the default sound instead",
@@ -2402,6 +2426,40 @@ mod tests {
         assert_eq!(arrangement.sounds().len(), 4);
         assert!(status_text(&app)?.starts_with("could not read gone.wav"));
         assert_eq!(app.status.as_ref().map(|s| s.is_error), Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn play_tries_a_sound_file_that_failed_again() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (mut app, output, _host) = with_sound();
+        app.set_custom_sound(0, directory.path().join("hit.wav"));
+        app.send_changes();
+        assert_eq!(app.sounds, Sounds::StandIn);
+        write_wav(directory.path(), "hit.wav")?;
+        output.borrow_mut().calls.clear();
+
+        app.toggle_play();
+        let sent = calls(&output);
+        // The sounds go first, then Play.
+        let arrangement = sent
+            .first()
+            .and_then(Call::arrangement)
+            .ok_or("no arrangement was sent")?;
+        assert_eq!(sent.last(), Some(&Call::Play));
+        let rate = output.borrow().sample_rate;
+        let stand_in = app.library.builtin(Instrument::Kick, 0, rate);
+        assert!(!Arc::ptr_eq(
+            arrangement.sound(0).ok_or("no sound")?,
+            &stand_in
+        ));
+        assert_eq!(app.sounds, Sounds::AsChosen);
+
+        // With every sound in order, Play sends nothing but itself.
+        output.borrow_mut().calls.clear();
+        output.borrow_mut().playing = false;
+        app.toggle_play();
+        assert_eq!(calls(&output), vec![Call::Play]);
         Ok(())
     }
 
