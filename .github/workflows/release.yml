@@ -100,7 +100,8 @@ jobs:
           echo "$RUNNER_TEMP/mac/bin" >> "$GITHUB_PATH"
       # The script is what a release made by hand, on a Mac, runs too. It keeps
       # the paths of the machine that builds out of the binary, and fails if
-      # any is left or if the binary would load something that is not macOS's.
+      # any is left, if the binary would load something that is not macOS's,
+      # or if it lacks one of its two halves.
       - name: Build one binary for Apple silicon and Intel
         env:
           SDKROOT: ${{ runner.temp }}/mac/sdk

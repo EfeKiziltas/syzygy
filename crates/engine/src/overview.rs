@@ -18,8 +18,8 @@ pub const MAX_OVERVIEW_STEPS: u64 = 20_000;
 /// every beat (a line and a number), so a few very long steps could still make
 /// a cycle of hundreds of thousands of beats. With both caps, the largest
 /// picture that 16 tracks can make (measured by a test in `syzygy-export`) has
-/// about 47,000 shapes on the export page, a 4.7 MB SVG file, and about
-/// 107,000 shapes on a page so narrow that it holds one beat per line; in a
+/// about 47,000 shapes on the export page, a 4.6 MB SVG file, and about
+/// 106,000 shapes on a page so narrow that it holds one beat per line; in a
 /// release build it is laid out in under 10 ms and written in under 60 ms.
 /// Without the beat cap the same step count can need 650,000 shapes and a
 /// 63 MB file.
