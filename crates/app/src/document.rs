@@ -102,7 +102,8 @@ mod tests {
 
     #[test]
     fn unfinished_text_is_an_edit_but_the_playable_cell_is_already_saved() {
-        let (mut model, starter) = SavePoint::start(None);
+        let mut model = crate::fixtures::four_tracks();
+        let starter = SavePoint::Untitled(model.clone());
         model.set_notation(0, "Xx?");
         let file = SavePoint::in_file(PathBuf::from("practice.json"), &model);
 
@@ -117,7 +118,7 @@ mod tests {
 
     #[test]
     fn only_the_resumed_draft_still_has_a_copy_on_disk() {
-        let mut model = Model::default();
+        let mut model = crate::fixtures::four_tracks();
         let resumed = SavePoint::Resumed(model.as_saved());
         let recovered = SavePoint::Recovered;
 

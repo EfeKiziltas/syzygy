@@ -52,6 +52,8 @@ missing_docs = "warn"
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 unwrap_used = "warn"
+expect_used = "warn"
+indexing_slicing = "warn"
 
 # Release builds trade compile time for a smaller, faster program: whole-program
 # optimisation across crates, one code-generation unit, and no symbols.

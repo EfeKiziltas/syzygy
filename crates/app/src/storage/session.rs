@@ -105,14 +105,14 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path)?, "broken");
         std::fs::remove_file(&path)?;
         write(&path, &Model::default(), None)?;
-        let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-        data["pattern"]["version"] = 99.into();
+        let mut data: Session = serde_json::from_slice(&std::fs::read(&path)?)?;
+        data.pattern.version = 99;
         std::fs::write(&path, serde_json::to_vec(&data)?)?;
         assert!(read(&path).is_err());
         assert!(write(&path, &Model::default(), None).is_err());
         assert_eq!(std::fs::read(&path)?, serde_json::to_vec(&data)?);
-        data["pattern"]["version"] = FORMAT_VERSION.into();
-        data["pattern"]["bpm"] = 0.into();
+        data.pattern.version = FORMAT_VERSION;
+        data.pattern.bpm = 0;
         std::fs::write(&path, serde_json::to_vec(&data)?)?;
         assert!(read(&path).is_err());
         assert!(write(&path, &Model::default(), None).is_err());
@@ -127,8 +127,16 @@ mod tests {
         let path = directory.path().join("last-session.json");
         write(&path, &Model::default(), None)?;
         let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-        assert_eq!(data["session_version"], SESSION_VERSION);
-        assert_eq!(data["pattern"]["version"], FORMAT_VERSION);
+        assert_eq!(
+            data.get("session_version")
+                .ok_or("missing session version")?,
+            SESSION_VERSION
+        );
+        assert_eq!(
+            data.pointer("/pattern/version")
+                .ok_or("missing pattern version")?,
+            FORMAT_VERSION
+        );
         data.as_object_mut()
             .ok_or("missing session")?
             .remove("session_version");

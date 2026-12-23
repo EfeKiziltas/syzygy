@@ -3,7 +3,6 @@
 
 use std::error::Error;
 use std::io::Cursor;
-use std::rc::Rc;
 use std::time::Duration;
 
 use eframe::egui;
@@ -14,20 +13,13 @@ use syzygy_audio::{Arrangement, TrackId};
 use syzygy_engine::{Instrument, Pattern, Tempo};
 use syzygy_export::{export_span, midi_bytes};
 
-use super::ui_tests::{quiet, repaint_delay, row, tall, texts, window};
+use super::test_support::{quiet, quiet_for, quiet_with_host, with_sound, with_sound_for};
+use super::ui_tests::{repaint_delay, row, tall, texts, window};
 use super::{Alignment, DrumApp, FRAME_INTERVAL, Layout, MAX_WAIT, MenuAction, OrderChange};
-use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
+use crate::fake::{self, Call, Queue, SharedHost, SharedOutput};
+use crate::fixtures::{four_tracks, twins};
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-/// An app with a fake sound output and a fake host, the test can look at both.
-fn with_sound(model: Model) -> (DrumApp, SharedOutput, SharedHost) {
-    let output = fake::output();
-    let host = fake::host([Ok(Rc::clone(&output))]);
-    let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
-    app.model = model;
-    (app, output, host)
-}
 
 /// The names of the rows, top to bottom.
 fn ids(harness: &Harness<'static, DrumApp>) -> Vec<RowId> {
@@ -86,16 +78,6 @@ fn drag_handle(harness: &mut Harness<'static, DrumApp>, from: usize, to: usize) 
     harness.run();
 }
 
-/// A pattern whose first two tracks say the same thing.
-fn twins() -> Result<Model, Box<dyn Error>> {
-    let mut model = Model::default();
-    let copy = model.rows.first().ok_or("row")?.clone();
-    let second = model.rows.get_mut(1).ok_or("row")?;
-    let id = second.id;
-    *second = syzygy::model::TrackRow { id, ..copy };
-    Ok(model)
-}
-
 /// How many times the output was told to start playing.
 fn plays(output: &SharedOutput) -> usize {
     output
@@ -126,17 +108,20 @@ fn a_move_is_one_step_that_undo_and_redo_take_back_and_forth() -> TestResult {
     let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
     harness.run();
     let before = ids(&harness);
+    let first = row(&harness, 0)?.instrument;
+    let second = row(&harness, 1)?.instrument;
+    assert_ne!(first, second);
     assert!(is_off(&harness, "Undo"));
     press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
     let after = picked(&before, &[1, 0, 2, 3]);
     assert_eq!(ids(&harness), after);
-    // The window shows the new order: the snare is track 1 now.
-    assert_eq!(row(&harness, 0)?.instrument, Instrument::Snare);
+    // The instrument moves with its row.
+    assert_eq!(row(&harness, 0)?.instrument, second);
 
     harness.get_by_label("Undo").click();
     harness.run();
     assert_eq!(ids(&harness), before);
-    assert_eq!(row(&harness, 0)?.instrument, Instrument::Kick);
+    assert_eq!(row(&harness, 0)?.instrument, first);
     assert!(is_off(&harness, "Undo"));
     harness.get_by_label("Redo").click();
     harness.run();
@@ -185,7 +170,7 @@ fn an_open_equalizer_stays_with_its_track_when_the_track_moves() {
     harness.run();
     harness.get_by_label("Track 1 equalizer low");
     press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
-    // The kick is track 2 now, and its equalizer is still open; the snare's is not.
+    // The ride is track 2 now, and its equalizer is still open; the hi-hat's is not.
     harness.get_by_label("Track 2 equalizer low");
     assert!(harness.query_by_label("Track 1 equalizer low").is_none());
     // And back again, by undo.
@@ -203,7 +188,7 @@ fn the_names_of_the_controls_follow_the_new_places() -> TestResult {
     harness.run();
     assert!(row(&harness, 1)?.muted);
     press_on_handle(&mut harness, 2, egui::Key::ArrowUp);
-    // The muted snare is track 1 now, and so is its button.
+    // The muted hi-hat is track 1 now, and so is its button.
     assert!(row(&harness, 0)?.muted);
     assert!(!row(&harness, 1)?.muted);
     harness.get_by_label("Track 1 mute").click();
@@ -231,17 +216,17 @@ fn the_lanes_of_the_overview_follow_the_new_order_at_once() {
     let mut harness = tall(quiet());
     assert_eq!(
         lane_labels(&harness),
-        ["1 Kick", "2 Snare", "3 Hi-hat", "4 Ride bell"]
+        ["1 Ride", "2 Hi-hat", "3 Snare", "4 Kick"]
     );
     press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
     assert_eq!(
         lane_labels(&harness),
-        ["1 Snare", "2 Kick", "3 Hi-hat", "4 Ride bell"]
+        ["1 Hi-hat", "2 Ride", "3 Snare", "4 Kick"]
     );
     drag_handle(&mut harness, 1, 4);
     assert_eq!(
         lane_labels(&harness),
-        ["1 Kick", "2 Hi-hat", "3 Ride bell", "4 Snare"]
+        ["1 Ride", "2 Snare", "3 Kick", "4 Hi-hat"]
     );
     harness.get_by_label("Undo").click();
     harness.run();
@@ -249,7 +234,7 @@ fn the_lanes_of_the_overview_follow_the_new_order_at_once() {
     harness.run();
     assert_eq!(
         lane_labels(&harness),
-        ["1 Kick", "2 Snare", "3 Hi-hat", "4 Ride bell"]
+        ["1 Ride", "2 Hi-hat", "3 Snare", "4 Kick"]
     );
 }
 
@@ -302,7 +287,7 @@ fn dragging_a_handle_takes_the_keyboard_from_a_text_field() -> TestResult {
 
 #[test]
 fn space_plays_and_stops_after_a_track_was_dragged() {
-    let (app, output, _host) = with_sound(Model::default());
+    let (app, output, _host) = with_sound();
     let mut harness = tall(app);
     drag_handle(&mut harness, 1, 4);
     harness.key_press(egui::Key::Space);
@@ -318,7 +303,7 @@ fn space_plays_and_stops_after_a_track_was_dragged() {
 
 #[test]
 fn space_plays_after_a_drag_that_was_cancelled_with_escape() {
-    let (app, output, _host) = with_sound(Model::default());
+    let (app, output, _host) = with_sound();
     let mut harness = tall(app);
     let before = ids(&harness);
     let end = hold_handle(&mut harness, 1, 4);
@@ -334,7 +319,7 @@ fn space_plays_after_a_drag_that_was_cancelled_with_escape() {
 
 #[test]
 fn a_handle_moved_with_the_arrow_keys_keeps_the_keyboard_and_space_does_not_play() {
-    let (app, output, _host) = with_sound(Model::default());
+    let (app, output, _host) = with_sound();
     let mut harness = tall(app);
     press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
     assert!(harness.get_by_label("Track 2 handle").is_focused());
@@ -386,8 +371,7 @@ fn two_drags_one_after_the_other_are_two_steps() {
 
 #[test]
 fn undo_takes_back_a_swap_of_two_identical_tracks_and_not_the_edit_before_it() -> TestResult {
-    let mut app = quiet();
-    app.model = twins()?;
+    let app = quiet_for(twins());
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
     harness.get_by_label("Track 3 mute").click();
@@ -406,6 +390,7 @@ fn undo_takes_back_a_swap_of_two_identical_tracks_and_not_the_edit_before_it() -
     harness.run();
     assert!(!row(&harness, 2)?.muted);
     assert_eq!(ids(&harness), before);
+    assert!(is_off(&harness, "Undo"));
     Ok(())
 }
 
@@ -413,7 +398,7 @@ fn undo_takes_back_a_swap_of_two_identical_tracks_and_not_the_edit_before_it() -
 
 /// A pattern whose rows differ in everything the audio is given.
 fn varied() -> Result<Model, Box<dyn Error>> {
-    let mut model = Model::default();
+    let mut model = four_tracks();
     let rows = &mut model.rows;
     rows.first_mut().ok_or("row")?.own_bpm = Some(Tempo::new(90)?);
     rows.get_mut(1).ok_or("row")?.sound = SoundChoice::Builtin(1);
@@ -466,7 +451,7 @@ fn expected_after(
 
 #[test]
 fn after_a_move_the_audio_gets_the_tracks_in_the_new_order_each_as_it_was() -> TestResult {
-    let (app, output, _host) = with_sound(varied()?);
+    let (app, output, _host) = with_sound_for(varied()?);
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
     let names = ids(&harness);
@@ -502,7 +487,7 @@ fn after_a_move_the_audio_gets_the_tracks_in_the_new_order_each_as_it_was() -> T
 
 #[test]
 fn a_move_changes_what_is_sent_even_between_two_rows_that_say_the_same() -> TestResult {
-    let (app, output, _host) = with_sound(twins()?);
+    let (app, output, _host) = with_sound_for(twins());
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
     let before = last_arrangement(&output)?;
@@ -523,10 +508,10 @@ fn start_playing(output: &SharedOutput) {
 
 #[test]
 fn a_move_while_playing_does_not_lose_the_alignment() -> TestResult {
-    let mut model = Model::default();
+    let mut model = four_tracks();
     model.set_own_bpm(0, Some(Tempo::new(80)?));
     model.set_own_bpm(2, Some(Tempo::new(130)?));
-    let (app, output, _host) = with_sound(model);
+    let (app, output, _host) = with_sound_for(model);
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
     start_playing(&output);
@@ -551,7 +536,7 @@ fn a_move_while_playing_does_not_lose_the_alignment() -> TestResult {
 
 #[test]
 fn a_reorder_is_not_a_shift_of_the_alignment_but_is_a_new_layout() -> TestResult {
-    let mut model = Model::default();
+    let mut model = four_tracks();
     model.set_own_bpm(1, Some(Tempo::new(80)?));
     let before = Layout::of(&model);
     for (from, to) in [(0, 3), (3, 0), (1, 2), (2, 1)] {
@@ -570,15 +555,15 @@ fn a_reorder_is_not_a_shift_of_the_alignment_but_is_a_new_layout() -> TestResult
 /// The buffer of the fake output in the tests below.
 const BUFFER: Duration = Duration::from_millis(46);
 
-/// A window playing at 60 bpm with the snare on its own 30 bpm, every position
+/// A window playing at 60 bpm with the hi-hat on its own 30 bpm, every position
 /// at a step, so that the next visible change is a quarter second away.
 fn playing_with_own_tempo() -> Result<(Harness<'static, DrumApp>, SharedHost), Box<dyn Error>> {
     let mut model = Model {
         bpm: Tempo::new(60)?,
-        ..Model::default()
+        ..four_tracks()
     };
     model.set_own_bpm(1, Some(Tempo::new(30)?));
-    let (app, output, host) = with_sound(model);
+    let (app, output, host) = with_sound_for(model);
     output.borrow_mut().buffer = Some(BUFFER);
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
@@ -635,10 +620,10 @@ fn playing_with_output()
 -> Result<(Harness<'static, DrumApp>, SharedHost, SharedOutput), Box<dyn Error>> {
     let mut model = Model {
         bpm: Tempo::new(60)?,
-        ..Model::default()
+        ..four_tracks()
     };
     model.set_own_bpm(1, Some(Tempo::new(30)?));
-    let (app, output, host) = with_sound(model);
+    let (app, output, host) = with_sound_for(model);
     output.borrow_mut().buffer = Some(BUFFER);
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
@@ -727,7 +712,7 @@ fn a_move_that_reaches_the_audio_after_it_stopped_draws_nothing_more() -> TestRe
 
 #[test]
 fn a_move_while_stopped_schedules_nothing() {
-    let (app, _output, _host) = with_sound(Model::default());
+    let (app, _output, _host) = with_sound();
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
     press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
@@ -765,13 +750,11 @@ fn samples(bytes: &[u8]) -> Result<Vec<i16>, Box<dyn Error>> {
 #[test]
 fn the_exports_follow_the_order_of_the_rows() -> TestResult {
     let directory = tempfile::tempdir()?;
-    let host = fake::host([]);
-    let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
-    app.audio.dismiss_error();
+    let (mut app, host) = quiet_with_host();
     let original = app.model.pattern();
     let span = export_span(&original);
     let bpm = app.model.bpm;
-    // The snare is muted, so a reorder that left that behind would be heard.
+    // The hi-hat is muted, so a reorder that left that behind would be heard.
     app.model.rows.get_mut(1).ok_or("row")?.muted = true;
     let midi = exported(
         &mut app,
@@ -794,9 +777,9 @@ fn the_exports_follow_the_order_of_the_rows() -> TestResult {
         MenuAction::ExportOverview,
         "a.svg",
     )?;
-    assert!(String::from_utf8(svg)?.contains(">2 Snare</text>"));
+    assert!(String::from_utf8(svg)?.contains(">2 Hi-hat</text>"));
 
-    // The hi-hat goes to the top, and the muted snare to the bottom.
+    // The snare goes to the top, and the muted hi-hat to the bottom.
     app.model.move_row(2, 0);
     app.model.move_row(2, 3);
     let moved_midi = exported(
@@ -839,7 +822,7 @@ fn the_exports_follow_the_order_of_the_rows() -> TestResult {
     }
     // SVG: the lanes are named in the new order.
     let moved_svg = String::from_utf8(moved_svg)?;
-    let names = ["1 Hi-hat", "2 Kick", "3 Ride bell", "4 Snare"];
+    let names = ["1 Snare", "2 Ride", "3 Kick", "4 Hi-hat"];
     let at = |name: &str| moved_svg.find(&format!(">{name}</text>"));
     let found: Vec<_> = names.iter().map(|name| at(name)).collect();
     assert!(found.iter().all(Option::is_some), "{found:?}");

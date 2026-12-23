@@ -381,9 +381,7 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
     }
     let own_bpm = dto.own_bpm.map(|bpm| tempo(bpm, "own tempo")).transpose()?;
     let step = step_choice(dto.step)?;
-    // The text was parsed above, so this builds the row the same way the editor does.
-    let mut row = TrackRow::from_notation(dto.instrument.into(), &cell.to_string(), step)
-        .ok_or("the cell could not be read")?;
+    let mut row = TrackRow::from_cell(dto.instrument.into(), cell, step);
     row.own_bpm = own_bpm;
     row.sound = sound_choice(&dto.sound, dir)?;
     row.strip = strip_choice("track", dto.volume, dto.eq)?;
@@ -519,6 +517,7 @@ pub fn load(path: &Path) -> Result<Model, StorageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::four_tracks;
     use std::error::Error;
     use std::io::ErrorKind;
 
@@ -575,11 +574,12 @@ mod tests {
 
     #[test]
     fn a_reordered_model_is_saved_in_the_new_order_and_opens_in_it() -> Result<(), Box<dyn Error>> {
-        let mut model = Model::default();
+        let original = four_tracks();
+        let mut model = original.clone();
         model.move_row(0, 2);
         let text = to_json(&model, Path::new(""))?;
         // The tracks of the file are in the order of the rows.
-        let places: Vec<_> = ["snare", "hi_hat", "kick", "ride_bell"]
+        let places: Vec<_> = ["hi_hat", "snare", "ride", "kick"]
             .iter()
             .map(|name| text.find(&format!("\"instrument\": \"{name}\"")))
             .collect();
@@ -587,15 +587,15 @@ mod tests {
         assert!(places.windows(2).all(|pair| pair.first() < pair.get(1)));
         let opened = from_json(&text, Path::new(""))?;
         assert_eq!(opened, model);
-        assert_ne!(opened, Model::default());
+        assert_ne!(opened, original);
         let instruments: Vec<_> = opened.rows.iter().map(|row| row.instrument).collect();
         assert_eq!(
             instruments,
             [
-                Instrument::Snare,
                 Instrument::HiHat,
-                Instrument::Kick,
-                Instrument::RideBell
+                Instrument::Snare,
+                Instrument::Ride,
+                Instrument::Kick
             ]
         );
         Ok(())
@@ -809,6 +809,8 @@ mod tests {
             Path::new(""),
         )?;
         let row = model.rows.first().ok_or("no row")?;
+        assert_eq!(row.cell, "X.x".parse::<Cell>()?);
+        assert_eq!(row.step, StepChoice::Eighth);
         assert_eq!(row.notation, "X.x");
         assert_eq!(row.notation_error, None);
         Ok(())
@@ -1208,7 +1210,7 @@ mod tests {
 
     /// A model whose first track plays the file at `sound`.
     fn model_with_sound(sound: PathBuf) -> Model {
-        let mut model = Model::default();
+        let mut model = four_tracks();
         model.set_sound(0, SoundChoice::Custom(sound));
         model
     }
@@ -1366,7 +1368,7 @@ mod tests {
         // The sound is next to the link, not next to the real file.
         let hit = link.with_file_name("kick.wav");
         std::fs::write(&hit, "")?;
-        let mut model = Model::default();
+        let mut model = four_tracks();
         model.set_sound(0, SoundChoice::Custom(hit.clone()));
         save(&link, &model)?;
         assert!(std::fs::symlink_metadata(&link)?.is_symlink());
@@ -1382,7 +1384,7 @@ mod tests {
         let (_directory, real, link) = linked_pattern()?;
         let hit = real.with_file_name("kick.wav");
         std::fs::write(&hit, "")?;
-        let mut model = Model::default();
+        let mut model = four_tracks();
         model.set_sound(0, SoundChoice::Custom(hit.clone()));
         save(&real, &model)?;
         assert_eq!(

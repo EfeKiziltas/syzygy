@@ -12,10 +12,11 @@ use egui_kittest::kittest::Queryable as _;
 use syzygy::model::{
     EqChoice, Model, OverviewCache, Position, StepChoice, StripChoice, realignment_text,
 };
-use syzygy_engine::Tempo;
+use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
 use crate::fake::{self, FakeHost};
+use crate::fixtures::{row_mut, sixteenths};
 use crate::host::{AudioOutput, FileRequest, Host, Suggestion};
 use crate::{NativeHost, theme, ui};
 
@@ -167,9 +168,9 @@ fn snapshot_of_the_light_ui() {
     snapshot_of(silent(), egui::Theme::Light, size, "default_ui_light");
 }
 
-/// Renders the window as it looks while playing, with the playhead part-way
-/// through the pattern. There is no sound output: the drawing code is
-/// simply handed a made-up position.
+/// Renders the window as it looks while playing the starter groove, with the
+/// playhead part-way through the pattern. There is no sound output: the
+/// drawing code is simply handed a made-up position.
 fn snapshot_playing(theme: egui::Theme, size: egui::Vec2, name: &str) {
     let model = Model::default();
     let overview = OverviewCache::of(&model);
@@ -227,7 +228,7 @@ fn snapshot_while_playing_light() {
 #[test]
 #[ignore = "needs a GPU"]
 fn snapshot_of_the_whole_window_while_playing() {
-    snapshot_playing(egui::Theme::Dark, egui::vec2(1000.0, 1080.0), "readme_ui");
+    snapshot_playing(egui::Theme::Dark, egui::vec2(1000.0, 1210.0), "readme_ui");
 }
 
 /// A track with its equalizer section open, in the dark theme; see
@@ -305,35 +306,39 @@ fn snapshot_of_the_overview_of(app: DrumApp, name: &str) {
     snapshot_of(app, egui::Theme::Dark, egui::vec2(1000.0, 960.0), name);
 }
 
-/// Three limbs of 4, 3 and 5 sixteenths: where they hit together, in the
-/// overview.
+/// The two three-limb examples share an open hi-hat, snare and kick.
+fn three_limbs(hat: &str, snare: &str, kick: &str) -> DrumApp {
+    let mut app = silent();
+    app.model = sixteenths(&[
+        (Instrument::HiHat, hat),
+        (Instrument::Snare, snare),
+        (Instrument::Kick, kick),
+    ]);
+    app.model
+        .set_sound(0, syzygy::model::SoundChoice::Builtin(2));
+    app
+}
+
+/// Three limbs of 5, 3 and 4 sixteenths, the hi-hat, the snare and the kick:
+/// where they hit together, in the overview.
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]
 fn snapshot_of_the_overview_of_four_three_and_five() {
-    let mut app = silent();
-    app.model.remove_row(3);
-    for (row, notation) in ["X...", "X..", "X.xx."].into_iter().enumerate() {
-        app.model.set_notation(row, notation);
-    }
-    snapshot_of_the_overview_of(app, "overview_four_three_five");
+    snapshot_of_the_overview_of(
+        three_limbs("X.xx.", "X..", "X..."),
+        "overview_four_three_five",
+    );
 }
 
 /// Sixteenths against triplets: steps of different widths in one picture.
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]
-fn snapshot_of_the_overview_of_sixteenths_against_triplets() {
-    let mut app = silent();
-    app.model.remove_row(3);
-    for (row, notation) in ["X.xx", "X.x", "Xg.x."].into_iter().enumerate() {
-        app.model.set_notation(row, notation);
-    }
-    if let Some(row) = app.model.rows.get_mut(1) {
-        row.step = StepChoice::EighthTriplet;
-    }
-    if let Some(row) = app.model.rows.get_mut(2) {
-        row.step = StepChoice::Eighth;
-    }
+fn snapshot_of_the_overview_of_sixteenths_against_triplets() -> Result<(), Box<dyn Error>> {
+    let mut app = three_limbs("Xg.x.", "X.x", "X.xx");
+    row_mut(&mut app.model, 0)?.step = StepChoice::Eighth;
+    row_mut(&mut app.model, 1)?.step = StepChoice::EighthTriplet;
     snapshot_of_the_overview_of(app, "overview_mixed_steps");
+    Ok(())
 }
 
 /// A track with its own tempo: the overview is not drawn and says why.

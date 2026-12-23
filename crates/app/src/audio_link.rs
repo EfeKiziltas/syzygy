@@ -487,12 +487,13 @@ mod tests {
 
     use super::*;
     use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
+    use crate::fixtures::four_tracks;
 
     /// A link to a fake output that accepts everything.
     fn linked() -> (AudioLink, SharedOutput, SharedHost) {
         let output = fake::output();
         let host = fake::host([Ok(Rc::clone(&output))]);
-        let link = AudioLink::new(&mut FakeHost(Rc::clone(&host)), Model::default().bpm);
+        let link = AudioLink::new(&mut FakeHost(Rc::clone(&host)), Tempo::clamped(100));
         (link, output, host)
     }
 
@@ -522,7 +523,7 @@ mod tests {
     #[test]
     fn everything_is_sent_in_order_and_then_nothing() {
         let (mut link, output, _host) = linked();
-        let wanted = Snapshot::of(&Model::default());
+        let wanted = Snapshot::of(&four_tracks());
         assert_eq!(link.arrangement_needed(&wanted), Some(44_100));
         assert!(link.pending(&wanted));
         assert!(!send(&mut link, &wanted));
@@ -537,7 +538,7 @@ mod tests {
     #[test]
     fn sending_stops_at_a_refusal_and_goes_on_from_there() {
         let (mut link, output, _host) = linked();
-        let mut model = Model::default();
+        let mut model = four_tracks();
         let wanted = Snapshot::of(&model);
         output.borrow_mut().queue = Queue::Full(1);
         assert!(send(&mut link, &wanted));
@@ -564,7 +565,7 @@ mod tests {
     #[test]
     fn a_refusal_after_the_arrangement_keeps_the_arrangement_as_sent() {
         let (mut link, output, _host) = linked();
-        let wanted = Snapshot::of(&Model::default());
+        let wanted = Snapshot::of(&four_tracks());
         output.borrow_mut().queue = Queue::FullAfter(1);
         assert!(send(&mut link, &wanted));
         assert_eq!(heard(&output), ["arrangement"]);
@@ -579,7 +580,7 @@ mod tests {
     #[test]
     fn a_refused_arrangement_is_asked_for_again_even_for_the_model_as_it_was() {
         let (mut link, output, _host) = linked();
-        let mut model = Model::default();
+        let mut model = four_tracks();
         let as_it_was = Snapshot::of(&model);
         send(&mut link, &as_it_was);
         heard(&output);
@@ -611,7 +612,7 @@ mod tests {
     #[test]
     fn a_strip_that_changed_is_sent_alone_and_again_if_refused() -> Result<(), Box<dyn Error>> {
         let (mut link, output, _host) = linked();
-        let mut model = Model::default();
+        let mut model = four_tracks();
         send(&mut link, &Snapshot::of(&model));
         heard(&output);
         model.rows.get_mut(1).ok_or("no row")?.strip.volume = 50;
@@ -630,7 +631,7 @@ mod tests {
     #[test]
     fn what_is_forgotten_is_sent_again() {
         let (mut link, output, _host) = linked();
-        let wanted = Snapshot::of(&Model::default());
+        let wanted = Snapshot::of(&four_tracks());
         send(&mut link, &wanted);
         heard(&output);
         link.forget_arrangement();
@@ -650,7 +651,7 @@ mod tests {
     #[test]
     fn a_new_output_is_given_everything() {
         let (mut link, output, host) = linked();
-        let wanted = Snapshot::of(&Model::default());
+        let wanted = Snapshot::of(&four_tracks());
         send(&mut link, &wanted);
         output.borrow_mut().failed = true;
         assert!(link.searching());
@@ -673,7 +674,7 @@ mod tests {
     #[test]
     fn what_a_new_output_needs_is_the_last_arrangement_again() {
         let (mut link, output, host) = linked();
-        let mut model = Model::default();
+        let mut model = four_tracks();
         let wanted = Snapshot::of(&model);
         send(&mut link, &wanted);
         output.borrow_mut().failed = true;
@@ -695,7 +696,7 @@ mod tests {
         link.hold(Command::Play, now);
         output.borrow_mut().failed = true;
         host.borrow_mut().outputs.push_back(Ok(fake::output()));
-        link.reconnect_if_needed(&mut FakeHost(Rc::clone(&host)), Model::default().bpm, now);
+        link.reconnect_if_needed(&mut FakeHost(Rc::clone(&host)), Tempo::clamped(100), now);
         assert!(!link.searching());
         assert_eq!(link.retry_wait(now), None);
         assert!(!link.due(Command::Play, now));

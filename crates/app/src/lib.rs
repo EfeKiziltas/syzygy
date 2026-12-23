@@ -7,3 +7,6 @@ pub mod files;
 pub mod history;
 pub mod model;
 pub mod sound_library;
+
+#[cfg(test)]
+mod fixtures;

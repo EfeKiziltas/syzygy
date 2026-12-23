@@ -20,6 +20,11 @@ mod ui;
 
 #[cfg(test)]
 mod fake;
+#[cfg(test)]
+mod fixtures;
+// Shared test fixtures use crate::model in both the library and the binary.
+#[cfg(test)]
+use syzygy::model;
 
 use std::path::PathBuf;
 use std::sync::Arc;

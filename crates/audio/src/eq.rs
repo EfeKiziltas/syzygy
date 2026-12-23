@@ -451,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ringing_filter_dies_down_to_exact_silence() {
+    fn a_ringing_filter_dies_down_to_exact_silence() -> TestResult {
         for settings in [
             EqSettings::new(4.0, -3.0, 5.0),
             EqSettings::new(12.0, 12.0, 12.0),
@@ -460,7 +460,7 @@ mod tests {
             let mut eq = Equalizer::new(RATE);
             eq.set(settings);
             let mut impulse = vec![0.0_f32; 10 * RATE as usize];
-            impulse[0] = 1.0;
+            *impulse.first_mut().ok_or("empty impulse")? = 1.0;
             eq.process(&mut impulse);
             assert!(impulse.iter().any(|s| s.abs() > 0.1));
             // Not one subnormal on the way, and exactly 0 from some point on.
@@ -472,6 +472,7 @@ mod tests {
             );
             assert!(eq.is_at_rest());
         }
+        Ok(())
     }
 
     #[test]
