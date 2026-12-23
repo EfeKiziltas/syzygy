@@ -381,9 +381,7 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
     }
     let own_bpm = dto.own_bpm.map(|bpm| tempo(bpm, "own tempo")).transpose()?;
     let step = step_choice(dto.step)?;
-    // The text was parsed above, so this builds the row the same way the editor does.
-    let mut row = TrackRow::from_notation(dto.instrument.into(), &cell.to_string(), step)
-        .ok_or("the cell could not be read")?;
+    let mut row = TrackRow::from_cell(dto.instrument.into(), cell, step);
     row.own_bpm = own_bpm;
     row.sound = sound_choice(&dto.sound, dir)?;
     row.strip = strip_choice("track", dto.volume, dto.eq)?;
@@ -811,6 +809,8 @@ mod tests {
             Path::new(""),
         )?;
         let row = model.rows.first().ok_or("no row")?;
+        assert_eq!(row.cell, "X.x".parse::<Cell>()?);
+        assert_eq!(row.step, StepChoice::Eighth);
         assert_eq!(row.notation, "X.x");
         assert_eq!(row.notation_error, None);
         Ok(())

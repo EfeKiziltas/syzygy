@@ -200,8 +200,14 @@ impl TrackRow {
     /// Builds a row from notation text such as `X..x`, or `None` if it is invalid.
     #[must_use]
     pub fn from_notation(instrument: Instrument, notation: &str, step: StepChoice) -> Option<Self> {
-        let cell: Cell = notation.parse().ok()?;
-        Some(Self {
+        let cell = notation.parse().ok()?;
+        Some(Self::from_cell(instrument, cell, step))
+    }
+
+    /// Builds a fresh row from a playable cell and fills in its notation for the editor.
+    #[must_use]
+    pub fn from_cell(instrument: Instrument, cell: Cell, step: StepChoice) -> Self {
+        Self {
             id: RowId::next(),
             instrument,
             notation: cell.to_string(),
@@ -213,7 +219,7 @@ impl TrackRow {
             strip: StripChoice::default(),
             muted: false,
             solo: false,
-        })
+        }
     }
 
     /// The name of this row's sound, as shown in its drop-down.
@@ -1159,6 +1165,19 @@ mod tests {
         );
         // It is short enough to have an overview.
         assert!(OverviewState::of(&Model::default()).reason().is_none());
+    }
+
+    #[test]
+    fn a_row_from_a_cell_matches_the_notation_and_has_its_own_id() -> Result<(), Box<dyn Error>> {
+        let cell = Cell::new(vec![Step::Accent, Step::Rest, Step::Ghost, Step::Stroke])?;
+        let row = TrackRow::from_cell(Instrument::Snare, cell, StepChoice::EighthTriplet);
+        let typed = TrackRow::from_notation(Instrument::Snare, "X.gx", StepChoice::EighthTriplet)
+            .ok_or("valid notation")?;
+        assert_eq!(row.notation, "X.gx");
+        assert_eq!(row.notation_error, None);
+        assert_eq!(row, typed);
+        assert_ne!(row.id, typed.id);
+        Ok(())
     }
 
     #[test]
