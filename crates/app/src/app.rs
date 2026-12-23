@@ -1404,7 +1404,7 @@ fn ask_about_unsaved(ctx: &egui::Context, name: &str, resume: bool) -> Option<An
         ui.heading("Unsaved changes");
         ui.label(format!("{name} has changes that are not saved."));
         if resume {
-            ui.label("If you discard, Syzygy will reopen this draft as Untitled.");
+            ui.label("If you discard, Syzygy will try to reopen this draft as Untitled.");
         }
         ui.horizontal(|ui| {
             for (label, choice) in [

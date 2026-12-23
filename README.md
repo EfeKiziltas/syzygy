@@ -220,14 +220,16 @@ confirmed with Return.
   - **Save changes** on Quit reopens the saved pattern under its name. If the
     file has moved or changed, your last session opens as Untitled so the next
     Save asks for a filename.
-  - **Discard changes** on Quit leaves the file alone. Syzygy reopens your
-    draft as Untitled, including unfinished notation and each track's last
+  - **Discard changes** on Quit leaves the file alone. Syzygy tries to reopen
+    your draft as Untitled, including unfinished notation and each track's last
     playable cell. Save asks for a filename. Discard when opening another
     pattern still lets you switch to that pattern.
   - **Cancel** keeps the window open.
 
   On macOS the local copy lives in
-  `~/Library/Application Support/Syzygy/last-session.json`.
+  `~/Library/Application Support/Syzygy/last-session.json`. If a pattern or
+  another unrecognized file is already there, Syzygy leaves it untouched
+  and skips the session update. Use Save to keep a permanent copy.
 - **System recovery**. If the system ends the app before it can ask, as
   with Quit in the Dock menu, Syzygy keeps a separate copy of unsaved
   playable changes and offers to restore them at the next launch.

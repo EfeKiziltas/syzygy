@@ -788,7 +788,7 @@ fn session_quit_shows_what_discard_keeps_and_cancel_leaves_the_window_open() -> 
     let error = expected.rows[0].notation_error.as_deref().ok_or("valid")?;
     menu.send(MenuAction::Quit)?;
     harness.run();
-    harness.get_by_label("If you discard, Syzygy will reopen this draft as Untitled.");
+    harness.get_by_label("If you discard, Syzygy will try to reopen this draft as Untitled.");
     harness.get_by_label("Cancel").click();
     harness.run();
     assert_eq!(harness.state().window, super::Window::Open);
@@ -872,6 +872,85 @@ fn session_never_saves_over_a_changed_or_missing_pattern() -> TestResult {
             assert_eq!(crate::storage::load(&file)?, Model::default());
         }
     }
+    Ok(())
+}
+
+#[test]
+fn session_destination_keeps_a_pattern_after_opening_another_file() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let session = directory.path().join("last-session.json");
+    let other = directory.path().join("another.json");
+    let (mut app, _) = with_recovery(&recovery);
+    app.model.bpm = Tempo::clamped(69);
+    let original = app.model.clone();
+    assert!(app.save_to(&session));
+    let bytes = std::fs::read(&session)?;
+
+    crate::storage::save(&other, &Model::default())?;
+    app.open_from(&other);
+    assert_eq!(app.save_point.path(), Some(other.as_path()));
+    app.ask_first(super::Then::Quit, &egui::Context::default());
+    app.on_exit();
+
+    assert_eq!(std::fs::read(&session)?, bytes);
+    assert_eq!(crate::storage::load(&session)?, original);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn session_destination_keeps_a_pattern_opened_through_a_link_on_discard() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let session = directory.path().join("last-session.json");
+    let alias = directory.path().join("practice.json");
+    let original = Model::default();
+    crate::storage::save(&session, &original)?;
+    let bytes = std::fs::read(&session)?;
+    std::os::unix::fs::symlink(&session, &alias)?;
+
+    let (mut app, _) = with_recovery(&recovery);
+    app.open_from(&alias);
+    assert_eq!(app.save_point.path(), Some(alias.as_path()));
+    app.model.bpm = Tempo::clamped(70);
+    let ctx = egui::Context::default();
+    app.ask_first(super::Then::Quit, &ctx);
+    app.answer(super::Answer::Discard, &ctx);
+    assert_eq!(app.window, super::Window::Closing);
+    app.on_exit();
+
+    assert_eq!(std::fs::read(&alias)?, bytes);
+    assert_eq!(crate::storage::load(&alias)?, original);
+    Ok(())
+}
+
+#[test]
+fn session_destination_blocked_by_a_directory_does_not_prevent_discard() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let session = directory.path().join("last-session.json");
+    std::fs::create_dir(&session)?;
+    let (mut app, _) = with_recovery(&recovery);
+    app.model.bpm = Tempo::clamped(67);
+    app.model.set_notation(0, "Xxx?");
+    let (mut harness, menu) = with_menu(app);
+    menu.send(MenuAction::Quit)?;
+    harness.run();
+    harness.get_by_label("If you discard, Syzygy will try to reopen this draft as Untitled.");
+    harness.get_by_label("Discard changes").click();
+    harness.run();
+    assert_eq!(harness.state().window, super::Window::Closing);
+    harness.state_mut().on_exit();
+
+    assert!(session.is_dir());
+    assert!(!recovery.exists());
+    let (next, _) = with_recovery(&recovery);
+    assert_eq!(next.model, Model::default());
+    assert!(next.recovered.is_none());
     Ok(())
 }
 

@@ -23,6 +23,16 @@ struct Session {
     drafts: Vec<(usize, String)>,
 }
 
+/// Recognize a session without opening the pattern it refers to.
+fn read_snapshot(path: &Path) -> Result<Session, StorageError> {
+    let bytes = read_limited(path, MAX_PATTERN_BYTES).map_err(StorageError::Unreadable)?;
+    let session: Session = serde_json::from_slice(&bytes)?;
+    if session.pattern.version != FORMAT_VERSION {
+        return Err(StorageError::UnsupportedVersion(session.pattern.version));
+    }
+    Ok(session)
+}
+
 /// Keeps the final state in one atomic write. Discard passes no file name.
 pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), StorageError> {
     // Regular pattern saves follow symlinks. An automatic write must never
@@ -31,6 +41,11 @@ pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), Stor
         return Err(StorageError::Invalid(
             "session path is a symbolic link".into(),
         ));
+    }
+    // A user may have saved a pattern here and since opened another file,
+    // or opened this one under a different name. Only replace a known session.
+    if path.try_exists()? {
+        read_snapshot(path)?;
     }
     let dir = path.parent().unwrap_or(Path::new(""));
     let session = Session {
@@ -52,11 +67,7 @@ pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), Stor
 /// If the original file went away or changed, keep the work as Untitled so
 /// that the next Save cannot overwrite someone else's changes.
 pub fn read(path: &Path) -> Option<(Model, Option<PathBuf>)> {
-    let bytes = read_limited(path, MAX_PATTERN_BYTES).ok()?;
-    let session: Session = serde_json::from_slice(&bytes).ok()?;
-    if session.pattern.version != FORMAT_VERSION {
-        return None;
-    }
+    let session = read_snapshot(path).ok()?;
     let mut model = checked_pattern(&session.pattern, path.parent()?).ok()?;
     for (index, text) in session.drafts {
         model.set_notation(index, &text);
@@ -78,11 +89,16 @@ mod tests {
         let path = directory.path().join("last-session.json");
         std::fs::write(&path, "broken")?;
         assert!(read(&path).is_none());
+        assert!(write(&path, &Model::default(), None).is_err());
+        assert_eq!(std::fs::read_to_string(&path)?, "broken");
+        std::fs::remove_file(&path)?;
         write(&path, &Model::default(), None)?;
         let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
         data["pattern"]["version"] = 99.into();
         std::fs::write(&path, serde_json::to_vec(&data)?)?;
         assert!(read(&path).is_none());
+        assert!(write(&path, &Model::default(), None).is_err());
+        assert_eq!(std::fs::read(&path)?, serde_json::to_vec(&data)?);
         data["pattern"]["version"] = FORMAT_VERSION.into();
         data["pattern"]["bpm"] = 0.into();
         std::fs::write(&path, serde_json::to_vec(&data)?)?;
