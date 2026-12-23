@@ -685,10 +685,6 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
                     let step = theme::step_look(theme, instrument(*lane), *kind);
                     paint_overview_step(painter, rect, &step, strength(*lane), *piece);
                 }
-                Mark::Restart { .. } => {
-                    let stroke = Stroke::new(look::RESTART_WIDTH, theme::restart_mark(theme));
-                    painter.vline(rect.left(), rect.y_range(), stroke);
-                }
                 Mark::Meeting { .. } => {
                     painter.rect_filled(rect, look::BAND_RADIUS, theme::meeting_band(theme));
                 }

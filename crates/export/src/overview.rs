@@ -42,8 +42,6 @@ const MAX_STRETCH: f32 = 4.0;
 /// How far the band of a meeting reaches beyond the boxes, and the ring from its box.
 const BAND_PAD: f32 = 3.0;
 const RING_PAD: f32 = 1.0;
-/// How far a restart tick reaches into its lane, and above it.
-const TICK_INSIDE: f32 = 4.0;
 /// The height of the beat ruler at the top of every line.
 const RULER_HEIGHT: f32 = 16.0;
 /// The height of one lane.
@@ -111,8 +109,6 @@ pub mod look {
     pub const BAND_RADIUS: f32 = 5.0;
     /// The width of the beat lines and of the rules between lines.
     pub const GRID_WIDTH: f32 = 1.0;
-    /// The width of the tick where a cell starts over.
-    pub const RESTART_WIDTH: f32 = 1.5;
     /// The width of the ring round a box that meets another.
     pub const RING_WIDTH: f32 = 1.5;
     /// The width of the line that marks the end of the cycle.
@@ -207,12 +203,6 @@ pub enum Role {
         kind: Step,
         /// Which part of the step this is.
         piece: Piece,
-    },
-    /// The track's cell starts over here: a short tick that stands a little
-    /// above its own lane. The rectangle has no width.
-    Restart {
-        /// The lane, counted from 0 in track order.
-        lane: usize,
     },
     /// A beat. A line through all lanes: the rectangle has no width.
     BeatLine,
@@ -429,7 +419,7 @@ pub struct SheetStyle {
     pub lanes: Vec<Colour>,
     /// The page.
     pub background: Colour,
-    /// Text, beat lines and dividers.
+    /// Text and beat lines.
     pub text: Colour,
     /// The marks where lanes meet.
     pub highlight: Colour,
@@ -566,7 +556,7 @@ fn safe(value: f32, fallback: f32, most: f32) -> f32 {
 }
 
 /// Which layer of a line a shape goes in: the line rule and beat lines, the
-/// bands of meetings, the steps, the rings, ticks and end of the cycle, and the text.
+/// bands of meetings, the steps, the rings and end of the cycle, and the text.
 /// From the lowest, which is drawn first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
@@ -622,7 +612,7 @@ impl Builder<'_> {
         self.placed.push((line, layer, Shape { role, rect }));
     }
 
-    /// Finds every shape of the sheet. Each step, divider and meeting is
+    /// Finds every shape of the sheet. Each step and meeting is
     /// looked at once, however many lines there are.
     fn place(&mut self, total_beats: u64) {
         let cycle = self.overview.cycle();
@@ -712,20 +702,10 @@ impl Builder<'_> {
         self.add(last, Layer::Marks, Role::CycleEnd, rect);
     }
 
-    /// Adds the pieces of one step, one for each line it lies in, and its
-    /// divider if it is where a cell starts over.
+    /// Adds the pieces of one step, one for each line it lies in.
     fn place_step(&mut self, lane: usize, step: &LaneStep) {
         let finish = step.start + step.duration;
         let first = self.line_of(step.start);
-        if step.restart && step.start > Beats::from_integer(0) {
-            let rect = Rect {
-                x: self.x(first, step.start),
-                y: self.lane_top(first, lane) - LANE_GAP,
-                width: 0.0,
-                height: LANE_GAP + TICK_INSIDE,
-            };
-            self.add(first, Layer::Marks, Role::Restart { lane }, rect);
-        }
         let mut current = first;
         loop {
             let mut rect = self.piece_rect(lane, current, step.start, finish);
@@ -857,7 +837,6 @@ fn write_shape<W: Write>(
     };
     match &shape.role {
         Role::Step { lane, kind, piece } => write_step(w, shape, style, *lane, *kind, *piece),
-        Role::Restart { .. } => vertical(w, text, look::RESTART_WIDTH, 0.55),
         Role::BeatLine => vertical(w, text, look::GRID_WIDTH, 0.18),
         Role::CycleEnd => vertical(w, text, look::CYCLE_END_WIDTH, 0.9),
         Role::Meeting { .. } => writeln!(
@@ -1154,10 +1133,10 @@ mod tests {
     }
 
     #[test]
-    fn a_meeting_is_a_soft_band_and_rings_and_a_restart_is_a_light_tick_in_the_file() -> TestResult
-    {
+    fn a_meeting_is_a_soft_band_and_rings_in_the_file_and_a_restart_is_not_marked() -> TestResult {
         let tracks = [("X", StepDuration::QUARTER), ("Xx", StepDuration::QUARTER)];
-        let text = svg(&sheet_of(&tracks, 400.0)?, &style())?;
+        let sheet = sheet_of(&tracks, 400.0)?;
+        let text = svg(&sheet, &style())?;
         // The two lanes meet twice (at 0 and at 1): a band behind each pair and a ring round each box.
         assert_eq!(
             text.matches(r##"rx="5" fill="#ffff00" fill-opacity="0.3"/>"##)
@@ -1169,13 +1148,16 @@ mod tests {
                 .count(),
             4
         );
-        // The tick is thin and light, and nothing is drawn as a bar of the highlight colour.
-        assert_eq!(
-            text.matches(r#"stroke-width="1.5" stroke-opacity="0.55"/>"#)
-                .count(),
-            1
-        );
+        // Nothing is drawn as a bar of the highlight colour.
         assert!(!text.contains(r##"stroke="#ffff00" stroke-width="3""##));
+        // The first lane starts over at beat 1, and no line marks it: every
+        // line in the file is a beat line, the rule of a line or the end of the cycle.
+        let lines = sheet
+            .shapes
+            .iter()
+            .filter(|shape| matches!(shape.role, Role::BeatLine | Role::LineRule | Role::CycleEnd))
+            .count();
+        assert_eq!(text.matches("<line ").count(), lines);
         Ok(())
     }
 
@@ -1536,35 +1518,6 @@ mod tests {
     }
 
     #[test]
-    fn dividers_mark_every_repeat_of_a_cell_but_not_the_start() -> TestResult {
-        // The cycle is 2 beats. The first lane starts over every beat, so once
-        // inside the cycle (at beat 1); the second lane's cell is the cycle.
-        let tracks = [("X", StepDuration::QUARTER), ("Xx", StepDuration::QUARTER)];
-        let sheet = sheet_of(&tracks, 1000.0)?;
-        let at: Vec<(usize, f32)> = sheet
-            .shapes
-            .iter()
-            .filter_map(|shape| match shape.role {
-                Role::Restart { lane } => Some((lane, shape.rect.x)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(at, vec![(0, sheet.left + sheet.beat_width)]);
-        // A short tick: it starts above its lane, reaches only a little into it, and has no width.
-        let tick = sheet
-            .shapes
-            .iter()
-            .find(|shape| matches!(shape.role, Role::Restart { .. }))
-            .ok_or("no tick")?;
-        let lane_top = sheet.lines.first().ok_or("no line")?.top + RULER_HEIGHT;
-        assert!((tick.rect.y - (lane_top - LANE_GAP)).abs() < EPSILON);
-        assert!(tick.rect.bottom() < lane_top + LANE_HEIGHT);
-        assert!((tick.rect.bottom() - (lane_top + TICK_INSIDE)).abs() < EPSILON);
-        assert_eq!(tick.rect.width, 0.0);
-        Ok(())
-    }
-
-    #[test]
     fn a_lane_without_a_label_gets_an_empty_one() -> TestResult {
         let overview = Overview::new(&pattern(&[("X", StepDuration::QUARTER)])?)?;
         let sheet = layout(
@@ -1915,7 +1868,6 @@ mod tests {
         assert_eq!(look::RING_RADIUS, 4.0);
         assert_eq!(look::BAND_RADIUS, 5.0);
         assert_eq!(look::GRID_WIDTH, 1.0);
-        assert_eq!(look::RESTART_WIDTH, 1.5);
         assert_eq!(look::RING_WIDTH, 1.5);
         assert_eq!(look::CYCLE_END_WIDTH, 2.0);
         assert_eq!(look::BAND_STRENGTH, 0.3);
@@ -2004,60 +1956,6 @@ mod tests {
     fn lane_top_of(sheet: &Sheet, line: usize, number: usize) -> Result<f32, Box<dyn Error>> {
         let top = sheet.lines().get(line).ok_or("no such line")?.top;
         Ok(top + RULER_HEIGHT + to_f32(number) * (LANE_HEIGHT + LANE_GAP))
-    }
-
-    #[test]
-    fn every_restart_tick_stands_over_its_own_lane_at_its_own_time() -> TestResult {
-        // Lanes of 1, 2 and 3 steps of a beat: the cycle is 6 beats, and the
-        // lanes start over 5, 2 and 1 times inside it, in several lines.
-        let tracks = [
-            ("X", StepDuration::QUARTER),
-            ("Xx", StepDuration::QUARTER),
-            ("Xxx", StepDuration::QUARTER),
-        ];
-        let sheet = sheet_of(&tracks, 56.0 + 4.0 * 40.0 + MARGIN)?;
-        assert!(sheet.lines().len() > 1);
-        let overview = Overview::new(&pattern(&tracks)?)?;
-        let mut expected = Vec::new();
-        for (lane, steps) in overview.lanes().iter().enumerate() {
-            for step in steps
-                .steps
-                .iter()
-                .filter(|s| s.restart && s.start > Beats::from_integer(0))
-            {
-                let beat = step.start.to_integer();
-                let line = usize::try_from(beat / sheet.beats_per_line())?;
-                let x = sheet.left()
-                    + to_f32_ratio(Beats::from_integer(
-                        beat - to_u64(line) * sheet.beats_per_line(),
-                    )) * sheet.beat_width();
-                expected.push((lane, line, x, lane_top_of(&sheet, line, lane)? - LANE_GAP));
-            }
-        }
-        assert_eq!(expected.len(), 5 + 2 + 1);
-        let mut found = Vec::new();
-        for (line, _) in sheet.lines().iter().enumerate() {
-            for shape in sheet.line_shapes(line) {
-                if let Role::Restart { lane } = shape.role {
-                    found.push((lane, line, shape.rect.x, shape.rect.y));
-                }
-            }
-        }
-        found.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)));
-        expected.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)));
-        assert_eq!(found.len(), expected.len());
-        for (found, expected) in found.iter().zip(&expected) {
-            assert_eq!((found.0, found.1), (expected.0, expected.1));
-            assert!(
-                (found.2 - expected.2).abs() < EPSILON,
-                "{found:?} {expected:?}"
-            );
-            assert!(
-                (found.3 - expected.3).abs() < EPSILON,
-                "{found:?} {expected:?}"
-            );
-        }
-        Ok(())
     }
 
     #[test]
@@ -2552,7 +2450,7 @@ mod tests {
                     "{width}: the tail is not centred in its lane"
                 );
             }
-            // The piece before a tail reaches the edge of its line with no gap, and has no ring, band or tick.
+            // The piece before a tail reaches the edge of its line with no gap, and has no ring or band.
             let line_end = sheet.left()
                 + to_f32(usize::try_from(sheet.beats_per_line())?) * sheet.beat_width();
             let running = sheet

@@ -685,7 +685,7 @@ fn a_meeting_is_drawn_at_the_start_and_the_cycle_ends_the_last_line() -> TestRes
 }
 
 #[test]
-fn a_meeting_rings_the_boxes_that_take_part_and_the_restart_is_only_a_tick() {
+fn a_meeting_rings_the_boxes_that_take_part() {
     let harness = tall(quiet());
     let bands = meeting_marks(&harness);
     let rings = meeting_rings(&harness);
@@ -698,11 +698,6 @@ fn a_meeting_rings_the_boxes_that_take_part_and_the_restart_is_only_a_tick() {
                 .any(|band| band.top() <= ring.top() && ring.bottom() <= band.bottom())
         );
     }
-    // A tick is short: no taller than the gap between two lanes and a few units into its lane.
-    let tick = theme::restart_mark(egui::Theme::Dark);
-    let ticks = lines_of(&harness, 1.5, tick);
-    assert!(!ticks.is_empty());
-    assert!(ticks.iter().all(|tick| (tick.to.y - tick.from.y) < 10.0));
 }
 
 #[test]

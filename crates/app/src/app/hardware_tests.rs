@@ -305,8 +305,8 @@ fn snapshot_of_the_overview_of(app: DrumApp, name: &str) {
     snapshot_of(app, egui::Theme::Dark, egui::vec2(1000.0, 960.0), name);
 }
 
-/// Three limbs of 4, 3 and 5 sixteenths: where they hit together and where
-/// the cells start over, in the overview.
+/// Three limbs of 4, 3 and 5 sixteenths: where they hit together, in the
+/// overview.
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]
 fn snapshot_of_the_overview_of_four_three_and_five() {

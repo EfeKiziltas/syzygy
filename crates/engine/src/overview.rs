@@ -47,8 +47,6 @@ pub struct LaneStep {
     pub duration: Beats,
     /// The strength of the step; [`Step::Rest`] for a rest.
     pub kind: Step,
-    /// Whether this is the first step of a pass through the track's cell.
-    pub restart: bool,
 }
 
 /// One track unrolled over the whole cycle.
@@ -134,7 +132,6 @@ impl Overview {
         let counts = step_counts(pattern, cycle)?;
         let mut lanes = Vec::with_capacity(counts.len());
         for (track, count) in pattern.tracks.iter().zip(counts) {
-            let length = u64::try_from(track.cell.len().get()).unwrap_or(u64::MAX);
             let mut steps = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
             let duration = track.step.beats();
             for index in 0..count {
@@ -145,7 +142,6 @@ impl Overview {
                     start,
                     duration,
                     kind: track.cell.step_at(index),
-                    restart: index % length == 0,
                 });
             }
             lanes.push(Lane {
@@ -291,12 +287,6 @@ mod tests {
             .collect();
         // 15 beats of sixteenths is 60 steps; each lane has a whole number of passes.
         assert_eq!(counts, vec![60, 60, 60]);
-        let restarts: Vec<usize> = overview
-            .lanes
-            .iter()
-            .map(|lane| lane.steps.iter().filter(|step| step.restart).count())
-            .collect();
-        assert_eq!(restarts, vec![15, 20, 12]);
         Ok(())
     }
 
@@ -587,7 +577,7 @@ mod tests {
         }
 
         #[test]
-        fn strokes_and_restarts_follow_the_cell(specs in specs()) {
+        fn strokes_follow_the_cell(specs in specs()) {
             let Some((pattern, overview)) = accepted(&specs)? else { return Ok(()) };
             for (track, lane) in pattern.tracks.iter().zip(overview.lanes()) {
                 let length = track.cell.len().get();
@@ -596,8 +586,6 @@ mod tests {
                 let in_cell = track.cell.steps().iter().filter(|s| s.is_sounding()).count();
                 let in_lane = lane.steps.iter().filter(|s| s.kind.is_sounding()).count();
                 prop_assert_eq!(in_lane, passes * in_cell);
-                prop_assert_eq!(lane.steps.iter().filter(|s| s.restart).count(), passes);
-                prop_assert_eq!(lane.steps.first().map(|s| s.restart), Some(true));
             }
         }
 

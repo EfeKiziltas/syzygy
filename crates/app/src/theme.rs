@@ -367,13 +367,6 @@ pub fn meeting_band(theme: Theme) -> Color32 {
     meeting_mark(theme).gamma_multiply(look::BAND_STRENGTH)
 }
 
-/// The tick where a track's cell starts over in the overview: a muted text
-/// colour, lighter than anything else drawn on a lane.
-#[must_use]
-pub fn restart_mark(theme: Theme) -> Color32 {
-    palette(theme).text_muted.gamma_multiply(0.8)
-}
-
 /// The colours and words of the overview file: a light page, the light
 /// theme's colour for each of `instruments` (one per lane) and its meeting colour.
 #[must_use]
@@ -629,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn the_meeting_band_is_the_meeting_colour_made_see_through_and_the_tick_is_muted() {
+    fn the_meeting_band_is_the_meeting_colour_made_see_through() {
         for theme in THEMES {
             let mark = meeting_mark(theme);
             assert_eq!(
@@ -637,7 +630,6 @@ mod tests {
                 mark.gamma_multiply(look::BAND_STRENGTH)
             );
             assert!(meeting_band(theme).a() < mark.a());
-            assert!(restart_mark(theme).a() < palette(theme).text.a());
         }
     }
 

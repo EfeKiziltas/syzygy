@@ -192,8 +192,7 @@ confirmed with Return.
   boxes as wide as its steps last, so a triplet step is wider than a sixteenth.
   - Strokes that land at exactly the same time get a green ring, joined by a
     soft green band. A track that rests in between is spanned but not ringed.
-  - A short tick above a lane marks where that track's cell starts over, and a
-    line at the end marks where everything realigns.
+  - A line at the end marks where everything realigns.
   - Long cycles wrap into lines of equal length that each start on a beat. A
     step cut at the end of a line continues on the next line as a thin bar, so
     only a box with rounded corners is a stroke to play.
