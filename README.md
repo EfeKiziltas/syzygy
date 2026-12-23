@@ -211,9 +211,26 @@ confirmed with Return.
   name the first time. The file dialogs start in the folder of the open
   pattern and propose its name for new files. The window title shows the file name and "(edited)"
   while there are changes that are not saved. Opening a file or closing the
-  window then asks whether to save, discard or cancel. If the app is ended
-  another way, such as Quit in the Dock menu, it keeps a copy of the pattern
-  that was not saved and offers to restore it the next time it starts.
+  window then asks whether to save, discard or cancel. With unfinished
+  notation, Save writes the last playable cell on that track and keeps the
+  editor open so you can finish typing.
+- **Picking up where you left off**. The first launch shows the example
+  groove. On later launches, playback starts stopped and Undo and Redo
+  start empty.
+  - **Save changes** on Quit reopens the saved pattern under its name. If the
+    file has moved or changed, your last session opens as Untitled so the next
+    Save asks for a filename.
+  - **Discard changes** on Quit leaves the file alone. Syzygy reopens your
+    draft as Untitled, including unfinished notation and each track's last
+    playable cell. Save asks for a filename. Discard when opening another
+    pattern still lets you switch to that pattern.
+  - **Cancel** keeps the window open.
+
+  On macOS the local copy lives in
+  `~/Library/Application Support/Syzygy/last-session.json`.
+- **System recovery**. If the system ends the app before it can ask, as
+  with Quit in the Dock menu, Syzygy keeps a separate copy of unsaved
+  playable changes and offers to restore them at the next launch.
   A copy that this version cannot read, such as one from a newer version, is
   moved to `recovery-kept.json` next to it and is not offered by itself.
   If it cannot be moved, it is left alone and the session keeps its own copy

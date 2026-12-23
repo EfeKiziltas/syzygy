@@ -40,6 +40,8 @@
 //! A track may also have `"muted": true` and `"solo": true`. They are only
 //! written when true, and a file without them loads with both off.
 
+pub mod session;
+
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -399,6 +401,13 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
 /// valid UTF-8, and [`StorageError::Json`] if serialisation fails, which plain
 /// data like this does not do in practice.
 pub fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
+    let mut text = serde_json::to_string_pretty(&pattern_file(model, dir)?)?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// Both a saved file and a local session keep the last playable cell of each track.
+fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
     let tracks = model
         .rows
         .iter()
@@ -417,16 +426,13 @@ pub fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
             })
         })
         .collect::<Result<_, StorageError>>()?;
-    let file = FileDto {
+    Ok(FileDto {
         version: FORMAT_VERSION,
         bpm: model.bpm.bpm(),
         eq: model.master.eq.into(),
         volume: i64::from(model.master.volume),
         tracks,
-    };
-    let mut text = serde_json::to_string_pretty(&file)?;
-    text.push('\n');
-    Ok(text)
+    })
 }
 
 /// Reads a model from JSON text and checks it completely. `dir` is the folder
@@ -448,7 +454,11 @@ pub fn from_json(text: &str, dir: &Path) -> Result<Model, StorageError> {
     if probe.version != FORMAT_VERSION {
         return Err(StorageError::UnsupportedVersion(probe.version));
     }
-    let file: FileDto = serde_json::from_str(text)?;
+    checked_pattern(&serde_json::from_str(text)?, dir)
+}
+
+/// Checks the pattern after the reader has checked its version.
+fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
     let bpm = tempo(file.bpm, "tempo").map_err(StorageError::Invalid)?;
     let master = strip_choice("master", file.volume, file.eq).map_err(StorageError::Invalid)?;
     if file.tracks.len() > MAX_TRACKS {

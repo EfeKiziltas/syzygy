@@ -41,7 +41,7 @@ pub fn kept_path(path: &Path) -> PathBuf {
 }
 
 /// Where a session keeps its own copy, next to a copy at `path` that is [`Found::Blocked`].
-pub fn session_path(path: &Path) -> PathBuf {
+fn fallback_path(path: &Path) -> PathBuf {
     path.with_file_name("recovery-session.json")
 }
 
@@ -56,6 +56,53 @@ pub enum Found {
     Kept,
     /// A copy that cannot be read and could not be moved, so it is still there.
     Blocked,
+}
+
+/// The recovery offer and the location this run can safely use, even if
+/// an unreadable copy had to stay where it was.
+pub struct Startup {
+    /// The file this run may remove or write.
+    pub path: Option<PathBuf>,
+    /// A pattern that still needs a Restore or Discard decision.
+    pub offer: Option<Model>,
+    /// Why the ordinary recovery location was unavailable.
+    pub warning: Option<&'static str>,
+}
+
+/// Resolve the primary and fallback copies before the window opens.
+pub fn prepare(mut path: Option<PathBuf>) -> Startup {
+    let mut found = path.as_deref().map_or(Found::Nothing, read_or_adopt);
+    let warning = match found {
+        Found::Blocked => {
+            path = path.as_deref().map(fallback_path);
+            found = path.as_deref().map_or(Found::Nothing, read);
+            if found == Found::Blocked {
+                path = None;
+                Some(
+                    "Recovery copies that this version cannot read were left in place; \
+                     this session keeps no copy",
+                )
+            } else {
+                Some(
+                    "A recovery copy that this version cannot read was left in place; \
+                     this session keeps its own copy as recovery-session.json",
+                )
+            }
+        }
+        Found::Kept => {
+            Some("A recovery copy that this version cannot read was kept as recovery-kept.json")
+        }
+        Found::Nothing | Found::Pattern(_) => None,
+    };
+    let offer = match found {
+        Found::Pattern(model) => Some(model),
+        _ => None,
+    };
+    Startup {
+        path,
+        offer,
+        warning,
+    }
 }
 
 /// Writes `model` to `path`, making its folder first.
@@ -97,7 +144,7 @@ pub fn read(path: &Path) -> Found {
 }
 
 /// What is kept at `path`, as [`read`] tells it. When there is nothing, a copy
-/// that an earlier session had to keep at [`session_path`] is moved to `path`
+/// that an earlier session had to keep at [`fallback_path`] is moved to `path`
 /// and read: another copy was in its way then, and is gone now.
 ///
 /// Only when there is nothing: while another copy is still at `path`, or was
@@ -105,7 +152,7 @@ pub fn read(path: &Path) -> Found {
 /// copy is ever put in the place of another.
 pub fn read_or_adopt(path: &Path) -> Found {
     match read(path) {
-        Found::Nothing if std::fs::rename(session_path(path), path).is_ok() => read(path),
+        Found::Nothing if std::fs::rename(fallback_path(path), path).is_ok() => read(path),
         found => found,
     }
 }
@@ -217,7 +264,7 @@ mod tests {
     {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("recovery.json");
-        let session = session_path(&path);
+        let session = fallback_path(&path);
         let mut model = Model::default();
         model.cycle_step(0, 1);
 
@@ -248,7 +295,7 @@ mod tests {
     #[test]
     fn the_copy_of_a_session_lies_next_to_the_blocked_one() {
         assert_eq!(
-            session_path(Path::new("/data/syzygy/recovery.json")),
+            fallback_path(Path::new("/data/syzygy/recovery.json")),
             PathBuf::from("/data/syzygy/recovery-session.json")
         );
     }

@@ -16,7 +16,7 @@ use syzygy_export::{
 use crate::audio_link::{AudioLink, Command, Layout, RECONNECT_INTERVAL, RETRY_INTERVAL, Snapshot};
 use crate::host::{FileRequest, Host, suggestion};
 use crate::menu::{MenuAction, WEBSITE};
-use crate::recovery::{self, Found};
+use crate::recovery;
 use crate::storage;
 use crate::theme;
 use crate::ui::{self, Exports, Status, TopBarInfo};
@@ -57,7 +57,7 @@ enum Then {
 enum Answer {
     /// Save, then do what was asked.
     Save,
-    /// Do what was asked and lose the changes.
+    /// Continue without writing to the pattern file.
     Discard,
     /// Do nothing.
     Cancel,
@@ -177,25 +177,56 @@ enum SavePoint {
         /// The pattern the file holds.
         holds: Model,
     },
-    /// Brought back from the copy of a session that ended without saving: in no file.
+    /// An unsaved draft and the playable pattern already in last-session.json.
+    Resumed(Model),
+    /// Restoring removed the recovery copy. This draft is nowhere on disk.
     Recovered,
 }
 
 impl SavePoint {
+    /// Start with the last session, or the showcase on the first launch.
+    fn start(session: Option<&Path>) -> (Model, Self) {
+        let Some((model, file)) = session.and_then(storage::session::read) else {
+            let model = Model::default();
+            return (model.clone(), Self::Untitled(model));
+        };
+        let saved = match file {
+            Some(path) => Self::in_file(path, &model),
+            None => Self::Resumed(model.as_saved()),
+        };
+        (model, saved)
+    }
+
+    /// The file contains the playable cells, even if typing is unfinished.
+    fn in_file(path: PathBuf, model: &Model) -> Self {
+        Self::File {
+            path,
+            holds: model.as_saved(),
+        }
+    }
+
     /// The file the pattern is in, if it is in one.
     fn path(&self) -> Option<&Path> {
         match self {
             Self::File { path, .. } => Some(path),
-            Self::Untitled(_) | Self::Recovered => None,
+            Self::Untitled(_) | Self::Resumed(_) | Self::Recovered => None,
         }
     }
 
-    /// Whether `model` says something that is not safe here. A recovered
-    /// pattern is nowhere safe, whatever it says.
-    fn differs_from(&self, model: &Model) -> bool {
+    /// A draft is unsaved until the user gives it a file.
+    fn is_edited(&self, model: &Model) -> bool {
         match self {
             Self::Untitled(holds) | Self::File { holds, .. } => holds != model,
-            Self::Recovered => true,
+            Self::Resumed(_) | Self::Recovered => true,
+        }
+    }
+
+    /// System recovery only keeps playable changes that are not already on disk.
+    fn needs_recovery(&self, model: &Model) -> bool {
+        let playable = model.as_saved();
+        match self {
+            Self::Resumed(holds) => holds != &playable,
+            _ => self.is_edited(&playable),
         }
     }
 }
@@ -217,7 +248,7 @@ enum Window {
 pub struct DrumApp {
     /// What the user is editing.
     model: Model,
-    /// Where the pattern was last saved or opened.
+    /// Which pattern counts as saved and where Save writes.
     save_point: SavePoint,
     /// What can be undone and redone.
     history: History,
@@ -253,6 +284,8 @@ pub struct DrumApp {
     /// Where this session reads, removes and writes its recovery copy, chosen
     /// at startup; `None` when there is nowhere it may write one.
     recovery_path: Option<PathBuf>,
+    /// The local snapshot for an ordinary quit, independent of system recovery.
+    session_path: Option<PathBuf>,
     /// Whether the window is on its way out, in which case a close request is not asked about again.
     window: Window,
     /// The window title last sent, so it is only sent when it changes.
@@ -269,32 +302,20 @@ impl DrumApp {
     /// When there is no sound output the window still works for editing and
     /// exporting, and says why. It keeps looking for one.
     pub fn new(mut host: Box<dyn Host>) -> Self {
-        let model = Model::default();
+        let recovery_path = host.recovery_file();
+        let session_path = recovery_path
+            .as_ref()
+            .map(|path| path.with_file_name("last-session.json"));
+        let (model, save_point) = SavePoint::start(session_path.as_deref());
         let audio = AudioLink::new(host.as_mut(), model.bpm);
-        let mut recovery_path = host.recovery_file();
-        let mut found = recovery_path
-            .as_deref()
-            .map_or(Found::Nothing, recovery::read_or_adopt);
-        // A copy that must stay where it is: this session uses another file.
-        let blocked = found == Found::Blocked;
-        if blocked {
-            recovery_path = recovery_path.map(|path| recovery::session_path(&path));
-            found = recovery_path
-                .as_deref()
-                .map_or(Found::Nothing, recovery::read);
-            if found == Found::Blocked {
-                recovery_path = None;
-            }
-        }
-        let (recovered, kept) = match found {
-            Found::Nothing | Found::Blocked => (None, false),
-            Found::Pattern(model) => (Some(model), false),
-            Found::Kept => (None, true),
-        };
+        let recovery = recovery::prepare(recovery_path);
         let mut app = Self {
-            save_point: SavePoint::Untitled(model.clone()),
+            save_point,
             history: History::new(&model),
-            overview: OverviewCache::new(&model.pattern(), false),
+            overview: OverviewCache::new(
+                &model.pattern(),
+                model.rows.iter().any(|row| row.own_bpm.is_some()),
+            ),
             model,
             host,
             audio,
@@ -307,26 +328,15 @@ impl DrumApp {
             order_changed_while_playing: OrderChange::Settled,
             menu_events: None,
             confirm: None,
-            recovered,
-            recovery_path,
+            recovered: recovery.offer,
+            recovery_path: recovery.path,
+            session_path,
             window: Window::Open,
             title: String::new(),
             export: None,
         };
-        if blocked {
-            let text = if app.recovery_path.is_some() {
-                "A recovery copy that this version cannot read was left in place; \
-                 this session keeps its own copy as recovery-session.json"
-            } else {
-                "Recovery copies that this version cannot read were left in place; \
-                 this session keeps no copy"
-            };
-            app.set_status(Err(text.to_owned()));
-        } else if kept {
-            app.set_status(Err(
-                "A recovery copy that this version cannot read was kept as recovery-kept.json"
-                    .to_owned(),
-            ));
+        if let Some(warning) = recovery.warning {
+            app.set_status(Err(warning.to_owned()));
         }
         app
     }
@@ -334,10 +344,10 @@ impl DrumApp {
     /// Shows the question that is open, if any, and acts on an answer to it:
     /// what to do with changes that are not saved, or with a recovered pattern.
     fn show_questions(&mut self, ctx: &egui::Context) {
-        if let Some(answer) = self
-            .confirm
-            .and_then(|_| ask_about_unsaved(ctx, &self.file_label()))
-        {
+        if let Some(answer) = self.confirm.and_then(|then| {
+            let resume = then == Then::Quit && self.session_path.is_some();
+            ask_about_unsaved(ctx, &self.file_label(), resume)
+        }) {
             self.answer(answer, ctx);
         }
         if self.recovered.is_some()
@@ -664,11 +674,16 @@ impl DrumApp {
         }
     }
 
-    /// Whether there is anything to lose: the pattern is not what was last
-    /// saved or opened. That includes a notation field with text that no save
-    /// can keep, because a save point never holds such text.
+    /// A draft needs a file even if it matches the starter groove. A named
+    /// pattern counts as edited while a notation field has unfinished text.
     fn is_edited(&self) -> bool {
-        self.save_point.differs_from(&self.model)
+        self.save_point.is_edited(&self.model)
+    }
+
+    /// Closing at the recovery offer defers it. The draft behind it already
+    /// has a session copy and must not trigger a second dialog.
+    fn needs_confirmation(&self) -> bool {
+        self.recovered.is_none() && self.is_edited()
     }
 
     /// The name of the current file, or "Untitled".
@@ -705,7 +720,7 @@ impl DrumApp {
     fn ask_first(&mut self, then: Then, ctx: &egui::Context) {
         // A new request replaces a close that was waiting for an export.
         self.window = Window::Open;
-        if self.is_edited() {
+        if self.needs_confirmation() {
             self.confirm = Some(then);
             ctx.request_repaint();
         } else {
@@ -800,7 +815,7 @@ impl DrumApp {
         if !requested || self.window == Window::Closing {
             return;
         }
-        if self.is_edited() {
+        if self.needs_confirmation() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.window = Window::Open;
             self.confirm = Some(Then::Quit);
@@ -857,10 +872,7 @@ impl DrumApp {
     fn open_from(&mut self, path: &Path) {
         match storage::load(path) {
             Ok(model) => {
-                self.save_point = SavePoint::File {
-                    path: path.to_owned(),
-                    holds: model.clone(),
-                };
+                self.save_point = SavePoint::in_file(path.to_owned(), &model);
                 self.history.reset(&model);
                 self.model = model;
                 // A sound file of this pattern replaced since it was read is read again.
@@ -898,10 +910,7 @@ impl DrumApp {
         let result = storage::save(path, &self.model);
         let saved = result.is_ok();
         if saved {
-            self.save_point = SavePoint::File {
-                path: path.to_owned(),
-                holds: self.model.as_saved(),
-            };
+            self.save_point = SavePoint::in_file(path.to_owned(), &self.model);
         }
         self.set_status(match result {
             Ok(()) => Ok(saved_text(path, &self.model.invalid_notation_rows())),
@@ -1458,11 +1467,14 @@ fn forward_text_undo(ctx: &egui::Context, action: MenuAction) -> bool {
 }
 
 /// Draws the question about unsaved changes over the window and returns the answer, once given.
-fn ask_about_unsaved(ctx: &egui::Context, name: &str) -> Option<Answer> {
+fn ask_about_unsaved(ctx: &egui::Context, name: &str, resume: bool) -> Option<Answer> {
     let mut answer = None;
     egui::Modal::new(egui::Id::unique("unsaved changes")).show(ctx, |ui| {
         ui.heading("Unsaved changes");
         ui.label(format!("{name} has changes that are not saved."));
+        if resume {
+            ui.label("If you discard, Syzygy will reopen this draft as Untitled.");
+        }
         ui.horizontal(|ui| {
             for (label, choice) in [
                 ("Save changes", Answer::Save),
@@ -1488,26 +1500,36 @@ impl eframe::App for DrumApp {
         self.show(ui);
     }
 
-    /// Runs when the app ends, however it ends: the window closing, ⌘Q, and
-    /// also Quit from the Dock menu, logging out and shutting down, which end
-    /// the app without the window being asked first. A pattern with unsaved
-    /// changes that the user did not give up (Discard) is then kept in the
-    /// recovery file, to be offered at the next launch.
+    /// An ordinary quit resumes automatically. If the system ends the app
+    /// before the user answers, keep the separate recovery offer instead.
     fn on_exit(&mut self) {
-        // A change the user did not agree to leave behind is kept.
+        // Quitting at the recovery question must leave both copies alone.
+        if self.recovered.is_some() {
+            return;
+        }
         let unanswered = match &self.window {
             Window::Open => true,
             Window::ClosingAfterExport(agreed) => **agreed != self.model,
             Window::Closing => false,
         };
-        // Text that no notation understands is in no copy either, so on its
-        // own it is no reason for one: the copy would hold what is saved.
-        if unanswered
-            && let Some(path) = &self.recovery_path
-            && self.save_point.differs_from(&self.model.as_saved())
+        let edited = self.is_edited();
+        if unanswered && edited {
+            if let Some(path) = &self.recovery_path
+                && self.save_point.needs_recovery(&self.model)
+            {
+                let _ = recovery::write(path, &self.model);
+            }
+            return;
+        }
+
+        // A discarded draft has no Save destination. The unedited starter
+        // pattern needs no copy at all.
+        let file = self.save_point.path().filter(|_| !edited);
+        if (edited || file.is_some())
+            && let Some(path) = &self.session_path
+            && self.save_point.path() != Some(path)
         {
-            // Nothing can be reported while quitting; the pattern is lost as it would have been.
-            let _ = recovery::write(path, &self.model);
+            let _ = storage::session::write(path, &self.model, file);
         }
     }
 }
