@@ -396,17 +396,22 @@ pub struct Model {
 }
 
 impl Default for Model {
-    /// The showcase pattern: four limbs of different lengths on 1/16 notes.
+    /// The groove a first launch shows: four limbs of different lengths on
+    /// 1/16 notes, in the order of drum notation, with the cymbals at the top
+    /// and the kick at the bottom. The ride is a little quieter than the rest.
     fn default() -> Self {
         let rows = [
-            (Instrument::Kick, "X..."),
-            (Instrument::Snare, "....X..."),
-            (Instrument::HiHat, "X.."),
-            (Instrument::RideBell, "X.xx."),
+            (Instrument::Ride, "X.x.x..", 0, 80),
+            (Instrument::HiHat, "X...", 2, StripChoice::MAX_VOLUME),
+            (Instrument::Snare, "....X...", 0, StripChoice::MAX_VOLUME),
+            (Instrument::Kick, "X..", 0, StripChoice::MAX_VOLUME),
         ]
         .into_iter()
-        .filter_map(|(instrument, notation)| {
-            TrackRow::from_notation(instrument, notation, StepChoice::Sixteenth)
+        .filter_map(|(instrument, notation, sound, volume)| {
+            let mut row = TrackRow::from_notation(instrument, notation, StepChoice::Sixteenth)?;
+            row.sound = SoundChoice::Builtin(sound);
+            row.strip = StripChoice::new(volume, EqChoice::default());
+            Some(row)
         })
         .collect();
         Self {
@@ -1077,13 +1082,13 @@ mod tests {
     #[test]
     fn the_playhead_and_the_wake_up_follow_the_delayed_position() -> Result<(), Box<dyn Error>> {
         let model = Model::default();
-        let kick = row(&model, 0)?;
+        let ride = row(&model, 0)?;
         // 100 bpm, sixteenths of 0.25 beat = 150 ms. Rendered 0.30 s in
         // (step 2); with 100 ms latency the listener hears 0.20 s (step 1).
         let rendered = Position::steady(0.5);
-        assert_eq!(playhead_step(rendered.of_track(0), kick), 2);
+        assert_eq!(playhead_step(rendered.of_track(0), ride), 2);
         let heard = rendered.delayed(Duration::from_millis(100), tempo(100), &model.rows);
-        assert_eq!(playhead_step(heard.of_track(0), kick), 1);
+        assert_eq!(playhead_step(heard.of_track(0), ride), 1);
         // The next change is 100 ms away for the delayed position (0.20 s -> 0.30 s),
         // and the same step edge arrives 100 ms later than for the rendered one.
         let wait =
@@ -1106,34 +1111,60 @@ mod tests {
     }
 
     #[test]
-    fn default_is_the_showcase_pattern() {
+    fn the_default_is_the_starter_groove_in_the_order_of_drum_notation() {
         let model = Model::default();
         assert_eq!(model.bpm, tempo(100));
-        assert_eq!(notations(&model), ["X...", "....X...", "X..", "X.xx."]);
+        assert_eq!(model.master, StripChoice::default());
+        // Cymbals at the top, the snare in the middle and the kick at the bottom.
+        let instruments: Vec<_> = model.rows.iter().map(|row| row.instrument).collect();
+        assert_eq!(
+            instruments,
+            [
+                Instrument::Ride,
+                Instrument::HiHat,
+                Instrument::Snare,
+                Instrument::Kick
+            ]
+        );
+        assert_eq!(notations(&model), ["X.x.x..", "X...", "....X...", "X.."]);
+        let sounds: Vec<_> = model.rows.iter().map(TrackRow::sound_label).collect();
+        assert_eq!(sounds, ["Bright", "Open", "Crack", "Deep"]);
+        // The ride is a little quieter than the rest, and no equalizer is set.
+        let volumes: Vec<_> = model.rows.iter().map(|row| row.strip.volume).collect();
+        assert_eq!(volumes, [80, 100, 100, 100]);
+        assert!(model.rows.iter().all(|r| r.strip.eq == EqChoice::default()));
         assert!(model.rows.iter().all(|r| r.step == StepChoice::Sixteenth));
         assert!(model.rows.iter().all(|r| r.notation_error.is_none()));
         assert!(model.rows.iter().all(|r| r.own_bpm.is_none()));
+        assert!(model.rows.iter().all(|r| !r.muted && !r.solo));
     }
 
     #[test]
-    fn default_pattern_realigns_every_thirty_beats() {
-        // lcm(4, 8, 3, 5) = 120 sixteenths = 30 beats.
+    fn the_default_pattern_realigns_every_forty_two_beats() {
+        // lcm(7, 4, 8, 3) = 168 sixteenths = 42 beats.
         let pattern = Model::default().pattern();
-        assert_eq!(pattern.cycle(), Some(Beats::from_integer(30)));
+        assert_eq!(pattern.cycle(), Some(Beats::from_integer(42)));
         assert_eq!(
             realignment_text(&pattern),
-            "Realigns every 30 beats (7½ bars of 4/4)"
+            "Realigns every 42 beats (10½ bars of 4/4)"
         );
+        // It is short enough to have an overview.
+        assert!(OverviewState::of(&Model::default()).reason().is_none());
     }
 
     #[test]
-    fn rows_start_with_the_first_builtin_sound() {
-        let model = Model::default();
-        assert!(
-            model
-                .rows
-                .iter()
-                .all(|row| row.sound == SoundChoice::Builtin(0))
+    fn rows_start_with_the_first_builtin_sound_but_for_the_open_hi_hat() {
+        let mut model = Model::default();
+        // Only the hi-hat of the starter groove is set to another sound, the open one.
+        let sounds: Vec<_> = model.rows.iter().map(|row| row.sound.clone()).collect();
+        assert_eq!(
+            sounds,
+            [
+                SoundChoice::Builtin(0),
+                SoundChoice::Builtin(2),
+                SoundChoice::Builtin(0),
+                SoundChoice::Builtin(0)
+            ]
         );
         let labels: Vec<_> = model
             .rows
@@ -1141,19 +1172,25 @@ mod tests {
             .take(2)
             .map(TrackRow::sound_label)
             .collect();
-        assert_eq!(labels, ["Deep", "Crack"]);
+        assert_eq!(labels, ["Bright", "Open"]);
+        // A track that is added starts with the first sound.
+        model.add_row();
+        assert_eq!(
+            model.rows.get(4).map(|row| &row.sound),
+            Some(&SoundChoice::Builtin(0))
+        );
     }
 
     #[test]
     fn set_sound_changes_one_row() -> Result<(), Box<dyn Error>> {
         let mut model = Model::default();
-        model.set_sound(1, SoundChoice::Builtin(2));
-        assert_eq!(row(&model, 1)?.sound, SoundChoice::Builtin(2));
-        assert_eq!(row(&model, 1)?.sound_label(), "Rim");
+        model.set_sound(2, SoundChoice::Builtin(2));
+        assert_eq!(row(&model, 2)?.sound, SoundChoice::Builtin(2));
+        assert_eq!(row(&model, 2)?.sound_label(), "Rim");
         assert_eq!(row(&model, 0)?.sound, SoundChoice::Builtin(0));
         // Too big a variant is the last one; a missing row is ignored.
-        model.set_sound(1, SoundChoice::Builtin(99));
-        assert_eq!(row(&model, 1)?.sound, SoundChoice::Builtin(VARIANTS - 1));
+        model.set_sound(2, SoundChoice::Builtin(99));
+        assert_eq!(row(&model, 2)?.sound, SoundChoice::Builtin(VARIANTS - 1));
         let before = model.clone();
         model.set_sound(99, SoundChoice::Builtin(1));
         assert_eq!(model, before);
@@ -1276,7 +1313,7 @@ mod tests {
         // Cutting every step is the one edit that would leave nothing: it is ignored.
         let first = model.rows.first_mut().ok_or("no row")?;
         first.edit_steps(Vec::clear);
-        assert_eq!(row(&model, 0)?.notation, "X...");
+        assert_eq!(row(&model, 0)?.notation, "X.x.x..");
         Ok(())
     }
 
@@ -1308,7 +1345,7 @@ mod tests {
                 Step::Stroke
             ]
         );
-        assert_eq!(row(&model, 0)?.notation, "Xx..");
+        assert_eq!(row(&model, 0)?.notation, "Xxx.x..");
         Ok(())
     }
 
@@ -1316,7 +1353,7 @@ mod tests {
     fn clear_step_makes_a_rest() -> Result<(), Box<dyn Error>> {
         let mut model = Model::default();
         model.clear_step(0, 0);
-        assert_eq!(row(&model, 0)?.notation, "....");
+        assert_eq!(row(&model, 0)?.notation, "..x.x..");
         Ok(())
     }
 
@@ -1336,14 +1373,14 @@ mod tests {
     #[test]
     fn set_length_pads_truncates_and_clamps() -> Result<(), Box<dyn Error>> {
         let mut model = Model::default();
-        model.set_length(0, 6);
-        assert_eq!(row(&model, 0)?.notation, "X.....");
-        model.set_length(0, 2);
-        assert_eq!(row(&model, 0)?.notation, "X.");
-        model.set_length(0, 0);
-        assert_eq!(row(&model, 0)?.notation, "X");
-        model.set_length(0, 500);
-        assert_eq!(row(&model, 0)?.cell.len().get(), MAX_CELL_LEN);
+        model.set_length(1, 6);
+        assert_eq!(row(&model, 1)?.notation, "X.....");
+        model.set_length(1, 2);
+        assert_eq!(row(&model, 1)?.notation, "X.");
+        model.set_length(1, 0);
+        assert_eq!(row(&model, 1)?.notation, "X");
+        model.set_length(1, 500);
+        assert_eq!(row(&model, 1)?.cell.len().get(), MAX_CELL_LEN);
         Ok(())
     }
 
@@ -1351,10 +1388,10 @@ mod tests {
     fn set_notation_accepts_valid_text() -> Result<(), Box<dyn Error>> {
         let mut model = Model::default();
         model.set_notation(1, "Xg.x");
-        let snare = row(&model, 1)?;
-        assert_eq!(snare.cell.to_string(), "Xg.x");
-        assert_eq!(snare.notation, "Xg.x");
-        assert_eq!(snare.notation_error, None);
+        let hihat = row(&model, 1)?;
+        assert_eq!(hihat.cell.to_string(), "Xg.x");
+        assert_eq!(hihat.notation, "Xg.x");
+        assert_eq!(hihat.notation_error, None);
         Ok(())
     }
 
@@ -1363,12 +1400,12 @@ mod tests {
         let mut model = Model::default();
         let before = row(&model, 0)?.cell.clone();
         model.set_notation(0, &"X".repeat(MAX_CELL_LEN + 1));
-        let kick = row(&model, 0)?;
-        assert_eq!(kick.cell, before);
+        let ride = row(&model, 0)?;
+        assert_eq!(ride.cell, before);
         // The text is kept whole, so what is shown is what is wrong.
-        assert_eq!(kick.notation, "X".repeat(MAX_CELL_LEN + 1));
+        assert_eq!(ride.notation, "X".repeat(MAX_CELL_LEN + 1));
         assert_eq!(
-            kick.notation_error.as_deref(),
+            ride.notation_error.as_deref(),
             Some("a cell has at most 32 steps")
         );
         // Exactly the limit is fine.
@@ -1387,39 +1424,39 @@ mod tests {
 
         // Characters of more than one byte: the cut is between characters.
         model.set_notation(0, &"é".repeat(100_000));
-        let kick = row(&model, 0)?;
-        assert_eq!(kick.notation, "é".repeat(MAX_DRAFT_LEN));
+        let ride = row(&model, 0)?;
+        assert_eq!(ride.notation, "é".repeat(MAX_DRAFT_LEN));
         assert_eq!(
-            kick.notation_error.as_deref(),
+            ride.notation_error.as_deref(),
             Some("a cell has at most 32 steps")
         );
-        assert_eq!(kick.cell, before);
+        assert_eq!(ride.cell, before);
         Ok(())
     }
 
     #[test]
     fn set_notation_keeps_the_old_cell_on_error() -> Result<(), Box<dyn Error>> {
         let mut model = Model::default();
-        model.set_notation(0, "X.q");
-        let kick = row(&model, 0)?;
-        assert_eq!(kick.cell.to_string(), "X...");
-        assert_eq!(kick.notation, "X.q");
+        model.set_notation(1, "X.q");
+        let hihat = row(&model, 1)?;
+        assert_eq!(hihat.cell.to_string(), "X...");
+        assert_eq!(hihat.notation, "X.q");
         assert_eq!(
-            kick.notation_error.as_deref(),
+            hihat.notation_error.as_deref(),
             Some("unknown step symbol 'q'")
         );
 
-        model.set_notation(0, "");
+        model.set_notation(1, "");
         assert_eq!(
-            row(&model, 0)?.notation_error.as_deref(),
+            row(&model, 1)?.notation_error.as_deref(),
             Some("a cell must have at least one step")
         );
-        assert_eq!(row(&model, 0)?.cell.to_string(), "X...");
+        assert_eq!(row(&model, 1)?.cell.to_string(), "X...");
 
         // A later grid edit repairs the draft.
-        model.cycle_step(0, 1);
-        assert_eq!(row(&model, 0)?.notation, "Xx..");
-        assert_eq!(row(&model, 0)?.notation_error, None);
+        model.cycle_step(1, 1);
+        assert_eq!(row(&model, 1)?.notation, "Xx..");
+        assert_eq!(row(&model, 1)?.notation_error, None);
         Ok(())
     }
 
@@ -1428,10 +1465,10 @@ mod tests {
         let mut model = Model::default();
         model.set_notation(0, "X.q");
         let saved = model.as_saved();
-        let kick = row(&saved, 0)?;
-        assert_eq!(kick.notation, "X...");
-        assert_eq!(kick.notation_error, None);
-        assert_eq!(kick.id, row(&model, 0)?.id);
+        let ride = row(&saved, 0)?;
+        assert_eq!(ride.notation, "X.x.x..");
+        assert_eq!(ride.notation_error, None);
+        assert_eq!(ride.id, row(&model, 0)?.id);
         // Nothing else differs, and the model keeps what was typed.
         assert_eq!(saved.rows.get(1..), model.rows.get(1..));
         assert_eq!(row(&model, 0)?.notation, "X.q");
@@ -1442,8 +1479,8 @@ mod tests {
     fn add_row_picks_unused_instruments_then_stops() -> Result<(), Box<dyn Error>> {
         let mut model = Model::default();
         model.add_row();
-        // Kick, snare, hi-hat and ride bell are taken; the ride is free.
-        assert_eq!(row(&model, 4)?.instrument, Instrument::Ride);
+        // Ride, hi-hat, snare and kick are taken; the ride bell is free.
+        assert_eq!(row(&model, 4)?.instrument, Instrument::RideBell);
         assert_eq!(row(&model, 4)?.notation, "X...");
         assert_eq!(row(&model, 4)?.step, StepChoice::Sixteenth);
         model.add_row();
@@ -1460,10 +1497,7 @@ mod tests {
         let mut model = Model::default();
         model.remove_row(0);
         assert_eq!(model.rows.len(), 3);
-        assert_eq!(
-            notations(&model).first().map(String::as_str),
-            Some("....X...")
-        );
+        assert_eq!(notations(&model).first().map(String::as_str), Some("X..."));
     }
 
     #[test]
@@ -1472,7 +1506,7 @@ mod tests {
         assert_eq!(pattern.tracks.len(), 4);
         assert_eq!(
             pattern.tracks.first().map(|t| t.instrument),
-            Some(Instrument::Kick)
+            Some(Instrument::Ride)
         );
     }
 
@@ -1579,13 +1613,13 @@ mod tests {
     #[test]
     fn playhead_follows_the_position() -> Result<(), Box<dyn Error>> {
         let model = Model::default();
-        let kick = row(&model, 0)?;
+        let hihat = row(&model, 1)?;
         // 1/16 steps: step 0 for the first quarter beat, then 1, 2, 3, then wrap.
-        assert_eq!(playhead_step(0.0, kick), 0);
-        assert_eq!(playhead_step(0.26, kick), 1);
-        assert_eq!(playhead_step(0.99, kick), 3);
-        assert_eq!(playhead_step(1.0, kick), 0);
-        assert_eq!(playhead_step(1.5, kick), 2);
+        assert_eq!(playhead_step(0.0, hihat), 0);
+        assert_eq!(playhead_step(0.26, hihat), 1);
+        assert_eq!(playhead_step(0.99, hihat), 3);
+        assert_eq!(playhead_step(1.0, hihat), 0);
+        assert_eq!(playhead_step(1.5, hihat), 2);
         Ok(())
     }
 
@@ -1653,11 +1687,11 @@ mod tests {
     fn playhead_uses_the_effective_step() -> Result<(), Box<dyn Error>> {
         let mut model = Model::default();
         model.set_own_bpm(0, Some(tempo(200)));
-        let kick = row(&model, 0)?;
+        let ride = row(&model, 0)?;
         // At 200 against 100 a 1/16 step is 1/8 master beat, but the row's own
         // clock counts its own beats: step 1 starts at 0.25 of them.
-        assert_eq!(playhead_step(0.26, kick), 1);
-        assert_eq!(playhead_step(0.13, kick), 0);
+        assert_eq!(playhead_step(0.26, ride), 1);
+        assert_eq!(playhead_step(0.13, ride), 0);
         Ok(())
     }
 
@@ -1683,23 +1717,32 @@ mod tests {
     #[test]
     fn playhead_survives_nonsense() -> Result<(), Box<dyn Error>> {
         let model = Model::default();
-        let ride = row(&model, 3)?;
+        let kick = row(&model, 3)?;
         for position in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -3.2, -0.0] {
-            assert_eq!(playhead_step(position, ride), 0);
+            assert_eq!(playhead_step(position, kick), 0);
         }
-        assert!(playhead_step(1.0e300, ride) < ride.cell.len().get());
-        assert!(playhead_step(f64::MAX, ride) < ride.cell.len().get());
+        assert!(playhead_step(1.0e300, kick) < kick.cell.len().get());
+        assert!(playhead_step(f64::MAX, kick) < kick.cell.len().get());
         Ok(())
     }
 
     #[test]
-    fn every_strip_starts_neutral() {
-        let model = Model::default();
+    fn every_strip_starts_neutral_but_for_the_quieter_ride() {
+        let mut model = Model::default();
         assert!(model.master.is_neutral());
         assert!(model.master.eq.is_flat());
         assert!(model.master.to_settings().is_neutral());
-        assert!(model.rows.iter().all(|row| row.strip.is_neutral()));
-        assert!(model.rows.iter().all(|row| row.strip.volume == 100));
+        assert!(model.rows.iter().all(|row| row.strip.eq.is_flat()));
+        // The ride of the starter groove is a little quieter, the rest are neutral.
+        let volumes: Vec<_> = model.rows.iter().map(|row| row.strip.volume).collect();
+        assert_eq!(volumes, [80, 100, 100, 100]);
+        assert!(model.rows.iter().skip(1).all(|row| row.strip.is_neutral()));
+        // A track that is added starts neutral.
+        model.add_row();
+        assert_eq!(
+            model.rows.get(4).map(|row| row.strip.is_neutral()),
+            Some(true)
+        );
     }
 
     #[test]
@@ -1824,10 +1867,10 @@ mod tests {
         assert!(silent.gain() < f32::EPSILON);
         assert_eq!(silent.eq(), strip.to_settings().eq());
         assert_eq!(row(&model, 1)?.strip, strip);
-        // A heard track plays with exactly its own strip.
+        // A heard track plays with exactly its own strip: the ride's is at 80.
         assert_eq!(
             model.strip_settings(0),
-            Some(StripChoice::default().to_settings())
+            Some(StripChoice::new(80, EqChoice::default()).to_settings())
         );
         model.rows.get_mut(1).ok_or("row missing")?.muted = false;
         assert_eq!(model.strip_settings(1), Some(strip.to_settings()));
@@ -2029,13 +2072,13 @@ mod tests {
         let state = OverviewState::of(&Model::default());
         assert_eq!(
             state.overview().map(Overview::cycle),
-            Some(Beats::from_integer(30))
+            Some(Beats::from_integer(42))
         );
         // It is shown, so there is no reason why it would not be.
         assert_eq!(state.reason(), None);
         assert_eq!(
             state.summary(),
-            "Overview: 30 beats, 4 tracks, limbs meet 44 times"
+            "Overview: 42 beats, 4 tracks, limbs meet 52 times"
         );
     }
 
@@ -2193,7 +2236,7 @@ mod tests {
             })
             .take(4)
             .collect();
-        assert_eq!(labels, ["1 Kick", "2 Snare", "3 Hi-hat", "4 Ride bell"]);
+        assert_eq!(labels, ["1 Ride", "2 Hi-hat", "3 Snare", "4 Kick"]);
         Ok(())
     }
 
@@ -2310,7 +2353,7 @@ mod tests {
             })
             .take(4)
             .collect();
-        assert_eq!(labels, ["1 Snare", "2 Hi-hat", "3 Ride bell", "4 Kick"]);
+        assert_eq!(labels, ["1 Hi-hat", "2 Snare", "3 Kick", "4 Ride"]);
         Ok(())
     }
 

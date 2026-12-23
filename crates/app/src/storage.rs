@@ -579,7 +579,7 @@ mod tests {
         model.move_row(0, 2);
         let text = to_json(&model, Path::new(""))?;
         // The tracks of the file are in the order of the rows.
-        let places: Vec<_> = ["snare", "hi_hat", "kick", "ride_bell"]
+        let places: Vec<_> = ["hi_hat", "snare", "ride", "kick"]
             .iter()
             .map(|name| text.find(&format!("\"instrument\": \"{name}\"")))
             .collect();
@@ -592,10 +592,10 @@ mod tests {
         assert_eq!(
             instruments,
             [
-                Instrument::Snare,
                 Instrument::HiHat,
-                Instrument::Kick,
-                Instrument::RideBell
+                Instrument::Snare,
+                Instrument::Ride,
+                Instrument::Kick
             ]
         );
         Ok(())

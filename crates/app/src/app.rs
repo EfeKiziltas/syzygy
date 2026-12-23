@@ -1618,24 +1618,31 @@ mod tests {
     }
 
     #[test]
+    fn a_first_launch_shows_the_starter_groove_with_nothing_to_save() {
+        let first_launch = DrumApp::new(Box::new(FakeHost(fake::host([]))));
+        assert_eq!(first_launch.model, Model::default());
+        assert!(!first_launch.is_edited());
+    }
+
+    #[test]
     fn shows_the_default_rows() {
         let harness = harness();
         // One step of each default row.
         harness.get_by_label("Track 1 step 1: accent");
-        harness.get_by_label("Track 2 step 5: accent");
-        harness.get_by_label("Track 3 step 3: rest");
-        harness.get_by_label("Track 4 step 5: rest");
-        harness.get_by_label("Realigns every 30 beats (7½ bars of 4/4)");
+        harness.get_by_label("Track 2 step 1: accent");
+        harness.get_by_label("Track 3 step 5: accent");
+        harness.get_by_label("Track 4 step 3: rest");
+        harness.get_by_label("Realigns every 42 beats (10½ bars of 4/4)");
     }
 
     #[test]
     fn clicking_a_step_changes_the_model() -> Result<(), Box<dyn Error>> {
         let mut harness = harness();
-        harness.get_by_label("Track 1 step 3: rest").click();
+        harness.get_by_label("Track 2 step 3: rest").click();
         harness.run();
-        let kick = harness.state().model.rows.first().ok_or("no kick row")?;
-        assert_eq!(kick.notation, "X.x.");
-        harness.get_by_label("Track 1 step 3: stroke");
+        let hi_hat = harness.state().model.rows.get(1).ok_or("no hi-hat row")?;
+        assert_eq!(hi_hat.notation, "X.x.");
+        harness.get_by_label("Track 2 step 3: stroke");
         Ok(())
     }
 
@@ -1643,11 +1650,11 @@ mod tests {
     fn right_clicking_a_step_clears_it() -> Result<(), Box<dyn Error>> {
         let mut harness = harness();
         harness
-            .get_by_label("Track 1 step 1: accent")
+            .get_by_label("Track 2 step 1: accent")
             .click_secondary();
         harness.run();
-        let kick = harness.state().model.rows.first().ok_or("no kick row")?;
-        assert_eq!(kick.notation, "....");
+        let hi_hat = harness.state().model.rows.get(1).ok_or("no hi-hat row")?;
+        assert_eq!(hi_hat.notation, "....");
         Ok(())
     }
 
@@ -1656,8 +1663,8 @@ mod tests {
         let mut harness = harness();
         harness.get_by_label("Track 1 own tempo").click();
         harness.run();
-        let kick = harness.state().model.rows.first().ok_or("no kick row")?;
-        assert_eq!(kick.own_bpm, Some(tempo(100)));
+        let ride = harness.state().model.rows.first().ok_or("no ride row")?;
+        assert_eq!(ride.own_bpm, Some(tempo(100)));
         harness.get_by_label("Track 1 own tempo BPM");
         Ok(())
     }
@@ -1677,10 +1684,10 @@ mod tests {
         output.borrow_mut().calls.clear();
         harness.get_by_label("Track 1 sound").click();
         harness.run();
-        harness.get_by_label("Punchy").click();
+        harness.get_by_label("Dark").click();
         harness.run();
-        let kick = harness.state().model.rows.first().ok_or("no kick row")?;
-        assert_eq!(kick.sound, SoundChoice::Builtin(1));
+        let ride = harness.state().model.rows.first().ok_or("no ride row")?;
+        assert_eq!(ride.sound, SoundChoice::Builtin(1));
         assert!(
             matches!(calls(&output).as_slice(), [Call::Arrangement(_)]),
             "the new sound is sent"
@@ -1836,7 +1843,7 @@ mod tests {
         let (mut app, host) = quiet_with_host();
         export(&mut app, &host, MenuAction::ExportMidi, &path);
         assert!(std::fs::read(&path)?.starts_with(b"MThd"));
-        assert_eq!(status_text(&app)?, "Exported 30 beats to groove.mid");
+        assert_eq!(status_text(&app)?, "Exported 42 beats to groove.mid");
         Ok(())
     }
 
@@ -1847,7 +1854,7 @@ mod tests {
         let (mut app, host) = quiet_with_host();
         export(&mut app, &host, MenuAction::ExportWav, &path);
         assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
-        assert_eq!(status_text(&app)?, "Exported 30 beats to groove.wav");
+        assert_eq!(status_text(&app)?, "Exported 42 beats to groove.wav");
         Ok(())
     }
 
@@ -1878,7 +1885,8 @@ mod tests {
         assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
         app.model.rows.first_mut().ok_or("no row")?.strip.reset_eq();
         app.model.rows.first_mut().ok_or("no row")?.strip.eq.low = 12;
-        app.model.rows.first_mut().ok_or("no row")?.strip.volume = 100;
+        // Back at the volume the ride starts with, so only its equalizer differs.
+        app.model.rows.first_mut().ok_or("no row")?.strip.volume = 80;
         wav(&mut app, &boosted);
         assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
         Ok(())
@@ -1913,9 +1921,9 @@ mod tests {
         assert!(text.contains(r#"width="1000""#));
         // The title is the name of the file the pattern is in, which is none yet.
         assert!(text.contains("<title>Untitled</title>"));
-        assert!(text.contains("<desc>100 bpm, realigns every 30 beats</desc>"));
+        assert!(text.contains("<desc>100 bpm, realigns every 42 beats</desc>"));
         // The four tracks are named by number and instrument.
-        assert!(text.contains(">4 Ride bell</text>"));
+        assert!(text.contains(">4 Kick</text>"));
         assert_eq!(status_text(&app)?, "Exported overview.svg");
         assert_eq!(app.shown().map(|s| s.is_error), Some(false));
         assert_eq!(host.borrow().asked, vec![FileRequest::ExportOverview]);
@@ -1983,7 +1991,7 @@ mod tests {
         // And the lane labels start below the subtitle, which ends at y = 54.
         let first_label = text
             .lines()
-            .find(|line| line.contains(">1 Kick</text>"))
+            .find(|line| line.contains(">1 Ride</text>"))
             .ok_or("no label")?;
         let y: f32 = first_label
             .split(r#" y=""#)
@@ -2399,7 +2407,7 @@ mod tests {
         app.set_custom_sound(0, directory.path().join("gone.wav"));
         let arrangement = app.build_arrangement(EXPORT_SAMPLE_RATE, false);
         // Playback still works, with the instrument's first built-in sound.
-        let expected = app.library.builtin(Instrument::Kick, 0, EXPORT_SAMPLE_RATE);
+        let expected = app.library.builtin(Instrument::Ride, 0, EXPORT_SAMPLE_RATE);
         assert!(Arc::ptr_eq(
             arrangement.sound(0).ok_or("no sound")?,
             &expected
@@ -2430,7 +2438,7 @@ mod tests {
             .ok_or("no arrangement was sent")?;
         assert_eq!(sent.last(), Some(&Call::Play));
         let rate = output.borrow().sample_rate;
-        let stand_in = app.library.builtin(Instrument::Kick, 0, rate);
+        let stand_in = app.library.builtin(Instrument::Ride, 0, rate);
         assert!(!Arc::ptr_eq(
             arrangement.sound(0).ok_or("no sound")?,
             &stand_in
@@ -2697,7 +2705,7 @@ mod tests {
     /// Whether a command is the one that carries a certain change.
     type IsThe = fn(&Call) -> bool;
 
-    fn mute_the_kick(app: &mut DrumApp) {
+    fn mute_the_first_track(app: &mut DrumApp) {
         for row in app.model.rows.iter_mut().take(1) {
             row.muted = true;
         }
@@ -2724,7 +2732,9 @@ mod tests {
     #[test]
     fn play_waits_for_any_change_that_the_audio_thread_did_not_take() {
         let changes: [(Change, IsThe); 4] = [
-            (mute_the_kick, |call| matches!(call, Call::TrackStrip(0, _))),
+            (mute_the_first_track, |call| {
+                matches!(call, Call::TrackStrip(0, _))
+            }),
             (slow_down, |call| *call == Call::Tempo(73)),
             (turn_the_master_down, |call| matches!(call, Call::Master(_))),
             (add_a_track, |call| call.arrangement().is_some()),
@@ -2771,7 +2781,7 @@ mod tests {
         let (mut app, output, host) = with_sound();
         app.send_changes();
         output.borrow_mut().calls.clear();
-        mute_the_kick(&mut app);
+        mute_the_first_track(&mut app);
         output.borrow_mut().queue = Queue::Full(1);
         app.toggle_play();
 
@@ -3132,29 +3142,29 @@ mod tests {
     fn a_wav_export_needs_no_file_for_a_track_that_is_not_heard() -> Result<(), Box<dyn Error>> {
         let silencers: [Change; 2] = [
             |app| {
-                for snare in app.model.rows.iter_mut().skip(1).take(1) {
-                    snare.solo = true;
+                for second in app.model.rows.iter_mut().skip(1).take(1) {
+                    second.solo = true;
                 }
             },
             |app| {
-                for kick in app.model.rows.iter_mut().take(1) {
-                    kick.muted = true;
+                for first in app.model.rows.iter_mut().take(1) {
+                    first.muted = true;
                 }
             },
         ];
-        for silence_the_kick in silencers {
+        for silence_the_first in silencers {
             let directory = tempfile::tempdir()?;
             let missing = directory.path().join("gone.wav");
             let exported = directory.path().join("loop.wav");
             let control = directory.path().join("control.wav");
-            // A kick of five steps against a snare of four: without the kick
-            // the pattern would be shorter.
+            // A first track of five steps against a second of four: without
+            // the first the pattern would be shorter.
             let groove = || {
                 let (mut app, host) = quiet_with_host();
                 app.model.rows.truncate(2);
                 app.model.set_notation(0, "X....");
                 app.model.set_notation(1, "..X.");
-                silence_the_kick(&mut app);
+                silence_the_first(&mut app);
                 (app, host)
             };
             let (mut with_builtin, host) = groove();
@@ -3224,7 +3234,7 @@ mod tests {
         app.set_custom_sound(0, sound);
         export(&mut app, &host, MenuAction::ExportWav, &path);
         assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
-        assert_eq!(status_text(&app)?, "Exported 30 beats to groove.wav");
+        assert_eq!(status_text(&app)?, "Exported 42 beats to groove.wav");
         Ok(())
     }
 
@@ -3354,14 +3364,14 @@ mod tests {
             let start = (at / length).floor() * length;
             start * 100.0 / 60.0
         };
-        let kick = app.model.rows.first().ok_or("no kick")?;
+        let ride = app.model.rows.first().ok_or("no ride")?;
         let (mut now, mut frames, mut moves) = (0.0_f64, 0_u32, 0_u32);
         let mut shown = None;
         while now < seconds {
             frames += 1;
             let rendered = Position::steady(published(now));
             let heard = rendered.delayed(latency, app.model.bpm, &app.model.rows);
-            let step = syzygy::model::playhead_step(heard.of_track(0), kick);
+            let step = syzygy::model::playhead_step(heard.of_track(0), ride);
             if shown != Some(step) {
                 moves += u32::from(shown.is_some());
                 shown = Some(step);
@@ -3446,10 +3456,10 @@ mod tests {
         let arrangements: Vec<&Arrangement> = sent.iter().filter_map(Call::arrangement).collect();
         assert_eq!(arrangements.len(), 1);
         let arrangement = arrangements.first().ok_or("no arrangement")?;
-        let kick = arrangement.sound(0).ok_or("no sound")?;
+        let ride = arrangement.sound(0).ok_or("no sound")?;
         assert_eq!(
-            kick.len(),
-            syzygy_audio::synthesise(Instrument::Kick, 0, 44_100).len()
+            ride.len(),
+            syzygy_audio::synthesise(Instrument::Ride, 0, 44_100).len()
         );
 
         harness.step();
@@ -3473,7 +3483,7 @@ mod tests {
         output.borrow_mut().calls.clear();
 
         // A pattern change sends the pattern, built for the new tempo.
-        harness.get_by_label("Track 1 step 3: rest").click();
+        harness.get_by_label("Track 2 step 3: rest").click();
         harness.step();
         harness.step();
         let sent = calls(&output);
@@ -3536,7 +3546,8 @@ mod tests {
             .set_value_accesskit(-4.0);
         harness.step();
         harness.step();
-        let shaped = StripSettings::new(1.0, EqSettings::new(0.0, 0.0, -4.0));
+        // The ride starts at volume 80, and the gain is the square of that.
+        let shaped = StripSettings::new(0.8 * 0.8, EqSettings::new(0.0, 0.0, -4.0));
         assert_eq!(calls(&output), vec![Call::TrackStrip(0, shaped)]);
     }
 
@@ -3563,7 +3574,11 @@ mod tests {
             .and_then(Call::arrangement)
             .ok_or("no arrangement")?;
         assert_eq!(arrangement.strip(2), expected);
-        assert_eq!(arrangement.strip(0), StripSettings::NEUTRAL);
+        // The ride keeps its volume of 80, and the gain is the square of that.
+        assert_eq!(
+            arrangement.strip(0),
+            StripSettings::new(0.8 * 0.8, EqSettings::FLAT)
+        );
         // The arrangement made the separate strip command unnecessary.
         assert!(
             sent.iter()
@@ -3985,7 +4000,7 @@ mod tests {
         assert_eq!(app.model.rows[0].notation, "Xx?");
         assert!(app.is_edited());
         assert_eq!(status_text(&app)?, status);
-        assert_eq!(storage::load(&path)?.rows[0].notation, "X...");
+        assert_eq!(storage::load(&path)?.rows[0].notation, "X.x.x..");
         Ok(())
     }
 
@@ -4387,7 +4402,7 @@ mod tests {
                 .rows
                 .get(1)
                 .map(|row| row.sound.clone()),
-            Some(SoundChoice::Builtin(0))
+            Some(SoundChoice::Builtin(2))
         );
 
         // Then a file: the track plays it, and the new sounds are sent.
@@ -4614,9 +4629,9 @@ mod tests {
         for rate in [44_100, EXPORT_SAMPLE_RATE] {
             let (arrangement, problems) = app.resolve_arrangement(rate, Which::EveryTrack);
             assert_eq!(problems, Vec::new());
-            let fallback = app.library.builtin(Instrument::Kick, 0, rate);
-            let kick = arrangement.sound(0).ok_or("no sound")?;
-            assert!(!Arc::ptr_eq(kick, &fallback));
+            let fallback = app.library.builtin(Instrument::Ride, 0, rate);
+            let ride = arrangement.sound(0).ok_or("no sound")?;
+            assert!(!Arc::ptr_eq(ride, &fallback));
         }
         Ok(())
     }
@@ -4905,7 +4920,7 @@ mod tests {
         harness.get_by_label("Save").click();
         harness.run();
         assert_eq!(host.borrow().asked, vec![FileRequest::SavePattern]);
-        assert!(std::fs::read_to_string(&path)?.contains("Xx.."));
+        assert!(std::fs::read_to_string(&path)?.contains("Xxx.x.."));
         assert!(!harness.state().is_edited());
 
         // Save as asks again, and moves the current file.
@@ -4995,7 +5010,7 @@ mod tests {
         harness.get_by_label("Save changes").click();
         harness.run();
         // The edit went to the current file, then the dialog asked for the file to open.
-        assert!(std::fs::read_to_string(&path)?.contains("Xx.."));
+        assert!(std::fs::read_to_string(&path)?.contains("Xxx.x.."));
         assert_eq!(host.borrow().asked, vec![FileRequest::OpenPattern]);
         harness.get_by_label("Opened other.json");
         Ok(())
@@ -5179,7 +5194,7 @@ mod tests {
         // The other thread finishes; the next frame shows the result.
         fake::run_jobs(&host);
         harness.run();
-        harness.get_by_label("Exported 30 beats to beat.wav");
+        harness.get_by_label("Exported 42 beats to beat.wav");
         assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
         assert!(
             !harness
@@ -5323,7 +5338,7 @@ mod tests {
         harness.run();
         harness.get_by_label("Track 2 equalizer low");
 
-        // The kick goes: the snare is track 1 now, with its equalizer still open.
+        // The ride goes: the hi-hat is track 1 now, with its equalizer still open.
         harness.get_by_label("Remove track 1").click();
         harness.run();
         harness.run();

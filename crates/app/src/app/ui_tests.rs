@@ -192,7 +192,7 @@ fn every_track_has_a_volume_slider() -> TestResult {
     // Only that track, and only its strip, is sent.
     let strip = harness.state().model.strip_settings(1).ok_or("no strip")?;
     assert_eq!(output.borrow().calls, vec![Call::TrackStrip(1, strip)]);
-    assert_eq!(row(&harness, 0)?.strip.volume, 100);
+    assert_eq!(row(&harness, 0)?.strip.volume, 80);
     Ok(())
 }
 
@@ -308,7 +308,7 @@ fn a_custom_sound_is_listed_as_chosen_and_can_be_replaced() -> TestResult {
     harness.run();
     // The file is shown in the list, and clicking it changes nothing.
     assert!(harness.get_all_by_label("snap.wav").count() >= 1);
-    harness.get_by_label("Punchy").click();
+    harness.get_by_label("Dark").click();
     harness.run();
     assert_eq!(row(&harness, 0)?.sound, SoundChoice::Builtin(1));
     Ok(())
@@ -325,12 +325,12 @@ fn the_length_buttons_resize_the_cell_and_stop_at_both_limits() {
             .first()
             .map(|row| row.cell.len().get())
     };
-    assert_eq!(steps(&harness), Some(4));
+    assert_eq!(steps(&harness), Some(7));
     harness
         .get_by_label("Track 1 longer cell")
         .click_accesskit();
     harness.run();
-    assert_eq!(steps(&harness), Some(5));
+    assert_eq!(steps(&harness), Some(8));
     harness
         .get_by_label("Track 1 shorter cell")
         .click_accesskit();
@@ -338,7 +338,7 @@ fn the_length_buttons_resize_the_cell_and_stop_at_both_limits() {
         .get_by_label("Track 1 shorter cell")
         .click_accesskit();
     harness.run();
-    assert_eq!(steps(&harness), Some(3));
+    assert_eq!(steps(&harness), Some(6));
 
     // At one step the minus does nothing; at the longest cell the plus does nothing.
     harness.state_mut().model.set_length(0, 1);
@@ -645,20 +645,20 @@ fn beat_xs(harness: &Harness<'static, DrumApp>) -> Vec<f32> {
 fn the_overview_says_in_words_what_it_shows() {
     let mut harness = dark();
     harness.run();
-    harness.get_by_label("Overview: 30 beats, 4 tracks, limbs meet 44 times");
+    harness.get_by_label("Overview: 42 beats, 4 tracks, limbs meet 52 times");
 }
 
 #[test]
 fn the_overview_draws_every_meeting_once_and_follows_the_pattern() -> TestResult {
     let mut harness = tall(quiet());
-    assert_eq!(meeting_marks(&harness).len(), 44);
+    assert_eq!(meeting_marks(&harness).len(), 52);
     // Editing a track changes the picture, in the frame after the edit and with no further input.
     harness.get_by_label("Track 3 step 2: rest").click();
     harness.run();
     let state = OverviewState::of(&harness.state().model);
     assert_eq!(*harness.state().overview.state(), state);
     let meetings = state.overview().ok_or("no overview")?.meetings().len();
-    assert_ne!(meetings, 44);
+    assert_ne!(meetings, 52);
     assert_eq!(meeting_marks(&harness).len(), meetings);
     harness.get_by_label(&state.summary());
     Ok(())
@@ -667,12 +667,12 @@ fn the_overview_draws_every_meeting_once_and_follows_the_pattern() -> TestResult
 #[test]
 fn a_meeting_is_drawn_at_the_start_and_the_cycle_ends_the_last_line() -> TestResult {
     let harness = tall(quiet());
-    // 30 beats over two lines: one cycle-end mark, in the accent colour and twice as thick as a beat line.
+    // 42 beats over three lines: one cycle-end mark, in the accent colour and twice as thick as a beat line.
     let ends = lines_of(&harness, 2.0, theme::palette(egui::Theme::Dark).accent);
     assert_eq!(ends.len(), 1);
-    // Beat lines are painted for each of the 30 beats.
+    // Beat lines are painted for each of the 42 beats.
     let beats = beat_xs(&harness);
-    assert_eq!(beats.len(), 30);
+    assert_eq!(beats.len(), 42);
     // The first meeting is at the start of a line, the same x as the first beat
     // line (its band reaches 3 units to the left of the boxes).
     let first = meeting_marks(&harness)
@@ -762,12 +762,12 @@ fn a_track_that_is_not_heard_is_drawn_dimmed_in_the_overview() -> TestResult {
     let heard = tall(quiet());
     assert_eq!(dimmed(&heard), 0);
     let mut app = quiet();
-    app.model.rows.first_mut().ok_or("no row")?.muted = true;
+    app.model.rows.last_mut().ok_or("no row")?.muted = true;
     let muted = tall(app);
     // Every accent of the kick lane (one in each pass of its cell) is dimmed.
-    assert_eq!(dimmed(&muted), 30);
+    assert_eq!(dimmed(&muted), 56);
     // The meetings are still drawn: they belong to the pattern, not to what is heard.
-    assert_eq!(meeting_marks(&muted).len(), 44);
+    assert_eq!(meeting_marks(&muted).len(), 52);
     Ok(())
 }
 
@@ -810,8 +810,8 @@ fn with_no_track_the_overview_asks_for_one() {
 #[test]
 fn the_overview_can_be_folded_away_and_stays_folded_through_edits() {
     let mut harness = tall(quiet());
-    assert_eq!(meeting_marks(&harness).len(), 44);
-    harness.get_by_label_contains("Overview: 30 beats").click();
+    assert_eq!(meeting_marks(&harness).len(), 52);
+    harness.get_by_label_contains("Overview: 42 beats").click();
     harness.run();
     assert_eq!(meeting_marks(&harness).len(), 0);
     // An edit changes the words of the heading, but not whether it is open.
@@ -858,14 +858,14 @@ fn undoing_draws_the_overview_of_the_pattern_it_went_back_to() -> TestResult {
     let mut harness = tall(app);
     harness.get_by_label("Track 3 step 2: rest").click();
     harness.run();
-    assert_ne!(meeting_marks(&harness).len(), 44);
+    assert_ne!(meeting_marks(&harness).len(), 52);
     sender.send(MenuAction::Undo)?;
     harness.step();
     // The overview of this frame was drawn before the undo took the edit
     // back, so another frame is asked for, and that one has the old meetings.
     assert_eq!(repaint_delay(&harness), Some(std::time::Duration::ZERO));
     harness.run();
-    assert_eq!(meeting_marks(&harness).len(), 44);
+    assert_eq!(meeting_marks(&harness).len(), 52);
     harness.step();
     assert_eq!(repaint_delay(&harness), Some(std::time::Duration::MAX));
     Ok(())
@@ -910,15 +910,15 @@ fn every_lane_is_painted_in_the_colour_of_its_own_instrument() -> TestResult {
 fn the_lanes_are_named_and_the_beats_counted_in_the_picture() {
     let harness = tall(quiet());
     let words = texts(&harness);
-    // 30 beats on two lines: each lane's name is at the left of both.
-    for name in ["1 Kick", "2 Snare", "3 Hi-hat", "4 Ride bell"] {
+    // 42 beats on three lines: each lane's name is at the left of each.
+    for name in ["1 Ride", "2 Hi-hat", "3 Snare", "4 Kick"] {
         assert_eq!(
             words.iter().filter(|word| *word == name).count(),
-            2,
+            3,
             "{name}"
         );
     }
-    for beat in ["1", "30"] {
+    for beat in ["1", "42"] {
         assert!(words.iter().any(|word| word == beat), "beat {beat}");
     }
 }

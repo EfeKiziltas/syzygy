@@ -128,8 +128,8 @@ fn frames(seconds: f64) -> usize {
     frames
 }
 
-/// One kick track on 1/16 notes at 100 bpm.
-fn one_kick() -> Model {
+/// One ride track on 1/16 notes at 100 bpm.
+fn one_ride() -> Model {
     let mut model = Model::default();
     model.rows.truncate(1);
     model
@@ -144,7 +144,7 @@ fn assert_close(actual: f64, expected: f64) {
 
 #[test]
 fn unticking_own_tempo_that_equals_the_master_hands_the_track_back_to_the_master() -> TestResult {
-    let mut rig = Rig::new(one_kick())?;
+    let mut rig = Rig::new(one_ride())?;
     rig.click("Play");
     // Ticking the box gives the track the master tempo as its own: the pattern
     // does not change at all, but the track now keeps its own clock.
@@ -169,7 +169,7 @@ fn unticking_own_tempo_that_equals_the_master_hands_the_track_back_to_the_master
 
 #[test]
 fn unticking_own_tempo_that_differs_from_the_master_also_follows_the_master() -> TestResult {
-    let mut rig = Rig::new(one_kick())?;
+    let mut rig = Rig::new(one_ride())?;
     rig.click("Play");
     rig.click("Track 1 own tempo");
     rig.set("Track 1 own tempo BPM", 60.0);
@@ -186,7 +186,7 @@ fn unticking_own_tempo_that_differs_from_the_master_also_follows_the_master() ->
 
 #[test]
 fn ticking_own_tempo_without_a_change_of_the_pattern_reaches_the_audio() -> TestResult {
-    let mut rig = Rig::new(one_kick())?;
+    let mut rig = Rig::new(one_ride())?;
     let before = rig.output.borrow().calls.len();
     rig.click("Track 1 own tempo");
     let calls = rig.output.borrow().calls.clone();
@@ -424,7 +424,7 @@ fn moving_a_track_while_playing_changes_nothing_that_is_heard_and_keeps_every_cl
     moved.run();
     moved.harness.key_press(egui::Key::ArrowDown);
     moved.run();
-    assert_eq!(row(&moved.harness, 0)?.instrument, Instrument::Snare);
+    assert_eq!(row(&moved.harness, 0)?.instrument, Instrument::HiHat);
     // Every clock went with its track.
     for (slot, was) in [1, 0, 2, 3].into_iter().enumerate() {
         let now = moved.sequencer.track_position_beats_f64(slot);

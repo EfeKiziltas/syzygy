@@ -167,9 +167,9 @@ fn snapshot_of_the_light_ui() {
     snapshot_of(silent(), egui::Theme::Light, size, "default_ui_light");
 }
 
-/// Renders the window as it looks while playing, with the playhead part-way
-/// through the pattern. There is no sound output: the drawing code is
-/// simply handed a made-up position.
+/// Renders the window as it looks while playing the starter groove, with the
+/// playhead part-way through the pattern. There is no sound output: the
+/// drawing code is simply handed a made-up position.
 fn snapshot_playing(theme: egui::Theme, size: egui::Vec2, name: &str) {
     let model = Model::default();
     let overview = OverviewCache::of(&model);
@@ -227,7 +227,7 @@ fn snapshot_while_playing_light() {
 #[test]
 #[ignore = "needs a GPU"]
 fn snapshot_of_the_whole_window_while_playing() {
-    snapshot_playing(egui::Theme::Dark, egui::vec2(1000.0, 1080.0), "readme_ui");
+    snapshot_playing(egui::Theme::Dark, egui::vec2(1000.0, 1210.0), "readme_ui");
 }
 
 /// A track with its equalizer section open, in the dark theme; see
@@ -305,14 +305,15 @@ fn snapshot_of_the_overview_of(app: DrumApp, name: &str) {
     snapshot_of(app, egui::Theme::Dark, egui::vec2(1000.0, 960.0), name);
 }
 
-/// Three limbs of 4, 3 and 5 sixteenths: where they hit together, in the
-/// overview.
+/// Three limbs of 5, 3 and 4 sixteenths, the hi-hat, the snare and the kick:
+/// where they hit together, in the overview.
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]
 fn snapshot_of_the_overview_of_four_three_and_five() {
     let mut app = silent();
-    app.model.remove_row(3);
-    for (row, notation) in ["X...", "X..", "X.xx."].into_iter().enumerate() {
+    // Without the ride, which is the first row of the starter groove.
+    app.model.remove_row(0);
+    for (row, notation) in ["X.xx.", "X..", "X..."].into_iter().enumerate() {
         app.model.set_notation(row, notation);
     }
     snapshot_of_the_overview_of(app, "overview_four_three_five");
@@ -323,15 +324,16 @@ fn snapshot_of_the_overview_of_four_three_and_five() {
 #[ignore = "needs a GPU and its pixels differ between machines"]
 fn snapshot_of_the_overview_of_sixteenths_against_triplets() {
     let mut app = silent();
-    app.model.remove_row(3);
-    for (row, notation) in ["X.xx", "X.x", "Xg.x."].into_iter().enumerate() {
+    // Without the ride: the hi-hat in eighths, the snare in triplets and the kick in sixteenths.
+    app.model.remove_row(0);
+    for (row, notation) in ["Xg.x.", "X.x", "X.xx"].into_iter().enumerate() {
         app.model.set_notation(row, notation);
+    }
+    if let Some(row) = app.model.rows.first_mut() {
+        row.step = StepChoice::Eighth;
     }
     if let Some(row) = app.model.rows.get_mut(1) {
         row.step = StepChoice::EighthTriplet;
-    }
-    if let Some(row) = app.model.rows.get_mut(2) {
-        row.step = StepChoice::Eighth;
     }
     snapshot_of_the_overview_of(app, "overview_mixed_steps");
 }

@@ -90,16 +90,16 @@ fn the_undo_and_redo_buttons_follow_what_there_is_to_undo_and_redo() -> TestResu
     assert!(is_off(&harness, "Undo"));
     assert!(is_off(&harness, "Redo"));
 
-    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.get_by_label("Track 1 step 2: rest").click();
     harness.run();
-    assert_eq!(notation(&harness)?, "X.x.");
+    assert_eq!(notation(&harness)?, "Xxx.x..");
     assert!(harness.state().is_edited());
     assert!(!is_off(&harness, "Undo"));
     assert!(is_off(&harness, "Redo"));
 
     harness.get_by_label("Undo").click();
     harness.run();
-    assert_eq!(notation(&harness)?, "X...");
+    assert_eq!(notation(&harness)?, "X.x.x..");
     // Back at the saved pattern, so nothing is edited.
     assert!(!harness.state().is_edited());
     assert!(is_off(&harness, "Undo"));
@@ -107,7 +107,7 @@ fn the_undo_and_redo_buttons_follow_what_there_is_to_undo_and_redo() -> TestResu
 
     harness.get_by_label("Redo").click();
     harness.run();
-    assert_eq!(notation(&harness)?, "X.x.");
+    assert_eq!(notation(&harness)?, "Xxx.x..");
     assert!(harness.state().is_edited());
     Ok(())
 }
@@ -120,18 +120,18 @@ fn the_edit_menu_undoes_and_redoes_and_does_nothing_when_there_is_nothing() -> T
     harness.run();
     assert!(!harness.state().is_edited());
 
-    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.get_by_label("Track 1 step 2: rest").click();
     harness.run();
     menu.send(MenuAction::Undo)?;
     harness.run();
-    assert_eq!(notation(&harness)?, "X...");
+    assert_eq!(notation(&harness)?, "X.x.x..");
     menu.send(MenuAction::Redo)?;
     harness.run();
-    assert_eq!(notation(&harness)?, "X.x.");
+    assert_eq!(notation(&harness)?, "Xxx.x..");
     // Nothing left to redo.
     menu.send(MenuAction::Redo)?;
     harness.run();
-    assert_eq!(notation(&harness)?, "X.x.");
+    assert_eq!(notation(&harness)?, "Xxx.x..");
     Ok(())
 }
 
@@ -139,17 +139,17 @@ fn the_edit_menu_undoes_and_redoes_and_does_nothing_when_there_is_nothing() -> T
 fn the_keyboard_undoes_and_redoes_when_no_text_field_has_it() -> TestResult {
     let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
     harness.run();
-    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.get_by_label("Track 1 step 2: rest").click();
     harness.run();
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run();
-    assert_eq!(notation(&harness)?, "X...");
+    assert_eq!(notation(&harness)?, "X.x.x..");
     harness.key_press_modifiers(
         egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
         egui::Key::Z,
     );
     harness.run();
-    assert_eq!(notation(&harness)?, "X.x.");
+    assert_eq!(notation(&harness)?, "Xxx.x..");
     Ok(())
 }
 
@@ -215,14 +215,14 @@ fn typing_is_one_step_until_the_field_is_left_or_a_pause() -> TestResult {
     harness.key_press(egui::Key::Enter);
     harness.run();
     let typed = notation(&harness)?;
-    assert_eq!(typed.len(), 8);
+    assert_eq!(typed.len(), 11);
 
     menu.send(MenuAction::Undo)?;
     harness.run();
-    assert_eq!(notation(&harness)?.len(), 6);
+    assert_eq!(notation(&harness)?.len(), 9);
     menu.send(MenuAction::Undo)?;
     harness.run();
-    assert_eq!(notation(&harness)?, "X...");
+    assert_eq!(notation(&harness)?, "X.x.x..");
     assert!(!harness.state().history.can_undo());
     Ok(())
 }
@@ -260,12 +260,12 @@ fn undo_from_the_menu_goes_to_the_text_field_that_has_the_keyboard() -> TestResu
     harness.get_by_label("Track 1 notation").type_text("xx");
     harness.run();
     let typed = notation(&harness)?;
-    assert_eq!(typed.len(), 6);
+    assert_eq!(typed.len(), 9);
 
     // The field undoes its own typing; the pattern's history is left alone.
     menu.send(MenuAction::Undo)?;
     harness.run();
-    assert_eq!(notation(&harness)?, "X...");
+    assert_eq!(notation(&harness)?, "X.x.x..");
     assert!(!harness.state().history.can_undo());
     assert!(!harness.state().is_edited());
 
@@ -293,14 +293,14 @@ fn other_menu_choices_still_work_while_a_text_field_has_the_keyboard() -> TestRe
 #[test]
 fn undo_waits_while_the_question_about_unsaved_changes_is_open() -> TestResult {
     let (mut harness, menu) = with_menu(quiet());
-    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.get_by_label("Track 1 step 2: rest").click();
     harness.run();
     harness.get_by_label("Open…").click();
     harness.run();
     harness.get_by_label("Unsaved changes");
     menu.send(MenuAction::Undo)?;
     harness.run();
-    assert_eq!(notation(&harness)?, "X.x.");
+    assert_eq!(notation(&harness)?, "Xxx.x..");
     Ok(())
 }
 
@@ -311,7 +311,7 @@ fn saving_keeps_the_history_and_opening_a_file_clears_it() -> TestResult {
     let (app, host) = quiet_with_host();
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
-    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.get_by_label("Track 1 step 2: rest").click();
     harness.run();
 
     host.borrow_mut().answers.push_back(path.clone());
@@ -458,7 +458,8 @@ fn a_solo_silences_the_other_tracks_and_keeps_the_volume_of_the_soloed_one() -> 
     assert_eq!(
         strips(&output),
         vec![
-            (0, StripSettings::NEUTRAL),
+            // The ride is at volume 80, and the gain is the square of that.
+            (0, StripSettings::new(0.8 * 0.8, EqSettings::FLAT)),
             (1, StripSettings::NEUTRAL),
             (3, StripSettings::NEUTRAL)
         ]
@@ -475,7 +476,7 @@ fn a_new_arrangement_carries_the_silenced_tracks() -> TestResult {
     harness.get_by_label("Track 2 mute").click();
     harness.run();
     output.borrow_mut().calls.clear();
-    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.get_by_label("Track 1 step 2: rest").click();
     harness.run();
     let arrangement = output
         .borrow()
@@ -484,7 +485,8 @@ fn a_new_arrangement_carries_the_silenced_tracks() -> TestResult {
         .find_map(|call| call.arrangement().cloned())
         .ok_or("no arrangement was sent")?;
     assert!(arrangement.strip(1).gain() < f32::EPSILON);
-    assert!((arrangement.strip(0).gain() - 1.0).abs() < f32::EPSILON);
+    // The ride keeps its own volume of 80, and the gain is the square of that.
+    assert!((arrangement.strip(0).gain() - 0.8 * 0.8).abs() < f32::EPSILON);
     Ok(())
 }
 
@@ -544,8 +546,8 @@ fn a_muted_track_is_left_out_of_the_midi_file_and_silent_in_the_wav_file() -> Te
     let all_wav = export(&mut app, MenuAction::ExportWav, "all.wav")?;
 
     let span = export_span(&app.model.pattern());
-    if let Some(snare) = app.model.rows.get_mut(1) {
-        snare.muted = true;
+    if let Some(hi_hat) = app.model.rows.get_mut(1) {
+        hi_hat.muted = true;
     }
     // The whole pattern still sets the length, so the files are as long as before.
     let muted_midi = export(&mut app, MenuAction::ExportMidi, "muted.mid")?;
@@ -558,9 +560,9 @@ fn a_muted_track_is_left_out_of_the_midi_file_and_silent_in_the_wav_file() -> Te
     assert_ne!(muted_wav, all_wav);
     assert_eq!(muted_wav.len(), all_wav.len());
     // Muting is the same as turning the volume to nothing.
-    if let Some(snare) = app.model.rows.get_mut(1) {
-        snare.muted = false;
-        snare.strip.volume = 0;
+    if let Some(hi_hat) = app.model.rows.get_mut(1) {
+        hi_hat.muted = false;
+        hi_hat.strip.volume = 0;
     }
     assert_eq!(
         export(&mut app, MenuAction::ExportWav, "quiet.wav")?,
@@ -568,11 +570,11 @@ fn a_muted_track_is_left_out_of_the_midi_file_and_silent_in_the_wav_file() -> Te
     );
 
     // With a solo, only the soloed track has notes.
-    if let Some(snare) = app.model.rows.get_mut(1) {
-        snare.strip.volume = 100;
+    if let Some(hi_hat) = app.model.rows.get_mut(1) {
+        hi_hat.strip.volume = 100;
     }
-    if let Some(kick) = app.model.rows.first_mut() {
-        kick.solo = true;
+    if let Some(ride) = app.model.rows.first_mut() {
+        ride.solo = true;
     }
     let solo_midi = export(&mut app, MenuAction::ExportMidi, "solo.mid")?;
     assert_eq!(app.model.audible_pattern().tracks.len(), 1);
@@ -781,7 +783,7 @@ fn session_quit_shows_what_discard_keeps_and_cancel_leaves_the_window_open() -> 
     let recovery = directory.path().join("recovery.json");
     let (app, _) = with_recovery(&recovery);
     let (mut harness, menu) = with_menu(app);
-    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.get_by_label("Track 1 step 4: rest").click();
     harness.run();
     harness.state_mut().model.set_notation(0, "Xxx?");
     let expected = harness.state().model.clone();
@@ -1095,7 +1097,7 @@ fn session_unchanged_draft_needs_a_file_but_no_second_recovery_copy() -> TestRes
     let (mut again, _) = with_recovery(&recovery);
     assert_eq!(again.model, first.model);
     assert!(again.recovered.is_none());
-    again.model.set_notation(0, "X..."); // back to the starter groove
+    again.model.set_notation(0, "X.x.x.."); // back to the pattern it started from
     assert_eq!(again.model, Model::default());
     again.ask_first(super::Then::Quit, &ctx);
     assert_eq!(again.pending_action(), Some(super::Then::Quit));
