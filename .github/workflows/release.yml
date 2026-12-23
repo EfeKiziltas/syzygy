@@ -29,10 +29,12 @@ jobs:
       # https://github.com/tpoechtrager/osxcross-open-sdk
       SDK_URL: https://github.com/tpoechtrager/osxcross-open-sdk/releases/download/c5f472a/MacOSX26.5-open-sdk-c5f472a.tar.xz
       SDK_SHA256: 8d47392136faf4d4052eec828c3efac8fed723e0361ae93f39f1b414a9f0018d
-      # Signs the app as codesign does on a Mac.
+      # rcodesign signs the app as codesign does on a Mac. It reads every
+      # variable that begins with RCODESIGN_ as a setting of its own and
+      # stops at one it does not know, so these two are not named after it.
       # https://github.com/indygreg/apple-platform-rs
-      RCODESIGN_URL: https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
-      RCODESIGN_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+      SIGNER_URL: https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+      SIGNER_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
       # What the zip is called after: the tag, or "trial" for a run by hand.
       NAME: ${{ github.event_name == 'push' && github.ref_name || 'trial' }}
     steps:
@@ -87,10 +89,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/mac/bin"
           cd "$RUNNER_TEMP/mac"
           curl --silent --show-error --fail --location --retry 3 --output sdk.tar.xz "$SDK_URL"
-          curl --silent --show-error --fail --location --retry 3 --output rcodesign.tar.gz "$RCODESIGN_URL"
+          curl --silent --show-error --fail --location --retry 3 --output rcodesign.tar.gz "$SIGNER_URL"
           sha256sum --check --strict - <<SUMS
           $SDK_SHA256  sdk.tar.xz
-          $RCODESIGN_SHA256  rcodesign.tar.gz
+          $SIGNER_SHA256  rcodesign.tar.gz
           SUMS
           mkdir sdk
           tar --extract --xz --file sdk.tar.xz --directory sdk --strip-components 1
