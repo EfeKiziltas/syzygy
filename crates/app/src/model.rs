@@ -429,6 +429,12 @@ impl Model {
         }
     }
 
+    /// Whether any track has its own tempo, even if it matches the master BPM.
+    #[must_use]
+    pub fn has_own_tempo(&self) -> bool {
+        self.rows.iter().any(|row| row.own_bpm.is_some())
+    }
+
     /// Whether the track at `index` is heard.
     ///
     /// The usual mixer rule: a muted track is silent, and while any track is
@@ -681,10 +687,7 @@ impl OverviewState {
     /// What to show for `model`.
     #[must_use]
     pub fn of(model: &Model) -> Self {
-        Self::new(
-            &model.pattern(),
-            model.rows.iter().any(|row| row.own_bpm.is_some()),
-        )
+        Self::new(&model.pattern(), model.has_own_tempo())
     }
 
     /// What to show for `pattern`, whose tracks have an own tempo or not.
@@ -791,6 +794,12 @@ pub struct OverviewCache {
 }
 
 impl OverviewCache {
+    /// Builds the initial window overview for `model`.
+    #[must_use]
+    pub fn of(model: &Model) -> Self {
+        Self::new(&model.pattern(), model.has_own_tempo())
+    }
+
     /// Builds the overview of `pattern`; see [`OverviewState::new`].
     #[must_use]
     pub fn new(pattern: &Pattern, has_own_tempo: bool) -> Self {
@@ -2118,9 +2127,23 @@ mod tests {
     }
 
     #[test]
+    fn the_window_and_export_agree_when_a_track_has_its_own_tempo_at_the_master_bpm() {
+        let mut model = Model::default();
+        model.set_own_bpm(1, Some(model.bpm));
+        let mut cache = OverviewCache::of(&model);
+        assert_eq!(*cache.state(), OverviewState::OwnTempo);
+        assert_eq!(*cache.state(), OverviewState::of(&model));
+
+        model.set_own_bpm(1, None);
+        assert!(cache.refresh(&model.pattern(), model.has_own_tempo()));
+        assert!(cache.state().overview().is_some());
+        assert_eq!(*cache.state(), OverviewState::of(&model));
+    }
+
+    #[test]
     fn the_overview_is_built_again_only_when_the_pattern_changes() {
         let mut model = Model::default();
-        let mut cache = OverviewCache::new(&model.pattern(), false);
+        let mut cache = OverviewCache::of(&model);
         let first = cache.state().clone();
         assert_eq!(first, OverviewState::of(&model));
         // The same pattern: nothing is built.
@@ -2139,7 +2162,8 @@ mod tests {
 
     #[test]
     fn the_sheet_is_laid_out_again_only_when_the_width_changes() {
-        let mut cache = OverviewCache::new(&Model::default().pattern(), false);
+        let mut model = Model::default();
+        let mut cache = OverviewCache::of(&model);
         let first = cache.sheet(900.0).map(std::ptr::from_ref);
         assert!(first.is_some());
         // Less than a unit of difference is the same width.
@@ -2148,7 +2172,8 @@ mod tests {
         // A new width is laid out again, with room for what it holds.
         assert_eq!(cache.sheet(500.0).map(Sheet::width), Some(500.0));
         // Nothing is laid out when the overview is not shown.
-        let mut hidden = OverviewCache::new(&Model::default().pattern(), true);
+        model.set_own_bpm(0, Some(tempo(133)));
+        let mut hidden = OverviewCache::of(&model);
         assert!(hidden.sheet(900.0).is_none());
     }
 
@@ -2264,7 +2289,7 @@ mod tests {
     fn a_reorder_changes_the_pattern_and_the_overview_that_is_built_from_it()
     -> Result<(), Box<dyn Error>> {
         let mut model = Model::default();
-        let mut cache = OverviewCache::new(&model.pattern(), false);
+        let mut cache = OverviewCache::of(&model);
         let first = cache.state().clone();
         model.move_row(0, 3);
         // The cache is built again, because the pattern is not what it was built for.

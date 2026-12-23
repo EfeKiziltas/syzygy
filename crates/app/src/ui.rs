@@ -1467,7 +1467,7 @@ mod tests {
     /// A harness of `height` points that draws the track list of a default pattern.
     fn panel(height: f32) -> Harness<'static, Panel> {
         let model = Model::default();
-        let overview = OverviewCache::new(&model.pattern(), false);
+        let overview = OverviewCache::of(&model);
         let panel = Panel { model, overview };
         let harness = Harness::builder()
             .with_size(egui::vec2(1000.0, height))

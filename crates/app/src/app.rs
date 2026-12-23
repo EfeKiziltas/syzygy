@@ -312,10 +312,7 @@ impl DrumApp {
         let mut app = Self {
             save_point,
             history: History::new(&model),
-            overview: OverviewCache::new(
-                &model.pattern(),
-                model.rows.iter().any(|row| row.own_bpm.is_some()),
-            ),
+            overview: OverviewCache::of(&model),
             model,
             host,
             audio,
