@@ -1,0 +1,5 @@
+# Metal and software Vulkan round some colours differently. Across the 16
+# v0.5.3 snapshots the largest squared YIQ distance was 3.1061. Allow that
+# rounding per pixel and fail on even one pixel outside the tolerance.
+threshold = 3.2
+max_failed_pixels = 0
