@@ -111,4 +111,15 @@ if [[ "$named" != "0" ]]; then
   exit 1
 fi
 
-echo "Built $root/target/release/syzygy ($("$lipo" -archs target/release/syzygy))"
+# lipo can end well and leave a half out, so each is asked for by name, one
+# name a call: given two, the lipo of some Macs takes the second for a file.
+# The list is read into a variable before it is printed: a command that fails
+# inside the text of an `echo` does not stop the script.
+for arch in arm64 x86_64; do
+  if ! "$lipo" target/release/syzygy -verify_arch "$arch"; then
+    echo "error: target/release/syzygy has no $arch half" >&2
+    exit 1
+  fi
+done
+archs="$("$lipo" -archs target/release/syzygy)"
+echo "Built $root/target/release/syzygy ($archs)"
