@@ -5,6 +5,10 @@
 # The binary defaults to target/release/syzygy (run `cargo build --release` first).
 set -euo pipefail
 
+# Whoever unpacks the app may read and start it, and only its owner may change
+# it, whatever the machine that builds allows by default.
+umask 022
+
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 binary="${1:-$root/target/release/syzygy}"
 app="$root/target/release/bundle/Syzygy.app"
@@ -59,5 +63,14 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 
 # Ad-hoc signature: no paid certificate, but macOS needs some signature on Apple silicon.
-codesign --force --deep --sign - "$app"
+# A Mac signs with Apple's codesign. Linux, where the release workflow builds,
+# has rcodesign, which writes the same kind of signature.
+if command -v codesign > /dev/null; then
+  codesign --force --deep --sign - "$app"
+elif command -v rcodesign > /dev/null; then
+  rcodesign sign "$app"
+else
+  echo "error: neither codesign nor rcodesign was found to sign $app" >&2
+  exit 1
+fi
 echo "Built $app (version $version)"

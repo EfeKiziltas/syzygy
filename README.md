@@ -336,8 +336,8 @@ cargo test --workspace
 
 Production code is held at 100% line and function coverage, checked in CI.
 CI also builds the docs, and a link in a comment that leads nowhere fails it.
-CI runs on Linux, where a machine is free within seconds; the release
-workflow runs the lints and the tests on a Mac before it builds the app.
+CI and the release workflow run on Linux, where a machine is free within
+seconds. Nothing there runs on a Mac, so run the tests on yours before a release.
 [COVERAGE.md](COVERAGE.md) has the command and the few files left out because
 they need a real audio device, window, file dialog or menu bar.
 
@@ -362,7 +362,7 @@ Commits that are not pushed yet can stay local: the release pushes `main`
 together with the tag, so one push starts one CI run and one release run.
 Pushing them first only adds a CI run for a commit that the release tests anyway.
 The release does not wait for CI: it checks the formatting, the lints and the
-tests itself, on a Mac, before it builds, and the build with the oldest supported Rust,
+tests itself before it builds, and the build with the oldest supported Rust,
 the coverage gate and the audit are CI's alone, so look at them after a
 release.
 
@@ -385,6 +385,51 @@ It raises the workspace version, refreshes `Cargo.lock`, commits, tags
 which runs the tests, builds a universal macOS app and publishes it as a
 GitHub release. Nothing is published to crates.io. The settings are under
 `[workspace.metadata.release]` in the root `Cargo.toml`.
+
+The workflow builds the Mac app on Linux, because GitHub's Mac machines are
+few and a release that waits for one can be cancelled before it starts. Rust
+compiles for both kinds of Mac from anywhere; what Linux lacks is Apple's
+linker, its SDK and `codesign`:
+
+- **Linker**: clang with lld, from Ubuntu's packages.
+- **SDK**: Apple's licence keeps its SDK on Apple's computers, so the build
+  links against the [OSXCross Open SDK](https://github.com/tpoechtrager/osxcross-open-sdk),
+  which is made from open source alone. Syzygy has no C code, so the SDK only
+  tells the linker which functions macOS has.
+- **Signature**: [rcodesign](https://github.com/indygreg/apple-platform-rs)
+  signs the app ad hoc, as `codesign` does on a Mac.
+
+The SDK and rcodesign are downloaded at a fixed version, and the release stops
+if either file is not the one whose SHA-256 the workflow names. Linux cannot
+start a Mac app, so `scripts/build-macos-universal.sh` reads the binary instead:
+it has to hold both architectures, no path of the machine that built it, and
+load nothing but libraries of macOS. Open the published app once after a release.
+
+To try the build without releasing, start the Release workflow by hand on the
+Actions page ("Run workflow"). It builds the app and keeps the zip with the
+run, and publishes nothing.
+
+The same two scripts make a release by hand on a Mac, with Apple's own tools,
+should the workflow ever fail. On the commit of the tag, with a clean tree:
+
+```bash
+./scripts/build-macos-universal.sh
+```
+
+```bash
+./scripts/bundle-macos.sh target/release/syzygy
+```
+
+```bash
+ditto -c -k --keepParent target/release/bundle/Syzygy.app Syzygy-vX.Y.Z-macos-universal.zip
+```
+
+```bash
+gh release create vX.Y.Z Syzygy-vX.Y.Z-macos-universal.zip --verify-tag --latest --title "Syzygy vX.Y.Z" --generate-notes
+```
+
+Run nothing else that builds between the first two, `cargo run --release`
+included: it writes its own binary to the same `target/release/syzygy`.
 
 ## Licence
 

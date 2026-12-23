@@ -3,6 +3,9 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # A trial from the Actions page: it builds the app and keeps the zip with
+  # the run, and publishes nothing. A release still starts from a tag alone.
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -12,14 +15,32 @@ permissions:
   contents: read
 
 jobs:
+  # The Mac app is built on Linux. GitHub's Mac machines are few, and a
+  # release that waits for one can be cancelled before it starts; a Linux
+  # machine is free within seconds. Linux cannot start the app, so the build
+  # script reads the binary instead, and the tests run on Linux as in CI.
   build:
-    runs-on: macos-latest
+    # Not ubuntu-latest: the build names the folder of LLVM 18, which this has.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      # Apple's licence keeps its SDK on Apple's computers. This one is built
+      # from open source alone and only tells the linker what macOS offers.
+      # https://github.com/tpoechtrager/osxcross-open-sdk
+      SDK_URL: https://github.com/tpoechtrager/osxcross-open-sdk/releases/download/c5f472a/MacOSX26.5-open-sdk-c5f472a.tar.xz
+      SDK_SHA256: 8d47392136faf4d4052eec828c3efac8fed723e0361ae93f39f1b414a9f0018d
+      # Signs the app as codesign does on a Mac.
+      # https://github.com/indygreg/apple-platform-rs
+      RCODESIGN_URL: https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+      RCODESIGN_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+      # What the zip is called after: the tag, or "trial" for a run by hand.
+      NAME: ${{ github.event_name == 'push' && github.ref_name || 'trial' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Tag must be v + the workspace version
+        if: github.event_name == 'push'
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -38,6 +59,10 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-darwin,x86_64-apple-darwin
           components: rustfmt, clippy
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pkg-config libasound2-dev clang-18 lld-18 llvm-18 zip
       # No cache here: a release must not consume a cache another run could have written.
       # The release does not wait for CI, which may see this commit for the
       # first time too, so the checks of its `check` job are made here as well.
@@ -45,19 +70,43 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Clippy above reads the code as Linux compiles it. This reads the lines
+      # that only a Mac compiles, such as the menu bar. It needs no SDK.
+      - name: Clippy, for the Mac
+        run: cargo clippy --workspace --all-targets --locked --target aarch64-apple-darwin -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
-      # The script is what a release made by hand runs too. It keeps the paths
-      # of the machine that builds out of the binary, and fails if any is left.
+      # Each download has to be the file this workflow was written for, or
+      # the release stops here. --strict: a line that is no checksum stops it
+      # too, where it would otherwise be passed over.
+      - name: Fetch the macOS SDK and the signing tool
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mac/bin"
+          cd "$RUNNER_TEMP/mac"
+          curl --silent --show-error --fail --location --retry 3 --output sdk.tar.xz "$SDK_URL"
+          curl --silent --show-error --fail --location --retry 3 --output rcodesign.tar.gz "$RCODESIGN_URL"
+          sha256sum --check --strict - <<SUMS
+          $SDK_SHA256  sdk.tar.xz
+          $RCODESIGN_SHA256  rcodesign.tar.gz
+          SUMS
+          mkdir sdk
+          tar --extract --xz --file sdk.tar.xz --directory sdk --strip-components 1
+          tar --extract --gzip --file rcodesign.tar.gz --directory bin --strip-components 1
+          echo "$RUNNER_TEMP/mac/bin" >> "$GITHUB_PATH"
+      # The script is what a release made by hand, on a Mac, runs too. It keeps
+      # the paths of the machine that builds out of the binary, and fails if
+      # any is left or if the binary would load something that is not macOS's.
       - name: Build one binary for Apple silicon and Intel
+        env:
+          SDKROOT: ${{ runner.temp }}/mac/sdk
         run: ./scripts/build-macos-universal.sh
       - name: Make Syzygy.app
         run: ./scripts/bundle-macos.sh target/release/syzygy
+      # -y keeps a link a link, -X leaves out what only this machine knows.
       - name: Zip the app
-        env:
-          TAG: ${{ github.ref_name }}
         working-directory: target/release/bundle
-        run: ditto -c -k --keepParent Syzygy.app "Syzygy-${TAG}-macos-universal.zip"
+        run: zip -r -y -X "Syzygy-${NAME}-macos-universal.zip" Syzygy.app
       - name: Hand the zip to the publish job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -68,6 +117,7 @@ jobs:
   # Only this job can write to the repository; it builds nothing.
   publish:
     needs: build
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
