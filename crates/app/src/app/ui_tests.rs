@@ -12,7 +12,9 @@ use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
-use crate::fake::{self, Call, FakeHost, SharedOutput};
+use super::test_support::{quiet, quiet_for, with_model, with_sound, with_sound_for};
+use crate::fake::{self, Call, SharedOutput};
+use crate::fixtures::{four_tracks, sixteenths};
 use crate::menu::MenuAction;
 use crate::theme;
 
@@ -33,13 +35,6 @@ pub(super) fn model_from(json: &str) -> Result<syzygy::model::Model, Box<dyn Err
     Ok(crate::storage::load(&path)?)
 }
 
-/// An app with no sound output and no banner.
-pub(super) fn quiet() -> DrumApp {
-    let mut app = DrumApp::new(Box::new(FakeHost(fake::host([]))));
-    app.audio.dismiss_error();
-    app
-}
-
 pub(super) fn window(app: DrumApp, width: f32, theme: egui::Theme) -> Harness<'static, DrumApp> {
     let harness = Harness::builder()
         .with_size(egui::vec2(width, 640.0))
@@ -56,9 +51,7 @@ fn dark() -> Harness<'static, DrumApp> {
 /// Like [`dark`], with a sound output that has been given the whole pattern,
 /// so that what it is told next is only what the test changed.
 fn dark_with_sound() -> (Harness<'static, DrumApp>, SharedOutput) {
-    let output = fake::output();
-    let host = fake::host([Ok(Rc::clone(&output))]);
-    let app = DrumApp::new(Box::new(FakeHost(host)));
+    let (app, output, _) = with_sound();
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
     output.borrow_mut().calls.clear();
@@ -121,9 +114,7 @@ fn a_long_realignment_text_never_overlaps_the_buttons_or_leaves_the_window() {
 
 /// A fresh app with the same pattern, as the harness takes the app by value.
 fn app_like(app: &DrumApp) -> DrumApp {
-    let mut copy = quiet();
-    copy.model = app.model.clone();
-    copy
+    quiet_for(app.model.clone())
 }
 
 #[test]
@@ -181,6 +172,7 @@ fn the_master_volume_slider_changes_the_volume() {
 #[test]
 fn every_track_has_a_volume_slider() -> TestResult {
     let (mut harness, output) = dark_with_sound();
+    let first = row(&harness, 0)?.strip;
     for track in 1..=4 {
         harness.get_by_label(&format!("Track {track} volume"));
     }
@@ -192,7 +184,7 @@ fn every_track_has_a_volume_slider() -> TestResult {
     // Only that track, and only its strip, is sent.
     let strip = harness.state().model.strip_settings(1).ok_or("no strip")?;
     assert_eq!(output.borrow().calls, vec![Call::TrackStrip(1, strip)]);
-    assert_eq!(row(&harness, 0)?.strip.volume, 80);
+    assert_eq!(row(&harness, 0)?.strip, first);
     Ok(())
 }
 
@@ -244,11 +236,12 @@ fn a_tracks_equalizer_is_folded_away_until_it_is_opened() -> TestResult {
 #[test]
 fn the_instrument_drop_down_changes_the_instrument() -> TestResult {
     let mut harness = dark();
+    assert_ne!(row(&harness, 0)?.instrument, Instrument::RideBell);
     harness.get_by_label("Track 1 instrument").click();
     harness.run();
-    harness.get_by_label("Ride").click();
+    harness.get_by_label("Ride bell").click();
     harness.run();
-    assert_eq!(row(&harness, 0)?.instrument, Instrument::Ride);
+    assert_eq!(row(&harness, 0)?.instrument, Instrument::RideBell);
     Ok(())
 }
 
@@ -315,22 +308,14 @@ fn a_custom_sound_is_listed_as_chosen_and_can_be_replaced() -> TestResult {
 }
 
 #[test]
-fn the_length_buttons_resize_the_cell_and_stop_at_both_limits() {
+fn the_length_buttons_resize_the_cell_and_stop_at_both_limits() -> TestResult {
     let mut harness = dark();
-    let steps = |harness: &Harness<'static, DrumApp>| {
-        harness
-            .state()
-            .model
-            .rows
-            .first()
-            .map(|row| row.cell.len().get())
-    };
-    assert_eq!(steps(&harness), Some(7));
+    let original = row(&harness, 0)?.cell.len().get();
     harness
         .get_by_label("Track 1 longer cell")
         .click_accesskit();
     harness.run();
-    assert_eq!(steps(&harness), Some(8));
+    assert_eq!(row(&harness, 0)?.cell.len().get(), original + 1);
     harness
         .get_by_label("Track 1 shorter cell")
         .click_accesskit();
@@ -338,7 +323,7 @@ fn the_length_buttons_resize_the_cell_and_stop_at_both_limits() {
         .get_by_label("Track 1 shorter cell")
         .click_accesskit();
     harness.run();
-    assert_eq!(steps(&harness), Some(6));
+    assert_eq!(row(&harness, 0)?.cell.len().get(), original - 1);
 
     // At one step the minus does nothing; at the longest cell the plus does nothing.
     harness.state_mut().model.set_length(0, 1);
@@ -347,14 +332,15 @@ fn the_length_buttons_resize_the_cell_and_stop_at_both_limits() {
         .get_by_label("Track 1 shorter cell")
         .click_accesskit();
     harness.run();
-    assert_eq!(steps(&harness), Some(1));
+    assert_eq!(row(&harness, 0)?.cell.len().get(), 1);
     harness.state_mut().model.set_length(0, MAX_CELL_LEN);
     harness.run();
     harness
         .get_by_label("Track 1 longer cell")
         .click_accesskit();
     harness.run();
-    assert_eq!(steps(&harness), Some(MAX_CELL_LEN));
+    assert_eq!(row(&harness, 0)?.cell.len().get(), MAX_CELL_LEN);
+    Ok(())
 }
 
 #[test]
@@ -433,16 +419,15 @@ fn add_track_stops_at_the_track_limit() {
 fn the_playhead_is_drawn_for_every_kind_of_row() {
     // A playing fake, with a tuplet row, a row with its own tempo and a ghost note.
     let output = fake::output();
-    let host = fake::host([Ok(Rc::clone(&output))]);
-    let mut app = DrumApp::new(Box::new(FakeHost(host)));
-    if let Some(row) = app.model.rows.get_mut(1) {
+    let mut model = four_tracks();
+    if let Some(row) = model.rows.get_mut(1) {
         row.step = StepChoice::DEFAULT_TUPLET;
     }
-    app.model.set_own_bpm(2, Some(Tempo::clamped(133)));
-    app.model.set_notation(0, "Xxg.");
+    model.set_own_bpm(2, Some(Tempo::clamped(133)));
+    model.set_notation(0, "Xxg.");
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let mut harness = window(
-            DrumApp::new(Box::new(FakeHost(fake::host([Ok(Rc::clone(&output))])))),
+            with_model(fake::host([Ok(Rc::clone(&output))]), model.clone()),
             1000.0,
             theme,
         );
@@ -451,7 +436,6 @@ fn the_playhead_is_drawn_for_every_kind_of_row() {
             state.playing = true;
             state.position = 1.3;
         }
-        harness.state_mut().model = app.model.clone();
         harness.step();
         harness.step();
         harness.get_by_label("Stop");
@@ -641,24 +625,34 @@ fn beat_xs(harness: &Harness<'static, DrumApp>) -> Vec<f32> {
     .collect()
 }
 
+/// Seven, four, eight and three steps give 42 beats across three lines.
+fn three_lines() -> syzygy::model::Model {
+    sixteenths(&[
+        (Instrument::Ride, "X......"),
+        (Instrument::HiHat, "X..."),
+        (Instrument::Snare, "..X....."),
+        (Instrument::Kick, "X.."),
+    ])
+}
+
 #[test]
 fn the_overview_says_in_words_what_it_shows() {
     let mut harness = dark();
     harness.run();
-    harness.get_by_label("Overview: 42 beats, 4 tracks, limbs meet 52 times");
+    harness.get_by_label("Overview: 15 beats, 4 tracks, limbs meet 22 times");
 }
 
 #[test]
 fn the_overview_draws_every_meeting_once_and_follows_the_pattern() -> TestResult {
     let mut harness = tall(quiet());
-    assert_eq!(meeting_marks(&harness).len(), 52);
+    assert_eq!(meeting_marks(&harness).len(), 22);
     // Editing a track changes the picture, in the frame after the edit and with no further input.
     harness.get_by_label("Track 3 step 2: rest").click();
     harness.run();
     let state = OverviewState::of(&harness.state().model);
     assert_eq!(*harness.state().overview.state(), state);
     let meetings = state.overview().ok_or("no overview")?.meetings().len();
-    assert_ne!(meetings, 52);
+    assert_ne!(meetings, 22);
     assert_eq!(meeting_marks(&harness).len(), meetings);
     harness.get_by_label(&state.summary());
     Ok(())
@@ -666,7 +660,7 @@ fn the_overview_draws_every_meeting_once_and_follows_the_pattern() -> TestResult
 
 #[test]
 fn a_meeting_is_drawn_at_the_start_and_the_cycle_ends_the_last_line() -> TestResult {
-    let harness = tall(quiet());
+    let harness = tall(quiet_for(three_lines()));
     // 42 beats over three lines: one cycle-end mark, in the accent colour and twice as thick as a beat line.
     let ends = lines_of(&harness, 2.0, theme::palette(egui::Theme::Dark).accent);
     assert_eq!(ends.len(), 1);
@@ -702,9 +696,8 @@ fn a_meeting_rings_the_boxes_that_take_part() {
 
 #[test]
 fn the_playhead_moves_across_the_overview_and_is_not_there_when_stopped() -> TestResult {
-    let output = fake::output();
-    let host = fake::host([Ok(Rc::clone(&output))]);
-    let mut harness = tall(DrumApp::new(Box::new(FakeHost(host))));
+    let (app, output, _) = with_sound_for(three_lines());
+    let mut harness = tall(app);
     let playhead = theme::playhead_ring(egui::Theme::Dark);
     let head =
         |harness: &Harness<'static, DrumApp>| lines_of(harness, playhead.width, playhead.color);
@@ -765,9 +758,9 @@ fn a_track_that_is_not_heard_is_drawn_dimmed_in_the_overview() -> TestResult {
     app.model.rows.last_mut().ok_or("no row")?.muted = true;
     let muted = tall(app);
     // Every accent of the kick lane (one in each pass of its cell) is dimmed.
-    assert_eq!(dimmed(&muted), 56);
+    assert_eq!(dimmed(&muted), 20);
     // The meetings are still drawn: they belong to the pattern, not to what is heard.
-    assert_eq!(meeting_marks(&muted).len(), 52);
+    assert_eq!(meeting_marks(&muted).len(), 22);
     Ok(())
 }
 
@@ -810,8 +803,8 @@ fn with_no_track_the_overview_asks_for_one() {
 #[test]
 fn the_overview_can_be_folded_away_and_stays_folded_through_edits() {
     let mut harness = tall(quiet());
-    assert_eq!(meeting_marks(&harness).len(), 52);
-    harness.get_by_label_contains("Overview: 42 beats").click();
+    assert_eq!(meeting_marks(&harness).len(), 22);
+    harness.get_by_label_contains("Overview: 15 beats").click();
     harness.run();
     assert_eq!(meeting_marks(&harness).len(), 0);
     // An edit changes the words of the heading, but not whether it is open.
@@ -835,8 +828,7 @@ pub(super) fn repaint_delay(harness: &Harness<'static, DrumApp>) -> Option<std::
 #[test]
 fn a_window_standing_still_asks_for_no_more_frames() {
     // With a sound output: without one the window looks for it once a second.
-    let host = fake::host([Ok(fake::output())]);
-    let mut harness = tall(DrumApp::new(Box::new(FakeHost(host))));
+    let mut harness = tall(with_sound().0);
     // `run` gave up on nothing: no frame asked for another. Any further frame
     // changes nothing and asks for nothing either.
     harness.step();
@@ -853,19 +845,18 @@ fn a_window_standing_still_asks_for_no_more_frames() {
 #[test]
 fn undoing_draws_the_overview_of_the_pattern_it_went_back_to() -> TestResult {
     let (sender, receiver) = std::sync::mpsc::channel();
-    let host = fake::host([Ok(fake::output())]);
-    let app = DrumApp::new(Box::new(FakeHost(host))).with_menu_events(receiver);
+    let app = with_sound().0.with_menu_events(receiver);
     let mut harness = tall(app);
     harness.get_by_label("Track 3 step 2: rest").click();
     harness.run();
-    assert_ne!(meeting_marks(&harness).len(), 52);
+    assert_ne!(meeting_marks(&harness).len(), 22);
     sender.send(MenuAction::Undo)?;
     harness.step();
     // The overview of this frame was drawn before the undo took the edit
     // back, so another frame is asked for, and that one has the old meetings.
     assert_eq!(repaint_delay(&harness), Some(std::time::Duration::ZERO));
     harness.run();
-    assert_eq!(meeting_marks(&harness).len(), 52);
+    assert_eq!(meeting_marks(&harness).len(), 22);
     harness.step();
     assert_eq!(repaint_delay(&harness), Some(std::time::Duration::MAX));
     Ok(())
@@ -908,7 +899,7 @@ fn every_lane_is_painted_in_the_colour_of_its_own_instrument() -> TestResult {
 
 #[test]
 fn the_lanes_are_named_and_the_beats_counted_in_the_picture() {
-    let harness = tall(quiet());
+    let harness = tall(quiet_for(three_lines()));
     let words = texts(&harness);
     // 42 beats on three lines: each lane's name is at the left of each.
     for name in ["1 Ride", "2 Hi-hat", "3 Snare", "4 Kick"] {
@@ -933,9 +924,7 @@ fn tall_at(app: DrumApp, width: f32) -> Harness<'static, DrumApp> {
 
 /// The app with the pattern file whose content is `json`.
 fn app_with(json: &str) -> Result<DrumApp, Box<dyn Error>> {
-    let mut app = quiet();
-    app.model = model_from(json)?;
-    Ok(app)
+    Ok(quiet_for(model_from(json)?))
 }
 
 /// The boxes painted in the dark theme in the colour `instrument` gives a
@@ -1080,10 +1069,7 @@ fn the_panel_dims_the_lanes_that_are_not_heard_and_their_rings_too() -> TestResu
 
 /// A window of `size` with a sound output, showing `model`, after its first frames.
 fn small_window(model: syzygy::model::Model, size: egui::Vec2) -> Harness<'static, DrumApp> {
-    let output = fake::output();
-    let host = fake::host([Ok(Rc::clone(&output))]);
-    let mut app = DrumApp::new(Box::new(FakeHost(host)));
-    app.model = model;
+    let (app, _, _) = with_sound_for(model);
     let mut harness = Harness::builder()
         .with_size(size)
         .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
@@ -1096,7 +1082,7 @@ fn small_window(model: syzygy::model::Model, size: egui::Vec2) -> Harness<'stati
 fn many_missing_sounds_leave_the_tracks_in_sight() -> TestResult {
     let directory = tempfile::tempdir()?;
     let long = "a very long name of a sound file ".repeat(6);
-    let mut model = quiet().model;
+    let mut model = four_tracks();
     while model.rows.len() < MAX_TRACKS {
         model.add_row();
     }
@@ -1115,7 +1101,7 @@ fn many_missing_sounds_leave_the_tracks_in_sight() -> TestResult {
 
         // The chip is one line high, as one with a short text is.
         let chip = harness.get_by_label(&status.text).rect();
-        let mut short = small_window(quiet().model, size);
+        let mut short = small_window(four_tracks(), size);
         short.state_mut().set_status(Ok("Saved".to_owned()));
         short.run();
         let one_line = short.get_by_label("Saved").rect().height();

@@ -20,6 +20,10 @@ mod ui;
 
 #[cfg(test)]
 mod fake;
+#[cfg(test)]
+mod fixtures;
+#[cfg(test)]
+use syzygy::model;
 
 use std::path::PathBuf;
 use std::sync::Arc;

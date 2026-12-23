@@ -1460,9 +1460,9 @@ mod tests {
         overview: OverviewCache,
     }
 
-    /// A harness of `height` points that draws the track list of a default pattern.
+    /// A harness of `height` points that draws a list of four tracks.
     fn panel(height: f32) -> Harness<'static, Panel> {
-        let model = Model::default();
+        let model = crate::fixtures::four_tracks();
         let overview = OverviewCache::of(&model);
         let panel = Panel { model, overview };
         let harness = Harness::builder()

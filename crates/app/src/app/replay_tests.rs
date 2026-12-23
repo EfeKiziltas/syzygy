@@ -13,9 +13,11 @@ use syzygy::model::{StepChoice, TrackRow};
 use syzygy_audio::Sequencer;
 use syzygy_engine::{Instrument, Tempo};
 
+use super::test_support::with_model;
 use super::ui_tests::{row, window};
 use super::{DrumApp, Layout};
-use crate::fake::{self, Call, FakeHost, SharedOutput};
+use crate::fake::{self, Call, SharedOutput};
+use crate::fixtures::{four_tracks, sixteenths};
 use syzygy::model::{Model, SoundChoice};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -38,9 +40,7 @@ impl Rig {
         let output = fake::output();
         output.borrow_mut().sample_rate = RATE;
         let host = fake::host([Ok(Rc::clone(&output))]);
-        let mut app = DrumApp::new(Box::new(FakeHost(host)));
-        app.audio.dismiss_error();
-        app.model = model;
+        let app = with_model(host, model);
         let mut rig = Self {
             harness: window(app, 1000.0, egui::Theme::Dark),
             output,
@@ -128,11 +128,9 @@ fn frames(seconds: f64) -> usize {
     frames
 }
 
-/// One ride track on 1/16 notes at 100 bpm.
-fn one_ride() -> Model {
-    let mut model = Model::default();
-    model.rows.truncate(1);
-    model
+/// One clock to hand from the master to a track and back.
+fn one_track() -> Model {
+    sixteenths(&[(Instrument::Kick, "X...")])
 }
 
 fn assert_close(actual: f64, expected: f64) {
@@ -144,7 +142,7 @@ fn assert_close(actual: f64, expected: f64) {
 
 #[test]
 fn unticking_own_tempo_that_equals_the_master_hands_the_track_back_to_the_master() -> TestResult {
-    let mut rig = Rig::new(one_ride())?;
+    let mut rig = Rig::new(one_track())?;
     rig.click("Play");
     // Ticking the box gives the track the master tempo as its own: the pattern
     // does not change at all, but the track now keeps its own clock.
@@ -169,7 +167,7 @@ fn unticking_own_tempo_that_equals_the_master_hands_the_track_back_to_the_master
 
 #[test]
 fn unticking_own_tempo_that_differs_from_the_master_also_follows_the_master() -> TestResult {
-    let mut rig = Rig::new(one_ride())?;
+    let mut rig = Rig::new(one_track())?;
     rig.click("Play");
     rig.click("Track 1 own tempo");
     rig.set("Track 1 own tempo BPM", 60.0);
@@ -186,7 +184,7 @@ fn unticking_own_tempo_that_differs_from_the_master_also_follows_the_master() ->
 
 #[test]
 fn ticking_own_tempo_without_a_change_of_the_pattern_reaches_the_audio() -> TestResult {
-    let mut rig = Rig::new(one_ride())?;
+    let mut rig = Rig::new(one_track())?;
     let before = rig.output.borrow().calls.len();
     rig.click("Track 1 own tempo");
     let calls = rig.output.borrow().calls.clone();
@@ -205,8 +203,7 @@ fn ticking_own_tempo_without_a_change_of_the_pattern_reaches_the_audio() -> Test
 /// strike the same long sound on every 1/32 note: so dense that they fill the
 /// audio's voices many times over.
 fn ride_and_crowd(crowd: usize) -> Result<Model, Box<dyn Error>> {
-    let mut model = Model::default();
-    model.rows.clear();
+    let mut model = sixteenths(&[]);
     let mut ride =
         TrackRow::from_notation(Instrument::Ride, "X...............", StepChoice::Sixteenth)
             .ok_or("ride")?;
@@ -293,7 +290,7 @@ const AFTER_PLAY: &str = "after the next Play (tempo changed while playing)";
 
 #[test]
 fn a_plain_pattern_always_realigns_at_its_cycle() -> TestResult {
-    let mut rig = Rig::new(Model::default())?;
+    let mut rig = Rig::new(four_tracks())?;
     assert!(says_cycle(&rig));
     rig.click("Play");
     rig.set("Tempo in beats per minute", 133.0);
@@ -303,7 +300,7 @@ fn a_plain_pattern_always_realigns_at_its_cycle() -> TestResult {
 
 #[test]
 fn ticking_own_tempo_while_playing_says_the_tracks_realign_after_the_next_play() -> TestResult {
-    let mut rig = Rig::new(Model::default())?;
+    let mut rig = Rig::new(four_tracks())?;
     rig.click("Play");
     rig.click("Track 1 own tempo");
     assert!(says_after_play(&rig));
@@ -317,7 +314,7 @@ fn ticking_own_tempo_while_playing_says_the_tracks_realign_after_the_next_play()
 
 #[test]
 fn the_master_tempo_while_playing_matters_only_with_an_own_tempo_track() -> TestResult {
-    let mut rig = Rig::new(Model::default())?;
+    let mut rig = Rig::new(four_tracks())?;
     // Own tempo set while stopped: nothing is out of step before Play.
     rig.click("Track 1 own tempo");
     rig.set("Track 1 own tempo BPM", 80.0);
@@ -334,7 +331,7 @@ fn the_master_tempo_while_playing_matters_only_with_an_own_tempo_track() -> Test
 
 #[test]
 fn changing_an_own_tempo_while_playing_says_so_too() -> TestResult {
-    let mut rig = Rig::new(Model::default())?;
+    let mut rig = Rig::new(four_tracks())?;
     rig.click("Track 1 own tempo");
     rig.click("Play");
     assert!(says_cycle(&rig));
@@ -345,7 +342,7 @@ fn changing_an_own_tempo_while_playing_says_so_too() -> TestResult {
 
 #[test]
 fn taking_the_own_tempo_of_the_last_track_away_lines_everything_up_again() -> TestResult {
-    let mut rig = Rig::new(Model::default())?;
+    let mut rig = Rig::new(four_tracks())?;
     rig.click("Play");
     rig.click("Track 1 own tempo");
     assert!(says_after_play(&rig));
@@ -373,7 +370,7 @@ fn with_own_tempos(base: &Model, own: &[Option<u16>]) -> Result<Model, Box<dyn E
 
 #[test]
 fn what_moves_a_track_against_the_others() -> TestResult {
-    let base = Model::default();
+    let base = four_tracks();
     let plain = Layout::of(&base);
     let own_model = with_own_tempos(&base, &[Some(80)])?;
     let own = Layout::of(&own_model);
@@ -410,7 +407,8 @@ fn what_moves_a_track_against_the_others() -> TestResult {
 fn moving_a_track_while_playing_changes_nothing_that_is_heard_and_keeps_every_clock() -> TestResult
 {
     // Three speeds: the master, and two tracks on clocks of their own.
-    let model = with_own_tempos(&Model::default(), &[Some(80), None, Some(130)])?;
+    let model = with_own_tempos(&four_tracks(), &[Some(80), None, Some(130)])?;
+    let second = model.rows[1].id;
     let mut moved = Rig::new(model.clone())?;
     let mut steady = Rig::new(model)?;
     for rig in [&mut moved, &mut steady] {
@@ -424,7 +422,7 @@ fn moving_a_track_while_playing_changes_nothing_that_is_heard_and_keeps_every_cl
     moved.run();
     moved.harness.key_press(egui::Key::ArrowDown);
     moved.run();
-    assert_eq!(row(&moved.harness, 0)?.instrument, Instrument::HiHat);
+    assert_eq!(row(&moved.harness, 0)?.id, second);
     // Every clock went with its track.
     for (slot, was) in [1, 0, 2, 3].into_iter().enumerate() {
         let now = moved.sequencer.track_position_beats_f64(slot);

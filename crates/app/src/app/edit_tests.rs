@@ -15,27 +15,13 @@ use syzygy_audio::{EqSettings, StripSettings};
 use syzygy_engine::Tempo;
 use syzygy_export::{export_span, midi_bytes};
 
-use super::ui_tests::{quiet, row, window};
+use super::test_support::{quiet, quiet_with_host, with_quieter_ride, with_sound};
+use super::ui_tests::{row, window};
 use super::{DrumApp, MenuAction};
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
+use crate::fixtures::four_tracks;
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-/// An app with a fake sound output and a fake host, the test can look at both.
-fn with_sound() -> (DrumApp, SharedOutput, SharedHost) {
-    let output = fake::output();
-    let host = fake::host([Ok(Rc::clone(&output))]);
-    let app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
-    (app, output, host)
-}
-
-/// An app with no sound output and no banner, and its host.
-fn quiet_with_host() -> (DrumApp, SharedHost) {
-    let host = fake::host([]);
-    let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
-    app.audio.dismiss_error();
-    (app, host)
-}
 
 /// A window that listens to a menu, which the test sends choices through.
 fn with_menu(app: DrumApp) -> (Harness<'static, DrumApp>, Sender<MenuAction>) {
@@ -52,6 +38,16 @@ fn is_off(harness: &Harness<'static, DrumApp>, label: &str) -> bool {
 
 fn notation(harness: &Harness<'static, DrumApp>) -> Result<String, &'static str> {
     row(harness, 0).map(|row| row.notation.clone())
+}
+
+/// Make one observable edit and keep both states for undo and redo.
+fn edit_step(harness: &mut Harness<'static, DrumApp>) -> Result<(String, String), &'static str> {
+    let before = notation(harness)?;
+    harness.get_by_label("Track 1 step 2: rest").click();
+    harness.run();
+    let after = notation(harness)?;
+    assert_ne!(before, after);
+    Ok((before, after))
 }
 
 fn press(harness: &Harness<'static, DrumApp>, pressed: bool) {
@@ -90,16 +86,14 @@ fn the_undo_and_redo_buttons_follow_what_there_is_to_undo_and_redo() -> TestResu
     assert!(is_off(&harness, "Undo"));
     assert!(is_off(&harness, "Redo"));
 
-    harness.get_by_label("Track 1 step 2: rest").click();
-    harness.run();
-    assert_eq!(notation(&harness)?, "Xxx.x..");
+    let (before, after) = edit_step(&mut harness)?;
     assert!(harness.state().is_edited());
     assert!(!is_off(&harness, "Undo"));
     assert!(is_off(&harness, "Redo"));
 
     harness.get_by_label("Undo").click();
     harness.run();
-    assert_eq!(notation(&harness)?, "X.x.x..");
+    assert_eq!(notation(&harness)?, before);
     // Back at the saved pattern, so nothing is edited.
     assert!(!harness.state().is_edited());
     assert!(is_off(&harness, "Undo"));
@@ -107,7 +101,7 @@ fn the_undo_and_redo_buttons_follow_what_there_is_to_undo_and_redo() -> TestResu
 
     harness.get_by_label("Redo").click();
     harness.run();
-    assert_eq!(notation(&harness)?, "Xxx.x..");
+    assert_eq!(notation(&harness)?, after);
     assert!(harness.state().is_edited());
     Ok(())
 }
@@ -120,18 +114,17 @@ fn the_edit_menu_undoes_and_redoes_and_does_nothing_when_there_is_nothing() -> T
     harness.run();
     assert!(!harness.state().is_edited());
 
-    harness.get_by_label("Track 1 step 2: rest").click();
-    harness.run();
+    let (before, after) = edit_step(&mut harness)?;
     menu.send(MenuAction::Undo)?;
     harness.run();
-    assert_eq!(notation(&harness)?, "X.x.x..");
+    assert_eq!(notation(&harness)?, before);
     menu.send(MenuAction::Redo)?;
     harness.run();
-    assert_eq!(notation(&harness)?, "Xxx.x..");
+    assert_eq!(notation(&harness)?, after);
     // Nothing left to redo.
     menu.send(MenuAction::Redo)?;
     harness.run();
-    assert_eq!(notation(&harness)?, "Xxx.x..");
+    assert_eq!(notation(&harness)?, after);
     Ok(())
 }
 
@@ -139,17 +132,16 @@ fn the_edit_menu_undoes_and_redoes_and_does_nothing_when_there_is_nothing() -> T
 fn the_keyboard_undoes_and_redoes_when_no_text_field_has_it() -> TestResult {
     let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
     harness.run();
-    harness.get_by_label("Track 1 step 2: rest").click();
-    harness.run();
+    let (before, after) = edit_step(&mut harness)?;
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run();
-    assert_eq!(notation(&harness)?, "X.x.x..");
+    assert_eq!(notation(&harness)?, before);
     harness.key_press_modifiers(
         egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
         egui::Key::Z,
     );
     harness.run();
-    assert_eq!(notation(&harness)?, "Xxx.x..");
+    assert_eq!(notation(&harness)?, after);
     Ok(())
 }
 
@@ -196,10 +188,9 @@ fn only_the_last_hundred_steps_are_kept() {
 
 #[test]
 fn typing_is_one_step_until_the_field_is_left_or_a_pause() -> TestResult {
-    let host = fake::host([]);
-    let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
-    app.audio.dismiss_error();
+    let (app, host) = quiet_with_host();
     let (mut harness, menu) = with_menu(app);
+    let before = notation(&harness)?;
     harness.get_by_label("Track 1 notation").click();
     harness.run();
     let type_one = |harness: &mut Harness<'static, DrumApp>| {
@@ -215,14 +206,14 @@ fn typing_is_one_step_until_the_field_is_left_or_a_pause() -> TestResult {
     harness.key_press(egui::Key::Enter);
     harness.run();
     let typed = notation(&harness)?;
-    assert_eq!(typed.len(), 11);
+    assert_eq!(typed.len(), before.len() + 4);
 
     menu.send(MenuAction::Undo)?;
     harness.run();
-    assert_eq!(notation(&harness)?.len(), 9);
+    assert_eq!(notation(&harness)?.len(), before.len() + 2);
     menu.send(MenuAction::Undo)?;
     harness.run();
-    assert_eq!(notation(&harness)?, "X.x.x..");
+    assert_eq!(notation(&harness)?, before);
     assert!(!harness.state().history.can_undo());
     Ok(())
 }
@@ -255,17 +246,18 @@ fn typing_in_the_next_field_at_once_is_a_step_of_its_own() -> TestResult {
 #[test]
 fn undo_from_the_menu_goes_to_the_text_field_that_has_the_keyboard() -> TestResult {
     let (mut harness, menu) = with_menu(quiet());
+    let before = notation(&harness)?;
     harness.get_by_label("Track 1 notation").click();
     harness.run();
     harness.get_by_label("Track 1 notation").type_text("xx");
     harness.run();
     let typed = notation(&harness)?;
-    assert_eq!(typed.len(), 9);
+    assert_eq!(typed.len(), before.len() + 2);
 
     // The field undoes its own typing; the pattern's history is left alone.
     menu.send(MenuAction::Undo)?;
     harness.run();
-    assert_eq!(notation(&harness)?, "X.x.x..");
+    assert_eq!(notation(&harness)?, before);
     assert!(!harness.state().history.can_undo());
     assert!(!harness.state().is_edited());
 
@@ -293,14 +285,13 @@ fn other_menu_choices_still_work_while_a_text_field_has_the_keyboard() -> TestRe
 #[test]
 fn undo_waits_while_the_question_about_unsaved_changes_is_open() -> TestResult {
     let (mut harness, menu) = with_menu(quiet());
-    harness.get_by_label("Track 1 step 2: rest").click();
-    harness.run();
+    let (_, after) = edit_step(&mut harness)?;
     harness.get_by_label("Open…").click();
     harness.run();
     harness.get_by_label("Unsaved changes");
     menu.send(MenuAction::Undo)?;
     harness.run();
-    assert_eq!(notation(&harness)?, "Xxx.x..");
+    assert_eq!(notation(&harness)?, after);
     Ok(())
 }
 
@@ -360,7 +351,7 @@ fn the_audio_gets_the_restored_pattern_tempo_and_rows_with_their_names() -> Test
         .iter()
         .find_map(|call| call.arrangement().cloned())
         .ok_or("no arrangement was sent")?;
-    assert_eq!(restored.pattern(), &Model::default().pattern());
+    assert_eq!(restored.pattern(), first.pattern());
     let restored_names: Vec<_> = (0..4).map(|track| restored.track_id(track)).collect();
     assert_eq!(restored_names, names);
 
@@ -438,7 +429,7 @@ fn muting_ramps_only_that_track_to_silence_and_unmuting_brings_it_back() {
 
 #[test]
 fn a_solo_silences_the_other_tracks_and_keeps_the_volume_of_the_soloed_one() -> TestResult {
-    let (app, output, _host) = with_sound();
+    let (app, output, _host) = with_quieter_ride();
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
     harness
@@ -470,7 +461,7 @@ fn a_solo_silences_the_other_tracks_and_keeps_the_volume_of_the_soloed_one() -> 
 
 #[test]
 fn a_new_arrangement_carries_the_silenced_tracks() -> TestResult {
-    let (app, output, _host) = with_sound();
+    let (app, output, _host) = with_quieter_ride();
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
     harness.get_by_label("Track 2 mute").click();
@@ -693,6 +684,7 @@ fn session_save_reopens_the_file_and_another_save_updates_it() -> TestResult {
     let (mut first, host) = with_recovery(&recovery);
     assert_eq!(first.model, Model::default());
     assert!(!first.is_edited());
+    first.model = four_tracks();
     first.model.bpm = Tempo::clamped(73);
     first.model.set_notation(1, "Xxx");
     first.model.rows[1].step = syzygy::model::StepChoice::Tuplet {
@@ -739,6 +731,7 @@ fn session_discard_reopens_the_draft_and_never_targets_the_old_file() -> TestRes
     let other = directory.path().join("new.json");
     let ctx = egui::Context::default();
     let (mut saved, _) = with_recovery(&recovery);
+    saved.model = four_tracks();
     assert!(saved.save_to(&original));
     saved.on_exit();
     let bytes = std::fs::read(&original)?;
@@ -781,7 +774,8 @@ fn session_quit_shows_what_discard_keeps_and_cancel_leaves_the_window_open() -> 
     use eframe::App as _;
     let directory = tempfile::tempdir()?;
     let recovery = directory.path().join("recovery.json");
-    let (app, _) = with_recovery(&recovery);
+    let (mut app, _) = with_recovery(&recovery);
+    app.model.set_notation(0, "X...");
     let (mut harness, menu) = with_menu(app);
     harness.get_by_label("Track 1 step 4: rest").click();
     harness.run();
@@ -860,7 +854,7 @@ fn session_reopens_the_latest_saved_file_under_its_name() -> TestResult {
     assert!(first.save_to(&file));
     first.on_exit();
 
-    let mut changed = first.model.clone();
+    let mut changed = four_tracks();
     changed.bpm = Tempo::clamped(141);
     changed.set_own_bpm(1, Some(Tempo::clamped(95)));
     crate::storage::save(&file, &changed)?;
@@ -1084,6 +1078,7 @@ fn session_unchanged_draft_needs_a_file_but_no_second_recovery_copy() -> TestRes
     let recovery = directory.path().join("recovery.json");
     let ctx = egui::Context::default();
     let (mut first, _) = with_recovery(&recovery);
+    let original = first.model.clone();
     first.model.set_notation(0, "Xx?");
     first.ask_first(super::Then::Quit, &ctx);
     first.answer(super::Answer::Discard, &ctx);
@@ -1097,8 +1092,8 @@ fn session_unchanged_draft_needs_a_file_but_no_second_recovery_copy() -> TestRes
     let (mut again, _) = with_recovery(&recovery);
     assert_eq!(again.model, first.model);
     assert!(again.recovered.is_none());
-    again.model.set_notation(0, "X.x.x.."); // back to the pattern it started from
-    assert_eq!(again.model, Model::default());
+    again.model.set_notation(0, &original.rows[0].notation);
+    assert_eq!(again.model, original);
     again.ask_first(super::Then::Quit, &ctx);
     assert_eq!(again.pending_action(), Some(super::Then::Quit));
     Ok(())
@@ -1217,7 +1212,7 @@ fn ending_the_app_with_unsaved_changes_keeps_a_copy() -> TestResult {
     app.on_exit();
     // Nothing was changed, so nothing is kept.
     assert!(!path.exists());
-    app.model.cycle_step(0, 1);
+    app.model.cycle_step(0, 0);
     app.on_exit();
     assert_eq!(
         crate::recovery::read(&path),
@@ -1252,13 +1247,13 @@ fn a_window_closed_after_the_users_answer_keeps_no_copy() -> TestResult {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("recovery.json");
     let (mut app, _host) = with_recovery(&path);
-    app.model.cycle_step(0, 1);
+    app.model.cycle_step(0, 0);
     app.window = super::Window::Closing;
     app.on_exit();
     assert!(!path.exists());
     // Without a place for it, nothing is written either.
     let (mut app, _host) = quiet_with_host();
-    app.model.cycle_step(0, 1);
+    app.model.cycle_step(0, 0);
     app.on_exit();
     Ok(())
 }
@@ -1267,7 +1262,7 @@ fn a_window_closed_after_the_users_answer_keeps_no_copy() -> TestResult {
 fn the_next_launch_offers_the_copy_and_restoring_it_brings_the_pattern_back() -> TestResult {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("recovery.json");
-    let mut lost = Model::default();
+    let mut lost = four_tracks();
     lost.set_notation(0, "Xx.x");
     crate::recovery::write(&path, &lost)?;
 
@@ -1294,17 +1289,20 @@ fn the_next_launch_offers_the_copy_and_restoring_it_brings_the_pattern_back() ->
 #[test]
 fn an_answer_about_a_copy_that_has_no_place_any_more_still_settles_it() {
     let (mut app, _host) = quiet_with_host();
-    app.recovered = Some(Model::default());
+    let before = app.model.clone();
+    let mut lost = before.clone();
+    lost.cycle_step(0, 0);
+    app.recovered = Some(lost);
     app.settle_offer(super::Offer::Discard);
     assert_eq!(app.recovered, None);
-    assert_eq!(app.model, Model::default());
+    assert_eq!(app.model, before);
 }
 
 #[test]
 fn discarding_the_copy_keeps_the_default_pattern_and_removes_the_file() -> TestResult {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("recovery.json");
-    let mut lost = Model::default();
+    let mut lost = four_tracks();
     lost.set_notation(0, "Xx.x");
     crate::recovery::write(&path, &lost)?;
     let (app, _host) = with_recovery(&path);
@@ -1351,7 +1349,7 @@ fn a_copy_from_a_newer_version_survives_the_copy_of_this_session() -> TestResult
         Some("A recovery copy that this version cannot read was kept as recovery-kept.json")
     );
 
-    app.model.cycle_step(1, 0);
+    app.model.cycle_step(0, 0);
     app.on_exit();
     assert_eq!(std::fs::read_to_string(&kept)?, newer);
     assert_eq!(
@@ -1390,7 +1388,7 @@ fn a_copy_that_cannot_be_moved_aside_is_never_overwritten() -> TestResult {
             )
         );
         assert_eq!(app.shown().map(|status| status.is_error), Some(true));
-        app.model.cycle_step(1, 0);
+        app.model.cycle_step(0, 0);
         app.on_exit();
         assert_eq!(std::fs::read_to_string(&path)?, NEWER);
         let lost = app.model.clone();
@@ -1406,7 +1404,7 @@ fn a_copy_that_cannot_be_moved_aside_is_never_overwritten() -> TestResult {
         assert!(!own.exists());
         assert_eq!(std::fs::read_to_string(&path)?, NEWER);
         // A later copy of this session goes to its own file too.
-        app.model.cycle_step(2, 0);
+        app.model.cycle_step(0, 0);
         app.on_exit();
         assert!(own.exists());
         assert_eq!(std::fs::read_to_string(&path)?, NEWER);
@@ -1432,7 +1430,7 @@ fn with_both_copies_blocked_none_is_written() -> TestResult {
              this session keeps no copy"
         )
     );
-    app.model.cycle_step(1, 0);
+    app.model.cycle_step(0, 0);
     app.on_exit();
     assert_eq!(std::fs::read_to_string(&path)?, NEWER);
     assert_eq!(std::fs::read_to_string(&own)?, NEWER);

@@ -211,7 +211,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         // The folder is made on the way.
         let path = directory.path().join("Syzygy").join("recovery.json");
-        let mut model = Model::default();
+        let mut model = crate::fixtures::four_tracks();
         model.set_notation(0, "Xx.x");
         write(&path, &model)?;
         assert_eq!(read(&path), Found::Pattern(model));
@@ -265,7 +265,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("recovery.json");
         let session = fallback_path(&path);
-        let mut model = Model::default();
+        let mut model = crate::fixtures::four_tracks();
         model.cycle_step(0, 1);
 
         // Nothing anywhere: nothing is found, and nothing appears.

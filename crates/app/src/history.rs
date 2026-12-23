@@ -174,6 +174,7 @@ mod tests {
     use syzygy_engine::Tempo;
 
     use super::*;
+    use crate::fixtures::{four_tracks, twins};
 
     /// Typing in one text field.
     const TYPING: Gesture = Gesture::Typing(Field(1));
@@ -185,7 +186,7 @@ mod tests {
     ///
     /// All of them have the same rows, with the same names.
     fn at(bpm: u16) -> Model {
-        static ROWS: LazyLock<Model> = LazyLock::new(Model::default);
+        static ROWS: LazyLock<Model> = LazyLock::new(four_tracks);
         Model {
             bpm: Tempo::clamped(bpm),
             ..ROWS.clone()
@@ -194,7 +195,7 @@ mod tests {
 
     #[test]
     fn a_history_starts_with_nothing_to_undo_or_redo() {
-        let history = History::new(&Model::default());
+        let history = History::new(&four_tracks());
         assert!(!history.can_undo());
         assert!(!history.can_redo());
     }
@@ -202,11 +203,11 @@ mod tests {
     #[test]
     fn undo_and_redo_with_nothing_to_do_change_nothing() {
         let now = Instant::now();
-        let mut model = Model::default();
+        let mut model = four_tracks();
         let mut history = History::new(&model);
         assert!(!history.undo(&mut model, now));
         assert!(!history.redo(&mut model, now));
-        assert_eq!(model, Model::default());
+        assert_eq!(model, four_tracks());
     }
 
     #[test]
@@ -412,7 +413,7 @@ mod tests {
     #[test]
     fn a_restored_row_keeps_its_name() {
         let now = Instant::now();
-        let mut model = Model::default();
+        let mut model = four_tracks();
         let ids: Vec<_> = model.rows.iter().map(|row| row.id).collect();
         let mut history = History::new(&model);
         model.remove_row(0);
@@ -420,16 +421,6 @@ mod tests {
         assert!(history.undo(&mut model, now));
         let restored: Vec<_> = model.rows.iter().map(|row| row.id).collect();
         assert_eq!(restored, ids);
-    }
-
-    /// A pattern whose first two rows say the same thing, and a third that differs.
-    fn with_twins() -> Result<Model, Box<dyn Error>> {
-        let mut model = Model::default();
-        let copy = model.rows.first().ok_or("no row")?.clone();
-        let second = model.rows.get_mut(1).ok_or("no second row")?;
-        let id = second.id;
-        *second = crate::model::TrackRow { id, ..copy };
-        Ok(model)
     }
 
     /// The names of the rows, top to bottom.
@@ -440,7 +431,7 @@ mod tests {
     #[test]
     fn swapping_two_identical_rows_is_a_step_that_undo_takes_back() -> Result<(), Box<dyn Error>> {
         let now = Instant::now();
-        let mut model = with_twins()?;
+        let mut model = twins();
         let mut history = History::new(&model);
         model.rows.get_mut(2).ok_or("no third row")?.muted = true;
         history.observe(&model, Gesture::Idle, now);
@@ -463,10 +454,9 @@ mod tests {
     }
 
     #[test]
-    fn a_swap_of_identical_rows_that_is_swapped_back_leaves_no_step() -> Result<(), Box<dyn Error>>
-    {
+    fn a_swap_of_identical_rows_that_is_swapped_back_leaves_no_step() {
         let now = Instant::now();
-        let mut model = with_twins()?;
+        let mut model = twins();
         let mut history = History::new(&model);
         model.move_row(0, 1);
         history.observe(&model, Gesture::Dragging, now);
@@ -474,6 +464,5 @@ mod tests {
         model.move_row(0, 1);
         history.observe(&model, Gesture::Dragging, now);
         assert!(!history.can_undo());
-        Ok(())
     }
 }

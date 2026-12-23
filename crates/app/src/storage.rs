@@ -519,6 +519,7 @@ pub fn load(path: &Path) -> Result<Model, StorageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::four_tracks;
     use std::error::Error;
     use std::io::ErrorKind;
 
@@ -575,7 +576,8 @@ mod tests {
 
     #[test]
     fn a_reordered_model_is_saved_in_the_new_order_and_opens_in_it() -> Result<(), Box<dyn Error>> {
-        let mut model = Model::default();
+        let original = four_tracks();
+        let mut model = original.clone();
         model.move_row(0, 2);
         let text = to_json(&model, Path::new(""))?;
         // The tracks of the file are in the order of the rows.
@@ -587,7 +589,7 @@ mod tests {
         assert!(places.windows(2).all(|pair| pair.first() < pair.get(1)));
         let opened = from_json(&text, Path::new(""))?;
         assert_eq!(opened, model);
-        assert_ne!(opened, Model::default());
+        assert_ne!(opened, original);
         let instruments: Vec<_> = opened.rows.iter().map(|row| row.instrument).collect();
         assert_eq!(
             instruments,
@@ -1208,7 +1210,7 @@ mod tests {
 
     /// A model whose first track plays the file at `sound`.
     fn model_with_sound(sound: PathBuf) -> Model {
-        let mut model = Model::default();
+        let mut model = four_tracks();
         model.set_sound(0, SoundChoice::Custom(sound));
         model
     }
@@ -1366,7 +1368,7 @@ mod tests {
         // The sound is next to the link, not next to the real file.
         let hit = link.with_file_name("kick.wav");
         std::fs::write(&hit, "")?;
-        let mut model = Model::default();
+        let mut model = four_tracks();
         model.set_sound(0, SoundChoice::Custom(hit.clone()));
         save(&link, &model)?;
         assert!(std::fs::symlink_metadata(&link)?.is_symlink());
@@ -1382,7 +1384,7 @@ mod tests {
         let (_directory, real, link) = linked_pattern()?;
         let hit = real.with_file_name("kick.wav");
         std::fs::write(&hit, "")?;
-        let mut model = Model::default();
+        let mut model = four_tracks();
         model.set_sound(0, SoundChoice::Custom(hit.clone()));
         save(&real, &model)?;
         assert_eq!(

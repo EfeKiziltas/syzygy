@@ -1532,6 +1532,9 @@ mod reorder_tests;
 mod replay_tests;
 
 #[cfg(test)]
+mod test_support;
+
+#[cfg(test)]
 mod ui_tests;
 
 #[cfg(test)]
@@ -1547,8 +1550,12 @@ mod tests {
     use syzygy_audio::{EqSettings, StripSettings, TrackId};
     use syzygy_engine::{Instrument, Tempo, Track};
 
+    use super::test_support::{
+        quiet, quiet_with_host, silent_with_host, with_quieter_ride, with_sound,
+    };
     use super::*;
     use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
+    use crate::fixtures::four_tracks;
 
     /// A playback position with every track at `beats`.
     fn steady(beats: f64) -> Position {
@@ -1564,24 +1571,6 @@ mod tests {
         silent_with_host().0
     }
 
-    /// Like [`silent`], with the host the test can look at and answer through.
-    fn silent_with_host() -> (DrumApp, SharedHost) {
-        let host = fake::host([]);
-        (DrumApp::new(Box::new(FakeHost(Rc::clone(&host)))), host)
-    }
-
-    /// Like [`silent`], without the banner that says why: for tests of the rest of the window.
-    fn quiet() -> DrumApp {
-        quiet_with_host().0
-    }
-
-    /// Like [`quiet`], with its host.
-    fn quiet_with_host() -> (DrumApp, SharedHost) {
-        let (mut app, host) = silent_with_host();
-        app.audio.dismiss_error();
-        (app, host)
-    }
-
     /// Chooses `action` as a menu would, answering the file dialog with `path`,
     /// and lets an export that was started run to its end, as the other thread would.
     fn export(app: &mut DrumApp, host: &SharedHost, action: MenuAction, path: &Path) {
@@ -1590,14 +1579,6 @@ mod tests {
         app.perform(action, &ctx, Instant::now());
         fake::run_jobs(host);
         app.collect_export();
-    }
-
-    /// An app with a fake sound output, which the test can look at and change.
-    fn with_sound() -> (DrumApp, SharedOutput, SharedHost) {
-        let output = fake::output();
-        let host = fake::host([Ok(Rc::clone(&output))]);
-        let app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
-        (app, output, host)
     }
 
     fn calls(output: &SharedOutput) -> Vec<Call> {
@@ -1626,7 +1607,9 @@ mod tests {
 
     #[test]
     fn shows_the_default_rows() {
-        let harness = harness();
+        let mut app = DrumApp::new(Box::new(FakeHost(fake::host([]))));
+        app.audio.dismiss_error();
+        let harness = harness_for(app);
         // One step of each default row.
         harness.get_by_label("Track 1 step 1: accent");
         harness.get_by_label("Track 2 step 1: accent");
@@ -1827,8 +1810,9 @@ mod tests {
         let (mut app, output, _host) = with_sound();
         app.send_changes();
         output.borrow_mut().calls.clear();
+        let before = app.model.clone();
         app.open_from(&directory.path().join("missing.json"));
-        assert_eq!(app.model, Model::default());
+        assert_eq!(app.model, before);
         app.send_changes();
         assert_eq!(calls(&output), Vec::new());
         assert!(status_text(&app)?.starts_with("Could not open missing.json"));
@@ -1843,7 +1827,7 @@ mod tests {
         let (mut app, host) = quiet_with_host();
         export(&mut app, &host, MenuAction::ExportMidi, &path);
         assert!(std::fs::read(&path)?.starts_with(b"MThd"));
-        assert_eq!(status_text(&app)?, "Exported 42 beats to groove.mid");
+        assert_eq!(status_text(&app)?, "Exported 15 beats to groove.mid");
         Ok(())
     }
 
@@ -1854,7 +1838,7 @@ mod tests {
         let (mut app, host) = quiet_with_host();
         export(&mut app, &host, MenuAction::ExportWav, &path);
         assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
-        assert_eq!(status_text(&app)?, "Exported 42 beats to groove.wav");
+        assert_eq!(status_text(&app)?, "Exported 15 beats to groove.wav");
         Ok(())
     }
 
@@ -1867,6 +1851,7 @@ mod tests {
         let wav = |app: &mut DrumApp, path: &Path| {
             export(app, &host, MenuAction::ExportWav, path);
         };
+        let original = app.model.rows[0].strip;
         wav(&mut app, &flat);
         app.model.master.set_eq(12, -12, 12);
         wav(&mut app, &boosted);
@@ -1883,10 +1868,9 @@ mod tests {
         app.model.rows.first_mut().ok_or("no row")?.strip.volume = 50;
         wav(&mut app, &boosted);
         assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
-        app.model.rows.first_mut().ok_or("no row")?.strip.reset_eq();
-        app.model.rows.first_mut().ok_or("no row")?.strip.eq.low = 12;
-        // Back at the volume the ride starts with, so only its equalizer differs.
-        app.model.rows.first_mut().ok_or("no row")?.strip.volume = 80;
+        // Restore the whole strip so only the equalizer differs.
+        app.model.rows[0].strip = original;
+        app.model.rows[0].strip.eq.low = 12;
         wav(&mut app, &boosted);
         assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
         Ok(())
@@ -1921,7 +1905,7 @@ mod tests {
         assert!(text.contains(r#"width="1000""#));
         // The title is the name of the file the pattern is in, which is none yet.
         assert!(text.contains("<title>Untitled</title>"));
-        assert!(text.contains("<desc>100 bpm, realigns every 42 beats</desc>"));
+        assert!(text.contains("<desc>100 bpm, realigns every 15 beats</desc>"));
         // The four tracks are named by number and instrument.
         assert!(text.contains(">4 Kick</text>"));
         assert_eq!(status_text(&app)?, "Exported overview.svg");
@@ -2346,7 +2330,7 @@ mod tests {
         assert_eq!(app.library.cached_files(), 1);
 
         // Replacing the whole model (as opening a file does) frees the rest.
-        app.model = Model::default();
+        app.model = four_tracks();
         let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
         assert_eq!(app.library.cached_files(), 0);
         // A file that is used again is simply read again.
@@ -3234,7 +3218,7 @@ mod tests {
         app.set_custom_sound(0, sound);
         export(&mut app, &host, MenuAction::ExportWav, &path);
         assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
-        assert_eq!(status_text(&app)?, "Exported 42 beats to groove.wav");
+        assert_eq!(status_text(&app)?, "Exported 15 beats to groove.wav");
         Ok(())
     }
 
@@ -3418,7 +3402,8 @@ mod tests {
 
     #[test]
     fn the_app_opens_the_sound_output_at_the_default_tempo() {
-        let (app, _output, host) = with_sound();
+        let host = fake::host([Ok(fake::output())]);
+        let app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
         assert_eq!(
             host.borrow().open_attempts,
             vec![Model::default().bpm.bpm()]
@@ -3509,7 +3494,7 @@ mod tests {
 
     #[test]
     fn a_strip_change_sends_only_that_strip_not_an_arrangement() {
-        let (app, output, _host) = with_sound();
+        let (app, output, _host) = with_quieter_ride();
         let mut harness = harness_for(app);
         harness.step();
         output.borrow_mut().calls.clear();
@@ -3554,7 +3539,7 @@ mod tests {
     #[test]
     fn a_new_arrangement_carries_every_strip_and_clears_the_pending_ones()
     -> Result<(), Box<dyn Error>> {
-        let (mut app, output, _host) = with_sound();
+        let (mut app, output, _host) = with_quieter_ride();
         app.send_changes();
         // A strip on its own that the audio thread has no room for waits.
         app.model.rows.get_mut(2).ok_or("no row")?.strip =
@@ -3987,6 +3972,7 @@ mod tests {
         let path = directory.path().join("practice.json");
         let (mut app, host) = quiet_with_host();
         let ctx = egui::Context::default();
+        let playable = app.model.clone();
         assert!(app.save_to(&path));
         app.model.set_notation(0, "Xx?");
         app.ask_first(then, &ctx);
@@ -4000,7 +3986,7 @@ mod tests {
         assert_eq!(app.model.rows[0].notation, "Xx?");
         assert!(app.is_edited());
         assert_eq!(status_text(&app)?, status);
-        assert_eq!(storage::load(&path)?.rows[0].notation, "X.x.x..");
+        assert_eq!(storage::load(&path)?, playable);
         Ok(())
     }
 
@@ -4309,6 +4295,7 @@ mod tests {
         let mut harness = harness_for(app);
         harness.run();
 
+        let saved = harness.state().model.clone();
         let save = directory.path().join("kept.json");
         answer(&host, save.clone());
         harness.get_by_label("Save as…").click();
@@ -4324,7 +4311,7 @@ mod tests {
         harness.run();
         harness.get_by_label("Discard changes").click();
         harness.run();
-        assert_eq!(harness.state().model, Model::default());
+        assert_eq!(harness.state().model, saved);
         harness.get_by_label("Opened kept.json");
 
         let midi = directory.path().join("beat.mid");
@@ -4390,20 +4377,13 @@ mod tests {
         output.borrow_mut().calls.clear();
 
         // Cancelled first: nothing changes.
+        let original = harness.state().model.rows[1].sound.clone();
         harness.get_by_label("Track 2 sound").click();
         harness.run();
         harness.get_by_label("Load WAV…").click();
         harness.run();
         assert_eq!(calls(&output).len(), 0);
-        assert_eq!(
-            harness
-                .state()
-                .model
-                .rows
-                .get(1)
-                .map(|row| row.sound.clone()),
-            Some(SoundChoice::Builtin(2))
-        );
+        assert_eq!(harness.state().model.rows[1].sound, original);
 
         // Then a file: the track plays it, and the new sounds are sent.
         answer(&host, sound.clone());
@@ -4917,10 +4897,11 @@ mod tests {
 
         // Now it knows: no question, and the new text is in the file.
         harness.state_mut().model.cycle_step(0, 1);
+        assert!(harness.state().is_edited());
         harness.get_by_label("Save").click();
         harness.run();
         assert_eq!(host.borrow().asked, vec![FileRequest::SavePattern]);
-        assert!(std::fs::read_to_string(&path)?.contains("Xxx.x.."));
+        assert_eq!(storage::load(&path)?, harness.state().model);
         assert!(!harness.state().is_edited());
 
         // Save as asks again, and moves the current file.
@@ -5004,13 +4985,15 @@ mod tests {
     #[test]
     fn saving_the_changes_goes_on_to_open() -> Result<(), Box<dyn Error>> {
         let (mut harness, host, path) = asking_about_open()?;
+        let edited = harness.state().model.clone();
         let other = path.with_file_name("other.json");
-        storage::save(&other, &Model::default())?;
+        assert_ne!(storage::load(&path)?, edited);
+        storage::save(&other, &four_tracks())?;
         answer(&host, other);
         harness.get_by_label("Save changes").click();
         harness.run();
         // The edit went to the current file, then the dialog asked for the file to open.
-        assert!(std::fs::read_to_string(&path)?.contains("Xxx.x.."));
+        assert_eq!(storage::load(&path)?, edited);
         assert_eq!(host.borrow().asked, vec![FileRequest::OpenPattern]);
         harness.get_by_label("Opened other.json");
         Ok(())
@@ -5022,7 +5005,7 @@ mod tests {
         // The current file's folder is gone, so saving fails.
         harness.state_mut().save_point = SavePoint::File {
             path: PathBuf::from("/nonexistent-folder/kept.json"),
-            holds: Model::default(),
+            holds: four_tracks(),
         };
         harness.get_by_label("Save changes").click();
         harness.run();
@@ -5194,7 +5177,7 @@ mod tests {
         // The other thread finishes; the next frame shows the result.
         fake::run_jobs(&host);
         harness.run();
-        harness.get_by_label("Exported 42 beats to beat.wav");
+        harness.get_by_label("Exported 15 beats to beat.wav");
         assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
         assert!(
             !harness
@@ -5368,7 +5351,7 @@ mod tests {
 
     #[test]
     fn a_pattern_the_audio_cannot_play_is_reported_not_hidden() -> Result<(), Box<dyn Error>> {
-        let model = Model::default();
+        let model = four_tracks();
         let sound: Sound = Arc::from(vec![0.0_f32]);
         let (arrangement, problem) = arrange(Layout::of(&model), &model, Vec::new());
         assert_eq!(arrangement.pattern().tracks.len(), 0);
@@ -5398,12 +5381,13 @@ mod tests {
     fn steps_and_cell_buttons_are_named_by_track_number() {
         let mut harness = harness();
         harness.run();
-        // Two kick tracks must not read the same.
-        harness.state_mut().model.add_row();
-        for row in harness.state_mut().model.rows.iter_mut().skip(4) {
-            row.instrument = Instrument::Kick;
-        }
+        // Two tracks on the same instrument still need distinct control names.
+        let model = &mut harness.state_mut().model;
+        model.add_row();
+        model.rows[4].instrument = model.rows[0].instrument;
         harness.run();
+        let rows = &harness.state().model.rows;
+        assert_eq!(rows[0].instrument, rows[4].instrument);
         harness.get_by_label("Track 1 step 1: accent");
         harness.get_by_label("Track 5 step 1: accent");
         harness.get_by_label("Track 1 shorter cell");

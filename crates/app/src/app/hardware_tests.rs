@@ -12,10 +12,11 @@ use egui_kittest::kittest::Queryable as _;
 use syzygy::model::{
     EqChoice, Model, OverviewCache, Position, StepChoice, StripChoice, realignment_text,
 };
-use syzygy_engine::Tempo;
+use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
 use crate::fake::{self, FakeHost};
+use crate::fixtures::sixteenths;
 use crate::host::{AudioOutput, FileRequest, Host, Suggestion};
 use crate::{NativeHost, theme, ui};
 
@@ -305,36 +306,37 @@ fn snapshot_of_the_overview_of(app: DrumApp, name: &str) {
     snapshot_of(app, egui::Theme::Dark, egui::vec2(1000.0, 960.0), name);
 }
 
+/// The two three-limb examples share an open hi-hat, snare and kick.
+fn three_limbs(hat: &str, snare: &str, kick: &str) -> DrumApp {
+    let mut app = silent();
+    app.model = sixteenths(&[
+        (Instrument::HiHat, hat),
+        (Instrument::Snare, snare),
+        (Instrument::Kick, kick),
+    ]);
+    app.model
+        .set_sound(0, syzygy::model::SoundChoice::Builtin(2));
+    app
+}
+
 /// Three limbs of 5, 3 and 4 sixteenths, the hi-hat, the snare and the kick:
 /// where they hit together, in the overview.
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]
 fn snapshot_of_the_overview_of_four_three_and_five() {
-    let mut app = silent();
-    // Without the ride, which is the first row of the starter groove.
-    app.model.remove_row(0);
-    for (row, notation) in ["X.xx.", "X..", "X..."].into_iter().enumerate() {
-        app.model.set_notation(row, notation);
-    }
-    snapshot_of_the_overview_of(app, "overview_four_three_five");
+    snapshot_of_the_overview_of(
+        three_limbs("X.xx.", "X..", "X..."),
+        "overview_four_three_five",
+    );
 }
 
 /// Sixteenths against triplets: steps of different widths in one picture.
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]
 fn snapshot_of_the_overview_of_sixteenths_against_triplets() {
-    let mut app = silent();
-    // Without the ride: the hi-hat in eighths, the snare in triplets and the kick in sixteenths.
-    app.model.remove_row(0);
-    for (row, notation) in ["Xg.x.", "X.x", "X.xx"].into_iter().enumerate() {
-        app.model.set_notation(row, notation);
-    }
-    if let Some(row) = app.model.rows.first_mut() {
-        row.step = StepChoice::Eighth;
-    }
-    if let Some(row) = app.model.rows.get_mut(1) {
-        row.step = StepChoice::EighthTriplet;
-    }
+    let mut app = three_limbs("Xg.x.", "X.x", "X.xx");
+    app.model.rows[0].step = StepChoice::Eighth;
+    app.model.rows[1].step = StepChoice::EighthTriplet;
     snapshot_of_the_overview_of(app, "overview_mixed_steps");
 }
 
