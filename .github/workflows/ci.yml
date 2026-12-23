@@ -23,10 +23,9 @@ env:
 # CI runs on Linux: GitHub hands out a Linux machine within seconds, while a
 # run often waited for a macOS one until it was cancelled. The release
 # workflow runs on Linux too, so no workflow runs anything on a Mac. The app
-# is made for macOS, and two things are checked elsewhere: the release
-# workflow lints the code that only exists on macOS (the native menu), and
-# the audio test that compares bit for bit runs on a Mac alone, by hand
-# before a release (the README's Releasing section).
+# is made for macOS: the tests are the same on every platform, and the code
+# that only exists on macOS (the native menu) is linted by the release
+# workflow.
 #
 # The checks are one job, so everything is built once. The steps run in
 # order, and the first that fails names the problem.

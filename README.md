@@ -336,8 +336,10 @@ cargo test --workspace
 Production code is held at 100% line and function coverage, checked in CI.
 CI also builds the docs, and a link in a comment that leads nowhere fails it.
 CI and the release workflow run on Linux, where a machine is free within
-seconds. Nothing there runs on a Mac, so run the tests on yours before a
-release ([Releasing](#releasing) says why).
+seconds. Nothing there runs on a Mac. The tests are the same on every
+platform, the audio test that compares bit for bit included. The code that
+exists on macOS alone, the native menu, is linted by the release workflow and
+tried by opening the app.
 [COVERAGE.md](COVERAGE.md) has the command and the few files left out because
 they need a real audio device, window, file dialog or menu bar.
 
@@ -365,17 +367,6 @@ The release does not wait for CI: it checks the formatting, the lints and the
 tests itself before it builds, and the build with the oldest supported Rust,
 the coverage gate and the audit are CI's alone, so look at them after a
 release.
-
-First run the tests on a Mac, since no workflow does:
-
-```bash
-cargo test --workspace --locked
-```
-
-One test exists on macOS alone: `the_reference_scene_renders_to_the_pinned_hash`
-in `crates/audio/tests/golden.rs` compares the sound of the whole chain bit for
-bit, which holds for one maths library only. A change to the sound can pass on
-Linux and still fail there.
 
 On an up-to-date `main`, preview the next release. This is a dry run and
 changes nothing:

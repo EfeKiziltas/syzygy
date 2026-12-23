@@ -14,11 +14,11 @@
 //!   independent `f64` calculation of the same filters, within a small
 //!   tolerance. The filter coefficients come from `powf` and `sin_cos`, which
 //!   the maths library of another operating system or CPU may round
-//!   differently in the last bit, so a bit-exact pin there could fail for
-//!   no musical reason.
-//! - The whole chain's bit-exact hash from the machine this was written on
-//!   (Apple silicon macOS) is kept too, but only checked on macOS, where it
-//!   cannot flip.
+//!   differently in the last bit, so this test does not ask for the same bits.
+//! - The whole chain's bit-exact hash is checked too, on every platform. The
+//!   coefficients are kept as `f32`, which drops a difference in the last bit
+//!   of an `f64`: `the_reference_scene_renders_to_the_pinned_hash` says how
+//!   far this scene is from the one case where it would not.
 //!
 //! The scene exercises: several tracks, mixed step durations including a
 //! tuplet, all three dynamics, voice stealing (proved by
@@ -65,7 +65,7 @@ const RATE: u32 = 48_000;
 const DRY_HASH: u64 = 0x02a1_dab3_1d96_efe4;
 
 /// The hash of the whole chain (sequencer and equalizer) in the reference
-/// scene, from Apple silicon macOS. Only change it on purpose, and say why.
+/// scene. Only change it on purpose, and say why.
 ///
 /// Changed from `0xf141_5c52_6b85_3b10` together with [`DRY_HASH`], and again
 /// from `0x1421_f111_1aef_eca4` for the reasons given there, plus two in the
@@ -74,7 +74,6 @@ const DRY_HASH: u64 = 0x02a1_dab3_1d96_efe4;
 /// `the_equalizer_matches_a_reference_within_tolerance` shows changes nothing
 /// audible). And from `0x746f_a230_1c9e_75cd` with the last change of
 /// [`DRY_HASH`], for the reason given there.
-#[cfg(target_os = "macos")]
 const GOLDEN_HASH: u64 = 0x333b_4e19_c3c2_dda1;
 
 /// FNV-1a over the bit patterns of the samples (64-bit variant).
@@ -417,10 +416,16 @@ fn the_equalizer_matches_a_reference_within_tolerance() -> TestResult {
     Ok(())
 }
 
-/// The whole chain, bit for bit. Only on macOS: the equalizer's coefficients
-/// come from `powf` and `sin_cos`, whose last bit another maths library may
-/// round differently, and then the hash would fail without anything being wrong.
-#[cfg(target_os = "macos")]
+/// The whole chain, bit for bit, on every platform.
+///
+/// The equalizer's coefficients come from `powf` and `sin_cos`, whose last
+/// bit one maths library may round differently from another. They are worked
+/// out in `f64` and kept as `f32`, and that rounding drops the difference: of
+/// the 30 coefficients of this scene, the one nearest to where its `f32`
+/// would tip is 20 million steps of `f64` away from it, and a maths library
+/// is off by a step or two. The filter itself only multiplies and adds, which
+/// every platform does alike. The hash was first taken on Apple silicon
+/// macOS, and it is the same on Intel macOS and on Linux, Intel and ARM.
 #[test]
 fn the_reference_scene_renders_to_the_pinned_hash() -> TestResult {
     let hash = hash_of(&through_the_equalizer(&render_scene()?));
