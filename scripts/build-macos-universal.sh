@@ -79,6 +79,24 @@ build() {
 build aarch64-apple-darwin arm64
 build x86_64-apple-darwin x86_64
 
+# A Mac program names the libraries it loads as it starts, and where it found
+# them is up to the SDK it was linked with. Linux cannot start the program to
+# see, so the list of each half is read, from the file of that half alone:
+# of a file with two halves, otool lists both on one machine and one on
+# another. Each half has to load libSystem, as every Mac program does, and
+# nothing that is not part of macOS. A line with a library begins with a tab.
+for half in aarch64-apple-darwin x86_64-apple-darwin; do
+  loads="$("$otool" -L "target/$half/release/syzygy" | LC_ALL=C awk '
+    !/^\t/ { next }
+    $1 == "/usr/lib/libSystem.B.dylib" { based = 1 }
+    $1 !~ "^(/System/Library/Frameworks/|/usr/lib/)" { foreign = foreign " " $1 }
+    END { print (based ? "" : " no-libSystem") foreign }')"
+  if [[ -n "$loads" ]]; then
+    echo "error: target/$half/release/syzygy loads:$loads" >&2
+    exit 1
+  fi
+done
+
 mkdir -p target/release
 "$lipo" -create -output target/release/syzygy \
   target/aarch64-apple-darwin/release/syzygy \
@@ -93,22 +111,4 @@ if [[ "$named" != "0" ]]; then
   exit 1
 fi
 
-# A Mac program names the libraries it loads as it starts, and where it found
-# them is up to the SDK it was linked with. Linux cannot start the program to
-# see, so the list is read, one part for each half: each has to load
-# libSystem, as every Mac program does, and nothing that is not part of macOS.
-# A line that does not begin with a tab names the half that follows.
-loads="$("$otool" -L target/release/syzygy | LC_ALL=C awk '
-  !/^\t/ { halves++; next }
-  $1 == "/usr/lib/libSystem.B.dylib" { based++ }
-  $1 !~ "^(/System/Library/Frameworks/|/usr/lib/)" { foreign = foreign " " $1 }
-  END {
-    if (halves != 2) { printf " %d-halves-not-2", halves }
-    if (based != halves) { printf " libSystem-in-%d-halves", based }
-    print foreign
-  }')"
-if [[ -n "$loads" ]]; then
-  echo "error: target/release/syzygy loads:$loads" >&2
-  exit 1
-fi
 echo "Built $root/target/release/syzygy ($("$lipo" -archs target/release/syzygy))"
