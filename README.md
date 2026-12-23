@@ -250,7 +250,9 @@ confirmed with Return.
   path may not leave the folder with `..`.
 - **Export MIDI / WAV**: one realignment cycle, or 64 beats when the cycle is
   longer than 512 beats. MIDI has one track per limb on the General MIDI drum
-  channel. MIDI ignores the volume and equalizer settings; WAV applies them.
+  channel. The instrument determines the MIDI note. For example, the starter
+  groove's Open hi-hat exports as note 42 (closed hi-hat). WAV preserves the
+  chosen sounds, volume and equalizer settings. MIDI omits those settings.
   Exports run in the background, the status line says "Exporting…", and
   the export buttons wait until it is done. The file is written to disk as it
   is made, a piece at a time, so even a very long export needs only a few
@@ -285,17 +287,17 @@ Two rules shape the code:
 
 ## Resource use
 
-Measured on an Apple Silicon Mac with the release build and the default
-four-track pattern:
+These figures come from repeated runs of a release build on an Apple
+Silicon Mac with the previous four-track starter groove. The current
+groove spans 42 beats and sets the ride's volume to 80 out of 100.
 
 | State | CPU | Memory footprint |
 |---|---|---|
 | Idle | 0.1% | 30–60 MB |
 | Playing | 2–3.5% | 70–270 MB |
 
-The ranges are what repeated runs of the same build gave; the memory while
-playing is mostly graphics memory that macOS holds while frames are presented,
-and it varies from run to run.
+Most of the memory used during playback is graphics memory that macOS
+holds while presenting frames. It varies from run to run.
 
 While nothing moves the window is not redrawn at all. While playing it is
 redrawn at the next moment a playhead square or the beat readout moves on, as

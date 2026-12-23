@@ -3258,7 +3258,7 @@ mod tests {
     #[test]
     fn playing_waits_for_the_next_visible_change() {
         let app = quiet();
-        // Default pattern at 100 bpm: sixteenths of 150 ms.
+        // At 100 bpm each sixteenth lasts 150 ms.
         assert_eq!(
             app.repaint_wait(activity(true, Some(steady(0.0)))),
             Some(Duration::from_millis(150))
@@ -4230,9 +4230,11 @@ mod tests {
     fn a_lost_device_is_replaced_and_gets_everything_again() {
         let fresh = fake::output();
         let (mut harness, _old, host) = lost_device(vec![Ok(Rc::clone(&fresh))]);
-        harness.state_mut().model.bpm = tempo(133);
+        let initial = harness.state().model.bpm.bpm();
+        let changed = if initial == 133 { 100 } else { 133 };
+        harness.state_mut().model.bpm = tempo(changed);
         harness.step();
-        assert_eq!(host.borrow().open_attempts, vec![100, 133]);
+        assert_eq!(host.borrow().open_attempts, [initial, changed]);
         // The warning is gone and the new output has the pattern, tempo and equalizer.
         harness.step();
         assert!(
@@ -4243,7 +4245,7 @@ mod tests {
         let sent = calls(&fresh);
         assert_eq!(sent.len(), 3, "{sent:?}");
         assert!(matches!(sent.first(), Some(Call::Arrangement(_))));
-        assert_eq!(sent.get(1), Some(&Call::Tempo(133)));
+        assert_eq!(sent.get(1), Some(&Call::Tempo(changed)));
         assert!(matches!(sent.get(2), Some(Call::Master(_))));
         assert!(harness.state().audio.error().is_none());
         // It starts stopped.

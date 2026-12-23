@@ -521,6 +521,7 @@ fn the_tools_of_a_row_fit_the_narrowest_window() {
 
 #[test]
 fn a_muted_track_is_left_out_of_the_midi_file_and_silent_in_the_wav_file() -> TestResult {
+    const KICK: usize = 3;
     let directory = tempfile::tempdir()?;
     let (mut app, host) = quiet_with_host();
     let ctx = egui::Context::default();
@@ -536,10 +537,10 @@ fn a_muted_track_is_left_out_of_the_midi_file_and_silent_in_the_wav_file() -> Te
     let all_midi = export(&mut app, MenuAction::ExportMidi, "all.mid")?;
     let all_wav = export(&mut app, MenuAction::ExportWav, "all.wav")?;
 
+    // Without the three-step kick the other tracks repeat after 5 beats instead of 15.
     let span = export_span(&app.model.pattern());
-    if let Some(hi_hat) = app.model.rows.get_mut(1) {
-        hi_hat.muted = true;
-    }
+    app.model.rows[KICK].muted = true;
+    assert_ne!(export_span(&app.model.audible_pattern()), span);
     // The whole pattern still sets the length, so the files are as long as before.
     let muted_midi = export(&mut app, MenuAction::ExportMidi, "muted.mid")?;
     assert_eq!(
@@ -551,22 +552,16 @@ fn a_muted_track_is_left_out_of_the_midi_file_and_silent_in_the_wav_file() -> Te
     assert_ne!(muted_wav, all_wav);
     assert_eq!(muted_wav.len(), all_wav.len());
     // Muting is the same as turning the volume to nothing.
-    if let Some(hi_hat) = app.model.rows.get_mut(1) {
-        hi_hat.muted = false;
-        hi_hat.strip.volume = 0;
-    }
+    app.model.rows[KICK].muted = false;
+    app.model.rows[KICK].strip.volume = 0;
     assert_eq!(
         export(&mut app, MenuAction::ExportWav, "quiet.wav")?,
         muted_wav
     );
 
     // With a solo, only the soloed track has notes.
-    if let Some(hi_hat) = app.model.rows.get_mut(1) {
-        hi_hat.strip.volume = 100;
-    }
-    if let Some(ride) = app.model.rows.first_mut() {
-        ride.solo = true;
-    }
+    app.model.rows[KICK].strip.volume = 100;
+    app.model.rows[0].solo = true;
     let solo_midi = export(&mut app, MenuAction::ExportMidi, "solo.mid")?;
     assert_eq!(app.model.audible_pattern().tracks.len(), 1);
     assert_eq!(
