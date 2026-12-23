@@ -14,6 +14,7 @@ use syzygy_export::{
 };
 
 use crate::audio_link::{AudioLink, Command, Layout, RECONNECT_INTERVAL, RETRY_INTERVAL, Snapshot};
+use crate::document::SavePoint;
 use crate::host::{FileRequest, Host, suggestion};
 use crate::menu::{MenuAction, WEBSITE};
 use crate::recovery;
@@ -162,73 +163,6 @@ enum Which {
     EveryTrack,
     /// Only the tracks that are heard, as a WAV export does.
     HeardTracks,
-}
-
-/// Where the pattern was last safe: what "edited" is measured against, and
-/// where Save writes.
-#[derive(Debug)]
-enum SavePoint {
-    /// Never saved or opened: an untitled pattern, as it was at the start.
-    Untitled(Model),
-    /// In a file.
-    File {
-        /// Which file.
-        path: PathBuf,
-        /// The pattern the file holds.
-        holds: Model,
-    },
-    /// An unsaved draft and the playable pattern already in last-session.json.
-    Resumed(Model),
-    /// Restoring removed the recovery copy. This draft is nowhere on disk.
-    Recovered,
-}
-
-impl SavePoint {
-    /// Start with the last session, or the showcase on the first launch.
-    fn start(session: Option<&Path>) -> (Model, Self) {
-        let Some((model, file)) = session.and_then(storage::session::read) else {
-            let model = Model::default();
-            return (model.clone(), Self::Untitled(model));
-        };
-        let saved = match file {
-            Some(path) => Self::in_file(path, &model),
-            None => Self::Resumed(model.as_saved()),
-        };
-        (model, saved)
-    }
-
-    /// The file contains the playable cells, even if typing is unfinished.
-    fn in_file(path: PathBuf, model: &Model) -> Self {
-        Self::File {
-            path,
-            holds: model.as_saved(),
-        }
-    }
-
-    /// The file the pattern is in, if it is in one.
-    fn path(&self) -> Option<&Path> {
-        match self {
-            Self::File { path, .. } => Some(path),
-            Self::Untitled(_) | Self::Resumed(_) | Self::Recovered => None,
-        }
-    }
-
-    /// A draft is unsaved until the user gives it a file.
-    fn is_edited(&self, model: &Model) -> bool {
-        match self {
-            Self::Untitled(holds) | Self::File { holds, .. } => holds != model,
-            Self::Resumed(_) | Self::Recovered => true,
-        }
-    }
-
-    /// System recovery only keeps playable changes that are not already on disk.
-    fn needs_recovery(&self, model: &Model) -> bool {
-        let playable = model.as_saved();
-        match self {
-            Self::Resumed(holds) => holds != &playable,
-            _ => self.is_edited(&playable),
-        }
-    }
 }
 
 /// Whether the window is still in use or is being closed for good.

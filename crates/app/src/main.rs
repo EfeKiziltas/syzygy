@@ -7,6 +7,7 @@
 mod app;
 mod audio_link;
 mod dialogs;
+mod document;
 mod host;
 mod menu;
 #[cfg(target_os = "macos")]

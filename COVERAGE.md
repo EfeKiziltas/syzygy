@@ -20,9 +20,9 @@ Whole files only, each one a thin layer over something that needs a real device 
 
 | File | Lines | Why |
 | --- | --- | --- |
-| `crates/app/src/main.rs` | 181 | Starts eframe and the native window, and forwards `AudioOutput` calls to the real `Player`. |
+| `crates/app/src/main.rs` | 183 | Starts eframe and the native window, and forwards `AudioOutput` calls to the real `Player`. |
 | `crates/app/src/dialogs.rs` | 31 | Only `rfd` native file dialog calls; the app asks through the `Host` trait, which tests fake. |
 | `crates/app/src/native_menu.rs` | 135 | Only `muda` calls that build the macOS menu bar and turn a click into a `MenuAction`; it needs a real macOS application. The actions and what they do live in `menu.rs` and `app.rs` and are tested. |
 | `crates/audio/src/device.rs` | 95 | Only `cpal` calls that open the real output stream; everything it hands over lives in `player.rs` and is tested. |
-| `crates/app/src/app/hardware_tests.rs` | 383 | Test code that needs a real audio device or a GPU, so every test in it is `#[ignore]`. |
+| `crates/app/src/app/hardware_tests.rs` | 375 | Test code that needs a real audio device or a GPU, so every test in it is `#[ignore]`. |
 | `benches/`, `examples/` | n/a | Not production code. |

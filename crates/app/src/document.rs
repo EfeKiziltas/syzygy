@@ -1,0 +1,120 @@
+//! Which pattern counts as saved and where Save writes.
+//!
+//! A resumed draft still needs a filename, even when its playable cells
+//! are already in the last session. Keep the decision to prompt on Quit
+//! separate from the decision to write a system recovery copy.
+
+use std::path::{Path, PathBuf};
+
+use syzygy::model::Model;
+
+use crate::storage;
+
+/// Where the pattern was last safe: what "edited" is measured against, and
+/// where Save writes.
+#[derive(Debug)]
+pub enum SavePoint {
+    /// Never saved or opened: an untitled pattern, as it was at the start.
+    Untitled(Model),
+    /// In a file.
+    File {
+        /// Which file.
+        path: PathBuf,
+        /// The pattern the file holds.
+        holds: Model,
+    },
+    /// An unsaved draft and the playable pattern already in last-session.json.
+    Resumed(Model),
+    /// Restoring removed the recovery copy. This draft is nowhere on disk.
+    Recovered,
+}
+
+impl SavePoint {
+    /// Start with the last session, or the showcase on the first launch.
+    #[must_use]
+    pub fn start(session: Option<&Path>) -> (Model, Self) {
+        let Some((model, file)) = session.and_then(storage::session::read) else {
+            let model = Model::default();
+            return (model.clone(), Self::Untitled(model));
+        };
+        let saved = match file {
+            Some(path) => Self::in_file(path, &model),
+            None => Self::Resumed(model.as_saved()),
+        };
+        (model, saved)
+    }
+
+    /// The file contains the playable cells, even if typing is unfinished.
+    #[must_use]
+    pub fn in_file(path: PathBuf, model: &Model) -> Self {
+        Self::File {
+            path,
+            holds: model.as_saved(),
+        }
+    }
+
+    /// The file the pattern is in, if it is in one.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::File { path, .. } => Some(path),
+            Self::Untitled(_) | Self::Resumed(_) | Self::Recovered => None,
+        }
+    }
+
+    /// A draft is unsaved until the user gives it a file.
+    #[must_use]
+    pub fn is_edited(&self, model: &Model) -> bool {
+        match self {
+            Self::Untitled(holds) | Self::File { holds, .. } => holds != model,
+            Self::Resumed(_) | Self::Recovered => true,
+        }
+    }
+
+    /// System recovery only keeps playable changes that are not already on disk.
+    #[must_use]
+    pub fn needs_recovery(&self, model: &Model) -> bool {
+        let playable = model.as_saved();
+        match self {
+            Self::Resumed(holds) => holds != &playable,
+            _ => self.is_edited(&playable),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unfinished_text_is_an_edit_but_the_playable_cell_is_already_saved() {
+        let (mut model, starter) = SavePoint::start(None);
+        model.set_notation(0, "Xx?");
+        let file = SavePoint::in_file(PathBuf::from("practice.json"), &model);
+
+        for point in [&starter, &file] {
+            assert!(point.is_edited(&model));
+            assert!(!point.needs_recovery(&model));
+        }
+
+        model.set_notation(0, "Xxx");
+        assert!(file.needs_recovery(&model));
+    }
+
+    #[test]
+    fn only_the_resumed_draft_still_has_a_copy_on_disk() {
+        let mut model = Model::default();
+        let resumed = SavePoint::Resumed(model.as_saved());
+        let recovered = SavePoint::Recovered;
+
+        for point in [&resumed, &recovered] {
+            assert!(point.is_edited(&model));
+            assert!(point.path().is_none());
+        }
+        assert!(!resumed.needs_recovery(&model));
+        assert!(recovered.needs_recovery(&model));
+
+        model.cycle_step(1, 0);
+        assert!(resumed.needs_recovery(&model));
+    }
+}
