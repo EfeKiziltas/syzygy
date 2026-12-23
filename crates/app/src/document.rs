@@ -23,25 +23,29 @@ pub enum SavePoint {
         /// The pattern the file holds.
         holds: Model,
     },
-    /// An unsaved draft and the playable pattern already in last-session.json.
+    /// The exact draft already in last-session.json, including unfinished text.
     Resumed(Model),
     /// Restoring removed the recovery copy. This draft is nowhere on disk.
     Recovered,
 }
 
 impl SavePoint {
-    /// Start with the last session, or the showcase on the first launch.
+    /// A named file may have changed since Quit. Prefer its current contents.
+    /// If it cannot be loaded, the snapshot stays available as an untitled draft.
     #[must_use]
-    pub fn start(session: Option<&Path>) -> (Model, Self) {
-        let Some((model, file)) = session.and_then(storage::session::read) else {
+    pub fn start(snapshot: Option<storage::session::Snapshot>) -> (Model, Self) {
+        let Some(snapshot) = snapshot else {
             let model = Model::default();
             return (model.clone(), Self::Untitled(model));
         };
-        let saved = match file {
-            Some(path) => Self::in_file(path, &model),
-            None => Self::Resumed(model.as_saved()),
-        };
-        (model, saved)
+        if let Some(path) = snapshot.file
+            && let Ok(model) = storage::load(&path)
+        {
+            let saved = Self::in_file(path, &model);
+            return (model, saved);
+        }
+        let model = snapshot.model;
+        (model.clone(), Self::Resumed(model))
     }
 
     /// The file contains the playable cells, even if typing is unfinished.
@@ -71,12 +75,22 @@ impl SavePoint {
         }
     }
 
+    /// Quit leaves a resumed draft intact. Open can replace it, so it still
+    /// asks about any unsaved document, even an unchanged draft.
+    #[must_use]
+    pub fn has_new_edits(&self, model: &Model) -> bool {
+        match self {
+            Self::Resumed(draft) => draft != model,
+            _ => self.is_edited(model),
+        }
+    }
+
     /// System recovery only keeps playable changes that are not already on disk.
     #[must_use]
     pub fn needs_recovery(&self, model: &Model) -> bool {
         let playable = model.as_saved();
         match self {
-            Self::Resumed(holds) => holds != &playable,
+            Self::Resumed(draft) => draft.as_saved() != playable,
             _ => self.is_edited(&playable),
         }
     }
@@ -113,8 +127,11 @@ mod tests {
         }
         assert!(!resumed.needs_recovery(&model));
         assert!(recovered.needs_recovery(&model));
+        assert!(!resumed.has_new_edits(&model));
+        assert!(recovered.has_new_edits(&model));
 
         model.cycle_step(1, 0);
+        assert!(resumed.has_new_edits(&model));
         assert!(resumed.needs_recovery(&model));
     }
 }

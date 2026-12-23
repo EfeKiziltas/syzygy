@@ -240,7 +240,13 @@ impl DrumApp {
         let session_path = recovery_path
             .as_ref()
             .map(|path| path.with_file_name("last-session.json"));
-        let (model, save_point) = SavePoint::start(session_path.as_deref());
+        let session = session_path
+            .as_deref()
+            .map_or(Ok(None), storage::session::read);
+        let session_warning = session.is_err().then_some(
+            "Cannot resume. Move last-session.json aside to let Syzygy keep a new session.",
+        );
+        let (model, save_point) = SavePoint::start(session.unwrap_or_default());
         let audio = AudioLink::new(host.as_mut(), model.bpm);
         let recovery = recovery::prepare(recovery_path);
         let mut app = Self {
@@ -266,8 +272,13 @@ impl DrumApp {
             title: String::new(),
             export: None,
         };
-        if let Some(warning) = recovery.warning {
-            app.set_status(Err(warning.to_owned()));
+        let warnings = [recovery.warning, session_warning]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !warnings.is_empty() {
+            app.set_status(Err(warnings));
         }
         app
     }
@@ -613,8 +624,12 @@ impl DrumApp {
 
     /// Closing at the recovery offer defers it. The draft behind it already
     /// has a session copy and must not trigger a second dialog.
-    fn needs_confirmation(&self) -> bool {
-        self.recovered.is_none() && self.is_edited()
+    fn needs_confirmation(&self, then: Then) -> bool {
+        self.recovered.is_none()
+            && match then {
+                Then::Open => self.is_edited(),
+                Then::Quit => self.save_point.has_new_edits(&self.model),
+            }
     }
 
     /// The name of the current file, or "Untitled".
@@ -651,7 +666,7 @@ impl DrumApp {
     fn ask_first(&mut self, then: Then, ctx: &egui::Context) {
         // A new request replaces a close that was waiting for an export.
         self.window = Window::Open;
-        if self.needs_confirmation() {
+        if self.needs_confirmation(then) {
             self.confirm = Some(then);
             ctx.request_repaint();
         } else {
@@ -746,7 +761,7 @@ impl DrumApp {
         if !requested || self.window == Window::Closing {
             return;
         }
-        if self.needs_confirmation() {
+        if self.needs_confirmation(Then::Quit) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.window = Window::Open;
             self.confirm = Some(Then::Quit);
@@ -1431,8 +1446,8 @@ impl eframe::App for DrumApp {
         self.show(ui);
     }
 
-    /// An ordinary quit resumes automatically. If the system ends the app
-    /// before the user answers, keep the separate recovery offer instead.
+    /// An ordinary quit resumes automatically. On a system quit, keep unsaved
+    /// edits in recovery and the last saved file behind the recovery offer.
     fn on_exit(&mut self) {
         // Quitting at the recovery question must leave both copies alone.
         if self.recovered.is_some() {
@@ -1443,24 +1458,28 @@ impl eframe::App for DrumApp {
             Window::ClosingAfterExport(agreed) => **agreed != self.model,
             Window::Closing => false,
         };
-        let edited = self.is_edited();
-        if unanswered && edited {
-            if let Some(path) = &self.recovery_path
-                && self.save_point.needs_recovery(&self.model)
-            {
-                let _ = recovery::write(path, &self.model);
-            }
-            return;
+        let changed = self.save_point.has_new_edits(&self.model);
+        if unanswered
+            && changed
+            && let Some(path) = &self.recovery_path
+            && self.save_point.needs_recovery(&self.model)
+        {
+            let _ = recovery::write(path, &self.model);
         }
 
-        // A discarded draft has no Save destination. The unedited starter
-        // pattern needs no copy at all.
-        let file = self.save_point.path().filter(|_| !edited);
-        if (edited || file.is_some())
-            && let Some(path) = &self.session_path
-            && self.save_point.path() != Some(path)
-        {
-            let _ = storage::session::write(path, &self.model, file);
+        let Some(path) = &self.session_path else {
+            return;
+        };
+        if self.save_point.path() == Some(path) {
+            return;
+        }
+        if !unanswered && changed {
+            // Discard leaves the original file alone and detaches the draft.
+            let _ = storage::session::write(path, &self.model, None);
+        } else if let SavePoint::File { path: file, holds } = &self.save_point {
+            // Even if recovery is declined, return to this file. Only its
+            // saved contents may be used as a fallback if it goes missing.
+            let _ = storage::session::write(path, holds, Some(file));
         }
     }
 }
@@ -4999,6 +5018,23 @@ mod tests {
         assert_eq!(harness.state().window, Window::Closing);
         press_close(&mut harness);
         assert!(!window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
+    }
+
+    #[test]
+    fn closing_a_resumed_draft_only_asks_about_new_edits() {
+        let mut harness = harness();
+        let app = harness.state_mut();
+        app.model.set_notation(0, "X?");
+        app.save_point = SavePoint::Resumed(app.model.clone());
+        press_close(&mut harness);
+        assert!(!window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
+        assert!(harness.query_by_label("Unsaved changes").is_none());
+
+        harness.state_mut().model.set_notation(0, "X??");
+        press_close(&mut harness);
+        assert!(window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
+        harness.run();
+        harness.get_by_label("Unsaved changes");
     }
 
     #[test]
