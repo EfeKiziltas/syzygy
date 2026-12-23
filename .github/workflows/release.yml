@@ -71,9 +71,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Clippy above reads the code as Linux compiles it. This reads the lines
-      # that only a Mac compiles, such as the menu bar. It needs no SDK.
+      # that only a Mac compiles, such as the menu bar. It needs no SDK. The
+      # app and its libraries alone: the benchmarks bring a dependency with a
+      # C file, and nothing here compiles C for a Mac.
       - name: Clippy, for the Mac
-        run: cargo clippy --workspace --all-targets --locked --target aarch64-apple-darwin -- -D warnings
+        run: cargo clippy --workspace --locked --target aarch64-apple-darwin -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
       # Each download has to be the file this workflow was written for, or
