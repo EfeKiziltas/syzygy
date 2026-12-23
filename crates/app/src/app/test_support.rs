@@ -7,6 +7,17 @@ use super::{DrumApp, Model, OverviewCache, SavePoint};
 use crate::fake::{self, FakeHost, SharedHost, SharedOutput};
 use crate::fixtures::{four_tracks, row_mut};
 
+/// A first launch with a working output, stopped or playing at a fixed beat.
+pub(super) fn starter_at(beat: Option<f64>) -> DrumApp {
+    let output = fake::output();
+    if let Some(position) = beat {
+        let mut state = output.borrow_mut();
+        state.playing = true;
+        state.position = position;
+    }
+    DrumApp::new(Box::new(FakeHost(fake::host([Ok(output)]))))
+}
+
 /// Start with this untitled document, without recording an edit.
 pub(super) fn with_model(host: SharedHost, model: Model) -> DrumApp {
     let mut app = DrumApp::new(Box::new(FakeHost(host)));

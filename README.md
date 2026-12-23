@@ -127,6 +127,10 @@ confirmed with Return.
 
 ## Using it
 
+The window opens at 1000 × 736 points when space allows. All four starter
+tracks and **Add track** fit at that size. On smaller screens, scroll down
+to reach the lower tracks and the overview.
+
 - **Play / Stop**: the button or the space bar (not while typing in a text
   field).
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
@@ -288,8 +292,9 @@ Two rules shape the code:
 ## Resource use
 
 These figures come from ten runs of a release build on an Apple Silicon
-Mac (M4 Pro, macOS 27.3). Each run started fresh with the starter groove
-and the window at its opening size: four runs idle, six playing.
+Mac (M4 Pro, macOS 27.3) at the previous window size of 1000 × 560 points.
+Each run started fresh with the starter groove. Four runs were idle and
+six were playing.
 
 | State | CPU | Memory footprint |
 |---|---|---|
@@ -340,9 +345,9 @@ Production code is held at 100% line and function coverage, checked in CI.
 CI also builds the docs, and a link in a comment that leads nowhere fails it.
 CI and the release workflow run on Linux, where a machine is free within
 seconds. Nothing there runs on a Mac. The tests are the same on every
-platform, the audio test that compares bit for bit included. The code that
-exists on macOS alone, the native menu, is linted by the release workflow and
-tried by opening the app.
+platform, the audio test that compares bit for bit included. The release
+workflow lints the macOS code for the menu and the available screen space.
+Try both by opening the app on a Mac.
 [COVERAGE.md](COVERAGE.md) has the command and the few files left out because
 they need a real audio device, window, file dialog or menu bar.
 
