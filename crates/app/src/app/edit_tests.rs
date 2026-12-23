@@ -981,7 +981,12 @@ fn session_destination_blocked_by_a_directory_does_not_prevent_discard() -> Test
     let (mut harness, menu) = with_menu(app);
     menu.send(MenuAction::Quit)?;
     harness.run();
-    harness.get_by_label("If you discard, Syzygy will try to reopen this draft as Untitled.");
+    harness.get_by_label("Session storage is unavailable. Discarding will lose these changes.");
+    assert!(
+        harness
+            .query_by_label_contains("will try to reopen")
+            .is_none()
+    );
     harness.get_by_label("Discard changes").click();
     harness.run();
     assert_eq!(harness.state().window, super::Window::Closing);
@@ -992,6 +997,41 @@ fn session_destination_blocked_by_a_directory_does_not_prevent_discard() -> Test
     let (next, _) = with_recovery(&recovery);
     assert_eq!(next.model, Model::default());
     assert!(next.recovered.is_none());
+    Ok(())
+}
+
+#[test]
+fn quitting_checks_again_after_a_blocked_session_is_moved_aside() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let session = directory.path().join("last-session.json");
+    std::fs::write(&session, "broken")?;
+    let (mut app, _) = with_recovery(&directory.path().join("recovery.json"));
+    app.model.set_notation(0, "Xx?");
+    let (mut harness, menu) = with_menu(app);
+
+    menu.send(MenuAction::Open)?;
+    harness.run();
+    harness.get_by_label("Unsaved changes");
+    assert!(harness.query_by_label_contains("Session storage").is_none());
+    assert!(
+        harness
+            .query_by_label_contains("will try to reopen")
+            .is_none()
+    );
+    harness.get_by_label("Cancel").click();
+    harness.run();
+
+    menu.send(MenuAction::Quit)?;
+    harness.run();
+    harness.get_by_label("Session storage is unavailable. Discarding will lose these changes.");
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert_eq!(std::fs::read_to_string(&session)?, "broken");
+    std::fs::rename(&session, directory.path().join("kept.json"))?;
+    menu.send(MenuAction::Quit)?;
+    harness.run();
+    harness.get_by_label("If you discard, Syzygy will try to reopen this draft as Untitled.");
+    assert!(harness.query_by_label_contains("Session storage").is_none());
     Ok(())
 }
 
@@ -1013,7 +1053,7 @@ fn session_only_asks_again_on_quit_after_the_resumed_draft_changes() -> TestResu
         assert_eq!(next.model, first.model);
         assert_eq!(next.window_title(), "Untitled (edited) — Syzygy");
         next.ask_first(super::Then::Quit, &ctx);
-        assert_eq!(next.confirm, None);
+        assert!(next.confirm.is_none());
         assert_eq!(next.window, super::Window::Closing);
         next.on_exit();
         assert!(!recovery.exists());
@@ -1021,16 +1061,16 @@ fn session_only_asks_again_on_quit_after_the_resumed_draft_changes() -> TestResu
 
     let (mut next, _) = with_recovery(&recovery);
     next.ask_first(super::Then::Open, &ctx);
-    assert_eq!(next.confirm, Some(super::Then::Open));
+    assert_eq!(next.pending_action(), Some(super::Then::Open));
     next.answer(super::Answer::Cancel, &ctx);
     next.model.set_notation(0, "Xx??");
     assert_eq!(next.model.as_saved(), first.model.as_saved());
     next.ask_first(super::Then::Quit, &ctx);
-    assert_eq!(next.confirm, Some(super::Then::Quit));
+    assert_eq!(next.pending_action(), Some(super::Then::Quit));
     next.answer(super::Answer::Cancel, &ctx);
     next.model.set_notation(0, "Xx?");
     next.ask_first(super::Then::Quit, &ctx);
-    assert_eq!(next.confirm, None);
+    assert!(next.confirm.is_none());
     assert_eq!(next.window, super::Window::Closing);
     Ok(())
 }
@@ -1058,7 +1098,7 @@ fn session_unchanged_draft_needs_a_file_but_no_second_recovery_copy() -> TestRes
     again.model.set_notation(0, "X..."); // back to the starter groove
     assert_eq!(again.model, Model::default());
     again.ask_first(super::Then::Quit, &ctx);
-    assert_eq!(again.confirm, Some(super::Then::Quit));
+    assert_eq!(again.pending_action(), Some(super::Then::Quit));
     Ok(())
 }
 
@@ -1152,7 +1192,7 @@ fn session_and_a_pending_recovery_survive_quitting_at_the_offer() -> TestResult 
     let (mut offered, _) = with_recovery(&recovery);
     assert_eq!(offered.recovered.as_ref(), Some(&interrupted.model));
     offered.ask_first(super::Then::Quit, &ctx);
-    assert_eq!(offered.confirm, None);
+    assert!(offered.confirm.is_none());
     offered.on_exit();
 
     let (mut next, _) = with_recovery(&recovery);

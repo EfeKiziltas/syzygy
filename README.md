@@ -231,7 +231,9 @@ confirmed with Return.
   On macOS the local copy lives in
   `~/Library/Application Support/Syzygy/last-session.json`. If a pattern or
   another unrecognized file is already there, Syzygy warns at startup and
-  leaves it untouched. Move it aside to let Syzygy keep a new session.
+  leaves it untouched. If it still blocks the session when you quit, the
+  dialog warns that discarding will lose your changes. Move the file aside
+  to let Syzygy keep a new session.
   Use Save to keep a permanent copy.
 - **System recovery**. If the system ends the app before it can ask, as
   with Quit in the Dock menu, Syzygy keeps a separate copy of unsaved

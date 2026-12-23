@@ -16,15 +16,10 @@ use super::{
 /// Version of the session envelope, independent of the embedded pattern.
 const SESSION_VERSION: u32 = 1;
 
-/// The first snapshots had no session version. They use the version 1 layout.
-fn first_session_version() -> u32 {
-    1
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Session {
-    #[serde(rename = "session_version", default = "first_session_version")]
+    #[serde(rename = "session_version")]
     version: u32,
     pattern: FileDto,
     /// Only a clean, saved pattern has a destination for Save.
@@ -126,25 +121,22 @@ mod tests {
     }
 
     #[test]
-    fn session_reads_unversioned_drafts_and_versions_them_on_the_next_write()
+    fn session_requires_its_own_version_and_preserves_unversioned_files()
     -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("last-session.json");
-        let mut model = Model::default();
-        model.set_notation(0, "Xx?");
-        write(&path, &model, None)?;
+        write(&path, &Model::default(), None)?;
         let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(data["session_version"], SESSION_VERSION);
+        assert_eq!(data["pattern"]["version"], FORMAT_VERSION);
         data.as_object_mut()
             .ok_or("missing session")?
             .remove("session_version");
-        std::fs::write(&path, serde_json::to_vec(&data)?)?;
-        let old = read(&path)?.ok_or("missing draft")?;
-        assert_eq!(old.model, model);
-        assert!(old.file.is_none());
-        write(&path, &old.model, None)?;
-        let updated: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-        assert_eq!(updated["session_version"], SESSION_VERSION);
-        assert_eq!(updated["pattern"]["version"], FORMAT_VERSION);
+        let bytes = serde_json::to_vec(&data)?;
+        std::fs::write(&path, &bytes)?;
+        assert!(read(&path).is_err());
+        assert!(write(&path, &Model::default(), None).is_err());
+        assert_eq!(std::fs::read(&path)?, bytes);
         Ok(())
     }
 

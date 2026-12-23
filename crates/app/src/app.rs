@@ -53,6 +53,14 @@ enum Then {
     Quit,
 }
 
+/// What the unsaved-changes dialog is asking about.
+#[derive(Clone, Copy)]
+struct Confirmation {
+    then: Then,
+    /// Only Quit can keep a draft for the next launch.
+    discard_hint: Option<&'static str>,
+}
+
 /// The user's answer to the question about unsaved changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answer {
@@ -211,7 +219,7 @@ pub struct DrumApp {
     /// Where the native menu bar sends what was chosen, if there is one.
     menu_events: Option<Receiver<MenuAction>>,
     /// What waits for the user's answer about unsaved changes, if the question is on screen.
-    confirm: Option<Then>,
+    confirm: Option<Confirmation>,
     /// The pattern the last session was ended with, without the user having
     /// been asked about it, while the offer to restore it is on screen.
     recovered: Option<Model>,
@@ -286,10 +294,9 @@ impl DrumApp {
     /// Shows the question that is open, if any, and acts on an answer to it:
     /// what to do with changes that are not saved, or with a recovered pattern.
     fn show_questions(&mut self, ctx: &egui::Context) {
-        if let Some(answer) = self.confirm.and_then(|then| {
-            let resume = then == Then::Quit && self.session_path.is_some();
-            ask_about_unsaved(ctx, &self.file_label(), resume)
-        }) {
+        if let Some(question) = self.confirm
+            && let Some(answer) = ask_about_unsaved(ctx, &self.file_label(), question.discard_hint)
+        {
             self.answer(answer, ctx);
         }
         if self.recovered.is_some()
@@ -624,12 +631,36 @@ impl DrumApp {
 
     /// Closing at the recovery offer defers it. The draft behind it already
     /// has a session copy and must not trigger a second dialog.
-    fn needs_confirmation(&self, then: Then) -> bool {
-        self.recovered.is_none()
-            && match then {
-                Then::Open => self.is_edited(),
-                Then::Quit => self.save_point.has_new_edits(&self.model),
+    fn confirmation_for(&self, then: Then) -> Option<Confirmation> {
+        if self.recovered.is_some() {
+            return None;
+        }
+        let discard_hint = match then {
+            Then::Open if self.is_edited() => None,
+            Then::Quit if self.save_point.has_new_edits(&self.model) => {
+                Some(self.quit_discard_hint())
             }
+            _ => return None,
+        };
+        Some(Confirmation { then, discard_hint })
+    }
+
+    /// A blocking file may have moved since startup. Check once when the
+    /// dialog opens. The final write still checks the destination again.
+    fn quit_discard_hint(&self) -> &'static str {
+        if self.session_path.as_deref().is_some_and(|path| {
+            self.save_point.path() != Some(path) && storage::session::read(path).is_ok()
+        }) {
+            "If you discard, Syzygy will try to reopen this draft as Untitled."
+        } else {
+            "Session storage is unavailable. Discarding will lose these changes."
+        }
+    }
+
+    /// The action waiting for an answer to the unsaved-changes dialog.
+    #[cfg(test)]
+    fn pending_action(&self) -> Option<Then> {
+        self.confirm.map(|question| question.then)
     }
 
     /// The name of the current file, or "Untitled".
@@ -666,8 +697,8 @@ impl DrumApp {
     fn ask_first(&mut self, then: Then, ctx: &egui::Context) {
         // A new request replaces a close that was waiting for an export.
         self.window = Window::Open;
-        if self.needs_confirmation(then) {
-            self.confirm = Some(then);
+        if let Some(question) = self.confirmation_for(then) {
+            self.confirm = Some(question);
             ctx.request_repaint();
         } else {
             self.carry_on(then, ctx);
@@ -723,7 +754,7 @@ impl DrumApp {
 
     /// Acts on the answer to the question about unsaved changes.
     fn answer(&mut self, answer: Answer, ctx: &egui::Context) {
-        let Some(then) = self.confirm.take() else {
+        let Some(Confirmation { then, .. }) = self.confirm.take() else {
             return;
         };
         match answer {
@@ -761,10 +792,10 @@ impl DrumApp {
         if !requested || self.window == Window::Closing {
             return;
         }
-        if self.needs_confirmation(Then::Quit) {
+        if let Some(question) = self.confirmation_for(Then::Quit) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.window = Window::Open;
-            self.confirm = Some(Then::Quit);
+            self.confirm = Some(question);
         } else if self.export.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_after_export(ctx);
@@ -1413,13 +1444,17 @@ fn forward_text_undo(ctx: &egui::Context, action: MenuAction) -> bool {
 }
 
 /// Draws the question about unsaved changes over the window and returns the answer, once given.
-fn ask_about_unsaved(ctx: &egui::Context, name: &str, resume: bool) -> Option<Answer> {
+fn ask_about_unsaved(
+    ctx: &egui::Context,
+    name: &str,
+    discard_hint: Option<&str>,
+) -> Option<Answer> {
     let mut answer = None;
     egui::Modal::new(egui::Id::unique("unsaved changes")).show(ctx, |ui| {
         ui.heading("Unsaved changes");
         ui.label(format!("{name} has changes that are not saved."));
-        if resume {
-            ui.label("If you discard, Syzygy will try to reopen this draft as Untitled.");
+        if let Some(hint) = discard_hint {
+            ui.label(hint);
         }
         ui.horizontal(|ui| {
             for (label, choice) in [
@@ -3940,12 +3975,12 @@ mod tests {
         assert!(app.save_to(&path));
         app.model.set_notation(0, "Xx?");
         app.ask_first(then, &ctx);
-        assert_eq!(app.confirm, Some(then));
+        assert_eq!(app.pending_action(), Some(then));
 
         app.answer(Answer::Save, &ctx);
 
         assert_eq!(app.window, Window::Open);
-        assert_eq!(app.confirm, None);
+        assert!(app.confirm.is_none());
         assert_eq!(host.borrow().asked, []);
         assert_eq!(app.model.rows[0].notation, "Xx?");
         assert!(app.is_edited());
@@ -4001,10 +4036,10 @@ mod tests {
         assert_eq!(app.window_title(), "p.json (edited) — Syzygy");
         // Asking to open another pattern or to quit asks about it first.
         app.ask_first(Then::Open, &ctx);
-        assert_eq!(app.confirm, Some(Then::Open));
+        assert_eq!(app.pending_action(), Some(Then::Open));
         app.confirm = None;
         app.ask_first(Then::Quit, &ctx);
-        assert_eq!(app.confirm, Some(Then::Quit));
+        assert_eq!(app.pending_action(), Some(Then::Quit));
         app.confirm = None;
 
         // Two and three tracks are named in words.
@@ -4496,7 +4531,7 @@ mod tests {
         for action in [MenuAction::Open, MenuAction::Save, MenuAction::ExportMidi] {
             app.perform(action, &ctx, Instant::now());
         }
-        assert_eq!(app.confirm, Some(Then::Quit));
+        assert_eq!(app.pending_action(), Some(Then::Quit));
         assert_eq!(host.borrow().asked, []);
     }
 
@@ -4674,7 +4709,7 @@ mod tests {
         fake::run_jobs(&host);
         harness.run();
         assert_eq!(harness.state().window, Window::Open);
-        assert_eq!(harness.state().confirm, Some(Then::Quit));
+        assert_eq!(harness.state().pending_action(), Some(Then::Quit));
         harness.get_by_label("Unsaved changes");
         Ok(())
     }
@@ -4700,7 +4735,7 @@ mod tests {
         harness.step();
         assert_ne!(harness.state().model, before);
         assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
-        assert_eq!(harness.state().confirm, Some(Then::Quit));
+        assert_eq!(harness.state().pending_action(), Some(Then::Quit));
         harness.run();
         harness.get_by_label("Unsaved changes");
         Ok(())
