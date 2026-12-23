@@ -287,29 +287,18 @@ Two rules shape the code:
 
 ## Resource use
 
-These figures come from repeated runs of a release build on an Apple
-Silicon Mac with the [earlier 30-beat groove](https://github.com/EfeKiziltas/syzygy/blob/744a4a9bd880c919774ceed1ce98fcc0f0cfc828/crates/app/src/model.rs#L398-L418).
-To recreate that pattern, set the tempo to 100 BPM and use sixteenths
-with the first built-in sound for each instrument. Set all volumes to
-100% and leave the equalizers flat.
-
-| Track | Cell |
-|---|---|
-| Kick | `X...` |
-| Snare | `....X...` |
-| Hi-hat | `X..` |
-| Ride bell | `X.xx.` |
-
-The current 42-beat starter groove uses a quieter ride and an open hi-hat.
-The measurements below predate that change.
+These figures come from ten runs of a release build on an Apple Silicon
+Mac (M4 Pro, macOS 27.3). Each run started fresh with the starter groove
+and the window at its opening size: four runs idle, six playing.
 
 | State | CPU | Memory footprint |
 |---|---|---|
-| Idle | 0.1% | 30–60 MB |
-| Playing | 2–3.5% | 70–270 MB |
+| Idle | 0.1% | 55–70 MB |
+| Playing | 2–3% | 260–365 MB |
 
 Most of the memory used during playback is graphics memory that macOS
-holds while presenting frames. It varies from run to run.
+holds while presenting frames. Five of the six playing runs stayed at
+about 263 MB. One rose to 364 MB, with the CPU at about 20% for a moment.
 
 While nothing moves the window is not redrawn at all. While playing it is
 redrawn at the next moment a playhead square or the beat readout moves on, as
