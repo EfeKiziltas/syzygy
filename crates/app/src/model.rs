@@ -1038,7 +1038,7 @@ fn float_to_index(value: f64, length: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{four_tracks, sixteenths};
+    use crate::fixtures::{four_tracks, row, row_mut, sixteenths};
     use proptest::prelude::*;
     use std::error::Error;
     use syzygy_audio::MAX_GAIN_DB;
@@ -1055,10 +1055,6 @@ mod tests {
 
     fn tempo(bpm: u16) -> Tempo {
         Tempo::clamped(bpm)
-    }
-
-    fn row(model: &Model, index: usize) -> Result<&TrackRow, &'static str> {
-        model.rows.get(index).ok_or("row missing")
     }
 
     #[test]
@@ -1866,16 +1862,16 @@ mod tests {
     fn a_silenced_track_keeps_its_equalizer_and_its_stored_volume() -> Result<(), Box<dyn Error>> {
         let mut model = mixed(&[1], &[]);
         let heard = StripChoice::new(80, EqChoice::default());
-        model.rows[0].strip = heard;
+        row_mut(&mut model, 0)?.strip = heard;
         let strip = StripChoice::new(60, EqChoice::new(-4, 2, 5));
-        model.rows.get_mut(1).ok_or("row missing")?.strip = strip;
+        row_mut(&mut model, 1)?.strip = strip;
         let silent = model.strip_settings(1).ok_or("no strip")?;
         assert!(silent.gain() < f32::EPSILON);
         assert_eq!(silent.eq(), strip.to_settings().eq());
         assert_eq!(row(&model, 1)?.strip, strip);
         // A heard track plays with exactly its own strip: the ride's is at 80.
         assert_eq!(model.strip_settings(0), Some(heard.to_settings()));
-        model.rows.get_mut(1).ok_or("row missing")?.muted = false;
+        row_mut(&mut model, 1)?.muted = false;
         assert_eq!(model.strip_settings(1), Some(strip.to_settings()));
         Ok(())
     }

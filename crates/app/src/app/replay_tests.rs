@@ -408,7 +408,7 @@ fn moving_a_track_while_playing_changes_nothing_that_is_heard_and_keeps_every_cl
 {
     // Three speeds: the master, and two tracks on clocks of their own.
     let model = with_own_tempos(&four_tracks(), &[Some(80), None, Some(130)])?;
-    let second = model.rows[1].id;
+    let second = crate::fixtures::row(&model, 1)?.id;
     let mut moved = Rig::new(model.clone())?;
     let mut steady = Rig::new(model)?;
     for rig in [&mut moved, &mut steady] {

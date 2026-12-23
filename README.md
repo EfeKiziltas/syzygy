@@ -288,8 +288,20 @@ Two rules shape the code:
 ## Resource use
 
 These figures come from repeated runs of a release build on an Apple
-Silicon Mac with the previous four-track starter groove. The current
-groove spans 42 beats and sets the ride's volume to 80 out of 100.
+Silicon Mac with the [earlier 30-beat groove](https://github.com/EfeKiziltas/syzygy/blob/744a4a9bd880c919774ceed1ce98fcc0f0cfc828/crates/app/src/model.rs#L398-L418).
+To recreate that pattern, set the tempo to 100 BPM and use sixteenths
+with the first built-in sound for each instrument. Set all volumes to
+100% and leave the equalizers flat.
+
+| Track | Cell |
+|---|---|
+| Kick | `X...` |
+| Snare | `....X...` |
+| Hi-hat | `X..` |
+| Ride bell | `X.xx.` |
+
+The current 42-beat starter groove uses a quieter ride and an open hi-hat.
+The measurements below predate that change.
 
 | State | CPU | Memory footprint |
 |---|---|---|

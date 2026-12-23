@@ -62,7 +62,7 @@ pub(super) fn row<'a>(
     harness: &'a Harness<'static, DrumApp>,
     index: usize,
 ) -> Result<&'a syzygy::model::TrackRow, &'static str> {
-    harness.state().model.rows.get(index).ok_or("no such row")
+    crate::fixtures::row(&harness.state().model, index)
 }
 
 #[test]
@@ -488,7 +488,7 @@ fn the_tools_of_every_row_line_up_however_the_controls_wrap() {
             }
         }
         // The tools are in the order they are drawn and inside the window.
-        assert!(first.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(first.is_sorted_by(|left, right| left < right));
         let remove = harness.get_by_label("Remove track 1").rect();
         assert!(remove.right() <= width - 16.0);
         if width < 900.0 {

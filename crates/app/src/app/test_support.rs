@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use super::{DrumApp, Model, OverviewCache, SavePoint};
 use crate::fake::{self, FakeHost, SharedHost, SharedOutput};
-use crate::fixtures::four_tracks;
+use crate::fixtures::{four_tracks, row_mut};
 
 /// Start with this untitled document, without recording an edit.
 pub(super) fn with_model(host: SharedHost, model: Model) -> DrumApp {
@@ -46,10 +46,10 @@ pub(super) fn with_sound() -> (DrumApp, SharedOutput, SharedHost) {
 }
 
 /// A non-neutral strip makes a dropped volume change audible.
-pub(super) fn with_quieter_ride() -> (DrumApp, SharedOutput, SharedHost) {
+pub(super) fn with_quieter_ride() -> Result<(DrumApp, SharedOutput, SharedHost), &'static str> {
     let mut model = four_tracks();
-    model.rows[0].strip.volume = 80;
-    with_sound_for(model)
+    row_mut(&mut model, 0)?.strip.volume = 80;
+    Ok(with_sound_for(model))
 }
 
 pub(super) fn with_sound_for(model: Model) -> (DrumApp, SharedOutput, SharedHost) {

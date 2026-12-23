@@ -5,19 +5,33 @@ use crate::model::{Model, StepChoice, StripChoice, TrackRow};
 use syzygy_engine::{Instrument, Tempo};
 
 /// Each call creates fresh row IDs, even for two identical tracks.
+#[track_caller]
 pub(crate) fn sixteenths(tracks: &[(Instrument, &str)]) -> Model {
-    let rows = tracks
+    let rows: Vec<_> = tracks
         .iter()
-        .map(|&(instrument, cell)| {
+        .filter_map(|&(instrument, cell)| {
             TrackRow::from_notation(instrument, cell, StepChoice::Sixteenth)
-                .expect("valid sixteenths in the test pattern")
         })
         .collect();
+    assert_eq!(
+        rows.len(),
+        tracks.len(),
+        "invalid test notation in {tracks:?}"
+    );
     Model {
         rows,
         bpm: Tempo::clamped(100),
         master: StripChoice::default(),
     }
+}
+
+/// A required row. A missing track fails the test instead of skipping its checks.
+pub(crate) fn row(model: &Model, index: usize) -> Result<&TrackRow, &'static str> {
+    model.rows.get(index).ok_or("row missing")
+}
+
+pub(crate) fn row_mut(model: &mut Model, index: usize) -> Result<&mut TrackRow, &'static str> {
+    model.rows.get_mut(index).ok_or("row missing")
 }
 
 /// Four distinct rows with neutral strips. The 5, 4, 4 and 3 steps span

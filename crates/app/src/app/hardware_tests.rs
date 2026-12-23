@@ -16,7 +16,7 @@ use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
 use crate::fake::{self, FakeHost};
-use crate::fixtures::sixteenths;
+use crate::fixtures::{row_mut, sixteenths};
 use crate::host::{AudioOutput, FileRequest, Host, Suggestion};
 use crate::{NativeHost, theme, ui};
 
@@ -333,11 +333,12 @@ fn snapshot_of_the_overview_of_four_three_and_five() {
 /// Sixteenths against triplets: steps of different widths in one picture.
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]
-fn snapshot_of_the_overview_of_sixteenths_against_triplets() {
+fn snapshot_of_the_overview_of_sixteenths_against_triplets() -> Result<(), Box<dyn Error>> {
     let mut app = three_limbs("Xg.x.", "X.x", "X.xx");
-    app.model.rows[0].step = StepChoice::Eighth;
-    app.model.rows[1].step = StepChoice::EighthTriplet;
+    row_mut(&mut app.model, 0)?.step = StepChoice::Eighth;
+    row_mut(&mut app.model, 1)?.step = StepChoice::EighthTriplet;
     snapshot_of_the_overview_of(app, "overview_mixed_steps");
+    Ok(())
 }
 
 /// A track with its own tempo: the overview is not drawn and says why.

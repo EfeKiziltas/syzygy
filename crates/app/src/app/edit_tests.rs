@@ -19,7 +19,7 @@ use super::test_support::{quiet, quiet_with_host, with_quieter_ride, with_sound}
 use super::ui_tests::{row, window};
 use super::{DrumApp, MenuAction};
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
-use crate::fixtures::four_tracks;
+use crate::fixtures::{four_tracks, row as model_row, row_mut};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -429,7 +429,7 @@ fn muting_ramps_only_that_track_to_silence_and_unmuting_brings_it_back() {
 
 #[test]
 fn a_solo_silences_the_other_tracks_and_keeps_the_volume_of_the_soloed_one() -> TestResult {
-    let (app, output, _host) = with_quieter_ride();
+    let (app, output, _host) = with_quieter_ride()?;
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
     harness
@@ -461,7 +461,7 @@ fn a_solo_silences_the_other_tracks_and_keeps_the_volume_of_the_soloed_one() -> 
 
 #[test]
 fn a_new_arrangement_carries_the_silenced_tracks() -> TestResult {
-    let (app, output, _host) = with_quieter_ride();
+    let (app, output, _host) = with_quieter_ride()?;
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
     harness.get_by_label("Track 2 mute").click();
@@ -539,7 +539,7 @@ fn a_muted_track_is_left_out_of_the_midi_file_and_silent_in_the_wav_file() -> Te
 
     // Without the three-step kick the other tracks repeat after 5 beats instead of 15.
     let span = export_span(&app.model.pattern());
-    app.model.rows[KICK].muted = true;
+    row_mut(&mut app.model, KICK)?.muted = true;
     assert_ne!(export_span(&app.model.audible_pattern()), span);
     // The whole pattern still sets the length, so the files are as long as before.
     let muted_midi = export(&mut app, MenuAction::ExportMidi, "muted.mid")?;
@@ -552,16 +552,17 @@ fn a_muted_track_is_left_out_of_the_midi_file_and_silent_in_the_wav_file() -> Te
     assert_ne!(muted_wav, all_wav);
     assert_eq!(muted_wav.len(), all_wav.len());
     // Muting is the same as turning the volume to nothing.
-    app.model.rows[KICK].muted = false;
-    app.model.rows[KICK].strip.volume = 0;
+    let kick = row_mut(&mut app.model, KICK)?;
+    kick.muted = false;
+    kick.strip.volume = 0;
     assert_eq!(
         export(&mut app, MenuAction::ExportWav, "quiet.wav")?,
         muted_wav
     );
 
     // With a solo, only the soloed track has notes.
-    app.model.rows[KICK].strip.volume = 100;
-    app.model.rows[0].solo = true;
+    row_mut(&mut app.model, KICK)?.strip.volume = 100;
+    row_mut(&mut app.model, 0)?.solo = true;
     let solo_midi = export(&mut app, MenuAction::ExportMidi, "solo.mid")?;
     assert_eq!(app.model.audible_pattern().tracks.len(), 1);
     assert_eq!(
@@ -682,13 +683,14 @@ fn session_save_reopens_the_file_and_another_save_updates_it() -> TestResult {
     first.model = four_tracks();
     first.model.bpm = Tempo::clamped(73);
     first.model.set_notation(1, "Xxx");
-    first.model.rows[1].step = syzygy::model::StepChoice::Tuplet {
+    row_mut(&mut first.model, 1)?.step = syzygy::model::StepChoice::Tuplet {
         strokes: 3,
         beats: 4,
     };
-    first.model.rows[2].own_bpm = Some(Tempo::clamped(95));
-    first.model.rows[2].muted = true;
-    first.model.rows[0].sound =
+    let snare = row_mut(&mut first.model, 2)?;
+    snare.own_bpm = Some(Tempo::clamped(95));
+    snare.muted = true;
+    row_mut(&mut first.model, 0)?.sound =
         syzygy::model::SoundChoice::Custom(directory.path().join("kit/kick.wav"));
     first.model.master.set_eq(1, -3, 5);
     first.model.move_row(0, 3);
@@ -745,7 +747,7 @@ fn session_discard_reopens_the_draft_and_never_targets_the_old_file() -> TestRes
     let (mut next, host) = with_recovery(&recovery);
     assert_eq!(next.model, first.model);
     assert_eq!(next.model.invalid_notation_rows(), [1, 2]);
-    assert_eq!(next.model.rows[1].cell.to_string(), "Xx.g");
+    assert_eq!(model_row(&next.model, 1)?.cell.to_string(), "Xx.g");
     assert_eq!(next.window_title(), "Untitled (edited) — Syzygy");
     assert!(next.recovered.is_none());
     assert!(!next.history.can_undo() && !next.history.can_redo());
@@ -776,7 +778,10 @@ fn session_quit_shows_what_discard_keeps_and_cancel_leaves_the_window_open() -> 
     harness.run();
     harness.state_mut().model.set_notation(0, "Xxx?");
     let expected = harness.state().model.clone();
-    let error = expected.rows[0].notation_error.as_deref().ok_or("valid")?;
+    let error = model_row(&expected, 0)?
+        .notation_error
+        .as_deref()
+        .ok_or("valid")?;
     menu.send(MenuAction::Quit)?;
     harness.run();
     harness.get_by_label("If you discard, Syzygy will try to reopen this draft as Untitled.");
@@ -826,7 +831,7 @@ fn session_invalid_save_then_discard_keeps_the_two_versions_separate() -> TestRe
     first.answer(super::Answer::Save, &ctx);
     assert_eq!(first.window, super::Window::Open);
     assert!(first.is_edited());
-    assert_eq!(crate::storage::load(&file)?.rows[0].notation, "Xxx");
+    assert_eq!(model_row(&crate::storage::load(&file)?, 0)?.notation, "Xxx");
     first.ask_first(super::Then::Quit, &ctx);
     first.answer(super::Answer::Discard, &ctx);
     first.on_exit();
@@ -1087,7 +1092,9 @@ fn session_unchanged_draft_needs_a_file_but_no_second_recovery_copy() -> TestRes
     let (mut again, _) = with_recovery(&recovery);
     assert_eq!(again.model, first.model);
     assert!(again.recovered.is_none());
-    again.model.set_notation(0, &original.rows[0].notation);
+    again
+        .model
+        .set_notation(0, &model_row(&original, 0)?.notation);
     assert_eq!(again.model, original);
     again.ask_first(super::Then::Quit, &ctx);
     assert_eq!(again.pending_action(), Some(super::Then::Quit));
@@ -1139,7 +1146,9 @@ fn session_warns_when_a_corrupt_or_newer_copy_blocks_resume() -> TestResult {
     let file = directory.path().join("groove.json");
     crate::storage::session::write(&session, &Model::default(), None)?;
     let mut newer: serde_json::Value = serde_json::from_slice(&std::fs::read(&session)?)?;
-    newer["session_version"] = 99.into();
+    *newer
+        .get_mut("session_version")
+        .ok_or("missing session version")? = 99.into();
     for bytes in [b"broken".to_vec(), serde_json::to_vec(&newer)?] {
         std::fs::write(&session, &bytes)?;
         for bpm in [61, 72] {

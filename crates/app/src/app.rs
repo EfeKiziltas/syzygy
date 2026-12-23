@@ -1555,7 +1555,7 @@ mod tests {
     };
     use super::*;
     use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
-    use crate::fixtures::four_tracks;
+    use crate::fixtures::{four_tracks, row, row_mut};
 
     /// A playback position with every track at `beats`.
     fn steady(beats: f64) -> Position {
@@ -1851,7 +1851,7 @@ mod tests {
         let wav = |app: &mut DrumApp, path: &Path| {
             export(app, &host, MenuAction::ExportWav, path);
         };
-        let original = app.model.rows[0].strip;
+        let original = row(&app.model, 0)?.strip;
         wav(&mut app, &flat);
         app.model.master.set_eq(12, -12, 12);
         wav(&mut app, &boosted);
@@ -1865,12 +1865,13 @@ mod tests {
         wav(&mut app, &boosted);
         assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
         app.model.master.volume = 100;
-        app.model.rows.first_mut().ok_or("no row")?.strip.volume = 50;
+        row_mut(&mut app.model, 0)?.strip.volume = 50;
         wav(&mut app, &boosted);
         assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
         // Restore the whole strip so only the equalizer differs.
-        app.model.rows[0].strip = original;
-        app.model.rows[0].strip.eq.low = 12;
+        let strip = &mut row_mut(&mut app.model, 0)?.strip;
+        *strip = original;
+        strip.eq.low = 12;
         wav(&mut app, &boosted);
         assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
         Ok(())
@@ -3493,8 +3494,8 @@ mod tests {
     }
 
     #[test]
-    fn a_strip_change_sends_only_that_strip_not_an_arrangement() {
-        let (app, output, _host) = with_quieter_ride();
+    fn a_strip_change_sends_only_that_strip_not_an_arrangement() -> Result<(), Box<dyn Error>> {
+        let (app, output, _host) = with_quieter_ride()?;
         let mut harness = harness_for(app);
         harness.step();
         output.borrow_mut().calls.clear();
@@ -3534,12 +3535,13 @@ mod tests {
         // The ride starts at volume 80, and the gain is the square of that.
         let shaped = StripSettings::new(0.8 * 0.8, EqSettings::new(0.0, 0.0, -4.0));
         assert_eq!(calls(&output), vec![Call::TrackStrip(0, shaped)]);
+        Ok(())
     }
 
     #[test]
     fn a_new_arrangement_carries_every_strip_and_clears_the_pending_ones()
     -> Result<(), Box<dyn Error>> {
-        let (mut app, output, _host) = with_quieter_ride();
+        let (mut app, output, _host) = with_quieter_ride()?;
         app.send_changes();
         // A strip on its own that the audio thread has no room for waits.
         app.model.rows.get_mut(2).ok_or("no row")?.strip =
@@ -3983,7 +3985,7 @@ mod tests {
         assert_eq!(app.window, Window::Open);
         assert!(app.confirm.is_none());
         assert_eq!(host.borrow().asked, []);
-        assert_eq!(app.model.rows[0].notation, "Xx?");
+        assert_eq!(row(&app.model, 0)?.notation, "Xx?");
         assert!(app.is_edited());
         assert_eq!(status_text(&app)?, status);
         assert_eq!(storage::load(&path)?, playable);
@@ -4379,13 +4381,13 @@ mod tests {
         output.borrow_mut().calls.clear();
 
         // Cancelled first: nothing changes.
-        let original = harness.state().model.rows[1].sound.clone();
+        let original = row(&harness.state().model, 1)?.sound.clone();
         harness.get_by_label("Track 2 sound").click();
         harness.run();
         harness.get_by_label("Load WAV…").click();
         harness.run();
         assert_eq!(calls(&output).len(), 0);
-        assert_eq!(harness.state().model.rows[1].sound, original);
+        assert_eq!(row(&harness.state().model, 1)?.sound, original);
 
         // Then a file: the track plays it, and the new sounds are sent.
         answer(&host, sound.clone());
@@ -4395,13 +4397,8 @@ mod tests {
         harness.run();
         harness.run();
         assert_eq!(
-            harness
-                .state()
-                .model
-                .rows
-                .get(1)
-                .map(|row| row.sound.clone()),
-            Some(SoundChoice::Custom(sound))
+            row(&harness.state().model, 1)?.sound,
+            SoundChoice::Custom(sound)
         );
         let sent = calls(&output);
         assert_eq!(sent.len(), 1);
@@ -5380,19 +5377,20 @@ mod tests {
     // ---- what the steps are called ----------------------------------------------
 
     #[test]
-    fn steps_and_cell_buttons_are_named_by_track_number() {
+    fn steps_and_cell_buttons_are_named_by_track_number() -> Result<(), Box<dyn Error>> {
         let mut harness = harness();
         harness.run();
         // Two tracks on the same instrument still need distinct control names.
         let model = &mut harness.state_mut().model;
         model.add_row();
-        model.rows[4].instrument = model.rows[0].instrument;
+        row_mut(model, 4)?.instrument = row(model, 0)?.instrument;
         harness.run();
-        let rows = &harness.state().model.rows;
-        assert_eq!(rows[0].instrument, rows[4].instrument);
+        let model = &harness.state().model;
+        assert_eq!(row(model, 0)?.instrument, row(model, 4)?.instrument);
         harness.get_by_label("Track 1 step 1: accent");
         harness.get_by_label("Track 5 step 1: accent");
         harness.get_by_label("Track 1 shorter cell");
         harness.get_by_label("Track 5 longer cell");
+        Ok(())
     }
 }
