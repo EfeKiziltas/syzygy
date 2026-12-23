@@ -1,6 +1,5 @@
-//! Undo and redo, Mute and Solo, export files that are written whole, and the
-//! copy kept when the system ends the app: the window is operated like a
-//! user would and the fake machine says what reached the sound output.
+//! Editing, export, session resume and recovery. The tests operate the window
+//! and use a fake machine to check what reached the sound output.
 
 use std::error::Error;
 use std::path::Path;
@@ -668,7 +667,7 @@ fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult 
 }
 
 // ---------------------------------------------------------------------------
-// The copy kept when the system ends the app
+// Session resume and system recovery
 
 /// An app whose host keeps its recovery copy at `path`.
 fn with_recovery(path: &Path) -> (DrumApp, SharedHost) {
@@ -678,6 +677,534 @@ fn with_recovery(path: &Path) -> (DrumApp, SharedHost) {
     app.audio.dismiss_error();
     (app, host)
 }
+
+// ---------------------------------------------------------------------------
+// A normal quit resumes automatically, without undo history or a recovery offer.
+
+#[test]
+fn session_save_reopens_the_file_and_another_save_updates_it() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("Syzygy/recovery.json");
+    let file = directory.path().join("practice.json");
+    let ctx = egui::Context::default();
+    let (mut first, host) = with_recovery(&recovery);
+    assert_eq!(first.model, Model::default());
+    assert!(!first.is_edited());
+    first.model.bpm = Tempo::clamped(73);
+    first.model.set_notation(1, "Xxx");
+    first.model.rows[1].step = syzygy::model::StepChoice::Tuplet {
+        strokes: 3,
+        beats: 4,
+    };
+    first.model.rows[2].own_bpm = Some(Tempo::clamped(95));
+    first.model.rows[2].muted = true;
+    first.model.rows[0].sound =
+        syzygy::model::SoundChoice::Custom(directory.path().join("kit/kick.wav"));
+    first.model.master.set_eq(1, -3, 5);
+    first.model.move_row(0, 3);
+    first.ask_first(super::Then::Quit, &ctx);
+    host.borrow_mut().answers.push_back(file.clone());
+    first.answer(super::Answer::Save, &ctx);
+    assert_eq!(first.window, super::Window::Closing);
+    first.on_exit();
+
+    let (mut next, host) = with_recovery(&recovery);
+    assert_eq!(next.model, first.model);
+    assert_eq!(host.borrow().open_attempts, [73]);
+    assert!(next.overview.state().overview().is_none());
+    assert!(next.recovered.is_none());
+    assert_eq!(next.window_title(), "practice.json — Syzygy");
+    assert!(!next.history.can_undo() && !next.history.can_redo());
+    next.model.bpm = Tempo::clamped(81);
+    assert!(next.save(&ctx));
+    assert_eq!(host.borrow().asked, []);
+    assert_eq!(crate::storage::load(&file)?, next.model);
+    // A clean window can close without going through the Quit dialog.
+    next.on_exit();
+    let (again, _) = with_recovery(&recovery);
+    assert_eq!(again.model, next.model);
+    assert_eq!(again.save_point.path(), Some(file.as_path()));
+    Ok(())
+}
+
+#[test]
+fn session_discard_reopens_the_draft_and_never_targets_the_old_file() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let original = directory.path().join("original.json");
+    let other = directory.path().join("new.json");
+    let ctx = egui::Context::default();
+    let (mut saved, _) = with_recovery(&recovery);
+    assert!(saved.save_to(&original));
+    saved.on_exit();
+    let bytes = std::fs::read(&original)?;
+    let (mut first, _) = with_recovery(&recovery);
+    assert_eq!(first.save_point.path(), Some(original.as_path()));
+    first.model.bpm = Tempo::clamped(61);
+    first.model.set_notation(0, "Xx.g");
+    first.model.set_notation(0, "Xx.?");
+    first.model.set_notation(2, "");
+    first.model.move_row(0, 1);
+    first.ask_first(super::Then::Quit, &ctx);
+    first.answer(super::Answer::Discard, &ctx);
+    first.on_exit();
+    assert!(!recovery.exists());
+
+    let (mut next, host) = with_recovery(&recovery);
+    assert_eq!(next.model, first.model);
+    assert_eq!(next.model.invalid_notation_rows(), [1, 2]);
+    assert_eq!(next.model.rows[1].cell.to_string(), "Xx.g");
+    assert_eq!(next.window_title(), "Untitled (edited) — Syzygy");
+    assert!(next.recovered.is_none());
+    assert!(!next.history.can_undo() && !next.history.can_redo());
+    assert!(!next.save(&ctx));
+    assert_eq!(host.borrow().asked, [crate::host::FileRequest::SavePattern]);
+    next.model.set_notation(1, "Xxxg");
+    next.model.set_notation(2, "X..");
+    next.ask_first(super::Then::Quit, &ctx);
+    host.borrow_mut().answers.push_back(other.clone());
+    next.answer(super::Answer::Save, &ctx);
+    next.on_exit();
+    let (again, _) = with_recovery(&recovery);
+    assert_eq!(again.model, next.model);
+    assert_eq!(again.save_point.path(), Some(other.as_path()));
+    assert_eq!(std::fs::read(&original)?, bytes);
+    Ok(())
+}
+
+#[test]
+fn session_quit_shows_what_discard_keeps_and_cancel_leaves_the_window_open() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let (app, _) = with_recovery(&recovery);
+    let (mut harness, menu) = with_menu(app);
+    harness.get_by_label("Track 1 step 3: rest").click();
+    harness.run();
+    harness.state_mut().model.set_notation(0, "Xxx?");
+    let expected = harness.state().model.clone();
+    let error = expected.rows[0].notation_error.as_deref().ok_or("valid")?;
+    menu.send(MenuAction::Quit)?;
+    harness.run();
+    harness.get_by_label("If you discard, Syzygy will try to reopen this draft as Untitled.");
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert_eq!(harness.state().window, super::Window::Open);
+    assert!(!directory.path().join("last-session.json").exists());
+    menu.send(MenuAction::Quit)?;
+    harness.run();
+    harness.get_by_label("Discard changes").click();
+    harness.run();
+    assert_eq!(harness.state().window, super::Window::Closing);
+    harness.state_mut().on_exit();
+
+    let output = fake::output();
+    let host = fake::host([Ok(Rc::clone(&output))]);
+    host.borrow_mut().recovery = Some(recovery);
+    let app = DrumApp::new(Box::new(FakeHost(host)));
+    let mut next = window(app, 1000.0, egui::Theme::Dark);
+    next.run();
+    next.get_by_label(error);
+    assert_eq!(next.state().model, expected);
+    assert!(is_off(&next, "Undo"));
+    assert!(is_off(&next, "Redo"));
+    assert!(!output.borrow().calls.contains(&Call::Play));
+    next.get_by_label("Track 1 step 2: rest").click();
+    next.run();
+    assert!(!is_off(&next, "Undo"));
+    next.get_by_label("Undo").click();
+    next.run();
+    assert_eq!(next.state().model, expected);
+    Ok(())
+}
+
+#[test]
+fn session_invalid_save_then_discard_keeps_the_two_versions_separate() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let file = directory.path().join("groove.json");
+    let ctx = egui::Context::default();
+    let (mut first, host) = with_recovery(&recovery);
+    first.model.set_notation(0, "Xxx");
+    first.model.set_notation(0, "Xx?");
+    first.ask_first(super::Then::Quit, &ctx);
+    host.borrow_mut().answers.push_back(file.clone());
+    first.answer(super::Answer::Save, &ctx);
+    assert_eq!(first.window, super::Window::Open);
+    assert!(first.is_edited());
+    assert_eq!(crate::storage::load(&file)?.rows[0].notation, "Xxx");
+    first.ask_first(super::Then::Quit, &ctx);
+    first.answer(super::Answer::Discard, &ctx);
+    first.on_exit();
+
+    let (next, _) = with_recovery(&recovery);
+    assert_eq!(next.model, first.model);
+    assert_eq!(next.save_point.path(), None);
+    assert_eq!(crate::storage::load(&file)?, first.model.as_saved());
+    Ok(())
+}
+
+#[test]
+fn session_reopens_the_latest_saved_file_under_its_name() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let file = directory.path().join("groove.json");
+    let (mut first, _) = with_recovery(&recovery);
+    first.model.bpm = Tempo::clamped(70);
+    assert!(first.save_to(&file));
+    first.on_exit();
+
+    let mut changed = first.model.clone();
+    changed.bpm = Tempo::clamped(141);
+    changed.set_own_bpm(1, Some(Tempo::clamped(95)));
+    crate::storage::save(&file, &changed)?;
+    let (mut next, host) = with_recovery(&recovery);
+    assert_eq!(next.model, changed);
+    assert_eq!(next.save_point.path(), Some(file.as_path()));
+    assert!(!next.is_edited());
+    assert_eq!(host.borrow().open_attempts, [141]);
+    assert!(next.overview.state().overview().is_none());
+    next.model.bpm = Tempo::clamped(73);
+    assert!(next.save(&egui::Context::default()));
+    assert_eq!(host.borrow().asked, []);
+    assert_eq!(crate::storage::load(&file)?, next.model);
+    Ok(())
+}
+
+#[test]
+fn session_never_saves_over_an_unreadable_or_missing_pattern() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let file = directory.path().join("groove.json");
+    let (mut first, _) = with_recovery(&recovery);
+    first.model.bpm = Tempo::clamped(72);
+    assert!(first.save_to(&file));
+    first.on_exit();
+    std::fs::write(&file, "broken")?;
+    for missing in [false, true] {
+        if missing {
+            std::fs::remove_file(&file)?;
+        }
+        let (mut next, _) = with_recovery(&recovery);
+        assert_eq!(next.model, first.model);
+        assert_eq!(next.save_point.path(), None);
+        assert!(next.is_edited());
+        assert!(!next.save(&egui::Context::default()));
+        assert_eq!(file.exists(), !missing);
+        if !missing {
+            assert_eq!(std::fs::read_to_string(&file)?, "broken");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn quitting_with_the_session_path_as_the_current_file_keeps_the_pattern() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let session = directory.path().join("last-session.json");
+    let (mut app, _) = with_recovery(&directory.path().join("recovery.json"));
+    app.model.bpm = Tempo::clamped(67);
+    assert!(app.save_to(&session));
+    app.on_exit();
+    assert_eq!(crate::storage::load(&session)?, app.model);
+    Ok(())
+}
+
+#[test]
+fn session_destination_keeps_a_pattern_after_opening_another_file() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let session = directory.path().join("last-session.json");
+    let other = directory.path().join("another.json");
+    let (mut app, _) = with_recovery(&recovery);
+    app.model.bpm = Tempo::clamped(69);
+    let original = app.model.clone();
+    assert!(app.save_to(&session));
+    let bytes = std::fs::read(&session)?;
+
+    crate::storage::save(&other, &Model::default())?;
+    app.open_from(&other);
+    assert_eq!(app.save_point.path(), Some(other.as_path()));
+    app.ask_first(super::Then::Quit, &egui::Context::default());
+    app.on_exit();
+
+    assert_eq!(std::fs::read(&session)?, bytes);
+    assert_eq!(crate::storage::load(&session)?, original);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn session_destination_keeps_a_pattern_opened_through_a_link_on_discard() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let session = directory.path().join("last-session.json");
+    let alias = directory.path().join("practice.json");
+    let original = Model::default();
+    crate::storage::save(&session, &original)?;
+    let bytes = std::fs::read(&session)?;
+    std::os::unix::fs::symlink(&session, &alias)?;
+
+    let (mut app, _) = with_recovery(&recovery);
+    app.open_from(&alias);
+    assert_eq!(app.save_point.path(), Some(alias.as_path()));
+    app.model.bpm = Tempo::clamped(70);
+    let ctx = egui::Context::default();
+    app.ask_first(super::Then::Quit, &ctx);
+    app.answer(super::Answer::Discard, &ctx);
+    assert_eq!(app.window, super::Window::Closing);
+    app.on_exit();
+
+    assert_eq!(std::fs::read(&alias)?, bytes);
+    assert_eq!(crate::storage::load(&alias)?, original);
+    Ok(())
+}
+
+#[test]
+fn session_destination_blocked_by_a_directory_does_not_prevent_discard() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let session = directory.path().join("last-session.json");
+    std::fs::create_dir(&session)?;
+    let (mut app, _) = with_recovery(&recovery);
+    app.model.bpm = Tempo::clamped(67);
+    app.model.set_notation(0, "Xxx?");
+    let (mut harness, menu) = with_menu(app);
+    menu.send(MenuAction::Quit)?;
+    harness.run();
+    harness.get_by_label("Session storage is unavailable. Discarding will lose these changes.");
+    assert!(
+        harness
+            .query_by_label_contains("will try to reopen")
+            .is_none()
+    );
+    harness.get_by_label("Discard changes").click();
+    harness.run();
+    assert_eq!(harness.state().window, super::Window::Closing);
+    harness.state_mut().on_exit();
+
+    assert!(session.is_dir());
+    assert!(!recovery.exists());
+    let (next, _) = with_recovery(&recovery);
+    assert_eq!(next.model, Model::default());
+    assert!(next.recovered.is_none());
+    Ok(())
+}
+
+#[test]
+fn quitting_checks_again_after_a_blocked_session_is_moved_aside() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let session = directory.path().join("last-session.json");
+    std::fs::write(&session, "broken")?;
+    let (mut app, _) = with_recovery(&directory.path().join("recovery.json"));
+    app.model.set_notation(0, "Xx?");
+    let (mut harness, menu) = with_menu(app);
+
+    menu.send(MenuAction::Open)?;
+    harness.run();
+    harness.get_by_label("Unsaved changes");
+    assert!(harness.query_by_label_contains("Session storage").is_none());
+    assert!(
+        harness
+            .query_by_label_contains("will try to reopen")
+            .is_none()
+    );
+    harness.get_by_label("Cancel").click();
+    harness.run();
+
+    menu.send(MenuAction::Quit)?;
+    harness.run();
+    harness.get_by_label("Session storage is unavailable. Discarding will lose these changes.");
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert_eq!(std::fs::read_to_string(&session)?, "broken");
+    std::fs::rename(&session, directory.path().join("kept.json"))?;
+    menu.send(MenuAction::Quit)?;
+    harness.run();
+    harness.get_by_label("If you discard, Syzygy will try to reopen this draft as Untitled.");
+    assert!(harness.query_by_label_contains("Session storage").is_none());
+    Ok(())
+}
+
+#[test]
+fn session_only_asks_again_on_quit_after_the_resumed_draft_changes() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let ctx = egui::Context::default();
+    let (mut first, _) = with_recovery(&recovery);
+    first.model.bpm = Tempo::clamped(61);
+    first.model.set_notation(0, "Xx?");
+    first.ask_first(super::Then::Quit, &ctx);
+    first.answer(super::Answer::Discard, &ctx);
+    first.on_exit();
+
+    for _ in 0..3 {
+        let (mut next, _) = with_recovery(&recovery);
+        assert_eq!(next.model, first.model);
+        assert_eq!(next.window_title(), "Untitled (edited) — Syzygy");
+        next.ask_first(super::Then::Quit, &ctx);
+        assert!(next.confirm.is_none());
+        assert_eq!(next.window, super::Window::Closing);
+        next.on_exit();
+        assert!(!recovery.exists());
+    }
+
+    let (mut next, _) = with_recovery(&recovery);
+    next.ask_first(super::Then::Open, &ctx);
+    assert_eq!(next.pending_action(), Some(super::Then::Open));
+    next.answer(super::Answer::Cancel, &ctx);
+    next.model.set_notation(0, "Xx??");
+    assert_eq!(next.model.as_saved(), first.model.as_saved());
+    next.ask_first(super::Then::Quit, &ctx);
+    assert_eq!(next.pending_action(), Some(super::Then::Quit));
+    next.answer(super::Answer::Cancel, &ctx);
+    next.model.set_notation(0, "Xx?");
+    next.ask_first(super::Then::Quit, &ctx);
+    assert!(next.confirm.is_none());
+    assert_eq!(next.window, super::Window::Closing);
+    Ok(())
+}
+
+#[test]
+fn session_unchanged_draft_needs_a_file_but_no_second_recovery_copy() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let ctx = egui::Context::default();
+    let (mut first, _) = with_recovery(&recovery);
+    first.model.set_notation(0, "Xx?");
+    first.ask_first(super::Then::Quit, &ctx);
+    first.answer(super::Answer::Discard, &ctx);
+    first.on_exit();
+
+    // A system quit bypasses the question. A recovery copy here would
+    // offer the very same pattern stripped of its unfinished text.
+    let (mut next, _) = with_recovery(&recovery);
+    next.on_exit();
+    assert!(!recovery.exists());
+    let (mut again, _) = with_recovery(&recovery);
+    assert_eq!(again.model, first.model);
+    assert!(again.recovered.is_none());
+    again.model.set_notation(0, "X..."); // back to the starter groove
+    assert_eq!(again.model, Model::default());
+    again.ask_first(super::Then::Quit, &ctx);
+    assert_eq!(again.pending_action(), Some(super::Then::Quit));
+    Ok(())
+}
+
+#[test]
+fn session_after_system_quit_returns_to_the_last_file_if_recovery_is_declined() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let file = directory.path().join("a.json");
+    let (mut first, _) = with_recovery(&recovery);
+    first.model.bpm = Tempo::clamped(70);
+    assert!(first.save_to(&directory.path().join("b.json")));
+    first.on_exit();
+
+    let (mut interrupted, _) = with_recovery(&recovery);
+    let saved = Model::default();
+    crate::storage::save(&file, &saved)?;
+    interrupted.open_from(&file);
+    interrupted.model.bpm = Tempo::clamped(141);
+    interrupted.on_exit();
+
+    let (mut next, _) = with_recovery(&recovery);
+    assert_eq!(next.recovered.as_ref(), Some(&interrupted.model));
+    next.settle_offer(super::Offer::Discard);
+    assert_eq!(next.save_point.path(), Some(file.as_path()));
+    assert_eq!(next.model, saved);
+    assert!(!next.is_edited());
+    assert_eq!(crate::storage::load(&file)?, saved);
+
+    // Even if A disappears, the fallback must be its saved contents, not
+    // the interrupted edits or an unrelated earlier session.
+    std::fs::remove_file(&file)?;
+    let (fallback, _) = with_recovery(&recovery);
+    assert_eq!(fallback.model, saved);
+    assert!(fallback.is_edited());
+    assert_eq!(fallback.save_point.path(), None);
+    Ok(())
+}
+
+#[test]
+fn session_warns_when_a_corrupt_or_newer_copy_blocks_resume() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let session = directory.path().join("last-session.json");
+    let file = directory.path().join("groove.json");
+    crate::storage::session::write(&session, &Model::default(), None)?;
+    let mut newer: serde_json::Value = serde_json::from_slice(&std::fs::read(&session)?)?;
+    newer["session_version"] = 99.into();
+    for bytes in [b"broken".to_vec(), serde_json::to_vec(&newer)?] {
+        std::fs::write(&session, &bytes)?;
+        for bpm in [61, 72] {
+            let (mut app, _) = with_recovery(&recovery);
+            assert_eq!(app.model, Model::default());
+            let warning = app.shown().ok_or("no warning about the blocked session")?;
+            assert!(warning.is_error && warning.text.contains("last-session.json"));
+            app.model.bpm = Tempo::clamped(bpm);
+            assert!(app.save_to(&file));
+            app.on_exit();
+            assert_eq!(std::fs::read(&session)?, bytes);
+            assert_eq!(crate::storage::load(&file)?, app.model);
+        }
+    }
+    std::fs::remove_file(&session)?;
+    let (mut app, _) = with_recovery(&recovery);
+    assert!(app.shown().is_none());
+    app.open_from(&file);
+    app.on_exit();
+    assert_eq!(
+        with_recovery(&recovery).0.save_point.path(),
+        Some(file.as_path())
+    );
+    Ok(())
+}
+
+#[test]
+fn session_and_a_pending_recovery_survive_quitting_at_the_offer() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let ctx = egui::Context::default();
+    let (mut draft, _) = with_recovery(&recovery);
+    draft.model.bpm = Tempo::clamped(60);
+    draft.ask_first(super::Then::Quit, &ctx);
+    draft.answer(super::Answer::Discard, &ctx);
+    draft.on_exit();
+
+    let (mut interrupted, _) = with_recovery(&recovery);
+    interrupted.model.bpm = Tempo::clamped(75);
+    interrupted.on_exit();
+    let (mut offered, _) = with_recovery(&recovery);
+    assert_eq!(offered.recovered.as_ref(), Some(&interrupted.model));
+    offered.ask_first(super::Then::Quit, &ctx);
+    assert!(offered.confirm.is_none());
+    offered.on_exit();
+
+    let (mut next, _) = with_recovery(&recovery);
+    assert_eq!(next.recovered.as_ref(), Some(&interrupted.model));
+    next.settle_offer(super::Offer::Discard);
+    assert!(!recovery.exists());
+    assert_eq!(next.model, draft.model);
+    assert!(next.is_edited());
+    Ok(())
+}
+
+// The recovery copy is separate from the last ordinary session.
 
 #[test]
 fn ending_the_app_with_unsaved_changes_keeps_a_copy() -> TestResult {

@@ -171,6 +171,8 @@ fn snapshot_of_the_light_ui() {
 /// through the pattern. There is no sound output: the drawing code is
 /// simply handed a made-up position.
 fn snapshot_playing(theme: egui::Theme, size: egui::Vec2, name: &str) {
+    let model = Model::default();
+    let overview = OverviewCache::of(&model);
     let mut harness = Harness::builder()
         .with_size(size)
         .with_theme(theme)
@@ -194,10 +196,7 @@ fn snapshot_playing(theme: egui::Theme, size: egui::Vec2, name: &str) {
                 ui::top_bar(ui, &mut bpm, &mut model.master, Some(1.3), info);
                 ui::track_list(ui, model, Some(steady(1.3)), overview);
             },
-            (
-                Model::default(),
-                OverviewCache::new(&Model::default().pattern(), false),
-            ),
+            (model, overview),
         );
     theme::install(&harness.ctx);
     harness.run();
