@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app::DrumApp;
+use eframe::egui;
 use host::{AudioOutput, FileRequest, Host, Suggestion};
 use syzygy_audio::{Arrangement, AudioError, Notifier, Player, StripSettings};
 use syzygy_engine::Tempo;
@@ -145,18 +146,60 @@ fn install_menu(
     None
 }
 
+/// All four starter tracks and the Add track button fit at this size in points.
+const OPENING_SIZE: egui::Vec2 = egui::vec2(1000.0, 736.0);
+const MIN_SIZE: egui::Vec2 = egui::vec2(820.0, 480.0);
+
+/// `AppKit` excludes the menu bar and Dock. Subtract the standard window frame
+/// as well, since egui asks for the size inside the title bar.
+#[cfg(target_os = "macos")]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "egui uses f32 for screen points"
+)]
+fn available_content_size() -> Option<egui::Vec2> {
+    use objc2_app_kit::{NSScreen, NSWindow, NSWindowStyleMask as Style};
+
+    let main = objc2::MainThreadMarker::new()?;
+    let screen = NSScreen::mainScreen(main)?;
+    let style = Style::Titled | Style::Closable | Style::Miniaturizable | Style::Resizable;
+    let content = NSWindow::contentRectForFrameRect_styleMask(screen.visibleFrame(), style, main);
+    let size = egui::vec2(content.size.width as f32, content.size.height as f32);
+    (size.x > 0.0 && size.y > 0.0).then_some(size)
+}
+
+/// eframe has already limited the opening size to the monitor. A smaller
+/// work area can reduce it further. Keep the window resizable afterwards.
+fn fit_window(
+    viewport: egui::ViewportBuilder,
+    available: Option<egui::Vec2>,
+) -> egui::ViewportBuilder {
+    let requested = viewport.inner_size.unwrap_or(OPENING_SIZE);
+    let size = available.map_or(requested, |area| requested.min(area));
+    viewport
+        .with_inner_size(size)
+        .with_min_inner_size(MIN_SIZE.min(size))
+}
+
 fn main() -> eframe::Result {
     // `--autoplay` starts playback at launch, for measuring resource use.
     let autoplay = std::env::args().any(|argument| argument == "--autoplay");
-    let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_inner_size([1000.0, 560.0])
-        .with_min_inner_size([820.0, 480.0])
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size(OPENING_SIZE)
+        .with_clamp_size_to_monitor_size(true)
         .with_title("Syzygy");
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
     }
     let options = eframe::NativeOptions {
         viewport,
+        window_builder: Some(Box::new(|viewport| {
+            #[cfg(target_os = "macos")]
+            let available = available_content_size();
+            #[cfg(not(target_os = "macos"))]
+            let available = None;
+            fit_window(viewport, available)
+        })),
         ..Default::default()
     };
     eframe::run_native(
@@ -178,7 +221,37 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::window_icon;
+    use super::{MIN_SIZE, OPENING_SIZE, egui, fit_window, window_icon};
+
+    #[test]
+    fn a_large_screen_leaves_the_opening_size_and_resize_limits_alone() {
+        let window = fit_window(
+            egui::ViewportBuilder::default(),
+            Some(egui::vec2(1440.0, 900.0)),
+        );
+        assert_eq!(window.inner_size, Some(egui::vec2(1000.0, 736.0)));
+        assert_eq!(window.min_inner_size, Some(egui::vec2(820.0, 480.0)));
+        assert_eq!(window.max_inner_size, None);
+    }
+
+    #[test]
+    fn the_work_area_can_shorten_the_window_without_widening_it() {
+        let window = egui::ViewportBuilder::default().with_inner_size([940.0, OPENING_SIZE.y]);
+        let fitted = fit_window(window, Some(egui::vec2(1280.0, 654.0)));
+        assert_eq!(fitted.inner_size, Some(egui::vec2(940.0, 654.0)));
+        assert_eq!(fitted.min_inner_size, Some(MIN_SIZE));
+    }
+
+    #[test]
+    fn the_minimum_cannot_undo_the_monitor_limit() {
+        let small = egui::vec2(800.0, 450.0);
+        let window = fit_window(
+            egui::ViewportBuilder::default().with_inner_size(small),
+            None,
+        );
+        assert_eq!(window.inner_size, Some(small));
+        assert_eq!(window.min_inner_size, Some(small));
+    }
 
     #[test]
     fn the_embedded_logo_decodes() {

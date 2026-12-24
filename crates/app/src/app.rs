@@ -1551,7 +1551,7 @@ mod tests {
     use syzygy_engine::{Instrument, Tempo, Track};
 
     use super::test_support::{
-        quiet, quiet_with_host, silent_with_host, with_quieter_ride, with_sound,
+        quiet, quiet_with_host, silent_with_host, starter_at, with_quieter_ride, with_sound,
     };
     use super::*;
     use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
@@ -1589,13 +1589,12 @@ mod tests {
         harness_for(quiet())
     }
 
-    /// A 1000 by 560 window with the glass style, as the real window has it.
+    /// The opening window with the same size and style as the application.
     fn harness_for(app: DrumApp) -> Harness<'static, DrumApp> {
-        let harness = Harness::builder()
-            .with_size(egui::vec2(1000.0, 560.0))
-            .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
-        theme::install(&harness.ctx);
-        harness
+        Harness::builder()
+            .with_size(crate::OPENING_SIZE)
+            .with_context_setup(theme::install)
+            .build_eframe(|_| app)
     }
 
     #[test]
@@ -1605,17 +1604,44 @@ mod tests {
         assert!(!first_launch.is_edited());
     }
 
-    #[test]
-    fn shows_the_default_rows() {
-        let mut app = DrumApp::new(Box::new(FakeHost(fake::host([]))));
-        app.audio.dismiss_error();
-        let harness = harness_for(app);
-        // One step of each default row.
-        harness.get_by_label("Track 1 step 1: accent");
-        harness.get_by_label("Track 2 step 1: accent");
-        harness.get_by_label("Track 3 step 5: accent");
-        harness.get_by_label("Track 4 step 3: rest");
+    fn assert_starter_fits(beat: Option<f64>) {
+        let mut harness = harness_for(starter_at(beat));
+        harness.run();
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::OPENING_SIZE);
+        for label in [
+            "Track 1 step 1: accent",
+            "Track 2 step 1: accent",
+            "Track 3 step 5: accent",
+            "Track 4 step 3: rest",
+            "Add track",
+        ] {
+            let rect = harness.get_by_label(label).rect();
+            assert!(
+                window.contains_rect(rect),
+                "{label} at {rect:?} outside {window:?}"
+            );
+        }
         harness.get_by_label("Realigns every 42 beats (10½ bars of 4/4)");
+    }
+
+    #[test]
+    fn the_opening_window_shows_all_starter_rows_and_add_track_without_scrolling() {
+        assert_starter_fits(None);
+        assert_starter_fits(Some(1.3));
+    }
+
+    #[test]
+    fn add_track_is_reachable_with_the_no_sound_notice() {
+        let app = DrumApp::new(Box::new(FakeHost(fake::host([]))));
+        let mut harness = harness_for(app);
+        harness.run();
+        harness.get_by_label_contains("No sound");
+        let before = harness.state().model.rows.len();
+        harness.get_by_label("Add track").scroll_to_me();
+        harness.run();
+        harness.get_by_label("Add track").click();
+        harness.run();
+        assert_eq!(harness.state().model.rows.len(), before + 1);
     }
 
     #[test]

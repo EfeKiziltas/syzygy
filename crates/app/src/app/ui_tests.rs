@@ -1090,7 +1090,11 @@ fn many_missing_sounds_leave_the_tracks_in_sight() -> TestResult {
         let path = directory.path().join(format!("{long}{index}.wav"));
         model.set_sound(index, SoundChoice::Custom(path));
     }
-    for size in [egui::vec2(820.0, 480.0), egui::vec2(1000.0, 560.0)] {
+    for size in [
+        crate::MIN_SIZE,
+        egui::vec2(1000.0, 560.0),
+        crate::OPENING_SIZE,
+    ] {
         let harness = small_window(model.clone(), size);
         let status = harness.state().shown().ok_or("no status")?;
         let start = format!(
