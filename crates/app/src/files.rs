@@ -13,6 +13,8 @@ use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use thiserror::Error;
 
@@ -43,18 +45,24 @@ pub fn display_stem(path: &Path) -> String {
         .map_or_else(|| display_name(path), |stem| display_name(Path::new(stem)))
 }
 
-/// The last part of `path` as text that is safe to show in the window.
-///
-/// A file name can hold anything, including line breaks and the invisible
-/// "right-to-left override" characters that make `kick\u{202e}vaw.exe` look
-/// like another name. Those are shown as the replacement character instead.
+/// The last part of `path` as text that is [safe to show](safe_to_show) in the
+/// window.
 #[must_use]
 pub fn display_name(path: &Path) -> String {
-    let name = path.file_name().map_or_else(
+    safe_to_show(&path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
-    );
-    name.chars()
+    ))
+}
+
+/// `text` from outside, such as a file name, as one line that shows what is in it.
+///
+/// It can hold anything, including line breaks and the invisible "right-to-left
+/// override" characters that make `kick\u{202e}vaw.exe` look like another name.
+/// Those are shown as the replacement character instead.
+#[must_use]
+pub fn safe_to_show(text: &str) -> String {
+    text.chars()
         .map(|character| {
             if character.is_control() || is_direction_control(character) {
                 char::REPLACEMENT_CHARACTER
@@ -182,11 +190,24 @@ pub fn write_atomically_with(
     written
 }
 
-/// The name of the temporary file for a file called `name`: always the same one for
-/// the same name, and short, since a name can be as long as the disk allows.
+/// Whether a file can be written beside `path`, whose folder is made if need be.
+#[must_use]
+pub fn can_write_beside(path: &Path) -> bool {
+    let probe = path.with_file_name(temporary_name(OsStr::new("probe")));
+    fs::create_dir_all(path.parent().unwrap_or(Path::new("")))
+        .and_then(|()| File::create(&probe))
+        .and_then(|_| fs::remove_file(&probe))
+        .is_ok()
+}
+
+/// A name for the temporary file of a file called `name`. It is short, since a
+/// name can be as long as the disk allows, and never the same twice: another
+/// window may be writing the same file at this moment.
 fn temporary_name(name: &OsStr) -> String {
+    static WRITTEN: AtomicU64 = AtomicU64::new(0);
+    let number = WRITTEN.fetch_add(1, Ordering::Relaxed);
     let mut hasher = DefaultHasher::new();
-    name.hash(&mut hasher);
+    (name, process::id(), number).hash(&mut hasher);
     format!(".{:016x}.syzygy-tmp", hasher.finish())
 }
 
@@ -256,6 +277,34 @@ mod tests {
             names(directory.path())?,
             [std::ffi::OsString::from("out.bin")]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn two_that_write_the_same_file_at_once_do_not_mix() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("out.bin");
+        write_atomically_with(&path, |writer| {
+            writer.write_all(b"first")?;
+            writer.flush()?;
+            // Another window writes it from start to end meanwhile.
+            write_atomically(&path, b"the second")?;
+            assert_eq!(fs::read(&path)?, b"the second");
+            writer.write_all(b" one")
+        })?;
+        assert_eq!(fs::read(&path)?, b"first one");
+        assert_eq!(names(directory.path())?, ["out.bin"]);
+        Ok(())
+    }
+
+    #[test]
+    fn whether_a_file_can_be_written_is_found_out_without_a_trace() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("not there yet");
+        assert!(can_write_beside(&folder.join("out.bin")));
+        assert_eq!(names(&folder)?, Vec::<std::ffi::OsString>::new());
+        fs::write(directory.path().join("file"), "")?;
+        assert!(!can_write_beside(&directory.path().join("file/out.bin")));
         Ok(())
     }
 

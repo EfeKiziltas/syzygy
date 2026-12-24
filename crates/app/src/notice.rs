@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use crate::files::safe_to_show;
+
 /// How long a notice stays that goes away by itself.
 pub const SHOWN_FOR: Duration = Duration::from_secs(30);
 
@@ -50,7 +52,8 @@ impl Notice {
     fn new(level: Level, text: impl Into<String>) -> Self {
         Self {
             level,
-            text: text.into(),
+            // It may quote a file, which can have anything in it.
+            text: safe_to_show(&text.into()),
             shown_for: level.shown_for(),
         }
     }

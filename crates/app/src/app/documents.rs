@@ -130,14 +130,18 @@ impl DrumApp {
             return self.save_as(ctx);
         };
         let path = path.clone();
-        if storage::holds_something_else(&path, holds) {
-            let name = display_name(&path);
-            self.tell(Notice::error(format!(
-                "Did not save {name}: it was changed outside this window. Use Save as… to keep this pattern, or open {name} again to have the other one"
-            )));
-            return false;
-        }
-        self.save_to(&path)
+        let name = display_name(&path);
+        let why_not = match storage::holds_something_else(&path, holds) {
+            Ok(false) => return self.save_to(&path),
+            Ok(true) => format!(
+                "it was changed outside this window. Use Save as… to keep this pattern, or open {name} again to have the other one"
+            ),
+            Err(error) => format!(
+                "could not see whether something else changed it ({error}). Use Save as… to keep this pattern"
+            ),
+        };
+        self.tell(Notice::error(format!("Did not save {name}: {why_not}")));
+        false
     }
 
     /// Asks where to save and saves there. Returns whether the pattern was saved.
@@ -148,7 +152,17 @@ impl DrumApp {
 
     /// Writes the model to the file at `path` and tells the user.
     /// Returns whether it worked, in which case this is now the current file.
+    ///
+    /// It cannot be the recovery copy, which the app removes when it has done
+    /// its duty.
     pub(super) fn save_to(&mut self, path: &Path) -> bool {
+        if self.recovery_path.as_deref() == Some(path) {
+            self.tell(Notice::error(format!(
+                "Did not save {}: Syzygy keeps a file of its own there. Choose another name",
+                display_name(path)
+            )));
+            return false;
+        }
         let result = storage::save(path, &self.model);
         let saved = result.is_ok();
         if saved {

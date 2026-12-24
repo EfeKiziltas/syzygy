@@ -17,7 +17,7 @@ use exports::ExportResult;
 use playback::{OrderChange, Sounds};
 
 use crate::audio_link::{AudioLink, Command, Layout};
-use crate::document::SavePoint;
+use crate::document::{SavePoint, Start};
 use crate::host::Host;
 use crate::menu::{MenuAction, WEBSITE};
 use crate::ui::{self, Request, Section, TopBarInfo};
@@ -118,7 +118,11 @@ impl DrumApp {
         let session_warning = session.is_err().then_some(
             "Cannot resume. Move last-session.json aside to let Syzygy keep a new session.",
         );
-        let (model, save_point) = SavePoint::start(session.unwrap_or_default());
+        let Start {
+            model,
+            save_point,
+            warning: file_warning,
+        } = Start::from_session(session.unwrap_or_default());
         let audio = AudioLink::new(host.as_mut(), model.bpm);
         let recovery = recovery::prepare(own_file(recovery::FILE_NAME));
         let mut app = Self {
@@ -148,6 +152,7 @@ impl DrumApp {
         let warnings = [
             recovery.warning.as_deref(),
             session_warning,
+            file_warning.as_deref(),
             shelf_warning.as_deref(),
         ]
         .into_iter()

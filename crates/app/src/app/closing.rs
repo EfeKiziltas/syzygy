@@ -95,7 +95,7 @@ impl DrumApp {
     /// dialog opens. The final write still checks the destination again.
     fn quit_discard_hint(&self) -> &'static str {
         if self.session_path.as_deref().is_some_and(|path| {
-            self.save_point.path() != Some(path) && storage::session::read(path).is_ok()
+            self.save_point.path() != Some(path) && storage::session::can_be_written(path)
         }) {
             "If you discard, Syzygy will try to reopen this draft as Untitled."
         } else {

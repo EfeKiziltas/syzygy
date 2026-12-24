@@ -526,20 +526,26 @@ pub fn load(path: &Path) -> Result<Model, StorageError> {
         other => StorageError::Unreadable(other),
     })?;
     let text = String::from_utf8(bytes).map_err(|_| StorageError::NotText)?;
+    // Some editors put a byte order mark before the text.
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
     let real = real_path(path)?;
-    from_json(&text, real.parent().unwrap_or(Path::new("")))
+    from_json(text, real.parent().unwrap_or(Path::new("")))
 }
 
 /// Whether the file at `path`, which had the pattern `expected`, has something
 /// else by now. A file that is gone has nothing that could be lost.
-#[must_use]
-pub fn holds_something_else(path: &Path, expected: &Model) -> bool {
+///
+/// # Errors
+///
+/// The error of the system if it is there but cannot be looked at.
+pub fn holds_something_else(path: &Path, expected: &Model) -> std::io::Result<bool> {
     // As they are written: the same sound file can have more than one path.
     let dir = path.parent().unwrap_or(Path::new(""));
     match load(path) {
-        Ok(found) => to_json(&found, dir).ok() != to_json(expected, dir).ok(),
-        Err(StorageError::Io(error)) => error.kind() != std::io::ErrorKind::NotFound,
-        Err(_) => true,
+        Ok(found) => Ok(to_json(&found, dir).ok() != to_json(expected, dir).ok()),
+        Err(StorageError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(StorageError::Io(error)) => Err(error),
+        Err(_) => Ok(true),
     }
 }
 
@@ -1597,7 +1603,7 @@ mod tests {
         let text = std::fs::read_to_string(&path)?;
         assert!(text.contains(r#""file": "sounds/clap.wav""#), "{text}");
         assert_eq!(load(&path)?, model);
-        assert!(!holds_something_else(&path, &model));
+        assert!(!holds_something_else(&path, &model)?);
         // The folder can be moved with its sounds.
         std::fs::rename(&first, &second)?;
         let moved = model_with_named_file(second.join("sounds").join("clap.wav"))?;
@@ -1612,6 +1618,21 @@ mod tests {
             written.and_then(serde_json::Value::as_str),
             elsewhere.to_str()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_way_out_of_the_folder_and_a_byte_order_mark_are_read_back() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("kept.json");
+        // It starts with the folder of the pattern, and leaves it.
+        let sound = directory.path().join("..").join("kick.wav");
+        let model = model_with_sound(sound);
+        save(&path, &model)?;
+        assert_eq!(load(&path)?, model);
+        let text = std::fs::read_to_string(&path)?;
+        std::fs::write(&path, format!("\u{FEFF}{text}"))?;
+        assert_eq!(load(&path)?, model);
         Ok(())
     }
 

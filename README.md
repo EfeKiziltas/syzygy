@@ -258,7 +258,8 @@ to reach the lower tracks and the overview.
   start empty.
   - **Save changes** on Quit reopens the latest contents of the named file,
     including changes made outside Syzygy. If the file is missing or unreadable,
-    the last saved copy opens as Untitled and Save asks for a filename.
+    a notice says why, the last saved copy opens as Untitled and Save asks for
+    a filename.
   - **Discard changes** on Quit leaves the file alone. Syzygy tries to reopen
     your draft as Untitled, including unfinished notation and each track's last
     playable cell. The title says **Untitled (edited)** because Save still

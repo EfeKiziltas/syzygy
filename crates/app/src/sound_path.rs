@@ -24,7 +24,8 @@ pub enum SoundPathError {
     NotAbsolute(PathBuf),
 }
 
-/// The path of a sound file as written in a file in the folder `dir`.
+/// The path of a sound file as written in a file in the folder `dir`, from which
+/// [`from_written`] can always tell the file again.
 ///
 /// # Errors
 ///
@@ -42,7 +43,7 @@ pub fn to_text(path: &Path, dir: Option<&Path>) -> Result<String, SoundPathError
         .is_absolute()
         .then(|| path.strip_prefix(dir).ok())
         .flatten()
-        .filter(|inside| !inside.as_os_str().is_empty());
+        .filter(|inside| from_written(inside, Some(dir)).is_ok());
     let Some(inside) = inside else {
         return path.to_str().map(str::to_owned).ok_or_else(not_text);
     };

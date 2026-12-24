@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use syzygy::files::{read_limited, write_atomically};
+use syzygy::files::{can_write_beside, read_limited, write_atomically};
 use syzygy::model::Model;
 
 use super::{
@@ -66,6 +66,12 @@ pub fn read(path: &Path) -> Result<Option<Snapshot>, StorageError> {
         model.set_notation(index, &text);
     }
     Ok(Some(Snapshot { model, file }))
+}
+
+/// Whether [`write`] would work as things are now.
+#[must_use]
+pub fn can_be_written(path: &Path) -> bool {
+    read(path).is_ok() && can_write_beside(path)
 }
 
 /// Keeps the final state in one atomic write. Discard passes no file name.

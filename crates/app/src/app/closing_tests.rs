@@ -20,6 +20,7 @@ use crate::host::FileRequest;
 use crate::menu::MenuAction;
 use crate::storage;
 use syzygy::model::Model;
+use syzygy::notice::Topic;
 
 fn save_invalid_draft_before(then: Then, status: &str) -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
@@ -432,5 +433,89 @@ fn space_does_not_play_while_the_question_is_open() -> Result<(), Box<dyn Error>
     harness.key_press(egui::Key::Space);
     harness.step();
     harness.get_by_label("Play");
+    Ok(())
+}
+
+/// Starts the app with its own files in the folder `data`.
+fn launched(data: &Path) -> DrumApp {
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = Some(data.to_owned());
+    DrumApp::new(Box::new(fake::FakeHost(host)))
+}
+
+#[test]
+fn a_file_that_cannot_be_opened_again_is_named() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let data = folder.path().join("data");
+    let file = folder.path().join("groove.json");
+    let mut app = launched(&data);
+    assert!(app.save_to(&file));
+    app.window = Window::Closing;
+    eframe::App::on_exit(&mut app);
+    assert!(launched(&data).notices.about(Topic::Storage).is_none());
+
+    std::fs::write(&file, "{ oops")?;
+    let app = launched(&data);
+    let told = app.notices.about(Topic::Storage);
+    let text = &told.ok_or("nothing was told")?.text;
+    assert!(
+        text.starts_with("Could not open groove.json again: "),
+        "{text}"
+    );
+    assert!(app.save_point.path().is_none());
+    Ok(())
+}
+
+#[test]
+fn a_pattern_is_not_saved_over_the_recovery_copy() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let copy = folder.path().join("recovery.json");
+    let mut model = four_tracks();
+    model.cycle_step(0, 1);
+    storage::save(&copy, &model)?;
+    let mut app = launched(folder.path());
+    app.settle_offer(super::closing::Offer::Restore);
+    assert!(!app.save_to(&copy));
+    assert!(status_text(&app)?.contains("Choose another name"));
+    assert!(app.is_edited());
+    assert_eq!(storage::load(&copy)?, model);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_looked_at_is_not_called_changed() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("groove.json");
+    let mut app = quiet();
+    assert!(app.save_to(&file));
+    app.model.cycle_step(0, 1);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o200))?;
+    assert!(!app.save(&egui::Context::default()));
+    let text = status_text(&app)?;
+    assert!(
+        text.starts_with("Did not save groove.json: could not see whether"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_draft_that_cannot_be_kept_is_not_promised() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let data = folder.path().join("data");
+    for (blocked, expected) in [(false, "will try to reopen"), (true, "will lose")] {
+        let mut app = launched(&data);
+        app.model.cycle_step(0, 1);
+        if blocked {
+            // Nothing can be written in the folder: it is none.
+            std::fs::remove_dir_all(&data)?;
+            std::fs::write(&data, "")?;
+        }
+        app.ask_first(Then::Quit, &egui::Context::default());
+        let hint = app.confirm.and_then(|question| question.discard_hint);
+        assert!(hint.is_some_and(|hint| hint.contains(expected)), "{hint:?}");
+    }
     Ok(())
 }

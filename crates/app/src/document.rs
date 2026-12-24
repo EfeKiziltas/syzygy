@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use syzygy::files::display_name;
 use syzygy::model::Model;
 
 use crate::storage;
@@ -29,25 +30,57 @@ pub enum SavePoint {
     Recovered,
 }
 
-impl SavePoint {
+/// What the window starts with.
+pub struct Start {
+    /// The pattern to show.
+    pub model: Model,
+    /// Where it was last safe.
+    pub save_point: SavePoint,
+    /// Why it is not the file that was open last, if it should have been.
+    pub warning: Option<String>,
+}
+
+impl Start {
     /// A named file may have changed since Quit. Prefer its current contents.
     /// If it cannot be loaded, the snapshot stays available as an untitled draft.
     #[must_use]
-    pub fn start(snapshot: Option<storage::session::Snapshot>) -> (Model, Self) {
+    pub fn from_session(snapshot: Option<storage::session::Snapshot>) -> Self {
         let Some(snapshot) = snapshot else {
             let model = Model::default();
-            return (model.clone(), Self::Untitled(model));
+            return Self {
+                save_point: SavePoint::Untitled(model.clone()),
+                model,
+                warning: None,
+            };
         };
-        if let Some(path) = snapshot.file
-            && let Ok(model) = storage::load(&path)
-        {
-            let saved = Self::in_file(path, &model);
-            return (model, saved);
+        let mut warning = None;
+        if let Some(path) = snapshot.file {
+            match storage::load(&path) {
+                Ok(model) => {
+                    return Self {
+                        save_point: SavePoint::in_file(path, &model),
+                        model,
+                        warning,
+                    };
+                }
+                Err(error) => {
+                    let name = display_name(&path);
+                    warning = Some(format!(
+                        "Could not open {name} again: {error}. This is the pattern as it was last saved, without a file."
+                    ));
+                }
+            }
         }
         let model = snapshot.model;
-        (model.clone(), Self::Resumed(model))
+        Self {
+            save_point: SavePoint::Resumed(model.clone()),
+            model,
+            warning,
+        }
     }
+}
 
+impl SavePoint {
     /// The file contains the playable cells, even if typing is unfinished.
     #[must_use]
     pub fn in_file(path: PathBuf, model: &Model) -> Self {
