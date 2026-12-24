@@ -8,6 +8,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
 use super::handle::{AUTO_SCROLL_MARGIN, DROP_LINE_WIDTH, grip_id};
 use super::track_list;
+use crate::reorder::REACH;
 use crate::theme;
 use eframe::egui::Rect;
 use syzygy::instrument::shelf::Shelf;
@@ -549,7 +550,7 @@ fn travel(harness: &Harness<'static, Panel>, upper: usize) -> Result<f32, &'stat
     let cards = cards(harness, 4);
     let card = |number: usize| cards.get(number - 1).copied().ok_or("no card");
     let (upper, lower) = (card(upper)?, card(upper + 1)?);
-    let half = |card: Rect| card.height().min(125.0) / 2.0;
+    let half = |card: Rect| card.height().min(REACH) / 2.0;
     Ok(half(upper) + lower.top() - upper.bottom() + half(lower))
 }
 
@@ -600,11 +601,16 @@ fn a_track_whose_instrument_is_open_is_moved_by_a_short_drag() -> Result<(), Box
         harness.run();
         let card = cards(&harness, 4).get(1).copied().ok_or("no card")?;
         assert!(card.height() > 250.0, "{card}");
+        // What counts of it is about a card with its panels closed.
+        let closed = cards(&harness, 4).first().copied().ok_or("no card")?;
+        assert!((closed.height() - REACH).abs() < 10.0, "{closed}");
         Ok(harness)
     };
-    // Track 2 down past 3 and up past 1, then its neighbours past it.
+    // Track 2 down past 3, then 4 as well, and up past 1; then its neighbours past it.
     for (from, by, order) in [
         (2, 135.0, [0, 2, 1, 3]),
+        (2, 240.0, [0, 2, 1, 3]),
+        (2, 270.0, [0, 2, 3, 1]),
         (2, -135.0, [1, 0, 2, 3]),
         (1, 135.0, [1, 0, 2, 3]),
         (3, -135.0, [0, 2, 1, 3]),

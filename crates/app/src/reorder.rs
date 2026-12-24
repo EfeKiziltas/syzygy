@@ -14,7 +14,7 @@ pub struct Extent {
 /// How much of a card counts for a drag: about the height of a track with its panels
 /// closed. A track whose instrument is being made is three times as high, and would
 /// have to be dragged that much further.
-const REACH: f32 = 125.0;
+pub const REACH: f32 = 125.0;
 
 impl Extent {
     /// Half of the part of the card that counts.
@@ -48,16 +48,18 @@ impl Extent {
 ///
 /// Between cards of the usual height the track passes another one when its middle
 /// does. Of a high card only the nearest part counts, so that passing it takes no
-/// longer. The next card down counts as if the dragged one were not high either;
-/// those further down are passed where they are, so that the track lands where the
-/// pointer is. Dropped near its own place it stays there, so the answer is `from`.
+/// longer. The cards below a high one that is dragged count as if they were moved up
+/// by what it is too high, so that it is dragged as far as any other track to each
+/// place. Dropped near its own place it stays there, so the answer is `from`.
 /// The answer is a valid place whenever `from` is.
 pub fn landing(cards: &[Extent], from: usize, held: f32) -> usize {
     let excess = cards.get(from).map_or(0.0, |card| card.excess());
-    let line = |index: usize, card: &Extent| match index {
-        above if above < from => card.line_from_below(),
-        next if next == from + 1 => card.hold() - excess,
-        _ => card.hold(),
+    let line = |index: usize, card: &Extent| {
+        if index < from {
+            card.line_from_below()
+        } else {
+            card.hold() - excess
+        }
     };
     cards
         .iter()
@@ -155,12 +157,11 @@ mod tests {
     }
 
     #[test]
-    fn a_high_card_that_is_dragged_far_lands_where_the_pointer_is() {
+    fn a_high_card_goes_two_places_down_by_one_more_card_and_gap() {
         let cards = with_a_high_first();
-        // Over the next card, up to the middle of the one after that.
-        assert_eq!(landing(&cards, 0, 390.0), 1);
-        assert_eq!(landing(&cards, 0, 549.0), 1);
-        assert_eq!(landing(&cards, 0, 550.0), 2);
+        let two_places = 62.5 + 122.5 + 110.0;
+        assert_eq!(landing(&cards, 0, two_places - 1.0), 1);
+        assert_eq!(landing(&cards, 0, two_places), 2);
     }
 
     #[test]
@@ -248,6 +249,29 @@ mod tests {
             let own = cards.get(from).copied().ok_or(TestCaseError::fail("no card"))?;
             let held = own.hold() + own.half_reach() * fraction;
             prop_assert_eq!(landing(&cards, from, held), from);
+        }
+
+        /// However high a card is, it is dragged as far to any place as one that is not.
+        #[test]
+        fn a_high_card_is_dragged_as_far_as_one_with_its_panels_closed(
+            sizes in proptest::collection::vec((1_u16..900, 0_u16..30), 1..=16),
+            from in 0_usize..16,
+            travel in -9_000_i16..9_000,
+        ) {
+            // Whole numbers, so that nothing is rounded.
+            let mut sizes: Vec<(f32, f32)> = sizes
+                .into_iter()
+                .map(|(height, gap)| (height.into(), gap.into()))
+                .collect();
+            let from = from % sizes.len();
+            let place = |sizes: &[(f32, f32)]| {
+                let cards = stacked(sizes);
+                let own = cards.get(from).copied();
+                own.map(|own| landing(&cards, from, own.hold() + f32::from(travel)))
+            };
+            let open = place(&sizes);
+            sizes.iter_mut().skip(from).take(1).for_each(|size| size.0 = size.0.min(REACH));
+            prop_assert_eq!(open, place(&sizes));
         }
 
         /// Moving down one place takes as far as moving back up does, and never much
