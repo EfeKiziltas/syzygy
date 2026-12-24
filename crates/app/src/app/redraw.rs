@@ -37,7 +37,8 @@ pub(super) struct Activity {
 }
 
 impl DrumApp {
-    /// Asks egui to draw the window again when it can look different, if ever.
+    /// Asks egui to draw the window again when it can look different, if ever:
+    /// for playback and the sound output, and when a notice goes away by itself.
     pub(super) fn schedule_repaint(
         &mut self,
         ctx: &egui::Context,
@@ -57,6 +58,9 @@ impl DrumApp {
             look_again: looking.map(|at| at.saturating_duration_since(now)),
             ..activity
         }) {
+            ctx.request_repaint_after(wait);
+        }
+        if let Some(wait) = self.notices.next_end(now) {
             ctx.request_repaint_after(wait);
         }
     }

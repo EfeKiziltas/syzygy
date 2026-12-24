@@ -11,6 +11,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use syzygy::model::Model;
+use syzygy::notice::Level;
 use syzygy_audio::{EqSettings, StripSettings};
 use syzygy_engine::Tempo;
 use syzygy_export::{export_span, midi_bytes};
@@ -583,7 +584,7 @@ fn a_midi_export_of_a_pattern_where_nothing_is_heard_says_so() -> TestResult {
         std::time::Instant::now(),
     );
     let status = app.shown().ok_or("no status")?;
-    assert!(status.is_error);
+    assert_eq!(status.level, Level::Error);
     assert!(
         status.text.contains("every track is muted"),
         "{}",
@@ -633,7 +634,7 @@ fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult 
     app.perform(MenuAction::ExportWav, &ctx, std::time::Instant::now());
     fake::run_jobs(&host);
     app.collect_export();
-    assert_eq!(app.shown().map(|status| status.is_error), Some(true));
+    assert_eq!(app.shown().map(|status| status.level), Some(Level::Error));
     // A folder where the file should go: the move fails after the whole file was written.
     let folder = directory.path().join("groove.mid");
     std::fs::create_dir(&folder)?;
@@ -641,7 +642,7 @@ fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult 
     app.perform(MenuAction::ExportMidi, &ctx, std::time::Instant::now());
     fake::run_jobs(&host);
     app.collect_export();
-    assert_eq!(app.shown().map(|status| status.is_error), Some(true));
+    assert_eq!(app.shown().map(|status| status.level), Some(Level::Error));
     assert!(folder.is_dir());
     let mut names = Vec::new();
     for entry in std::fs::read_dir(directory.path())? {
@@ -1151,7 +1152,7 @@ fn session_warns_when_a_corrupt_or_newer_copy_blocks_resume() -> TestResult {
             let (mut app, _) = with_recovery(&recovery);
             assert_eq!(app.model, Model::default());
             let warning = app.shown().ok_or("no warning about the blocked session")?;
-            assert!(warning.is_error && warning.text.contains("last-session.json"));
+            assert!(warning.level == Level::Error && warning.text.contains("last-session.json"));
             app.model.bpm = Tempo::clamped(bpm);
             assert!(app.save_to(&file));
             app.on_exit();
@@ -1387,7 +1388,7 @@ fn a_copy_that_cannot_be_moved_aside_is_never_overwritten() -> TestResult {
                  this session keeps its own copy as recovery-session.json"
             )
         );
-        assert_eq!(app.shown().map(|status| status.is_error), Some(true));
+        assert_eq!(app.shown().map(|status| status.level), Some(Level::Error));
         app.model.cycle_step(0, 0);
         app.on_exit();
         assert_eq!(std::fs::read_to_string(&path)?, NEWER);

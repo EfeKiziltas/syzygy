@@ -11,6 +11,7 @@ use egui_kittest::{Harness, Node};
 use syzygy::instrument::shelf::Shelf;
 use syzygy::instrument::{InstrumentName, MadeInstrument, Tint};
 use syzygy::model::{Model, SoundChoice};
+use syzygy::notice::Level;
 use syzygy::theme::instrument_accent;
 use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::Instrument;
@@ -52,7 +53,7 @@ fn choose(harness: &mut Harness<'static, DrumApp>, track: usize, entry: &str) {
 
 fn status<'a>(harness: &'a Harness<'static, DrumApp>) -> Option<(&'a str, bool)> {
     let status = harness.state().shown()?;
-    Some((status.text.as_str(), status.is_error))
+    Some((status.text.as_str(), status.level == Level::Error))
 }
 
 #[test]
@@ -217,8 +218,9 @@ fn the_menu_adds_a_track_with_a_new_instrument_while_there_is_room() -> TestResu
         app.perform(MenuAction::NewInstrument, &ctx, Instant::now());
     }
     assert_eq!(app.model.rows.len(), MAX_TRACKS);
-    let (text, is_error) = status(&harness).ok_or("no status")?;
-    assert!(is_error && text.contains("no room"), "{text}");
+    let notice = harness.state().shown().ok_or("no status")?;
+    assert_eq!(notice.level, Level::Warning);
+    assert!(notice.text.contains("no room"), "{}", notice.text);
     Ok(())
 }
 

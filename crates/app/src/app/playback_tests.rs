@@ -10,21 +10,22 @@ use egui_kittest::kittest::Queryable as _;
 use syzygy_audio::{Arrangement, EqSettings, SoundSet, StripSettings, TrackId, builtin_sound};
 use syzygy_engine::{Instrument, Tempo, Track};
 
+use super::DrumApp;
 use super::closing::Offer;
 use super::exports::EXPORT_SAMPLE_RATE;
 use super::playback::{Problem, Sounds, Which, arrange};
 use super::redraw::{Activity, FRAME_INTERVAL, MAX_WAIT};
 use super::test_support::{
     Change, activity, age, calls, export, fresh_sound, harness, harness_for, has_arrangement,
-    quiet, quiet_with_host, refused_export, replace_wav, silent, silent_with_host, status_text,
-    tempo, with_menu, with_quieter_ride, with_sound, write_wav,
+    quiet, quiet_with_host, refused_export, replace_wav, silent, silent_with_host, sound_text,
+    status_text, tempo, with_menu, with_quieter_ride, with_sound, write_wav,
 };
-use super::{DrumApp, Source};
 use crate::audio_link::{Command, Layout, RETRY_INTERVAL, Snapshot};
 use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
 use crate::fixtures::four_tracks;
 use crate::menu::MenuAction;
 use syzygy::model::{Model, SoundChoice, StripChoice};
+use syzygy::notice::{Level, Topic};
 
 #[test]
 fn every_track_has_a_sound_drop_down() {
@@ -193,13 +194,13 @@ fn a_missing_custom_sound_falls_back_and_says_so() -> Result<(), Box<dyn Error>>
     let directory = tempfile::tempdir()?;
     let mut app = quiet();
     app.set_custom_sound(0, directory.path().join("gone.wav"));
-    let arrangement = app.build_arrangement(EXPORT_SAMPLE_RATE, false);
+    let arrangement = app.build_arrangement(EXPORT_SAMPLE_RATE);
     // Playback still works, with the instrument's first built-in sound.
     let expected = builtin_sound(Instrument::Ride, 0, EXPORT_SAMPLE_RATE);
     assert!(arrangement.sound(0).ok_or("no sound")?.is_same(&expected));
     assert_eq!(arrangement.sounds().len(), 4);
-    assert!(status_text(&app)?.starts_with("could not read gone.wav"));
-    assert_eq!(app.shown().map(|s| s.is_error), Some(true));
+    assert!(sound_text(&app)?.starts_with("could not read gone.wav"));
+    assert_eq!(app.shown().map(|s| s.level), Some(Level::Warning));
     Ok(())
 }
 
@@ -210,7 +211,7 @@ fn play_tries_a_sound_file_that_failed_again() -> Result<(), Box<dyn Error>> {
     app.set_custom_sound(0, directory.path().join("hit.wav"));
     app.send_changes();
     assert!(matches!(app.sounds, Sounds::StandIn(_)));
-    assert!(status_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
     write_wav(directory.path(), "hit.wav")?;
     output.borrow_mut().calls.clear();
 
@@ -227,7 +228,7 @@ fn play_tries_a_sound_file_that_failed_again() -> Result<(), Box<dyn Error>> {
     assert!(!arrangement.sound(0).ok_or("no sound")?.is_same(&stand_in));
     assert_eq!(app.sounds, Sounds::AsChosen);
     // The warning about the file is gone with its cause.
-    assert_eq!(app.status, None);
+    assert_eq!(app.shown(), None);
 
     // With every sound in order, Play sends nothing but itself.
     output.borrow_mut().calls.clear();
@@ -244,7 +245,7 @@ fn a_status_about_something_else_stays_when_the_sound_is_back() -> Result<(), Bo
     app.set_custom_sound(0, directory.path().join("hit.wav"));
     app.send_changes();
     write_wav(directory.path(), "hit.wav")?;
-    app.set_status(Ok("Saved".to_owned()));
+    app.tell(Ok("Saved".to_owned()));
     app.toggle_play();
     assert_eq!(app.sounds, Sounds::AsChosen);
     assert_eq!(status_text(&app)?, "Saved");
@@ -252,43 +253,58 @@ fn a_status_about_something_else_stays_when_the_sound_is_back() -> Result<(), Bo
 }
 
 #[test]
-fn a_repeated_warning_still_replaces_news_that_is_no_error() -> Result<(), Box<dyn Error>> {
+fn a_dismissed_warning_about_a_sound_comes_back_only_when_it_is_asked_for()
+-> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
+    let gone = directory.path().join("gone.wav");
     let (mut app, _output, _host) = with_sound();
-    app.set_custom_sound(0, directory.path().join("gone.wav"));
+    app.set_custom_sound(0, gone.clone());
     app.send_changes();
-    app.set_status(Ok("Saved".to_owned()));
-    app.audio.forget_arrangement();
-    app.send_changes();
-    assert!(status_text(&app)?.ends_with("using the default sound instead"));
+    let pattern = directory.path().join("pattern.json");
+    assert!(app.save_to(&pattern));
+    let asks: [&dyn Fn(&mut DrumApp); 3] = [
+        &|app| app.toggle_play(),
+        &|app| app.set_custom_sound(0, gone.clone()),
+        &|app| app.open_from(&pattern),
+    ];
+    for ask in asks {
+        app.notices.take(Topic::Sounds).ok_or("no warning")?;
+        // An edit has the arrangement built again, with the same wrong.
+        app.model.cycle_step(1, 1);
+        app.send_changes();
+        assert!(sound_text(&app).is_err());
+        ask(&mut app);
+        app.send_changes();
+        assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    }
     Ok(())
 }
 
 #[test]
-fn a_warning_that_was_asked_for_is_shown_over_a_file_error() -> Result<(), Box<dyn Error>> {
+fn a_warning_that_was_asked_for_is_shown_beside_a_file_error() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let (mut app, output, _host) = with_sound();
     app.set_custom_sound(0, directory.path().join("gone.wav"));
     app.send_changes();
     // Play tries the file again: the same warning, and it is shown.
-    app.set_status(Err("Could not save loop.json".to_owned()));
+    app.tell(Err("Could not save loop.json".to_owned()));
     app.toggle_play();
-    assert!(status_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
     // So is the same warning about a file that was picked.
-    app.set_status(Err("Could not save loop.json".to_owned()));
+    app.tell(Err("Could not save loop.json".to_owned()));
     app.set_custom_sound(0, directory.path().join("gone.wav"));
     app.send_changes();
-    assert!(status_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
 
     // And a refused arrangement that has more to say when it is built again.
     output.borrow_mut().queue = Queue::Full(1);
     app.audio.forget_arrangement();
     assert!(app.send_changes());
-    app.set_status(Err("Could not save loop.json".to_owned()));
+    app.tell(Err("Could not save loop.json".to_owned()));
     app.model
         .set_sound(1, SoundChoice::Custom(directory.path().join("lost.wav")));
     app.send_changes();
-    assert!(status_text(&app)?.starts_with("2 sound files could not be loaded"));
+    assert!(sound_text(&app)?.starts_with("2 sound files could not be loaded"));
     Ok(())
 }
 
@@ -311,8 +327,7 @@ fn a_warning_about_another_file_of_the_same_name_is_news() -> Result<(), Box<dyn
     // Undo: the other file, which reads the same in the warning.
     app.model.set_sound(0, SoundChoice::Custom(first));
     app.send_changes();
-    assert!(matches!(app.status, Some((Source::Sounds, _))));
-    assert!(status_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
     Ok(())
 }
 
@@ -330,7 +345,7 @@ fn the_last_arrangement_again_reports_what_changed_in_a_file() -> Result<(), Box
     app.audio
         .reconnect_if_needed(app.host.as_mut(), app.model.bpm, now);
     app.send_changes();
-    assert!(matches!(app.status, Some((Source::Sounds, _))));
+    assert!(sound_text(&app)?.contains("hit.wav"));
     Ok(())
 }
 
@@ -542,7 +557,7 @@ fn a_missing_file_on_two_tracks_is_one_problem() -> Result<(), Box<dyn Error>> {
     let mut app = quiet();
     app.set_custom_sound(0, directory.path().join("gone.wav"));
     app.set_custom_sound(2, directory.path().join("gone.wav"));
-    let _ = app.build_arrangement(EXPORT_SAMPLE_RATE, false);
+    let _ = app.build_arrangement(EXPORT_SAMPLE_RATE);
     let one = status_text(&app)?.to_owned();
     assert!(one.starts_with("could not read gone.wav"), "{one}");
     assert!(one.ends_with("; using the default sound instead"), "{one}");
@@ -552,9 +567,9 @@ fn a_missing_file_on_two_tracks_is_one_problem() -> Result<(), Box<dyn Error>> {
     let elsewhere = directory.path().join("other");
     std::fs::create_dir(&elsewhere)?;
     app.set_custom_sound(1, elsewhere.join("gone.wav"));
-    let _ = app.build_arrangement(EXPORT_SAMPLE_RATE, false);
+    let _ = app.build_arrangement(EXPORT_SAMPLE_RATE);
     assert!(
-        status_text(&app)?.starts_with("2 sound files could not be loaded"),
+        sound_text(&app)?.starts_with("2 sound files could not be loaded"),
         "{}",
         status_text(&app)?
     );
@@ -748,14 +763,14 @@ fn a_warning_about_a_sound_that_was_refused_and_then_undone_does_not_stay()
     app.model.set_sound(0, SoundChoice::Custom(missing));
     output.borrow_mut().queue = Queue::Full(1);
     assert!(app.send_changes());
-    assert!(status_text(&app)?.contains("using the default sound instead"));
+    assert!(sound_text(&app)?.contains("using the default sound instead"));
     assert!(matches!(app.sounds, Sounds::StandIn(_)));
 
     // Undone before it was taken: the model is what the audio thread has.
     app.model.set_sound(0, chosen);
     assert!(!app.send_changes());
     assert!(matches!(calls(&output).as_slice(), [Call::Arrangement(_)]));
-    assert!(app.status.is_none());
+    assert!(app.shown().is_none());
     assert_eq!(app.sounds, Sounds::AsChosen);
     assert!(!is_pending(&app));
     Ok(())
@@ -846,7 +861,7 @@ fn a_refused_tempo_or_equalizer_does_not_lose_the_arrangement() {
 }
 
 #[test]
-fn a_real_audio_error_shows_in_the_banner() {
+fn a_real_audio_error_is_shown_as_a_notice() {
     let (app, output, _host) = with_sound();
     let mut harness = harness_for(app);
     output.borrow_mut().queue = Queue::Broken;

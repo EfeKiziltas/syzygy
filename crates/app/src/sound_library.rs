@@ -171,7 +171,7 @@ impl SoundLibrary {
     ///
     /// # Errors
     ///
-    /// For a custom sound, returns a sentence for the status line when the
+    /// For a custom sound, returns a sentence for the user when the
     /// file is missing, unreadable, bigger than [`MAX_FILE_BYTES`] or not a
     /// usable WAV file. A failure is remembered and returned again without
     /// reading the file, for as long as the file looks the same from outside.

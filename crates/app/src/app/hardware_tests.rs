@@ -10,6 +10,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use syzygy::model::{EqChoice, StepChoice, StripChoice};
+use syzygy::notice::{Notice, Topic};
 use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
@@ -145,7 +146,7 @@ fn busy_app() -> DrumApp {
     if let Some(row) = app.model.rows.get_mut(2) {
         row.solo = true;
     }
-    app.set_status(Ok("Saved groove.json".to_owned()));
+    app.tell(Ok("Saved groove.json".to_owned()));
     app
 }
 
@@ -233,6 +234,33 @@ fn snapshot_of_a_busy_ui() {
 fn snapshot_of_a_busy_light_ui() {
     let size = egui::vec2(1000.0, 640.0);
     snapshot_of(busy_app(), egui::Theme::Light, size, "busy_ui_light");
+}
+
+/// One notice of each level, in the theme of this picture.
+fn snapshot_of_notices(theme: egui::Theme, name: &str) {
+    let mut app = silent();
+    let now = app.host.now();
+    let sounds = "could not read ride.wav: file not found; using the default sound instead";
+    app.notices
+        .post(Topic::Sounds, Notice::warning(sounds), now);
+    app.tell(Notice::info("Saved pattern.json"));
+    snapshot_of(app, theme, egui::vec2(1000.0, 420.0), name);
+}
+
+/// The three levels of notices in the dark theme; see
+/// [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_the_notices() {
+    snapshot_of_notices(egui::Theme::Dark, "notices_ui");
+}
+
+/// The three levels of notices in the light theme; see
+/// [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_the_light_notices() {
+    snapshot_of_notices(egui::Theme::Light, "notices_ui_light");
 }
 
 /// The narrowest supported window; see [`snapshot_of_the_default_ui`].

@@ -21,13 +21,14 @@ use crate::audio_link::{AudioLink, Command, Layout};
 use crate::document::SavePoint;
 use crate::host::Host;
 use crate::menu::{MenuAction, WEBSITE};
-use crate::ui::{self, Request, Section, Status, TopBarInfo};
+use crate::ui::{self, Request, Section, TopBarInfo};
 use crate::{recovery, storage};
 use syzygy::history::{Field, Gesture, History};
 use syzygy::instrument::shelf::{self, Shelf};
 use syzygy::model::{
     Model, OverviewCache, latency_text, realignment_after_play_text, realignment_text,
 };
+use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::sound_library::SoundLibrary;
 use syzygy::theme;
 
@@ -43,15 +44,6 @@ enum Alignment {
     /// A tempo changed while playing, so a track with its own tempo no longer
     /// sits where it would have from beat 0. The next Play starts over.
     LostUntilPlay,
-}
-
-/// Where the sentence in the top bar comes from, which says what may replace it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Source {
-    /// The result of opening, saving, exporting or recovering.
-    Files,
-    /// What playback says about a sound file that could not be loaded.
-    Sounds,
 }
 
 /// The Syzygy window.
@@ -74,8 +66,8 @@ pub struct DrumApp {
     sounds: Sounds,
     /// Whether the tracks with their own tempo still line up as from beat 0.
     alignment: Alignment,
-    /// The sentence for the top bar, if there is one, and where it comes from.
-    status: Option<(Source, Status)>,
+    /// What the user is being told.
+    notices: Notices,
     /// Until when the window keeps redrawing to see Play or Stop take effect.
     settle_until: Option<Instant>,
     /// When the window is drawn once more after the order of the tracks changed while
@@ -141,7 +133,7 @@ impl DrumApp {
             shelf,
             sounds: Sounds::AsChosen,
             alignment: Alignment::FromStart,
-            status: None,
+            notices: Notices::default(),
             settle_until: None,
             look_again: None,
             order_changed_while_playing: OrderChange::Settled,
@@ -164,7 +156,8 @@ impl DrumApp {
         .collect::<Vec<_>>()
         .join(" ");
         if !warnings.is_empty() {
-            app.set_status(Err(warnings));
+            // They are about what was kept, so they stay until they were seen.
+            app.tell(Notice::error(warnings));
         }
         app
     }
@@ -217,7 +210,9 @@ impl DrumApp {
             && self.confirm.is_none()
             && self.recovered.is_none();
         let realignment = self.realignment(&before);
-        let notice = self.audio.notice();
+        let problem = self.audio.notice().map(Notice::error);
+        self.notices.follow(Topic::Output, problem, now);
+        self.notices.expire(now);
         let exports = self.exports();
         let top_bar = ui::top_bar(
             ui,
@@ -227,8 +222,7 @@ impl DrumApp {
             TopBarInfo {
                 realignment: &realignment,
                 latency: latency.as_deref(),
-                audio_notice: notice.as_deref(),
-                status: self.status.as_ref().map(|(_, status)| status),
+                notices: &self.notices,
                 exports,
                 can_undo: self.history.can_undo(),
                 can_redo: self.history.can_redo(),
@@ -241,6 +235,12 @@ impl DrumApp {
             position.filter(|_| playing),
             &mut self.overview,
         );
+
+        if let Some(topic) = top_bar.dismissed {
+            self.notices.take(topic);
+            // It was drawn before it was dismissed.
+            ctx.request_repaint();
+        }
 
         // The buttons, the keys and the menu bar all end up in `perform`.
         if top_bar.play_clicked || space_pressed {
@@ -394,8 +394,8 @@ impl DrumApp {
     /// Adds a track with an instrument of its own, ready to be changed.
     fn new_instrument(&mut self, ctx: &egui::Context) {
         let Some(row) = self.model.add_row() else {
-            self.set_status(Err(
-                "There is no room for another track; make an instrument in the list of one that is there".to_owned(),
+            self.tell(Notice::warning(
+                "There is no room for another track; make an instrument in the list of one that is there",
             ));
             return;
         };
@@ -430,7 +430,7 @@ impl DrumApp {
                 (self.shelf.forget(&made), done)
             }
         };
-        self.set_status(result.map(|()| done).map_err(|error| error.to_string()));
+        self.tell(result.map(|()| done).map_err(|error| error.to_string()));
     }
 
     /// Undoes or redoes one step of the pattern, using `step` of the history.
@@ -448,34 +448,18 @@ impl DrumApp {
         }
     }
 
-    /// Shows the outcome of a file action: `Ok` text normally, `Err` text as a warning.
-    fn set_status(&mut self, result: Result<String, String>) {
-        let status = match result {
-            Ok(text) => Status {
-                text,
-                is_error: false,
-            },
-            Err(text) => Status {
-                text,
-                is_error: true,
-            },
-        };
-        self.status = Some((Source::Files, status));
+    /// Tells the user how the last thing they asked for went.
+    fn tell(&mut self, notice: impl Into<Notice>) {
+        let now = self.host.now();
+        self.notices.post(Topic::Action, notice.into(), now);
     }
 
-    /// Shows what playback has to say about a sound file that could not be loaded.
-    fn warn_about_sounds(&mut self, text: String) {
-        let status = Status {
-            text,
-            is_error: true,
-        };
-        self.status = Some((Source::Sounds, status));
-    }
-
-    /// The sentence the top bar shows, without where it comes from.
+    /// What the user was told last about what they asked for, or else about the
+    /// sound files.
     #[cfg(test)]
-    fn shown(&self) -> Option<&Status> {
-        self.status.as_ref().map(|(_, status)| status)
+    fn shown(&self) -> Option<&Notice> {
+        let action = self.notices.about(Topic::Action);
+        action.or_else(|| self.notices.about(Topic::Sounds))
     }
 }
 
@@ -609,6 +593,9 @@ mod hardware_tests;
 
 #[cfg(test)]
 mod maker_tests;
+
+#[cfg(test)]
+mod notice_tests;
 
 #[cfg(test)]
 mod playback_tests;

@@ -10,6 +10,7 @@ use crate::host::{FileRequest, suggestion};
 use crate::storage;
 use syzygy::files::{display_name, display_stem};
 use syzygy::model::SoundChoice;
+use syzygy::notice::Notice;
 
 impl DrumApp {
     /// A draft needs a file even if it matches the starter groove. A named
@@ -77,7 +78,7 @@ impl DrumApp {
     ///
     /// A file that is new to the pattern is not read here: that happens when
     /// the arrangement is built, where a problem falls back to the built-in
-    /// sound and is reported in the status line.
+    /// sound and is reported in a notice.
     pub(super) fn set_custom_sound(&mut self, row: usize, path: PathBuf) {
         // Picking a file again usually means it changed, so it is read
         // afresh. If it is the same, its sound keeps its buffer, and what is
@@ -87,9 +88,10 @@ impl DrumApp {
         // The same file picked again leaves the model as it was, although
         // what is in the file may have changed.
         self.audio.forget_arrangement();
+        self.sounds.say_again();
     }
 
-    /// Replaces the model with the pattern in the file at `path` and tells the status line.
+    /// Replaces the model with the pattern in the file at `path` and tells the user.
     ///
     /// On failure the current model is left as it was.
     pub(super) fn open_from(&mut self, path: &Path) {
@@ -104,10 +106,11 @@ impl DrumApp {
                 // The audio thread is given an opened pattern whole, even one
                 // that equals what it has: its sound files may have changed.
                 self.audio.forget_everything();
-                self.set_status(Ok(format!("Opened {}", display_name(path))));
+                self.sounds.say_again();
+                self.tell(Notice::info(format!("Opened {}", display_name(path))));
             }
             Err(error) => {
-                self.set_status(Err(format!(
+                self.tell(Notice::error(format!(
                     "Could not open {}: {error}",
                     display_name(path)
                 )));
@@ -130,7 +133,7 @@ impl DrumApp {
             .is_some_and(|path| self.save_to(&path))
     }
 
-    /// Writes the model to the file at `path` and tells the status line.
+    /// Writes the model to the file at `path` and tells the user.
     /// Returns whether it worked, in which case this is now the current file.
     pub(super) fn save_to(&mut self, path: &Path) -> bool {
         let result = storage::save(path, &self.model);
@@ -138,29 +141,31 @@ impl DrumApp {
         if saved {
             self.save_point = SavePoint::in_file(path.to_owned(), &self.model);
         }
-        self.set_status(match result {
-            Ok(()) => Ok(saved_text(path, &self.model.invalid_notation_rows())),
-            Err(error) => Err(format!("Could not save {}: {error}", display_name(path))),
+        self.tell(match result {
+            Ok(()) => saved_notice(path, &self.model.invalid_notation_rows()),
+            Err(error) => Notice::error(format!("Could not save {}: {error}", display_name(path))),
         });
         saved
     }
 }
 
-/// The status after a save: what was saved, and which tracks' notation text
+/// The notice after a save: what was saved, and which tracks' notation text
 /// (counted from 0 in `invalid`) it could not keep, because it is not valid
 /// and the file holds the track's last valid cell instead.
-fn saved_text(path: &Path, invalid: &[usize]) -> String {
+fn saved_notice(path: &Path, invalid: &[usize]) -> Notice {
     let name = display_name(path);
     let numbers: Vec<String> = invalid
         .iter()
         .map(|index| (index + 1).to_string())
         .collect();
     match numbers.as_slice() {
-        [] => format!("Saved {name}"),
-        [one] => format!("Saved {name}, without the invalid text in track {one}"),
-        [first @ .., last] => format!(
+        [] => Notice::info(format!("Saved {name}")),
+        [one] => Notice::warning(format!(
+            "Saved {name}, without the invalid text in track {one}"
+        )),
+        [first @ .., last] => Notice::warning(format!(
             "Saved {name}, without the invalid text in tracks {} and {last}",
             first.join(", ")
-        ),
+        )),
     }
 }

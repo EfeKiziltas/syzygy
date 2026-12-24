@@ -7,6 +7,7 @@ use crate::document::SavePoint;
 use crate::host::FileRequest;
 use crate::{recovery, storage};
 use syzygy::model::Model;
+use syzygy::notice::{Notice, Topic};
 
 /// What the user asked for that waits for an answer about unsaved changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,7 +144,8 @@ impl DrumApp {
     /// export is not cut off and no temporary file is left behind.
     fn close_after_export(&mut self, ctx: &egui::Context) {
         self.window = Window::ClosingAfterExport(Box::new(self.model.clone()));
-        self.set_status(Ok("Closing when the export has finished…".to_owned()));
+        let text = "Closing when the export has finished…";
+        self.tell(Notice::info(text).until_replaced());
         ctx.request_repaint();
     }
 
@@ -163,7 +165,7 @@ impl DrumApp {
             self.model = model;
             self.save_point = SavePoint::Recovered;
             self.audio.forget_everything();
-            self.set_status(Ok("Restored the pattern that was not saved".to_owned()));
+            self.tell(Notice::info("Restored the pattern that was not saved"));
         }
     }
 
@@ -189,14 +191,17 @@ impl DrumApp {
         }
     }
 
-    /// Adds to the status of a save that left invalid text out why `then` did not follow.
+    /// Adds to the notice of a save that left invalid text out why `then` did not follow.
     fn hold_back(&mut self, then: Then) {
         let why = match then {
             Then::Open => "Not opening another pattern: correct or discard that text",
             Then::Quit => "Not closing: correct or discard that text",
         };
-        let saved = self.status.take().map(|(_, status)| status.text);
-        self.set_status(Ok(format!("{}. {why}", saved.unwrap_or_default())));
+        let saved = self.notices.take(Topic::Action).map(|notice| notice.text);
+        self.tell(Notice::warning(format!(
+            "{}. {why}",
+            saved.unwrap_or_default()
+        )));
     }
 
     /// Keeps a close request from closing a window with unsaved changes or with

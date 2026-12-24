@@ -1213,7 +1213,7 @@ fn many_missing_sounds_leave_the_tracks_in_sight() -> TestResult {
         // The chip is one line high, as one with a short text is.
         let chip = harness.get_by_label(&status.text).rect();
         let mut short = small_window(four_tracks(), size);
-        short.state_mut().set_status(Ok("Saved".to_owned()));
+        short.state_mut().tell(Ok("Saved".to_owned()));
         short.run();
         let one_line = short.get_by_label("Saved").rect().height();
         assert!(

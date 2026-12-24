@@ -21,6 +21,7 @@ use crate::host::FileRequest;
 use crate::menu::MenuAction;
 use crate::storage;
 use syzygy::model::SoundChoice;
+use syzygy::notice::Level;
 
 #[test]
 fn the_file_buttons_exist() {
@@ -59,7 +60,7 @@ fn save_then_open_restores_the_model() -> Result<(), Box<dyn Error>> {
     opener.send_changes();
     assert_eq!(calls(&output).len(), 3);
     assert_eq!(status_text(&opener)?, "Opened pattern.json");
-    assert_eq!(opener.shown().map(|s| s.is_error), Some(false));
+    assert_eq!(opener.shown().map(|s| s.level), Some(Level::Info));
     Ok(())
 }
 
@@ -75,7 +76,7 @@ fn opening_a_missing_file_keeps_the_model() -> Result<(), Box<dyn Error>> {
     app.send_changes();
     assert_eq!(calls(&output), Vec::new());
     assert!(status_text(&app)?.starts_with("Could not open missing.json"));
-    assert_eq!(app.shown().map(|s| s.is_error), Some(true));
+    assert_eq!(app.shown().map(|s| s.level), Some(Level::Error));
     Ok(())
 }
 
@@ -174,8 +175,8 @@ fn a_save_with_invalid_notation_says_what_it_left_out_and_the_pattern_stays_edit
     let ctx = egui::Context::default();
     answer(&host, path.clone());
     assert!(app.save_as(&ctx));
-    let status = |app: &DrumApp| app.shown().map(|s| (s.text.clone(), s.is_error));
-    assert_eq!(status(&app), Some(("Saved p.json".to_owned(), false)));
+    let status = |app: &DrumApp| app.shown().map(|s| (s.text.clone(), s.level));
+    assert_eq!(status(&app), Some(("Saved p.json".to_owned(), Level::Info)));
     assert!(!app.is_edited());
 
     // Typing something that is not notation into track 2.
@@ -186,7 +187,7 @@ fn a_save_with_invalid_notation_says_what_it_left_out_and_the_pattern_stays_edit
         status(&app),
         Some((
             "Saved p.json, without the invalid text in track 2".to_owned(),
-            false
+            Level::Warning
         ))
     );
     // The save kept the last valid cell, so the text in the field is still unsaved.
@@ -220,7 +221,7 @@ fn a_save_with_invalid_notation_says_what_it_left_out_and_the_pattern_stays_edit
     }
     assert!(app.is_edited());
     assert!(app.save(&ctx));
-    assert_eq!(status(&app), Some(("Saved p.json".to_owned(), false)));
+    assert_eq!(status(&app), Some(("Saved p.json".to_owned(), Level::Info)));
     assert!(!app.is_edited());
     assert_eq!(app.window_title(), "p.json — Syzygy");
     Ok(())
@@ -301,7 +302,7 @@ fn cancelling_a_dialog_changes_nothing() {
         harness.run();
     }
     assert_eq!(host.borrow().asked.len(), 4);
-    assert!(harness.state().status.is_none());
+    assert!(harness.state().shown().is_none());
     assert_eq!(calls(&output).len(), 0);
 }
 
@@ -376,7 +377,7 @@ fn saving_to_an_unwritable_place_is_an_error() -> Result<(), Box<dyn Error>> {
     // A directory cannot be written as a file.
     assert!(!app.save_to(directory.path()));
     assert!(status_text(&app)?.starts_with("Could not save"));
-    assert_eq!(app.shown().map(|s| s.is_error), Some(true));
+    assert_eq!(app.shown().map(|s| s.level), Some(Level::Error));
     assert!(app.save_point.path().is_none());
     Ok(())
 }

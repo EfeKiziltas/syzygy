@@ -18,7 +18,7 @@ use super::exports::{EXPORT_SAMPLE_RATE, OVERVIEW_FILE_WIDTH, export_file};
 use super::playback::{Sounds, Which};
 use super::test_support::{
     Change, age, answer, calls, export, fresh_sound, harness_for, has_arrangement, quiet,
-    quiet_with_host, refused_export, replace_wav, status_text, with_sound, write_wav,
+    quiet_with_host, refused_export, replace_wav, sound_text, status_text, with_sound, write_wav,
 };
 use super::{DrumApp, ui_tests};
 use crate::audio_link::RECONNECT_INTERVAL;
@@ -29,6 +29,7 @@ use crate::host::FileRequest;
 use crate::menu::MenuAction;
 use syzygy::instrument::MadeInstrument;
 use syzygy::model::{Model, OverviewState, SoundChoice, overview_sheet};
+use syzygy::notice::Level;
 use syzygy::theme::{self, Paint};
 
 #[test]
@@ -101,7 +102,7 @@ fn exporting_an_empty_pattern_is_an_error() -> Result<(), Box<dyn Error>> {
         export(&mut app, &host, action, &path);
         assert!(!path.exists());
         assert!(status_text(&app)?.starts_with("Could not export"));
-        assert_eq!(app.shown().map(|s| s.is_error), Some(true));
+        assert_eq!(app.shown().map(|s| s.level), Some(Level::Error));
     }
     Ok(())
 }
@@ -121,7 +122,7 @@ fn exporting_the_overview_writes_an_svg_page() -> Result<(), Box<dyn Error>> {
     // The four tracks are named by number and instrument.
     assert!(text.contains(">4 Kick</text>"));
     assert_eq!(status_text(&app)?, "Exported overview.svg");
-    assert_eq!(app.shown().map(|s| s.is_error), Some(false));
+    assert_eq!(app.shown().map(|s| s.level), Some(Level::Info));
     assert_eq!(host.borrow().asked, vec![FileRequest::ExportOverview]);
     Ok(())
 }
@@ -408,7 +409,7 @@ fn an_overview_that_is_not_shown_is_not_exported_and_says_why() -> Result<(), Bo
             text.starts_with(&format!("Could not export the overview: {reason}")),
             "{text}"
         );
-        assert_eq!(app.shown().map(|s| s.is_error), Some(true));
+        assert_eq!(app.shown().map(|s| s.level), Some(Level::Error));
         // Nobody was asked for a file, and none was written.
         assert_eq!(host.borrow().asked, Vec::new());
         assert!(!path.exists());
@@ -426,7 +427,7 @@ fn cancelling_the_overview_export_changes_nothing() {
     );
     assert_eq!(host.borrow().asked, vec![FileRequest::ExportOverview]);
     assert!(host.borrow().jobs.is_empty());
-    assert!(app.status.is_none());
+    assert!(app.shown().is_none());
     assert!(app.export.is_none());
 }
 
@@ -443,17 +444,18 @@ fn a_warning_built_again_does_not_hide_why_nothing_was_exported() -> Result<(), 
     output.borrow_mut().queue = Queue::Full(2);
     export(&mut app, &host, MenuAction::ExportWav, &exported);
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
-    // What the next frames do: one more refusal, then it is taken.
+    // What the next frames do: two refusals, then it is taken.
+    assert!(app.send_changes());
     assert!(app.send_changes());
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
     assert!(!app.send_changes());
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
-    assert_eq!(app.shown().map(|shown| shown.is_error), Some(true));
+    assert_eq!(app.shown().map(|shown| shown.level), Some(Level::Error));
     // The warning that was held back still counts: the file is tried
     // again at the next Play, which then reports it.
     assert!(matches!(app.sounds, Sounds::StandIn(_)));
     app.toggle_play();
-    assert!(status_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
     Ok(())
 }
 
@@ -477,7 +479,7 @@ fn a_new_output_does_not_hide_why_nothing_was_exported() -> Result<(), Box<dyn E
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
     // Play asks about the sound again, and is told.
     app.toggle_play();
-    assert!(status_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
     Ok(())
 }
 
@@ -492,7 +494,7 @@ fn an_output_that_comes_back_after_a_refused_export_does_not_hide_why() -> Resul
     let (mut app, output, host) = with_sound();
     app.set_custom_sound(0, broken);
     app.send_changes();
-    assert!(status_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
     // The device goes away, and nothing takes its place yet.
     output.borrow_mut().failed = true;
     let exported = directory.path().join("loop.wav");
@@ -512,7 +514,7 @@ fn an_output_that_comes_back_after_a_refused_export_does_not_hide_why() -> Resul
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
     // Play asks about the sound, and is told.
     app.toggle_play();
-    assert!(status_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
     Ok(())
 }
 
@@ -787,7 +789,7 @@ fn exporting_wav_with_a_missing_custom_sound_is_refused() -> Result<(), Box<dyn 
     export(&mut app, &host, MenuAction::ExportWav, &path);
     assert!(!path.exists());
     assert!(status_text(&app)?.starts_with("Could not export groove.wav: could not read gone.wav"));
-    assert_eq!(app.shown().map(|s| s.is_error), Some(true));
+    assert_eq!(app.shown().map(|s| s.level), Some(Level::Error));
     Ok(())
 }
 

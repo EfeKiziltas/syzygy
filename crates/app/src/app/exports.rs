@@ -18,6 +18,7 @@ use crate::host::FileRequest;
 use crate::ui::Exports;
 use syzygy::files::{display_name, write_atomically_with};
 use syzygy::model::{OverviewState, mixed_number, overview_sheet, unit};
+use syzygy::notice::Notice;
 use syzygy::theme::{self, Paint};
 
 /// The sample rate of exported WAV files, in frames per second.
@@ -25,7 +26,7 @@ pub(super) const EXPORT_SAMPLE_RATE: u32 = 48_000;
 /// The width of the page of an exported overview, in SVG units.
 pub(super) const OVERVIEW_FILE_WIDTH: f32 = 1000.0;
 
-/// The outcome of an export that ran on another thread: the status text, or the problem.
+/// The outcome of an export that ran on another thread: what to tell the user, or the problem.
 pub(super) type ExportResult = Result<String, String>;
 
 /// Wakes the window when it is dropped, which an export does when it ends,
@@ -91,19 +92,14 @@ impl DrumApp {
         // Only a file that sounds different now, or one that could not be
         // loaded and may be back, is news for playback: the same sound keeps
         // its buffer, and what is ringing rings on.
-        // Nothing asked playback about its sounds, so what it has to say
-        // about them is news only if it differs from the last time.
         if self.library.reread_changed() {
-            self.audio.resend_arrangement();
+            self.audio.forget_arrangement();
         }
         let (arrangement, problems) =
             self.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::HeardTracks);
         if let Some(problem) = problems.first() {
-            // Playback takes a changed file first, so that what it says about
-            // it does not hide why nothing was exported.
-            self.send_changes();
             let text = format!("Could not export {}: {}", display_name(&path), problem.text);
-            self.set_status(Err(text));
+            self.tell(Notice::error(text));
             return;
         }
         let span = export_span(&self.model.pattern());
@@ -122,7 +118,7 @@ impl DrumApp {
                 "Could not export {}: every track is muted or not soloed",
                 display_name(path)
             );
-            self.set_status(Err(text));
+            self.tell(Notice::error(text));
         }
         silent
     }
@@ -131,7 +127,7 @@ impl DrumApp {
     ///
     /// The file has a page of a fixed width, the file's name as its title, and
     /// the tempo and the length of the cycle under it. When the overview is
-    /// not shown, nothing is asked and the status says why.
+    /// not shown, nothing is asked and a notice says why.
     pub(super) fn export_overview(&mut self, ctx: &egui::Context) {
         if self.export.is_some() {
             return;
@@ -142,7 +138,7 @@ impl DrumApp {
                 "Could not export the overview: {}",
                 state.reason().unwrap_or_default()
             );
-            self.set_status(Err(text));
+            self.tell(Notice::error(text));
             return;
         };
         let Some(path) = self.pick(ctx, FileRequest::ExportOverview) else {
@@ -189,7 +185,7 @@ impl DrumApp {
             drop(wake);
         }));
         self.export = Some(receiver);
-        self.set_status(Ok("Exporting…".to_owned()));
+        self.tell(Notice::info("Exporting…").until_replaced());
     }
 
     /// Shows the result of the export that was running, once it has finished.
@@ -209,7 +205,7 @@ impl DrumApp {
         };
         let failed = result.is_err();
         self.export = None;
-        self.set_status(result);
+        self.tell(result);
         if failed && matches!(self.window, Window::ClosingAfterExport(_)) {
             // The window stays, so that the problem can be read.
             self.window = Window::Open;
@@ -223,7 +219,7 @@ impl DrumApp {
 /// or not at all (see [`write_atomically_with`]), so an app that is ended
 /// during an export cannot leave a broken file. The window waits for the export
 /// before it closes, so the temporary file is only left behind when the system
-/// ends the app. The result is the status text or the problem:
+/// ends the app. The result is what to tell the user or the problem:
 /// "Exported 15 beats to name.mid", or just "Exported name.svg" when the file
 /// does not cover a span of the music (`span` is `None`).
 pub(super) fn export_file(

@@ -119,7 +119,7 @@ confirmed with Return.
 - `cargo: command not found`: open a new Terminal window, or run
   `source "$HOME/.cargo/env"` in the current one.
 - No sound: check the output device in macOS System Settings, Sound. The app
-  shows a warning banner when it has no audio device.
+  shows a red notice when it has no audio device.
 - Sound is delayed on Bluetooth headphones: that delay comes from the
   Bluetooth connection itself. Use wired headphones or the built-in speakers.
 - The build fails with linker errors: the command line tools step (step 2) was
@@ -284,7 +284,7 @@ to reach the lower tracks and the overview.
   channel. The instrument determines the MIDI note. For example, the starter
   groove's Open hi-hat exports as note 42 (closed hi-hat). WAV preserves the
   chosen sounds, volume and equalizer settings. MIDI omits those settings.
-  Exports run in the background, the status line says "Exporting…", and
+  Exports run in the background, a notice says "Exporting…", and
   the export buttons wait until it is done. The file is written to disk as it
   is made, a piece at a time, so even a very long export needs only a few
   megabytes of memory. It goes under a temporary name next to the file and is
@@ -295,6 +295,11 @@ to reach the lower tracks and the overview.
   With every track muted or not soloed, neither export writes a file.
   A WAV export stops when the sound file of a track that is heard cannot be
   loaded; muted and not soloed tracks need none.
+- **Notices**: what the app has to say appears below the master controls. A
+  plain one says that something worked, an orange one is a warning (a sound file
+  is missing and another sound plays instead), and a red one is an error. The
+  cross at the right of each dismisses it. Plain ones and warnings also go away
+  by themselves after 30 seconds, errors stay.
 
 The window follows the system's light or dark theme.
 

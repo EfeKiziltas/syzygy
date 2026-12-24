@@ -18,12 +18,13 @@ use syzygy_engine::{Instrument, Step};
 use syzygy_export::{Colour, SheetStyle, look};
 
 use crate::instrument::{Tint, TrackInstrument};
+use crate::notice::Level;
 
 /// The unit of the spacing grid, in points. Gaps and paddings are multiples of it.
 pub const GRID: f32 = 8.0;
 /// Corner radius of the big glass cards.
 pub const CARD_RADIUS: u8 = 16;
-/// Corner radius of small chips such as the status line.
+/// Corner radius of small chips: the notices.
 pub const CHIP_RADIUS: u8 = 12;
 /// Corner radius of a step tile.
 pub const TILE_RADIUS: u8 = 7;
@@ -80,12 +81,14 @@ pub struct Palette {
     pub popup_fill: Color32,
     /// Fill behind typed text.
     pub field_fill: Color32,
-    /// Warnings and the audio banner.
+    /// Warnings.
     pub warn: Color32,
     /// Fill of a warning chip.
     pub warn_fill: Color32,
-    /// Errors in a notation field.
+    /// Errors, in a notice and in a notation field.
     pub error: Color32,
+    /// Fill of an error chip.
+    pub error_fill: Color32,
     /// The ring around the step being played.
     pub playhead: Color32,
 }
@@ -122,6 +125,7 @@ pub const fn palette(theme: Theme) -> Palette {
             warn: Color32::from_rgb(0xff, 0xb4, 0x54),
             warn_fill: Color32::from_rgba_unmultiplied_const(0xff, 0xa0, 0x30, 38),
             error: Color32::from_rgb(0xff, 0x8a, 0x7a),
+            error_fill: Color32::from_rgba_unmultiplied_const(0xff, 0x40, 0x30, 26),
             playhead: Color32::from_rgb(0xff, 0xff, 0xff),
         },
         Theme::Light => Palette {
@@ -160,6 +164,7 @@ pub const fn palette(theme: Theme) -> Palette {
             warn: Color32::from_rgb(0x8a, 0x4b, 0x00),
             warn_fill: Color32::from_rgba_unmultiplied_const(0xff, 0xb0, 0x40, 70),
             error: Color32::from_rgb(0xb0, 0x26, 0x1c),
+            error_fill: Color32::from_rgba_unmultiplied_const(0xff, 0x50, 0x40, 40),
             playhead: INK,
         },
     }
@@ -198,18 +203,33 @@ pub fn glass_frame(theme: Theme) -> Frame {
         .outer_margin(Margin::symmetric(SIDE_MARGIN, 0))
 }
 
-/// A small glass chip, used for the status line (`warn` is false) and the audio banner.
-pub fn chip_frame(theme: Theme, warn: bool) -> Frame {
+/// The colour of the text of a notice.
+#[must_use]
+pub const fn chip_ink(theme: Theme, level: Level) -> Color32 {
     let colours = palette(theme);
-    let fill = if warn {
-        colours.warn_fill
-    } else {
-        colours.card_fill
-    };
-    let edge = if warn {
-        colours.warn.gamma_multiply(0.45)
-    } else {
-        colours.card_edge
+    match level {
+        Level::Info => colours.text,
+        Level::Warning => colours.warn,
+        Level::Error => colours.error,
+    }
+}
+
+/// The fill of the chip of a notice.
+const fn chip_fill(theme: Theme, level: Level) -> Color32 {
+    let colours = palette(theme);
+    match level {
+        Level::Info => colours.card_fill,
+        Level::Warning => colours.warn_fill,
+        Level::Error => colours.error_fill,
+    }
+}
+
+/// The small glass chip of a notice.
+pub fn chip_frame(theme: Theme, level: Level) -> Frame {
+    let fill = chip_fill(theme, level);
+    let edge = match level {
+        Level::Info => palette(theme).card_edge,
+        Level::Warning | Level::Error => chip_ink(theme, level).gamma_multiply(0.45),
     };
     Frame::new()
         .fill(fill)
@@ -775,8 +795,11 @@ mod tests {
                     let pill = surface.blend(control);
                     assert!(contrast_ratio(colours.text, pill) >= MIN_TEXT_CONTRAST);
                 }
-                let warning = surface.blend(colours.warn_fill);
-                assert!(contrast_ratio(colours.warn, warning) >= MIN_TEXT_CONTRAST);
+                for level in Level::ALL {
+                    let chip = surface.blend(chip_fill(theme, level));
+                    let contrast = contrast_ratio(chip_ink(theme, level), chip);
+                    assert!(contrast >= MIN_TEXT_CONTRAST, "{level:?} in {theme:?}");
+                }
                 assert!(contrast_ratio(colours.error, surface) >= MIN_TEXT_CONTRAST);
                 let field = surface.blend(colours.field_fill);
                 assert!(contrast_ratio(colours.text, field) >= MIN_TEXT_CONTRAST);

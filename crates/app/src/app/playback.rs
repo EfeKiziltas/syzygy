@@ -6,9 +6,10 @@ use std::time::Instant;
 use syzygy_audio::{Arrangement, ArrangementError, Sound, SoundSet};
 
 use super::redraw::FRAME_INTERVAL;
-use super::{Alignment, DrumApp, Source};
+use super::{Alignment, DrumApp};
 use crate::audio_link::{Command, Layout, RETRY_INTERVAL, Snapshot};
 use syzygy::model::{Model, Position, SoundChoice};
+use syzygy::notice::{Notice, Topic};
 
 /// Whether a change of the order of the tracks is still on its way to the audio thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,16 @@ pub(super) enum Sounds {
     /// A default sound stands in for a file that could not be loaded. Holds
     /// what was wrong, to tell whether the next arrangement has the same to say.
     StandIn(Vec<Problem>),
+}
+
+impl Sounds {
+    /// Has what is wrong told again, even if it is the same: the user just asked
+    /// for these sounds.
+    pub(super) fn say_again(&mut self) {
+        if let Self::StandIn(problems) = self {
+            problems.clear();
+        }
+    }
 }
 
 /// Which tracks need the sound they ask for when an arrangement is made.
@@ -79,6 +90,7 @@ impl DrumApp {
             self.alignment = Alignment::FromStart;
             if matches!(self.sounds, Sounds::StandIn(_)) {
                 self.audio.forget_arrangement();
+                self.sounds.say_again();
             }
             if !self.ready_to_play() {
                 self.audio.hold(Command::Play, self.host.now());
@@ -166,19 +178,17 @@ impl DrumApp {
         (arrangement, problems)
     }
 
-    /// Like [`resolve_arrangement`](Self::resolve_arrangement), and shows any
-    /// sound problem in the status line. Several problems are summed up, so
-    /// that the line stays short however many tracks there are.
+    /// Like [`resolve_arrangement`](Self::resolve_arrangement), and tells the
+    /// user about any sound problem. Several problems are summed up, so that the
+    /// notice stays short however many tracks there are.
     ///
-    /// One case shows nothing. With `again`, nothing asked for this
-    /// arrangement: it is the last one once more, for an audio thread that
-    /// refused it, for a new output, or because an export looked at a sound
-    /// file again. If it then has the same to say about
-    /// the same files, that is no news, and it does not replace a file
-    /// problem that was reported in between.
-    pub(super) fn build_arrangement(&mut self, sample_rate: u32, again: bool) -> Arrangement {
+    /// An arrangement is built for every edit, and again for an audio thread that
+    /// refused it. The same wrong with the same files is no news then: the user
+    /// was told, and may have dismissed it. Whoever asks for the sounds, by Play,
+    /// by picking a file or by opening a pattern, is told again
+    /// ([`Sounds::say_again`]).
+    pub(super) fn build_arrangement(&mut self, sample_rate: u32) -> Arrangement {
         let (arrangement, problems) = self.resolve_arrangement(sample_rate, Which::EveryTrack);
-        let before = std::mem::replace(&mut self.sounds, Sounds::AsChosen);
         let warning = match problems.as_slice() {
             [] => None,
             [one] => Some(format!("{}; using the default sound instead", one.text)),
@@ -189,27 +199,17 @@ impl DrumApp {
             )),
         };
         if let Some(warning) = warning {
-            // The last arrangement built again, with the same wrong with the
-            // same files, is no news, and must not hide a file problem that
-            // was reported since. One that was asked for (Play, a sound
-            // picked, an edit, Undo) does report, whatever is shown.
-            let known = matches!(&before, Sounds::StandIn(earlier) if *earlier == problems);
-            let file_error = self
-                .status
-                .as_ref()
-                .is_some_and(|(source, shown)| *source == Source::Files && shown.is_error);
-            if !(again && known && file_error) {
-                self.warn_about_sounds(warning);
+            let problems = Sounds::StandIn(problems);
+            if self.sounds != problems {
+                let now = self.host.now();
+                let notice = Notice::warning(warning);
+                self.notices.post(Topic::Sounds, notice, now);
             }
-            self.sounds = Sounds::StandIn(problems);
-        } else if self
-            .status
-            .as_ref()
-            .is_some_and(|(source, _)| *source == Source::Sounds)
-        {
-            // The file is back: the warning about it is no longer true. A
-            // sentence about anything else stays.
-            self.status = None;
+            self.sounds = problems;
+        } else {
+            // The files are back: a warning about them is no longer true.
+            self.notices.take(Topic::Sounds);
+            self.sounds = Sounds::AsChosen;
         }
         arrangement
     }
@@ -220,11 +220,10 @@ impl DrumApp {
     pub(super) fn send_changes(&mut self) -> bool {
         let wanted = Snapshot::of(&self.model);
         // In two steps: building the arrangement needs `self` as a whole.
-        let again = self.audio.repeats_the_last_offer(&wanted);
         let arrangement = self
             .audio
             .arrangement_needed(&wanted)
-            .map(|sample_rate| self.build_arrangement(sample_rate, again));
+            .map(|sample_rate| self.build_arrangement(sample_rate));
         let refused = self.audio.send(&wanted, arrangement);
         if self.audio.has_arrangement(&wanted) {
             let unsent =
@@ -245,7 +244,7 @@ impl DrumApp {
 ///
 /// The model cannot make a step the audio refuses, so this does not fail
 /// there; if it ever did, the problem is returned as a sentence next to a
-/// silent arrangement, for the status line, instead of being hidden.
+/// silent arrangement, for a notice, instead of being hidden.
 pub(super) fn arrange(
     layout: Layout,
     model: &Model,

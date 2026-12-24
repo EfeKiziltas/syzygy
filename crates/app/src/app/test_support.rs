@@ -20,6 +20,7 @@ use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
 use crate::fixtures::{four_tracks, row_mut};
 use crate::menu::MenuAction;
 use syzygy::model::{Position, SoundChoice};
+use syzygy::notice::Topic;
 use syzygy::theme;
 
 /// A first launch with a working output, stopped or playing at a fixed beat.
@@ -43,13 +44,13 @@ pub(super) fn with_model(host: SharedHost, model: Model) -> DrumApp {
     app
 }
 
-/// No sound output, with the banner explaining why.
+/// No sound output, with the notice explaining why.
 pub(super) fn silent_with_host() -> (DrumApp, SharedHost) {
     let host = fake::host([]);
     (with_model(Rc::clone(&host), four_tracks()), host)
 }
 
-/// No sound output or banner.
+/// No sound output, and no notice about it.
 pub(super) fn quiet_with_host() -> (DrumApp, SharedHost) {
     let (mut app, host) = silent_with_host();
     app.audio.dismiss_error();
@@ -127,6 +128,14 @@ pub(super) fn harness_for(app: DrumApp) -> Harness<'static, DrumApp> {
 /// Whether the audio thread was given the arrangement the model asks for.
 pub(super) fn has_arrangement(app: &DrumApp) -> bool {
     app.audio.has_arrangement(&Snapshot::of(&app.model))
+}
+
+/// What the user is told about the sound files of the tracks.
+pub(super) fn sound_text(app: &DrumApp) -> Result<&str, &'static str> {
+    app.notices
+        .about(Topic::Sounds)
+        .map(|notice| notice.text.as_str())
+        .ok_or("nothing about the sounds")
 }
 
 pub(super) fn status_text(app: &DrumApp) -> Result<&str, &'static str> {

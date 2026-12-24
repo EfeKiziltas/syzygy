@@ -5,6 +5,7 @@
 
 mod handle;
 mod maker_section;
+mod notices;
 mod overview;
 mod pickers;
 mod section;
@@ -18,7 +19,7 @@ use eframe::egui::{self, Theme};
 use syzygy::theme;
 
 pub use section::Section;
-pub use top_bar::{Exports, Status, TopBarInfo, top_bar};
+pub use top_bar::{Exports, TopBarInfo, top_bar};
 pub use tracks::{Request, track_list};
 
 /// What screen readers and tests call the track at this place in the list.

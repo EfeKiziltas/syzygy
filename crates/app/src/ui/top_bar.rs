@@ -7,22 +7,15 @@ use eframe::egui::{
 use syzygy_engine::Tempo;
 
 use super::glass_card;
+use super::notices::notice_chips;
 use super::strip::{StripPart, channel_strip};
 use crate::menu::MenuAction;
 use syzygy::model::{BPM_RANGE, StripChoice};
+use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
 
 /// The master card puts everything on one line when it is at least this wide.
 const WIDE_MASTER_CARD: f32 = 910.0;
-
-/// The result of the last file action, shown next to the file buttons.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Status {
-    /// What happened, in a sentence.
-    pub text: String,
-    /// Whether it failed, which draws the text in the warning colour.
-    pub is_error: bool,
-}
 
 /// Which of the export buttons can be pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,10 +36,8 @@ pub struct TopBarInfo<'a> {
     pub realignment: &'a str,
     /// The output latency, in words, once known.
     pub latency: Option<&'a str>,
-    /// A sentence about a problem with the sound, drawn as a warning chip.
-    pub audio_notice: Option<&'a str>,
-    /// The result of the last file action.
-    pub status: Option<&'a Status>,
+    /// What there is to tell the user.
+    pub notices: &'a Notices,
     /// Which of the export buttons can be pressed.
     pub exports: Exports,
     /// There is a change to undo.
@@ -62,6 +53,8 @@ pub struct TopBarOutput {
     pub play_clicked: bool,
     /// A file button was clicked.
     pub file_action: Option<MenuAction>,
+    /// The notice about this was dismissed.
+    pub dismissed: Option<Topic>,
 }
 
 /// Draws the top bar and reports what was clicked.
@@ -88,35 +81,16 @@ pub fn top_bar(
             ui.spacing_mut().item_spacing.y = theme::GRID;
             let (play_clicked, file_action) = transport_card(ui, theme, bpm, beat, info);
             master_card(ui, theme, master);
-            if let Some(notice) = info.audio_notice {
-                chip(ui, theme, true, notice);
-            }
-            if let Some(status) = info.status {
-                chip(ui, theme, status.is_error, &status.text);
-            }
+            let dismissed = notice_chips(ui, theme, info.notices);
             // Room below the last card for its shadow, which the panel would clip.
             ui.add_space(theme::GRID);
             TopBarOutput {
                 play_clicked,
                 file_action,
+                dismissed,
             }
         })
         .inner
-}
-
-/// A glass chip with one line of text; `warn` gives it the warm warning tint.
-///
-/// A text too long for the line is cut off with "…" rather than wrapped, so it
-/// cannot push the rest of the window down. The whole text shows on hover.
-fn chip(ui: &mut egui::Ui, theme: Theme, warn: bool, text: &str) {
-    let colours = theme::palette(theme);
-    theme::chip_frame(theme, warn).show(ui, |ui| {
-        let mut shown = RichText::new(text);
-        if warn {
-            shown = shown.color(colours.warn);
-        }
-        ui.add(egui::Label::new(shown).truncate());
-    });
 }
 
 /// The first card: Play, tempo, the beat readout and how long the pattern takes
