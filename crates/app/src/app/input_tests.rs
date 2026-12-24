@@ -10,11 +10,12 @@ use eframe::egui;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
 use syzygy::instrument::Tint;
-use syzygy::model::{Model, SoundChoice};
+use syzygy::model::{Model, SoundChoice, StepChoice};
 use syzygy_audio::Design;
 
 use super::closing::Then;
-use super::test_support::{answer, with_model, with_sound};
+use super::closing_tests::press_close;
+use super::test_support::{answer, quiet_for, with_model, with_sound};
 use super::ui_tests::row;
 use super::{DrumApp, Window};
 use crate::fake::{self, Call, SharedHost};
@@ -723,5 +724,203 @@ fn a_request_for_a_track_that_is_gone_does_nothing() -> TestResult {
     assert_eq!(harness.state().model, before);
     assert_eq!(harness.state().shelf.own(), []);
     assert!(harness.state().shown().is_none());
+    Ok(())
+}
+
+#[test]
+fn the_press_that_ends_a_wrong_text_reaches_what_was_pressed() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    harness.get_by_label("Track 1 instrument name").focus();
+    steps(&mut harness, 5);
+    for _ in 0.."Shaker".len() {
+        harness.key_press(egui::Key::Backspace);
+        harness.step();
+    }
+    assert!(harness.query_by_label("a name is needed").is_some());
+    click_at(&mut harness, "Track 1 add a sound");
+    assert_eq!(row(&harness, 0)?.instrument.sound_names().len(), 2);
+
+    // The steps are below the notation and what is wrong with it.
+    harness.get_by_label("Track 1 notation").focus();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "?");
+    // What is wrong moves the steps down.
+    steps(&mut harness, 5);
+    assert!(row(&harness, 0)?.notation_error.is_some());
+    let steps_of =
+        |harness: &Shown| -> Result<_, Box<dyn Error>> { Ok(row(harness, 0)?.cell.clone()) };
+    let before = steps_of(&harness)?;
+    click_at(&mut harness, "Track 1 step 1: accent");
+    assert_ne!(steps_of(&harness)?, before);
+    Ok(())
+}
+
+/// Clicks with the mouse, and holds it for some frames as a hand does.
+fn click_at(harness: &mut Shown, label: &str) {
+    let place = harness.get_by_label(label).rect().center();
+    pointer(harness, place, true);
+    pointer(harness, place, false);
+}
+
+#[test]
+fn a_typed_knob_counts_when_a_screen_reader_closes_the_equalizer() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    click_at(&mut harness, "Track 1 equalizer");
+    steps(&mut harness, 30);
+    type_stick(&mut harness, "35");
+    harness.get_by_label("Track 1 equalizer").click_accesskit();
+    steps(&mut harness, 5);
+    assert!((stick(&harness.state().model)? - 0.35).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn the_arrow_keys_change_every_number() -> TestResult {
+    let mut model = four_tracks();
+    model.set_own_bpm(1, Some(syzygy_engine::Tempo::clamped(120)));
+    row_mut(&mut model, 1)?.step = StepChoice::Tuplet {
+        strokes: 3,
+        beats: 2,
+    };
+    let mut harness = shown(quiet_for(model));
+    for number in [
+        TEMPO,
+        "Track 2 own tempo BPM",
+        "Track 2 tuplet strokes",
+        "Track 2 tuplet beats",
+    ] {
+        let before = harness.state().model.clone();
+        harness.get_by_label(number).focus();
+        steps(&mut harness, 3);
+        harness.key_press(egui::Key::ArrowUp);
+        steps(&mut harness, 3);
+        harness.key_press(egui::Key::Tab);
+        steps(&mut harness, 3);
+        assert_ne!(harness.state().model, before, "{number}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_typed_number_and_the_click_that_ends_it_are_two_steps_to_undo() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    harness.get_by_label(TEMPO).click();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "93");
+    click_at(&mut harness, "Track 4 mute");
+    assert!(row(&harness, 3)?.muted);
+    harness.get_by_label("Undo").click();
+    steps(&mut harness, 5);
+    assert!(!row(&harness, 3)?.muted);
+    assert_eq!(harness.state().model.bpm.bpm(), 93);
+    Ok(())
+}
+
+#[test]
+fn done_waits_for_a_knob_that_the_mouse_holds() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    let done = "Track 1 done with the instrument";
+    harness.get_by_label(done).focus();
+    steps(&mut harness, 30);
+    let place = slider(&harness, "Track 1 stick").rect().center();
+    let before = stick(&harness.state().model)?;
+    pointer(&mut harness, place, true);
+    harness.event(egui::Event::PointerMoved(place + egui::vec2(20.0, 0.0)));
+    steps(&mut harness, 3);
+    harness.get_by_label(done).click_accesskit();
+    steps(&mut harness, 3);
+    pointer(&mut harness, place + egui::vec2(20.0, 0.0), false);
+    assert!((stick(&harness.state().model)? - before).abs() > 0.1);
+    harness.get_by_label(done).click_accesskit();
+    steps(&mut harness, 3);
+    assert!(harness.query_by_label(done).is_none());
+    Ok(())
+}
+
+#[test]
+fn a_key_on_one_track_does_not_undo_a_later_drag_on_another() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut harness = two_open(folder.path())?;
+    harness
+        .state_mut()
+        .model
+        .set_sound(2, SoundChoice::Builtin(0));
+    steps(&mut harness, 5);
+    let before = stick_of(&harness, "Dry")?;
+    slider(&harness, "Track 1 stick").focus();
+    steps(&mut harness, 30);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.step();
+    let place = slider(&harness, "Track 3 stick").rect().center();
+    pointer(&mut harness, place, true);
+    pointer(&mut harness, place + egui::vec2(20.0, 0.0), false);
+    steps(&mut harness, 60);
+    assert!(stick_of(&harness, "Dry")? > before + 0.1);
+    Ok(())
+}
+
+#[test]
+fn a_screen_reader_takes_away_an_own_tempo_that_is_being_typed() -> TestResult {
+    let mut model = four_tracks();
+    model.set_own_bpm(1, Some(syzygy_engine::Tempo::clamped(120)));
+    let mut harness = shown(quiet_for(model));
+    harness.get_by_label("Track 2 own tempo BPM").click();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "77");
+    harness.get_by_label("Track 2 own tempo").click_accesskit();
+    steps(&mut harness, 5);
+    assert_eq!(row(&harness, 1)?.own_bpm, None);
+    Ok(())
+}
+
+#[test]
+fn a_letter_typed_in_the_frame_of_a_menu_item_counts_first() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("groove.json");
+    let (mut harness, menu, _host) = with_maker(None)?;
+    assert!(harness.state_mut().save_to(&file));
+    steps(&mut harness, 5);
+    harness.get_by_label(TEMPO).click();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "9");
+    menu.send(MenuAction::Save)?;
+    type_text(&mut harness, "3");
+    steps(&mut harness, 5);
+    assert_eq!(crate::storage::load(&file)?.bpm.bpm(), 93);
+    Ok(())
+}
+
+#[test]
+fn a_typed_number_counts_when_the_window_is_closed() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    let file = folder.path().join("groove.json");
+    assert!(harness.state_mut().save_to(&file));
+    steps(&mut harness, 5);
+    harness.get_by_label(TEMPO).click();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "93");
+    press_close(&mut harness);
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+    assert_eq!(harness.state().model.bpm.bpm(), 93);
+    Ok(())
+}
+
+#[test]
+fn a_press_in_the_field_that_is_typed_in_does_not_leave_it() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    harness.get_by_label(TEMPO).click();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "93");
+    let field = harness.ctx.memory(egui::Memory::focused).ok_or("nowhere")?;
+    let place = harness.ctx.read_response(field).ok_or("not drawn")?.rect;
+    // It puts the cursor somewhere, and does not end the typing.
+    pointer(&mut harness, place.center(), true);
+    pointer(&mut harness, place.center(), false);
+    assert_eq!(harness.state().model.bpm.bpm(), 100);
+    harness.get_by_label(TEMPO).click_accesskit();
+    steps(&mut harness, 5);
+    assert_eq!(harness.state().model.bpm.bpm(), 100);
+    assert_eq!(harness.ctx.memory(egui::Memory::focused), Some(field));
     Ok(())
 }

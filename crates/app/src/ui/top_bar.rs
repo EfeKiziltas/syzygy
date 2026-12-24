@@ -136,7 +136,8 @@ pub(super) fn tempo_control(ui: &mut egui::Ui, tempo: &mut Tempo) -> egui::Respo
     let response = ui.add(
         DragValue::new(&mut bpm)
             .range(BPM_RANGE)
-            .speed(0.5)
+            // Also what an arrow key does: less than 1 would be rounded away.
+            .speed(1.0)
             .update_while_editing(false),
     );
     *tempo = Tempo::clamped(bpm);

@@ -201,7 +201,7 @@ impl DrumApp {
         self.retry(Command::Stop, now);
         // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
         let mut requests = self.early_requests(&ctx);
-        leave_field_on_press(&ctx);
+        let left_field = leave_field_on_press(&ctx);
         // What was typed or turned just now counts first: it belongs in the file
         // that is about to be saved, and in the question about unsaved changes.
         let closing = ctx.input(|input| input.viewport().close_requested());
@@ -277,8 +277,13 @@ impl DrumApp {
             ctx.memory_mut(|memory| memory.request_focus(field));
         }
         self.note_changes(&before, playing, &ctx);
-        self.history
-            .observe(&self.model, gesture_of(&ctx), self.host.now());
+        // What was typed is a step of its own, apart from what the press begins.
+        let gesture = if left_field {
+            Gesture::Idle
+        } else {
+            gesture_of(&ctx)
+        };
+        self.history.observe(&self.model, gesture, self.host.now());
         // A Play that is tried again waits for them as well.
         self.retry(Command::Play, now);
         for action in plays {
@@ -352,6 +357,12 @@ impl DrumApp {
             {
                 requests.push(MenuAction::Undo);
             }
+        }
+        // What was typed before the menu was used is drawn first: a field that loses
+        // the keyboard for the menu does not read its keys any more.
+        if ctx.input(|input| input.events.iter().any(is_typed)) {
+            ctx.request_repaint();
+            return requests;
         }
         let asked: Vec<MenuAction> = self
             .menu_events
@@ -497,11 +508,20 @@ fn space_was_pressed(input: &egui::InputState) -> bool {
     })
 }
 
+/// Whether `event` is a letter or the press of a key.
+fn is_typed(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }
+    )
+}
+
 /// Takes the keyboard from a text field when the pointer is pressed outside it,
 /// or a screen reader presses something. egui does so for a click, but not when a
 /// slider is dragged: the keys would go on writing in the field. Nor for a screen
 /// reader: a number that is typed would not count for the Save that it presses.
-fn leave_field_on_press(ctx: &egui::Context) {
+/// Returns whether it did so.
+fn leave_field_on_press(ctx: &egui::Context) -> bool {
     let pressed = ctx.input(|input| {
         let pressed = input.pointer.any_pressed();
         input.pointer.interact_pos().filter(|_| pressed)
@@ -510,7 +530,7 @@ fn leave_field_on_press(ctx: &egui::Context) {
         .memory(egui::Memory::focused)
         .filter(|_| ctx.text_edit_focused());
     let Some(field) = field else {
-        return;
+        return false;
     };
     let by_pointer = pressed.is_some_and(|at| {
         let response = ctx.read_response(field);
@@ -523,9 +543,11 @@ fn leave_field_on_press(ctx: &egui::Context) {
                     && request.target_node != field.accesskit_id())
         })
     });
-    if by_pointer || by_reader {
+    let leaves = by_pointer || by_reader;
+    if leaves {
         ctx.memory_mut(|memory| memory.surrender_focus(field));
     }
+    leaves
 }
 
 /// Takes the keyboard from the control that has it, so that a number that is

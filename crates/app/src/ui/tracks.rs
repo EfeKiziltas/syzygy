@@ -25,7 +25,7 @@ use syzygy::instrument::shelf::Shelf;
 use syzygy::instrument::{MadeInstrument, Name};
 use syzygy::model::{Model, OverviewCache, Position, SoundChoice, TrackRow, playhead_step};
 use syzygy::theme;
-use syzygy::widgets::{by_key, instrument_dot, scroll_to_focus};
+use syzygy::widgets::{by_key, instrument_dot, problem_line, scroll_to_focus};
 
 /// The width a track row keeps free at its right edge for its tools: the
 /// volume slider, the Mute, Solo, equalizer and remove buttons, and the four
@@ -298,6 +298,10 @@ fn row_ui(
                         StripPart::Equalizer,
                     );
                 });
+            } else {
+                // What comes below stays the same control for egui, so that a number
+                // that is typed there counts when the button closes this.
+                ui.skip_ahead_auto_ids(1);
             }
             if let Some(made) = row.instrument.made()
                 && Section::Instrument.is_open(ui.ctx(), row.id)
@@ -309,9 +313,7 @@ fn row_ui(
                 }
                 reveal = Section::Instrument.take_reveal(ui.ctx(), row.id);
             }
-            if let Some(error) = &row.notation_error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
+            problem_line(ui, row.notation_error.as_ref());
             edits.extend(step_grid(ui, index, row, master_bpm, playhead));
         });
     });

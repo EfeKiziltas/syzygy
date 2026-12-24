@@ -231,7 +231,7 @@ fn opening_another_file_while_waiting_to_close_keeps_the_window() -> Result<(), 
 }
 
 /// Asks the window to close, as its close button does.
-fn press_close(harness: &mut Harness<'static, DrumApp>) {
+pub(super) fn press_close(harness: &mut Harness<'static, DrumApp>) {
     harness
         .input_mut()
         .viewports

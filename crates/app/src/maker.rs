@@ -19,7 +19,7 @@ use syzygy_engine::PercussionKey;
 use crate::files::display_name;
 use crate::instrument::{MadeInstrument, Name, SoundList, Tint};
 use crate::theme;
-use crate::widgets::{by_key, drop_down, paint_dot, paint_focus, style_sliders};
+use crate::widgets::{by_key, drop_down, paint_dot, paint_focus, problem_line, style_sliders};
 
 /// The room for one knob, with its label in front. All the same, so that the
 /// knobs stand in columns.
@@ -401,13 +401,14 @@ fn knobs(ui: &mut egui::Ui, scope: &str, tint: Tint, design: &mut Design) -> boo
 /// may be about the same instrument, or need the change, as Save does.
 fn keys_are_busy(ui: &egui::Ui, turned: bool, keyed: &mut Option<Keyed>) -> bool {
     let focus = ui.memory(egui::Memory::focused);
-    // A click takes the keyboard away from the knob. A screen reader can press a
-    // button without doing so.
-    let (at, by_arrow, by_reader) = ui.input(|input| {
+    // A screen reader can press a button without moving the keyboard there, and the
+    // mouse can take hold of a knob of the same instrument on another track.
+    let (at, by_arrow, something_else) = ui.input(|input| {
         let by_arrow = input.events.iter().any(is_arrow);
         let mut events = input.events.iter();
         let by_reader = events.any(|event| matches!(event, egui::Event::AccessKitActionRequest(_)));
-        (input.time, by_arrow, by_reader)
+        let pressed = input.pointer.any_pressed();
+        (input.time, by_arrow, by_reader || pressed)
     });
     // Only then is it a knob that has the keyboard. A click on Done takes that from
     // any other control too late for this panel, which is not drawn again.
@@ -415,7 +416,7 @@ fn keys_are_busy(ui: &egui::Ui, turned: bool, keyed: &mut Option<Keyed>) -> bool
         *keyed = Some(Keyed { at, focus });
     }
     let wait = keyed
-        .filter(|keyed| keyed.focus.is_some() && !by_reader)
+        .filter(|keyed| keyed.focus.is_some() && !something_else)
         .and_then(|keyed| keyed.wait(at, focus));
     match wait {
         Some(left) => ui
@@ -484,9 +485,7 @@ fn name_field(
 
 /// Says why the text in a name field is not the name, if it is not.
 fn name_problem(ui: &mut egui::Ui, draft: &NameDraft, name: &Name, others: &Others<'_>) {
-    if let Err(problem) = draft.typed(name, others) {
-        ui.colored_label(ui.visuals().error_fg_color, problem);
-    }
+    problem_line(ui, draft.typed(name, others).err());
 }
 
 /// The colours, side by side, with a ring around the one it has.
@@ -1093,6 +1092,22 @@ mod tests {
         click(&mut harness, "Lab sound Dry");
         assert_eq!(harness.state().asked, [SoundEdit::Choose(0)]);
         assert!(harness.query_by_label(note).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_that_is_held_does_not_land_on_another_sound() -> TestResult {
+        let made = two_sounds()?;
+        let mut draft = Draft::new(&made);
+        draft.made.sounds.get_mut(0).design = Design::Drum(Drum::KICK);
+        // The sound is removed on another track meanwhile.
+        let mut now = made.clone();
+        now.sounds.remove(0);
+        assert_eq!(draft.clone().of_now(&now).made, now);
+        // Without that, it goes on beside whatever else changed.
+        let tint = Tint::Forest;
+        let renewed = draft.clone().of_now(&MadeInstrument { tint, ..made });
+        assert_eq!(renewed.made, MadeInstrument { tint, ..draft.made });
         Ok(())
     }
 

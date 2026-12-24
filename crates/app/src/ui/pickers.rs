@@ -216,6 +216,7 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
         ui.add(
             DragValue::new(strokes)
                 .range(TUPLET_RANGE)
+                .speed(1.0)
                 .update_while_editing(false),
         )
         .accessible_name(control_name(index, "tuplet strokes"));
@@ -223,6 +224,7 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
         ui.add(
             DragValue::new(beats)
                 .range(TUPLET_RANGE)
+                .speed(1.0)
                 .update_while_editing(false),
         )
         .accessible_name(control_name(index, "tuplet beats"));
@@ -253,7 +255,8 @@ pub(super) fn own_tempo_controls(
     if let Some(mut tempo) = own_bpm {
         let response =
             tempo_control(ui, &mut tempo).accessible_name(control_name(index, "own tempo BPM"));
-        if response.changed() {
+        // Taking the tick away ends the typing in here, which must not bring it back.
+        if enabled && response.changed() {
             change = Some(RowEdit::SetOwnBpm(Some(tempo)));
         }
     }

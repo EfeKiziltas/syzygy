@@ -98,6 +98,18 @@ pub fn drop_down<T>(
     InnerResponse::new(shown.inner.flatten(), shown.response.accessible_name(name))
 }
 
+/// Shows `problem` in red, if there is one. What is drawn after it is the same
+/// control for egui either way: the press that ends the typing of something wrong
+/// takes the problem away, and has to reach what was pressed.
+pub fn problem_line(ui: &mut egui::Ui, problem: Option<impl Into<egui::RichText>>) {
+    match problem {
+        Some(problem) => {
+            ui.colored_label(ui.visuals().error_fg_color, problem);
+        }
+        None => ui.skip_ahead_auto_ids(1),
+    }
+}
+
 /// Scrolls to the control that the keyboard has just come to, if it is cut off
 /// or out of sight. For the end of a scroll area. A control that had the keyboard
 /// last and has it again is left where it is: Save gives it back like that.

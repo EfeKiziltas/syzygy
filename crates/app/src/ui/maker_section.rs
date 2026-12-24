@@ -67,10 +67,13 @@ pub(super) fn maker_section(
                 None => focus_handle(ui, row),
             }
         }
+        // Not while the mouse holds a knob, whose change would never arrive.
+        let held = ui.ctx().dragged_id().is_some();
         if ui
             .button("Done")
             .accessible_name(format!("{scope} done with the instrument"))
             .clicked()
+            && !held
         {
             Section::Instrument.set_open(ui.ctx(), row.id, false);
             if by_key(ui) {
