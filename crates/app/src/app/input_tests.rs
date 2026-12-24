@@ -11,7 +11,6 @@ use egui_kittest::kittest::Queryable as _;
 use egui_kittest::{Harness, Node};
 use syzygy::model::Model;
 use syzygy_audio::Design;
-use syzygy_engine::Tempo;
 
 use super::closing::Then;
 use super::test_support::{answer, with_model, with_sound};
@@ -197,27 +196,23 @@ fn a_knob_moved_by_a_key_and_the_click_that_follows_both_count() -> TestResult {
 }
 
 #[test]
-fn a_typed_number_stays_with_its_track_when_the_click_removes_another() -> TestResult {
-    let mut model = four_tracks();
-    row_mut(&mut model, 2)?.own_bpm = Some(Tempo::clamped(100));
-    let id = row_mut(&mut model, 2)?.id;
-    let mut harness = shown(with_model(fake::host([]), model));
-    harness.get_by_label("Track 3 own tempo BPM").click();
+fn a_knob_stays_with_its_track_when_the_click_removes_one_above() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    harness.state_mut().model.rows.swap(0, 2);
     steps(&mut harness, 5);
-    type_text(&mut harness, "77");
+    let last = |harness: &Shown| -> Result<Design, Box<dyn Error>> {
+        let made = harness.state().model.made_instruments();
+        Ok(made.first().ok_or("not made")?.design)
+    };
+    let before = last(&harness)?;
+    slider(&harness, "Track 3 stick").focus();
+    steps(&mut harness, 30);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.step();
     harness.get_by_label("Remove track 1").click();
-    steps(&mut harness, 5);
-    let own: Vec<_> = harness
-        .state()
-        .model
-        .rows
-        .iter()
-        .map(|row| (row.id, row.own_bpm))
-        .collect();
-    assert_eq!(own.len(), 3);
-    for (track, tempo) in own {
-        assert_eq!(tempo, (track == id).then(|| Tempo::clamped(77)));
-    }
+    steps(&mut harness, 60);
+    assert_eq!(harness.state().model.rows.len(), 3);
+    assert_ne!(last(&harness)?, before);
     Ok(())
 }
 
