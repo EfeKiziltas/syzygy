@@ -109,9 +109,9 @@ fn a_changed_instrument_is_heard() -> TestResult {
     click(&mut harness, "Tom");
     let calls = output.borrow().calls.clone();
     let last = calls.iter().rev().find_map(fake::Call::arrangement);
-    let sounds = last.ok_or("no arrangement was sent")?.sounds();
+    let arrangement = last.ok_or("no arrangement was sent")?;
     let expected = row(&harness, 0)?.instrument.own_sound(0).sounds(44_100);
-    assert_eq!(sounds.first(), Some(&expected));
+    assert_eq!(arrangement.sound(0), Some(&expected));
     Ok(())
 }
 

@@ -131,7 +131,7 @@ places in the code, one for each thing that has to be decided:
    after the id, with its `SOUNDS`, one or more, and the `START` for those who
    make an instrument like it. `cowbell.rs` is a good one to copy, and `hi_hat.rs`
    for anything that shimmers. In `bank.rs` it needs a `mod` line and a line in
-   `sounds_of` and `start_of`.
+   `entry`.
 3. **Its colour**, in `instrument_accent` in `crates/app/src/theme.rs`: one for the
    dark theme and one for the light one. The tests say which colour it is too
    close to. Bright green is taken: it marks where tracks meet.

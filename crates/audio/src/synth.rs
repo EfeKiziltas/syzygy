@@ -33,13 +33,16 @@ static MADE: LazyLock<Mutex<HashMap<Key, SoundSet>>> = LazyLock::new(Mutex::defa
 /// There is at least one. A sound's place in this list, counted from 0, is
 /// the `variant` that the other functions ask for.
 pub fn builtin_names(instrument: Instrument) -> impl ExactSizeIterator<Item = &'static str> {
-    bank::sounds_of(instrument).iter().map(|sound| sound.name)
+    bank::entry(instrument)
+        .sounds
+        .iter()
+        .map(|sound| sound.name)
 }
 
 /// The highest `variant` an instrument has. A higher one is taken to be this one.
 #[must_use]
 pub const fn last_builtin(instrument: Instrument) -> usize {
-    bank::sounds_of(instrument).len().saturating_sub(1)
+    bank::entry(instrument).sounds.len().saturating_sub(1)
 }
 
 /// The name of one of an instrument's built-in sounds.
@@ -89,27 +92,14 @@ pub const fn gain(step: Step) -> f32 {
 pub fn design_like(instrument: Instrument, variant: usize) -> Design {
     match find(instrument, variant).map(|sound| &sound.made_of) {
         Some(MadeOf::Design(design)) => *design,
-        _ => bank::start_of(instrument),
+        _ => bank::entry(instrument).start,
     }
-}
-
-/// Every built-in sound that is made from a [`Design`], with its instrument and
-/// name, to start from when making another one.
-pub fn builtin_designs() -> impl Iterator<Item = (Instrument, &'static str, Design)> {
-    Instrument::ALL.into_iter().flat_map(|instrument| {
-        bank::sounds_of(instrument)
-            .iter()
-            .filter_map(move |sound| match sound.made_of {
-                MadeOf::Design(design) => Some((instrument, sound.name, design)),
-                MadeOf::Recipe(_) => None,
-            })
-    })
 }
 
 /// A built-in sound, or the last one for a `variant` that is too big. There
 /// is always one, since no list is empty (a test sees to it).
 fn find(instrument: Instrument, variant: usize) -> Option<&'static Builtin> {
-    let sounds = bank::sounds_of(instrument);
+    let sounds = bank::entry(instrument).sounds;
     sounds.get(variant).or(sounds.last())
 }
 
@@ -172,6 +162,20 @@ mod tests {
             .sum();
         let loudness: f32 = sound.iter().map(|sample| sample.powi(2)).sum();
         jumps / loudness
+    }
+
+    /// Every built-in sound that is made from a [`Design`], with its instrument and
+    /// name.
+    fn builtin_designs() -> impl Iterator<Item = (Instrument, &'static str, Design)> {
+        Instrument::ALL.into_iter().flat_map(|instrument| {
+            bank::entry(instrument)
+                .sounds
+                .iter()
+                .filter_map(move |sound| match sound.made_of {
+                    MadeOf::Design(design) => Some((instrument, sound.name, design)),
+                    MadeOf::Recipe(_) => None,
+                })
+        })
     }
 
     #[test]
@@ -289,7 +293,7 @@ mod tests {
                 .find(|(name, _)| *name == instrument.name());
             assert_eq!(
                 start.map(|(_, design)| design),
-                Some(bank::start_of(instrument))
+                Some(bank::entry(instrument).start)
             );
         }
         let kick = Design::Drum(Drum::KICK);

@@ -878,7 +878,7 @@ fn an_export_that_stops_without_a_result_is_reported() -> Result<(), Box<dyn Err
 
 /// What an export that works writes.
 fn write_data(out: &mut BufWriter<File>) -> Result<(), ExportError> {
-    Ok(out.write_all(b"data")?)
+    out.write_all(b"data").map_err(ExportError::Svg)
 }
 
 #[test]
@@ -893,7 +893,7 @@ fn an_export_job_says_what_it_wrote_or_why_it_could_not() -> Result<(), Box<dyn 
     assert_eq!(std::fs::read(&path)?, b"data");
     // An export that fails half way leaves the old file untouched, and no other file.
     let result = export_file(&path, span, |out| {
-        out.write_all(b"half")?;
+        out.write_all(b"half").map_err(ExportError::Svg)?;
         Err(ExportError::TooLong)
     });
     assert_eq!(

@@ -102,9 +102,7 @@ impl Snapshot {
             voices: model.rows.iter().map(TrackRow::voice).collect(),
             bpm: model.bpm,
             master: model.master,
-            strips: (0..model.rows.len())
-                .filter_map(|index| model.strip_settings(index))
-                .collect(),
+            strips: model.strips(),
         }
     }
 }

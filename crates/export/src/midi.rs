@@ -5,7 +5,7 @@ use midly::{
     Format, Header, MetaMessage, MidiMessage, Timing, Track as MidiTrack, TrackEvent,
     TrackEventKind,
 };
-use syzygy_engine::{Beats, Event, Pattern, Step, Tempo, lcm};
+use syzygy_engine::{Beats, Pattern, Step, Tempo, lcm};
 
 use crate::error::ExportError;
 
@@ -130,12 +130,12 @@ fn delta(from: u32, to: u32) -> Result<u28, ExportError> {
 
 /// The notes of one pattern track: every stroke with its note-off.
 ///
-/// `strokes` are the events of that track alone, and `key` is what it plays. Nothing lies after
-/// `end_tick`, the end of the span, so that the file is as long as the span: a
+/// `strokes` are the times and strengths of its strokes, and `key` is what it
+/// plays. Nothing lies after `end_tick`, the end of the span, so that the file is as long as the span: a
 /// note that would end later ends there, and a stroke that rounds to the end
 /// or past it is moved one tick before it.
 fn track_notes(
-    strokes: &[Event],
+    strokes: &[(Beats, Step)],
     key: u7,
     step_beats: Beats,
     ticks_per_beat: u16,
@@ -145,15 +145,15 @@ fn track_notes(
         .ok_or(ExportError::TooLong)?
         .max(1);
     let mut hits = Vec::new();
-    for event in strokes {
-        let tick = tick_at(event.time, ticks_per_beat).ok_or(ExportError::TooLong)?;
-        hits.push((tick.min(end_tick.saturating_sub(1)), event));
+    for (time, step) in strokes {
+        let tick = tick_at(*time, ticks_per_beat).ok_or(ExportError::TooLong)?;
+        hits.push((tick.min(end_tick.saturating_sub(1)), *step));
     }
     // Only when rounding is needed can two strokes share a tick; keep the first.
     hits.dedup_by_key(|(tick, _)| *tick);
 
     let mut notes = Vec::new();
-    for (index, (tick, event)) in hits.iter().enumerate() {
+    for (index, (tick, step)) in hits.iter().enumerate() {
         // A note ends after its length, but never after the next stroke starts
         // or the span ends.
         let next = hits.get(index + 1).map_or(u32::MAX, |(next, _)| *next);
@@ -161,7 +161,7 @@ fn track_notes(
         notes.push(Note {
             tick: *tick,
             key,
-            velocity: Some(u7::new(midi_velocity(event.step))),
+            velocity: Some(u7::new(midi_velocity(*step))),
         });
         notes.push(Note {
             tick: off,
@@ -222,26 +222,12 @@ pub fn write_midi(
 /// Counts one step at a time without keeping any, and stops at the first
 /// stroke over the limit, so it never needs more memory than a counter.
 fn has_more_strokes_than(pattern: &Pattern, span: Beats, limit: usize) -> bool {
-    let mut count = 0_usize;
-    for track in &pattern.tracks {
-        let mut index = Some(0_u64);
-        while let Some(i) = index {
-            let Some(time) = track.step_time(i) else {
-                break;
-            };
-            if time >= span {
-                break;
-            }
-            if track.cell.step_at(i).is_sounding() {
-                count = count.saturating_add(1);
-                if count > limit {
-                    return true;
-                }
-            }
-            index = i.checked_add(1);
-        }
-    }
-    false
+    pattern
+        .tracks
+        .iter()
+        .flat_map(|track| track.strokes(Beats::from_integer(0), span))
+        .nth(limit)
+        .is_some()
 }
 
 /// The length of the header chunk of a Standard MIDI File, in bytes.
@@ -269,9 +255,12 @@ fn write_midi_limited(
     // The header chunk: "MThd", its length (6), the format (1: parallel
     // tracks), the number of tracks and the ticks per beat.
     let tracks = u16::try_from(pattern.tracks.len() + 1).map_err(|_| ExportError::TooLong)?;
-    out.write_all(b"MThd\0\0\0\x06\0\x01")?;
-    out.write_all(&tracks.to_be_bytes())?;
-    out.write_all(&resolution.to_be_bytes())?;
+    out.write_all(b"MThd\0\0\0\x06\0\x01")
+        .map_err(ExportError::Midi)?;
+    out.write_all(&tracks.to_be_bytes())
+        .map_err(ExportError::Midi)?;
+    out.write_all(&resolution.to_be_bytes())
+        .map_err(ExportError::Midi)?;
 
     // Microseconds per quarter note, rounded. At 20 to 400 bpm it fits in 24 bits.
     let bpm = u32::from(tempo.bpm());
@@ -290,12 +279,7 @@ fn write_midi_limited(
     let events = with_deltas(&[], end_tick, conductor)?;
     write_track(&mut out, header, &events, &mut chunk)?;
     for track in &pattern.tracks {
-        // The strokes of this track alone: the same ones, in the same order,
-        // as in the events of the whole pattern.
-        let alone = Pattern {
-            tracks: vec![track.clone()],
-        };
-        let strokes = alone.events(Beats::from_integer(0), span);
+        let strokes: Vec<_> = track.strokes(Beats::from_integer(0), span).collect();
         let name = vec![TrackEvent {
             delta: u28::new(0),
             kind: TrackEventKind::Meta(MetaMessage::TrackName(track.part.name().as_bytes())),
@@ -319,9 +303,9 @@ fn write_track(
     scratch: &mut Vec<u8>,
 ) -> Result<(), ExportError> {
     scratch.clear();
-    midly::write_std(&header, [events], &mut *scratch)?;
-    out.write_all(scratch.get(HEADER_BYTES..).unwrap_or_default())?;
-    Ok(())
+    midly::write_std(&header, [events], &mut *scratch).map_err(ExportError::Midi)?;
+    out.write_all(scratch.get(HEADER_BYTES..).unwrap_or_default())
+        .map_err(ExportError::Midi)
 }
 
 #[cfg(test)]
@@ -399,10 +383,10 @@ mod tests {
                 delta: u28::new(0),
                 kind: TrackEventKind::Meta(MetaMessage::TrackName(track.part.name().as_bytes())),
             }];
-            let of_track: Vec<Event> = strokes
+            let of_track: Vec<_> = strokes
                 .iter()
                 .filter(|event| event.track == index)
-                .copied()
+                .map(|event| (event.time, event.step))
                 .collect();
             let notes = track_notes(
                 &of_track,

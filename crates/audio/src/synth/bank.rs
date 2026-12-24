@@ -150,31 +150,28 @@ pub(super) const PLAIN: Recipe<'static> = Recipe {
     drive: 1.5,
 };
 
-/// The built-in sounds of an instrument, in the order the app lists them.
-///
-/// There can be any number of them, but at least one. Saved patterns refer to
-/// a sound by its place in the list, so a new one goes at the end.
-pub(super) const fn sounds_of(instrument: Instrument) -> &'static [Builtin] {
-    match instrument {
-        Instrument::Kick => kick::SOUNDS,
-        Instrument::Snare => snare::SOUNDS,
-        Instrument::HiHat => hi_hat::SOUNDS,
-        Instrument::Ride => ride::SOUNDS,
-        Instrument::RideBell => ride_bell::SOUNDS,
-        Instrument::Cowbell => cowbell::SOUNDS,
-    }
+/// What the bank holds for one instrument.
+pub(super) struct Entry {
+    /// The built-in sounds, in the order the app lists them.
+    ///
+    /// There can be any number of them, but at least one. Saved patterns refer
+    /// to a sound by its place in the list, so a new one goes at the end.
+    pub sounds: &'static [Builtin],
+    /// What to start from when making an instrument like this one.
+    pub start: Design,
 }
 
-/// What to start from when making an instrument like this one.
-pub(super) const fn start_of(instrument: Instrument) -> Design {
-    match instrument {
-        Instrument::Kick => kick::START,
-        Instrument::Snare => snare::START,
-        Instrument::HiHat => hi_hat::START,
-        Instrument::Ride => ride::START,
-        Instrument::RideBell => ride_bell::START,
-        Instrument::Cowbell => cowbell::START,
-    }
+/// The entry of an instrument.
+pub(super) const fn entry(instrument: Instrument) -> Entry {
+    let (sounds, start) = match instrument {
+        Instrument::Kick => (kick::SOUNDS, kick::START),
+        Instrument::Snare => (snare::SOUNDS, snare::START),
+        Instrument::HiHat => (hi_hat::SOUNDS, hi_hat::START),
+        Instrument::Ride => (ride::SOUNDS, ride::START),
+        Instrument::RideBell => (ride_bell::SOUNDS, ride_bell::START),
+        Instrument::Cowbell => (cowbell::SOUNDS, cowbell::START),
+    };
+    Entry { sounds, start }
 }
 
 #[cfg(test)]

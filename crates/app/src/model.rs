@@ -127,6 +127,14 @@ impl Model {
         })
     }
 
+    /// The strip of every track, in track order: see [`strip_settings`](Self::strip_settings).
+    #[must_use]
+    pub fn strips(&self) -> Vec<StripSettings> {
+        (0..self.rows.len())
+            .filter_map(|index| self.strip_settings(index))
+            .collect()
+    }
+
     /// The model as a file holds it: a row whose notation text is invalid
     /// shows the last valid cell instead. Rows keep their ids.
     #[must_use]

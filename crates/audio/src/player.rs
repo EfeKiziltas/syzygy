@@ -9,9 +9,9 @@ use syzygy_engine::Tempo;
 use thiserror::Error;
 
 use crate::arrangement::Arrangement;
-use crate::limiter::limit;
-use crate::sequencer::{MAX_TRACKS, Sequencer};
-use crate::strip::{ChannelStrip, StripSettings};
+use crate::mixer::Mixer;
+use crate::sequencer::MAX_TRACKS;
+use crate::strip::StripSettings;
 
 /// How many commands can wait for the audio thread, a Stop aside.
 const COMMAND_CAPACITY: usize = 64;
@@ -168,10 +168,7 @@ impl Shared {
 
 /// Everything the audio callback owns. It is moved onto the audio thread.
 pub(crate) struct Callback {
-    sequencer: Sequencer,
-    /// Volume and tone control for the mono mix, after every track's own;
-    /// a true bypass while neutral.
-    master: ChannelStrip,
+    mixer: Mixer,
     commands: Consumer<Command>,
     retired: Producer<Arrangement>,
     /// A replaced arrangement that did not fit in `retired`. Keeping it here
@@ -200,11 +197,11 @@ impl Callback {
         // `playback` instant is when the first sample is played), so the
         // position minus the latency is what is heard right now.
         self.shared.position_bits.store(
-            self.sequencer.position_beats_f64().to_bits(),
+            self.mixer.sequencer().position_beats_f64().to_bits(),
             Ordering::Relaxed,
         );
         for (track, bits) in self.shared.track_position_bits.iter().enumerate() {
-            let position = self.sequencer.track_position_beats_f64(track);
+            let position = self.mixer.sequencer().track_position_beats_f64(track);
             bits.store(position.to_bits(), Ordering::Relaxed);
         }
         let frames = data.len() / self.channels;
@@ -217,17 +214,14 @@ impl Callback {
                 .scratch
                 .get_mut(..chunk.len() / self.channels)
                 .unwrap_or_default();
-            self.sequencer.render(mono);
-            // After the mix, before it is copied to every channel. The limiter
-            // comes last, so the master volume can bring a loud mix back first.
-            self.master.process(mono);
+            self.mixer.render(mono);
             for (frame, sample) in chunk.chunks_exact_mut(self.channels).zip(mono.iter()) {
-                frame.fill(limit(*sample));
+                frame.fill(*sample);
             }
         }
         self.shared
             .playing
-            .store(self.sequencer.is_playing(), Ordering::Relaxed);
+            .store(self.mixer.sequencer().is_playing(), Ordering::Relaxed);
     }
 
     fn handle_commands(&mut self) {
@@ -251,15 +245,15 @@ impl Callback {
     /// any, which must go back to the UI thread to be dropped there.
     fn apply(&mut self, command: Command) -> Option<Arrangement> {
         match command {
-            Command::Play => self.sequencer.play(),
-            Command::Stop => self.sequencer.stop(),
-            Command::SetTempo(tempo) => self.sequencer.set_tempo(tempo),
+            Command::Play => self.mixer.sequencer_mut().play(),
+            Command::Stop => self.mixer.sequencer_mut().stop(),
+            Command::SetTempo(tempo) => self.mixer.sequencer_mut().set_tempo(tempo),
             Command::SetTrackStrip(track, settings) => {
-                self.sequencer.set_track_strip(track, settings);
+                self.mixer.sequencer_mut().set_track_strip(track, settings);
             }
-            Command::SetMaster(settings) => self.master.set(settings),
+            Command::SetMaster(settings) => self.mixer.set_master(settings),
             Command::SetArrangement(arrangement) => {
-                return Some(self.sequencer.set_arrangement(arrangement));
+                return Some(self.mixer.sequencer_mut().set_arrangement(arrangement));
             }
         }
         None
@@ -475,8 +469,7 @@ pub(crate) fn connect(
     let (retired_tx, retired_rx) = RingBuffer::new(RETIRED_CAPACITY);
     let shared = Arc::new(Shared::new(notifier));
     let callback = Callback {
-        sequencer: Sequencer::new(sample_rate, tempo),
-        master: ChannelStrip::new(sample_rate),
+        mixer: Mixer::new(sample_rate, tempo),
         commands: command_rx,
         retired: retired_tx,
         spare: None,

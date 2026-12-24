@@ -51,37 +51,20 @@ impl Pattern {
 
     /// Every sounding step with `from <= time < to`, sorted by time, then by track.
     ///
-    /// Rests are skipped. A `from` or `to` whose denominator is zero (only
-    /// [`Ratio::new_raw`] can build one) is not a time, and gives no events. If a step time cannot be computed because of
-    /// overflow, that track's output simply ends there. This allocates, so it
-    /// is meant for export, tests and the UI, not for the audio thread.
+    /// Each track gives its [strokes](Track::strokes). This allocates, so it is
+    /// meant for export, tests and the UI, not for the audio thread.
     #[must_use]
     pub fn events(&self, from: Beats, to: Beats) -> Vec<Event> {
-        let mut events = Vec::new();
-        // Comparing a malformed fraction would divide by zero.
-        if *from.denom() == 0 || *to.denom() == 0 {
-            return events;
-        }
-        for (track_index, track) in self.tracks.iter().enumerate() {
-            let mut index = track.first_step_at_or_after(from);
-            while let Some(i) = index {
-                let Some(time) = track.step_time(i) else {
-                    break;
-                };
-                if time >= to {
-                    break;
-                }
-                let step = track.cell.step_at(i);
-                if step.is_sounding() {
-                    events.push(Event {
-                        time,
-                        track: track_index,
-                        step,
-                    });
-                }
-                index = i.checked_add(1);
-            }
-        }
+        let mut events: Vec<Event> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .flat_map(|(track, played)| {
+                played
+                    .strokes(from, to)
+                    .map(move |(time, step)| Event { time, track, step })
+            })
+            .collect();
         events.sort_by_key(|event| (event.time, event.track));
         events
     }

@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use num_traits::{CheckedAdd, CheckedDiv};
+use num_traits::CheckedAdd;
 use thiserror::Error;
 
 use crate::part::Part;
@@ -181,13 +181,10 @@ fn step_counts(pattern: &Pattern, cycle: Beats) -> Result<Vec<u64>, OverviewErro
     let mut total = 0_u64;
     let mut counts = Vec::with_capacity(pattern.tracks.len());
     for track in &pattern.tracks {
-        let own = track.cycle().ok_or(OverviewError::TooLong)?;
-        // The cycle is a whole number of passes through every track's cell.
-        let passes = cycle.checked_div(&own).ok_or(OverviewError::TooLong)?;
-        let length = u64::try_from(track.cell.len().get()).unwrap_or(u64::MAX);
-        let count = passes
-            .to_integer()
-            .checked_mul(length)
+        // The cycle ends where a step of every track starts, so this is how many
+        // steps start before its end.
+        let count = track
+            .first_step_at_or_after(cycle)
             .ok_or(OverviewError::TooLong)?;
         total = total.checked_add(count).ok_or(OverviewError::TooLong)?;
         if total > MAX_OVERVIEW_STEPS {

@@ -2,7 +2,7 @@ use std::io::{Cursor, Seek, Write};
 
 use hound::{SampleFormat, WavSpec, WavWriter};
 use num_traits::ToPrimitive;
-use syzygy_audio::{Arrangement, ChannelStrip, MAX_SOUND_SECONDS, Sequencer, StripSettings, limit};
+use syzygy_audio::{Arrangement, MAX_SOUND_SECONDS, Mixer, StripSettings};
 use syzygy_engine::{Beats, Tempo, frame_at};
 
 use crate::error::ExportError;
@@ -29,8 +29,7 @@ fn to_pcm(sample: f32) -> i16 {
 
 /// Renders `frames` frames in fixed-size chunks and appends them to the WAV writer.
 fn render_into<W: Write + Seek>(
-    sequencer: &mut Sequencer,
-    master: &mut ChannelStrip,
+    mixer: &mut Mixer,
     writer: &mut WavWriter<W>,
     frames: u64,
 ) -> Result<(), ExportError> {
@@ -40,12 +39,9 @@ fn render_into<W: Write + Seek>(
         let wanted = usize::try_from(remaining).map_or(CHUNK_FRAMES, |n| n.min(CHUNK_FRAMES));
         // `wanted` is at most the buffer length, so the slice is never the empty fallback.
         let chunk = buffer.get_mut(..wanted).unwrap_or_default();
-        sequencer.render(chunk);
-        // The same places and the same order as the live player, so the file
-        // matches what is heard: the master strip, then the limiter.
-        master.process(chunk);
+        mixer.render(chunk);
         for sample in chunk.iter() {
-            writer.write_sample(to_pcm(limit(*sample)))?;
+            writer.write_sample(to_pcm(*sample))?;
         }
         remaining = remaining.saturating_sub(u64::try_from(wanted).unwrap_or(u64::MAX));
     }
@@ -58,7 +54,6 @@ fn tail_frames(arrangement: &Arrangement, sample_rate: u32) -> u64 {
     let rate = u64::from(sample_rate);
     let longest = arrangement
         .sounds()
-        .iter()
         .map(|sounds| u64::try_from(sounds.frames()).unwrap_or(u64::MAX))
         .max()
         .unwrap_or(0);
@@ -96,7 +91,7 @@ pub fn wav_bytes(
 /// by the caller (a buffered writer is a good choice), which is also where a
 /// failure to write the last bytes shows up.
 ///
-/// The audio comes from the same [`Sequencer`] that plays the pattern live,
+/// The audio comes from the same [`Mixer`] that plays the pattern live,
 /// with the sounds the arrangement holds for each track. Those sounds must
 /// already be at `sample_rate`. After the span, scheduling stops and the tail
 /// is rendered so the last hits ring out: as long as the longest sound of the
@@ -104,7 +99,7 @@ pub fn wav_bytes(
 /// track come from the arrangement; the `master` strip then shapes the whole
 /// mix, tail included, as in live playback. All of them take effect from the
 /// first sample, with no fade-in, and [`StripSettings::NEUTRAL`] leaves the
-/// audio exactly as it was. The last step is the limiter ([`limit`]), as in
+/// audio exactly as it was. The last step is the limiter, as in
 /// live playback: a mix that passes full scale is bent to fit rather than
 /// clipped, and a quieter one is left alone. The file therefore has
 /// `frame_at(span, tempo, sample_rate) + tail_frames(arrangement, sample_rate)` samples.
@@ -136,11 +131,10 @@ pub fn write_wav<W: Write + Seek>(
         return Err(ExportError::TooLong);
     }
 
-    let mut sequencer = Sequencer::new(sample_rate, tempo);
-    let _ = sequencer.set_arrangement(arrangement.clone());
-    sequencer.play();
-    let mut master_strip = ChannelStrip::new(sample_rate);
-    master_strip.snap(master);
+    let mut mixer = Mixer::new(sample_rate, tempo);
+    let _ = mixer.sequencer_mut().set_arrangement(arrangement.clone());
+    mixer.sequencer_mut().play();
+    mixer.snap_master(master);
 
     let spec = WavSpec {
         channels: 1,
@@ -149,9 +143,9 @@ pub fn write_wav<W: Write + Seek>(
         sample_format: SampleFormat::Int,
     };
     let mut writer = WavWriter::new(out, spec)?;
-    render_into(&mut sequencer, &mut master_strip, &mut writer, span_frames)?;
-    sequencer.stop();
-    render_into(&mut sequencer, &mut master_strip, &mut writer, tail_frames)?;
+    render_into(&mut mixer, &mut writer, span_frames)?;
+    mixer.sequencer_mut().stop();
+    render_into(&mut mixer, &mut writer, tail_frames)?;
     writer.finalize()?;
     Ok(())
 }
@@ -162,7 +156,7 @@ mod tests {
     use hound::WavReader;
     use std::error::Error;
     use std::sync::Arc;
-    use syzygy_audio::{EqSettings, Sound, SoundSet, builtin_sound};
+    use syzygy_audio::{EqSettings, Sequencer, Sound, SoundSet, builtin_sound, limit};
     use syzygy_engine::{Instrument, Pattern, StepDuration, Track};
 
     type TestResult = Result<(), Box<dyn Error>>;

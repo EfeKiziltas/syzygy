@@ -293,13 +293,13 @@ impl Sequencer {
         let master = self.clock;
         let tracks = self.arrangement.pattern().tracks.iter();
         for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
-            let (clock, step) = match self.arrangement.own_tempo(index) {
-                Some((own, converted_for)) => (
+            let (clock, step) = match self.arrangement.own_timing(index) {
+                Some((own, step)) => (
                     Clock {
                         tempo: own,
                         ..master
                     },
-                    track.step.at_tempo(converted_for, own),
+                    step,
                 ),
                 None => (master, Some(track.step)),
             };
@@ -324,7 +324,7 @@ impl Sequencer {
         let (master, now) = (self.clock, self.elapsed);
         let tracks = self.arrangement.pattern().tracks.iter();
         for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
-            if self.arrangement.own_tempo(index).is_none() {
+            if self.arrangement.own_timing(index).is_none() {
                 replace_lane(lane, Some(track.step), master, now, true);
             }
         }
@@ -357,7 +357,7 @@ impl Sequencer {
         self.rebase();
         let old = mem::replace(&mut self.arrangement, arrangement);
         let sources = sources(&old, &self.arrangement);
-        self.carry_strips(&old, &sources);
+        self.carry_strips(&sources);
         self.carry_voices(&old, &sources);
         if self.playing {
             self.place_lanes(&old, &sources);
@@ -366,24 +366,18 @@ impl Sequencer {
     }
 
     /// Gives each track of the new arrangement the strip of the track it was.
-    fn carry_strips(&mut self, old: &Arrangement, sources: &Sources) {
+    fn carry_strips(&mut self, sources: &Sources) {
         let before = self.strips.clone();
-        let known = old.pattern().tracks.len();
-        let tracks = self.arrangement.pattern().tracks.len();
-        let rate = self.clock.sample_rate;
         for (index, strip) in self.strips.iter_mut().enumerate() {
             let settings = self.arrangement.strip(index);
             let source = sources.get(index).copied().flatten();
-            if let Some(previous) = source.and_then(|before_index| before.get(before_index)) {
+            if let Some(previous) = source.and_then(|slot| before.get(slot)) {
                 strip.clone_from(previous);
                 strip.set(settings);
-            } else if index < tracks {
-                // A new track starts clean, at its volume, with no slide.
-                *strip = ChannelStrip::new(rate);
-                strip.snap(settings);
-            } else if index < known {
-                strip.set(settings);
             } else {
+                // A new track starts clean, at its volume, with no slide. So
+                // does a slot without a track, whose settings are neutral.
+                *strip = ChannelStrip::new(self.clock.sample_rate);
                 strip.snap(settings);
             }
         }
@@ -553,20 +547,19 @@ impl Sequencer {
                 .copied()
                 .unwrap_or_else(|| Lane::idle(master));
             // Whether the track had its own tempo, if it was there.
-            let was_own = source.map(|slot| old.own_tempo(slot).is_some());
-            match self.arrangement.own_tempo(index) {
+            let was_own = source.map(|slot| old.own_timing(slot).is_some());
+            match self.arrangement.own_timing(index) {
                 None => {
                     // Rejoins the master beat; a stroke is carried over only
                     // from a lane that already used master beats.
                     replace_lane(lane, Some(track.step), master, now, was_own == Some(false));
                 }
-                Some((own, converted_for)) => {
+                Some((own, step)) => {
                     let position = if was_own == Some(true) {
                         lane.clock.position_after(now.saturating_sub(lane.base))
                     } else {
                         Some(master.anchor)
                     };
-                    let step = track.step.at_tempo(converted_for, own);
                     if let Some(anchor) = position {
                         let clock = Clock {
                             anchor,

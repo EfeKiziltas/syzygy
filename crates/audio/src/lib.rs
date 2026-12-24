@@ -21,7 +21,9 @@
 //!   master output. A neutral strip leaves the sound bit-for-bit untouched.
 //! - [`limit`] closes the chain: it fits the final mix into full scale, for
 //!   playback and for export alike, and leaves every quieter sample alone.
-//! - [`Player`] connects a sequencer to the default output device and lets the
+//! - A [`Mixer`] is the whole chain: sequencer, master strip, limiter. Playback
+//!   and export both take their samples from one.
+//! - [`Player`] connects a mixer to the default output device and lets the
 //!   UI control it through a lock-free queue. The few lines that touch the
 //!   device itself are in one small file, so everything else is tested
 //!   without a sound card.
@@ -31,6 +33,7 @@ mod decode;
 mod device;
 mod eq;
 mod limiter;
+mod mixer;
 mod player;
 mod sequencer;
 mod sound;
@@ -41,11 +44,12 @@ pub use arrangement::{Arrangement, ArrangementError, MIN_STEP, TrackId};
 pub use decode::{MAX_SOUND_SECONDS, MAX_SOURCE_SAMPLE_RATE, SoundError, decode_wav};
 pub use eq::{EqSettings, Equalizer, MAX_GAIN_DB};
 pub use limiter::{LIMITER_THRESHOLD, limit};
+pub use mixer::Mixer;
 pub use player::{AudioError, Notifier, Player};
 pub use sequencer::{MAX_TRACKS, Sequencer};
 pub use sound::{Sound, SoundSet};
 pub use strip::{ChannelStrip, StripSettings};
 pub use synth::{
-    Bell, Cymbal, Design, DesignError, Drum, Knob, Unit, builtin_designs, builtin_name,
-    builtin_names, builtin_sound, design_like, gain, last_builtin,
+    Bell, Cymbal, Design, DesignError, Drum, Knob, Unit, builtin_name, builtin_names,
+    builtin_sound, design_like, gain, last_builtin,
 };

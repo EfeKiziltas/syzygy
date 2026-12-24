@@ -254,11 +254,7 @@ pub(super) fn arrange(
     let tracks: Vec<_> = layout.pattern.tracks.into_iter().zip(sounds).collect();
     let built = Arrangement::from_tracks(tracks).map(|arrangement| {
         let arrangement = arrangement
-            .with_strips(
-                (0..model.rows.len())
-                    .filter_map(|index| model.strip_settings(index))
-                    .collect(),
-            )
+            .with_strips(model.strips())
             .with_track_ids(layout.ids);
         // Tells the audio which tracks keep their own tempo, so a change of
         // the master tempo does not move them (the pattern holds their steps
