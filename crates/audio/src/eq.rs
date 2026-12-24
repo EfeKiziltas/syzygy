@@ -553,6 +553,29 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_that_changes_all_the_time_does_not_click() {
+        let largest_step = |samples: &[f32]| {
+            let after = samples.iter().skip(1);
+            let steps = samples.iter().zip(after).map(|(a, b)| (b - a).abs());
+            steps.fold(0.0, f32::max)
+        };
+        let input = sine(50.0, 0.1, 9_600, RATE);
+        let mut loudest = Equalizer::new(RATE);
+        loudest.snap(EqSettings::new(12.0, 0.0, 0.0));
+        let mut own = input.clone();
+        loudest.process(&mut own);
+        // As a slider that is moved does it: again long before the blend is over.
+        let mut eq = Equalizer::new(RATE);
+        let mut moved = input;
+        for (buffer, bass) in moved.chunks_mut(128).zip([0.0, 12.0, 4.0].iter().cycle()) {
+            eq.set(EqSettings::new(*bass, 0.0, 0.0));
+            eq.process(buffer);
+        }
+        let (moved, own) = (largest_step(&moved), largest_step(&own));
+        assert!(moved <= 2.0 * own, "{moved}, not {own}");
+    }
+
+    #[test]
     fn a_memory_that_is_not_finite_is_forgotten() {
         let mut filter = Biquad::design(Shape::LowShelf, f64::from(RATE), 100.0, 0.7, 6.0);
         filter.z2 = f32::INFINITY;
