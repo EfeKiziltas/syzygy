@@ -338,6 +338,22 @@ mod tests {
     }
 
     #[test]
+    fn only_the_very_instrument_is_forgotten_and_not_one_of_its_name() -> Result<(), Box<dyn Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
+        let mine = named("Shaker")?;
+        shelf.keep(Arc::clone(&mine))?;
+        let other = MadeInstrument {
+            tint: Tint::Brown,
+            ..(*mine).clone()
+        };
+        assert!(shelf.forget(&other).is_ok());
+        assert_eq!(shelf.own(), [mine]);
+        Ok(())
+    }
+
+    #[test]
     fn what_another_window_changed_is_not_taken_away_or_replaced() -> Result<(), Box<dyn Error>> {
         let folder = tempfile::tempdir()?;
         let file = folder.path().join("instruments.json");

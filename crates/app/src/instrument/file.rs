@@ -320,6 +320,10 @@ mod tests {
                 sounds(&[r#"{ "name": " ", "kind": "bell" }"#]),
                 "a name is needed",
             ),
+            (
+                sounds(&[r#"{ "name": "Dry", "kind": "bell", "reversed": true }"#]),
+                "unknown field `reversed`",
+            ),
             (sounds(&[]), "an instrument needs a sound"),
             (
                 sounds(&[bell, bell]),

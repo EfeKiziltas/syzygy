@@ -331,9 +331,9 @@ impl SoundLibrary {
 
     /// Drops every cached file, failure and made sound that no row uses any more.
     ///
-    /// Without this the cache only grew: each WAV is up to 10 seconds of
+    /// Without this the cache would only grow: each WAV is up to 10 seconds of
     /// audio (about 2 MB), and opening pattern files that name different
-    /// sounds, or picking many files, kept every one of them for the whole
+    /// sounds, or picking many files, would keep every one of them for the whole
     /// session.
     ///
     /// Every sound of an instrument in the pattern counts as used, so that going
@@ -959,6 +959,19 @@ mod tests {
         // The one that stands in for the file is that of its own knobs.
         assert_eq!(Some(&library.stand_in(&row, 8_000)), first.first());
         assert_eq!(library.failure_of(&row, 8_000), None);
+        Ok(())
+    }
+
+    #[test]
+    fn what_stands_in_for_the_file_of_a_sound_is_made_once() -> TestResult {
+        let mut made = crate::fixtures::shaker()?;
+        made.sounds.get_mut(0).file = Some(PathBuf::from("/nothing.wav"));
+        let mut row = row_with(SoundChoice::Builtin(0))?;
+        row.set_instrument(Arc::new(made));
+        let mut library = SoundLibrary::new();
+        library.stand_in(&row, 8_000);
+        library.retain_used(std::slice::from_ref(&row));
+        assert_eq!(library.made.len(), 1);
         Ok(())
     }
 

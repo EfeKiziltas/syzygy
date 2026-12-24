@@ -19,8 +19,8 @@ use std::time::Duration;
 use eframe::egui::{self, ComboBox, Id, Key, RichText};
 use syzygy::files::write_atomically;
 use syzygy::instrument::shelf::{list_from_json, list_to_json, put};
-use syzygy::instrument::{MadeInstrument, MadeSound, Name, OwnSound, SoundList, Tint, Voice};
-use syzygy::maker::{SoundEdit, instrument_maker};
+use syzygy::instrument::{MadeInstrument, MadeSound, Name, OwnSound, Tint, Voice};
+use syzygy::maker::instrument_maker;
 use syzygy::model::{Model, StepChoice, TrackRow};
 use syzygy::theme;
 use syzygy_audio::{Arrangement, Design, Player, builtin_names};
@@ -66,18 +66,6 @@ fn code(name: &Name, mut design: Design) -> String {
     }
     code.push_str("    }),\n),\n");
     code
-}
-
-/// Does what the panel asked of the sounds, and returns the chosen place.
-fn edit_sounds(sounds: &mut SoundList, chosen: usize, edit: SoundEdit) -> usize {
-    match edit {
-        SoundEdit::Choose(place) => place,
-        SoundEdit::Add => sounds.add_like(chosen).unwrap_or(chosen),
-        SoundEdit::Remove(place) => {
-            sounds.remove(place);
-            chosen.min(sounds.last())
-        }
-    }
 }
 
 /// Adds `made` to the list in the file at `path`, in the place of one with the same name.
@@ -275,7 +263,7 @@ impl eframe::App for Lab {
                     self.made = made;
                 }
                 if let Some(edit) = panel.sound {
-                    self.chosen = edit_sounds(&mut self.made.sounds, self.chosen, edit);
+                    self.chosen = edit.apply(&mut self.made.sounds, self.chosen);
                 }
                 ui.separator();
                 self.finished(ui);
@@ -294,6 +282,8 @@ impl eframe::App for Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use syzygy::instrument::SoundList;
+    use syzygy::maker::SoundEdit;
 
     fn made(name: &str, design: Design) -> Result<Arc<MadeInstrument>, Box<dyn Error>> {
         Ok(Arc::new(MadeInstrument {
@@ -330,9 +320,9 @@ mod tests {
     #[test]
     fn sounds_are_added_chosen_and_removed() {
         let mut sounds = SoundList::from(MadeSound::like(Instrument::Ride, 0));
-        assert_eq!(edit_sounds(&mut sounds, 0, SoundEdit::Add), 1);
-        assert_eq!(edit_sounds(&mut sounds, 1, SoundEdit::Choose(0)), 0);
-        assert_eq!(edit_sounds(&mut sounds, 1, SoundEdit::Remove(1)), 0);
+        assert_eq!(SoundEdit::Add.apply(&mut sounds, 0), 1);
+        assert_eq!(SoundEdit::Choose(0).apply(&mut sounds, 1), 0);
+        assert_eq!(SoundEdit::Remove(1).apply(&mut sounds, 1), 0);
         assert_eq!(sounds.count(), 1);
     }
 

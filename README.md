@@ -180,8 +180,9 @@ to reach the lower tracks and the overview.
   takes it back.
   - An instrument has up to 16 named sounds, such as "Deep" and "Punchy". "Add a
     sound" copies the chosen one, ready to be changed and renamed. Click a sound
-    to hear and change it: it is the sound of that track. Each track that plays
-    the instrument has its own choice, also in its list of sounds.
+    to change it, and to hear it while the groove plays: it is the sound of that
+    track. Each track that plays the instrument has its own choice, also in its
+    list of sounds.
     "Remove this sound" takes one away; there is always at least one.
   - "Load WAV…" on such a track adds the file as a sound, named after it. "Use
     the knobs instead" takes the file off that sound again.
@@ -395,9 +396,9 @@ Production code is held at 100% line and function coverage, checked in CI.
 CI also builds the docs, and a link in a comment that leads nowhere fails it.
 CI and the release workflow run on Linux, where a machine is free within
 seconds. Nothing there runs on a Mac. The tests are the same on every
-platform, the audio test that compares bit for bit included. The release
-workflow lints the macOS code for the menu and the available screen space.
-Try both by opening the app on a Mac.
+platform, the audio test that compares bit for bit included. The macOS code
+for the menu and the available screen space is linted there, but not run: try
+both by opening the app on a Mac.
 [COVERAGE.md](COVERAGE.md) has the command and the few files left out because
 they need a real audio device, window, file dialog or menu bar.
 [CONTRIBUTING.md](CONTRIBUTING.md) shows how to make a sound or an instrument by

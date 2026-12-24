@@ -118,8 +118,8 @@ fn a_custom_wav_replaces_the_builtin_sound_of_its_track() -> Result<(), Box<dyn 
     Ok(())
 }
 
-/// The cache used to keep every WAV ever used (about 2 MB each) until the
-/// program ended; now a sound nobody uses is let go at the next rebuild.
+/// A WAV takes about 2 MB, so a sound that nobody uses is let go at the next
+/// rebuild and not kept until the program ends.
 #[test]
 fn sounds_that_no_track_uses_any_more_are_dropped_from_the_cache() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;

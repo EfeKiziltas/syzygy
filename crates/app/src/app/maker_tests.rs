@@ -315,6 +315,10 @@ fn two_instruments_do_not_become_one_while_a_name_is_typed() -> TestResult {
         harness.key_press(egui::Key::Backspace);
         harness.run();
     }
+    // What is left is the name of the other one, which is said and does not count.
+    let refused = "another instrument of this pattern is called Egg";
+    assert!(harness.query_by_label_contains(refused).is_some());
+    assert_eq!(row(&harness, 1)?.instrument.name(), "Egg 2");
     harness
         .get_by_label("Track 2 instrument name")
         .type_text(" B");
@@ -373,7 +377,8 @@ fn making_and_changing_are_in_sight_however_many_instruments_there_are() -> Test
     let list = harness.get_by_label("Kick").rect();
     for entry in ["Change Shaker…", "Make an instrument…"] {
         let place = harness.get_by_label(entry).rect();
-        assert!(place.bottom() < list.top() + 300.0, "{entry} {place}");
+        // The list is that high before it scrolls.
+        assert!(place.bottom() < list.top() + 420.0, "{entry} {place}");
     }
     click(&mut harness, "Change Shaker…");
     assert!(harness.query_by_label("Track 1 instrument name").is_some());
@@ -453,20 +458,29 @@ fn two_instruments_of_one_name_can_be_told_apart_and_chosen() -> TestResult {
     let colours: Vec<_> = [&theirs, &mine]
         .map(|made| instrument_accent(made.tint, egui::Theme::Dark))
         .into();
-    let menu = harness.get_by_label("Make an instrument…").rect().bottom();
-    let in_menu = |node: &Node<'_>| node.rect().top() > menu;
-    let entries: Vec<_> = harness.get_all_by_label("Shaker").filter(in_menu).collect();
-    assert_eq!(entries.len(), 2);
-    for (entry, colour) in entries.iter().map(Node::rect).zip(colours) {
+    let in_menu = |harness: &Harness<'static, DrumApp>, place: usize| {
+        let menu = harness.get_by_label("Make an instrument…").rect().bottom();
+        let entries = harness.get_all_by_label("Shaker");
+        let mut entries = entries.filter(|node: &Node<'_>| node.rect().top() > menu);
+        entries.nth(place).map(|node| {
+            // The list may be longer than its window.
+            node.scroll_to_me();
+            node.rect()
+        })
+    };
+    for (place, colour) in colours.into_iter().enumerate() {
+        in_menu(&harness, place).ok_or("no entry")?;
+        harness.run();
+        let entry = in_menu(&harness, place).ok_or("no entry")?;
         let has_dot = harness.output().shapes.iter().any(|clipped| {
             matches!(&clipped.shape, egui::Shape::Circle(circle)
                 if circle.fill == colour && entry.contains(circle.center))
         });
         assert!(has_dot, "{entry}");
     }
-    // The list has to be scrolled to it, which a click by a screen reader does not need.
-    entries.last().ok_or("no entry")?.click_accesskit();
-    drop(entries);
+    assert_eq!(in_menu(&harness, 2), None);
+    let mine_in_list = harness.get_all_by_label("Shaker").last();
+    mine_in_list.ok_or("no entry")?.click_accesskit();
     harness.run();
     assert_eq!(row(&harness, 1)?.instrument.made(), Some(&mine));
     assert_eq!(row(&harness, 0)?.instrument.made(), Some(&theirs));
@@ -507,7 +521,9 @@ fn an_instrument_that_equals_another_for_a_moment_stays_its_own() -> TestResult 
         row_mut(&mut model, index)?.set_instrument(Arc::new(made));
     }
     let edit = |model: &mut Model, row: usize, tint: Tint| -> TestResult {
-        model.edit_instrument(row, MadeInstrument { tint, ..shaker()? });
+        let before = model.made_of(row).ok_or("not made")?;
+        let now = MadeInstrument { tint, ..shaker()? };
+        model.edit_instrument(row, &before, &now);
         Ok(())
     };
     edit(&mut model, 0, Tint::Brown)?;
@@ -540,7 +556,7 @@ fn tracks_that_shared_an_instrument_share_it_after_the_file_is_opened() -> TestR
         tint: Tint::Brown,
         ..shaker()?
     };
-    opened.edit_instrument(2, brown.clone());
+    opened.edit_instrument(2, &shaker()?, &brown);
     for index in [0, 2] {
         let made = opened.rows.get(index).and_then(|row| row.instrument.made());
         assert_eq!(made.map(Arc::as_ref), Some(&brown));
@@ -700,13 +716,45 @@ fn what_stands_in_for_a_file_is_sent_when_it_changes() -> TestResult {
     let (mut app, output, _) = with_sound_for(model);
     app.send_changes();
     // Another design behind the same file.
+    let before = made.clone();
     made.sounds.get_mut(1).design = syzygy_audio::Design::Drum(syzygy_audio::Drum::TOM);
-    app.model.edit_instrument(0, made.clone());
+    app.model.edit_instrument(0, &before, &made);
     output.borrow_mut().calls.clear();
     app.send_changes();
     let calls = output.borrow().calls.clone();
     let last = calls.iter().rev().find_map(fake::Call::arrangement);
     let sound = made.sounds.get(1).design.sounds(44_100);
     assert_eq!(last.ok_or("nothing was sent")?.sound(0), Some(&sound));
+    Ok(())
+}
+
+#[test]
+fn a_new_name_is_free_in_the_pattern_and_in_the_list_of_the_user() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
+    for name in ["Shaker", "My Ride bell"] {
+        shelf.keep(Arc::new(MadeInstrument {
+            name: Name::new(name)?,
+            ..shaker()?
+        }))?;
+    }
+    let mut model = four_tracks();
+    for (index, name) in [(0, "Shaker"), (1, "Shaker 2")] {
+        row_mut(&mut model, index)?.set_instrument(Arc::new(MadeInstrument {
+            name: Name::new(name)?,
+            tint: Tint::Brown,
+            ..shaker()?
+        }));
+    }
+    let mut harness = shown(app_in(folder.path(), model));
+    choose(&mut harness, 1, "Change Shaker…");
+    harness.get_by_label("Track 1 add as shaker 3");
+
+    // A new track plays the first instrument of the kit that no other one has.
+    let ctx = harness.ctx.clone();
+    let mut app = app_in(folder.path(), four_tracks());
+    app.perform(MenuAction::NewInstrument, &ctx, Instant::now());
+    let added = app.model.rows.last().ok_or("no track")?;
+    assert_eq!(added.instrument.name(), "My Ride bell 2");
     Ok(())
 }

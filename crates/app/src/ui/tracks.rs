@@ -21,11 +21,11 @@ use super::steps::step_grid;
 use super::strip::{StripPart, channel_strip};
 use super::{Section, control_name, glass_card, track_name};
 use crate::reorder::{self, Extent};
-use syzygy::instrument::MadeInstrument;
 use syzygy::instrument::shelf::Shelf;
+use syzygy::instrument::{MadeInstrument, Name};
 use syzygy::model::{Model, OverviewCache, Position, SoundChoice, TrackRow, playhead_step};
 use syzygy::theme;
-use syzygy::widgets::{instrument_dot, scroll_to_focus};
+use syzygy::widgets::{by_key, instrument_dot, scroll_to_focus};
 
 /// The width a track row keeps free at its right edge for its tools: the
 /// volume slider, the Mute, Solo, equalizer and remove buttons, and the four
@@ -57,8 +57,13 @@ pub(super) enum RowEdit {
     SetOwnBpm(Option<Tempo>),
     /// The track is to get an instrument of its own to change.
     MakeInstrument,
-    /// The instrument that somebody made is like this now.
-    EditInstrument(MadeInstrument),
+    /// The instrument that somebody made was changed.
+    EditInstrument {
+        /// What it was when this frame began.
+        before: Arc<MadeInstrument>,
+        /// What it is now.
+        now: MadeInstrument,
+    },
     /// One more sound for that instrument.
     AddSound,
     /// The sound at this place is to go from that instrument.
@@ -72,9 +77,15 @@ pub(super) enum RowEdit {
 }
 
 impl RowEdit {
-    /// Whether other tracks have another place afterwards.
-    fn moves_tracks(&self) -> bool {
-        matches!(self, Self::Remove | Self::MoveTo(_))
+    /// When it is made among the edits of one frame, the lowest first. All of
+    /// them go by the places on screen: a change of an instrument needs those of
+    /// its sounds, and every edit needs those of the tracks.
+    fn turn(&self) -> u8 {
+        match self {
+            Self::EditInstrument { .. } => 0,
+            Self::Remove | Self::MoveTo(_) => 2,
+            _ => 1,
+        }
     }
 }
 
@@ -99,10 +110,10 @@ struct RowOutput {
 pub enum Request {
     /// Load a WAV file for the track in this place.
     LoadSound(usize),
-    /// Keep this instrument with the user's own.
-    Keep(Arc<MadeInstrument>),
-    /// Keep the instrument of the track with this index under this new name.
-    KeepAs(usize, MadeInstrument),
+    /// Keep the instrument of the track in this place with the user's own.
+    Keep(usize),
+    /// Keep the instrument of the track in this place under this new name.
+    KeepAs(usize, Name),
     /// Take this one off the user's own.
     Forget(Arc<MadeInstrument>),
 }
@@ -157,12 +168,11 @@ pub fn track_list(
                     let dropped = drag.filter(|drag| drag.dropped);
                     edits.extend(dropped.map(|drag| (drag.from, RowEdit::MoveTo(drag.to))));
                     // There can be several: a click on one control ends the typing
-                    // in another. One that moves the places of the tracks comes
-                    // last, as the others go by the places on screen.
-                    edits.sort_by_key(|(_, edit)| edit.moves_tracks());
-                    let clicked = ui.input(|input| input.pointer.any_click());
+                    // in another, maybe of another track with the same instrument.
+                    edits.sort_by_key(|(_, edit)| edit.turn());
+                    let by_key = by_key(ui);
                     for (index, edit) in edits {
-                        let removed_by_key = matches!(edit, RowEdit::Remove) && !clicked;
+                        let removed_by_key = matches!(edit, RowEdit::Remove) && by_key;
                         apply(model, shelf, index, edit);
                         if removed_by_key {
                             focus_track(ui.ctx(), model, index);
@@ -204,7 +214,7 @@ fn focus_track(ctx: &egui::Context, model: &Model, place: usize) {
 fn apply(model: &mut Model, shelf: &Shelf, row: usize, edit: RowEdit) {
     match edit {
         RowEdit::MakeInstrument => model.make_instrument(row, &|name| shelf.has(name)),
-        RowEdit::EditInstrument(made) => model.edit_instrument(row, made),
+        RowEdit::EditInstrument { before, now } => model.edit_instrument(row, &before, &now),
         RowEdit::AddSound => model.add_sound(row),
         RowEdit::RemoveSound(place) => model.remove_sound(row, place),
         RowEdit::CycleStep(step) => model.cycle_step(row, step),

@@ -1,13 +1,14 @@
 //! Undo and redo for the pattern.
 //!
-//! The history keeps whole copies of the [`Model`]. A copy is small (a few
-//! kilobytes) and it carries every row's [`RowId`](crate::model::RowId), so a
+//! The history keeps whole copies of the [`Model`]. A copy is small (some
+//! kilobytes, as made sounds and files are shared) and it carries every row's [`RowId`](crate::model::RowId), so a
 //! row that comes back keeps the name the window and the audio know it by.
 //!
 //! One step is one gesture of the user: a click, or a drag or a stretch of
-//! typing or of moving a slider with the keys, from start to end. The window tells [`History::observe`] after every
-//! frame what the user is doing, and changes made during one gesture are
-//! folded into the step that the gesture opened.
+//! typing or of moving a slider with the keys, from start to end. The window
+//! tells [`History::observe`] after every frame what the user is doing, and
+//! changes made during one gesture are folded into the step that the gesture
+//! opened.
 
 use std::collections::VecDeque;
 use std::mem;
@@ -61,6 +62,8 @@ pub struct History {
     undo: VecDeque<Model>,
     /// The pattern after each undone step, the most recently undone last.
     redo: Vec<Model>,
+    /// What could be redone before the latest step, for when that step comes to nothing.
+    redo_before: Vec<Model>,
     /// The pattern as of the last frame.
     current: Model,
     /// The gesture that made the latest step and may still add to it, and when it last changed something.
@@ -74,6 +77,7 @@ impl History {
         Self {
             undo: VecDeque::new(),
             redo: Vec::new(),
+            redo_before: Vec::new(),
             current: model.clone(),
             open: None,
         }
@@ -102,7 +106,8 @@ impl History {
     /// the last one: dragging goes on until the button is released, typing
     /// in one field until it loses the keyboard or stops for [`TYPING_PAUSE`], and
     /// the keys that move a slider until they stop for as long. A new
-    /// step ends the redo history, as the future it led to no longer exists.
+    /// step ends the redo history, as the future it led to no longer exists. A gesture
+    /// that comes back to where it started leaves no step, and the redo history as it was.
     pub fn observe(&mut self, model: &Model, gesture: Gesture, now: Instant) {
         if same_state(model, &self.current) {
             // Nothing changed: an idle frame ends the gesture, and so does the
@@ -128,7 +133,7 @@ impl History {
             if self.undo.len() > MAX_STEPS {
                 self.undo.pop_front();
             }
-            self.redo.clear();
+            self.redo_before = mem::take(&mut self.redo);
         } else if self
             .undo
             .back()
@@ -138,6 +143,7 @@ impl History {
             // undoes its own typing: there is no step left to undo, and the
             // next change starts a new one.
             self.undo.pop_back();
+            self.redo = mem::take(&mut self.redo_before);
             open = None;
         }
         self.current = model.clone();
@@ -386,6 +392,22 @@ mod tests {
         let mut model = at(102);
         assert!(history.undo(&mut model, now));
         assert_eq!(model, at(100));
+    }
+
+    #[test]
+    fn a_drag_that_ends_where_it_began_leaves_the_redo_history() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        history.observe(&at(110), Gesture::Idle, now);
+        let mut model = at(110);
+        assert!(history.undo(&mut model, now));
+        for bpm in [105, 107, 100] {
+            history.observe(&at(bpm), Gesture::Dragging, now);
+        }
+        history.observe(&at(100), Gesture::Idle, now);
+        assert!(!history.can_undo());
+        assert!(history.redo(&mut model, now));
+        assert_eq!(model, at(110));
     }
 
     #[test]

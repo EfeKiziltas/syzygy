@@ -73,14 +73,17 @@ use syzygy::sound_path::{self, SoundPathError};
 /// Version 2 has the same fields as version 1. It is written for a pattern with
 /// something that Syzygy 0.5.5 and older do not know (see [`version_for`]).
 ///
-/// The first release that adds anything else to a file, such as a new knob, a kind
-/// of instrument or a colour, needs a version 3 for the patterns that have it.
+/// A new instrument of the kit or a new built-in sound is version 2 too: a reader
+/// of version 2 says which one it does not know. The first release that adds
+/// anything else to a file, such as a new knob, a kind of instrument or a colour,
+/// needs a version 3 for the patterns that have it.
 const FORMAT_VERSION: u32 = 2;
 /// The version that every release can read.
 const FIRST_VERSION: u32 = 1;
 
-/// The biggest pattern file that is read, in bytes. A full 16-track pattern is
-/// about 4 KB, so 1 MiB is far more than any real file needs.
+/// The biggest pattern file that is read, in bytes. A full pattern,
+/// with 16 tracks of 16 made sounds each, is about 90 KB, so 1 MiB is far more than
+/// any real file needs.
 pub const MAX_PATTERN_BYTES: u64 = 1024 * 1024;
 
 /// Reasons a pattern cannot be saved or loaded.
@@ -264,7 +267,10 @@ fn sound_choice(
     let last = instrument.last_sound();
     match sound {
         SoundDto::Builtin(variant) if *variant <= last => Ok(SoundChoice::Builtin(*variant)),
-        SoundDto::Builtin(variant) => Err(format!("sound {variant} is not between 0 and {last}")),
+        SoundDto::Builtin(variant) => Err(format!(
+            "this version of Syzygy knows no sound {variant} of {}, only 0 to {last}",
+            instrument.name()
+        )),
         SoundDto::File(text) => {
             let path = sound_path::from_written(Path::new(text), Some(dir));
             path.map(SoundChoice::Custom)
@@ -853,7 +859,7 @@ mod tests {
         from_json(&file(last), Path::new(""))?;
         let message = invalid_message(&file(last + 1))?;
         assert!(message.starts_with("track 1:"), "{message}");
-        let expected = format!("sound {} is not between 0 and {last}", last + 1);
+        let expected = format!("knows no sound {} of Kick, only 0 to {last}", last + 1);
         assert!(message.contains(&expected), "{message}");
         Ok(())
     }

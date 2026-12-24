@@ -23,6 +23,7 @@ use crate::menu::{MenuAction, WEBSITE};
 use crate::ui::{self, Request, Section, TopBarInfo};
 use crate::{recovery, storage};
 use syzygy::history::{Field, Gesture, History};
+use syzygy::instrument::MadeInstrument;
 use syzygy::instrument::shelf::{self, Shelf};
 use syzygy::model::{
     Model, OverviewCache, latency_text, realignment_after_play_text, realignment_text,
@@ -418,16 +419,26 @@ impl DrumApp {
     fn answer_request(&mut self, request: Request) {
         let (result, done) = match request {
             Request::LoadSound(row) => return self.run_sound_dialog(row),
-            Request::Keep(made) => {
+            Request::Keep(row) => {
+                let Some(made) = self.model.made_of(row) else {
+                    return;
+                };
                 let done = format!("{} is in my instruments", made.name);
                 (self.shelf.keep(made), done)
             }
-            Request::KeepAs(row, made) => {
-                let done = format!("{} is in my instruments", made.name);
-                let kept = self.shelf.keep(Arc::new(made.clone()));
+            Request::KeepAs(row, name) => {
+                let Some(before) = self.model.made_of(row) else {
+                    return;
+                };
+                let done = format!("{name} is in my instruments");
+                let made = Arc::new(MadeInstrument {
+                    name,
+                    ..(*before).clone()
+                });
+                let kept = self.shelf.keep(Arc::clone(&made));
                 // Only now: when it is not kept, there is no reason for a new name.
                 if kept.is_ok() {
-                    self.model.edit_instrument(row, made);
+                    self.model.edit_instrument(row, &before, &made);
                 }
                 (kept, done)
             }
@@ -508,8 +519,10 @@ fn leave_field_on_press(ctx: &egui::Context) {
 
 /// Takes the keyboard from the control that has it, so that a number that is
 /// still being typed, or a knob that the keys are moving, counts in this frame.
+/// So does a knob that the mouse still holds, which is let go of.
 /// Returns that control, to give the keyboard back afterwards.
 fn finish_typing(ctx: &egui::Context) -> Option<egui::Id> {
+    ctx.stop_dragging();
     let focused = ctx.memory(egui::Memory::focused)?;
     ctx.memory_mut(|memory| memory.surrender_focus(focused));
     Some(focused)

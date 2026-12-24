@@ -274,10 +274,13 @@ impl Model {
     }
 
     /// Changes the instrument that somebody made and that a track plays, on every
-    /// track that plays the same one. Does nothing for an instrument of the kit.
-    pub fn edit_instrument(&mut self, row: usize, edited: MadeInstrument) {
-        if let Some(before) = self.made_of(row) {
-            self.replace_instrument(&before, edited, |chosen| chosen);
+    /// track that plays the same one: by what differs between `before` and `now`,
+    /// as another change may have been made since `before` was looked at. Does
+    /// nothing for an instrument of the kit.
+    pub fn edit_instrument(&mut self, row: usize, before: &MadeInstrument, now: &MadeInstrument) {
+        if let Some(current) = self.made_of(row) {
+            let edited = current.with_changes(before, now);
+            self.replace_instrument(&current, edited, |chosen| chosen);
         }
     }
 
@@ -311,7 +314,8 @@ impl Model {
     }
 
     /// The made instrument that the track at `row` plays, if it does.
-    fn made_of(&self, row: usize) -> Option<Arc<MadeInstrument>> {
+    #[must_use]
+    pub fn made_of(&self, row: usize) -> Option<Arc<MadeInstrument>> {
         let row = self.rows.get(row)?;
         row.instrument.made().cloned()
     }

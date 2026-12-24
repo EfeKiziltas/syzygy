@@ -174,16 +174,30 @@ pub struct TrackRow {
 impl PartialEq for TrackRow {
     /// Rows are equal when they say the same thing; their [`RowId`] is not compared.
     fn eq(&self, other: &Self) -> bool {
-        self.instrument == other.instrument
-            && self.cell == other.cell
-            && self.step == other.step
-            && self.notation == other.notation
-            && self.notation_error == other.notation_error
-            && self.own_bpm == other.own_bpm
-            && self.sound == other.sound
-            && self.strip == other.strip
-            && self.muted == other.muted
-            && self.solo == other.solo
+        // Every field by its name, so that a new one cannot be forgotten here.
+        let Self {
+            id: _,
+            instrument,
+            cell,
+            step,
+            notation,
+            notation_error,
+            own_bpm,
+            sound,
+            strip,
+            muted,
+            solo,
+        } = self;
+        *instrument == other.instrument
+            && *cell == other.cell
+            && *step == other.step
+            && *notation == other.notation
+            && *notation_error == other.notation_error
+            && *own_bpm == other.own_bpm
+            && *sound == other.sound
+            && *strip == other.strip
+            && *muted == other.muted
+            && *solo == other.solo
     }
 }
 

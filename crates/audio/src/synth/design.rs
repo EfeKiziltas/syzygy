@@ -164,6 +164,25 @@ impl Design {
         self.factory_mut().knobs()
     }
 
+    /// This design with each knob that differs between `before` and `now` standing
+    /// where it does in `now`, or `now` itself if these are not of one kind.
+    #[must_use]
+    pub fn with_changes(mut self, mut before: Self, mut now: Self) -> Self {
+        if before == now {
+            return self;
+        }
+        if self.kind() != now.kind() || before.kind() != now.kind() {
+            return now;
+        }
+        let changes = before.knobs().into_iter().zip(now.knobs());
+        for (knob, (before, now)) in self.knobs().into_iter().zip(changes) {
+            if before.value.to_bits() != now.value.to_bits() {
+                *knob.value = *now.value;
+            }
+        }
+        self
+    }
+
     /// The same design with every knob inside its range: one that is outside
     /// goes to the nearest end.
     #[must_use]
@@ -247,6 +266,28 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn changes_made_in_two_places_both_count() {
+        let before = Bell::COWBELL;
+        let bell = |clank, stick| {
+            Design::Bell(Bell {
+                clank,
+                stick,
+                ..before
+            })
+        };
+        let start = Design::Bell(before);
+        let (one, other) = (bell(0.11, before.stick), bell(before.clank, 0.22));
+        assert_eq!(one.with_changes(start, other), bell(0.11, 0.22));
+        assert_eq!(one.with_changes(start, start), one);
+        // The knobs of another kind are other knobs.
+        let drum = Design::Drum(Drum::KICK);
+        assert_eq!(one.with_changes(start, drum), drum);
+        assert_eq!(drum.with_changes(start, one), one);
+        assert_eq!(drum.with_changes(start, start), drum);
+    }
+
     #[test]
     fn a_design_can_be_told_by_its_kind_and_its_knobs() {
         for (name, mut design) in Design::STARTS {
@@ -328,6 +369,24 @@ mod tests {
             assert!(Design::from_knobs(kind, known).is_ok(), "{kind}");
             let pitched = Design::from_knobs(kind, [("pitch_hz", 200.0)]).is_ok();
             assert_eq!(pitched, ids.contains("pitch_hz"), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_ranges_of_released_knobs_never_get_smaller() {
+        // Files that people have saved can have a knob at either end.
+        let released = [
+            ("drum", "seconds", 0.05, 3.0),
+            ("drum", "pitch_hz", 25.0, 600.0),
+            ("bell", "seconds", 0.05, 4.0),
+            ("bell", "pitch_hz", 100.0, 3_000.0),
+            ("cymbal", "seconds", 0.05, 6.0),
+        ];
+        for (kind, knob, low, high) in released {
+            for value in [low, high] {
+                let design = Design::from_knobs(kind, [(knob, value)]);
+                assert!(design.is_ok(), "{kind} {knob} {value}");
+            }
         }
     }
 

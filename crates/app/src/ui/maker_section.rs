@@ -4,13 +4,15 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::handle::grip_id;
 use super::pickers::Choices;
 use super::tracks::RowEdit;
 use super::{Request, Section, track_name};
 use syzygy::instrument::shelf::Shelf;
 use syzygy::instrument::{MadeInstrument, Name};
-use syzygy::maker::{SoundEdit, instrument_maker};
+use syzygy::maker::{SoundEdit, focus_chosen_sound, instrument_maker};
 use syzygy::model::{SoundChoice, TrackRow};
+use syzygy::widgets::by_key;
 
 /// What the user did in the section of a made instrument.
 pub(super) struct MakerOutput {
@@ -39,8 +41,8 @@ pub(super) fn maker_section(
         SoundChoice::Custom(_) => None,
     };
     let panel = instrument_maker(ui, id, &scope, made, chosen, &taken);
-    // What the buttons keep is the instrument as it is now: the click on one of
-    // them may be what ended the last change.
+    // The buttons are about the instrument as it is now: the click on one of them
+    // may be what ended the last change.
     let now = panel.made.clone().map(Arc::new);
     let now = now.as_ref().unwrap_or(made);
     let sound_edit = panel.sound.map(|edit| match edit {
@@ -48,19 +50,30 @@ pub(super) fn maker_section(
         SoundEdit::Add => RowEdit::AddSound,
         SoundEdit::Remove(place) => RowEdit::RemoveSound(place),
     });
-    let change = panel.made.map(RowEdit::EditInstrument);
+    let change = panel.made.map(|now| RowEdit::EditInstrument {
+        before: Arc::clone(made),
+        now,
+    });
     let mut output = MakerOutput {
         edits: change.into_iter().chain(sound_edit).collect(),
         request: None,
     };
     ui.horizontal_wrapped(|ui| {
         output.request = shelf_buttons(ui, index, now, choices.shelf, &taken);
+        // The button that was pressed is another one now.
+        if output.request.is_some() && by_key(ui) {
+            focus_chosen_sound(ui.ctx(), id);
+        }
         if ui
             .button("Done")
             .accessible_name(format!("{scope} done with the instrument"))
             .clicked()
         {
             Section::Instrument.set_open(ui.ctx(), row.id, false);
+            if by_key(ui) {
+                let handle = grip_id(row.id);
+                ui.memory_mut(|memory| memory.request_focus(handle));
+            }
         }
     });
     output
@@ -85,7 +98,13 @@ fn shelf_buttons(
     let scope = track_name(index);
     let mut request = None;
     let button = |ui: &mut egui::Ui, label: &str, help: &str| {
-        ui.add_enabled(shelf.can_keep(), egui::Button::new(label))
+        // Named for what it does: a click that began on one of these buttons must
+        // not end on another that took its place.
+        let button = ui.push_id(label, |ui| {
+            ui.add_enabled(shelf.can_keep(), egui::Button::new(label))
+        });
+        button
+            .inner
             .on_hover_text(help)
             .on_disabled_hover_text(NO_LIST)
             .accessible_name(format!("{scope} {}", label.to_lowercase()))
@@ -94,7 +113,7 @@ fn shelf_buttons(
     match shelf.namesake(made) {
         None => {
             if button(ui, "Add to my instruments", "Use it in other patterns too") {
-                request = Some(Request::Keep(Arc::clone(made)));
+                request = Some(Request::Keep(index));
             }
         }
         Some(kept) if kept == made => {
@@ -109,16 +128,12 @@ fn shelf_buttons(
                 "My instruments has another {name}. This one takes its place, and Undo does not bring that one back"
             );
             if button(ui, &format!("Replace {name} in my instruments"), &help) {
-                request = Some(Request::Keep(Arc::clone(made)));
+                request = Some(Request::Keep(index));
             }
             let free = Name::free(name.as_str(), |name| shelf.has(name) || taken(name));
             let help = format!("Keeps both. This one is called {free} from now on");
             if button(ui, &format!("Add as {free}"), &help) {
-                let renamed = MadeInstrument {
-                    name: free,
-                    ..(**made).clone()
-                };
-                request = Some(Request::KeepAs(index, renamed));
+                request = Some(Request::KeepAs(index, free));
             }
         }
     }

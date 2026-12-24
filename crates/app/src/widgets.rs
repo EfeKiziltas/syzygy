@@ -57,6 +57,14 @@ pub fn paint_focus(ui: &egui::Ui, response: &Response, rect: Rect, radius: f32) 
     }
 }
 
+/// Whether what is pressed in this frame is pressed by a key or a screen reader,
+/// and not with the mouse. Only then has the keyboard to go somewhere else when
+/// that control is gone.
+#[must_use]
+pub fn by_key(ui: &egui::Ui) -> bool {
+    !ui.input(|input| input.pointer.any_click())
+}
+
 /// Shows `list`, a drop-down list that screen readers call `name`. `items` draws
 /// what is in it and says what was picked.
 ///
@@ -76,11 +84,11 @@ pub fn drop_down<T>(
         }
         picked
     });
-    let clicked = ui.input(|input| input.pointer.any_click());
+    let by_key = by_key(ui);
     let was_open = shown.response.id.with("open without a click");
     if shown.inner.is_some() {
-        ui.data_mut(|data| data.insert_temp(was_open, !clicked));
-    } else if ui.data_mut(|data| data.remove_temp(was_open)) == Some(true) && !clicked {
+        ui.data_mut(|data| data.insert_temp(was_open, by_key));
+    } else if ui.data_mut(|data| data.remove_temp(was_open)) == Some(true) && by_key {
         shown.response.request_focus();
     }
     InnerResponse::new(shown.inner.flatten(), shown.response.accessible_name(name))

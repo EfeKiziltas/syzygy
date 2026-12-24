@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use eframe::egui::{
     self, Align, Button, ComboBox, Id, Layout, RichText, Role, Sense, Slider, Stroke, TextEdit,
-    WidgetInfo, emath::round_to_decimals,
+    WidgetInfo, emath::round_to_decimals, text_edit::TextEditState,
 };
 use syzygy_audio::{Design, Knob, Unit};
 use syzygy_engine::PercussionKey;
@@ -19,7 +19,7 @@ use syzygy_engine::PercussionKey;
 use crate::files::display_name;
 use crate::instrument::{MadeInstrument, Name, SoundList, Tint};
 use crate::theme;
-use crate::widgets::{drop_down, paint_dot, paint_focus, style_sliders};
+use crate::widgets::{by_key, drop_down, paint_dot, paint_focus, style_sliders};
 
 /// The room for one knob, with its label in front. All the same, so that the
 /// knobs stand in columns.
@@ -54,6 +54,21 @@ pub enum SoundEdit {
     Add,
     /// The sound at this place is to go.
     Remove(usize),
+}
+
+impl SoundEdit {
+    /// Does it to `sounds`, for one who plays the sound at `chosen`. Returns the
+    /// place of the one to play now.
+    pub fn apply(self, sounds: &mut SoundList, chosen: usize) -> usize {
+        match self {
+            Self::Choose(place) => place,
+            Self::Add => sounds.add_like(chosen).unwrap_or(chosen),
+            Self::Remove(place) => {
+                sounds.remove(place);
+                chosen.min(sounds.last())
+            }
+        }
+    }
 }
 
 /// What is being changed, between frames.
@@ -106,7 +121,7 @@ impl NameDraft {
     fn typed(&self, now: &Name, others: &Others<'_>) -> Result<Name, String> {
         let name = Name::new(&self.text).map_err(|problem| problem.to_string())?;
         // Its own name is not taken, even if another one has it from before.
-        if name != *now && name != self.before && (others.taken)(name.as_str()) {
+        if name != *now && (others.taken)(name.as_str()) {
             return Err(format!("another {} is called {name}", others.what));
         }
         Ok(name)
@@ -178,14 +193,20 @@ pub fn instrument_maker(
     name_problem(ui, &draft.name, &draft.made.name, &others);
     let chosen = chosen.map(|place| place.min(draft.made.sounds.last()));
     let mut sound = ui
-        .horizontal_wrapped(|ui| sound_list(ui, scope, &draft.made.sounds, chosen))
+        .horizontal_wrapped(|ui| sound_list(ui, id, scope, &draft.made.sounds, chosen))
         .inner;
     let mut dragged = false;
     let mut turned = false;
     if let Some(place) = chosen {
         let remove = sound_controls(ui, id, scope, &mut draft, place);
-        sound = sound.or(remove);
+        let before = draft.made.sounds.get(place).file.is_some();
         (dragged, turned) = sound_body(ui, scope, &mut draft.made, place);
+        let after = draft.made.sounds.get(place).file.is_some();
+        // The buttons that go away when they are pressed.
+        if (remove.is_some() || before != after) && by_key(ui) {
+            focus_chosen_sound(ui.ctx(), id);
+        }
+        sound = sound.or(remove);
     } else {
         let note = "This track plays a WAV file of its own. Choose a sound to hear the instrument.";
         ui.label(RichText::new(note).weak());
@@ -204,10 +225,23 @@ pub fn instrument_maker(
     }
 }
 
+/// Where it is kept that the keyboard is to go to the chosen sound of a panel.
+fn comes_here(panel: Id) -> Id {
+    panel.with("keyboard to the chosen sound")
+}
+
+/// Puts the keyboard on the chosen sound of the panel `id` when that is drawn
+/// next: for when the button that was pressed is not there any more.
+pub fn focus_chosen_sound(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|data| data.insert_temp(comes_here(id), true));
+    ctx.request_repaint();
+}
+
 /// The sounds, side by side, with the chosen one marked, and the button that
 /// adds one.
 fn sound_list(
     ui: &mut egui::Ui,
+    id: Id,
     scope: &str,
     sounds: &SoundList,
     chosen: Option<usize>,
@@ -222,6 +256,9 @@ fn sound_list(
         response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, &name));
         if response.clicked() && !selected {
             edit = Some(SoundEdit::Choose(place));
+        }
+        if selected && ui.data_mut(|data| data.remove_temp(comes_here(id))) == Some(true) {
+            response.request_focus();
         }
     }
     let full = format!("An instrument has at most {} sounds", SoundList::MAX);
@@ -345,18 +382,25 @@ fn knobs(ui: &mut egui::Ui, scope: &str, tint: Tint, design: &mut Design) -> boo
     .inner
 }
 
-/// Whether more key presses on a knob may follow, so that its sound is not made
+/// Whether more presses of a key on a knob may follow, so that its sound is not made
 /// yet. `turned` says whether a knob was turned in this frame, by whatever means.
+/// As soon as the user does something else, nothing is waited for: that may be about
+/// the same instrument, or need the change, as Save does.
 fn keys_are_busy(ui: &egui::Ui, turned: bool, keyed: &mut Option<Keyed>) -> bool {
     let focus = ui.memory(egui::Memory::focused);
-    let (at, by_pointer) = ui.input(|input| {
-        let pointer = &input.pointer;
-        (input.time, pointer.any_down() || pointer.any_released())
+    // A click takes the keyboard away from the knob. A screen reader can press a
+    // button without doing so.
+    let (at, by_reader) = ui.input(|input| {
+        let mut events = input.events.iter();
+        let by_reader = events.any(|event| matches!(event, egui::Event::AccessKitActionRequest(_)));
+        (input.time, by_reader)
     });
-    if turned && !by_pointer {
+    if turned {
         *keyed = Some(Keyed { at, focus });
     }
-    let wait = keyed.and_then(|keyed| keyed.wait(at, focus));
+    let wait = keyed
+        .filter(|keyed| keyed.focus.is_some() && !by_reader)
+        .and_then(|keyed| keyed.wait(at, focus));
     match wait {
         Some(left) => ui
             .ctx()
@@ -393,6 +437,11 @@ fn name_field(
         .labelled_by(label.id);
     if response.gained_focus() {
         draft.before = name.clone();
+        // What was typed here before may have been the name of something else, so
+        // an undo in the field must not bring it back.
+        let mut state = TextEditState::load(ui.ctx(), field.id).unwrap_or_default();
+        state.clear_undoer();
+        state.store(ui.ctx(), field.id);
     }
     if response.changed() {
         let typed = draft.typed(name, others);
@@ -510,7 +559,8 @@ fn knob_slider(ui: &mut egui::Ui, scope: &str, knob: Knob<'_>) -> bool {
         if (turned - shown).abs() > f64::EPSILON {
             *knob.value = turned;
         }
-        response.dragged()
+        // Not when the drag was ended for the knob to count now.
+        response.dragged() && ui.ctx().dragged_id().is_some()
     })
     .inner
 }
@@ -569,15 +619,8 @@ mod tests {
                 // What a track does: the change first, then the sounds.
                 if let Some(edit) = output.sound {
                     bench.asked.push(edit);
-                    let sounds = &mut bench.made.sounds;
                     let place = bench.chosen.unwrap_or(0);
-                    match edit {
-                        SoundEdit::Choose(place) => bench.chosen = Some(place),
-                        SoundEdit::Add => bench.chosen = sounds.add_like(place),
-                        SoundEdit::Remove(place) => {
-                            sounds.remove(place);
-                        }
-                    }
+                    bench.chosen = Some(edit.apply(&mut bench.made.sounds, place));
                 }
             },
             Bench {

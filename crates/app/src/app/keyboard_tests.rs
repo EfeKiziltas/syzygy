@@ -2,16 +2,19 @@
 //! seen, and where it goes when what it was on is gone.
 
 use std::error::Error;
+use std::sync::Arc;
 
 use eframe::egui::{self, Key};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use syzygy::model::{Model, StepChoice};
+use syzygy::model::{Model, SoundChoice, StepChoice, TrackRow};
+use syzygy_engine::Instrument;
 
-use super::test_support::quiet_for;
+use super::test_support::{quiet_for, with_model};
 use super::ui_tests::{row, window};
 use super::{DrumApp, Section};
-use crate::fixtures::four_tracks;
+use crate::fake;
+use crate::fixtures::{four_tracks, shaker};
 
 type TestResult = Result<(), Box<dyn Error>>;
 type Shown = Harness<'static, DrumApp>;
@@ -87,6 +90,25 @@ fn a_list_closes_when_something_is_picked_and_the_keyboard_is_on_it_again() -> T
         harness.run();
         assert!(!egui::Popup::is_any_open(&harness.ctx), "{item}");
     }
+    Ok(())
+}
+
+#[test]
+fn what_has_no_room_left_cannot_be_pressed() -> TestResult {
+    let mut model = four_tracks();
+    let disabled = |model: &Model, name: &str| {
+        let harness = shown(model.clone());
+        harness.get_by_label(name).accesskit_node().is_disabled()
+    };
+    let more = "Track 1 longer cell";
+    assert!(!disabled(&model, "Add track"));
+    assert!(!disabled(&model, more));
+    while model.add_row().is_some() {}
+    let first = model.rows.first_mut().ok_or("no track")?;
+    let cell = "X".repeat(syzygy::model::MAX_CELL_LEN).parse()?;
+    *first = TrackRow::from_cell(Instrument::Kick, cell, StepChoice::Eighth);
+    assert!(disabled(&model, "Add track"));
+    assert!(disabled(&model, more));
     Ok(())
 }
 
@@ -211,5 +233,48 @@ fn the_keyboard_never_goes_out_of_sight() -> TestResult {
         }
     }
     assert!(seen > 200, "{seen}");
+    Ok(())
+}
+
+#[test]
+fn a_button_that_goes_away_leaves_the_keyboard_near_it() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut made = shaker()?;
+    made.sounds.add_like(0);
+    made.sounds.add_file("/nothing.wav".into());
+    let mut model = four_tracks();
+    let first = model.rows.first_mut().ok_or("no track")?;
+    first.set_instrument(Arc::new(made));
+    let id = first.id;
+    model.set_sound(0, SoundChoice::Builtin(2));
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = Some(folder.path().to_owned());
+    let mut harness = window(with_model(host, model), 1000.0, egui::Theme::Dark);
+    Section::Instrument.set_open(&harness.ctx, id, true);
+    harness.run();
+    for (button, next) in [
+        ("Track 1 use the knobs instead", "Track 1 sound nothing"),
+        ("Track 1 remove the sound", "Track 1 sound Dry 2"),
+        ("Track 1 add to my instruments", "Track 1 sound Dry 2"),
+        ("Track 1 done with the instrument", "Track 1 handle"),
+    ] {
+        harness.get_by_label(button).focus();
+        harness.run();
+        press(&mut harness, Key::Enter);
+        assert_eq!(focused_name(&harness).as_deref(), Some(next), "{button}");
+    }
+    // The mouse does not move it.
+    Section::Instrument.set_open(&harness.ctx, id, true);
+    harness.ctx.memory_mut(egui::Memory::stop_text_input);
+    for button in [
+        "remove from my instruments",
+        "remove the sound",
+        "done with the instrument",
+    ] {
+        harness.run();
+        harness.get_by_label(&format!("Track 1 {button}")).click();
+        harness.run();
+        assert_eq!(focused_name(&harness), None, "{button}");
+    }
     Ok(())
 }

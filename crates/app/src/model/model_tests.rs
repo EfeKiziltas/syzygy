@@ -16,7 +16,7 @@ use super::{
     seconds_until_visible_change,
 };
 use crate::fixtures::{four_tracks, row, row_mut, shaker, sixteenths};
-use crate::instrument::{MadeInstrument, OwnSound, SoundList, Tint, Voice};
+use crate::instrument::{MadeInstrument, Name, OwnSound, SoundList, Tint, Voice};
 
 fn notations(model: &Model) -> Vec<String> {
     model.rows.iter().map(|row| row.notation.clone()).collect()
@@ -952,13 +952,24 @@ fn a_change_of_an_instrument_reaches_every_track_that_plays_it() -> Result<(), B
         tint: Tint::Brown,
         ..(*shaker).clone()
     };
-    model.edit_instrument(2, brown.clone());
+    model.edit_instrument(2, &shaker, &brown);
     assert_eq!(model.made_instruments(), [Arc::new(brown.clone())]);
     // The kit cannot be changed, and there is no fifth track.
     let before = model.clone();
-    model.edit_instrument(1, brown.clone());
-    model.edit_instrument(4, brown);
+    model.edit_instrument(1, &shaker, &brown);
+    model.edit_instrument(4, &shaker, &brown);
     assert_eq!(model, before);
+    // What was changed elsewhere since stays.
+    let egg = MadeInstrument {
+        name: Name::new("Egg")?,
+        ..(*shaker).clone()
+    };
+    model.edit_instrument(0, &shaker, &egg);
+    let both = MadeInstrument {
+        name: Name::new("Egg")?,
+        ..brown
+    };
+    assert_eq!(model.made_instruments(), [Arc::new(both)]);
     Ok(())
 }
 

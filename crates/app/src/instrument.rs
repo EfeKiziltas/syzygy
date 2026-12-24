@@ -179,6 +179,32 @@ impl MadeInstrument {
         }
         Ok(made)
     }
+
+    /// This instrument with everything that differs between `before` and `now`
+    /// as it is in `now`. The rest stays, as somebody may have changed it in
+    /// another place since `before`.
+    #[must_use]
+    pub fn with_changes(&self, before: &Self, now: &Self) -> Self {
+        let mut made = self.clone();
+        change(&mut made.name, &before.name, &now.name);
+        change(&mut made.tint, &before.tint, &now.tint);
+        change(&mut made.key, &before.key, &now.key);
+        let changes = before.sounds.iter().zip(now.sounds.iter());
+        for (place, (before, now)) in changes.enumerate() {
+            let sound = made.sounds.get_mut(place);
+            change(&mut sound.name, &before.name, &now.name);
+            change(&mut sound.file, &before.file, &now.file);
+            sound.design = sound.design.with_changes(before.design, now.design);
+        }
+        made
+    }
+}
+
+/// Makes `value` what it is `now`, if that is not what it was `before`.
+fn change<T: Clone + PartialEq>(value: &mut T, before: &T, now: &T) {
+    if before != now {
+        value.clone_from(now);
+    }
 }
 
 /// The name of a made instrument or of one of its sounds: not empty, short
@@ -452,6 +478,14 @@ mod tests {
         // They are fine beside something that can be seen.
         let joined = "\u{1F469}\u{200D}\u{1F3A4}";
         assert_eq!(name(joined), Ok(joined.to_owned()));
+    }
+
+    #[test]
+    fn a_name_that_is_cut_at_a_space_is_a_name() {
+        let name = Name::free("Thirteen char x", |_| false);
+        assert_eq!(Name::new(name.as_str()), Ok(name));
+        // The other character that ends a line.
+        assert_eq!(Name::new("a\u{2029}b"), Err(NameError::NotPlain));
     }
 
     #[test]
