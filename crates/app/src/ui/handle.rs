@@ -5,6 +5,7 @@ use eframe::egui::{
     WidgetInfo,
 };
 
+use super::control_name;
 use crate::reorder::{self, Extent};
 use syzygy::model::RowId;
 use syzygy::theme;
@@ -193,7 +194,7 @@ pub(super) fn grip_handle(
     let id = grip_id(row);
     let (_, rect) = ui.allocate_space(egui::vec2(GRIP_WIDTH, theme::CONTROL_HEIGHT));
     let response = ui.interact(rect, id, Sense::drag());
-    let label = format!("Track {} handle", index + 1);
+    let label = control_name(index, "handle");
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
     // The tooltip is also what a screen reader is told about the handle.
     let response = response

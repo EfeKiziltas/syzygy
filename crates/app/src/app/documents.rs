@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use super::{DrumApp, file_name};
+use super::DrumApp;
 use crate::document::SavePoint;
 use crate::host::{FileRequest, suggestion};
 use crate::storage;
-use syzygy::files::display_stem;
+use syzygy::files::{display_name, display_stem};
 use syzygy::model::SoundChoice;
 
 impl DrumApp {
@@ -22,7 +22,7 @@ impl DrumApp {
     pub(super) fn file_label(&self) -> String {
         self.save_point
             .path()
-            .map_or_else(|| "Untitled".to_owned(), file_name)
+            .map_or_else(|| "Untitled".to_owned(), display_name)
     }
 
     /// The name of the file the pattern is in, without its extension, for the
@@ -104,10 +104,13 @@ impl DrumApp {
                 // The audio thread is given an opened pattern whole, even one
                 // that equals what it has: its sound files may have changed.
                 self.audio.forget_everything();
-                self.set_status(Ok(format!("Opened {}", file_name(path))));
+                self.set_status(Ok(format!("Opened {}", display_name(path))));
             }
             Err(error) => {
-                self.set_status(Err(format!("Could not open {}: {error}", file_name(path))));
+                self.set_status(Err(format!(
+                    "Could not open {}: {error}",
+                    display_name(path)
+                )));
             }
         }
     }
@@ -137,7 +140,7 @@ impl DrumApp {
         }
         self.set_status(match result {
             Ok(()) => Ok(saved_text(path, &self.model.invalid_notation_rows())),
-            Err(error) => Err(format!("Could not save {}: {error}", file_name(path))),
+            Err(error) => Err(format!("Could not save {}: {error}", display_name(path))),
         });
         saved
     }
@@ -147,7 +150,7 @@ impl DrumApp {
 /// (counted from 0 in `invalid`) it could not keep, because it is not valid
 /// and the file holds the track's last valid cell instead.
 fn saved_text(path: &Path, invalid: &[usize]) -> String {
-    let name = file_name(path);
+    let name = display_name(path);
     let numbers: Vec<String> = invalid
         .iter()
         .map(|index| (index + 1).to_string())

@@ -13,6 +13,8 @@ use super::{
     FORMAT_VERSION, FileDto, MAX_PATTERN_BYTES, StorageError, checked_pattern, pattern_file,
 };
 
+/// The name of the session in the app's own folder.
+pub const FILE_NAME: &str = "last-session.json";
 /// Version of the session envelope, independent of the embedded pattern.
 const SESSION_VERSION: u32 = 1;
 

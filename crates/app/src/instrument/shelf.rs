@@ -15,6 +15,8 @@ use super::MadeInstrument;
 use super::file::MadeInstrumentDto;
 use crate::files::{ReadError, read_limited, write_atomically};
 
+/// The name of the user's own list in the app's own folder.
+pub const FILE_NAME: &str = "instruments.json";
 /// The only version of the list that this app reads and writes.
 const LIST_VERSION: u32 = 1;
 /// The biggest list that is read, in bytes. An instrument takes about 300.

@@ -34,7 +34,7 @@ impl Host for RealSound {
     fn now(&self) -> Instant {
         self.0.now()
     }
-    fn recovery_file(&self) -> Option<PathBuf> {
+    fn data_folder(&self) -> Option<PathBuf> {
         None
     }
     fn spawn(&mut self, job: Box<dyn FnOnce() + Send>) {

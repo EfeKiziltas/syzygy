@@ -33,7 +33,7 @@ fn shown(app: DrumApp) -> Harness<'static, DrumApp> {
 /// An app that keeps its own files, such as the list of instruments, in `folder`.
 fn app_in(folder: &Path, model: Model) -> DrumApp {
     let host = fake::host([]);
-    host.borrow_mut().recovery = Some(folder.join("recovery.json"));
+    host.borrow_mut().data_folder = Some(folder.to_owned());
     with_model(host, model)
 }
 

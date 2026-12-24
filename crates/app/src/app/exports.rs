@@ -11,12 +11,12 @@ use syzygy_export::{
     ExportError, HEADER_HEIGHT, export_span, write_midi, write_overview_svg, write_wav,
 };
 
+use super::DrumApp;
 use super::closing::Window;
 use super::playback::Which;
-use super::{DrumApp, file_name};
 use crate::host::FileRequest;
 use crate::ui::Exports;
-use syzygy::files::write_atomically_with;
+use syzygy::files::{display_name, write_atomically_with};
 use syzygy::model::{OverviewState, mixed_number, overview_sheet, unit};
 use syzygy::theme::{self, Paint};
 
@@ -102,7 +102,7 @@ impl DrumApp {
             // Playback takes a changed file first, so that what it says about
             // it does not hide why nothing was exported.
             self.send_changes();
-            let text = format!("Could not export {}: {}", file_name(&path), problem.text);
+            let text = format!("Could not export {}: {}", display_name(&path), problem.text);
             self.set_status(Err(text));
             return;
         }
@@ -120,7 +120,7 @@ impl DrumApp {
         if silent {
             let text = format!(
                 "Could not export {}: every track is muted or not soloed",
-                file_name(path)
+                display_name(path)
             );
             self.set_status(Err(text));
         }
@@ -235,16 +235,16 @@ pub(super) fn export_file(
         .map_err(|error| error.to_string());
     match written {
         Ok(()) => Ok(span.map_or_else(
-            || format!("Exported {}", file_name(path)),
+            || format!("Exported {}", display_name(path)),
             |span| {
                 format!(
                     "Exported {} {} to {}",
                     mixed_number(span),
                     unit(span, "beat"),
-                    file_name(path)
+                    display_name(path)
                 )
             },
         )),
-        Err(error) => Err(format!("Could not export {}: {error}", file_name(path))),
+        Err(error) => Err(format!("Could not export {}: {error}", display_name(path))),
     }
 }

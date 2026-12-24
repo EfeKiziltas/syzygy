@@ -9,14 +9,14 @@ use std::time::Duration;
 
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::kittest::Queryable as _;
 use syzygy::model::Model;
 use syzygy_audio::{EqSettings, StripSettings};
 use syzygy_engine::Tempo;
 use syzygy_export::{export_span, midi_bytes};
 
 use super::closing::{Answer, Offer};
-use super::test_support::{quiet, quiet_with_host, with_quieter_ride, with_sound};
+use super::test_support::{is_off, quiet, quiet_with_host, with_quieter_ride, with_sound};
 use super::ui_tests::{row, window};
 use super::{DrumApp, MenuAction};
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
@@ -30,11 +30,6 @@ fn with_menu(app: DrumApp) -> (Harness<'static, DrumApp>, Sender<MenuAction>) {
     let mut harness = window(app.with_menu_events(receiver), 1000.0, egui::Theme::Dark);
     harness.run();
     (harness, sender)
-}
-
-/// Whether the button called `label` is switched off.
-fn is_off(harness: &Harness<'static, DrumApp>, label: &str) -> bool {
-    harness.get_by_label(label).accesskit_node().is_disabled()
 }
 
 fn notation(harness: &Harness<'static, DrumApp>) -> Result<String, &'static str> {
@@ -659,10 +654,10 @@ fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult 
 // ---------------------------------------------------------------------------
 // Session resume and system recovery
 
-/// An app whose host keeps its recovery copy at `path`.
+/// An app that keeps its own files, the recovery copy at `path` among them.
 fn with_recovery(path: &Path) -> (DrumApp, SharedHost) {
     let host = fake::host([]);
-    host.borrow_mut().recovery = Some(path.to_owned());
+    host.borrow_mut().data_folder = path.parent().map(Path::to_owned);
     let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
     app.audio.dismiss_error();
     (app, host)
@@ -799,7 +794,7 @@ fn session_quit_shows_what_discard_keeps_and_cancel_leaves_the_window_open() -> 
 
     let output = fake::output();
     let host = fake::host([Ok(Rc::clone(&output))]);
-    host.borrow_mut().recovery = Some(recovery);
+    host.borrow_mut().data_folder = recovery.parent().map(Path::to_owned);
     let app = DrumApp::new(Box::new(FakeHost(host)));
     let mut next = window(app, 1000.0, egui::Theme::Dark);
     next.run();
@@ -1453,7 +1448,7 @@ fn a_tempo_of_the_restored_pattern_reaches_the_audio() -> TestResult {
     crate::recovery::write(&path, &lost)?;
     let output = fake::output();
     let host = fake::host([Ok(Rc::clone(&output))]);
-    host.borrow_mut().recovery = Some(path);
+    host.borrow_mut().data_folder = path.parent().map(Path::to_owned);
     let mut harness = window(
         DrumApp::new(Box::new(FakeHost(Rc::clone(&host)))),
         1000.0,

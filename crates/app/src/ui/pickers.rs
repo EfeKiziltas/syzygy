@@ -5,9 +5,9 @@ use std::sync::Arc;
 use eframe::egui::{self, ComboBox, DragValue, RichText, TextStyle};
 use syzygy_engine::{Instrument, Tempo};
 
-use super::open_maker;
 use super::top_bar::tempo_control;
 use super::tracks::RowEdit;
+use super::{Section, control_name};
 use syzygy::instrument::shelf::Shelf;
 use syzygy::instrument::{MadeInstrument, TrackInstrument};
 use syzygy::model::{MAX_CELL_LEN, SoundChoice, StepChoice, TUPLET_RANGE, TrackRow};
@@ -103,16 +103,16 @@ pub(super) fn instrument_picker(
                     .selectable_label(false, format!("Change {}…", made.name))
                     .clicked()
             {
-                open_maker(ui.ctx(), row.id, true);
+                Section::Instrument.set_open(ui.ctx(), row.id, true);
             }
             if ui.selectable_label(false, "Make an instrument…").clicked() {
-                open_maker(ui.ctx(), row.id, true);
+                Section::Instrument.set_open(ui.ctx(), row.id, true);
                 make = true;
             }
         });
     combo
         .response
-        .accessible_name(format!("Track {} instrument", index + 1));
+        .accessible_name(control_name(index, "instrument"));
     make
 }
 
@@ -137,9 +137,7 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
                 edit = Some(SoundPick::LoadFile);
             }
         });
-    combo
-        .response
-        .accessible_name(format!("Track {} sound", index + 1));
+    combo.response.accessible_name(control_name(index, "sound"));
     edit
 }
 
@@ -163,17 +161,17 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
         });
     combo
         .response
-        .accessible_name(format!("Track {} step duration", index + 1));
+        .accessible_name(control_name(index, "step duration"));
     if let StepChoice::Tuplet { strokes, beats } = &mut row.step {
         // Keep the phrase together: all of it goes to the next line, or none.
         if ui.available_size_before_wrap().x < TUPLET_WIDTH {
             ui.end_row();
         }
         ui.add(DragValue::new(strokes).range(TUPLET_RANGE))
-            .accessible_name(format!("Track {} tuplet strokes", index + 1));
+            .accessible_name(control_name(index, "tuplet strokes"));
         ui.label("strokes over");
         ui.add(DragValue::new(beats).range(TUPLET_RANGE))
-            .accessible_name(format!("Track {} tuplet beats", index + 1));
+            .accessible_name(control_name(index, "tuplet beats"));
         ui.label("beats");
     }
 }
@@ -193,14 +191,14 @@ pub(super) fn own_tempo_controls(
     let mut enabled = own_bpm.is_some();
     if ui
         .checkbox(&mut enabled, "Own tempo")
-        .accessible_name(format!("Track {} own tempo", index + 1))
+        .accessible_name(control_name(index, "own tempo"))
         .changed()
     {
         change = Some(RowEdit::SetOwnBpm(enabled.then_some(master_bpm)));
     }
     if let Some(mut tempo) = own_bpm {
-        let response = tempo_control(ui, &mut tempo)
-            .accessible_name(format!("Track {} own tempo BPM", index + 1));
+        let response =
+            tempo_control(ui, &mut tempo).accessible_name(control_name(index, "own tempo BPM"));
         if response.changed() {
             change = Some(RowEdit::SetOwnBpm(Some(tempo)));
         }
@@ -232,7 +230,7 @@ pub(super) fn length_buttons(ui: &mut egui::Ui, index: usize, length: usize) -> 
     if ui
         .add_enabled(length > 1, egui::Button::new("-"))
         .on_hover_text("Shorter cell")
-        .accessible_name(format!("Track {} shorter cell", index + 1))
+        .accessible_name(control_name(index, "shorter cell"))
         .clicked()
     {
         new_length = Some(length.saturating_sub(1));
@@ -241,7 +239,7 @@ pub(super) fn length_buttons(ui: &mut egui::Ui, index: usize, length: usize) -> 
     if ui
         .add_enabled(length < MAX_CELL_LEN, egui::Button::new("+"))
         .on_hover_text("Longer cell")
-        .accessible_name(format!("Track {} longer cell", index + 1))
+        .accessible_name(control_name(index, "longer cell"))
         .clicked()
     {
         new_length = Some(length.saturating_add(1));

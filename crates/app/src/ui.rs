@@ -7,6 +7,7 @@ mod handle;
 mod maker_section;
 mod overview;
 mod pickers;
+mod section;
 mod steps;
 mod strip;
 mod top_bar;
@@ -16,9 +17,19 @@ use eframe::egui::{self, Theme};
 
 use syzygy::theme;
 
-pub use maker_section::open_maker;
+pub use section::Section;
 pub use top_bar::{Exports, Status, TopBarInfo, top_bar};
 pub use tracks::{Request, track_list};
+
+/// What screen readers and tests call the track at this place in the list.
+fn track_name(index: usize) -> String {
+    format!("Track {}", index + 1)
+}
+
+/// What they call one of its controls.
+fn control_name(index: usize, control: &str) -> String {
+    format!("{} {control}", track_name(index))
+}
 
 /// Draws `card` as a glass card and puts the lit top edge on it.
 fn glass_card<R>(

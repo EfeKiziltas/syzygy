@@ -8,11 +8,10 @@ use eframe::egui::{
 use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::Tempo;
 
-use super::glass_card;
 use super::handle::{
     Grip, drag_of, grab_of, grip_handle, is_held, paint_drop_line, scroll_towards,
 };
-use super::maker_section::{MakerOutput, is_maker_open, maker_section};
+use super::maker_section::{MakerOutput, maker_section};
 use super::overview::overview_panel;
 use super::pickers::{
     Choices, SoundPick, instrument_picker, length_buttons, own_tempo_controls, sound_picker,
@@ -20,6 +19,7 @@ use super::pickers::{
 };
 use super::steps::step_grid;
 use super::strip::{StripPart, channel_strip};
+use super::{Section, control_name, glass_card, track_name};
 use crate::reorder::{self, Extent};
 use syzygy::instrument::MadeInstrument;
 use syzygy::instrument::shelf::Shelf;
@@ -213,10 +213,6 @@ fn row_ui(
         }
         glass_card(ui, theme, |ui| {
             ui.spacing_mut().item_spacing.y = theme::GRID;
-            let eq_open_id = ui.make_persistent_id(("equalizer open", row.id));
-            let eq_open = ui
-                .data(|data| data.get_temp::<bool>(eq_open_id))
-                .unwrap_or(false);
             // The tools sit in a fixed place at the card's right edge, found from
             // the edge and not from where the controls on the left ended, so they
             // line up from row to row however the controls wrap. The controls wrap
@@ -242,15 +238,15 @@ fn row_ui(
                     .max_rect(tools)
                     .layout(Layout::left_to_right(Align::Center));
                 let removed = ui
-                    .scope_builder(builder, |ui| row_tools(ui, index, row, accent, eq_open_id))
+                    .scope_builder(builder, |ui| row_tools(ui, index, row, accent))
                     .inner;
                 if removed {
                     edit = Some(RowEdit::Remove);
                 }
             });
-            if eq_open {
+            if Section::Equalizer.is_open(ui.ctx(), row.id) {
                 ui.horizontal_wrapped(|ui| {
-                    let scope = format!("Track {}", index + 1);
+                    let scope = track_name(index);
                     channel_strip(
                         ui,
                         theme,
@@ -262,7 +258,7 @@ fn row_ui(
                 });
             }
             if let Some(made) = row.instrument.made()
-                && is_maker_open(ui.ctx(), row.id)
+                && Section::Instrument.is_open(ui.ctx(), row.id)
             {
                 match maker_section(ui, index, row, made, choices.shelf) {
                     Some(MakerOutput::Edit(made)) => edit = Some(RowEdit::EditInstrument(made)),
@@ -352,7 +348,7 @@ fn notation_field(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<Str
             .desired_width(128.0),
     );
     let changed = response.changed();
-    response.accessible_name(format!("Track {} notation", index + 1));
+    response.accessible_name(control_name(index, "notation"));
     changed.then_some(draft)
 }
 
@@ -362,17 +358,9 @@ fn notation_field(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<Str
 ///
 /// Everything has a fixed width, so the group is exactly [`ROW_TOOLS_WIDTH`]
 /// wide and lines up from row to row.
-fn row_tools(
-    ui: &mut egui::Ui,
-    index: usize,
-    row: &mut TrackRow,
-    accent: Color32,
-    eq_open_id: egui::Id,
-) -> bool {
+fn row_tools(ui: &mut egui::Ui, index: usize, row: &mut TrackRow, accent: Color32) -> bool {
     let theme = theme::theme_of(ui);
-    let eq_open = ui
-        .data(|data| data.get_temp::<bool>(eq_open_id))
-        .unwrap_or(false);
+    let eq_open = Section::Equalizer.is_open(ui.ctx(), row.id);
     // The volume gets a slot of its own, kept at its full width (egui
     // would take only what is used), so the buttons after it do not
     // move when the number beside the slider gets longer or shorter.
@@ -380,7 +368,7 @@ fn row_tools(
     ui.allocate_ui_with_layout(slot, Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_size(slot);
         ui.spacing_mut().slider_width = ROW_VOLUME_WIDTH;
-        let scope = format!("Track {}", index + 1);
+        let scope = track_name(index);
         let part = StripPart::Volume;
         channel_strip(ui, theme, &mut row.strip, &scope, Some(accent), part);
     });
@@ -391,10 +379,10 @@ fn row_tools(
     let number = index + 1;
     let mute = theme::mute_look(theme);
     let solo = theme::solo_look(theme);
-    if toggle_button(ui, "M", row.muted, mute, &format!("Track {number} mute")) {
+    if toggle_button(ui, "M", row.muted, mute, &control_name(index, "mute")) {
         row.muted = !row.muted;
     }
-    if toggle_button(ui, "S", row.solo, solo, &format!("Track {number} solo")) {
+    if toggle_button(ui, "S", row.solo, solo, &control_name(index, "solo")) {
         row.solo = !row.solo;
     }
     // Something set behind the closed section is shown in bold.
@@ -410,9 +398,9 @@ fn row_tools(
             egui::Button::selectable(eq_open, label).frame_when_inactive(true),
         )
         .on_hover_text("Show the equalizer")
-        .accessible_name(format!("Track {number} equalizer"));
+        .accessible_name(control_name(index, "equalizer"));
     if toggle.clicked() {
-        ui.data_mut(|data| data.insert_temp(eq_open_id, !eq_open));
+        Section::Equalizer.set_open(ui.ctx(), row.id, !eq_open);
     }
     ui.add(
         egui::Button::new("×").min_size(egui::vec2(theme::CONTROL_HEIGHT, theme::CONTROL_HEIGHT)),

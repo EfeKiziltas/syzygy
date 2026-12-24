@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy_audio::SoundSet;
 use syzygy_engine::Tempo;
 
@@ -250,4 +251,9 @@ pub(super) fn window_commands(harness: &Harness<'static, DrumApp>) -> Vec<egui::
         .viewport_output
         .get(&egui::ViewportId::ROOT)
         .map_or_else(Vec::new, |output| output.commands.clone())
+}
+
+/// Whether the button called `label` is switched off.
+pub(super) fn is_off(harness: &Harness<'static, DrumApp>, label: &str) -> bool {
+    harness.get_by_label(label).accesskit_node().is_disabled()
 }

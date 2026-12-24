@@ -11,6 +11,7 @@
 //! indirect call per frame or per click that a trait object costs is far too
 //! small to measure.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -103,6 +104,28 @@ pub enum FileRequest {
     LoadSound,
 }
 
+impl FileRequest {
+    /// The kind of file: what a person calls it, and its extension.
+    pub const fn file_type(self) -> (&'static str, &'static str) {
+        match self {
+            Self::OpenPattern | Self::SavePattern => ("Pattern", "json"),
+            Self::ExportMidi => ("MIDI file", "mid"),
+            Self::ExportWav | Self::LoadSound => ("WAV audio", "wav"),
+            Self::ExportOverview => ("SVG image", "svg"),
+        }
+    }
+
+    /// What a new file is called when there is nothing to name it after; `None`
+    /// when a file that exists is asked for.
+    pub const fn general_name(self) -> Option<&'static str> {
+        match self {
+            Self::OpenPattern | Self::LoadSound => None,
+            Self::SavePattern | Self::ExportMidi | Self::ExportWav => Some("pattern"),
+            Self::ExportOverview => Some("overview"),
+        }
+    }
+}
+
 /// What a file dialog should propose to the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
@@ -121,20 +144,36 @@ pub fn suggestion(request: FileRequest, file: Option<&Path>) -> Suggestion {
         .and_then(Path::parent)
         .filter(|folder| !folder.as_os_str().is_empty())
         .map(Path::to_owned);
-    let name = match request {
-        FileRequest::OpenPattern | FileRequest::LoadSound => None,
-        FileRequest::SavePattern => Some(("pattern", "json")),
-        FileRequest::ExportMidi => Some(("pattern", "mid")),
-        FileRequest::ExportWav => Some(("pattern", "wav")),
-        FileRequest::ExportOverview => Some(("overview", "svg")),
-    }
-    .map(|(general, extension)| {
+    let name = request.general_name().map(|general| {
+        let (_, extension) = request.file_type();
         let stem = file
             .and_then(Path::file_stem)
             .map_or_else(|| general.into(), |stem| stem.to_string_lossy());
         format!("{stem}.{extension}")
     });
     Suggestion { name, folder }
+}
+
+/// The folder for the app's own files, given the user's home folder and
+/// `XDG_DATA_HOME`.
+///
+/// On macOS that is `~/Library/Application Support/Syzygy`, elsewhere
+/// `$XDG_DATA_HOME/syzygy` or `~/.local/share/syzygy`. `None` when there is no
+/// home folder to put it in.
+pub fn data_folder(
+    home: Option<OsString>,
+    xdg_data_home: Option<OsString>,
+    macos: bool,
+) -> Option<PathBuf> {
+    let home = home.filter(|home| !home.is_empty()).map(PathBuf::from)?;
+    Some(if macos {
+        home.join("Library/Application Support/Syzygy")
+    } else {
+        xdg_data_home
+            .filter(|folder| !folder.is_empty())
+            .map_or_else(|| home.join(".local/share"), PathBuf::from)
+            .join("syzygy")
+    })
 }
 
 /// The parts of the machine the window cannot do without a person or a device.
@@ -153,10 +192,10 @@ pub trait Host {
     /// The current time, for work that must not happen too often.
     fn now(&self) -> Instant;
 
-    /// Where a copy of the pattern is kept when the app is ended by the system
-    /// before the user could be asked about unsaved changes. `None` when there
-    /// is no place for it.
-    fn recovery_file(&self) -> Option<PathBuf>;
+    /// The folder for the files the app keeps for itself: the session, the
+    /// recovery copy and the user's instruments. `None` when there is no place
+    /// for them.
+    fn data_folder(&self) -> Option<PathBuf>;
 
     /// Runs `job` on another thread, so that slow work does not freeze the window.
     fn spawn(&mut self, job: Box<dyn FnOnce() + Send>);
@@ -170,6 +209,41 @@ mod tests {
     fn proposed(request: FileRequest, file: Option<&str>) -> (Option<String>, Option<PathBuf>) {
         let Suggestion { name, folder } = suggestion(request, file.map(Path::new));
         (name, folder)
+    }
+
+    /// The app's folder for these values of `HOME` and `XDG_DATA_HOME`.
+    fn folder(home: Option<&str>, xdg: Option<&str>, macos: bool) -> Option<PathBuf> {
+        data_folder(home.map(OsString::from), xdg.map(OsString::from), macos)
+    }
+
+    #[test]
+    fn the_folder_is_in_application_support_on_a_mac() {
+        assert_eq!(
+            folder(Some("/Users/ada"), Some("/ignored"), true),
+            Some(PathBuf::from(
+                "/Users/ada/Library/Application Support/Syzygy"
+            ))
+        );
+    }
+
+    #[test]
+    fn elsewhere_it_follows_the_xdg_data_folder_or_falls_back_to_the_home_folder() {
+        for (xdg, expected) in [
+            (Some("/data"), "/data/syzygy"),
+            (Some(""), "/home/ada/.local/share/syzygy"),
+            (None, "/home/ada/.local/share/syzygy"),
+        ] {
+            assert_eq!(
+                folder(Some("/home/ada"), xdg, false),
+                Some(PathBuf::from(expected))
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_home_folder_there_is_no_place() {
+        assert_eq!(folder(None, Some("/data"), true), None);
+        assert_eq!(folder(Some(""), None, false), None);
     }
 
     #[test]

@@ -187,8 +187,8 @@ pub struct HostState {
     pub suggested: Vec<Suggestion>,
     /// What the clock says; tests move it forward.
     pub clock: Instant,
-    /// Where the fake host keeps the recovery copy, if the test wants one.
-    pub recovery: Option<PathBuf>,
+    /// The folder for the app's own files, if the test wants one.
+    pub data_folder: Option<PathBuf>,
     /// The jobs that were handed over to run on another thread, oldest first.
     /// A test runs them when it wants to, or never.
     pub jobs: Vec<Box<dyn FnOnce() + Send>>,
@@ -208,7 +208,7 @@ pub fn host(outputs: impl IntoIterator<Item = Result<SharedOutput, String>>) -> 
         heard_when_asked: Vec::new(),
         suggested: Vec::new(),
         clock: Instant::now(),
-        recovery: None,
+        data_folder: None,
         jobs: Vec::new(),
     }))
 }
@@ -257,8 +257,8 @@ impl Host for FakeHost {
         self.0.borrow().clock
     }
 
-    fn recovery_file(&self) -> Option<PathBuf> {
-        self.0.borrow().recovery.clone()
+    fn data_folder(&self) -> Option<PathBuf> {
+        self.0.borrow().data_folder.clone()
     }
 
     fn spawn(&mut self, job: Box<dyn FnOnce() + Send>) {

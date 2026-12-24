@@ -6,7 +6,7 @@ mod exports;
 mod playback;
 mod redraw;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -20,11 +20,10 @@ use crate::audio_link::{AudioLink, Command, Layout};
 use crate::document::SavePoint;
 use crate::host::Host;
 use crate::menu::{MenuAction, WEBSITE};
-use crate::ui::{self, Request, Status, TopBarInfo};
+use crate::ui::{self, Request, Section, Status, TopBarInfo};
 use crate::{recovery, storage};
-use syzygy::files::display_name;
 use syzygy::history::{Field, Gesture, History};
-use syzygy::instrument::shelf::Shelf;
+use syzygy::instrument::shelf::{self, Shelf};
 use syzygy::model::{
     Model, OverviewCache, latency_text, realignment_after_play_text, realignment_text,
 };
@@ -114,14 +113,10 @@ impl DrumApp {
     /// When there is no sound output the window still works for editing and
     /// exporting, and says why. It keeps looking for one.
     pub fn new(mut host: Box<dyn Host>) -> Self {
-        let recovery_path = host.recovery_file();
-        let session_path = recovery_path
-            .as_ref()
-            .map(|path| path.with_file_name("last-session.json"));
-        let shelf_path = recovery_path
-            .as_ref()
-            .map(|path| path.with_file_name("instruments.json"));
-        let (shelf, shelf_problem) = Shelf::open(shelf_path);
+        let folder = host.data_folder();
+        let own_file = |name: &str| folder.as_ref().map(|folder| folder.join(name));
+        let session_path = own_file(storage::session::FILE_NAME);
+        let (shelf, shelf_problem) = Shelf::open(own_file(shelf::FILE_NAME));
         let shelf_warning = shelf_problem.map(|problem| {
             format!("My instruments: {problem}. Move instruments.json aside to keep new ones.")
         });
@@ -133,7 +128,7 @@ impl DrumApp {
         );
         let (model, save_point) = SavePoint::start(session.unwrap_or_default());
         let audio = AudioLink::new(host.as_mut(), model.bpm);
-        let recovery = recovery::prepare(recovery_path);
+        let recovery = recovery::prepare(own_file(recovery::FILE_NAME));
         let mut app = Self {
             save_point,
             history: History::new(&model),
@@ -404,7 +399,7 @@ impl DrumApp {
         // It is there: it was just added. (Not an `if let`: its else would be a
         // line that no test can reach.)
         let added = self.model.rows.get(row).into_iter();
-        added.for_each(|row| ui::open_maker(ctx, row.id, true));
+        added.for_each(|row| Section::Instrument.set_open(ctx, row.id, true));
         ctx.request_repaint();
     }
 
@@ -516,11 +511,6 @@ fn forward_text_undo(ctx: &egui::Context, action: MenuAction) -> bool {
         });
     });
     true
-}
-
-/// The last part of a path, for messages. Falls back to the whole path.
-fn file_name(path: &Path) -> String {
-    display_name(path)
 }
 
 impl eframe::App for DrumApp {

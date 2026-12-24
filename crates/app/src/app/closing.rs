@@ -232,49 +232,57 @@ impl DrumApp {
     }
 }
 
-/// Draws the offer to bring back the pattern of the last session over the window and returns the answer, once given.
+/// Draws the offer to bring back the pattern of the last session and returns the answer, once given.
 fn offer_recovery(ctx: &egui::Context) -> Option<Offer> {
-    let mut answer = None;
-    egui::Modal::new(egui::Id::unique("recovered pattern")).show(ctx, |ui| {
-        ui.heading("Unsaved pattern");
-        ui.label(
-            "Syzygy was ended by the system while the pattern had changes that were not saved.",
-        );
-        ui.horizontal(|ui| {
-            for (label, choice) in [
-                ("Restore it", Offer::Restore),
-                ("Discard it", Offer::Discard),
-            ] {
-                if ui.button(label).clicked() {
-                    answer = Some(choice);
-                }
-            }
-        });
-    });
-    answer
+    ask(
+        ctx,
+        "Unsaved pattern",
+        &["Syzygy was ended by the system while the pattern had changes that were not saved."],
+        &[
+            ("Restore it", Offer::Restore),
+            ("Discard it", Offer::Discard),
+        ],
+    )
 }
 
-/// Draws the question about unsaved changes over the window and returns the answer, once given.
+/// Draws the question about unsaved changes and returns the answer, once given.
 fn ask_about_unsaved(
     ctx: &egui::Context,
     name: &str,
     discard_hint: Option<&str>,
 ) -> Option<Answer> {
+    let what = format!("{name} has changes that are not saved.");
+    let lines: Vec<&str> = [what.as_str()].into_iter().chain(discard_hint).collect();
+    ask(
+        ctx,
+        "Unsaved changes",
+        &lines,
+        &[
+            ("Save changes", Answer::Save),
+            ("Discard changes", Answer::Discard),
+            ("Cancel", Answer::Cancel),
+        ],
+    )
+}
+
+/// Draws a question over the window, with a button for each of the `answers`,
+/// and returns the one that was clicked.
+fn ask<T: Copy>(
+    ctx: &egui::Context,
+    heading: &str,
+    lines: &[&str],
+    answers: &[(&str, T)],
+) -> Option<T> {
     let mut answer = None;
-    egui::Modal::new(egui::Id::unique("unsaved changes")).show(ctx, |ui| {
-        ui.heading("Unsaved changes");
-        ui.label(format!("{name} has changes that are not saved."));
-        if let Some(hint) = discard_hint {
-            ui.label(hint);
+    egui::Modal::new(egui::Id::unique(heading)).show(ctx, |ui| {
+        ui.heading(heading);
+        for line in lines {
+            ui.label(*line);
         }
         ui.horizontal(|ui| {
-            for (label, choice) in [
-                ("Save changes", Answer::Save),
-                ("Discard changes", Answer::Discard),
-                ("Cancel", Answer::Cancel),
-            ] {
-                if ui.button(label).clicked() {
-                    answer = Some(choice);
+            for (label, choice) in answers {
+                if ui.button(*label).clicked() {
+                    answer = Some(*choice);
                 }
             }
         });

@@ -5,35 +5,14 @@
 //! (see `README.md`). The app is told just before it ends, though, and then
 //! writes the pattern here. The next launch offers to bring it back.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use syzygy::model::Model;
 
 use crate::storage::{self, StorageError};
 
-/// Where the copy lives, given the user's home folder and `XDG_DATA_HOME`.
-///
-/// On macOS that is `~/Library/Application Support/Syzygy/recovery.json`,
-/// elsewhere `$XDG_DATA_HOME/syzygy/recovery.json` or
-/// `~/.local/share/syzygy/recovery.json`. `None` when there is no home
-/// folder to put it in.
-pub fn path(
-    home: Option<OsString>,
-    xdg_data_home: Option<OsString>,
-    macos: bool,
-) -> Option<PathBuf> {
-    let home = home.filter(|home| !home.is_empty()).map(PathBuf::from)?;
-    let folder = if macos {
-        home.join("Library/Application Support/Syzygy")
-    } else {
-        xdg_data_home
-            .filter(|folder| !folder.is_empty())
-            .map_or_else(|| home.join(".local/share"), PathBuf::from)
-            .join("syzygy")
-    };
-    Some(folder.join("recovery.json"))
-}
+/// The name of the copy in the app's own folder.
+pub const FILE_NAME: &str = "recovery.json";
 
 /// Where a copy that cannot be read is moved to, next to the copy at `path`.
 pub fn kept_path(path: &Path) -> PathBuf {
@@ -118,28 +97,20 @@ pub fn write(path: &Path, model: &Model) -> Result<(), StorageError> {
     storage::save(path, model)
 }
 
-/// What is kept at `path`. A file whose content is not a pattern is of no use
-/// to anyone, so it is removed. A file that could not be read, or that a newer
-/// version of the app wrote, is moved to [`kept_path`], replacing an older one,
-/// so that the copy of this session cannot overwrite it. If it cannot be moved
-/// it stays where it is, and the caller must not write or remove it.
+/// What is kept at `path`. A file that this version cannot read may still hold
+/// the only copy of someone's work: a newer version may have written it, with an
+/// instrument or a setting that this one does not know. It is moved to
+/// [`kept_path`], replacing an older one, so that the copy of this session
+/// cannot overwrite it. If it cannot be moved it stays where it is, and the
+/// caller must not write or remove it.
 pub fn read(path: &Path) -> Found {
     if !path.exists() {
         return Found::Nothing;
     }
     match storage::load(path) {
         Ok(model) => Found::Pattern(model),
-        Err(StorageError::Json(_) | StorageError::Invalid(_) | StorageError::NotText) => {
-            remove(path);
-            Found::Nothing
-        }
-        Err(_) => {
-            if std::fs::rename(path, kept_path(path)).is_ok() {
-                Found::Kept
-            } else {
-                Found::Blocked
-            }
-        }
+        Err(_) if std::fs::rename(path, kept_path(path)).is_ok() => Found::Kept,
+        Err(_) => Found::Blocked,
     }
 }
 
@@ -169,43 +140,6 @@ mod tests {
 
     use super::*;
 
-    /// A folder name as the environment gives it.
-    fn os(text: &str) -> OsString {
-        text.into()
-    }
-
-    #[test]
-    fn the_copy_lives_in_the_application_support_folder_on_a_mac() {
-        assert_eq!(
-            path(Some(os("/Users/ada")), Some(os("/ignored")), true),
-            Some(PathBuf::from(
-                "/Users/ada/Library/Application Support/Syzygy/recovery.json"
-            ))
-        );
-    }
-
-    #[test]
-    fn elsewhere_it_follows_the_xdg_data_folder_or_falls_back_to_the_home_folder() {
-        assert_eq!(
-            path(Some(os("/home/ada")), Some(os("/data")), false),
-            Some(PathBuf::from("/data/syzygy/recovery.json"))
-        );
-        assert_eq!(
-            path(Some(os("/home/ada")), Some(os("")), false),
-            Some(PathBuf::from("/home/ada/.local/share/syzygy/recovery.json"))
-        );
-        assert_eq!(
-            path(Some(os("/home/ada")), None, false),
-            Some(PathBuf::from("/home/ada/.local/share/syzygy/recovery.json"))
-        );
-    }
-
-    #[test]
-    fn without_a_home_folder_there_is_no_place() {
-        assert_eq!(path(None, Some(os("/data")), true), None);
-        assert_eq!(path(Some(os("")), None, false), None);
-    }
-
     #[test]
     fn a_written_copy_is_read_back_and_removed() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
@@ -222,13 +156,18 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_that_is_not_a_pattern_is_removed_instead_of_offered() -> Result<(), Box<dyn Error>> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("recovery.json");
-        std::fs::write(&path, "not a pattern")?;
-        assert_eq!(read(&path), Found::Nothing);
-        assert!(!path.exists());
-        assert!(!kept_path(&path).exists());
+    fn whatever_cannot_be_read_is_kept_and_not_offered() -> Result<(), Box<dyn Error>> {
+        // The second is a pattern of a newer version that did not count as a new
+        // format, with an instrument and a setting that this one does not know.
+        let newer = r#"{"version":1,"bpm":100,"swing":2,"tracks":[{"instrument":"gong","cell":"X","step":"sixteenth"}]}"#;
+        for text in ["not a pattern", newer] {
+            let directory = tempfile::tempdir()?;
+            let path = directory.path().join(FILE_NAME);
+            std::fs::write(&path, text)?;
+            assert_eq!(read(&path), Found::Kept);
+            assert!(!path.exists());
+            assert_eq!(std::fs::read_to_string(kept_path(&path))?, text);
+        }
         Ok(())
     }
 

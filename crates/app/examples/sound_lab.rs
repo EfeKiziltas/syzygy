@@ -19,24 +19,15 @@ use std::time::Duration;
 use eframe::egui::{self, ComboBox, Id, Key, RichText};
 use syzygy::files::write_atomically;
 use syzygy::instrument::shelf::{list_from_json, list_to_json, put};
-use syzygy::instrument::{InstrumentName, MadeInstrument, OwnSound, Tint, TrackInstrument};
+use syzygy::instrument::{InstrumentName, MadeInstrument, OwnSound, Tint};
 use syzygy::maker::instrument_maker;
+use syzygy::model::{Model, StepChoice, TrackRow, Voice};
 use syzygy::theme;
-use syzygy_audio::{
-    Arrangement, Design, EqSettings, Player, SoundSet, StripSettings, builtin_names, builtin_sound,
-    design_like,
-};
-use syzygy_engine::{Instrument, Part, StepDuration, Tempo, Track};
+use syzygy_audio::{Arrangement, Design, Player, builtin_names, design_like};
+use syzygy_engine::{Instrument, Tempo};
 
 /// What the instrument plays when it is alone: every strength is in it.
 const ALONE: &str = "X.x.x.g.X.xgx.g.";
-/// The starter groove, which it joins.
-const GROOVE: [(Instrument, usize, &str, f32); 4] = [
-    (Instrument::Ride, 0, "X.x.x..", 0.64),
-    (Instrument::HiHat, 2, "X...", 1.0),
-    (Instrument::Snare, 0, "....X...", 1.0),
-    (Instrument::Kick, 0, "X..", 1.0),
-];
 /// The instruments that come with the app.
 const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/instruments.json");
 
@@ -136,28 +127,31 @@ impl Lab {
             None => OwnSound::Made(self.made.design),
         }
         .sounds(rate);
-        let part = Part::from(&TrackInstrument::from(Arc::new(self.made.clone())));
-        let mut lanes: Vec<(Part, &str, f32, SoundSet)> = Vec::new();
-        if self.in_groove {
-            let others = GROOVE.iter().filter(|lane| lane.0 != self.rival);
-            lanes.extend(others.map(|(instrument, variant, cell, gain)| {
-                let sound = builtin_sound(*instrument, *variant, rate);
-                ((*instrument).into(), *cell, *gain, sound)
-            }));
+        let made = Arc::new(self.made.clone());
+        // Alone, or in the place of its rival in the groove that the app starts with.
+        let groove = Model::default();
+        let mut rows = if self.in_groove {
+            groove.rows
+        } else {
+            Vec::new()
+        };
+        if rows.iter().all(|row| row.instrument != self.rival) {
+            rows.extend(TrackRow::from_notation(
+                self.rival,
+                ALONE,
+                StepChoice::Sixteenth,
+            ));
         }
-        let place = GROOVE
-            .iter()
-            .find(|lane| self.in_groove && lane.0 == self.rival);
-        let (cell, gain) = place.map_or((ALONE, 1.0), |(_, _, cell, gain)| (*cell, *gain));
-        lanes.push((part, cell, gain, sound));
-
         let mut tracks = Vec::new();
         let mut strips = Vec::new();
-        for (part, cell, gain, sound) in lanes {
-            let step = StepDuration::SIXTEENTH;
-            let cell = cell.parse()?;
-            tracks.push((Track { part, cell, step }, sound));
-            strips.push(StripSettings::new(gain, EqSettings::FLAT));
+        for mut row in rows {
+            strips.push(row.strip.to_settings());
+            if row.instrument == self.rival {
+                row.set_instrument(Arc::clone(&made));
+                tracks.push((row.to_track(groove.bpm), sound.clone()));
+            } else if let Voice::Own(own) = row.voice() {
+                tracks.push((row.to_track(groove.bpm), own.sounds(rate)));
+            }
         }
         let arrangement = Arrangement::from_tracks(tracks)?.with_strips(strips);
         Ok(self.player.set_arrangement(arrangement)?)

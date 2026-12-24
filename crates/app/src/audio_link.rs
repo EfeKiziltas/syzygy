@@ -140,6 +140,14 @@ impl Sent {
         self.accepted && self.offered(wanted)
     }
 
+    /// Whether [`send`](Self::send) has something of `wanted` to give.
+    fn lacks(&self, wanted: &Snapshot) -> bool {
+        !self.has_arrangement(wanted)
+            || self.tempo != Some(wanted.bpm)
+            || self.master != Some(wanted.master)
+            || self.strips != wanted.strips
+    }
+
     /// Gives `output` what differs from `wanted`: the `arrangement`, if one is
     /// given, then the tempo, the master and the strips. Stops at the first
     /// refusal, and counts only what was accepted as sent.
@@ -347,10 +355,7 @@ impl AudioLink {
     /// Whether there is something in `wanted` the audio thread has not been given yet.
     #[must_use]
     pub fn pending(&self, wanted: &Snapshot) -> bool {
-        !self.sent.has_arrangement(wanted)
-            || self.sent.tempo != Some(wanted.bpm)
-            || self.sent.master != Some(wanted.master)
-            || self.sent.strips != wanted.strips
+        self.sent.lacks(wanted)
     }
 
     /// Gives the audio thread what it does not have of `wanted`, with the

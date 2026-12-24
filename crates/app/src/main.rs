@@ -103,8 +103,8 @@ impl Host for NativeHost {
         Instant::now()
     }
 
-    fn recovery_file(&self) -> Option<PathBuf> {
-        recovery::path(
+    fn data_folder(&self) -> Option<PathBuf> {
+        host::data_folder(
             std::env::var_os("HOME"),
             std::env::var_os("XDG_DATA_HOME"),
             cfg!(target_os = "macos"),

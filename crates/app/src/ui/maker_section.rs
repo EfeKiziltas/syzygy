@@ -4,28 +4,11 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
 
-use super::Request;
+use super::{Request, Section, track_name};
 use syzygy::instrument::MadeInstrument;
 use syzygy::instrument::shelf::Shelf;
 use syzygy::maker::instrument_maker;
-use syzygy::model::{RowId, SoundChoice, TrackRow};
-
-/// What names the open or closed instrument section of a row for egui.
-fn maker_id(row: RowId) -> egui::Id {
-    egui::Id::NULL.with(("instrument maker", row))
-}
-
-/// Whether the section that the instrument of `row` is changed in is open.
-pub(super) fn is_maker_open(ctx: &egui::Context, row: RowId) -> bool {
-    ctx.data(|data| data.get_temp::<bool>(maker_id(row)))
-        .unwrap_or(false)
-}
-
-/// Opens or closes the section that the instrument of `row` is changed in. An
-/// instrument of the kit has none.
-pub fn open_maker(ctx: &egui::Context, row: RowId, open: bool) {
-    ctx.data_mut(|data| data.insert_temp(maker_id(row), open));
-}
+use syzygy::model::{SoundChoice, TrackRow};
 
 /// What the user did in the section of a made instrument.
 pub(super) enum MakerOutput {
@@ -43,8 +26,8 @@ pub(super) fn maker_section(
     made: &Arc<MadeInstrument>,
     shelf: &Shelf,
 ) -> Option<MakerOutput> {
-    let scope = format!("Track {}", index + 1);
-    let id = maker_id(row.id).with("draft");
+    let scope = track_name(index);
+    let id = Section::Instrument.id(row.id).with("draft");
     let mut output = instrument_maker(ui, id, &scope, made).map(MakerOutput::Edit);
     if matches!(row.sound, SoundChoice::Custom(_)) {
         let note = "This track plays a WAV file. Choose “As made” as its sound to hear these.";
@@ -81,7 +64,7 @@ pub(super) fn maker_section(
             .accessible_name(format!("{scope} done with the instrument"))
             .clicked()
         {
-            open_maker(ui.ctx(), row.id, false);
+            Section::Instrument.set_open(ui.ctx(), row.id, false);
         }
     });
     output
