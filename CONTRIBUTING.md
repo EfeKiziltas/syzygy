@@ -17,8 +17,13 @@ cargo run -p syzygy --example sound_lab
 
 The sound lab is a window with a slider for each knob of an instrument. Choose
 what to start from, press Play, and move the sliders while it plays, alone or in
-a groove. You can switch to the built-in sounds to compare. **Copy code** copies
-the finished entry, which goes into the sound bank as described below.
+a groove. You can switch to the built-in sounds to compare.
+
+When you like it, choose the instrument it is a sound of, give it a name and
+press **Add to the bank**. That writes the entry described below into the
+instrument's file, so there is nothing else to do: start the app again and the
+sound is in its menu. `git diff` shows what was added. **Copy code** only copies
+the entry.
 
 There are three kinds of instrument, each with its own knobs. They are in
 `crates/audio/src/synth/design/`:
@@ -39,7 +44,7 @@ more `stick` or `click`.
 
 One file: the instrument's own in `crates/audio/src/synth/bank/`.
 
-Add an entry **at the end** of `SOUNDS`, such as the one the sound lab copied:
+Add an entry **at the end** of `SOUNDS`, as the sound lab does:
 
 ```rust
 // A big, airy cymbal.
@@ -101,8 +106,8 @@ Three places in the code, one for each thing that has to be decided:
    place in `ALL` (and one more in its length), and a line in `facts` with its
    name, the id that saved files use, and its key in the General MIDI
    percussion map. The id can never change after a release.
-2. **How it sounds**, in `crates/audio/src/synth/bank/`: a new file with its
-   `SOUNDS`, one or more. `cowbell.rs` is a good one to copy, and `hi_hat.rs`
+2. **How it sounds**, in `crates/audio/src/synth/bank/`: a new file, named
+   after the id, with its `SOUNDS`, one or more. `cowbell.rs` is a good one to copy, and `hi_hat.rs`
    for anything that shimmers. In `bank.rs` it needs a `mod` line and a line in
    `sounds_of`.
 3. **Its colour**, in `instrument_accent` in `crates/app/src/theme.rs`: one for the

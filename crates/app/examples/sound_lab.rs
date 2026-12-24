@@ -1,7 +1,7 @@
 //! A window with sliders for making an instrument by ear.
 //!
-//! Pick a start, move the knobs while it plays, and copy the code into the
-//! sound bank. `CONTRIBUTING.md` says where it goes.
+//! Pick a start, move the knobs while it plays, and add the result to the sound
+//! bank: the button writes it into the source code of this project.
 //!
 //! ```sh
 //! cargo run -p syzygy --example sound_lab
@@ -9,7 +9,9 @@
 
 use std::error::Error;
 use std::fmt::Write as _;
+use std::fs;
 use std::ops::RangeInclusive;
+use std::path::Path;
 use std::time::Duration;
 
 use eframe::egui::{self, ComboBox, Key, Slider};
@@ -225,6 +227,62 @@ fn code(name: &str, mut design: Design) -> String {
     code
 }
 
+/// Where the sound bank is, with one file for each instrument, named after its id.
+const BANK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../audio/src/synth/bank");
+
+/// Writes a design into the sound bank, as the last sound of `instrument`.
+fn add_to_bank(instrument: Instrument, name: &str, design: Design) -> Result<String, String> {
+    let file = format!("{}.rs", instrument.id());
+    let path = Path::new(BANK).join(&file);
+    let failed = |error| format!("{}: {error}", path.display());
+    let source = fs::read_to_string(&path).map_err(failed)?;
+    fs::write(&path, with_sound(&source, name, design)?).map_err(failed)?;
+    Ok(format!(
+        "Added to {file}. Start the lab or the app again to find it there."
+    ))
+}
+
+/// The source code of an instrument's sounds with one more at the end, where it
+/// does not change what saved patterns refer to.
+fn with_sound(source: &str, name: &str, design: Design) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give it a name first.".to_owned());
+    }
+    if source.contains(&format!("{name:?}")) {
+        return Err(format!("There is a sound called {name} already."));
+    }
+    let mut code_of = design;
+    let family = knobs(&mut code_of).0;
+    let odd = || "This file does not look like the others: copy the code instead.".to_owned();
+    let source = with_imports(source, "super", &["design"]).ok_or_else(odd)?;
+    let source = with_imports(&source, "crate::synth", &["Design", family]).ok_or_else(odd)?;
+    let sounds = source.trim_end().strip_suffix("];").ok_or_else(odd)?;
+    let entry = code(name, design).replace('\n', "\n    ");
+    Ok(format!("{sounds}    {}\n];\n", entry.trim_end()))
+}
+
+/// The source code with `names` imported from `module`, or `None` if it has no
+/// imports to add them to.
+fn with_imports(source: &str, module: &str, names: &[&str]) -> Option<String> {
+    let start = format!("use {module}::{{");
+    let (before, imported, after) = if let Some((before, rest)) = source.split_once(&start) {
+        let (imported, after) = rest.split_once("};")?;
+        (before.to_owned(), imported, after.to_owned())
+    } else {
+        // The first of its kind: below what comes from the bank itself.
+        let (bank, after) = source.split_once("};\n")?;
+        (format!("{bank}}};\n"), "", format!("\n{after}"))
+    };
+    // In the order that `cargo fmt` wants.
+    let mut all: Vec<&str> = imported.split(',').map(str::trim).collect();
+    all.extend(names);
+    all.retain(|name| !name.is_empty());
+    all.sort_unstable();
+    all.dedup();
+    Some(format!("{before}{start}{}}};{after}", all.join(", ")))
+}
+
 /// What there is to start from: one of each kind, and the bank's own designs.
 fn starts() -> Vec<(String, Instrument, Design)> {
     let mut starts = vec![
@@ -273,13 +331,15 @@ struct Lab {
     starts: Vec<(String, Instrument, Design)>,
     name: String,
     design: Design,
-    /// The instrument it stands in for in the groove.
+    /// The instrument it is a sound of, which it stands in for in the groove.
     plays_as: Instrument,
     in_groove: bool,
     /// A built-in sound to hear in its place, to compare them.
     instead: Option<usize>,
     /// What went wrong last, if anything.
     problem: Option<String>,
+    /// How adding it to the bank went.
+    added: Option<Result<String, String>>,
 }
 
 impl Lab {
@@ -293,6 +353,7 @@ impl Lab {
             in_groove: false,
             instead: None,
             problem: None,
+            added: None,
         };
         lab.refresh();
         Ok(lab)
@@ -354,7 +415,8 @@ impl Lab {
     /// Draws the choice of what to start from. Returns whether it changed.
     fn start_picker(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
-        ComboBox::from_label("start from")
+        let label = ui.label("Start from");
+        ComboBox::from_id_salt("start")
             .selected_text("Choose…")
             .show_ui(ui, |ui| {
                 for (name, instrument, design) in &self.starts {
@@ -365,8 +427,57 @@ impl Lab {
                         changed = true;
                     }
                 }
-            });
+            })
+            .response
+            .labelled_by(label.id);
         changed
+    }
+
+    /// Draws the choice of the instrument. Returns whether it changed.
+    fn instrument_picker(&mut self, ui: &mut egui::Ui) -> bool {
+        let before = self.plays_as;
+        let label = ui.label("Make it a sound of");
+        ComboBox::from_id_salt("instrument")
+            .selected_text(before.name())
+            .show_ui(ui, |ui| {
+                for instrument in Instrument::ALL {
+                    ui.selectable_value(&mut self.plays_as, instrument, instrument.name());
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        let changed = self.plays_as != before;
+        if changed {
+            self.instead = None;
+        }
+        changed
+    }
+
+    /// Draws the name, the code, and what can be done with them.
+    fn finished(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let label = ui.label("Name");
+            ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(200.0))
+                .labelled_by(label.id);
+            if ui.button("Add to the bank").clicked() {
+                self.added = Some(add_to_bank(self.plays_as, &self.name, self.design));
+            }
+            if ui.button("Copy code").clicked() {
+                ui.ctx().copy_text(code(&self.name, self.design));
+            }
+        });
+        match &self.added {
+            Some(Ok(done)) => ui.label(done),
+            Some(Err(problem)) => ui.colored_label(ui.visuals().error_fg_color, problem),
+            None => ui.label("Adding it changes the source code of this project."),
+        };
+        let mut text = code(&self.name, self.design);
+        ui.add(
+            egui::TextEdit::multiline(&mut text)
+                .code_editor()
+                .desired_width(f32::INFINITY),
+        )
+        .on_hover_text("The code for the sound bank");
     }
 
     /// Draws the choice between this sound and a built-in one. Returns
@@ -427,7 +538,10 @@ impl eframe::App for Lab {
                     .selectable_value(&mut self.in_groove, true, "in a groove")
                     .changed();
             });
-            changed |= self.start_picker(ui);
+            ui.horizontal(|ui| {
+                changed |= self.start_picker(ui);
+                changed |= self.instrument_picker(ui);
+            });
             ui.separator();
             changed |= self.sliders(ui);
             ui.separator();
@@ -436,27 +550,75 @@ impl eframe::App for Lab {
                 self.refresh();
             }
             ui.separator();
-            ui.horizontal(|ui| {
-                let label = ui.label("Name");
-                ui.text_edit_singleline(&mut self.name)
-                    .labelled_by(label.id);
-                if ui.button("Copy code").clicked() {
-                    ui.ctx().copy_text(code(&self.name, self.design));
-                }
-            });
-            let label = ui.label("Code for the sound bank");
-            let mut text = code(&self.name, self.design);
-            ui.add(
-                egui::TextEdit::multiline(&mut text)
-                    .code_editor()
-                    .desired_width(f32::INFINITY),
-            )
-            .labelled_by(label.id);
+            self.finished(ui);
             if let Some(problem) = &self.problem {
                 ui.colored_label(ui.visuals().error_fg_color, problem);
             }
         });
         // The audio thread starts and stops a moment after it is asked to.
         ui.ctx().request_repaint_after(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RIDE: Design = Design::Cymbal(Cymbal::RIDE);
+
+    /// What a file imports from `module`.
+    fn imports<'a>(source: &'a str, module: &str) -> Option<Vec<&'a str>> {
+        let (_, rest) = source.split_once(&format!("use {module}::{{"))?;
+        let (names, _) = rest.split_once("};")?;
+        Some(names.split(", ").collect())
+    }
+
+    #[test]
+    fn a_sound_can_be_added_to_every_instrument() -> Result<(), Box<dyn Error>> {
+        for instrument in Instrument::ALL {
+            let path = Path::new(BANK).join(format!("{}.rs", instrument.id()));
+            let source = fs::read_to_string(path)?;
+            let once = with_sound(&source, "Lab one", RIDE)?;
+            let twice = with_sound(&once, " Lab two ", Design::Drum(Drum::TOM))?;
+            // What was there stays in front, so saved patterns still fit.
+            let before = source.split_once("SOUNDS").ok_or("no sounds")?.1;
+            let before = before.trim_end().trim_end_matches("];");
+            let after = twice.split_once("SOUNDS").ok_or("no sounds")?.1;
+            let new = after.strip_prefix(before).ok_or("the old sounds changed")?;
+            let first = new.find("\"Lab one\"").ok_or("no first sound")?;
+            let second = new.find("\"Lab two\"").ok_or("no second sound")?;
+            assert!(first < second, "{instrument}");
+            for (module, needed) in [
+                ("super", vec!["design"]),
+                ("crate::synth", vec!["Cymbal", "Design", "Drum"]),
+            ] {
+                let names = imports(&twice, module).ok_or("no imports")?;
+                assert!(names.is_sorted(), "{instrument}: {names:?}");
+                for name in needed {
+                    let times = names.iter().filter(|other| **other == name).count();
+                    assert_eq!(times, 1, "{instrument}: {name}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_sound_needs_a_name_of_its_own() {
+        let source = "use super::{Builtin, design};\nSOUNDS = &[\n    \"Dry\"\n];\n";
+        assert!(with_sound(source, "  ", RIDE).is_err());
+        assert!(with_sound(source, "Dry", RIDE).is_err());
+        assert!(with_sound(source, "Dr", RIDE).is_ok());
+    }
+
+    #[test]
+    fn an_unfamiliar_file_is_left_alone() {
+        for source in [
+            "",
+            "use super::{Builtin};\nfn other() {}\n",
+            "SOUNDS = &[\n];\n",
+        ] {
+            assert!(with_sound(source, "New", RIDE).is_err(), "{source}");
+        }
     }
 }
