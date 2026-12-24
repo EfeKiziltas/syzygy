@@ -451,6 +451,42 @@ fn eframe_can_run_the_window() {
 }
 
 #[test]
+fn the_tuplet_wraps_as_one_phrase_clear_of_the_volume_slider() -> TestResult {
+    // At 928 points even the two widest numbers just fit on the first line.
+    let widest = StepChoice::Tuplet {
+        strokes: 32,
+        beats: 32,
+    };
+    for (width, step) in [
+        (crate::MIN_SIZE.x, StepChoice::DEFAULT_TUPLET),
+        (928.0, widest),
+    ] {
+        let mut app = quiet();
+        crate::fixtures::row_mut(&mut app.model, 1)?.step = step;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(width, crate::MIN_SIZE.y))
+            .with_context_setup(theme::install)
+            .build_eframe(|_| app);
+        harness.run();
+        let strokes = harness.get_by_label("Track 2 tuplet strokes").rect();
+        let beats = harness.get_by_label("beats").rect();
+        // The percentage field and the slider have the same accessible name.
+        let slider = harness
+            .get_by_role_and_label(egui::Role::Slider, "Track 2 volume")
+            .rect();
+        assert!(
+            beats.y_range().contains(strokes.center().y),
+            "split tuplet at {width}"
+        );
+        assert!(
+            beats.right() + theme::GRID <= slider.left(),
+            "{beats:?} near {slider:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn the_tools_of_every_row_line_up_however_the_controls_wrap() {
     for width in [820.0, 1000.0] {
         // A tuplet row has the most controls, so it wraps first.

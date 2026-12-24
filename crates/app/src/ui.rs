@@ -42,6 +42,8 @@ const ROW_VOLUME_SLOT: f32 = 128.0;
 const ROW_EQ_BUTTON_WIDTH: f32 = 44.0;
 /// The width of a track's compact volume slider.
 const ROW_VOLUME_WIDTH: f32 = 56.0;
+/// Room for "32 strokes over 32 beats" with both draggable numbers.
+const TUPLET_WIDTH: f32 = 216.0;
 
 /// The width of the handle that a track is dragged by.
 const GRIP_WIDTH: f32 = 16.0;
@@ -1246,6 +1248,10 @@ fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
         .response
         .accessible_name(format!("Track {} step duration", index + 1));
     if let StepChoice::Tuplet { strokes, beats } = &mut row.step {
+        // Keep the phrase together with a gap before the volume slider.
+        if ui.available_size_before_wrap().x < TUPLET_WIDTH + theme::GRID {
+            ui.end_row();
+        }
         ui.add(DragValue::new(strokes).range(TUPLET_RANGE))
             .accessible_name(format!("Track {} tuplet strokes", index + 1));
         ui.label("strokes over");
