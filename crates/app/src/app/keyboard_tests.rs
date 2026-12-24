@@ -146,6 +146,15 @@ fn escape_leaves_a_list_and_the_mouse_leaves_the_keyboard_alone() -> TestResult 
     let name = focused_name(&harness);
     assert_eq!(name.as_deref(), Some("Track 3 instrument"));
 
+    // Opened with the mouse, it leaves the space bar to Play.
+    harness.ctx.memory_mut(egui::Memory::stop_text_input);
+    harness.get_by_label("Track 3 instrument").click();
+    harness.run();
+    assert!(egui::Popup::is_any_open(&harness.ctx));
+    press(&mut harness, Key::Escape);
+    assert!(!egui::Popup::is_any_open(&harness.ctx));
+    assert_eq!(focused_name(&harness), None);
+
     // After a click the space bar is for Play, not for the list.
     for second in ["Cowbell", "Track 1 instrument"] {
         let mut harness = shown(four_tracks());
@@ -262,12 +271,30 @@ fn a_button_that_goes_away_leaves_the_keyboard_near_it() -> TestResult {
         harness.run();
         press(&mut harness, Key::Enter);
         assert_eq!(focused_name(&harness).as_deref(), Some(next), "{button}");
+        if button.ends_with("instead") {
+            let made = row(&harness, 0)?.instrument.made().ok_or("not made")?;
+            assert_eq!(made.sounds.get(2).file, None);
+        }
     }
-    // The mouse does not move it.
+    // The track plays a file of its own, so none of the sounds is chosen.
+    let model = &mut harness.state_mut().model;
+    model.set_sound(0, SoundChoice::Custom("/own.wav".into()));
     Section::Instrument.set_open(&harness.ctx, id, true);
+    harness.run();
+    harness
+        .get_by_label("Track 1 remove from my instruments")
+        .focus();
+    harness.run();
+    press(&mut harness, Key::Enter);
+    assert_eq!(focused_name(&harness).as_deref(), Some("Track 1 handle"));
+    harness
+        .state_mut()
+        .model
+        .set_sound(0, SoundChoice::Builtin(0));
+    // The mouse does not move it.
     harness.ctx.memory_mut(egui::Memory::stop_text_input);
     for button in [
-        "remove from my instruments",
+        "add to my instruments",
         "remove the sound",
         "done with the instrument",
     ] {

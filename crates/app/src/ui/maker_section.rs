@@ -62,7 +62,10 @@ pub(super) fn maker_section(
         output.request = shelf_buttons(ui, index, now, choices.shelf, &taken);
         // The button that was pressed is another one now.
         if output.request.is_some() && by_key(ui) {
-            focus_chosen_sound(ui.ctx(), id);
+            match chosen {
+                Some(_) => focus_chosen_sound(ui.ctx(), id),
+                None => focus_handle(ui, row),
+            }
         }
         if ui
             .button("Done")
@@ -71,12 +74,17 @@ pub(super) fn maker_section(
         {
             Section::Instrument.set_open(ui.ctx(), row.id, false);
             if by_key(ui) {
-                let handle = grip_id(row.id);
-                ui.memory_mut(|memory| memory.request_focus(handle));
+                focus_handle(ui, row);
             }
         }
     });
     output
+}
+
+/// Puts the keyboard on the handle of a track.
+fn focus_handle(ui: &egui::Ui, row: &TrackRow) {
+    let handle = grip_id(row.id);
+    ui.memory_mut(|memory| memory.request_focus(handle));
 }
 
 /// Why the buttons for the user's own list cannot be pressed.

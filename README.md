@@ -132,8 +132,8 @@ tracks and **Add track** fit at that size. On smaller screens, scroll down
 to reach the lower tracks and the overview.
 
 - **Play / Stop**: the button or the space bar. While you type in a text field,
-  or the keyboard is on a button or a list that you went to with Tab, the space
-  bar belongs to that; Escape takes the keyboard off it.
+  or the keyboard is on a control that you went to with Tab, the space bar belongs
+  to that; Escape takes the keyboard off it.
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
   Export MIDI (⌘E), Export WAV (⇧⌘E), Export Overview and Quit (⌘Q); Edit has
   Undo (⌘Z), Redo (⇧⌘Z) and New Instrument; Playback has Play / Stop; Window

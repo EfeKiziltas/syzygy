@@ -446,8 +446,10 @@ fn free_tempo_changes_the_realignment() {
 #[test]
 fn set_own_bpm_sets_and_clears() -> Result<(), Box<dyn Error>> {
     let mut model = sixteenths(&[(Instrument::Ride, "X..")]);
+    let free = model.clone();
     model.set_own_bpm(0, Some(tempo(120)));
     assert_eq!(row(&model, 0)?.own_bpm, Some(tempo(120)));
+    assert_ne!(model, free);
     model.set_own_bpm(0, None);
     assert_eq!(row(&model, 0)?.own_bpm, None);
     let before = model.clone();

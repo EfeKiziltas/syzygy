@@ -497,9 +497,10 @@ fn space_was_pressed(input: &egui::InputState) -> bool {
     })
 }
 
-/// Takes the keyboard from a text field when the pointer is pressed outside it.
-/// egui does so for a click, but not when a slider is dragged: the keys would go
-/// on writing in the field.
+/// Takes the keyboard from a text field when the pointer is pressed outside it,
+/// or a screen reader presses something. egui does so for a click, but not when a
+/// slider is dragged: the keys would go on writing in the field. Nor for a screen
+/// reader: a number that is typed would not count for the Save that it presses.
 fn leave_field_on_press(ctx: &egui::Context) {
     let pressed = ctx.input(|input| {
         let pressed = input.pointer.any_pressed();
@@ -508,11 +509,21 @@ fn leave_field_on_press(ctx: &egui::Context) {
     let field = ctx
         .memory(egui::Memory::focused)
         .filter(|_| ctx.text_edit_focused());
-    if let Some((field, at)) = field.zip(pressed)
-        && !ctx
-            .read_response(field)
-            .is_some_and(|field| field.rect.contains(at))
-    {
+    let Some(field) = field else {
+        return;
+    };
+    let by_pointer = pressed.is_some_and(|at| {
+        let response = ctx.read_response(field);
+        !response.is_some_and(|field| field.rect.contains(at))
+    });
+    let by_reader = ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event, egui::Event::AccessKitActionRequest(request)
+                if request.action == egui::accesskit::Action::Click
+                    && request.target_node != field.accesskit_id())
+        })
+    });
+    if by_pointer || by_reader {
         ctx.memory_mut(|memory| memory.surrender_focus(field));
     }
 }

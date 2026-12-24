@@ -155,6 +155,20 @@ impl Draft {
             keyed: None,
         }
     }
+
+    /// The draft for the instrument as it is now, `made`. When something else
+    /// changed that meanwhile, only what is still being changed here is kept.
+    fn of_now(self, made: &MadeInstrument) -> Self {
+        if self.of == *made {
+            return self;
+        }
+        let mut draft = Self::new(made);
+        // Its sounds go by their places, which are others after one was removed.
+        if self.of.sounds.count() == made.sounds.count() {
+            draft.made = made.with_changes(&self.of, &self.made);
+        }
+        draft
+    }
 }
 
 /// Draws the controls for `made`, with the sound at `chosen` to change. `None`
@@ -174,8 +188,7 @@ pub fn instrument_maker(
 ) -> PanelOutput {
     let mut draft = ui
         .data(|data| data.get_temp::<Draft>(id))
-        .filter(|draft| draft.of == *made)
-        .unwrap_or_else(|| Draft::new(made));
+        .map_or_else(|| Draft::new(made), |draft| draft.of_now(made));
     let others = Others {
         what: "instrument of this pattern",
         taken,
@@ -382,20 +395,23 @@ fn knobs(ui: &mut egui::Ui, scope: &str, tint: Tint, design: &mut Design) -> boo
     .inner
 }
 
-/// Whether more presses of a key on a knob may follow, so that its sound is not made
-/// yet. `turned` says whether a knob was turned in this frame, by whatever means.
-/// As soon as the user does something else, nothing is waited for: that may be about
-/// the same instrument, or need the change, as Save does.
+/// Whether more presses of an arrow key on a knob may follow, so that its sound is
+/// not made yet. `turned` says whether a knob was turned in this frame, by whatever
+/// means. As soon as the user does something else, nothing is waited for: that
+/// may be about the same instrument, or need the change, as Save does.
 fn keys_are_busy(ui: &egui::Ui, turned: bool, keyed: &mut Option<Keyed>) -> bool {
     let focus = ui.memory(egui::Memory::focused);
     // A click takes the keyboard away from the knob. A screen reader can press a
     // button without doing so.
-    let (at, by_reader) = ui.input(|input| {
+    let (at, by_arrow, by_reader) = ui.input(|input| {
+        let by_arrow = input.events.iter().any(is_arrow);
         let mut events = input.events.iter();
         let by_reader = events.any(|event| matches!(event, egui::Event::AccessKitActionRequest(_)));
-        (input.time, by_reader)
+        (input.time, by_arrow, by_reader)
     });
-    if turned {
+    // Only then is it a knob that has the keyboard. A click on Done takes that from
+    // any other control too late for this panel, which is not drawn again.
+    if turned && by_arrow {
         *keyed = Some(Keyed { at, focus });
     }
     let wait = keyed
@@ -408,6 +424,19 @@ fn keys_are_busy(ui: &egui::Ui, turned: bool, keyed: &mut Option<Keyed>) -> bool
         None => *keyed = None,
     }
     wait.is_some()
+}
+
+/// Whether `event` is the press of an arrow key, or a repeat of it.
+fn is_arrow(event: &egui::Event) -> bool {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    matches!(
+        event,
+        egui::Event::Key {
+            key: ArrowDown | ArrowLeft | ArrowRight | ArrowUp,
+            pressed: true,
+            ..
+        }
+    )
 }
 
 /// What tells one name field from another.
@@ -559,8 +588,7 @@ fn knob_slider(ui: &mut egui::Ui, scope: &str, knob: Knob<'_>) -> bool {
         if (turned - shown).abs() > f64::EPSILON {
             *knob.value = turned;
         }
-        // Not when the drag was ended for the knob to count now.
-        response.dragged() && ui.ctx().dragged_id().is_some()
+        response.dragged()
     })
     .inner
 }

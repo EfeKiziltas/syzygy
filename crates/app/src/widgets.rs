@@ -85,9 +85,13 @@ pub fn drop_down<T>(
         picked
     });
     let by_key = by_key(ui);
+    // Kept while the list is open: whether the mouse has not been clicked since.
     let was_open = shown.response.id.with("open without a click");
     if shown.inner.is_some() {
-        ui.data_mut(|data| data.insert_temp(was_open, by_key));
+        ui.data_mut(|data| {
+            let never_clicked = data.get_temp_mut_or(was_open, true);
+            *never_clicked &= by_key;
+        });
     } else if ui.data_mut(|data| data.remove_temp(was_open)) == Some(true) && by_key {
         shown.response.request_focus();
     }
@@ -95,20 +99,23 @@ pub fn drop_down<T>(
 }
 
 /// Scrolls to the control that the keyboard has just come to, if it is cut off
-/// or out of sight. For the end of a scroll area.
+/// or out of sight. For the end of a scroll area. A control that had the keyboard
+/// last and has it again is left where it is: Save gives it back like that.
 pub fn scroll_to_focus(ui: &egui::Ui) {
-    let focused = ui.memory(egui::Memory::focused);
+    let Some(focused) = ui.memory(egui::Memory::focused) else {
+        return;
+    };
     let seen = egui::Id::NULL.with("focus seen");
     let before = ui.data_mut(|data| {
-        let before = data.get_temp::<Option<egui::Id>>(seen).flatten();
+        let before = data.get_temp::<egui::Id>(seen);
         data.insert_temp(seen, focused);
         before
     });
     // While the mouse is down, what it holds must not move away under it.
-    if focused == before || ui.input(|input| input.pointer.any_down()) {
+    if Some(focused) == before || ui.input(|input| input.pointer.any_down()) {
         return;
     }
-    let control = focused.and_then(|id| ui.ctx().read_response(id));
+    let control = ui.ctx().read_response(focused);
     // Only what is in a scroll area is ever cut off; a list that is open is in
     // a layer of its own and sees to itself.
     if let Some(control) = control

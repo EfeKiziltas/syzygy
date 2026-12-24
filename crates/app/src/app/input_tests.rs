@@ -375,12 +375,85 @@ fn a_knob_that_the_mouse_holds_counts_for_quit() -> TestResult {
 
 #[test]
 fn a_dragged_knob_counts_as_soon_as_it_is_let_go_of() -> TestResult {
+    // Wherever the keyboard is meanwhile.
+    for focused in [None, Some("Track 1 wash"), Some("Track 4 volume")] {
+        let (mut harness, _menu, _host) = with_maker(None)?;
+        if let Some(focused) = focused {
+            slider(&harness, focused).focus();
+            steps(&mut harness, 60);
+        }
+        let place = slider(&harness, "Track 1 stick").rect().center();
+        let before = stick(&harness.state().model)?;
+        pointer(&mut harness, place, true);
+        pointer(&mut harness, place + egui::vec2(20.0, 0.0), false);
+        let moved = stick(&harness.state().model)? - before;
+        assert!(moved.abs() > 0.1, "{focused:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_typed_knob_counts_as_soon_as_it_is_left() -> TestResult {
     let (mut harness, _menu, _host) = with_maker(None)?;
-    let place = slider(&harness, "Track 1 stick").rect().center();
-    let before = stick(&harness.state().model)?;
-    pointer(&mut harness, place, true);
-    pointer(&mut harness, place + egui::vec2(20.0, 0.0), false);
-    assert!((stick(&harness.state().model)? - before).abs() > 0.1);
+    type_stick(&mut harness, "35");
+    harness.key_press(egui::Key::Tab);
+    steps(&mut harness, 2);
+    assert!((stick(&harness.state().model)? - 0.35).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn a_typed_number_counts_for_the_save_that_a_screen_reader_presses() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("groove.json");
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    assert!(harness.state_mut().save_to(&file));
+    steps(&mut harness, 5);
+    harness.get_by_label("Tempo in beats per minute").click();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "93");
+    harness.get_by_label("Save").click_accesskit();
+    steps(&mut harness, 5);
+    assert_eq!(crate::storage::load(&file)?.bpm.bpm(), 93);
+    assert!(!harness.state().is_edited());
+    Ok(())
+}
+
+#[test]
+fn save_leaves_the_tracks_where_they_are() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (menu, events) = mpsc::channel();
+    let app = with_model(fake::host([]), four_tracks()).with_menu_events(events);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 420.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
+    syzygy::theme::install(&harness.ctx);
+    assert!(harness.state_mut().save_to(&folder.path().join("a.json")));
+    steps(&mut harness, 5);
+    harness.get_by_label("Track 1 notation").click();
+    steps(&mut harness, 10);
+    let top = |harness: &Shown| harness.get_by_label("Track 1 notation").rect().top();
+    let start = top(&harness);
+    harness.hover_at(egui::pos2(500.0, 350.0));
+    for _ in 0..10 {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -40.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        harness.step();
+    }
+    steps(&mut harness, 60);
+    let scrolled = top(&harness);
+    assert!(scrolled < start - 300.0, "{start} {scrolled}");
+    menu.send(MenuAction::Save)?;
+    steps(&mut harness, 60);
+    assert!((top(&harness) - scrolled).abs() < 1.0);
+    // The keyboard is in the field again.
+    assert!(harness.ctx.text_edit_focused());
     Ok(())
 }
 
@@ -506,6 +579,32 @@ fn a_knob_on_one_track_and_a_click_on_another_of_the_same_instrument_both_count(
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_number_dragged_on_one_track_survives_a_key_on_another() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut harness = two_open(folder.path())?;
+    let before = stick_of(&harness, "Dry")?;
+    slider(&harness, "Track 3 ping").focus();
+    steps(&mut harness, 30);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.step();
+    // The change by the key counts while the number is held.
+    let number = harness.get_by(|node| {
+        node.role() != egui::Role::Slider && node.label().as_deref() == Some("Track 1 stick")
+    });
+    let place = number.rect().center();
+    pointer(&mut harness, place, true);
+    for step in 1..=10_u8 {
+        let left = egui::vec2(f32::from(step) * -3.0, 0.0);
+        harness.event(egui::Event::PointerMoved(place + left));
+        harness.step();
+    }
+    steps(&mut harness, 30);
+    pointer(&mut harness, place - egui::vec2(30.0, 0.0), false);
+    assert!(stick_of(&harness, "Dry")? < before - 0.05);
     Ok(())
 }
 
