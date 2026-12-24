@@ -165,7 +165,10 @@ struct Parts<'a> {
 impl<'a> Parts<'a> {
     /// Finds the parts. `None` for what is no WAV file or lacks one of the two.
     fn of(file: &'a [u8]) -> Option<Self> {
-        let content = file.strip_prefix(b"RIFF")?.get(4..)?;
+        let (size, content) = file.strip_prefix(b"RIFF")?.split_first_chunk::<4>()?;
+        // A program that was stopped while it recorded leaves sizes of zero.
+        let size = usize::try_from(u32::from_le_bytes(*size)).ok()?;
+        let unfinished = size < content.len();
         let mut rest = content.strip_prefix(b"WAVE")?;
         let mut format = None;
         loop {
@@ -175,9 +178,10 @@ impl<'a> Parts<'a> {
             let length = usize::try_from(declared).ok()?;
             let chunk = after.get(..length);
             if id == b"data" {
+                let known = chunk.filter(|chunk| !(chunk.is_empty() && unfinished));
                 return Some(Self {
                     format: format?,
-                    samples: chunk.unwrap_or(after),
+                    samples: known.unwrap_or(after),
                     cut_short: chunk.is_none() && declared < SIZE_UNKNOWN,
                 });
             }
@@ -373,6 +377,13 @@ mod tests {
         for (a, e) in actual.iter().zip(expected) {
             assert!((a - e).abs() < 1e-4, "{actual:?} != {expected:?}");
         }
+    }
+
+    #[test]
+    fn between_two_samples_the_sound_goes_straight_from_one_to_the_other() {
+        let ramp = [0.0, 0.25, 0.5, 0.75];
+        let twice = resample(&ramp, 8_000, 16_000, 100);
+        assert_eq!(twice, [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.75]);
     }
 
     #[test]
@@ -647,6 +658,29 @@ mod tests {
         let whole = 1_073_741_824_i32.to_le_bytes();
         let bytes = chunks(true, &[(b"fmt ", &format(1, 32, 18)), (b"data", &whole)])?;
         assert_close(&decode_wav(&bytes, 8_000)?, &[0.25]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_recording_that_was_never_finished_is_heard() -> TestResult {
+        // The sizes are written last: until then they are zero.
+        let half = 16_384_i16.to_le_bytes();
+        let plain = format(1, 16, 16);
+        let mut bytes = chunks(true, &[(b"fmt ", &plain), (b"data", &[])])?;
+        assert!(matches!(decode_wav(&bytes, 8_000), Err(SoundError::Empty)));
+        bytes.extend_from_slice(&half);
+        assert_close(&decode_wav(&bytes, 8_000)?, &[0.25]);
+        // A finished file without a sound is empty, whatever comes after.
+        let bytes = chunks(
+            true,
+            &[(b"fmt ", &plain), (b"data", &[]), (b"LIST", b"text")],
+        )?;
+        let size = u32::try_from(bytes.len() - 8)?.to_le_bytes();
+        let finished = patched(bytes, 4, &size)?;
+        assert!(matches!(
+            decode_wav(&finished, 8_000),
+            Err(SoundError::Empty)
+        ));
         Ok(())
     }
 

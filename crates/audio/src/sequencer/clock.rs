@@ -38,28 +38,13 @@ impl Clock {
         self.anchor.checked_add(&Beats::new(numerator, denominator))
     }
 
-    /// Whether a stroke at `time` has not been rendered yet, when `rendered`
-    /// frames after the anchor are done.
-    ///
-    /// A stroke before the anchor is still due if it rounds onto the very
-    /// first frame: that is a stroke less than half a frame early (and only
-    /// then, when nothing has been rendered since the anchor).
-    fn is_due(self, time: Beats, rendered: u64) -> bool {
-        if time >= self.anchor {
-            self.frame_of(time).is_some_and(|frame| frame >= rendered)
-        } else {
-            rendered == 0 && self.is_within_half_frame(self.anchor.checked_sub(&time))
-        }
-    }
-
-    /// Whether `gap` lasts no longer than half a frame.
-    fn is_within_half_frame(self, gap: Option<Beats>) -> bool {
-        gap.is_some_and(|gap| {
-            // gap * 60 * rate / bpm <= 1/2, in u128 where nothing can overflow.
-            let frames_times_bpm_2 =
-                u128::from(*gap.numer()) * 2 * 60 * u128::from(self.sample_rate);
-            frames_times_bpm_2 <= u128::from(*gap.denom()) * u128::from(self.tempo.bpm())
-        })
+    /// The earliest time that does not round to one of the `rendered` frames
+    /// after the anchor: half a frame before the next one.
+    fn unrendered_from(self, rendered: u64) -> Option<Beats> {
+        let halves = rendered.checked_mul(2)?.checked_sub(1)?;
+        let numerator = halves.checked_mul(u64::from(self.tempo.bpm()))?;
+        let denominator = 120_u64.checked_mul(u64::from(self.sample_rate))?;
+        self.anchor.checked_add(&Beats::new(numerator, denominator))
     }
 }
 
@@ -76,6 +61,9 @@ pub(super) struct Lane {
     pub(super) clock: Clock,
     /// The frame, counted since playback began, at which the clock's anchor holds.
     pub(super) base: u64,
+    /// Strokes from this time on have not sounded before `base`. It is the
+    /// anchor or up to half a frame before it.
+    due_from: Beats,
     /// One step of the track, in the beats of `clock`.
     pub(super) step: StepDuration,
     pub(super) next_index: u64,
@@ -91,6 +79,7 @@ impl Lane {
         Self {
             clock,
             base: 0,
+            due_from: clock.anchor,
             step: StepDuration::QUARTER,
             next_index: 0,
             next_frame: None,
@@ -98,36 +87,22 @@ impl Lane {
     }
 
     /// A lane on `clock`, whose anchor holds at frame `base`, pointing at the
-    /// first step at or after the anchor.
-    ///
-    /// A stroke exactly on the anchor has not sounded yet: it falls on the
-    /// first frame after it. So starting at the first step at or after the
-    /// anchor never repeats a stroke. A stroke just before the anchor, though,
-    /// may still be due: if `carry` (the clock and frames rendered of the lane
-    /// this one replaces) says it had not been rendered, it is kept, and
-    /// falls on the first frame. A step shorter than a frame is not expected.
+    /// first step at or after `due_from`. One before the anchor falls on the
+    /// first frame.
     ///
     /// With no `step` (its timing overflowed) the lane has nothing to play.
     pub(super) fn start(
         clock: Clock,
         base: u64,
         step: Option<StepDuration>,
-        carry: Option<(Clock, u64)>,
+        due_from: Beats,
     ) -> Self {
         let mut lane = Self::idle(clock);
         lane.base = base;
+        lane.due_from = due_from;
         if let Some(step) = step {
             lane.step = step;
-            let first = step.first_index_at_or_after(clock.anchor);
-            let earlier = first
-                .and_then(|first| first.checked_sub(1))
-                .filter(|&index| {
-                    carry.is_some_and(|(old, rendered)| {
-                        step.time_of(index)
-                            .is_some_and(|time| old.is_due(time, rendered))
-                    })
-                });
-            lane.point_at(earlier.or(first));
+            lane.point_at(step.first_index_at_or_after(due_from));
         }
         lane
     }
@@ -152,6 +127,14 @@ pub(super) fn replace_lane(
     now: u64,
     continues: bool,
 ) {
-    let carry = continues.then(|| (lane.clock, now.saturating_sub(lane.base)));
-    *lane = Lane::start(clock, now, step, carry);
+    let due_from = if !continues {
+        clock.anchor
+    } else if now == lane.base {
+        // Nothing was rendered since the last change, so what was due still is.
+        lane.due_from
+    } else {
+        let rendered = now.saturating_sub(lane.base);
+        lane.clock.unrendered_from(rendered).unwrap_or(clock.anchor)
+    };
+    *lane = Lane::start(clock, now, step, due_from);
 }

@@ -420,3 +420,20 @@ fn a_free_voice_is_used_before_any_is_taken() {
     assert_eq!(voices.map(|v| v.active), [true; 3]);
     assert_eq!(voices.map(|v| v.position), [500, 0, 300]);
 }
+
+#[test]
+fn a_voice_that_has_not_sounded_yet_has_nothing_to_fade() {
+    let mut voices = [voice(0, 0)];
+    assert!(start_voice(&mut voices, 1, Step::Stroke).is_none());
+}
+
+#[test]
+fn a_fading_voice_ends_with_its_sound() {
+    let mut fading = Voice {
+        fade_left: 8,
+        ..voice(0, 1)
+    };
+    let mut out = [0.0; 16];
+    add_fading_voice(&mut fading, &[1.0; 4], &mut out, 8);
+    assert!(!fading.active);
+}

@@ -143,7 +143,7 @@ impl Factory for Drum {
         let rattle = seconds * 1.2;
         strike(
             &Recipe {
-                seconds: rattle.max(0.06),
+                seconds: rattle,
                 level: self.level,
                 modes: &modes,
                 glide: Glide {

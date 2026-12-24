@@ -13,6 +13,7 @@ use crate::arrangement::{Arrangement, TrackId};
 use crate::eq::{EqSettings, Equalizer};
 use crate::sound::Sound;
 use crate::strip::{ChannelStrip, StripSettings};
+use crate::synth::{Design, Drum};
 
 /// Two tracks that play different, quiet, 2000-sample sounds, so they sound
 /// apart and together stay inside full scale.
@@ -109,7 +110,7 @@ fn a_track_equalizer_shapes_only_that_track() -> TestResult {
     };
     let (mut first, second) = (solo(0)?, solo(1)?);
     let mut equalizer = Equalizer::new(48_000);
-    equalizer.set(eq);
+    equalizer.snap(eq);
     equalizer.process(&mut first);
     let expected: Vec<f32> = first.iter().zip(&second).map(|(a, b)| a + b).collect();
     let strips = vec![StripSettings::new(1.0, eq), StripSettings::NEUTRAL];
@@ -278,5 +279,47 @@ fn a_strip_with_nothing_to_do_is_skipped_and_the_sound_stays_the_same() -> TestR
             .iter()
             .all(|bus| bus.iter().all(|s| s.to_bits() == 7.0_f32.to_bits()))
     );
+    Ok(())
+}
+
+/// The largest step from one sample to the next in the 10 ms around a change
+/// of the equalizer, 25 ms into a kick.
+fn largest_step(before: EqSettings, after: EqSettings) -> Result<f32, TestCaseError> {
+    let kick = Design::Drum(Drum::KICK).sounds(48_000);
+    let arrangement = Arrangement::from_tracks([(track("X", StepDuration::QUARTER)?, kick)])?;
+    let strips = vec![StripSettings::new(1.0, before)];
+    let mut sequencer = Sequencer::new(48_000, Tempo::new(60)?);
+    let _ = sequencer.set_arrangement(arrangement.with_strips(strips));
+    sequencer.play();
+    let mut out = render(&mut sequencer, 1_200);
+    sequencer.set_track_strip(0, StripSettings::new(1.0, after));
+    out.extend(render(&mut sequencer, 240));
+    let around = out.iter().skip(960);
+    let steps = around
+        .clone()
+        .zip(around.skip(1))
+        .map(|(a, b)| (b - a).abs());
+    Ok(steps.fold(0.0, f32::max))
+}
+
+#[test]
+fn a_change_of_the_equalizer_does_not_click() -> TestResult {
+    let eq = EqSettings::new;
+    for (before, after) in [
+        (eq(6.0, 0.0, 0.0), EqSettings::FLAT),
+        (EqSettings::FLAT, eq(12.0, 12.0, 12.0)),
+        (eq(1.0, 0.0, 3.0), eq(0.0, 0.0, 3.0)),
+        (eq(6.0, 0.0, 6.0), eq(6.0, 0.0, 0.0)),
+        (eq(0.0, 0.0, 12.0), eq(0.0, 0.0, -12.0)),
+        (eq(0.0, 0.0, 3.0), eq(0.0, 0.0, 2.0)),
+        (eq(12.0, 12.0, 12.0), eq(12.0, 0.0, 0.0)),
+    ] {
+        let own = largest_step(before, before)?.max(largest_step(after, after)?);
+        let changed = largest_step(before, after)?;
+        assert!(
+            changed <= 1.5 * own,
+            "{before:?} to {after:?}: {changed}, not {own}"
+        );
+    }
     Ok(())
 }

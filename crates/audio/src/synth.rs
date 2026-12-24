@@ -262,6 +262,15 @@ mod tests {
     }
 
     #[test]
+    fn a_low_bell_is_lower_and_a_small_one_higher() {
+        let [clear, low, ping] = [0, 1, 2].map(|variant| {
+            let sounds = builtin_sound(Instrument::RideBell, variant, 48_000);
+            brightness(sounds.of(Step::Accent))
+        });
+        assert!(low < clear && clear < ping, "{low} {clear} {ping}");
+    }
+
+    #[test]
     fn an_open_hi_hat_rings_longer_than_a_closed_one() {
         let closed = builtin_sound(Instrument::HiHat, 0, 48_000).frames();
         let open = builtin_sound(Instrument::HiHat, 2, 48_000).frames();

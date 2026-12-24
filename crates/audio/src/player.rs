@@ -31,10 +31,9 @@ const STOP_RESERVE: usize = 1;
 /// That is two more than the commands, and with room for them the queue can
 /// never be full.
 ///
-/// When it was full, the audio thread kept the arrangement that did not fit
-/// and left every later command waiting until the UI sent another
-/// arrangement: a Stop that was accepted did nothing until the next edit. A
-/// queue as long as the command queue was two short for that.
+/// In a full one the audio thread would have to keep the arrangement that does
+/// not fit, and leave every later command waiting until the UI sends another
+/// arrangement: a Stop would do nothing until the next edit.
 const RETIRED_CAPACITY: usize = COMMAND_CAPACITY + 2;
 /// Frames rendered at a time; bigger device buffers are processed in chunks.
 const SCRATCH_FRAMES: usize = 4096;
@@ -545,8 +544,8 @@ mod tests {
     }
 
     /// The UI drains the returned arrangements only when it sends a new one. If
-    /// the audio thread was busy while it sent many, the returned ones used to
-    /// overflow their queue and block every later command, Stop included.
+    /// the audio thread is busy while it sends many, the returned ones must not
+    /// overflow their queue: that would block every later command, Stop included.
     #[test]
     fn a_burst_of_new_arrangements_does_not_block_later_commands() -> TestResult {
         let (mut callback, mut player) = wired()?;

@@ -161,6 +161,43 @@ mod tests {
         assert!(energy_of(&with(|c| c.level = 0.4)) < energy_of(&plain));
     }
 
+    /// How often the accent goes through zero, as the frequency that does so in Hz.
+    fn middle_hz(sounds: &SoundSet) -> f64 {
+        let accent = sounds.of(Step::Accent);
+        let after = accent.iter().skip(1);
+        let through = accent.iter().zip(after).filter(|(a, b)| *a * *b < 0.0);
+        let length = u32::try_from(accent.len()).unwrap_or(u32::MAX);
+        f64::from(u32::try_from(through.count()).unwrap_or(0)) * 24_000.0 / f64::from(length)
+    }
+
+    #[test]
+    fn the_tones_lie_where_the_brightness_puts_them() {
+        let only = |change: fn(&mut Cymbal)| {
+            let mut cymbal = Cymbal {
+                seconds: 0.3,
+                brightness: 0.5,
+                stick: 0.0,
+                ping: 0.0,
+                wash: 0.0,
+                ring: 0.0,
+                level: 0.8,
+            };
+            change(&mut cymbal);
+            middle_hz(&Design::Cymbal(cymbal).sounds(48_000))
+        };
+        // The ping lies between 3,200 and 9,000 Hz, its lower tones the loudest.
+        let ping = only(|c| c.ping = 1.0);
+        assert!((4_700.0..5_200.0).contains(&ping), "{ping}");
+        let bright = only(|c| (c.ping, c.brightness) = (1.0, 1.0));
+        assert!((7_000.0..10_000.0).contains(&bright), "{bright}");
+        let [dark, wash, bright] = [
+            only(|c| (c.wash, c.brightness) = (1.0, 0.0)),
+            only(|c| c.wash = 1.0),
+            only(|c| (c.wash, c.brightness) = (1.0, 1.0)),
+        ];
+        assert!(dark < wash && wash < bright, "{dark} {wash} {bright}");
+    }
+
     #[test]
     fn no_setting_of_the_knobs_breaks_the_sound() {
         for end in [-5.0, 0.0, 1.0, 50.0] {

@@ -147,7 +147,7 @@ impl Sequencer {
                 ),
                 None => (master, Some(track.step)),
             };
-            *lane = Lane::start(clock, 0, step, None);
+            *lane = Lane::start(clock, 0, step, clock.anchor);
         }
     }
 

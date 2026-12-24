@@ -159,10 +159,9 @@ fn split_by_track(samples: &[f32]) -> (Vec<usize>, Vec<usize>) {
     (at(false), at(true))
 }
 
-/// Changing the master tempo used to re-place a track with its own tempo:
-/// the sequencer found its next step by master beats, which pile up at the
-/// old and the new tempo alike, so the track jumped to another step (and
-/// another place in its cell) whenever the tempo moved.
+/// The next step of a track with its own tempo is not found by master beats:
+/// they pile up at the old and the new tempo alike, so the track would jump to
+/// another step (and another place in its cell) whenever the tempo moves.
 #[test]
 fn a_track_with_its_own_tempo_does_not_notice_a_master_tempo_change() -> TestResult {
     for tempo_first in [false, true] {
@@ -235,9 +234,8 @@ fn kilohertz(arrangement: Arrangement) -> Result<Sequencer, TestCaseError> {
     Ok(sequencer)
 }
 
-/// After a minute at an own tempo of 120 bpm, changing it used to put the
-/// track where "frames since Play" times the new tempo said, however far
-/// ahead of (or behind) its musical position that was.
+/// After a minute at an own tempo of 120 bpm, "frames since Play" times the new
+/// tempo is far from the musical position of the track, which is what counts.
 #[test]
 fn changing_an_own_tempo_keeps_the_musical_position() -> TestResult {
     // The tempo it changes to, and where the next three strokes then fall.
@@ -388,7 +386,7 @@ fn an_own_tempo_step_that_cannot_be_converted_back_plays_nothing() -> TestResult
 /// The first stroke of the reference runs below falls at 4,973.68 frames,
 /// which rounds to 4,974: the very frame a change after 4,974 frames
 /// starts. The stroke is less than half a frame before the change point
-/// in exact time, and used to be dropped.
+/// in exact time, and must not be dropped for that.
 fn sixteenths() -> Result<Arrangement, TestCaseError> {
     impulse_arrangement(pattern(vec![track("X", StepDuration::SIXTEENTH)?]))
 }
@@ -578,5 +576,34 @@ fn the_position_of_a_track_follows_its_own_tempo() -> TestResult {
         (sequencer.track_position_beats_f64(MAX_TRACKS) - sequencer.position_beats_f64()).abs()
             < 1e-9
     );
+    Ok(())
+}
+
+/// The frames at which strokes start when the tempo becomes each of `tempos`, one
+/// after the other, before frame `at` is rendered. There are 7 strokes a beat at
+/// 100 bpm, which are 4114.29 frames apart.
+fn strokes_around(tempos: &[u16], at: usize) -> Result<Vec<usize>, TestCaseError> {
+    let click = track("X", StepDuration::tuplet(7, 1)?)?;
+    let mut sequencer = sequencer(48_000, 100, pattern(vec![click]))?;
+    sequencer.play();
+    let mut out = render(&mut sequencer, at);
+    for bpm in tempos {
+        sequencer.set_tempo(Tempo::new(*bpm)?);
+    }
+    out.extend(render(&mut sequencer, 100));
+    Ok(frames_of(&out))
+}
+
+#[test]
+fn several_tempo_changes_at_one_moment_lose_and_repeat_no_stroke() -> TestResult {
+    // The second stroke, at 4114.29, has just sounded.
+    for tempos in [&[160][..], &[160, 170], &[400, 20, 400]] {
+        assert_eq!(strokes_around(tempos, 4_115)?, [0, 4_114], "{tempos:?}");
+    }
+    // The third, at 8228.57, is due on the very next frame.
+    for tempos in [&[80][..], &[80, 79], &[400, 20, 30]] {
+        let strokes = strokes_around(tempos, 8_229)?;
+        assert_eq!(strokes, [0, 4_114, 8_229], "{tempos:?}");
+    }
     Ok(())
 }
