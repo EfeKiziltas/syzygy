@@ -1,54 +1,9 @@
-use std::fmt;
-
 use num_rational::Ratio;
 use num_traits::CheckedMul;
 
 use crate::cell::Cell;
+use crate::instrument::Instrument;
 use crate::time::{Beats, StepDuration};
-
-/// A drum or cymbal that a track plays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Instrument {
-    /// Bass drum.
-    Kick,
-    /// Snare drum.
-    Snare,
-    /// Hi-hat.
-    HiHat,
-    /// Ride cymbal.
-    Ride,
-    /// Bell of the ride cymbal.
-    RideBell,
-}
-
-impl Instrument {
-    /// Every instrument, in display order.
-    pub const ALL: [Self; 5] = [
-        Self::Kick,
-        Self::Snare,
-        Self::HiHat,
-        Self::Ride,
-        Self::RideBell,
-    ];
-
-    /// The human-readable name.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Kick => "Kick",
-            Self::Snare => "Snare",
-            Self::HiHat => "Hi-hat",
-            Self::Ride => "Ride",
-            Self::RideBell => "Ride bell",
-        }
-    }
-}
-
-impl fmt::Display for Instrument {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
 
 /// One limb: an instrument, a looping cell, and how long each step lasts.
 ///
@@ -95,13 +50,6 @@ mod tests {
             cell: text.parse()?,
             step,
         })
-    }
-
-    #[test]
-    fn instrument_names() {
-        assert_eq!(Instrument::ALL.len(), 5);
-        assert_eq!(Instrument::HiHat.name(), "Hi-hat");
-        assert_eq!(Instrument::RideBell.to_string(), "Ride bell");
     }
 
     #[test]

@@ -1,0 +1,140 @@
+use super::knob;
+use crate::sound::SoundSet;
+use crate::synth::bank::{PLAIN, Recipe, burst, mode};
+use crate::synth::strike::strike;
+
+/// How much higher than the lowest tone the others are: for the round cup of
+/// a cymbal, for a folded cowbell, and how loud each is.
+const TONES: [(f64, f64, f64); 7] = [
+    (1.0, 1.0, 1.0),
+    (1.71, 1.49, 0.9),
+    (2.59, 2.48, 0.6),
+    (3.58, 3.33, 0.55),
+    (4.8, 4.47, 0.45),
+    (6.32, 5.85, 0.35),
+    (8.37, 7.44, 0.25),
+];
+
+/// A bell, described by what one hears.
+///
+/// Except for `pitch_hz` and `seconds` everything goes from 0 to 1. A number
+/// outside its range is taken to be the nearest one inside it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bell {
+    /// Its lowest tone, from 100 to 3,000 Hz.
+    pub pitch_hz: f64,
+    /// How long it rings, from 0.05 to 4 seconds.
+    pub seconds: f64,
+    /// 0 rings like a cup, 1 clanks like a cowbell.
+    pub clank: f64,
+    /// The tones above the lowest one: 0 is a pure tone.
+    pub overtones: f64,
+    /// The stick landing.
+    pub stick: f64,
+    /// How high it sounds.
+    pub brightness: f64,
+    /// How loud it is next to the rest of the kit.
+    pub level: f64,
+}
+
+impl Bell {
+    /// A cowbell, to start from.
+    pub const COWBELL: Self = Self {
+        pitch_hz: 562.0,
+        seconds: 0.35,
+        clank: 1.0,
+        overtones: 0.8,
+        stick: 0.35,
+        brightness: 0.5,
+        level: 0.7,
+    };
+    /// The bell of a ride cymbal, to start from.
+    pub const RIDE_BELL: Self = Self {
+        pitch_hz: 612.0,
+        seconds: 1.5,
+        clank: 0.0,
+        overtones: 1.0,
+        stick: 0.3,
+        brightness: 0.45,
+        level: 0.75,
+    };
+
+    pub(super) fn sounds(&self, sample_rate: u32) -> SoundSet {
+        let hz = self.pitch_hz.clamp(100.0, 3_000.0);
+        let seconds = self.seconds.clamp(0.05, 4.0);
+        let clank = knob(self.clank);
+        let bright = knob(self.brightness);
+        let modes = TONES.map(|(cup, cowbell, level)| {
+            let ratio = cup + (cowbell - cup) * clank;
+            let level = if ratio > 1.0 {
+                level * knob(self.overtones)
+            } else {
+                level
+            };
+            mode(hz * ratio, level, seconds * ratio.powf(-0.8))
+        });
+        let up = (2.0 * (bright - 0.5)).exp2();
+        strike(
+            &Recipe {
+                seconds,
+                level: knob(self.level),
+                modes: &modes,
+                bursts: &[burst(
+                    knob(self.stick),
+                    (2_000.0 * up, 9_000.0 * up),
+                    0.01,
+                    0.9,
+                )],
+                edge_hz: 1_500.0 * (3.0 * bright).exp2(),
+                drive: 1.0,
+                ..PLAIN
+            },
+            sample_rate,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Design;
+    use super::super::testing::{assert_unbroken, brightness, energy};
+    use super::*;
+    use syzygy_engine::Step;
+
+    #[test]
+    fn each_knob_does_what_it_says() {
+        let with = |change: fn(&mut Bell)| {
+            let mut bell = Bell {
+                seconds: 0.5,
+                ..Bell::RIDE_BELL
+            };
+            change(&mut bell);
+            Design::Bell(bell).sounds(48_000)
+        };
+        let plain = with(|_| ());
+        assert!(brightness(&with(|b| b.pitch_hz = 900.0)) > brightness(&plain));
+        assert!(with(|b| b.seconds = 1.0).frames() > plain.frames());
+        // The tones of a cowbell are closer together, so they are lower.
+        assert!(brightness(&with(|b| b.clank = 1.0)) < brightness(&plain));
+        assert!(brightness(&with(|b| b.overtones = 0.0)) < brightness(&plain));
+        assert!(brightness(&with(|b| b.stick = 1.0)) > brightness(&plain));
+        assert!(brightness(&with(|b| b.brightness = 1.0)) > brightness(&plain));
+        let energy_of = |sounds: &SoundSet| energy(sounds.of(Step::Accent));
+        assert!(energy_of(&with(|b| b.level = 0.4)) < energy_of(&plain));
+    }
+
+    #[test]
+    fn no_setting_of_the_knobs_breaks_the_sound() {
+        for end in [-5.0, 0.0, 1.0, 5_000.0] {
+            assert_unbroken(Design::Bell(Bell {
+                pitch_hz: end,
+                seconds: end,
+                clank: end,
+                overtones: end,
+                stick: end,
+                brightness: end,
+                level: end,
+            }));
+        }
+    }
+}

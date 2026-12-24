@@ -166,8 +166,11 @@ to reach the lower tracks and the overview.
   stroke, `g` ghost, `.` rest).
 - **Step duration**: pick a note value, or "Tuplet" for N strokes over M beats.
   Step squares are drawn as wide as they last, so tracks line up in time.
-- **Sound**: every instrument has three built-in sounds, and "Load WAV…"
-  uses a file of your own (up to 10 seconds). A file that could not be loaded
+- **Instruments**: kick, snare, hi-hat, ride, ride bell and cowbell.
+- **Sound**: every instrument has several built-in sounds, modelled on an
+  acoustic kit. A ghost stroke, a stroke and an accent each have a sound of
+  their own: a harder hit is brighter as well as louder. "Load WAV…" uses a
+  file of your own (up to 10 seconds), which only gets louder. A file that could not be loaded
   is not read again until it changes on disk or you pick it again. Pressing Play
   looks for it again too, so a file you put back is heard without picking it.
   A file that was loaded stays in memory. Opening a pattern and exporting a
@@ -310,7 +313,7 @@ While nothing moves the window is not redrawn at all. While playing it is
 redrawn at the next moment a playhead square or the beat readout moves on, as
 far as the audio thread's position, which is read once per audio buffer, can
 tell. Without a sound output it looks for one once a second. Rendering one
-second of audio takes about 0.19 ms for 16 tracks, and about 2.1 ms when all
+second of audio takes about 0.28 ms for 16 tracks, and about 2.4 ms when all
 16 tracks also use their volume and equalizer. A track whose volume and
 equalizer have nothing left to do costs nothing.
 
@@ -351,6 +354,8 @@ workflow lints the macOS code for the menu and the available screen space.
 Try both by opening the app on a Mac.
 [COVERAGE.md](COVERAGE.md) has the command and the few files left out because
 they need a real audio device, window, file dialog or menu bar.
+[CONTRIBUTING.md](CONTRIBUTING.md) shows how to make a sound by ear with sliders, and
+how to add a sound or an instrument.
 
 Eighteen tests are ignored by default because they need real hardware. Two use
 the real audio output and sixteen render the screenshots in

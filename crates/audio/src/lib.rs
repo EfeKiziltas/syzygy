@@ -5,9 +5,13 @@
 //!
 //! The work is split so most of it can be tested without a sound card:
 //!
-//! - [`synthesise`] makes the built-in sounds and [`decode_wav`] turns a WAV
-//!   file into a user's own sound. Both give a [`Sound`].
-//! - An [`Arrangement`] is a pattern plus one sound per track.
+//! - [`builtin_sound`] gives a built-in sound, which is a [`SoundSet`]: one
+//!   [`Sound`] for each strength of stroke. [`builtin_names`] lists them.
+//! - A [`Design`] makes a new instrument from a few knobs: a [`Drum`], a
+//!   [`Bell`] or a [`Cymbal`].
+//! - [`decode_wav`] turns a WAV file into a user's own [`Sound`], which all
+//!   strengths then share.
+//! - An [`Arrangement`] is a pattern plus one [`SoundSet`] per track.
 //! - [`Sequencer`] renders an arrangement into mono samples. It knows nothing
 //!   about devices.
 //! - [`Equalizer`] is a three-band tone control. Flat settings leave the sound
@@ -29,14 +33,19 @@ mod eq;
 mod limiter;
 mod player;
 mod sequencer;
+mod sound;
 mod strip;
 mod synth;
 
-pub use arrangement::{Arrangement, ArrangementError, MIN_STEP, Sound, TrackId};
+pub use arrangement::{Arrangement, ArrangementError, MIN_STEP, TrackId};
 pub use decode::{MAX_SOUND_SECONDS, MAX_SOURCE_SAMPLE_RATE, SoundError, decode_wav};
 pub use eq::{EqSettings, Equalizer, MAX_GAIN_DB};
 pub use limiter::{LIMITER_THRESHOLD, limit};
 pub use player::{AudioError, Notifier, Player};
 pub use sequencer::{MAX_TRACKS, Sequencer};
+pub use sound::{Sound, SoundSet};
 pub use strip::{ChannelStrip, StripSettings};
-pub use synth::{VARIANTS, gain, synthesise, variant_name};
+pub use synth::{
+    Bell, Cymbal, Design, Drum, builtin_designs, builtin_name, builtin_names, builtin_sound, gain,
+    last_builtin,
+};

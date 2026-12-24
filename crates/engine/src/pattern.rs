@@ -1,9 +1,10 @@
 use num_rational::Ratio;
 
 use crate::arith::{gcd, lcm};
+use crate::instrument::Instrument;
 use crate::step::Step;
 use crate::time::Beats;
-use crate::track::{Instrument, Track};
+use crate::track::Track;
 
 /// Several tracks played together.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

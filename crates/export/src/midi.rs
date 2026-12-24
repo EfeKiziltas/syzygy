@@ -5,7 +5,7 @@ use midly::{
     Format, Header, MetaMessage, MidiMessage, Timing, Track as MidiTrack, TrackEvent,
     TrackEventKind,
 };
-use syzygy_engine::{Beats, Event, Instrument, Pattern, Step, Tempo, lcm};
+use syzygy_engine::{Beats, Event, Pattern, Step, Tempo, lcm};
 
 use crate::error::ExportError;
 
@@ -31,18 +31,6 @@ const MAX_NOTE_BEATS: Beats = Beats::new_raw(1, 8);
 /// 4.9 million strokes and need close to 800 MB of memory. A million strokes
 /// is far more than anyone can read in a score and needs about a sixth of that.
 pub const MAX_MIDI_STROKES: usize = 1_000_000;
-
-/// The General MIDI percussion key for an instrument.
-#[must_use]
-pub const fn midi_note(instrument: Instrument) -> u8 {
-    match instrument {
-        Instrument::Kick => 36,
-        Instrument::Snare => 38,
-        Instrument::HiHat => 42,
-        Instrument::Ride => 51,
-        Instrument::RideBell => 53,
-    }
-}
 
 /// The MIDI velocity for a step: ghost 30, stroke 80, accent 120, and 0 for a rest.
 #[must_use]
@@ -165,7 +153,7 @@ fn track_notes(
 
     let mut notes = Vec::new();
     for (index, (tick, event)) in hits.iter().enumerate() {
-        let key = u7::new(midi_note(event.instrument));
+        let key = u7::new(event.instrument.midi_key());
         // A note ends after its length, but never after the next stroke starts
         // or the span ends.
         let next = hits.get(index + 1).map_or(u32::MAX, |(next, _)| *next);
@@ -341,7 +329,7 @@ mod tests {
     use midly::Smf;
     use proptest::prelude::TestCaseError;
     use std::error::Error;
-    use syzygy_engine::{StepDuration, Track};
+    use syzygy_engine::{Instrument, StepDuration, Track};
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -551,11 +539,6 @@ mod tests {
 
     #[test]
     fn instruments_and_velocities() {
-        assert_eq!(midi_note(Instrument::Kick), 36);
-        assert_eq!(midi_note(Instrument::Snare), 38);
-        assert_eq!(midi_note(Instrument::HiHat), 42);
-        assert_eq!(midi_note(Instrument::Ride), 51);
-        assert_eq!(midi_note(Instrument::RideBell), 53);
         assert_eq!(midi_velocity(Step::Rest), 0);
         assert_eq!(midi_velocity(Step::Ghost), 30);
         assert_eq!(midi_velocity(Step::Stroke), 80);

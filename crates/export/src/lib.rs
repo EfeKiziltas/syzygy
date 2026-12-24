@@ -39,9 +39,7 @@ mod span;
 mod wav;
 
 pub use error::ExportError;
-pub use midi::{
-    MAX_MIDI_STROKES, midi_bytes, midi_note, midi_velocity, ticks_per_beat, write_midi,
-};
+pub use midi::{MAX_MIDI_STROKES, midi_bytes, midi_velocity, ticks_per_beat, write_midi};
 pub use overview::{
     Colour, DEFAULT_PAGE_WIDTH, HEADER_HEIGHT, LayoutOptions, Line, MAX_PAGE_WIDTH, Piece,
     Playhead, Rect, Role, Shape, Sheet, SheetStyle, layout, look, write_overview_svg,

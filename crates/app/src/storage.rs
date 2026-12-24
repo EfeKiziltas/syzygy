@@ -24,7 +24,8 @@
 //! }
 //! ```
 //!
-//! A track's `"sound"` is `{ "builtin": 1 }` (a number from 0 to 2) or
+//! A track's `"sound"` is `{ "builtin": 1 }` (its place in the instrument's
+//! list of built-in sounds, counted from 0) or
 //! `{ "file": "sounds/kick.wav" }`. A file in the folder of the pattern file,
 //! or below it, is written as a path from that folder (with `/` between the
 //! parts), so a folder with its sounds can be moved or shared; any other file
@@ -45,7 +46,7 @@ pub mod session;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use syzygy_audio::{MAX_TRACKS, VARIANTS};
+use syzygy_audio::{MAX_TRACKS, last_builtin};
 use syzygy_engine::{Cell, Instrument, Tempo};
 use thiserror::Error;
 
@@ -255,15 +256,19 @@ impl SoundDto {
     }
 }
 
-/// Checks a sound from the file, for a pattern file in `dir`, and turns it into the model's choice.
+/// Checks an instrument's sound from the file, for a pattern file in `dir`, and turns it into the model's choice.
 ///
 /// A path that is not absolute is from `dir` and may not leave it.
-fn sound_choice(sound: &SoundDto, dir: &Path) -> Result<SoundChoice, String> {
+fn sound_choice(
+    sound: &SoundDto,
+    instrument: Instrument,
+    dir: &Path,
+) -> Result<SoundChoice, String> {
+    let last = last_builtin(instrument);
     match sound {
-        SoundDto::Builtin(variant) if *variant < VARIANTS => Ok(SoundChoice::Builtin(*variant)),
+        SoundDto::Builtin(variant) if *variant <= last => Ok(SoundChoice::Builtin(*variant)),
         SoundDto::Builtin(variant) => Err(format!(
-            "built-in sound {variant} is not between 0 and {}",
-            VARIANTS - 1
+            "built-in sound {variant} is not between 0 and {last}"
         )),
         SoundDto::File(text) => {
             let path = Path::new(text);
@@ -284,15 +289,26 @@ fn sound_choice(sound: &SoundDto, dir: &Path) -> Result<SoundChoice, String> {
     }
 }
 
-/// An instrument's name in the file.
+/// An instrument in the file, written as its [`id`](Instrument::id).
 #[derive(Serialize, Deserialize, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-enum InstrumentDto {
-    Kick,
-    Snare,
-    HiHat,
-    Ride,
-    RideBell,
+#[serde(try_from = "String", into = "&'static str")]
+struct InstrumentDto(Instrument);
+
+impl From<InstrumentDto> for &'static str {
+    fn from(instrument: InstrumentDto) -> Self {
+        instrument.0.id()
+    }
+}
+
+impl TryFrom<String> for InstrumentDto {
+    type Error = String;
+
+    fn try_from(id: String) -> Result<Self, String> {
+        Instrument::from_id(&id).map(Self).ok_or_else(|| {
+            let known = Instrument::ALL.map(Instrument::id).join(", ");
+            format!("unknown instrument \"{id}\"; this version knows {known}")
+        })
+    }
 }
 
 /// A step duration in the file.
@@ -304,30 +320,6 @@ enum StepDto {
     EighthTriplet,
     Sixteenth,
     Tuplet { strokes: u64, beats: u64 },
-}
-
-impl From<Instrument> for InstrumentDto {
-    fn from(instrument: Instrument) -> Self {
-        match instrument {
-            Instrument::Kick => Self::Kick,
-            Instrument::Snare => Self::Snare,
-            Instrument::HiHat => Self::HiHat,
-            Instrument::Ride => Self::Ride,
-            Instrument::RideBell => Self::RideBell,
-        }
-    }
-}
-
-impl From<InstrumentDto> for Instrument {
-    fn from(instrument: InstrumentDto) -> Self {
-        match instrument {
-            InstrumentDto::Kick => Self::Kick,
-            InstrumentDto::Snare => Self::Snare,
-            InstrumentDto::HiHat => Self::HiHat,
-            InstrumentDto::Ride => Self::Ride,
-            InstrumentDto::RideBell => Self::RideBell,
-        }
-    }
 }
 
 impl From<StepChoice> for StepDto {
@@ -381,9 +373,9 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
     }
     let own_bpm = dto.own_bpm.map(|bpm| tempo(bpm, "own tempo")).transpose()?;
     let step = step_choice(dto.step)?;
-    let mut row = TrackRow::from_cell(dto.instrument.into(), cell, step);
+    let mut row = TrackRow::from_cell(dto.instrument.0, cell, step);
     row.own_bpm = own_bpm;
-    row.sound = sound_choice(&dto.sound, dir)?;
+    row.sound = sound_choice(&dto.sound, dto.instrument.0, dir)?;
     row.strip = strip_choice("track", dto.volume, dto.eq)?;
     row.muted = dto.muted;
     row.solo = dto.solo;
@@ -411,7 +403,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
         .iter()
         .map(|row| {
             Ok(TrackDto {
-                instrument: row.instrument.into(),
+                instrument: InstrumentDto(row.instrument),
                 // The cell, not the text field, which may hold unfinished typing.
                 cell: row.cell.to_string(),
                 step: row.step.into(),
@@ -716,7 +708,7 @@ mod tests {
 
     #[test]
     fn every_instrument_and_step_name_loads() -> Result<(), Box<dyn Error>> {
-        let names = ["kick", "snare", "hi_hat", "ride", "ride_bell"];
+        let names = Instrument::ALL.map(Instrument::id);
         let steps = ["quarter", "eighth", "eighth_triplet", "sixteenth"];
         for (name, step) in names.iter().zip(steps.iter().cycle()) {
             let text = file_with(
@@ -728,6 +720,38 @@ mod tests {
             from_json(&text, Path::new(""))?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn an_unknown_instrument_is_named_in_the_message() -> Result<(), Box<dyn Error>> {
+        let text = file_with(
+            100,
+            r#"{ "instrument": "gong", "cell": "X", "step": "eighth" }"#,
+        );
+        let error = from_json(&text, Path::new(""))
+            .err()
+            .ok_or("opened")?
+            .to_string();
+        assert!(error.contains("unknown instrument \"gong\""), "{error}");
+        assert!(error.contains("hi_hat"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_sounds_of_saved_files_keep_their_places() {
+        // A file refers to a built-in sound by its place in the list, so new
+        // ones may only follow these.
+        let released = [
+            (Instrument::Kick, ["Deep", "Punchy", "Tight"]),
+            (Instrument::Snare, ["Crack", "Fat", "Rim"]),
+            (Instrument::HiHat, ["Closed", "Half-open", "Open"]),
+            (Instrument::Ride, ["Bright", "Dark", "Wash"]),
+            (Instrument::RideBell, ["Clear", "Low", "Ping"]),
+        ];
+        for (instrument, names) in released {
+            let first = syzygy_audio::builtin_names(instrument).take(names.len());
+            assert!(first.eq(names), "{instrument}");
+        }
     }
 
     #[test]
@@ -757,7 +781,7 @@ mod tests {
     #[test]
     fn builtin_and_file_sounds_round_trip() -> Result<(), Box<dyn Error>> {
         let mut model = tuplet_model()?;
-        model.rows.first_mut().ok_or("no row")?.sound = SoundChoice::Builtin(VARIANTS - 1);
+        model.rows.first_mut().ok_or("no row")?.sound = SoundChoice::Builtin(2);
         let text = to_json(&model, Path::new(""))?;
         assert!(text.contains(r#""builtin": 2"#), "{text}");
         assert_eq!(from_json(&text, Path::new(""))?, model);
@@ -771,14 +795,15 @@ mod tests {
 
     #[test]
     fn a_builtin_sound_number_out_of_range_names_the_track() -> Result<(), Box<dyn Error>> {
-        let message = invalid_message(&file_with(100, &with_sound(r#"{ "builtin": 3 }"#)))?;
+        // `with_sound` makes a kick.
+        let last = last_builtin(Instrument::Kick);
+        let file =
+            |sound: usize| file_with(100, &with_sound(&format!(r#"{{ "builtin": {sound} }}"#)));
+        from_json(&file(last), Path::new(""))?;
+        let message = invalid_message(&file(last + 1))?;
         assert!(message.starts_with("track 1:"), "{message}");
-        assert!(message.contains("built-in sound 3"), "{message}");
-        // The last valid number loads.
-        from_json(
-            &file_with(100, &with_sound(r#"{ "builtin": 2 }"#)),
-            Path::new(""),
-        )?;
+        let expected = format!("built-in sound {} is not between 0 and {last}", last + 1);
+        assert!(message.contains(&expected), "{message}");
         Ok(())
     }
 
@@ -1098,7 +1123,7 @@ mod tests {
             prop_assert!(StripChoice::VOLUME_RANGE.contains(&row.strip.volume));
             prop_assert!(row.cell.len().get() <= MAX_CELL_LEN);
             if let SoundChoice::Builtin(variant) = row.sound {
-                prop_assert!(variant < VARIANTS);
+                prop_assert!(variant <= last_builtin(row.instrument));
             }
         }
         Ok(())
@@ -1129,7 +1154,7 @@ mod tests {
                 .prop_map(|(strokes, beats)| StepChoice::Tuplet { strokes, beats }),
         ];
         let sound = prop_oneof![
-            (0..VARIANTS).prop_map(SoundChoice::Builtin),
+            (0_usize..100).prop_map(SoundChoice::Builtin),
             "/[a-z0-9_ -]{1,10}(/[a-z0-9_ -]{1,10}){0,2}\\.wav"
                 .prop_map(|path| SoundChoice::Custom(PathBuf::from(path))),
         ];
@@ -1148,6 +1173,8 @@ mod tests {
                         TrackRow::from_notation(*Instrument::ALL.get(instrument)?, &cell, step)?;
                     row.own_bpm = own_bpm;
                     row.sound = sound;
+                    // Brings a built-in sound into the instrument's range.
+                    row.set_instrument(row.instrument);
                     row.strip = strip;
                     Some(row)
                 },

@@ -1,0 +1,127 @@
+# Contributing
+
+## Listen to a sound
+
+```bash
+cargo run -p syzygy-audio --example audition -- cowbell
+```
+
+This plays every built-in sound of an instrument: ghost strokes, strokes,
+accents, then a mix. Without a name it lists the instruments.
+
+## Make a sound by ear
+
+```bash
+cargo run -p syzygy --example sound_lab
+```
+
+The sound lab is a window with a slider for each knob of an instrument. Choose
+what to start from, press Play, and move the sliders while it plays, alone or in
+a groove. You can switch to the built-in sounds to compare. **Copy code** copies
+the finished entry, which goes into the sound bank as described below.
+
+There are three kinds of instrument, each with its own knobs. They are in
+`crates/audio/src/synth/design/`:
+
+| Kind | For | Knobs |
+|---|---|---|
+| `Drum` | Kicks, snares, toms | pitch, length, pitch drop, overtones, click, snare wires, brightness, punch |
+| `Bell` | Cowbells, ride bells | pitch, length, clank, overtones, stick, brightness |
+| `Cymbal` | Rides, hi-hats, crashes | length, brightness, stick, ping, wash, ring |
+
+All of them also have a `level`: how loud the sound is next to the rest of the kit.
+
+An accent has to sound brighter than a stroke, and a stroke brighter than a
+ghost stroke. If the tests say that a sound of yours does not, give it a little
+more `stick` or `click`.
+
+## Add a sound to an instrument
+
+One file: the instrument's own in `crates/audio/src/synth/bank/`.
+
+Add an entry **at the end** of `SOUNDS`, such as the one the sound lab copied:
+
+```rust
+// A big, airy cymbal.
+design(
+    "Airy",
+    Design::Cymbal(Cymbal {
+        seconds: 3.0,
+        brightness: 0.8,
+        wash: 0.7,
+        ..Cymbal::RIDE
+    }),
+),
+```
+
+If it is the first of its kind in the file, import what it uses:
+`use super::design;` and `use crate::synth::{Cymbal, Design};`.
+
+That is all: no other file changes. The menu, playback, export and saved files
+ask the bank what there is, and the tests check every sound in it.
+
+When the knobs are not enough, write the whole recipe. Copying the one that
+comes closest is a good start:
+
+```rust
+// A dry jazz kick.
+recipe(
+    "Jazz",
+    Recipe {
+        seconds: 0.4,
+        modes: &[mode(62.0, 1.0, 0.35), mode(99.0, 0.5, 0.2)],
+        bursts: &[burst(0.2, (900.0, 3_000.0), 0.015, 1.0)],
+        ..PLAIN
+    },
+),
+```
+
+`..PLAIN` fills in what you leave out. `bank.rs` explains each field; these
+matter most:
+
+| Field | What it does |
+|---|---|
+| `modes` | The tones, each with its frequency in Hz, its level and how long it rings |
+| `bursts` | The noises: level, lowest and highest frequency, length, and how much more a hard hit makes |
+| `shimmer` | The dense ringing of a cymbal |
+| `edge_hz` | Lower is duller, and a ghost stroke is always duller than an accent |
+| `level` | How loud it is next to the rest of the kit |
+
+Ghost strokes, strokes and accents are all made from the same entry.
+
+**Do not reorder or remove sounds.** A saved pattern refers to a sound by its
+place in the list. Renaming one is safe, but a test in
+`crates/app/src/storage.rs` lists the released names and has to follow.
+
+## Add an instrument
+
+Three places in the code, one for each thing that has to be decided:
+
+1. **What it is**, in `crates/engine/src/instrument.rs`: a variant of the enum, a
+   place in `ALL` (and one more in its length), and a line in `facts` with its
+   name, the id that saved files use, and its key in the General MIDI
+   percussion map. The id can never change after a release.
+2. **How it sounds**, in `crates/audio/src/synth/bank/`: a new file with its
+   `SOUNDS`, one or more. `cowbell.rs` is a good one to copy, and `hi_hat.rs`
+   for anything that shimmers. In `bank.rs` it needs a `mod` line and a line in
+   `sounds_of`.
+3. **Its colour**, in `instrument_accent` in `crates/app/src/theme.rs`: one for the
+   dark theme and one for the light one. The tests say which colour it is too
+   close to. Bright green is taken: it marks where tracks meet.
+
+Then add it to the list of instruments under "Using it" in `README.md`.
+
+The compiler points out what is missing in the code, with one exception: an
+instrument that is not in `ALL` does not show up in the app.
+
+## Before you commit
+
+```bash
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --no-fail-fast
+```
+
+CI also holds production code at 100% line and function coverage. Sounds and
+instruments added as above need no new tests for that. The README's
+[Development](README.md#development) section has the rest.

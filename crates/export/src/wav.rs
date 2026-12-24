@@ -59,7 +59,7 @@ fn tail_frames(arrangement: &Arrangement, sample_rate: u32) -> u64 {
     let longest = arrangement
         .sounds()
         .iter()
-        .map(|sound| u64::try_from(sound.len()).unwrap_or(u64::MAX))
+        .map(|sounds| u64::try_from(sounds.frames()).unwrap_or(u64::MAX))
         .max()
         .unwrap_or(0);
     longest.clamp(
@@ -162,7 +162,7 @@ mod tests {
     use hound::WavReader;
     use std::error::Error;
     use std::sync::Arc;
-    use syzygy_audio::{EqSettings, Sound, synthesise};
+    use syzygy_audio::{EqSettings, Sound, SoundSet, builtin_sound};
     use syzygy_engine::{Instrument, Pattern, StepDuration, Track};
 
     type TestResult = Result<(), Box<dyn Error>>;
@@ -171,11 +171,11 @@ mod tests {
 
     /// One kick track playing the built-in kick.
     fn kick(text: &str) -> Result<Arrangement, Box<dyn Error>> {
-        with_sound(text, Arc::from(synthesise(Instrument::Kick, 0, RATE)))
+        with_sound(text, builtin_sound(Instrument::Kick, 0, RATE))
     }
 
     /// One kick track that plays `sound` instead of the built-in kick.
-    fn with_sound(text: &str, sound: Sound) -> Result<Arrangement, Box<dyn Error>> {
+    fn with_sound(text: &str, sound: impl Into<SoundSet>) -> Result<Arrangement, Box<dyn Error>> {
         let pattern = Pattern {
             tracks: vec![Track {
                 instrument: Instrument::Kick,

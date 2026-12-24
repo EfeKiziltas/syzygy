@@ -2,7 +2,7 @@ use std::mem;
 use std::sync::Arc;
 
 use num_traits::{CheckedAdd, CheckedSub, ToPrimitive};
-use syzygy_engine::{Beats, StepDuration, Tempo, frame_at};
+use syzygy_engine::{Beats, Step, StepDuration, Tempo, frame_at};
 
 use crate::arrangement::Arrangement;
 use crate::strip::{ChannelStrip, StripSettings};
@@ -188,6 +188,8 @@ struct Voice {
     /// The track whose sound this is. A track number, not the sound itself,
     /// so a voice owns nothing that would have to be freed.
     track: usize,
+    /// How hard the stroke was: which of the track's sounds this is.
+    step: Step,
     /// How many samples of the sound have been played; also its age.
     position: usize,
     gain: f32,
@@ -200,6 +202,7 @@ impl Voice {
     const IDLE: Self = Self {
         active: false,
         track: 0,
+        step: Step::Rest,
         position: 0,
         gain: 0.0,
         fade_left: 0,
@@ -396,7 +399,9 @@ impl Sequencer {
             let unchanged = now.is_some_and(|slot| {
                 old.sound(voice.track)
                     .zip(self.arrangement.sound(slot))
-                    .is_some_and(|(before, after)| Arc::ptr_eq(before, after))
+                    .is_some_and(|(before, after)| {
+                        Arc::ptr_eq(before.of(voice.step), after.of(voice.step))
+                    })
             });
             match now {
                 Some(slot) if unchanged => voice.track = slot,
@@ -592,7 +597,7 @@ impl Sequencer {
                 // the sounds that can be heard.
                 let silenced = self.strips.get(index).is_some_and(ChannelStrip::is_silent);
                 if step.is_sounding() && !silenced {
-                    let stolen = start_voice(&mut self.voices, index, gain(step));
+                    let stolen = start_voice(&mut self.voices, index, step);
                     if let Some(stolen) = stolen {
                         fade_out(&mut self.fading, stolen, self.fade_frames);
                         #[cfg(test)]
@@ -619,11 +624,11 @@ impl Sequencer {
             .all(ChannelStrip::is_bypassed);
         if all_direct {
             for voice in self.voices.iter_mut().filter(|voice| voice.active) {
-                let sound = sound_of(&self.arrangement, voice.track);
+                let sound = sound_of(&self.arrangement, voice);
                 add_voice(voice, sound, out);
             }
             for voice in self.fading.iter_mut().filter(|voice| voice.active) {
-                let sound = sound_of(&self.arrangement, voice.track);
+                let sound = sound_of(&self.arrangement, voice);
                 add_fading_voice(voice, sound, out, self.fade_frames);
             }
         } else {
@@ -662,7 +667,7 @@ impl Sequencer {
         ];
         for (voices, fade_len) in pools {
             for voice in voices.iter_mut().filter(|voice| voice.active) {
-                let sound = sound_of(&self.arrangement, voice.track);
+                let sound = sound_of(&self.arrangement, voice);
                 let is_direct = direct.get(voice.track).copied().unwrap_or(true);
                 let target = match self.buses.get_mut(voice.track) {
                     Some(bus) if !is_direct => bus.get_mut(..frames).unwrap_or_default(),
@@ -687,9 +692,11 @@ impl Sequencer {
     }
 }
 
-/// The samples of one track's sound; empty if the track has none.
-fn sound_of(arrangement: &Arrangement, track: usize) -> &[f32] {
-    arrangement.sound(track).map_or(&[][..], AsRef::as_ref)
+/// The samples that `voice` plays; empty if its track has none.
+fn sound_of<'a>(arrangement: &'a Arrangement, voice: &Voice) -> &'a [f32] {
+    arrangement
+        .sound(voice.track)
+        .map_or(&[][..], |sounds| sounds.of(voice.step))
 }
 
 /// Adds the rest of `sound` that `voice` has not played to `target`, and moves the voice on.
@@ -725,7 +732,7 @@ fn add_fading_voice(voice: &mut Voice, sound: &[f32], target: &mut [f32], fade_l
     voice.active = voice.fade_left > 0 && voice.position < sound.len();
 }
 
-/// Starts a sound in a free voice, or takes one over.
+/// Starts the sound of a stroke in a free voice, or takes one over.
 ///
 /// When every voice is busy, the sound that goes is the oldest one of the
 /// track that holds the most voices (the oldest overall among tracks tied for
@@ -734,7 +741,7 @@ fn add_fading_voice(voice: &mut Voice, sound: &[f32], target: &mut [f32], fade_l
 ///
 /// Returns the sound that was taken over, if it was still ringing, so it can
 /// fade out instead of stopping with a click.
-fn start_voice(voices: &mut [Voice], track: usize, gain: f32) -> Option<Voice> {
+fn start_voice(voices: &mut [Voice], track: usize, step: Step) -> Option<Voice> {
     let any_free = voices.iter().any(|voice| !voice.active);
     let slot = if any_free {
         voices.iter_mut().find(|voice| !voice.active)
@@ -760,8 +767,8 @@ fn start_voice(voices: &mut [Voice], track: usize, gain: f32) -> Option<Voice> {
     *slot = Voice {
         active: true,
         track,
-        position: 0,
-        gain,
+        step,
+        gain: gain(step),
         ..Voice::IDLE
     };
     stolen
@@ -788,8 +795,9 @@ mod tests {
     use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Track};
 
     use super::*;
-    use crate::arrangement::{Sound, TrackId};
+    use crate::arrangement::TrackId;
     use crate::eq::{EqSettings, Equalizer};
+    use crate::sound::{Sound, SoundSet};
 
     type TestResult = Result<(), TestCaseError>;
 
@@ -1337,6 +1345,52 @@ mod tests {
         let other = sound(vec![1.0, 0.5, 0.25, 0.125]);
         let _ = sequencer.set_arrangement(ringing(&other, ".")?);
         assert_eq!(render(&mut sequencer, 4), [0.0; 4]);
+        Ok(())
+    }
+
+    /// One quarter-note track that plays `sounds`.
+    fn playing(sounds: SoundSet, notation: &str) -> Result<Sequencer, TestCaseError> {
+        let pattern = pattern(vec![track(notation, StepDuration::QUARTER)?]);
+        let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = sequencer.set_arrangement(Arrangement::new(pattern, vec![sounds])?);
+        sequencer.play();
+        Ok(sequencer)
+    }
+
+    #[test]
+    fn each_strength_plays_its_own_sound() -> TestResult {
+        // The click is one frame later in each harder sound, to tell them apart.
+        let sounds = SoundSet::new(
+            sound(vec![1.0]),
+            sound(vec![0.0, 1.0]),
+            sound(vec![0.0, 0.0, 1.0]),
+        );
+        let mut sequencer = playing(sounds, "gxX.")?;
+        // A quarter note lasts 24,000 frames.
+        assert_eq!(
+            impulses(&render(&mut sequencer, 96_000)),
+            [
+                (0, gain(Step::Ghost)),
+                (24_001, gain(Step::Stroke)),
+                (48_002, gain(Step::Accent)),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_voice_whose_own_sound_changed_stops_at_a_swap() -> TestResult {
+        let [ghost, stroke, accent] = [(); 3].map(|()| sound(vec![1.0; 4]));
+        let before = SoundSet::new(ghost, stroke.clone(), accent.clone());
+        // Only the ghost stroke has another buffer.
+        let after = SoundSet::new(sound(vec![1.0; 4]), stroke, accent);
+        for (notation, rest) in [("X.", [gain(Step::Accent); 2]), ("g.", [0.0; 2])] {
+            let mut sequencer = playing(before.clone(), notation)?;
+            let _ = render(&mut sequencer, 2);
+            let silent = pattern(vec![track(".", StepDuration::QUARTER)?]);
+            let _ = sequencer.set_arrangement(Arrangement::new(silent, vec![after.clone()])?);
+            assert_eq!(render(&mut sequencer, 2), rest, "{notation}");
+        }
         Ok(())
     }
 
@@ -2332,7 +2386,7 @@ mod tests {
             voice(0, 100),
             voice(2, 700),
         ];
-        let stolen = start_voice(&mut voices, 2, 1.0);
+        let stolen = start_voice(&mut voices, 2, Step::Accent);
         // The oldest voice of track 0 goes, not the oldest of all.
         assert_eq!(stolen.map(|v| (v.track, v.position)), Some((0, 500)));
         assert_eq!(voices.map(|v| v.track), [1, 2, 0, 0, 2]);
@@ -2353,14 +2407,14 @@ mod tests {
             voice(2, 999),
         ];
         // Tracks 0 and 1 hold two each, track 2 one.
-        let stolen = start_voice(&mut voices, 3, 1.0);
+        let stolen = start_voice(&mut voices, 3, Step::Accent);
         assert_eq!(stolen.map(|v| (v.track, v.position)), Some((1, 800)));
     }
 
     #[test]
     fn a_free_voice_is_used_before_any_is_taken() {
         let mut voices = [voice(0, 500), Voice::IDLE, voice(0, 300)];
-        assert!(start_voice(&mut voices, 1, 1.0).is_none());
+        assert!(start_voice(&mut voices, 1, Step::Accent).is_none());
         assert_eq!(voices.map(|v| v.active), [true; 3]);
         assert_eq!(voices.map(|v| v.position), [500, 0, 300]);
     }

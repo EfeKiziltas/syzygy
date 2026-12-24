@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use syzygy_audio::{Arrangement, ArrangementError, Sound};
+use syzygy_audio::{Arrangement, ArrangementError, SoundSet, builtin_sound};
 use syzygy_engine::Beats;
 use syzygy_export::{
     ExportError, HEADER_HEIGHT, export_span, write_midi, write_overview_svg, write_wav,
@@ -1178,14 +1178,14 @@ impl DrumApp {
         // same name in different folders have two, although the sentences
         // read the same.
         let mut problems: Vec<Problem> = Vec::new();
-        let sounds: Vec<Sound> = self
+        let sounds: Vec<SoundSet> = self
             .model
             .rows
             .iter()
             .enumerate()
             .map(|(index, row)| {
                 if which == Which::HeardTracks && !self.model.is_audible(index) {
-                    return self.library.builtin(row.instrument, 0, sample_rate);
+                    return builtin_sound(row.instrument, 0, sample_rate);
                 }
                 self.library
                     .sound_for(row, sample_rate)
@@ -1199,7 +1199,7 @@ impl DrumApp {
                             let file = Some(path.clone());
                             problems.push(Problem { file, text });
                         }
-                        self.library.builtin(row.instrument, 0, sample_rate)
+                        builtin_sound(row.instrument, 0, sample_rate)
                     })
             })
             .collect();
@@ -1290,7 +1290,7 @@ impl DrumApp {
 /// The model cannot make a step the audio refuses, so this does not fail
 /// there; if it ever did, the problem is returned as a sentence next to a
 /// silent arrangement, for the status line, instead of being hidden.
-fn arrange(layout: Layout, model: &Model, sounds: Vec<Sound>) -> (Arrangement, Option<Problem>) {
+fn arrange(layout: Layout, model: &Model, sounds: Vec<SoundSet>) -> (Arrangement, Option<Problem>) {
     let tracks: Vec<_> = layout.pattern.tracks.into_iter().zip(sounds).collect();
     let built = Arrangement::from_tracks(tracks).map(|arrangement| {
         let arrangement = arrangement
@@ -1542,7 +1542,6 @@ mod tests {
     use std::error::Error;
     use std::io::Write;
     use std::rc::Rc;
-    use std::sync::Arc;
 
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -2327,12 +2326,12 @@ mod tests {
         assert_eq!(problems, Vec::new());
         assert_eq!(after.sounds().len(), 4);
         let first = after.sound(0).ok_or("no sound")?;
-        assert_eq!(first.len(), 5);
+        assert_eq!(first.frames(), 5);
         assert_ne!(Some(first), before.sound(0));
         // The other tracks keep their sounds, and keep the same buffers.
         for track in 1..4 {
             let (old, new) = (before.sound(track), after.sound(track));
-            assert!(old.zip(new).is_some_and(|(a, b)| Arc::ptr_eq(a, b)));
+            assert!(old.zip(new).is_some_and(|(a, b)| a.is_same(b)));
         }
         Ok(())
     }
@@ -2365,7 +2364,7 @@ mod tests {
         let (arrangement, problems) =
             app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
         assert_eq!(problems, Vec::new());
-        assert_eq!(arrangement.sound(0).map(|sound| sound.len()), Some(5));
+        assert_eq!(arrangement.sound(0).map(SoundSet::frames), Some(5));
         Ok(())
     }
 
@@ -2418,11 +2417,8 @@ mod tests {
         app.set_custom_sound(0, directory.path().join("gone.wav"));
         let arrangement = app.build_arrangement(EXPORT_SAMPLE_RATE, false);
         // Playback still works, with the instrument's first built-in sound.
-        let expected = app.library.builtin(Instrument::Ride, 0, EXPORT_SAMPLE_RATE);
-        assert!(Arc::ptr_eq(
-            arrangement.sound(0).ok_or("no sound")?,
-            &expected
-        ));
+        let expected = builtin_sound(Instrument::Ride, 0, EXPORT_SAMPLE_RATE);
+        assert!(arrangement.sound(0).ok_or("no sound")?.is_same(&expected));
         assert_eq!(arrangement.sounds().len(), 4);
         assert!(status_text(&app)?.starts_with("could not read gone.wav"));
         assert_eq!(app.shown().map(|s| s.is_error), Some(true));
@@ -2449,11 +2445,8 @@ mod tests {
             .ok_or("no arrangement was sent")?;
         assert_eq!(sent.last(), Some(&Call::Play));
         let rate = output.borrow().sample_rate;
-        let stand_in = app.library.builtin(Instrument::Ride, 0, rate);
-        assert!(!Arc::ptr_eq(
-            arrangement.sound(0).ok_or("no sound")?,
-            &stand_in
-        ));
+        let stand_in = builtin_sound(Instrument::Ride, 0, rate);
+        assert!(!arrangement.sound(0).ok_or("no sound")?.is_same(&stand_in));
         assert_eq!(app.sounds, Sounds::AsChosen);
         // The warning about the file is gone with its cause.
         assert_eq!(app.status, None);
@@ -2861,12 +2854,12 @@ mod tests {
     }
 
     /// The sound the first track gets at `rate` from a library that has read nothing yet.
-    fn fresh_sound(path: &Path, rate: u32) -> Result<Sound, Box<dyn Error>> {
+    fn fresh_sound(path: &Path, rate: u32) -> Result<SoundSet, Box<dyn Error>> {
         let mut app = quiet();
         app.set_custom_sound(0, path.to_owned());
         let (arrangement, problems) = app.resolve_arrangement(rate, Which::EveryTrack);
         assert_eq!(problems, Vec::new());
-        Ok(Arc::clone(arrangement.sound(0).ok_or("no sound")?))
+        Ok(arrangement.sound(0).ok_or("no sound")?.clone())
     }
 
     #[test]
@@ -2893,7 +2886,7 @@ mod tests {
         // The file that did not change was not read again.
         let (new, _) = app.resolve_arrangement(44_100, Which::EveryTrack);
         let (before, after) = (old.sound(1), new.sound(1));
-        assert!(before.zip(after).is_some_and(|(a, b)| Arc::ptr_eq(a, b)));
+        assert!(before.zip(after).is_some_and(|(a, b)| a.is_same(b)));
         Ok(())
     }
 
@@ -2936,7 +2929,7 @@ mod tests {
         let sent_sound = |output: &SharedOutput, track| {
             let sent = calls(output);
             let arrangement = sent.iter().rev().find_map(Call::arrangement)?;
-            arrangement.sound(track).map(Arc::clone)
+            arrangement.sound(track).cloned()
         };
         let ringing = sent_sound(&output, 0).ok_or("no sound was sent")?;
         assert_eq!(ringing, first);
@@ -2952,7 +2945,7 @@ mod tests {
             app.send_changes();
             for track in [0, row] {
                 let now = sent_sound(&output, track).ok_or("no sound was sent")?;
-                assert!(Arc::ptr_eq(&now, &ringing));
+                assert!(now.is_same(&ringing));
             }
         }
 
@@ -3469,10 +3462,7 @@ mod tests {
         assert_eq!(arrangements.len(), 1);
         let arrangement = arrangements.first().ok_or("no arrangement")?;
         let ride = arrangement.sound(0).ok_or("no sound")?;
-        assert_eq!(
-            ride.len(),
-            syzygy_audio::synthesise(Instrument::Ride, 0, 44_100).len()
-        );
+        assert_eq!(*ride, builtin_sound(Instrument::Ride, 0, 44_100));
 
         harness.step();
         harness.step();
@@ -4634,9 +4624,9 @@ mod tests {
         for rate in [44_100, EXPORT_SAMPLE_RATE] {
             let (arrangement, problems) = app.resolve_arrangement(rate, Which::EveryTrack);
             assert_eq!(problems, Vec::new());
-            let fallback = app.library.builtin(Instrument::Ride, 0, rate);
+            let fallback = builtin_sound(Instrument::Ride, 0, rate);
             let ride = arrangement.sound(0).ok_or("no sound")?;
-            assert!(!Arc::ptr_eq(ride, &fallback));
+            assert!(!ride.is_same(&fallback));
         }
         Ok(())
     }
@@ -5377,7 +5367,7 @@ mod tests {
     #[test]
     fn a_pattern_the_audio_cannot_play_is_reported_not_hidden() -> Result<(), Box<dyn Error>> {
         let model = four_tracks();
-        let sound: Sound = Arc::from(vec![0.0_f32]);
+        let sound = syzygy_audio::Sound::from(vec![0.0_f32]);
         let (arrangement, problem) = arrange(Layout::of(&model), &model, Vec::new());
         assert_eq!(arrangement.pattern().tracks.len(), 0);
         assert!(problem.is_none());
@@ -5389,7 +5379,7 @@ mod tests {
         };
         let mut layout = Layout::of(&model);
         layout.pattern.tracks = vec![short];
-        let (arrangement, problem) = arrange(layout, &model, vec![sound]);
+        let (arrangement, problem) = arrange(layout, &model, vec![sound.into()]);
         assert_eq!(arrangement, Arrangement::default());
         let expected = Problem {
             file: None,

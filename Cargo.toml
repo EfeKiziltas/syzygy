@@ -63,3 +63,9 @@ indexing_slicing = "warn"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# The built-in sounds are worked out sample by sample, a few hundred tones at a
+# time for a cymbal. Without optimisation that takes seconds, in every test that
+# starts the app. Overflow checks and debug assertions stay on.
+[profile.dev.package.syzygy-audio]
+opt-level = 3

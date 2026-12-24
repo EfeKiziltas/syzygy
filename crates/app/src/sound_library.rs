@@ -9,8 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use syzygy_audio::{Sound, VARIANTS, decode_wav, synthesise};
-use syzygy_engine::Instrument;
+use syzygy_audio::{Sound, SoundSet, builtin_sound, decode_wav};
 
 use crate::files::{ReadError, display_name, read_limited};
 use crate::model::{SoundChoice, TrackRow};
@@ -21,8 +20,6 @@ use crate::model::{SoundChoice, TrackRow};
 /// be read into memory first, so a huge file is refused before that.
 pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
-/// Built-in sounds are identified by instrument, variant and sample rate.
-type BuiltinKey = (Instrument, usize, u32);
 /// Loaded files are identified by path and sample rate.
 type FileKey = (PathBuf, u32);
 /// The length and last change of a file, or `None` when the system cannot
@@ -139,14 +136,14 @@ struct Loaded {
     sound: Sound,
 }
 
-/// Hands out [`Sound`]s, remembering the ones it has already made.
+/// Hands out the sounds of tracks, remembering the files it has already read.
+/// The built-in ones come from [`builtin_sound`], which remembers them too.
 ///
-/// A repeated request returns the very same `Arc`. That matters beyond speed:
+/// A repeated request returns the very same buffers. That matters beyond speed:
 /// the audio thread lets a ringing sound finish only if its track still has
 /// the same buffer after a pattern edit.
 #[derive(Default)]
 pub struct SoundLibrary {
-    builtin: HashMap<BuiltinKey, Sound>,
     /// The loaded files, each with how it looked just before it was read.
     files: HashMap<FileKey, Loaded>,
     /// What is known of a file that could not be loaded, and why it could
@@ -163,19 +160,8 @@ impl SoundLibrary {
         Self::default()
     }
 
-    /// One of an instrument's built-in sounds at `sample_rate`.
-    ///
-    /// `variant` is clamped to the last built-in sound.
-    pub fn builtin(&mut self, instrument: Instrument, variant: usize, sample_rate: u32) -> Sound {
-        let variant = variant.min(VARIANTS - 1);
-        Arc::clone(
-            self.builtin
-                .entry((instrument, variant, sample_rate))
-                .or_insert_with(|| Arc::from(synthesise(instrument, variant, sample_rate))),
-        )
-    }
-
-    /// The sound a row plays, at `sample_rate`.
+    /// The sounds a row plays, at `sample_rate`. A sound file is one sound,
+    /// which every strength of stroke then plays.
     ///
     /// # Errors
     ///
@@ -188,12 +174,12 @@ impl SoundLibrary {
     /// soon after it was written for its look to be trusted (within three
     /// seconds): once, when that time has passed, and whenever
     /// [`reread_changed`](Self::reread_changed) is asked.
-    pub fn sound_for(&mut self, row: &TrackRow, sample_rate: u32) -> Result<Sound, String> {
+    pub fn sound_for(&mut self, row: &TrackRow, sample_rate: u32) -> Result<SoundSet, String> {
         match &row.sound {
             SoundChoice::Builtin(variant) => {
-                Ok(self.builtin(row.instrument, *variant, sample_rate))
+                Ok(builtin_sound(row.instrument, *variant, sample_rate))
             }
-            SoundChoice::Custom(path) => self.file(path, sample_rate),
+            SoundChoice::Custom(path) => self.file(path, sample_rate).map(SoundSet::from),
         }
     }
 
@@ -295,7 +281,7 @@ impl SoundLibrary {
     /// Without this the cache only grew: each WAV is up to 10 seconds of
     /// audio (about 2 MB), and opening pattern files that name different
     /// sounds, or picking many files, kept every one of them for the whole
-    /// session. Built-in sounds are few (instrument, variant, sample rate) and stay.
+    /// session.
     pub fn retain_used(&mut self, rows: &[TrackRow]) {
         let used = |cached: &Path| {
             rows.iter()
@@ -380,6 +366,7 @@ mod tests {
 
     use super::*;
     use crate::model::StepChoice;
+    use syzygy_engine::Instrument;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -414,38 +401,11 @@ mod tests {
     }
 
     #[test]
-    fn a_builtin_sound_is_made_once() -> TestResult {
-        let mut library = SoundLibrary::new();
+    fn a_builtin_sound_comes_from_the_bank() -> TestResult {
         let row = row_with(SoundChoice::Builtin(1))?;
-        let first = library.sound_for(&row, 48_000)?;
-        let second = library.sound_for(&row, 48_000)?;
-        assert!(Arc::ptr_eq(&first, &second));
-        assert_eq!(&*first, synthesise(Instrument::Snare, 1, 48_000).as_slice());
+        let sound = SoundLibrary::new().sound_for(&row, 48_000)?;
+        assert!(sound.is_same(&builtin_sound(Instrument::Snare, 1, 48_000)));
         Ok(())
-    }
-
-    #[test]
-    fn rate_variant_and_instrument_each_make_a_new_sound() {
-        let mut library = SoundLibrary::new();
-        let base = library.builtin(Instrument::Kick, 0, 48_000);
-        assert!(!Arc::ptr_eq(
-            &base,
-            &library.builtin(Instrument::Kick, 0, 44_100)
-        ));
-        assert!(!Arc::ptr_eq(
-            &base,
-            &library.builtin(Instrument::Kick, 1, 48_000)
-        ));
-        assert!(!Arc::ptr_eq(
-            &base,
-            &library.builtin(Instrument::Snare, 0, 48_000)
-        ));
-        // A variant that is too big shares the last one.
-        let last = library.builtin(Instrument::Kick, VARIANTS - 1, 48_000);
-        assert!(Arc::ptr_eq(
-            &last,
-            &library.builtin(Instrument::Kick, 50, 48_000)
-        ));
     }
 
     #[test]
@@ -456,21 +416,21 @@ mod tests {
         let row = row_with(SoundChoice::Custom(path.clone()))?;
         let first = library.sound_for(&row, 44_100)?;
         let second = library.sound_for(&row, 44_100)?;
-        assert!(Arc::ptr_eq(&first, &second));
+        assert!(first.is_same(&second));
         // 4 samples at 22,050 Hz become about 8 at 44,100 Hz.
-        assert!(first.len().abs_diff(8) <= 1, "{}", first.len());
+        assert!(first.frames().abs_diff(8) <= 1, "{}", first.frames());
 
         // Another rate is another sound.
         let other = library.sound_for(&row, 48_000)?;
-        assert!(!Arc::ptr_eq(&first, &other));
+        assert!(!first.is_same(&other));
 
         // A file that is picked again is read again, at every rate, in one
         // reading. It is the same, so the very same buffers stay.
         let reads = library.reads();
         library.reread(&path);
         assert_eq!(library.reads(), reads + 1);
-        assert!(Arc::ptr_eq(&first, &library.sound_for(&row, 44_100)?));
-        assert!(Arc::ptr_eq(&other, &library.sound_for(&row, 48_000)?));
+        assert!(first.is_same(&library.sound_for(&row, 44_100)?));
+        assert!(other.is_same(&library.sound_for(&row, 48_000)?));
 
         // Another take in the file, picked again: other sounds.
         write_samples(&path, &[700, -700, 700, -700])?;
@@ -642,12 +602,12 @@ mod tests {
             let unchanged = library.sound_for(&kept, 48_000)?;
             assert!(!library.reread_changed());
             assert_eq!(library.reads(), 3);
-            assert!(Arc::ptr_eq(&old_low, &library.sound_for(&row, 44_100)?));
+            assert!(old_low.is_same(&library.sound_for(&row, 44_100)?));
 
             write_samples(&path, samples)?;
             set_changed(&path, changed)?;
             // Nothing is looked at until asked.
-            assert!(Arc::ptr_eq(&old_low, &library.sound_for(&row, 44_100)?));
+            assert!(old_low.is_same(&library.sound_for(&row, 44_100)?));
             // A rate first asked for now reads the new file, and is up to date.
             let late = library.sound_for(&row, 22_050)?;
             assert_eq!(library.reads(), 4);
@@ -657,8 +617,8 @@ mod tests {
             assert_eq!(library.reads(), 5);
             assert_ne!(old_low, library.sound_for(&row, 44_100)?);
             assert_ne!(old_high, library.sound_for(&row, 48_000)?);
-            assert!(Arc::ptr_eq(&late, &library.sound_for(&row, 22_050)?));
-            assert!(Arc::ptr_eq(&unchanged, &library.sound_for(&kept, 48_000)?));
+            assert!(late.is_same(&library.sound_for(&row, 22_050)?));
+            assert!(unchanged.is_same(&library.sound_for(&kept, 48_000)?));
             assert!(!library.reread_changed());
             assert_eq!(library.reads(), 5);
         }
@@ -748,7 +708,7 @@ mod tests {
         assert_eq!(library.reads(), 1);
         assert!(!library.reread_changed());
         assert_eq!(library.reads(), 2);
-        assert!(Arc::ptr_eq(&fresh, &library.sound_for(&row, 48_000)?));
+        assert!(fresh.is_same(&library.sound_for(&row, 48_000)?));
         // As long as it was read that soon after it was written.
         assert!(!library.reread_changed());
         assert_eq!(library.reads(), 3);
@@ -759,7 +719,7 @@ mod tests {
         assert_eq!(library.reads(), 4);
         assert!(!library.reread_changed());
         assert_eq!(library.reads(), 4);
-        assert!(Arc::ptr_eq(&fresh, &library.sound_for(&row, 48_000)?));
+        assert!(fresh.is_same(&library.sound_for(&row, 48_000)?));
         Ok(())
     }
 

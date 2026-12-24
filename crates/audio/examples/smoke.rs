@@ -1,11 +1,10 @@
 //! Plays a three-limb pattern for three seconds and prints the position.
 
 use std::error::Error;
-use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
 
-use syzygy_audio::{Arrangement, Player, Sound, synthesise, variant_name};
+use syzygy_audio::{Arrangement, Player, SoundSet, builtin_name, builtin_sound};
 use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
 
 fn track(instrument: Instrument, cell: &str) -> Result<Track, Box<dyn Error>> {
@@ -28,16 +27,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         ],
     };
     // Each track picks one of its instrument's built-in sounds (the second one here).
-    let sounds: Vec<Sound> = pattern
+    let sounds: Vec<SoundSet> = pattern
         .tracks
         .iter()
         .map(|track| {
             println!(
                 "{}: {}",
                 track.instrument,
-                variant_name(track.instrument, 1)
+                builtin_name(track.instrument, 1)
             );
-            Arc::from(synthesise(track.instrument, 1, rate))
+            builtin_sound(track.instrument, 1, rate)
         })
         .collect();
     player.set_arrangement(Arrangement::new(pattern, sounds)?)?;

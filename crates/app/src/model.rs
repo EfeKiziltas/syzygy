@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::files::display_name;
-use syzygy_audio::{EqSettings, MAX_TRACKS, StripSettings, VARIANTS, variant_name};
+use syzygy_audio::{EqSettings, MAX_TRACKS, StripSettings, builtin_name, last_builtin};
 use syzygy_engine::{
     Beats, Cell, Instrument, Overview, OverviewError, Pattern, Step, StepDuration, Tempo, Track,
 };
@@ -124,10 +124,11 @@ impl StepChoice {
 ///
 /// It belongs to the track, not to the instrument: changing a row's
 /// instrument keeps the choice, so "variant 2" simply becomes the new
-/// instrument's third sound and a loaded file stays loaded.
+/// instrument's third sound and a loaded file stays loaded. An instrument
+/// with fewer sounds gives its last one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SoundChoice {
-    /// One of the instrument's synthesised sounds, counted from 0 (below `VARIANTS`).
+    /// One of the instrument's synthesised sounds, counted from 0 (see `builtin_names`).
     Builtin(usize),
     /// A WAV file the user picked.
     Custom(PathBuf),
@@ -145,8 +146,17 @@ impl SoundChoice {
     #[must_use]
     pub fn label(&self, instrument: Instrument) -> String {
         match self {
-            Self::Builtin(variant) => variant_name(instrument, *variant).to_owned(),
+            Self::Builtin(variant) => builtin_name(instrument, *variant).to_owned(),
             Self::Custom(path) => display_name(path),
+        }
+    }
+
+    /// This choice for `instrument`: a built-in sound that it does not have
+    /// becomes its last one.
+    fn within(self, instrument: Instrument) -> Self {
+        match self {
+            Self::Builtin(variant) => Self::Builtin(variant.min(last_builtin(instrument))),
+            custom @ Self::Custom(_) => custom,
         }
     }
 }
@@ -220,6 +230,13 @@ impl TrackRow {
             muted: false,
             solo: false,
         }
+    }
+
+    /// Changes the instrument and keeps the choice of sound as far as the new
+    /// one has it (see [`SoundChoice`]).
+    pub fn set_instrument(&mut self, instrument: Instrument) {
+        self.instrument = instrument;
+        self.sound = std::mem::take(&mut self.sound).within(instrument);
     }
 
     /// The name of this row's sound, as shown in its drop-down.
@@ -587,10 +604,7 @@ impl Model {
     /// Chooses the sound a track plays. A built-in variant past the last one becomes the last.
     pub fn set_sound(&mut self, row: usize, sound: SoundChoice) {
         if let Some(row) = self.rows.get_mut(row) {
-            row.sound = match sound {
-                SoundChoice::Builtin(variant) => SoundChoice::Builtin(variant.min(VARIANTS - 1)),
-                custom @ SoundChoice::Custom(_) => custom,
-            };
+            row.sound = sound.within(row.instrument);
         }
     }
 
@@ -1040,6 +1054,7 @@ mod tests {
     use super::*;
     use crate::fixtures::{four_tracks, row, row_mut, sixteenths};
     use proptest::prelude::*;
+    use std::collections::HashSet;
     use std::error::Error;
     use syzygy_audio::MAX_GAIN_DB;
     use syzygy_engine::Track;
@@ -1195,7 +1210,10 @@ mod tests {
         assert_eq!(row(&model, 0)?.sound, SoundChoice::Builtin(0));
         // Too big a variant is the last one; a missing row is ignored.
         model.set_sound(2, SoundChoice::Builtin(99));
-        assert_eq!(row(&model, 2)?.sound, SoundChoice::Builtin(VARIANTS - 1));
+        assert_eq!(
+            row(&model, 2)?.sound,
+            SoundChoice::Builtin(last_builtin(Instrument::Snare))
+        );
         let before = model.clone();
         model.set_sound(99, SoundChoice::Builtin(1));
         assert_eq!(model, before);
@@ -1225,12 +1243,24 @@ mod tests {
         model.set_sound(1, SoundChoice::Custom(PathBuf::from("/a/snare.wav")));
         assert_eq!(row(&model, 0)?.sound_label(), "Punchy");
         for row in &mut model.rows {
-            row.instrument = Instrument::Ride;
+            row.set_instrument(Instrument::Ride);
         }
         assert_eq!(row(&model, 0)?.sound, SoundChoice::Builtin(1));
         assert_eq!(row(&model, 0)?.sound_label(), "Dark");
         assert_eq!(row(&model, 1)?.instrument, Instrument::Ride);
         assert_eq!(row(&model, 1)?.sound_label(), "snare.wav");
+        Ok(())
+    }
+
+    #[test]
+    fn an_instrument_with_fewer_sounds_gets_its_last_one() -> Result<(), Box<dyn Error>> {
+        let mut model = sixteenths(&[(Instrument::Kick, "X")]);
+        let row = model.rows.first_mut().ok_or("no row")?;
+        // As if the kick had a hundred sounds.
+        row.sound = SoundChoice::Builtin(99);
+        row.set_instrument(Instrument::Cowbell);
+        let last = last_builtin(Instrument::Cowbell);
+        assert_eq!(row.sound, SoundChoice::Builtin(last));
         Ok(())
     }
 
@@ -1490,8 +1520,14 @@ mod tests {
         assert_eq!(row(&model, 4)?.instrument, Instrument::RideBell);
         assert_eq!(row(&model, 4)?.notation, "X...");
         assert_eq!(row(&model, 4)?.step, StepChoice::Sixteenth);
+        while model.rows.len() < Instrument::ALL.len() {
+            model.add_row();
+        }
+        let used: HashSet<_> = model.rows.iter().map(|row| row.instrument).collect();
+        assert_eq!(used.len(), Instrument::ALL.len());
+        // All are taken now, so it starts again.
         model.add_row();
-        assert_eq!(row(&model, 5)?.instrument, Instrument::Kick);
+        assert_eq!(row(&model, used.len())?.instrument, Instrument::Kick);
         for _ in 0..MAX_TRACKS {
             model.add_row();
         }
@@ -2416,7 +2452,7 @@ mod tests {
                         prop_assert!(row.notation.chars().count() <= MAX_CELL_LEN);
                     }
                                         if let SoundChoice::Builtin(variant) = row.sound {
-                        prop_assert!(variant < VARIANTS);
+                        prop_assert!(variant <= last_builtin(row.instrument));
                     }
                     let step = row.effective_step(model.bpm);
                     prop_assert!(step.beats() > Beats::from_integer(0));

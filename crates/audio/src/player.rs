@@ -505,9 +505,9 @@ mod tests {
     use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Track};
 
     use super::*;
-    use crate::arrangement::Sound;
     use crate::eq::EqSettings;
     use crate::sequencer::MAX_TRACKS;
+    use crate::sound::Sound;
 
     type TestResult = Result<(), Box<dyn Error>>;
 

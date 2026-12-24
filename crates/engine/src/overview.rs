@@ -4,10 +4,10 @@ use std::collections::BinaryHeap;
 use num_traits::{CheckedAdd, CheckedDiv};
 use thiserror::Error;
 
+use crate::instrument::Instrument;
 use crate::pattern::Pattern;
 use crate::step::Step;
 use crate::time::Beats;
-use crate::track::Instrument;
 
 /// The most steps, summed over all tracks, that an [`Overview`] will hold.
 pub const MAX_OVERVIEW_STEPS: u64 = 20_000;

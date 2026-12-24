@@ -8,7 +8,7 @@ use eframe::egui::{
     Pos2, Rect, RichText, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, TextStyle,
     Theme, WidgetInfo,
 };
-use syzygy_audio::{MAX_TRACKS, VARIANTS, variant_name};
+use syzygy_audio::{MAX_TRACKS, builtin_names};
 use syzygy_engine::{Instrument, Step, StepDuration, Tempo};
 use syzygy_export::{Piece, Role as Mark, Sheet, look};
 
@@ -1190,7 +1190,10 @@ fn instrument_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
         .width(98.0)
         .show_ui(ui, |ui| {
             for instrument in Instrument::ALL {
-                ui.selectable_value(&mut row.instrument, instrument, instrument.name());
+                let selected = row.instrument == instrument;
+                if ui.selectable_label(selected, instrument.name()).clicked() {
+                    row.set_instrument(instrument);
+                }
             }
         });
     combo
@@ -1205,9 +1208,8 @@ fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<Sound
         .selected_text(row.sound_label())
         .width(100.0)
         .show_ui(ui, |ui| {
-            for variant in 0..VARIANTS {
+            for (variant, name) in builtin_names(row.instrument).enumerate() {
                 let selected = row.sound == SoundChoice::Builtin(variant);
-                let name = variant_name(row.instrument, variant);
                 if ui.selectable_label(selected, name).clicked() {
                     edit = Some(SoundPick::Choose(SoundChoice::Builtin(variant)));
                 }

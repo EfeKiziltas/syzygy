@@ -272,11 +272,13 @@ pub const fn instrument_accent(instrument: Instrument, theme: Theme) -> Color32 
         (Theme::Dark, Instrument::HiHat) => Color32::from_rgb(0x2e, 0xd3, 0xb7),
         (Theme::Dark, Instrument::Ride) => Color32::from_rgb(0x4c, 0xb4, 0xff),
         (Theme::Dark, Instrument::RideBell) => Color32::from_rgb(0xc2, 0x80, 0xff),
+        (Theme::Dark, Instrument::Cowbell) => Color32::from_rgb(0xff, 0x7a, 0xc8),
         (Theme::Light, Instrument::Kick) => Color32::from_rgb(0xe0, 0x4a, 0x3c),
         (Theme::Light, Instrument::Snare) => Color32::from_rgb(0xe8, 0x93, 0x0c),
         (Theme::Light, Instrument::HiHat) => Color32::from_rgb(0x12, 0xa8, 0x90),
         (Theme::Light, Instrument::Ride) => Color32::from_rgb(0x1f, 0x86, 0xe0),
         (Theme::Light, Instrument::RideBell) => Color32::from_rgb(0x92, 0x49, 0xdc),
+        (Theme::Light, Instrument::Cowbell) => Color32::from_rgb(0xe2, 0x5a, 0xa8),
     }
 }
 
@@ -602,19 +604,24 @@ mod tests {
         }
     }
 
+    /// How far apart two colours are: 0 is the same, 441 is black and white.
+    fn distance(one: Color32, other: Color32) -> f32 {
+        let channel = |one: u8, other: u8| (f32::from(one) - f32::from(other)).powi(2);
+        (channel(one.r(), other.r()) + channel(one.g(), other.g()) + channel(one.b(), other.b()))
+            .sqrt()
+    }
+
     #[test]
     fn the_meeting_mark_is_far_from_every_instrument_colour_and_from_the_text() {
-        let distance = |one: Color32, other: Color32| {
-            let channel = |one: u8, other: u8| (f32::from(one) - f32::from(other)).powi(2);
-            (channel(one.r(), other.r())
-                + channel(one.g(), other.g())
-                + channel(one.b(), other.b()))
-            .sqrt()
-        };
         for theme in THEMES {
             let mark = meeting_mark(theme);
             for instrument in Instrument::ALL {
-                assert!(distance(mark, instrument_accent(instrument, theme)) > 90.0);
+                let apart = distance(mark, instrument_accent(instrument, theme));
+                assert!(
+                    apart > 90.0,
+                    "{instrument} in {theme:?} looks like the green that marks where \
+                     tracks meet: {apart} apart, more than 90 is needed"
+                );
             }
             assert!(distance(mark, palette(theme).text) > 90.0);
             assert!(distance(mark, palette(theme).accent) > 90.0);
@@ -662,15 +669,18 @@ mod tests {
     #[test]
     fn every_instrument_has_its_own_colour_in_each_theme() {
         for theme in THEMES {
-            let colours: Vec<Color32> = Instrument::ALL
-                .iter()
-                .map(|instrument| instrument_accent(*instrument, theme))
-                .collect();
-            for (index, colour) in colours.iter().enumerate() {
-                assert!(
-                    !colours.iter().skip(index + 1).any(|other| other == colour),
-                    "two instruments share a colour in {theme:?}"
-                );
+            for (index, one) in Instrument::ALL.into_iter().enumerate() {
+                for other in Instrument::ALL.into_iter().skip(index + 1) {
+                    let apart = distance(
+                        instrument_accent(one, theme),
+                        instrument_accent(other, theme),
+                    );
+                    assert!(
+                        apart > 60.0,
+                        "{one} and {other} look alike in {theme:?}: {apart} apart, \
+                         more than 60 is needed"
+                    );
+                }
             }
         }
     }

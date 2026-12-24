@@ -1,16 +1,10 @@
 use std::fmt;
-use std::sync::Arc;
 
 use syzygy_engine::{Beats, Pattern, Tempo, Track};
 use thiserror::Error;
 
+use crate::sound::SoundSet;
 use crate::strip::StripSettings;
-
-/// One sound as mono samples at the output sample rate.
-///
-/// Sounds are shared, not copied: the UI keeps one in a cache while the audio
-/// thread plays it, and cloning an `Arc` only counts a reference.
-pub type Sound = Arc<[f32]>;
 
 /// The shortest step an [`Arrangement`] accepts: 1/1024 of a beat.
 ///
@@ -53,7 +47,7 @@ pub enum ArrangementError {
     },
 }
 
-/// A [`Pattern`] together with the [`Sound`] each of its tracks plays.
+/// A [`Pattern`] together with the [`SoundSet`] each of its tracks plays.
 ///
 /// This is the unit handed to the audio thread, and handed back from it, as a
 /// whole. That way the pattern and its sounds can never get out of step.
@@ -61,7 +55,7 @@ pub enum ArrangementError {
 pub struct Arrangement {
     pattern: Pattern,
     /// One per track, in track order.
-    sounds: Vec<Sound>,
+    sounds: Vec<SoundSet>,
     /// The own tempo of each track that has one, in track order (missing means none).
     own_tempo: Vec<Option<Tempo>>,
     /// The master tempo the own-tempo tracks' steps were converted for.
@@ -73,7 +67,8 @@ pub struct Arrangement {
 }
 
 impl Arrangement {
-    /// Pairs a pattern with one sound per track.
+    /// Pairs a pattern with the sounds of each track: a [`SoundSet`], or a
+    /// single [`Sound`](crate::Sound) for every strength of stroke.
     ///
     /// The sounds must already be at the sample rate they will be played at.
     ///
@@ -82,22 +77,17 @@ impl Arrangement {
     /// Returns [`ArrangementError::LengthMismatch`] when `sounds` does not
     /// have exactly one entry per track of `pattern`, and
     /// [`ArrangementError::StepTooShort`] when a step is shorter than [`MIN_STEP`].
-    pub fn new(pattern: Pattern, sounds: Vec<Sound>) -> Result<Self, ArrangementError> {
+    pub fn new<S: Into<SoundSet>>(
+        pattern: Pattern,
+        sounds: Vec<S>,
+    ) -> Result<Self, ArrangementError> {
         if pattern.tracks.len() != sounds.len() {
             return Err(ArrangementError::LengthMismatch {
                 tracks: pattern.tracks.len(),
                 sounds: sounds.len(),
             });
         }
-        check_steps(&pattern)?;
-        Ok(Self {
-            pattern,
-            sounds,
-            own_tempo: Vec::new(),
-            converted_for: None,
-            strips: Vec::new(),
-            ids: Vec::new(),
-        })
+        Self::from_tracks(pattern.tracks.into_iter().zip(sounds))
     }
 
     /// Pairs every track with its own sound.
@@ -108,10 +98,13 @@ impl Arrangement {
     /// # Errors
     ///
     /// Returns [`ArrangementError::StepTooShort`] when a step is shorter than [`MIN_STEP`].
-    pub fn from_tracks(
-        tracks: impl IntoIterator<Item = (Track, Sound)>,
+    pub fn from_tracks<S: Into<SoundSet>>(
+        tracks: impl IntoIterator<Item = (Track, S)>,
     ) -> Result<Self, ArrangementError> {
-        let (tracks, sounds) = tracks.into_iter().unzip();
+        let (tracks, sounds) = tracks
+            .into_iter()
+            .map(|(track, sounds)| (track, sounds.into()))
+            .unzip();
         let pattern = Pattern { tracks };
         check_steps(&pattern)?;
         Ok(Self {
@@ -173,7 +166,7 @@ impl Arrangement {
 
     /// The sounds, one per track.
     #[must_use]
-    pub fn sounds(&self) -> &[Sound] {
+    pub fn sounds(&self) -> &[SoundSet] {
         &self.sounds
     }
 
@@ -201,9 +194,9 @@ impl Arrangement {
         self.strips.get(track).copied().unwrap_or_default()
     }
 
-    /// The sound of one track, or `None` if there is no such track.
+    /// The sounds of one track, or `None` if there is no such track.
     #[must_use]
-    pub fn sound(&self, track: usize) -> Option<&Sound> {
+    pub fn sound(&self, track: usize) -> Option<&SoundSet> {
         self.sounds.get(track)
     }
 }
@@ -223,7 +216,7 @@ fn check_steps(pattern: &Pattern) -> Result<(), ArrangementError> {
 impl fmt::Debug for Arrangement {
     /// Prints how long each sound is instead of every sample.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let lengths: Vec<usize> = self.sounds.iter().map(|sound| sound.len()).collect();
+        let lengths: Vec<usize> = self.sounds.iter().map(SoundSet::frames).collect();
         f.debug_struct("Arrangement")
             .field("pattern", &self.pattern)
             .field("sound_lengths", &lengths)
@@ -238,11 +231,13 @@ impl fmt::Debug for Arrangement {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::sync::Arc;
 
     use syzygy_engine::{Instrument, StepDuration, Track};
 
     use super::*;
     use crate::eq::EqSettings;
+    use crate::sound::Sound;
 
     fn pattern(tracks: usize) -> Result<Pattern, Box<dyn Error>> {
         let track = Track {
@@ -266,7 +261,7 @@ mod tests {
         assert_eq!(arrangement.pattern().tracks.len(), 2);
         assert_eq!(arrangement.sounds().len(), 2);
         let first = arrangement.sound(0).ok_or("no first sound")?;
-        assert!(Arc::ptr_eq(first, &shared));
+        assert!(first.is_same(&shared.into()));
         assert!(arrangement.sound(2).is_none());
         Ok(())
     }
@@ -298,9 +293,12 @@ mod tests {
         ];
         let arrangement = Arrangement::from_tracks(tracks)?;
         assert_eq!(arrangement.pattern().tracks.get(1), Some(&snare));
-        assert!(arrangement.sound(0).is_some_and(|s| Arc::ptr_eq(s, &a)));
-        assert!(arrangement.sound(1).is_some_and(|s| Arc::ptr_eq(s, &b)));
-        assert_eq!(Arrangement::from_tracks([])?, Arrangement::default());
+        assert!(arrangement.sound(0).is_some_and(|s| s.is_same(&a.into())));
+        assert!(arrangement.sound(1).is_some_and(|s| s.is_same(&b.into())));
+        assert_eq!(
+            Arrangement::from_tracks::<Sound>([])?,
+            Arrangement::default()
+        );
         Ok(())
     }
 
