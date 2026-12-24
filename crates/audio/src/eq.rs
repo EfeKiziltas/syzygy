@@ -215,12 +215,6 @@ impl Biquad {
             self.z2 = 0.0;
         }
     }
-
-    /// Forgets the past, so the next sample starts from silence.
-    const fn clear(&mut self) {
-        self.z1 = 0.0;
-        self.z2 = 0.0;
-    }
 }
 
 /// Narrows a filter coefficient to `f32`.
@@ -231,6 +225,47 @@ const fn to_f32(value: f64) -> f32 {
     value as f32
 }
 
+/// A change of the bands is blended in over a 200th of a second (5 ms), as a
+/// change of volume is. A filter's memory only fits the settings it was made
+/// with: going on with it, or without it, would click.
+const BLENDS_PER_SECOND: u32 = 200;
+
+/// The three filters for one choice of settings, with what they remember.
+#[derive(Debug, Clone)]
+struct Bands {
+    settings: EqSettings,
+    filters: [Biquad; 3],
+}
+
+impl Bands {
+    /// Filters that have heard nothing yet.
+    fn new(settings: EqSettings, rate: f64) -> Self {
+        let band = |shape, hz, q, db| Biquad::design(shape, rate, hz, q, db);
+        Self {
+            settings,
+            filters: [
+                band(Shape::LowShelf, LOW_HZ, FRAC_1_SQRT_2, settings.low),
+                band(Shape::Peak, MID_HZ, MID_Q, settings.mid),
+                band(Shape::HighShelf, HIGH_HZ, FRAC_1_SQRT_2, settings.high),
+            ],
+        }
+    }
+
+    /// Runs one sample through all three.
+    fn tick(&mut self, sample: f32) -> f32 {
+        self.filters
+            .iter_mut()
+            .fold(sample, |value, filter| filter.tick(value))
+    }
+
+    /// Whether every memory is exactly 0, so that silence in gives silence out.
+    fn is_at_rest(&self) -> bool {
+        self.filters
+            .iter()
+            .all(|filter| filter.z1 == 0.0 && filter.z2 == 0.0)
+    }
+}
+
 /// A bass, mid and treble equalizer for mono audio.
 ///
 /// Real-time safe: [`set`](Self::set) and [`process`](Self::process) never
@@ -238,68 +273,70 @@ const fn to_f32(value: f64) -> f32 {
 #[derive(Debug, Clone)]
 pub struct Equalizer {
     sample_rate: f64,
+    /// What is asked for.
     settings: EqSettings,
-    bands: [Biquad; 3],
+    /// What is heard.
+    bands: Bands,
+    /// What is being blended in, while `left` is not 0.
+    coming: Bands,
+    /// How many samples of the blend are left.
+    left: u16,
+    /// How many samples a blend takes.
+    blend: u16,
 }
 
 impl Equalizer {
     /// A flat equalizer for audio at `sample_rate` Hz.
     #[must_use]
     pub fn new(sample_rate: u32) -> Self {
+        // At least 1, so the maths never divides by zero.
+        let rate = f64::from(sample_rate.max(1));
+        let flat = Bands::new(EqSettings::FLAT, rate);
         Self {
-            // At least 1, so the maths never divides by zero.
-            sample_rate: f64::from(sample_rate.max(1)),
+            sample_rate: rate,
             settings: EqSettings::FLAT,
-            bands: [Biquad::IDENTITY; 3],
+            bands: flat.clone(),
+            coming: flat,
+            left: 0,
+            blend: u16::try_from((sample_rate / BLENDS_PER_SECOND).max(1)).unwrap_or(u16::MAX),
         }
     }
 
-    /// Changes the bands. Safe to call between two calls of [`process`](Self::process).
-    ///
-    /// Only a little arithmetic, so it may run on the audio thread. The filters
-    /// keep their memory, so changing a band while sound plays does not click.
-    /// Going flat clears the memory so the next boost starts clean.
-    pub fn set(&mut self, settings: EqSettings) {
+    /// Changes the bands. The new sound is blended in over a few milliseconds, so
+    /// that turning a knob does not click. During a blend this waits for its end.
+    pub const fn set(&mut self, settings: EqSettings) {
         self.settings = settings;
-        let rate = self.sample_rate;
-        let [low, mid, high] = &mut self.bands;
-        for (band, shape, hz, q, db) in [
-            (low, Shape::LowShelf, LOW_HZ, FRAC_1_SQRT_2, settings.low),
-            (mid, Shape::Peak, MID_HZ, MID_Q, settings.mid),
-            (
-                high,
-                Shape::HighShelf,
-                HIGH_HZ,
-                FRAC_1_SQRT_2,
-                settings.high,
-            ),
-        ] {
-            let (z1, z2) = (band.z1, band.z2);
-            *band = Biquad::design(shape, rate, hz, q, db);
-            // Keep the memory across a change, unless the equalizer is now off.
-            if !settings.is_flat() {
-                band.z1 = z1;
-                band.z2 = z2;
-            }
-        }
-        if settings.is_flat() {
-            self.bands.iter_mut().for_each(Biquad::clear);
-        }
     }
 
-    /// The current settings.
+    /// Changes the bands at once: for an equalizer that has not sounded yet.
+    pub fn snap(&mut self, settings: EqSettings) {
+        self.settings = settings;
+        self.bands = Bands::new(settings, self.sample_rate);
+        self.left = 0;
+    }
+
+    /// The settings asked for last.
     #[must_use]
     pub const fn settings(&self) -> EqSettings {
         self.settings
     }
 
-    /// Whether every filter memory is exactly 0, so that silence in gives
-    /// silence out and [`process`](Self::process) would only write zeros.
+    /// Whether the settings asked for are all that is heard.
+    fn is_settled(&self) -> bool {
+        self.left == 0 && self.bands.settings == self.settings
+    }
+
+    /// Whether [`process`](Self::process) would leave every sample untouched.
+    #[must_use]
+    pub fn is_bypassed(&self) -> bool {
+        self.settings.is_flat() && self.is_settled()
+    }
+
+    /// Whether silence in gives silence out, and [`process`](Self::process)
+    /// would only write zeros.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
-        self.bands
-            .iter()
-            .all(|band| band.z1 == 0.0 && band.z2 == 0.0)
+        self.is_settled() && self.bands.is_at_rest()
     }
 
     /// Equalizes `samples` in place.
@@ -309,19 +346,40 @@ impl Equalizer {
     /// to the limiter at the end of the chain, so a later volume cut can
     /// bring it back. A non-finite result never leaves: it becomes silence.
     pub fn process(&mut self, samples: &mut [f32]) {
-        if self.settings.is_flat() {
+        if self.is_bypassed() {
             return;
         }
         for block in samples.chunks_mut(FLUSH_EVERY) {
-            for sample in block.iter_mut() {
-                let mut value = *sample;
-                for band in &mut self.bands {
-                    value = band.tick(value);
+            if self.is_settled() {
+                for sample in block.iter_mut() {
+                    *sample = self.bands.tick(*sample);
                 }
-                *sample = value;
+            } else {
+                for sample in block.iter_mut() {
+                    *sample = self.blended(*sample);
+                }
+                self.coming.filters.iter_mut().for_each(Biquad::flush);
             }
-            self.bands.iter_mut().for_each(Biquad::flush);
+            self.bands.filters.iter_mut().for_each(Biquad::flush);
         }
+    }
+
+    /// The next sample while the bands change.
+    fn blended(&mut self, sample: f32) -> f32 {
+        if self.left == 0 {
+            if self.is_settled() {
+                return self.bands.tick(sample);
+            }
+            self.coming = Bands::new(self.settings, self.sample_rate);
+            self.left = self.blend;
+        }
+        let (before, after) = (self.bands.tick(sample), self.coming.tick(sample));
+        let share = f32::from(self.left) / f32::from(self.blend);
+        self.left -= 1;
+        if self.left == 0 {
+            self.bands.clone_from(&self.coming);
+        }
+        after + (before - after) * share
     }
 }
 
@@ -354,7 +412,7 @@ mod tests {
     /// How many decibels the equalizer adds to a sine wave at `hz`, measured after it settles.
     fn gain_db(settings: EqSettings, hz: f64) -> Result<f64, Box<dyn Error>> {
         let mut eq = Equalizer::new(RATE);
-        eq.set(settings);
+        eq.snap(settings);
         let input = sine(hz, 0.05, RATE, RATE);
         let mut output = input.clone();
         eq.process(&mut output);
@@ -434,14 +492,14 @@ mod tests {
         let mut eq = Equalizer::new(RATE);
         assert_eq!(eq.settings(), EqSettings::FLAT);
         let settings = EqSettings::new(1.0, 2.0, 3.0);
-        eq.set(settings);
+        eq.snap(settings);
         assert_eq!(eq.settings(), settings);
     }
 
     #[test]
     fn boosts_are_not_clipped_so_the_master_volume_can_bring_them_back() {
         let mut eq = Equalizer::new(RATE);
-        eq.set(EqSettings::new(12.0, 12.0, 12.0));
+        eq.snap(EqSettings::new(12.0, 12.0, 12.0));
         let mut loud = sine(1_000.0, 1.0, RATE, RATE);
         eq.process(&mut loud);
         assert!(loud.iter().all(|s| s.is_finite()));
@@ -458,7 +516,7 @@ mod tests {
             EqSettings::new(-12.0, -12.0, -12.0),
         ] {
             let mut eq = Equalizer::new(RATE);
-            eq.set(settings);
+            eq.snap(settings);
             let mut impulse = vec![0.0_f32; 10 * RATE as usize];
             *impulse.first_mut().ok_or("empty impulse")? = 1.0;
             eq.process(&mut impulse);
@@ -479,15 +537,56 @@ mod tests {
     fn a_filter_that_is_still_ringing_is_not_at_rest() {
         let mut eq = Equalizer::new(RATE);
         assert!(eq.is_at_rest());
-        eq.set(EqSettings::new(6.0, 0.0, 0.0));
+        eq.snap(EqSettings::new(6.0, 0.0, 0.0));
         eq.process(&mut [1.0, 0.0, 0.0]);
         assert!(!eq.is_at_rest());
     }
 
     #[test]
+    fn a_change_made_in_silence_is_over_before_the_next_sound() {
+        let mut eq = Equalizer::new(RATE);
+        eq.set(EqSettings::new(6.0, 0.0, 0.0));
+        // Whoever skips an equalizer at rest must not skip this one yet.
+        assert!(!eq.is_at_rest());
+        eq.process(&mut [0.0; 480]);
+        assert!(eq.is_at_rest());
+    }
+
+    #[test]
+    fn a_setting_that_changes_all_the_time_does_not_click() {
+        let largest_step = |samples: &[f32]| {
+            let after = samples.iter().skip(1);
+            let steps = samples.iter().zip(after).map(|(a, b)| (b - a).abs());
+            steps.fold(0.0, f32::max)
+        };
+        let input = sine(50.0, 0.1, 9_600, RATE);
+        let mut loudest = Equalizer::new(RATE);
+        loudest.snap(EqSettings::new(12.0, 0.0, 0.0));
+        let mut own = input.clone();
+        loudest.process(&mut own);
+        // As a slider that is moved does it: again long before the blend is over.
+        let mut eq = Equalizer::new(RATE);
+        let mut moved = input;
+        for (buffer, bass) in moved.chunks_mut(128).zip([0.0, 12.0, 4.0].iter().cycle()) {
+            eq.set(EqSettings::new(*bass, 0.0, 0.0));
+            eq.process(buffer);
+        }
+        let (moved, own) = (largest_step(&moved), largest_step(&own));
+        assert!(moved <= 2.0 * own, "{moved}, not {own}");
+    }
+
+    #[test]
+    fn a_memory_that_is_not_finite_is_forgotten() {
+        let mut filter = Biquad::design(Shape::LowShelf, f64::from(RATE), 100.0, 0.7, 6.0);
+        filter.z2 = f32::INFINITY;
+        assert_eq!(filter.tick(0.5).to_bits(), 0.0_f32.to_bits());
+        assert!((filter.tick(0.5) - filter.b0 * 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
     fn nan_input_does_not_poison_the_filter() {
         let mut eq = Equalizer::new(RATE);
-        eq.set(EqSettings::new(12.0, 12.0, 12.0));
+        eq.snap(EqSettings::new(12.0, 12.0, 12.0));
         let mut bad = [f32::NAN, f32::INFINITY, 0.5, 0.5, 0.5, 0.5];
         eq.process(&mut bad);
         assert!(bad.iter().all(|s| s.is_finite()));
@@ -500,7 +599,7 @@ mod tests {
     fn odd_sample_rates_stay_stable() {
         for rate in [0, 1, 8_000, 11_025, 192_000] {
             let mut eq = Equalizer::new(rate);
-            eq.set(EqSettings::new(12.0, -12.0, 12.0));
+            eq.snap(EqSettings::new(12.0, -12.0, 12.0));
             let mut samples = sine(1_000.0, 1.0, 4_000, rate.max(1));
             eq.process(&mut samples);
             assert!(samples.iter().all(|s| s.is_finite()), "{rate}");
@@ -535,7 +634,7 @@ mod tests {
             low in gain(), mid in gain(), high in gain(), rate in rate(), input in signal(),
         ) {
             let mut eq = Equalizer::new(rate);
-            eq.set(EqSettings::new(low, mid, high));
+            eq.snap(EqSettings::new(low, mid, high));
             let mut output = input;
             eq.process(&mut output);
             prop_assert!(output.iter().all(|s| s.is_finite()));
@@ -548,15 +647,15 @@ mod tests {
         ) {
             let settings = EqSettings::new(low, mid, high);
             let mut used = Equalizer::new(RATE);
-            used.set(settings);
+            used.snap(settings);
             used.process(&mut warm_up.clone());
-            used.set(EqSettings::FLAT);
-            used.set(settings);
+            used.snap(EqSettings::FLAT);
+            used.snap(settings);
             let mut from_used = input.clone();
             used.process(&mut from_used);
 
             let mut fresh = Equalizer::new(RATE);
-            fresh.set(settings);
+            fresh.snap(settings);
             let mut from_fresh = input;
             fresh.process(&mut from_fresh);
 
@@ -572,10 +671,10 @@ mod tests {
             before in signal(), after in signal(),
         ) {
             let mut eq = Equalizer::new(RATE);
-            eq.set(EqSettings::new(first.0, first.1, first.2));
+            eq.snap(EqSettings::new(first.0, first.1, first.2));
             let mut a = before;
             eq.process(&mut a);
-            eq.set(EqSettings::new(second.0, second.1, second.2));
+            eq.snap(EqSettings::new(second.0, second.1, second.2));
             let mut b = after;
             eq.process(&mut b);
             prop_assert!(a.iter().chain(b.iter()).all(|s| s.is_finite()));

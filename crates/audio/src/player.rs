@@ -9,9 +9,9 @@ use syzygy_engine::Tempo;
 use thiserror::Error;
 
 use crate::arrangement::Arrangement;
-use crate::limiter::limit;
-use crate::sequencer::{MAX_TRACKS, Sequencer};
-use crate::strip::{ChannelStrip, StripSettings};
+use crate::mixer::Mixer;
+use crate::sequencer::MAX_TRACKS;
+use crate::strip::StripSettings;
 
 /// How many commands can wait for the audio thread, a Stop aside.
 const COMMAND_CAPACITY: usize = 64;
@@ -31,10 +31,9 @@ const STOP_RESERVE: usize = 1;
 /// That is two more than the commands, and with room for them the queue can
 /// never be full.
 ///
-/// When it was full, the audio thread kept the arrangement that did not fit
-/// and left every later command waiting until the UI sent another
-/// arrangement: a Stop that was accepted did nothing until the next edit. A
-/// queue as long as the command queue was two short for that.
+/// In a full one the audio thread would have to keep the arrangement that does
+/// not fit, and leave every later command waiting until the UI sends another
+/// arrangement: a Stop would do nothing until the next edit.
 const RETIRED_CAPACITY: usize = COMMAND_CAPACITY + 2;
 /// Frames rendered at a time; bigger device buffers are processed in chunks.
 const SCRATCH_FRAMES: usize = 4096;
@@ -168,10 +167,7 @@ impl Shared {
 
 /// Everything the audio callback owns. It is moved onto the audio thread.
 pub(crate) struct Callback {
-    sequencer: Sequencer,
-    /// Volume and tone control for the mono mix, after every track's own;
-    /// a true bypass while neutral.
-    master: ChannelStrip,
+    mixer: Mixer,
     commands: Consumer<Command>,
     retired: Producer<Arrangement>,
     /// A replaced arrangement that did not fit in `retired`. Keeping it here
@@ -200,11 +196,11 @@ impl Callback {
         // `playback` instant is when the first sample is played), so the
         // position minus the latency is what is heard right now.
         self.shared.position_bits.store(
-            self.sequencer.position_beats_f64().to_bits(),
+            self.mixer.sequencer().position_beats_f64().to_bits(),
             Ordering::Relaxed,
         );
         for (track, bits) in self.shared.track_position_bits.iter().enumerate() {
-            let position = self.sequencer.track_position_beats_f64(track);
+            let position = self.mixer.sequencer().track_position_beats_f64(track);
             bits.store(position.to_bits(), Ordering::Relaxed);
         }
         let frames = data.len() / self.channels;
@@ -217,17 +213,14 @@ impl Callback {
                 .scratch
                 .get_mut(..chunk.len() / self.channels)
                 .unwrap_or_default();
-            self.sequencer.render(mono);
-            // After the mix, before it is copied to every channel. The limiter
-            // comes last, so the master volume can bring a loud mix back first.
-            self.master.process(mono);
+            self.mixer.render(mono);
             for (frame, sample) in chunk.chunks_exact_mut(self.channels).zip(mono.iter()) {
-                frame.fill(limit(*sample));
+                frame.fill(*sample);
             }
         }
         self.shared
             .playing
-            .store(self.sequencer.is_playing(), Ordering::Relaxed);
+            .store(self.mixer.sequencer().is_playing(), Ordering::Relaxed);
     }
 
     fn handle_commands(&mut self) {
@@ -251,15 +244,15 @@ impl Callback {
     /// any, which must go back to the UI thread to be dropped there.
     fn apply(&mut self, command: Command) -> Option<Arrangement> {
         match command {
-            Command::Play => self.sequencer.play(),
-            Command::Stop => self.sequencer.stop(),
-            Command::SetTempo(tempo) => self.sequencer.set_tempo(tempo),
+            Command::Play => self.mixer.sequencer_mut().play(),
+            Command::Stop => self.mixer.sequencer_mut().stop(),
+            Command::SetTempo(tempo) => self.mixer.sequencer_mut().set_tempo(tempo),
             Command::SetTrackStrip(track, settings) => {
-                self.sequencer.set_track_strip(track, settings);
+                self.mixer.sequencer_mut().set_track_strip(track, settings);
             }
-            Command::SetMaster(settings) => self.master.set(settings),
+            Command::SetMaster(settings) => self.mixer.set_master(settings),
             Command::SetArrangement(arrangement) => {
-                return Some(self.sequencer.set_arrangement(arrangement));
+                return Some(self.mixer.sequencer_mut().set_arrangement(arrangement));
             }
         }
         None
@@ -475,8 +468,7 @@ pub(crate) fn connect(
     let (retired_tx, retired_rx) = RingBuffer::new(RETIRED_CAPACITY);
     let shared = Arc::new(Shared::new(notifier));
     let callback = Callback {
-        sequencer: Sequencer::new(sample_rate, tempo),
-        master: ChannelStrip::new(sample_rate),
+        mixer: Mixer::new(sample_rate, tempo),
         commands: command_rx,
         retired: retired_tx,
         spare: None,
@@ -505,9 +497,9 @@ mod tests {
     use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Track};
 
     use super::*;
-    use crate::arrangement::Sound;
     use crate::eq::EqSettings;
     use crate::sequencer::MAX_TRACKS;
+    use crate::sound::Sound;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -530,7 +522,7 @@ mod tests {
     /// One kick sound that is a single full-scale sample, so a stroke is easy to find.
     fn arrangement() -> Result<Arrangement, Box<dyn Error>> {
         let track = Track {
-            instrument: Instrument::Kick,
+            part: Instrument::Kick.into(),
             cell: "X".parse::<Cell>()?,
             step: StepDuration::QUARTER,
         };
@@ -552,8 +544,8 @@ mod tests {
     }
 
     /// The UI drains the returned arrangements only when it sends a new one. If
-    /// the audio thread was busy while it sent many, the returned ones used to
-    /// overflow their queue and block every later command, Stop included.
+    /// the audio thread is busy while it sends many, the returned ones must not
+    /// overflow their queue: that would block every later command, Stop included.
     #[test]
     fn a_burst_of_new_arrangements_does_not_block_later_commands() -> TestResult {
         let (mut callback, mut player) = wired()?;
@@ -747,7 +739,7 @@ mod tests {
                 .at_tempo(own, master)
                 .ok_or("no step")?;
             let track = Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: "X".parse::<Cell>()?,
                 step,
             };
@@ -893,7 +885,7 @@ mod tests {
         let long: Sound = Arc::from(vec![0.8_f32; 20_000]);
         let loud = || -> Result<Arrangement, Box<dyn Error>> {
             let track = Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: "X".parse::<Cell>()?,
                 step: StepDuration::QUARTER,
             };
@@ -924,7 +916,7 @@ mod tests {
         let run = |gain: Option<f32>| -> Result<Vec<f32>, Box<dyn Error>> {
             let (mut callback, mut player) = wired()?;
             let track = Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: "X".parse::<Cell>()?,
                 step: StepDuration::QUARTER,
             };
@@ -1039,7 +1031,7 @@ mod tests {
         let cell = "XxXxXxXx".parse::<Cell>()?;
         let tracks = (0..16)
             .map(|_| Track {
-                instrument: Instrument::Snare,
+                part: Instrument::Snare.into(),
                 cell: cell.clone(),
                 step: StepDuration::SIXTEENTH,
             })

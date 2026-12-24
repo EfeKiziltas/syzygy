@@ -6,9 +6,10 @@ use std::io::Cursor;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use syzygy_audio::{
-    Arrangement, EqSettings, Equalizer, Sequencer, Sound, StripSettings, decode_wav, synthesise,
+    Arrangement, EqSettings, Equalizer, Sequencer, Sound, SoundSet, StripSettings, builtin_sound,
+    decode_wav,
 };
-use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
+use syzygy_engine::{Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
 
 const RATE: u32 = 48_000;
 /// A typical size for one audio callback.
@@ -20,16 +21,16 @@ fn arrangement(count: usize) -> Result<Arrangement, Box<dyn Error>> {
         "Xxgx", "..X.x...", "xgx", "X.xxg", "Xg.x", "x.X.x.g", "X.x.x.x.", "Xxg.",
     ];
     let mut tracks = Vec::new();
-    let mut sounds: Vec<Sound> = Vec::new();
+    let mut sounds: Vec<SoundSet> = Vec::new();
     // Cells and instruments repeat when there are more tracks than of either.
     let parts = cells.iter().cycle().zip(Instrument::ALL.iter().cycle());
     for ((cell, instrument), variant) in parts.zip((0..3).cycle()).take(count) {
         tracks.push(Track {
-            instrument: *instrument,
+            part: (*instrument).into(),
             cell: cell.parse::<Cell>()?,
             step: StepDuration::SIXTEENTH,
         });
-        sounds.push(synthesise(*instrument, variant, RATE).into());
+        sounds.push(builtin_sound(*instrument, variant, RATE));
     }
     Ok(Arrangement::new(Pattern { tracks }, sounds)?)
 }
@@ -57,12 +58,14 @@ fn crowd(
     let parts = Instrument::ALL.iter().cycle().zip((0..3).cycle());
     for (index, (instrument, variant)) in (0..16).zip(parts) {
         let track = Track {
-            instrument: *instrument,
+            part: (*instrument).into(),
             cell: "Xxgx".parse::<Cell>()?,
             step: step(index).ok_or("no such step")?,
         };
-        let long: Sound = synthesise(*instrument, variant, RATE)
-            .into_iter()
+        let long: Sound = builtin_sound(*instrument, variant, RATE)
+            .of(Step::Accent)
+            .iter()
+            .copied()
             .cycle()
             .take(RATE as usize)
             .collect();

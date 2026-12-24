@@ -6,13 +6,15 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use syzygy::files::{read_limited, write_atomically};
+use syzygy::files::{can_write_beside, read_limited, write_atomically};
 use syzygy::model::Model;
 
 use super::{
-    FORMAT_VERSION, FileDto, MAX_PATTERN_BYTES, StorageError, checked_pattern, pattern_file,
+    FileDto, MAX_PATTERN_BYTES, StorageError, check_version, checked_pattern, pattern_file,
 };
 
+/// The name of the session in the app's own folder.
+pub const FILE_NAME: &str = "last-session.json";
 /// Version of the session envelope, independent of the embedded pattern.
 const SESSION_VERSION: u32 = 1;
 
@@ -54,9 +56,7 @@ pub fn read(path: &Path) -> Result<Option<Snapshot>, StorageError> {
     if session.version != SESSION_VERSION {
         return Err(StorageError::UnsupportedVersion(session.version));
     }
-    if session.pattern.version != FORMAT_VERSION {
-        return Err(StorageError::UnsupportedVersion(session.pattern.version));
-    }
+    check_version(session.pattern.version)?;
     let dir = path.parent().unwrap_or(Path::new(""));
     let mut model = checked_pattern(&session.pattern, dir)?;
     let file = session
@@ -66,6 +66,12 @@ pub fn read(path: &Path) -> Result<Option<Snapshot>, StorageError> {
         model.set_notation(index, &text);
     }
     Ok(Some(Snapshot { model, file }))
+}
+
+/// Whether [`write()`] would work as things are now.
+#[must_use]
+pub fn can_be_written(path: &Path) -> bool {
+    read(path).is_ok() && can_write_beside(path)
 }
 
 /// Keeps the final state in one atomic write. Discard passes no file name.
@@ -93,7 +99,21 @@ pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), Stor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::FIRST_VERSION;
     use std::error::Error;
+    use syzygy_engine::Instrument;
+
+    #[test]
+    fn a_session_with_a_newer_instrument_comes_back() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("last-session.json");
+        let mut model = Model::default();
+        let row = model.rows.first_mut().ok_or("no row")?;
+        row.set_instrument(Instrument::Cowbell);
+        write(&path, &model, None)?;
+        assert_eq!(read(&path)?.ok_or("no session")?.model, model);
+        Ok(())
+    }
 
     #[test]
     fn session_ignores_corrupt_or_newer_data() -> Result<(), Box<dyn Error>> {
@@ -111,7 +131,7 @@ mod tests {
         assert!(read(&path).is_err());
         assert!(write(&path, &Model::default(), None).is_err());
         assert_eq!(std::fs::read(&path)?, serde_json::to_vec(&data)?);
-        data.pattern.version = FORMAT_VERSION;
+        data.pattern.version = FIRST_VERSION;
         data.pattern.bpm = 0;
         std::fs::write(&path, serde_json::to_vec(&data)?)?;
         assert!(read(&path).is_err());
@@ -135,7 +155,7 @@ mod tests {
         assert_eq!(
             data.pointer("/pattern/version")
                 .ok_or("missing pattern version")?,
-            FORMAT_VERSION
+            FIRST_VERSION
         );
         data.as_object_mut()
             .ok_or("missing session")?

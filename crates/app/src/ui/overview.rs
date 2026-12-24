@@ -1,0 +1,166 @@
+//! The panel with the overview of the pattern.
+
+use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind};
+use syzygy_engine::Instrument;
+use syzygy_export::{Piece, Role as Mark, Sheet, look};
+
+use super::glass_card;
+use syzygy::model::{Model, OverviewCache, OverviewState};
+use syzygy::theme::{self, Paint};
+use syzygy::widgets::paint_focus;
+
+/// Draws the overview below the rows, or says why there is none.
+///
+/// The picture is painted from the [`Sheet`] that the SVG file is written
+/// from, only moved to where the panel is. A screen reader cannot see it, so
+/// the heading of the panel says in words what it shows. `beat` is the
+/// playback position in master beats while playing.
+pub(super) fn overview_panel(
+    ui: &mut egui::Ui,
+    cache: &mut OverviewCache,
+    model: &Model,
+    beat: Option<f64>,
+) {
+    let theme = theme::theme_of(ui);
+    let summary = cache.state().summary();
+    glass_card(ui, theme, |ui| {
+        if matches!(cache.state(), OverviewState::Shown(_)) {
+            // The picture has its own lines; an indent line beside it would be one too many.
+            ui.visuals_mut().indent_has_left_vline = false;
+            let panel = egui::CollapsingHeader::new(RichText::new(summary).strong())
+                .id_salt("overview")
+                .default_open(true)
+                .show(ui, |ui| {
+                    let width = ui.available_width();
+                    // The panel only gets here when there is an overview, and so a sheet.
+                    // (Not an `if let`: its else would be a line that no test can reach.)
+                    cache
+                        .sheet(width)
+                        .into_iter()
+                        .for_each(|sheet| paint_overview(ui, sheet, model, beat));
+                });
+            let heading = panel.header_response;
+            paint_focus(ui, &heading, heading.rect, 4.0);
+        } else {
+            ui.label(RichText::new(summary).small().weak());
+        }
+    });
+}
+
+/// Paints `sheet` where the next free space is. Only the lines in view are painted.
+fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<f64>) {
+    let theme = theme::theme_of(ui);
+    let colours = theme::palette(theme);
+    let (area, _) =
+        ui.allocate_exact_size(egui::vec2(sheet.width(), sheet.height()), Sense::hover());
+    let painter = ui.painter();
+    let visible = ui.clip_rect();
+    let origin = area.min;
+    let place = |rect: syzygy_export::Rect| {
+        Rect::from_min_size(
+            origin + egui::vec2(rect.x, rect.y),
+            egui::vec2(rect.width, rect.height),
+        )
+    };
+    // How strongly a lane is drawn: a track that is not heard is dimmed.
+    let strength = |lane: usize| look::lane_strength(model.is_audible(lane));
+    // The beat lines and the rules between lines are drawn alike.
+    let grid = Stroke::new(look::GRID_WIDTH, colours.text_muted.gamma_multiply(0.3));
+    let paint = |lane: usize| {
+        let row = model.rows.get(lane);
+        row.map_or(Paint::from(Instrument::Kick), |row| {
+            (&row.instrument).into()
+        })
+    };
+    for (number, line) in sheet.lines().iter().enumerate() {
+        if origin.y + line.bottom < visible.top() || origin.y + line.top > visible.bottom() {
+            continue;
+        }
+        for shape in sheet.line_shapes(number) {
+            let rect = place(shape.rect);
+            match &shape.role {
+                Mark::LineRule => {
+                    painter.hline(rect.x_range(), rect.top(), grid);
+                }
+                Mark::BeatLine => {
+                    painter.vline(rect.left(), rect.y_range(), grid);
+                }
+                Mark::Step { lane, kind, piece } => {
+                    let step = theme::step_look(theme, paint(*lane), *kind);
+                    paint_overview_step(painter, rect, &step, strength(*lane), *piece);
+                }
+                Mark::Meeting { .. } => {
+                    painter.rect_filled(rect, look::BAND_RADIUS, theme::meeting_band(theme));
+                }
+                Mark::MeetingRing { lane } => {
+                    let colour = theme::meeting_mark(theme).gamma_multiply(strength(*lane));
+                    let stroke = Stroke::new(look::RING_WIDTH, colour);
+                    painter.rect_stroke(rect, look::RING_RADIUS, stroke, StrokeKind::Inside);
+                }
+                Mark::CycleEnd => {
+                    painter.vline(
+                        rect.left(),
+                        rect.y_range(),
+                        Stroke::new(look::CYCLE_END_WIDTH, colours.accent),
+                    );
+                }
+                Mark::LaneLabel { lane, text } => {
+                    let colour = colours.text.gamma_multiply(strength(*lane));
+                    paint_label(painter, rect, text, look::LANE_LABEL_SIZE, colour);
+                }
+                Mark::BeatNumber { beat } => {
+                    let size = look::BEAT_NUMBER_SIZE;
+                    paint_label(painter, rect, &beat.to_string(), size, colours.text_muted);
+                }
+            }
+        }
+    }
+    if let Some(head) = beat.and_then(|beat| sheet.playhead(beat)) {
+        let x = origin.x + head.x;
+        let span = origin.y + head.top..=origin.y + head.bottom;
+        painter.vline(x, span, theme::playhead_ring(theme));
+    }
+}
+
+/// Writes `text` at the left of `rect`, in the middle of its height.
+fn paint_label(painter: &egui::Painter, rect: Rect, text: &str, size: f32, colour: Color32) {
+    painter.text(
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(size),
+        colour,
+    );
+}
+
+/// Paints one piece of a step of the overview, `fade` as strong as `step` says.
+///
+/// A first piece, which runs on into the next line, is square at the right.
+/// A piece that continues a step is a tail: a plain bar, fainter, with no
+/// outline and no corners, so that it is not taken for a stroke of its own.
+fn paint_overview_step(
+    painter: &egui::Painter,
+    rect: Rect,
+    step: &theme::StepLook,
+    fade: f32,
+    piece: Piece,
+) {
+    if piece.is_tail() {
+        let tail = fade * look::TAIL_STRENGTH;
+        painter.rect_filled(rect, 0.0, step.fill.gamma_multiply(tail));
+        return;
+    }
+    let round = egui::CornerRadius::from(look::STEP_RADIUS);
+    let corners = if piece == Piece::First {
+        egui::CornerRadius {
+            ne: 0,
+            se: 0,
+            ..round
+        }
+    } else {
+        round
+    };
+    painter.rect_filled(rect, corners, step.fill.gamma_multiply(fade));
+    let outline = Stroke::new(step.outline.width, step.outline.color.gamma_multiply(fade));
+    painter.rect_stroke(rect, corners, outline, StrokeKind::Inside);
+}

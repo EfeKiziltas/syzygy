@@ -14,7 +14,7 @@
 //!     .iter()
 //!     .map(|text| {
 //!         Ok(Track {
-//!             instrument: Instrument::Ride,
+//!             part: Instrument::Ride.into(),
 //!             cell: text.parse::<Cell>()?,
 //!             step: StepDuration::SIXTEENTH,
 //!         })
@@ -27,7 +27,9 @@
 
 mod arith;
 mod cell;
+mod instrument;
 mod overview;
+mod part;
 mod pattern;
 mod step;
 mod time;
@@ -35,10 +37,12 @@ mod track;
 
 pub use arith::lcm;
 pub use cell::{Cell, CellError};
+pub use instrument::Instrument;
 pub use overview::{
     Lane, LaneStep, MAX_OVERVIEW_BEATS, MAX_OVERVIEW_STEPS, Meeting, Overview, OverviewError,
 };
+pub use part::{Part, PercussionKey};
 pub use pattern::{Event, Pattern};
 pub use step::{ParseStepError, Step};
 pub use time::{Beats, StepDuration, Tempo, TimeError, frame_at};
-pub use track::{Instrument, Track};
+pub use track::Track;

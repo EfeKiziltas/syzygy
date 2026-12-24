@@ -23,9 +23,8 @@ env:
 # CI runs on Linux: GitHub hands out a Linux machine within seconds, while a
 # run often waited for a macOS one until it was cancelled. The release
 # workflow runs on Linux too, so no workflow runs anything on a Mac. The app
-# is made for macOS: the tests are the same on every platform, and the code
-# that only exists on macOS (the native menu) is linted by the release
-# workflow.
+# is made for macOS: the tests are the same on every platform, and Clippy
+# also reads the code that only exists on macOS (the native menu).
 #
 # The checks are one job, so everything is built once. The steps run in
 # order, and the first that fails names the problem.
@@ -47,11 +46,12 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: "1.100"
+          toolchain: ${{ env.MSRV }}
       # Stable is installed last, so it is the default toolchain.
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
+          targets: aarch64-apple-darwin
           components: rustfmt, clippy, llvm-tools-preview
       # The audio library is built against ALSA on Linux. Nothing else is needed.
       - name: System packages
@@ -64,6 +64,12 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Clippy above reads the code as Linux compiles it. This reads the lines
+      # that only a Mac compiles. It needs no SDK. The app and its libraries
+      # alone: the benchmarks bring a dependency with a C file, and nothing
+      # here compiles C for a Mac.
+      - name: Clippy, for the Mac
+        run: cargo clippy --workspace --locked --target aarch64-apple-darwin -- -D warnings
       # Runs every test but the doc tests. The files left out and the reason
       # for each are listed in COVERAGE.md.
       - name: Tests, with coverage at 100% of lines and functions
@@ -96,11 +102,11 @@ jobs:
       - name: Build with the minimum supported Rust
         run: cargo build --workspace --all-targets --locked
         env:
-          RUSTUP_TOOLCHAIN: "1.100"
+          RUSTUP_TOOLCHAIN: ${{ env.MSRV }}
       - name: Test with the minimum supported Rust
         run: cargo test --workspace --locked
         env:
-          RUSTUP_TOOLCHAIN: "1.100"
+          RUSTUP_TOOLCHAIN: ${{ env.MSRV }}
 
   audit:
     runs-on: ubuntu-latest

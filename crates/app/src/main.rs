@@ -15,16 +15,15 @@ mod native_menu;
 mod recovery;
 mod reorder;
 mod storage;
-mod theme;
 mod ui;
 
 #[cfg(test)]
 mod fake;
 #[cfg(test)]
 mod fixtures;
-// Shared test fixtures use crate::model in both the library and the binary.
+// Shared test fixtures use these as `crate::` in both the library and the binary.
 #[cfg(test)]
-use syzygy::model;
+use syzygy::{instrument, model};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +34,8 @@ use eframe::egui;
 use host::{AudioOutput, FileRequest, Host, Suggestion};
 use syzygy_audio::{Arrangement, AudioError, Notifier, Player, StripSettings};
 use syzygy_engine::Tempo;
+
+use syzygy::theme;
 
 impl AudioOutput for Player {
     fn play(&mut self) -> Result<(), AudioError> {
@@ -102,8 +103,8 @@ impl Host for NativeHost {
         Instant::now()
     }
 
-    fn recovery_file(&self) -> Option<PathBuf> {
-        recovery::path(
+    fn data_folder(&self) -> Option<PathBuf> {
+        host::data_folder(
             std::env::var_os("HOME"),
             std::env::var_os("XDG_DATA_HOME"),
             cfg!(target_os = "macos"),

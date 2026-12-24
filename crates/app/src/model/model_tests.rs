@@ -1,0 +1,1099 @@
+//! Tests of the pattern and of what can be done to it.
+
+use proptest::prelude::*;
+use std::collections::HashSet;
+use std::error::Error;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use syzygy_audio::{MAX_TRACKS, design_like, last_builtin};
+use syzygy_engine::{Beats, Cell, Instrument, Overview, Step, StepDuration, Tempo};
+
+use super::test_support::{heard, ride_and_hat, tempo};
+use super::{
+    EqChoice, MAX_CELL_LEN, MAX_DRAFT_LEN, Model, OverviewCache, OverviewState, Position, RowId,
+    SoundChoice, StepChoice, StripChoice, TrackRow, playhead_step, realignment_text,
+    seconds_until_visible_change,
+};
+use crate::fixtures::{four_tracks, row, row_mut, shaker, sixteenths};
+use crate::instrument::{MadeInstrument, Name, OwnSound, SoundList, Tint, Voice};
+
+fn notations(model: &Model) -> Vec<String> {
+    model.rows.iter().map(|row| row.notation.clone()).collect()
+}
+
+#[test]
+fn the_default_is_the_starter_groove_in_the_order_of_drum_notation() {
+    let model = Model::default();
+    assert_eq!(model.bpm, tempo(100));
+    assert_eq!(model.master, StripChoice::default());
+    // Cymbals at the top, the snare in the middle and the kick at the bottom.
+    let instruments: Vec<_> = model
+        .rows
+        .iter()
+        .map(|row| row.instrument.clone())
+        .collect();
+    assert_eq!(
+        instruments,
+        [
+            Instrument::Ride,
+            Instrument::HiHat,
+            Instrument::Snare,
+            Instrument::Kick
+        ]
+    );
+    assert_eq!(notations(&model), ["X.x.x..", "X...", "....X...", "X.."]);
+    let choices: Vec<_> = model.rows.iter().map(|row| row.sound.clone()).collect();
+    assert_eq!(choices, [0, 2, 0, 0].map(SoundChoice::Builtin));
+    let sounds: Vec<_> = model.rows.iter().map(TrackRow::sound_label).collect();
+    assert_eq!(sounds, ["Bright", "Open", "Crack", "Deep"]);
+    // The ride is a little quieter than the rest, and no equalizer is set.
+    let volumes: Vec<_> = model.rows.iter().map(|row| row.strip.volume).collect();
+    assert_eq!(volumes, [80, 100, 100, 100]);
+    assert!(model.rows.iter().skip(1).all(|row| row.strip.is_neutral()));
+    assert!(model.rows.iter().all(|r| r.strip.eq == EqChoice::default()));
+    assert!(model.rows.iter().all(|r| r.step == StepChoice::Sixteenth));
+    assert!(model.rows.iter().all(|r| r.notation_error.is_none()));
+    assert!(model.rows.iter().all(|r| r.own_bpm.is_none()));
+    assert!(model.rows.iter().all(|r| !r.muted && !r.solo));
+}
+
+#[test]
+fn the_default_pattern_realigns_every_forty_two_beats() {
+    // lcm(7, 4, 8, 3) = 168 sixteenths = 42 beats.
+    let pattern = Model::default().pattern();
+    assert_eq!(pattern.cycle(), Some(Beats::from_integer(42)));
+    assert_eq!(
+        realignment_text(&pattern),
+        "Realigns every 42 beats (10½ bars of 4/4)"
+    );
+    // It is short enough to have an overview.
+    assert!(OverviewState::of(&Model::default()).reason().is_none());
+}
+
+#[test]
+fn a_row_from_a_cell_matches_the_notation_and_has_its_own_id() -> Result<(), Box<dyn Error>> {
+    let cell = Cell::new(vec![Step::Accent, Step::Rest, Step::Ghost, Step::Stroke])?;
+    let row = TrackRow::from_cell(Instrument::Snare, cell, StepChoice::EighthTriplet);
+    let typed = TrackRow::from_notation(Instrument::Snare, "X.gx", StepChoice::EighthTriplet)
+        .ok_or("valid notation")?;
+    assert_eq!(row.notation, "X.gx");
+    assert_eq!(row.notation_error, None);
+    assert_eq!(row, typed);
+    assert_ne!(row.id, typed.id);
+    Ok(())
+}
+
+#[test]
+fn an_added_row_starts_with_the_first_builtin_sound() {
+    let mut model = sixteenths(&[]);
+    model.add_row();
+    assert_eq!(
+        model.rows.first().map(|row| &row.sound),
+        Some(&SoundChoice::Builtin(0))
+    );
+}
+
+#[test]
+fn set_sound_changes_one_row() -> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    model.set_sound(2, SoundChoice::Builtin(2));
+    assert_eq!(row(&model, 2)?.sound, SoundChoice::Builtin(2));
+    assert_eq!(row(&model, 2)?.sound_label(), "Rim");
+    assert_eq!(row(&model, 0)?.sound, SoundChoice::Builtin(0));
+    // Too big a variant is the last one; a missing row is ignored.
+    model.set_sound(2, SoundChoice::Builtin(99));
+    assert_eq!(
+        row(&model, 2)?.sound,
+        SoundChoice::Builtin(last_builtin(Instrument::Snare))
+    );
+    let before = model.clone();
+    model.set_sound(99, SoundChoice::Builtin(1));
+    assert_eq!(model, before);
+    Ok(())
+}
+
+#[test]
+fn a_custom_sound_is_labelled_with_its_file_name() -> Result<(), Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Kick, "X.x")]);
+    model.set_sound(
+        0,
+        SoundChoice::Custom(PathBuf::from("/samples/big kick.wav")),
+    );
+    assert_eq!(row(&model, 0)?.sound_label(), "big kick.wav");
+    // A path without a file name falls back to the whole path.
+    assert_eq!(
+        SoundChoice::Custom(PathBuf::from("/")).label(&Instrument::Kick.into()),
+        "/"
+    );
+    Ok(())
+}
+
+#[test]
+fn changing_the_instrument_keeps_the_sound() -> Result<(), Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Kick, "X"), (Instrument::Snare, "x")]);
+    model.set_sound(0, SoundChoice::Builtin(1));
+    model.set_sound(1, SoundChoice::Custom(PathBuf::from("/a/snare.wav")));
+    assert_eq!(row(&model, 0)?.sound_label(), "Punchy");
+    for row in &mut model.rows {
+        row.set_instrument(Instrument::Ride);
+    }
+    assert_eq!(row(&model, 0)?.sound, SoundChoice::Builtin(1));
+    assert_eq!(row(&model, 0)?.sound_label(), "Dark");
+    assert_eq!(row(&model, 1)?.instrument, Instrument::Ride);
+    assert_eq!(row(&model, 1)?.sound_label(), "snare.wav");
+    Ok(())
+}
+
+#[test]
+fn an_instrument_with_fewer_sounds_gets_its_last_one() -> Result<(), Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Kick, "X")]);
+    let row = model.rows.first_mut().ok_or("no row")?;
+    // As if the kick had a hundred sounds.
+    row.sound = SoundChoice::Builtin(99);
+    row.set_instrument(Instrument::Cowbell);
+    let last = last_builtin(Instrument::Cowbell);
+    assert_eq!(row.sound, SoundChoice::Builtin(last));
+    Ok(())
+}
+
+#[test]
+fn step_choice_labels_and_durations() {
+    assert_eq!(StepChoice::Quarter.label(), "1/4");
+    assert_eq!(StepChoice::Eighth.label(), "1/8");
+    assert_eq!(StepChoice::EighthTriplet.label(), "1/8 triplet");
+    assert_eq!(StepChoice::Sixteenth.label(), "1/16");
+    assert_eq!(StepChoice::DEFAULT_TUPLET.label(), "5 over 4");
+    assert_eq!(StepChoice::Sixteenth.duration(), StepDuration::SIXTEENTH);
+    assert_eq!(
+        StepChoice::DEFAULT_TUPLET.duration().beats(),
+        Beats::new(4, 5)
+    );
+}
+
+#[test]
+fn every_preset_has_its_label_and_duration() {
+    let expected = [
+        ("1/4", StepDuration::QUARTER),
+        ("1/8", StepDuration::EIGHTH),
+        ("1/8 triplet", StepDuration::EIGHTH_TRIPLET),
+        ("1/16", StepDuration::SIXTEENTH),
+    ];
+    for (preset, (label, duration)) in StepChoice::PRESETS.into_iter().zip(expected) {
+        assert_eq!(preset.label(), label);
+        assert_eq!(preset.duration(), duration);
+    }
+}
+
+#[test]
+fn a_cell_never_becomes_empty() -> Result<(), Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Kick, "X.x")]);
+    // Cutting every step is the one edit that would leave nothing: it is ignored.
+    let first = model.rows.first_mut().ok_or("no row")?;
+    first.edit_steps(Vec::clear);
+    assert_eq!(row(&model, 0)?.notation, "X.x");
+    Ok(())
+}
+
+#[test]
+fn tuplet_values_are_clamped() {
+    let wild = StepChoice::Tuplet {
+        strokes: 0,
+        beats: 1000,
+    };
+    // 0 becomes 1 stroke, 1000 becomes 32 beats.
+    assert_eq!(wild.duration().beats(), Beats::from_integer(32));
+}
+
+#[test]
+fn cycle_step_goes_round() -> Result<(), Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Kick, "X.x")]);
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        model.cycle_step(0, 1);
+        seen.extend(row(&model, 0)?.cell.steps().get(1).copied());
+    }
+    assert_eq!(
+        seen,
+        [
+            Step::Stroke,
+            Step::Accent,
+            Step::Ghost,
+            Step::Rest,
+            Step::Stroke
+        ]
+    );
+    assert_eq!(row(&model, 0)?.notation, "Xxx");
+    Ok(())
+}
+
+#[test]
+fn clear_step_makes_a_rest() -> Result<(), Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Kick, "X.x")]);
+    model.clear_step(0, 0);
+    assert_eq!(row(&model, 0)?.notation, "..x");
+    Ok(())
+}
+
+#[test]
+fn edits_out_of_range_do_nothing() {
+    let mut model = sixteenths(&[(Instrument::Kick, "X.x")]);
+    let before = model.clone();
+    model.cycle_step(0, 99);
+    model.cycle_step(99, 0);
+    model.clear_step(99, 0);
+    model.set_length(99, 4);
+    model.set_notation(99, "X");
+    model.remove_row(99);
+    assert_eq!(model, before);
+}
+
+#[test]
+fn set_length_pads_truncates_and_clamps() -> Result<(), Box<dyn Error>> {
+    let mut model = ride_and_hat();
+    model.set_length(1, 6);
+    assert_eq!(row(&model, 1)?.notation, "X.....");
+    model.set_length(1, 2);
+    assert_eq!(row(&model, 1)?.notation, "X.");
+    model.set_length(1, 0);
+    assert_eq!(row(&model, 1)?.notation, "X");
+    model.set_length(1, 500);
+    assert_eq!(row(&model, 1)?.cell.len().get(), MAX_CELL_LEN);
+    Ok(())
+}
+
+#[test]
+fn set_notation_accepts_valid_text() -> Result<(), Box<dyn Error>> {
+    let mut model = ride_and_hat();
+    model.set_notation(1, "Xg.x");
+    let hihat = row(&model, 1)?;
+    assert_eq!(hihat.cell.to_string(), "Xg.x");
+    assert_eq!(hihat.notation, "Xg.x");
+    assert_eq!(hihat.notation_error, None);
+    Ok(())
+}
+
+#[test]
+fn set_notation_refuses_a_cell_longer_than_the_limit() -> Result<(), Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Ride, "X..")]);
+    let before = row(&model, 0)?.cell.clone();
+    model.set_notation(0, &"X".repeat(MAX_CELL_LEN + 1));
+    let ride = row(&model, 0)?;
+    assert_eq!(ride.cell, before);
+    // The text is kept whole, so what is shown is what is wrong.
+    assert_eq!(ride.notation, "X".repeat(MAX_CELL_LEN + 1));
+    assert_eq!(
+        ride.notation_error.as_deref(),
+        Some("a cell has at most 32 steps")
+    );
+    // Exactly the limit is fine.
+    model.set_notation(0, &"X".repeat(MAX_CELL_LEN));
+    assert_eq!(row(&model, 0)?.cell.len().get(), MAX_CELL_LEN);
+    assert_eq!(row(&model, 0)?.notation_error, None);
+    Ok(())
+}
+
+#[test]
+fn a_long_draft_is_kept_whole_and_a_huge_one_is_cut() -> Result<(), Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Ride, "X..")]);
+    let before = row(&model, 0)?.cell.clone();
+    model.set_notation(0, &"X".repeat(40));
+    assert_eq!(row(&model, 0)?.notation, "X".repeat(40));
+
+    // Characters of more than one byte: the cut is between characters.
+    model.set_notation(0, &"é".repeat(100_000));
+    let ride = row(&model, 0)?;
+    assert_eq!(ride.notation, "é".repeat(MAX_DRAFT_LEN));
+    assert_eq!(
+        ride.notation_error.as_deref(),
+        Some("a cell has at most 32 steps")
+    );
+    assert_eq!(ride.cell, before);
+    Ok(())
+}
+
+#[test]
+fn set_notation_keeps_the_old_cell_on_error() -> Result<(), Box<dyn Error>> {
+    let mut model = ride_and_hat();
+    model.set_notation(1, "X.q");
+    let hihat = row(&model, 1)?;
+    assert_eq!(hihat.cell.to_string(), "X...");
+    assert_eq!(hihat.notation, "X.q");
+    assert_eq!(
+        hihat.notation_error.as_deref(),
+        Some("unknown step symbol 'q'")
+    );
+
+    model.set_notation(1, "");
+    assert_eq!(
+        row(&model, 1)?.notation_error.as_deref(),
+        Some("a cell must have at least one step")
+    );
+    assert_eq!(row(&model, 1)?.cell.to_string(), "X...");
+
+    // A later grid edit repairs the draft.
+    model.cycle_step(1, 1);
+    assert_eq!(row(&model, 1)?.notation, "Xx..");
+    assert_eq!(row(&model, 1)?.notation_error, None);
+    Ok(())
+}
+
+#[test]
+fn as_saved_drops_invalid_text_and_keeps_the_rows() -> Result<(), Box<dyn Error>> {
+    let mut model = ride_and_hat();
+    model.set_notation(0, "X.q");
+    let saved = model.as_saved();
+    let ride = row(&saved, 0)?;
+    assert_eq!(ride.notation, "X.x");
+    assert_eq!(ride.notation_error, None);
+    assert_eq!(ride.id, row(&model, 0)?.id);
+    // Nothing else differs, and the model keeps what was typed.
+    assert_eq!(saved.rows.get(1..), model.rows.get(1..));
+    assert_eq!(row(&model, 0)?.notation, "X.q");
+    Ok(())
+}
+
+#[test]
+fn add_row_picks_unused_instruments_then_stops() -> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    model.add_row();
+    // Ride, hi-hat, snare and kick are taken; the ride bell is free.
+    assert_eq!(row(&model, 4)?.instrument, Instrument::RideBell);
+    assert_eq!(row(&model, 4)?.notation, "X...");
+    assert_eq!(row(&model, 4)?.step, StepChoice::Sixteenth);
+    while model.rows.len() < Instrument::ALL.len() {
+        model.add_row();
+    }
+    let used: HashSet<_> = model
+        .rows
+        .iter()
+        .map(|row| row.instrument.name().to_owned())
+        .collect();
+    assert_eq!(used.len(), Instrument::ALL.len());
+    // All are taken now, so it starts again.
+    model.add_row();
+    assert_eq!(row(&model, used.len())?.instrument, Instrument::Kick);
+    for _ in 0..MAX_TRACKS {
+        model.add_row();
+    }
+    assert_eq!(model.rows.len(), MAX_TRACKS);
+    Ok(())
+}
+
+#[test]
+fn remove_row_shrinks_the_list() {
+    let mut model = four_tracks();
+    model.remove_row(0);
+    assert_eq!(model.rows.len(), 3);
+    assert_eq!(notations(&model).first().map(String::as_str), Some("X..."));
+}
+
+#[test]
+fn pattern_mirrors_the_rows() {
+    let pattern = four_tracks().pattern();
+    assert_eq!(pattern.tracks.len(), 4);
+    assert_eq!(
+        pattern.tracks.first().map(|t| t.part.name()),
+        Some(Instrument::Ride.name())
+    );
+}
+
+#[test]
+fn the_tracks_with_invalid_notation_are_found() {
+    let mut model = four_tracks();
+    assert_eq!(model.invalid_notation_rows(), Vec::<usize>::new());
+    model.set_notation(1, "X.q");
+    model.set_notation(3, "");
+    assert_eq!(model.invalid_notation_rows(), vec![1, 3]);
+    model.set_notation(1, "X...");
+    assert_eq!(model.invalid_notation_rows(), vec![3]);
+}
+
+#[test]
+fn effective_step_follows_own_tempo() -> Result<(), Box<dyn Error>> {
+    let made = TrackRow::from_notation(Instrument::Kick, "X", StepChoice::Quarter);
+    let mut row = made.ok_or("row failed")?;
+    assert_eq!(row.effective_step(tempo(100)), StepDuration::QUARTER);
+    row.own_bpm = Some(tempo(150));
+    // 150 against 100 is faster: a beat lasts 2/3 of a master beat.
+    assert_eq!(row.effective_step(tempo(100)), StepDuration::new(2, 3)?);
+    Ok(())
+}
+
+#[test]
+fn free_tempo_changes_the_realignment() {
+    let rows = (0..2)
+        .filter_map(|_| TrackRow::from_notation(Instrument::Kick, "X", StepChoice::Quarter))
+        .collect();
+    let mut model = Model {
+        rows,
+        bpm: tempo(100),
+        master: StripChoice::default(),
+    };
+    assert_eq!(
+        realignment_text(&model.pattern()),
+        "Realigns every 1 beat (¼ bar of 4/4)"
+    );
+    model.set_own_bpm(1, Some(tempo(150)));
+    // Steps of 1 and 2/3 beats line up again every 2 beats.
+    assert_eq!(model.pattern().cycle(), Some(Beats::from_integer(2)));
+    assert_eq!(
+        realignment_text(&model.pattern()),
+        "Realigns every 2 beats (½ bar of 4/4)"
+    );
+}
+
+#[test]
+fn set_own_bpm_sets_and_clears() -> Result<(), Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Ride, "X..")]);
+    let free = model.clone();
+    model.set_own_bpm(0, Some(tempo(120)));
+    assert_eq!(row(&model, 0)?.own_bpm, Some(tempo(120)));
+    assert_ne!(model, free);
+    model.set_own_bpm(0, None);
+    assert_eq!(row(&model, 0)?.own_bpm, None);
+    let before = model.clone();
+    model.set_own_bpm(99, Some(tempo(120)));
+    assert_eq!(model, before);
+    Ok(())
+}
+
+#[test]
+fn master_tempo_changes_the_pattern_only_for_free_tracks() {
+    let mut model = four_tracks();
+    let before = model.pattern();
+    model.bpm = tempo(140);
+    assert_eq!(model.pattern(), before);
+
+    model.set_own_bpm(0, Some(tempo(133)));
+    let before = model.pattern();
+    model.bpm = tempo(100);
+    assert_ne!(model.pattern(), before);
+}
+
+/// Four tracks with the rows `muted` and `solo` (by index) switched on.
+fn mixed(muted: &[usize], solo: &[usize]) -> Model {
+    let mut model = four_tracks();
+    for (index, row) in model.rows.iter_mut().enumerate() {
+        row.muted = muted.contains(&index);
+        row.solo = solo.contains(&index);
+    }
+    model
+}
+
+#[test]
+fn every_track_is_heard_unless_something_says_otherwise() {
+    assert_eq!(heard(&mixed(&[], &[])), [true; 4]);
+    assert_eq!(heard(&mixed(&[1], &[])), [true, false, true, true]);
+    assert_eq!(heard(&mixed(&[0, 3], &[])), [false, true, true, false]);
+}
+
+#[test]
+fn while_a_track_is_soloed_only_soloed_tracks_are_heard() {
+    assert_eq!(heard(&mixed(&[], &[2])), [false, false, true, false]);
+    assert_eq!(heard(&mixed(&[], &[0, 2])), [true, false, true, false]);
+    // A soloed track that is also muted is silent, and the solo still silences the others.
+    assert_eq!(heard(&mixed(&[2], &[2])), [false; 4]);
+    assert_eq!(heard(&mixed(&[0], &[0, 1])), [false, true, false, false]);
+}
+
+#[test]
+fn a_track_that_does_not_exist_is_not_heard_and_has_no_strip() {
+    let model = four_tracks();
+    assert!(!model.is_audible(4));
+    assert_eq!(model.strip_settings(4), None);
+}
+
+#[test]
+fn a_silenced_track_keeps_its_equalizer_and_its_stored_volume() -> Result<(), Box<dyn Error>> {
+    let mut model = mixed(&[1], &[]);
+    let heard = StripChoice::new(80, EqChoice::default());
+    row_mut(&mut model, 0)?.strip = heard;
+    let strip = StripChoice::new(60, EqChoice::new(-4, 2, 5));
+    row_mut(&mut model, 1)?.strip = strip;
+    let silent = model.strip_settings(1).ok_or("no strip")?;
+    assert!(silent.gain() < f32::EPSILON);
+    assert_eq!(silent.eq(), strip.to_settings().eq());
+    assert_eq!(row(&model, 1)?.strip, strip);
+    // A heard track plays with exactly its own strip: the ride's is at 80.
+    assert_eq!(model.strip_settings(0), Some(heard.to_settings()));
+    row_mut(&mut model, 1)?.muted = false;
+    assert_eq!(model.strip_settings(1), Some(strip.to_settings()));
+    Ok(())
+}
+
+#[test]
+fn the_audible_pattern_leaves_out_the_tracks_that_are_not_heard() {
+    let model = mixed(&[1], &[]);
+    assert_eq!(model.audible_pattern().tracks.len(), 3);
+    assert_eq!(model.pattern().tracks.len(), 4);
+    assert_eq!(mixed(&[], &[3]).audible_pattern().tracks.len(), 1);
+    assert_eq!(mixed(&[0, 1, 2, 3], &[]).audible_pattern().tracks.len(), 0);
+    assert_eq!(four_tracks().audible_pattern(), four_tracks().pattern());
+}
+
+#[test]
+fn muting_and_soloing_make_rows_differ() {
+    assert_ne!(mixed(&[0], &[]), four_tracks());
+    assert_ne!(mixed(&[], &[0]), four_tracks());
+}
+
+/// Everything a user can do to the model, as data, so random sequences can be run.
+#[derive(Debug, Clone)]
+enum Operation {
+    AddRow,
+    RemoveRow(usize),
+    CycleStep(usize, usize),
+    ClearStep(usize, usize),
+    SetLength(usize, usize),
+    SetOwnBpm(usize, Option<u16>),
+    SetSound(usize, usize),
+    SetNotation(usize, String),
+    SetBpm(u16),
+    SetEq(Option<usize>, i8, i8, i8),
+    ResetEq(Option<usize>),
+    SetVolume(Option<usize>, u8),
+    SetStep(usize, u64, u64),
+    MoveRow(usize, usize),
+}
+
+fn operation() -> impl Strategy<Value = Operation> {
+    use proptest::prelude::{Just, any, prop_oneof};
+    let row = 0_usize..20;
+    // `None` is the master strip.
+    let strip = proptest::option::of(row.clone());
+    prop_oneof![
+        Just(Operation::AddRow),
+        row.clone().prop_map(Operation::RemoveRow),
+        (row.clone(), 0_usize..40).prop_map(|(r, s)| Operation::CycleStep(r, s)),
+        (row.clone(), 0_usize..40).prop_map(|(r, s)| Operation::ClearStep(r, s)),
+        (row.clone(), 0_usize..100).prop_map(|(r, n)| Operation::SetLength(r, n)),
+        (row.clone(), proptest::option::of(any::<u16>()))
+            .prop_map(|(r, b)| Operation::SetOwnBpm(r, b)),
+        (row.clone(), 0_usize..10).prop_map(|(r, v)| Operation::SetSound(r, v)),
+        (
+            row.clone(),
+            prop_oneof![3 => "[.gxX]{0,45}", 1 => "[.gxXq ]{0,45}"]
+        )
+            .prop_map(|(r, t)| Operation::SetNotation(r, t)),
+        (20_u16..=400).prop_map(Operation::SetBpm),
+        (strip.clone(), any::<i8>(), any::<i8>(), any::<i8>())
+            .prop_map(|(s, a, b, c)| Operation::SetEq(s, a, b, c)),
+        strip.clone().prop_map(Operation::ResetEq),
+        (strip, any::<u8>()).prop_map(|(s, v)| Operation::SetVolume(s, v)),
+        (row.clone(), 0_u64..40, 0_u64..40).prop_map(|(r, a, b)| Operation::SetStep(r, a, b)),
+        (row.clone(), row).prop_map(|(from, to)| Operation::MoveRow(from, to)),
+    ]
+}
+
+/// The master strip for `None`, else that row's strip, if the row exists.
+fn strip_of(model: &mut Model, row: Option<usize>) -> Option<&mut StripChoice> {
+    match row {
+        None => Some(&mut model.master),
+        Some(row) => model.rows.get_mut(row).map(|row| &mut row.strip),
+    }
+}
+
+fn apply(model: &mut Model, operation: &Operation) {
+    match operation {
+        Operation::AddRow => {
+            model.add_row();
+        }
+        Operation::RemoveRow(row) => model.remove_row(*row),
+        Operation::MoveRow(from, to) => model.move_row(*from, *to),
+        Operation::CycleStep(row, step) => model.cycle_step(*row, *step),
+        Operation::ClearStep(row, step) => model.clear_step(*row, *step),
+        Operation::SetLength(row, length) => model.set_length(*row, *length),
+        Operation::SetOwnBpm(row, bpm) => {
+            model.set_own_bpm(*row, bpm.map(Tempo::clamped));
+        }
+        Operation::SetSound(row, variant) => {
+            model.set_sound(*row, SoundChoice::Builtin(*variant));
+        }
+        Operation::SetNotation(row, text) => model.set_notation(*row, text),
+        Operation::SetBpm(bpm) => model.bpm = Tempo::clamped(*bpm),
+        Operation::SetEq(strip, low, mid, high) => {
+            if let Some(strip) = strip_of(model, *strip) {
+                strip.set_eq(*low, *mid, *high);
+            }
+        }
+        Operation::ResetEq(strip) => {
+            if let Some(strip) = strip_of(model, *strip) {
+                strip.reset_eq();
+            }
+        }
+        Operation::SetVolume(strip, volume) => {
+            if let Some(strip) = strip_of(model, *strip) {
+                *strip = StripChoice::new(*volume, strip.eq);
+            }
+        }
+        Operation::SetStep(row, strokes, beats) => {
+            if let Some(row) = model.rows.get_mut(*row) {
+                row.step = StepChoice::Tuplet {
+                    strokes: *strokes,
+                    beats: *beats,
+                };
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pattern_with_few_very_long_steps_is_too_long_too_and_the_reason_fits_both() {
+    // Two tracks of 41 steps in all, but they realign only after 285,696 beats.
+    let mut model = sixteenths(&[(Instrument::Kick, "X"), (Instrument::Snare, "X")]);
+    for (index, length) in [32, 9].into_iter().enumerate() {
+        model.set_length(index, length);
+    }
+    // "1 over 32" and "1 over 31": one step in the space of 32 or 31 beats.
+    for (row, beats) in model.rows.iter_mut().zip([32_u64, 31]) {
+        row.step = StepChoice::Tuplet { strokes: 1, beats };
+    }
+    let state = OverviewState::of(&model);
+    assert_eq!(state, OverviewState::TooLong);
+    // The reason does not name a count of steps as the cause.
+    assert_eq!(
+        state.summary(),
+        "Overview hidden: the pattern takes too many steps or beats to realign to draw in full"
+    );
+}
+
+#[test]
+fn the_window_and_export_agree_when_a_track_has_its_own_tempo_at_the_master_bpm() {
+    let mut model = four_tracks();
+    model.set_own_bpm(1, Some(model.bpm));
+    let mut cache = OverviewCache::of(&model);
+    assert_eq!(*cache.state(), OverviewState::OwnTempo);
+    assert_eq!(*cache.state(), OverviewState::of(&model));
+
+    model.set_own_bpm(1, None);
+    assert!(cache.refresh(&model.pattern(), model.has_own_tempo()));
+    assert!(cache.state().overview().is_some());
+    assert_eq!(*cache.state(), OverviewState::of(&model));
+}
+
+/// The names of the rows, top to bottom.
+fn row_ids(model: &Model) -> Vec<RowId> {
+    model.rows.iter().map(|row| row.id).collect()
+}
+
+/// A model with `count` rows (at least one), all different.
+fn model_of(count: usize) -> Model {
+    let mut model = four_tracks();
+    while model.rows.len() < count {
+        model.add_row();
+    }
+    model.rows.truncate(count);
+    model
+}
+
+#[test]
+fn move_row_takes_the_first_to_the_last_place() {
+    let mut model = four_tracks();
+    let ids = row_ids(&model);
+    model.move_row(0, 3);
+    let expected: Vec<RowId> = ids.iter().skip(1).chain(ids.first()).copied().collect();
+    assert_eq!(row_ids(&model), expected);
+}
+
+#[test]
+fn move_row_takes_the_last_to_the_first_place() {
+    let mut model = four_tracks();
+    let ids = row_ids(&model);
+    model.move_row(3, 0);
+    let expected: Vec<RowId> = ids
+        .last()
+        .into_iter()
+        .chain(&ids)
+        .take(4)
+        .copied()
+        .collect();
+    assert_eq!(row_ids(&model), expected);
+}
+
+#[test]
+fn move_row_swaps_neighbours_in_either_direction() -> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    let [a, b, c, d]: [RowId; 4] = row_ids(&model).try_into().map_err(|_| "four rows")?;
+    model.move_row(1, 2);
+    assert_eq!(row_ids(&model), [a, c, b, d]);
+    model.move_row(2, 1);
+    assert_eq!(row_ids(&model), [a, b, c, d]);
+    Ok(())
+}
+
+#[test]
+fn move_row_keeps_what_the_row_is_and_changes_only_its_place() -> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    model.rows.first_mut().ok_or("no row")?.muted = true;
+    let before = model.rows.first().ok_or("no row")?.clone();
+    model.move_row(0, 2);
+    let moved = model.rows.get(2).ok_or("no row")?;
+    assert_eq!(moved, &before);
+    assert_eq!(moved.id, before.id);
+    Ok(())
+}
+
+#[test]
+fn move_row_to_the_same_place_or_out_of_range_does_nothing() {
+    let mut model = four_tracks();
+    let before = model.clone();
+    let ids = row_ids(&model);
+    for (from, to) in [(2, 2), (0, 4), (4, 0), (99, 1), (1, 99), (usize::MAX, 0)] {
+        model.move_row(from, to);
+        assert_eq!(model, before);
+        assert_eq!(row_ids(&model), ids);
+    }
+}
+
+#[test]
+fn move_row_with_a_single_row_or_none_does_nothing() {
+    let mut single = model_of(1);
+    let before = single.clone();
+    single.move_row(0, 0);
+    single.move_row(0, 1);
+    assert_eq!(single, before);
+    let mut none = sixteenths(&[]);
+    none.move_row(0, 0);
+    none.move_row(0, 1);
+    assert_eq!(none.rows.len(), 0);
+}
+
+#[test]
+fn a_reorder_changes_the_pattern_and_the_overview_that_is_built_from_it()
+-> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    let mut cache = OverviewCache::of(&model);
+    let first = cache.state().clone();
+    model.move_row(0, 3);
+    // The cache is built again, because the pattern is not what it was built for.
+    assert!(cache.refresh(&model.pattern(), false));
+    assert_eq!(*cache.state(), OverviewState::of(&model));
+    // The same tracks in another order are the same cycle, but the lanes follow the rows.
+    assert_eq!(
+        cache.state().overview().map(Overview::cycle),
+        first.overview().map(Overview::cycle)
+    );
+    let sheet = cache.sheet(1000.0).ok_or("no sheet")?;
+    let labels: Vec<&str> = sheet
+        .shapes()
+        .iter()
+        .filter_map(|shape| match &shape.role {
+            syzygy_export::Role::LaneLabel { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .take(4)
+        .collect();
+    assert_eq!(labels, ["1 Hi-hat", "2 Snare", "3 Kick", "4 Ride"]);
+    Ok(())
+}
+
+#[test]
+fn two_rows_that_say_the_same_swap_without_the_pattern_noticing() -> Result<(), Box<dyn Error>> {
+    // Rows are equal when they say the same thing, whatever their names.
+    let mut model = model_of(2);
+    let [first, second]: [RowId; 2] = row_ids(&model).try_into().map_err(|_| "two rows")?;
+    let copy = model.rows.first().ok_or("no row")?.clone();
+    let other = model.rows.get_mut(1).ok_or("no row")?;
+    *other = TrackRow { id: second, ..copy };
+    let pattern = model.pattern();
+    model.move_row(0, 1);
+    // Nothing the audio plays changed, but the names swapped: the app tells the
+    // two apart through the ids (see `Layout`), not through the pattern.
+    assert_eq!(model.pattern(), pattern);
+    assert_eq!(row_ids(&model), [second, first]);
+    Ok(())
+}
+
+proptest::proptest! {
+    /// A move changes nothing but the place of one row.
+    #[test]
+    fn move_row_moves_exactly_one_row(
+        count in 1..=MAX_TRACKS,
+        from in 0_usize..(MAX_TRACKS + 3),
+        to in 0_usize..(MAX_TRACKS + 3),
+    ) {
+        use proptest::prop_assert_eq;
+        let mut model = model_of(count);
+        let before = row_ids(&model);
+        model.move_row(from, to);
+        let after = row_ids(&model);
+        let mut sorted_before = before.iter().map(|id| id.get()).collect::<Vec<_>>();
+        let mut sorted_after = after.iter().map(|id| id.get()).collect::<Vec<_>>();
+        sorted_before.sort_unstable();
+        sorted_after.sort_unstable();
+        prop_assert_eq!(sorted_before, sorted_after);
+        if from < count && to < count {
+            prop_assert_eq!(after.get(to), before.get(from));
+            let others_before: Vec<_> =
+                before.iter().enumerate().filter(|(i, _)| *i != from).map(|(_, id)| id).collect();
+            let others_after: Vec<_> =
+                after.iter().enumerate().filter(|(i, _)| *i != to).map(|(_, id)| id).collect();
+            prop_assert_eq!(others_before, others_after);
+        } else {
+            prop_assert_eq!(before, after);
+        }
+    }
+}
+
+proptest::proptest! {
+    /// Whatever the user does, the model stays valid and everything derived from it works.
+    #[test]
+    fn random_edits_keep_the_model_valid(
+        operations in proptest::collection::vec(operation(), 0..60),
+        beats in proptest::prelude::any::<f64>(),
+    ) {
+        use proptest::prop_assert;
+        let mut model = four_tracks();
+        for operation in &operations {
+            apply(&mut model, operation);
+            prop_assert!(model.rows.len() <= MAX_TRACKS);
+            let strips = model.rows.iter().map(|row| row.strip).chain([model.master]);
+            for strip in strips {
+                prop_assert!(StripChoice::VOLUME_RANGE.contains(&strip.volume));
+                prop_assert!(EqChoice::RANGE.contains(&strip.eq.low));
+                prop_assert!(EqChoice::RANGE.contains(&strip.eq.mid));
+                prop_assert!(EqChoice::RANGE.contains(&strip.eq.high));
+            }
+            for row in &model.rows {
+                prop_assert!((1..=MAX_CELL_LEN).contains(&row.cell.len().get()));
+                prop_assert!(row.notation.chars().count() <= MAX_DRAFT_LEN);
+                if row.notation_error.is_none() {
+                    prop_assert_eq!(row.notation.clone(), row.cell.to_string());
+                    prop_assert!(row.notation.chars().count() <= MAX_CELL_LEN);
+                }
+                                    if let SoundChoice::Builtin(variant) = row.sound {
+                    prop_assert!(variant <= row.instrument.last_sound());
+                }
+                let step = row.effective_step(model.bpm);
+                prop_assert!(step.beats() > Beats::from_integer(0));
+                prop_assert!(playhead_step(beats, row) < row.cell.len().get());
+            }
+            let pattern = model.pattern();
+            prop_assert_eq!(pattern.tracks.len(), model.rows.len());
+            // These must not panic, whatever the tuplets and tempos are.
+            let _ = realignment_text(&pattern);
+            let _ = seconds_until_visible_change(
+                Position::steady(beats),
+                &model.rows,
+                model.bpm,
+            );
+        }
+    }
+}
+
+#[test]
+fn a_track_gets_an_instrument_of_its_own_that_starts_like_the_one_it_had()
+-> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    model.set_sound(3, SoundChoice::Custom(PathBuf::from("/kick.wav")));
+    for index in 0..4 {
+        model.make_instrument(index, &|name| name == "My Kick");
+    }
+    // There is no such track.
+    model.make_instrument(4, &|_| false);
+    let made = model.made_instruments();
+    let names: Vec<_> = made.iter().map(|made| made.name.as_str()).collect();
+    assert_eq!(names, ["My Ride", "My Hi-hat", "My Snare", "My Kick 2"]);
+    let tints: HashSet<_> = made.iter().map(|made| made.tint).collect();
+    assert_eq!(tints.len(), 4);
+    let kick = made.last().ok_or("no kick")?;
+    assert_eq!(kick.key, Instrument::Kick.key());
+    // One sound, which plays the file that the track played.
+    assert_eq!(kick.sounds.count(), 1);
+    let sound = kick.sounds.get(0);
+    assert_eq!(sound.name.as_str(), "kick");
+    assert_eq!(sound.design, design_like(Instrument::Kick, 0));
+    assert_eq!(row(&model, 3)?.voice(), Voice::File("/kick.wav".into()));
+    assert_eq!(row(&model, 3)?.sound, SoundChoice::Builtin(0));
+    Ok(())
+}
+
+#[test]
+fn a_new_instrument_starts_with_the_sound_the_track_played() -> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    model.set_sound(3, SoundChoice::Builtin(1));
+    model.make_instrument(3, &|_| false);
+    let made = row(&model, 3)?.instrument.made().ok_or("not made")?;
+    let names =
+        TrackRow::from_notation(Instrument::Kick, "X", StepChoice::Quarter).ok_or("no row")?;
+    assert_eq!(
+        made.sounds.get(0).name.as_str(),
+        *names.instrument.sound_names().get(1).ok_or("no sound")?
+    );
+    assert_eq!(made.sounds.get(0).design, design_like(Instrument::Kick, 1));
+    assert_eq!(
+        row(&model, 3)?.voice(),
+        Voice::Own(OwnSound::Made(design_like(Instrument::Kick, 1)))
+    );
+    Ok(())
+}
+
+#[test]
+fn an_instrument_made_from_a_made_one_starts_as_its_copy() -> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    let shaker = Arc::new(shaker()?);
+    row_mut(&mut model, 0)?.set_instrument(Arc::clone(&shaker));
+    model.make_instrument(0, &|_| false);
+    let copy = row(&model, 0)?.instrument.made().ok_or("not made")?;
+    assert_eq!(copy.name.as_str(), "Shaker 2");
+    assert_ne!(copy.tint, shaker.tint);
+    assert_eq!((copy.key, &copy.sounds), (shaker.key, &shaker.sounds));
+    Ok(())
+}
+
+#[test]
+fn a_change_of_an_instrument_reaches_every_track_that_plays_it() -> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    let shaker = Arc::new(shaker()?);
+    for index in [0, 2] {
+        row_mut(&mut model, index)?.set_instrument(Arc::clone(&shaker));
+    }
+    assert_eq!(model.made_instruments(), [Arc::clone(&shaker)]);
+    let brown = MadeInstrument {
+        tint: Tint::Brown,
+        ..(*shaker).clone()
+    };
+    model.edit_instrument(2, &shaker, &brown);
+    assert_eq!(model.made_instruments(), [Arc::new(brown.clone())]);
+    // The kit cannot be changed, and there is no fifth track.
+    let before = model.clone();
+    model.edit_instrument(1, &shaker, &brown);
+    model.edit_instrument(4, &shaker, &brown);
+    assert_eq!(model, before);
+    // What was changed elsewhere since stays.
+    let egg = MadeInstrument {
+        name: Name::new("Egg")?,
+        ..(*shaker).clone()
+    };
+    model.edit_instrument(0, &shaker, &egg);
+    let both = MadeInstrument {
+        name: Name::new("Egg")?,
+        ..brown
+    };
+    assert_eq!(model.made_instruments(), [Arc::new(both)]);
+    Ok(())
+}
+
+/// A model whose first and third track share the shaker with three sounds,
+/// "Dry", "Dry 2" and "Dry 3".
+fn shared_sounds() -> Result<Model, Box<dyn Error>> {
+    let mut made = shaker()?;
+    made.sounds.add_like(0);
+    made.sounds.add_like(0);
+    // Each sounds different.
+    made.sounds.get_mut(1).design = design_like(Instrument::Ride, 0);
+    made.sounds.get_mut(2).design = design_like(Instrument::Kick, 0);
+    let made = Arc::new(made);
+    let mut model = four_tracks();
+    for index in [0, 2] {
+        row_mut(&mut model, index)?.set_instrument(Arc::clone(&made));
+    }
+    Ok(model)
+}
+
+/// The sounds that the first and the third track have chosen, by name.
+fn chosen(model: &Model) -> Result<[String; 2], Box<dyn Error>> {
+    Ok([row(model, 0)?.sound_label(), row(model, 2)?.sound_label()])
+}
+
+#[test]
+fn a_new_sound_is_for_all_who_share_the_instrument_and_chosen_by_one() -> Result<(), Box<dyn Error>>
+{
+    let mut model = shared_sounds()?;
+    model.set_sound(2, SoundChoice::Builtin(1));
+    model.add_sound(2);
+    assert_eq!(chosen(&model)?, ["Dry", "Dry 4"]);
+    let shared = model.made_instruments();
+    assert_eq!(shared.len(), 1);
+    let sounds = &shared.first().ok_or("none")?.sounds;
+    assert_eq!(sounds.count(), 4);
+    // It is like the one that the track played, not like the first.
+    assert_eq!(sounds.get(3).design, sounds.get(1).design);
+    assert_ne!(sounds.get(3).design, sounds.get(0).design);
+    // There is nothing to add to on a track of the kit, or on none.
+    let before = model.clone();
+    model.add_sound(1);
+    model.add_sound(9);
+    assert!(!model.add_sound_file(1, std::path::Path::new("/clap.wav")));
+    assert_eq!(model, before);
+    Ok(())
+}
+
+#[test]
+fn a_file_is_one_sound_however_often_it_is_added() -> Result<(), Box<dyn Error>> {
+    let mut model = shared_sounds()?;
+    let path = std::path::Path::new("/sounds/clap.wav");
+    assert!(model.add_sound_file(0, path));
+    assert!(model.add_sound_file(2, path));
+    assert_eq!(chosen(&model)?, ["clap", "clap"]);
+    assert_eq!(row(&model, 0)?.voice(), Voice::File(path.to_owned()));
+    let made = model.made_instruments();
+    assert_eq!(made.first().ok_or("none")?.sounds.count(), 4);
+    // With no room, only a file that is there already can be chosen.
+    for _ in 4..SoundList::MAX {
+        model.add_sound(0);
+    }
+    assert!(!model.add_sound_file(0, std::path::Path::new("/other.wav")));
+    assert!(model.add_sound_file(0, path));
+    assert_eq!(chosen(&model)?, ["clap", "clap"]);
+    Ok(())
+}
+
+#[test]
+fn every_track_keeps_its_sound_when_one_is_removed() -> Result<(), Box<dyn Error>> {
+    // Removed, then what the first and third track play.
+    for (place, expected) in [
+        (0, ["Dry 2", "Dry 3"]),
+        (1, ["Dry", "Dry 3"]),
+        (2, ["Dry", "Dry 2"]),
+    ] {
+        let mut model = shared_sounds()?;
+        model.set_sound(2, SoundChoice::Builtin(2));
+        model.remove_sound(0, place);
+        assert_eq!(chosen(&model)?, expected, "{place}");
+    }
+    // Also with others behind it.
+    let mut model = shared_sounds()?;
+    model.add_sound(0);
+    model.set_sound(0, SoundChoice::Builtin(1));
+    model.set_sound(2, SoundChoice::Builtin(2));
+    model.remove_sound(0, 0);
+    assert_eq!(chosen(&model)?, ["Dry 2", "Dry 3"]);
+    // The one that played the removed one plays what took its place.
+    let mut model = shared_sounds()?;
+    model.set_sound(0, SoundChoice::Builtin(1));
+    model.set_sound(2, SoundChoice::Custom("/own.wav".into()));
+    model.remove_sound(0, 1);
+    assert_eq!(chosen(&model)?, ["Dry 3", "own.wav"]);
+    // Neither the kit, nor a place with no sound, nor the only one.
+    let before = model.clone();
+    model.remove_sound(1, 0);
+    model.remove_sound(0, 7);
+    assert_eq!(model, before);
+    model.remove_sound(0, 0);
+    let before = model.clone();
+    model.remove_sound(0, 0);
+    assert_eq!(model, before);
+    Ok(())
+}
+
+#[test]
+fn a_file_of_the_track_becomes_a_sound_of_a_new_instrument() -> Result<(), Box<dyn Error>> {
+    let mut model = shared_sounds()?;
+    model.set_sound(0, SoundChoice::Custom("/sounds/clap.wav".into()));
+    model.make_instrument(0, &|_| false);
+    assert_eq!(chosen(&model)?, ["clap", "Dry"]);
+    let made = row(&model, 0)?.instrument.made().ok_or("not made")?;
+    assert_eq!(made.sounds.count(), 4);
+    // With no room the track goes on playing its file.
+    let mut model = shared_sounds()?;
+    for _ in 3..SoundList::MAX {
+        model.add_sound(2);
+    }
+    let file = SoundChoice::Custom("/sounds/clap.wav".into());
+    model.set_sound(0, file.clone());
+    model.make_instrument(0, &|_| false);
+    assert_eq!(row(&model, 0)?.sound, file);
+    Ok(())
+}

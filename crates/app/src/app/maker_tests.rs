@@ -1,0 +1,760 @@
+//! Making instruments in the window, operated like a user would.
+
+use std::error::Error;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use eframe::egui;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::{Harness, Node};
+use syzygy::instrument::shelf::Shelf;
+use syzygy::instrument::{MadeInstrument, Name, Tint};
+use syzygy::model::{Model, SoundChoice};
+use syzygy::notice::Level;
+use syzygy::theme::instrument_accent;
+use syzygy_audio::MAX_TRACKS;
+use syzygy_engine::Instrument;
+
+use super::DrumApp;
+use super::playback::Which;
+use super::test_support::{quiet_for, sound_text, with_model, with_sound_for, write_wav};
+use super::ui_tests::{row, window};
+use crate::fake;
+use crate::fixtures::{four_tracks, row_mut, shaker};
+use crate::menu::MenuAction;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+fn shown(app: DrumApp) -> Harness<'static, DrumApp> {
+    let mut harness = window(app, 1100.0, egui::Theme::Dark);
+    harness.set_size(egui::vec2(1100.0, 1200.0));
+    harness.run();
+    harness
+}
+
+/// An app that keeps its own files, such as the list of instruments, in `folder`.
+fn app_in(folder: &Path, model: Model) -> DrumApp {
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = Some(folder.to_owned());
+    with_model(host, model)
+}
+
+/// Clicks what is called `label`.
+fn click(harness: &mut Harness<'static, DrumApp>, label: &str) {
+    harness.get_by_label(label).click();
+    harness.run();
+}
+
+/// Opens the instrument list of the track with this number and clicks on an entry.
+fn choose(harness: &mut Harness<'static, DrumApp>, track: usize, entry: &str) {
+    click(harness, &format!("Track {track} instrument"));
+    click(harness, entry);
+}
+
+fn status<'a>(harness: &'a Harness<'static, DrumApp>) -> Option<(&'a str, bool)> {
+    let status = harness.state().shown()?;
+    Some((status.text.as_str(), status.level == Level::Error))
+}
+
+#[test]
+fn a_track_gets_an_instrument_of_its_own_and_undo_takes_it_back() -> TestResult {
+    let mut harness = shown(quiet_for(four_tracks()));
+    choose(&mut harness, 1, "Make an instrument…");
+    let made = row(&harness, 0)?.instrument.made().cloned();
+    assert_eq!(made.ok_or("not made")?.name.as_str(), "My Ride");
+
+    // The section is open, and what is changed there is the track's.
+    click(&mut harness, "Track 1 colour brown");
+    let made = row(&harness, 0)?.instrument.made().cloned();
+    assert_eq!(made.ok_or("not made")?.tint, Tint::Brown);
+
+    let ctx = harness.ctx.clone();
+    let undo = |harness: &mut Harness<'static, DrumApp>| {
+        let app = harness.state_mut();
+        app.perform(MenuAction::Undo, &ctx, Instant::now());
+        harness.run();
+    };
+    undo(&mut harness);
+    let made = row(&harness, 0)?.instrument.made().cloned();
+    assert_eq!(made.ok_or("not made")?.tint, Tint::Sand);
+    undo(&mut harness);
+    assert_eq!(harness.state().model, four_tracks());
+    // An instrument of the kit has nothing to change.
+    assert!(harness.query_by_label("Track 1 instrument name").is_none());
+    Ok(())
+}
+
+#[test]
+fn the_section_closes_and_opens_again() -> TestResult {
+    let mut model = four_tracks();
+    row_mut(&mut model, 1)?.set_instrument(Arc::new(shaker()?));
+    let mut harness = shown(quiet_for(model.clone()));
+    assert!(harness.query_by_label("Track 2 instrument name").is_none());
+    choose(&mut harness, 2, "Change Shaker…");
+    assert!(harness.query_by_label("Track 2 instrument name").is_some());
+    click(&mut harness, "Track 2 done with the instrument");
+    assert!(harness.query_by_label("Track 2 instrument name").is_none());
+    assert_eq!(harness.state().model, model);
+    Ok(())
+}
+
+#[test]
+fn a_changed_instrument_is_heard() -> TestResult {
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(shaker()?));
+    let (app, output, _) = with_sound_for(model);
+    let mut harness = shown(app);
+    output.borrow_mut().calls.clear();
+    choose(&mut harness, 1, "Change Shaker…");
+    // Its colour is not heard, but where a knob stands is.
+    click(&mut harness, "Track 1 start from");
+    click(&mut harness, "Tom");
+    let calls = output.borrow().calls.clone();
+    let last = calls.iter().rev().find_map(fake::Call::arrangement);
+    let arrangement = last.ok_or("no arrangement was sent")?;
+    let expected = row(&harness, 0)?.instrument.own_sound(0).sounds(44_100);
+    assert_eq!(arrangement.sound(0), Some(&expected));
+    Ok(())
+}
+
+#[test]
+fn an_instrument_is_kept_for_other_patterns_until_it_is_removed() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut harness = shown(app_in(folder.path(), four_tracks()));
+    choose(&mut harness, 4, "Make an instrument…");
+    click(&mut harness, "Track 4 add to my instruments");
+    assert_eq!(
+        status(&harness),
+        Some(("My Kick is in my instruments", false))
+    );
+    // It is on the list as it is, until it changes.
+    let replace = "Track 4 replace my kick in my instruments";
+    assert!(harness.query_by_label(replace).is_none());
+    click(&mut harness, "Track 4 colour forest");
+    click(&mut harness, replace);
+
+    // Another start of the app, with another pattern.
+    let mut next = shown(app_in(folder.path(), four_tracks()));
+    choose(&mut next, 2, "My Kick");
+    let chosen = row(&next, 1)?.instrument.made().ok_or("not chosen")?;
+    assert_eq!(Some(chosen), row(&harness, 3)?.instrument.made());
+    assert_eq!(chosen.tint, Tint::Forest);
+
+    choose(&mut next, 2, "Change My Kick…");
+    click(&mut next, "Track 2 remove from my instruments");
+    assert_eq!(
+        status(&next),
+        Some(("My Kick is no longer in my instruments", false))
+    );
+    // The track still plays it.
+    assert!(row(&next, 1)?.instrument.made().is_some());
+    let file = folder.path().join("instruments.json");
+    assert_eq!(Shelf::open(Some(file)).0.own(), []);
+    Ok(())
+}
+
+#[test]
+fn a_list_of_instruments_that_cannot_be_read_is_reported_and_kept() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("instruments.json");
+    std::fs::write(&file, "precious")?;
+    let mut harness = shown(app_in(folder.path(), four_tracks()));
+    let (text, is_error) = status(&harness).ok_or("no status")?;
+    assert!(
+        is_error && text.contains("Move instruments.json aside"),
+        "{text}"
+    );
+    choose(&mut harness, 1, "Make an instrument…");
+    let button = harness.get_by_label("Track 1 add to my instruments");
+    assert!(button.accesskit_node().is_disabled());
+    assert_eq!(std::fs::read_to_string(&file)?, "precious");
+    Ok(())
+}
+
+#[test]
+fn a_button_for_a_list_that_cannot_be_read_says_why_it_is_grey() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    std::fs::write(folder.path().join("instruments.json"), "broken")?;
+    let mut harness = shown(app_in(folder.path(), four_tracks()));
+    choose(&mut harness, 1, "Make an instrument…");
+    harness
+        .get_by_label("Track 1 add to my instruments")
+        .hover();
+    // The help waits a moment before it shows.
+    harness.run_steps(8);
+    harness.get_by_label_contains("cannot be read or written");
+    Ok(())
+}
+
+#[test]
+fn a_failure_to_keep_an_instrument_is_told() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut harness = shown(app_in(folder.path(), four_tracks()));
+    choose(&mut harness, 1, "Make an instrument…");
+    // Broken since the app started.
+    std::fs::write(folder.path().join("instruments.json"), "broken")?;
+    click(&mut harness, "Track 1 add to my instruments");
+    let (text, is_error) = status(&harness).ok_or("no status")?;
+    assert!(
+        is_error && text.contains("not a list of instruments"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_wav_file_of_the_track_is_said_to_hide_the_instrument() -> TestResult {
+    let mut model = four_tracks();
+    let first = row_mut(&mut model, 0)?;
+    first.set_instrument(Arc::new(shaker()?));
+    first.sound = SoundChoice::Custom("/kick.wav".into());
+    let mut harness = shown(quiet_for(model));
+    let hides = "This track plays a WAV file of its own. Choose a sound to hear the instrument.";
+    choose(&mut harness, 1, "Change Shaker…");
+    assert!(harness.query_by_label(hides).is_some());
+    click(&mut harness, "Track 1 sound Dry");
+    assert!(harness.query_by_label(hides).is_none());
+    Ok(())
+}
+
+#[test]
+fn the_menu_adds_a_track_with_a_new_instrument_while_there_is_room() -> TestResult {
+    let mut harness = shown(quiet_for(four_tracks()));
+    let ctx = harness.ctx.clone();
+    let app = harness.state_mut();
+    app.perform(MenuAction::NewInstrument, &ctx, Instant::now());
+    harness.run();
+    assert!(row(&harness, 4)?.instrument.made().is_some());
+    assert!(harness.query_by_label("Track 5 instrument name").is_some());
+
+    let app = harness.state_mut();
+    for _ in 0..=MAX_TRACKS {
+        app.perform(MenuAction::NewInstrument, &ctx, Instant::now());
+    }
+    assert_eq!(app.model.rows.len(), MAX_TRACKS);
+    let notice = harness.state().shown().ok_or("no status")?;
+    assert_eq!(notice.level, Level::Warning);
+    assert!(notice.text.contains("no room"), "{}", notice.text);
+    Ok(())
+}
+
+#[test]
+fn an_instrument_is_listed_once_where_it_is_found_first() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let made = Arc::new(shaker()?);
+    let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
+    shelf.keep(Arc::clone(&made))?;
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(made);
+    let mut harness = shown(app_in(folder.path(), model));
+    click(&mut harness, "Track 2 instrument");
+    assert!(harness.query_by_label("In this pattern").is_some());
+    assert!(harness.query_by_label("My instruments").is_none());
+    click(&mut harness, "Shaker");
+    assert_eq!(row(&harness, 0)?.instrument, row(&harness, 1)?.instrument);
+    assert_ne!(row(&harness, 1)?.instrument, Instrument::HiHat);
+    Ok(())
+}
+
+#[test]
+fn an_instrument_of_the_same_name_is_only_replaced_by_a_button_that_says_so() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("instruments.json");
+    let mine = Arc::new(shaker()?);
+    Shelf::open(Some(file.clone())).0.keep(Arc::clone(&mine))?;
+    // A friend's pattern has a different one on two tracks.
+    let theirs = Arc::new(MadeInstrument {
+        tint: Tint::Brown,
+        ..shaker()?
+    });
+    let mut model = four_tracks();
+    for index in [0, 2] {
+        row_mut(&mut model, index)?.set_instrument(Arc::clone(&theirs));
+    }
+    let mut harness = shown(app_in(folder.path(), model));
+    choose(&mut harness, 1, "Change Shaker…");
+    let replace = "Track 1 replace shaker in my instruments";
+    let remove = "Track 1 remove from my instruments";
+    assert!(harness.query_by_label(replace).is_some());
+    // This would take away the other one.
+    assert!(harness.query_by_label(remove).is_none());
+
+    // Both are kept, and the pattern has the new name wherever it plays it.
+    click(&mut harness, "Track 1 add as shaker 2");
+    let renamed = row(&harness, 0)?.instrument.made().cloned();
+    let renamed = renamed.ok_or("not made")?;
+    assert_eq!(renamed.name.as_str(), "Shaker 2");
+    assert_eq!(renamed.tint, Tint::Brown);
+    assert_eq!(row(&harness, 2)?.instrument.made(), Some(&renamed));
+    assert_eq!(Shelf::open(Some(file)).0.own(), [mine, renamed]);
+    assert_eq!(
+        status(&harness),
+        Some(("Shaker 2 is in my instruments", false))
+    );
+    assert!(harness.query_by_label(remove).is_some());
+    Ok(())
+}
+
+#[test]
+fn two_instruments_do_not_become_one_while_a_name_is_typed() -> TestResult {
+    let mut model = four_tracks();
+    for (index, name) in [(0, "Egg"), (1, "Egg 2")] {
+        let made = MadeInstrument {
+            name: Name::new(name)?,
+            ..shaker()?
+        };
+        row_mut(&mut model, index)?.set_instrument(Arc::new(made));
+    }
+    let mut harness = shown(quiet_for(model));
+    choose(&mut harness, 2, "Change Egg 2…");
+    harness.get_by_label("Track 2 instrument name").focus();
+    harness.run();
+    harness.key_press(egui::Key::End);
+    for _ in 0..2 {
+        harness.key_press(egui::Key::Backspace);
+        harness.run();
+    }
+    // What is left is the name of the other one, which is said and does not count.
+    let refused = "another instrument of this pattern is called Egg";
+    assert!(harness.query_by_label_contains(refused).is_some());
+    assert_eq!(row(&harness, 1)?.instrument.name(), "Egg 2");
+    harness
+        .get_by_label("Track 2 instrument name")
+        .type_text(" B");
+    harness.run();
+    let names: Vec<_> = (0..2)
+        .map(|index| Ok(row(&harness, index)?.instrument.name().to_owned()))
+        .collect::<Result<_, Box<dyn Error>>>()?;
+    assert_eq!(names, ["Egg", "Egg B"]);
+    Ok(())
+}
+
+#[test]
+fn a_new_instrument_is_scrolled_to() {
+    let mut harness = window(quiet_for(four_tracks()), 1000.0, egui::Theme::Dark);
+    harness.run();
+    let ctx = harness.ctx.clone();
+    let app = harness.state_mut();
+    app.perform(MenuAction::NewInstrument, &ctx, Instant::now());
+    harness.run();
+    let screen = harness.ctx.content_rect();
+    let in_sight = |harness: &Harness<'_, DrumApp>, label| {
+        screen.contains_rect(harness.get_by_label(label).rect())
+    };
+    assert!(in_sight(&harness, "Track 5 instrument name"));
+    assert!(in_sight(&harness, "Track 5 done with the instrument"));
+    // Only once: the user can scroll away from it.
+    let before = harness.get_by_label("Track 5 instrument name").rect();
+    harness.hover_at(screen.center());
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 300.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    // What comes under the pointer may show its help, which takes a few frames.
+    harness.run_steps(8);
+    let after = harness.get_by_label("Track 5 instrument name").rect();
+    assert!(after.top() > before.top() + 100.0, "{before} {after}");
+}
+
+#[test]
+fn making_and_changing_are_in_sight_however_many_instruments_there_are() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
+    for number in 0..30 {
+        shelf.keep(Arc::new(MadeInstrument {
+            name: Name::new(&format!("Shaker {number}"))?,
+            ..shaker()?
+        }))?;
+    }
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(shaker()?));
+    let mut harness = shown(app_in(folder.path(), model));
+    click(&mut harness, "Track 1 instrument");
+    let list = harness.get_by_label("Kick").rect();
+    for entry in ["Change Shaker…", "Make an instrument…"] {
+        let place = harness.get_by_label(entry).rect();
+        // The list is that high before it scrolls.
+        assert!(place.bottom() < list.top() + 420.0, "{entry} {place}");
+    }
+    click(&mut harness, "Change Shaker…");
+    assert!(harness.query_by_label("Track 1 instrument name").is_some());
+    Ok(())
+}
+
+#[test]
+fn a_held_arrow_key_on_a_slider_is_one_change_and_one_step_to_undo() -> TestResult {
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(shaker()?));
+    let mut harness = shown(quiet_for(model));
+    choose(&mut harness, 1, "Change Shaker…");
+    let start = harness.state().model.clone();
+    for slider in ["Track 1 stick", "Track 1 volume"] {
+        harness
+            .get_by(|node| {
+                node.role() == egui::Role::Slider && node.label().as_deref() == Some(slider)
+            })
+            .focus();
+        harness.run();
+        for _ in 0..20 {
+            harness.key_press(egui::Key::ArrowLeft);
+            harness.step();
+        }
+        for _ in 0..3 {
+            harness.step();
+        }
+    }
+    let after = harness.state().model.clone();
+    click(&mut harness, "Undo");
+    let between = harness.state().model.clone();
+    assert_eq!(between.made_instruments(), after.made_instruments());
+    assert_ne!(between, after);
+    assert_ne!(between.made_instruments(), start.made_instruments());
+    click(&mut harness, "Undo");
+    assert_eq!(harness.state().model, start);
+    assert!(!harness.state().history.can_undo());
+    Ok(())
+}
+
+#[test]
+fn an_instrument_that_could_not_be_kept_under_a_new_name_has_its_old_one() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("instruments.json");
+    Shelf::open(Some(file.clone()))
+        .0
+        .keep(Arc::new(shaker()?))?;
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(MadeInstrument {
+        tint: Tint::Brown,
+        ..shaker()?
+    }));
+    let mut harness = shown(app_in(folder.path(), model.clone()));
+    choose(&mut harness, 1, "Change Shaker…");
+    std::fs::write(&file, "broken by something else")?;
+    click(&mut harness, "Track 1 add as shaker 2");
+    assert_eq!(status(&harness).map(|(_, is_error)| is_error), Some(true));
+    assert_eq!(harness.state().model, model);
+    Ok(())
+}
+
+#[test]
+fn two_instruments_of_one_name_can_be_told_apart_and_chosen() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mine = Arc::new(shaker()?);
+    let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
+    shelf.keep(Arc::clone(&mine))?;
+    let theirs = Arc::new(MadeInstrument {
+        tint: Tint::Brown,
+        ..shaker()?
+    });
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::clone(&theirs));
+    let mut harness = shown(app_in(folder.path(), model));
+    click(&mut harness, "Track 2 instrument");
+    // One in the pattern, one in the user's own list, each with its own dot.
+    let colours: Vec<_> = [&theirs, &mine]
+        .map(|made| instrument_accent(made.tint, egui::Theme::Dark))
+        .into();
+    let in_menu = |harness: &Harness<'static, DrumApp>, place: usize| {
+        let menu = harness.get_by_label("Make an instrument…").rect().bottom();
+        let entries = harness.get_all_by_label("Shaker");
+        let mut entries = entries.filter(|node: &Node<'_>| node.rect().top() > menu);
+        entries.nth(place).map(|node| {
+            // The list may be longer than its window.
+            node.scroll_to_me();
+            node.rect()
+        })
+    };
+    for (place, colour) in colours.into_iter().enumerate() {
+        in_menu(&harness, place).ok_or("no entry")?;
+        harness.run();
+        let entry = in_menu(&harness, place).ok_or("no entry")?;
+        let has_dot = harness.output().shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Circle(circle)
+                if circle.fill == colour && entry.contains(circle.center))
+        });
+        assert!(has_dot, "{entry}");
+    }
+    assert_eq!(in_menu(&harness, 2), None);
+    let mine_in_list = harness.get_all_by_label("Shaker").last();
+    mine_in_list.ok_or("no entry")?.click_accesskit();
+    harness.run();
+    assert_eq!(row(&harness, 1)?.instrument.made(), Some(&mine));
+    assert_eq!(row(&harness, 0)?.instrument.made(), Some(&theirs));
+    Ok(())
+}
+
+#[test]
+fn a_slider_moved_by_a_screen_reader_is_one_step_to_undo() {
+    let mut harness = shown(quiet_for(four_tracks()));
+    let start = harness.state().model.clone();
+    let (target_node, target_tree) = harness
+        .get_by(|node| {
+            node.role() == egui::Role::Slider && node.label().as_deref() == Some("Track 1 volume")
+        })
+        .accesskit_node()
+        .locate();
+    for _ in 0..5 {
+        harness.event(egui::Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Decrement,
+                target_node,
+                target_tree,
+                data: None,
+            },
+        ));
+        harness.run();
+    }
+    assert_ne!(harness.state().model, start);
+    click(&mut harness, "Undo");
+    assert_eq!(harness.state().model, start);
+}
+
+#[test]
+fn an_instrument_that_equals_another_for_a_moment_stays_its_own() -> TestResult {
+    let mut model = four_tracks();
+    for (index, tint) in [(0, Tint::Sand), (1, Tint::Brown)] {
+        let made = MadeInstrument { tint, ..shaker()? };
+        row_mut(&mut model, index)?.set_instrument(Arc::new(made));
+    }
+    let edit = |model: &mut Model, row: usize, tint: Tint| -> TestResult {
+        let before = model.made_of(row).ok_or("not made")?;
+        let now = MadeInstrument { tint, ..shaker()? };
+        model.edit_instrument(row, &before, &now);
+        Ok(())
+    };
+    edit(&mut model, 0, Tint::Brown)?;
+    assert_eq!(
+        model.rows.first().map(|row| &row.instrument),
+        model.rows.get(1).map(|row| &row.instrument)
+    );
+    edit(&mut model, 0, Tint::Sand)?;
+    let tints: Vec<_> = model
+        .rows
+        .iter()
+        .filter_map(|row| row.instrument.made().map(|made| made.tint))
+        .collect();
+    assert_eq!(tints, [Tint::Sand, Tint::Brown]);
+    Ok(())
+}
+
+#[test]
+fn tracks_that_shared_an_instrument_share_it_after_the_file_is_opened() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("groove.json");
+    let mut model = four_tracks();
+    let made = Arc::new(shaker()?);
+    for index in [0, 2] {
+        row_mut(&mut model, index)?.set_instrument(Arc::clone(&made));
+    }
+    crate::storage::save(&path, &model)?;
+    let mut opened = crate::storage::load(&path)?;
+    let brown = MadeInstrument {
+        tint: Tint::Brown,
+        ..shaker()?
+    };
+    opened.edit_instrument(2, &shaker()?, &brown);
+    for index in [0, 2] {
+        let made = opened.rows.get(index).and_then(|row| row.instrument.made());
+        assert_eq!(made.map(Arc::as_ref), Some(&brown));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wav_file_of_the_track_is_a_sound_of_its_new_instrument() -> TestResult {
+    let mut model = four_tracks();
+    let file = SoundChoice::Custom("/sounds/clap.wav".into());
+    row_mut(&mut model, 0)?.sound = file.clone();
+    let mut harness = shown(quiet_for(model));
+    choose(&mut harness, 1, "Make an instrument…");
+    assert_eq!(row(&harness, 0)?.sound_label(), "clap");
+    assert!(harness.query_by_label("Plays clap.wav").is_some());
+    click(&mut harness, "Undo");
+    assert_eq!(row(&harness, 0)?.sound, file);
+    Ok(())
+}
+
+/// The names of the sounds of the track with this index.
+fn sound_names(
+    harness: &Harness<'static, DrumApp>,
+    index: usize,
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let names = row(harness, index)?.instrument.sound_names();
+    Ok(names.into_iter().map(str::to_owned).collect())
+}
+
+fn undo(harness: &mut Harness<'static, DrumApp>) {
+    click(harness, "Undo");
+}
+
+#[test]
+fn sounds_are_added_and_removed_in_the_window_and_undo_takes_each_back() -> TestResult {
+    let mut model = four_tracks();
+    let made = Arc::new(shaker()?);
+    for index in [0, 1] {
+        row_mut(&mut model, index)?.set_instrument(Arc::clone(&made));
+    }
+    let mut harness = shown(quiet_for(model.clone()));
+    choose(&mut harness, 1, "Change Shaker…");
+    click(&mut harness, "Track 1 add a sound");
+    assert_eq!(sound_names(&harness, 1)?, ["Dry", "Dry 2"]);
+    // Each track of the instrument has its own choice.
+    assert_eq!(row(&harness, 0)?.sound_label(), "Dry 2");
+    assert_eq!(row(&harness, 1)?.sound_label(), "Dry");
+    let added = harness.state().model.clone();
+    click(&mut harness, "Track 1 sound Dry");
+    assert_eq!(row(&harness, 0)?.sound_label(), "Dry");
+    click(&mut harness, "Track 1 sound Dry 2");
+    click(&mut harness, "Track 1 remove the sound");
+    assert_eq!(sound_names(&harness, 0)?, ["Dry"]);
+    assert_eq!(row(&harness, 0)?.sound_label(), "Dry");
+    for _ in 0..3 {
+        undo(&mut harness);
+    }
+    assert_eq!(harness.state().model, added);
+    undo(&mut harness);
+    assert_eq!(harness.state().model, model);
+    Ok(())
+}
+
+#[test]
+fn two_tracks_of_one_instrument_play_different_sounds_of_it() -> TestResult {
+    let mut made = shaker()?;
+    made.sounds.add_like(0);
+    let tom = syzygy_audio::Design::Drum(syzygy_audio::Drum::TOM);
+    made.sounds.get_mut(1).design = tom;
+    let made = Arc::new(made);
+    let mut model = four_tracks();
+    for index in [0, 1] {
+        row_mut(&mut model, index)?.set_instrument(Arc::clone(&made));
+    }
+    model.set_sound(1, SoundChoice::Builtin(1));
+    let (app, output, _) = with_sound_for(model);
+    let mut harness = shown(app);
+    harness.run();
+    let calls = output.borrow().calls.clone();
+    let last = calls.iter().rev().find_map(fake::Call::arrangement);
+    let arrangement = last.ok_or("no arrangement was sent")?;
+    for index in [0, 1] {
+        let sound = made.sounds.get(index).design.sounds(44_100);
+        assert_eq!(arrangement.sound(index), Some(&sound), "{index}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_loaded_wav_file_is_a_named_sound_and_is_stood_in_for_when_it_is_gone() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = write_wav(folder.path(), "clap.wav")?;
+    let mut model = four_tracks();
+    let made = Arc::new(shaker()?);
+    row_mut(&mut model, 0)?.set_instrument(Arc::clone(&made));
+    let (mut app, _, _) = with_sound_for(model);
+    app.set_custom_sound(0, path.clone());
+    let row = app.model.rows.first().ok_or("no track")?;
+    assert_eq!(row.instrument.sound_names(), ["Dry", "clap"]);
+    assert_eq!(row.sound, SoundChoice::Builtin(1));
+    let (heard, problems) = app.resolve_arrangement(44_100, Which::EveryTrack);
+    assert_eq!(problems, Vec::new());
+    assert_ne!(
+        heard.sound(0),
+        Some(&made.sounds.get(0).design.sounds(44_100))
+    );
+    // The same file again is the same sound.
+    app.set_custom_sound(0, path.clone());
+    let row = app.model.rows.first().ok_or("no track")?;
+    assert_eq!(row.instrument.sound_names(), ["Dry", "clap"]);
+
+    // A kit track keeps it as a file of its own.
+    app.set_custom_sound(1, path.clone());
+    let row = app.model.rows.get(1).ok_or("no track")?;
+    assert_eq!(row.sound, SoundChoice::Custom(path.clone()));
+
+    std::fs::remove_file(&path)?;
+    app.set_custom_sound(0, path.clone());
+    let (heard, problems) = app.resolve_arrangement(44_100, Which::EveryTrack);
+    assert_eq!(problems.len(), 1);
+    assert_eq!(
+        heard.sound(0),
+        Some(&made.sounds.get(0).design.sounds(44_100))
+    );
+    app.send_changes();
+    assert!(sound_text(&app)?.contains("clap.wav"));
+    Ok(())
+}
+
+#[test]
+fn a_full_instrument_takes_no_more_files_and_says_so() -> TestResult {
+    let mut made = shaker()?;
+    while made.sounds.add_like(0).is_some() {}
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(made));
+    let mut app = quiet_for(model.clone());
+    app.set_custom_sound(0, "/sounds/clap.wav".into());
+    assert_eq!(app.model, model);
+    let notice = app.shown().ok_or("no status")?;
+    assert_eq!(notice.level, Level::Warning);
+    assert_eq!(
+        notice.text,
+        "Did not load clap.wav: an instrument has at most 16 sounds"
+    );
+    Ok(())
+}
+
+#[test]
+fn what_stands_in_for_a_file_is_sent_when_it_changes() -> TestResult {
+    let mut made = shaker()?;
+    made.sounds.add_file("/nowhere/clap.wav".into());
+    made.sounds.add_like(1);
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(made.clone()));
+    model.set_sound(0, SoundChoice::Builtin(1));
+    let (mut app, output, _) = with_sound_for(model);
+    app.send_changes();
+    // Another design behind the same file.
+    let before = made.clone();
+    made.sounds.get_mut(1).design = syzygy_audio::Design::Drum(syzygy_audio::Drum::TOM);
+    app.model.edit_instrument(0, &before, &made);
+    output.borrow_mut().calls.clear();
+    app.send_changes();
+    let calls = output.borrow().calls.clone();
+    let last = calls.iter().rev().find_map(fake::Call::arrangement);
+    let sound = made.sounds.get(1).design.sounds(44_100);
+    assert_eq!(last.ok_or("nothing was sent")?.sound(0), Some(&sound));
+    Ok(())
+}
+
+#[test]
+fn a_new_name_is_free_in_the_pattern_and_in_the_list_of_the_user() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
+    for name in ["Shaker", "My Ride bell"] {
+        shelf.keep(Arc::new(MadeInstrument {
+            name: Name::new(name)?,
+            ..shaker()?
+        }))?;
+    }
+    let mut model = four_tracks();
+    for (index, name) in [(0, "Shaker"), (1, "Shaker 2")] {
+        row_mut(&mut model, index)?.set_instrument(Arc::new(MadeInstrument {
+            name: Name::new(name)?,
+            tint: Tint::Brown,
+            ..shaker()?
+        }));
+    }
+    let mut harness = shown(app_in(folder.path(), model));
+    choose(&mut harness, 1, "Change Shaker…");
+    harness.get_by_label("Track 1 add as shaker 3");
+
+    // A new track plays the first instrument of the kit that no other one has.
+    let ctx = harness.ctx.clone();
+    let mut app = app_in(folder.path(), four_tracks());
+    app.perform(MenuAction::NewInstrument, &ctx, Instant::now());
+    let added = app.model.rows.last().ok_or("no track")?;
+    assert_eq!(added.instrument.name(), "My Ride bell 2");
+    Ok(())
+}

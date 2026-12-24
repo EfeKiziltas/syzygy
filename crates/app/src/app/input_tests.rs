@@ -1,0 +1,926 @@
+//! Tests of what happens to a change that is still being made, in a number field
+//! or with the keys on a slider, when the user does the next thing.
+
+use std::error::Error;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
+
+use eframe::egui;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::{Harness, Node};
+use syzygy::instrument::Tint;
+use syzygy::model::{Model, SoundChoice, StepChoice};
+use syzygy_audio::Design;
+
+use super::closing::Then;
+use super::closing_tests::press_close;
+use super::test_support::{answer, quiet_for, with_model, with_sound};
+use super::ui_tests::row;
+use super::{DrumApp, Window};
+use crate::fake::{self, Call, SharedHost};
+use crate::fixtures::{four_tracks, row_mut, shaker};
+use crate::menu::MenuAction;
+use crate::ui::Request;
+
+type TestResult = Result<(), Box<dyn Error>>;
+type Shown = Harness<'static, DrumApp>;
+
+const TEMPO: &str = "Tempo in beats per minute";
+
+/// A window that is drawn as often as a real one, so that what waits for the end
+/// of a key press still waits in the next frame.
+fn shown(app: DrumApp) -> Shown {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 1400.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(200)
+        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
+    syzygy::theme::install(&harness.ctx);
+    steps(&mut harness, 5);
+    harness
+}
+
+fn steps(harness: &mut Shown, count: usize) {
+    for _ in 0..count {
+        harness.step();
+    }
+}
+
+/// An app with a menu, whose first track plays an instrument that somebody made.
+/// It keeps its own files in the folder `data`.
+fn with_maker(
+    data: Option<&Path>,
+) -> Result<(Shown, Sender<MenuAction>, SharedHost), Box<dyn Error>> {
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(shaker()?));
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = data.map(Path::to_owned);
+    let (menu, events) = mpsc::channel();
+    let app = with_model(host.clone(), model).with_menu_events(events);
+    let mut harness = shown(app);
+    for label in ["Track 1 instrument", "Change Shaker…"] {
+        harness.get_by_label(label).click();
+        steps(&mut harness, 30);
+    }
+    Ok((harness, menu, host))
+}
+
+fn slider<'a>(harness: &'a Shown, label: &'a str) -> Node<'a> {
+    harness.get_by(move |node| {
+        node.role() == egui::Role::Slider && node.label().as_deref() == Some(label)
+    })
+}
+
+/// Moves the stick knob of the first track by a key, and stops before the moment
+/// in which the change would count by itself.
+fn nudge(harness: &mut Shown) -> Result<Design, Box<dyn Error>> {
+    slider(harness, "Track 1 stick").focus();
+    steps(harness, 30);
+    let before = design(&harness.state().model)?;
+    harness.key_press(egui::Key::ArrowRight);
+    harness.step();
+    assert_eq!(design(&harness.state().model)?, before);
+    Ok(before)
+}
+
+fn design(model: &Model) -> Result<Design, Box<dyn Error>> {
+    let row = model.rows.first().ok_or("no track")?;
+    Ok(row
+        .instrument
+        .made()
+        .ok_or("not made")?
+        .sounds
+        .get(0)
+        .design)
+}
+
+fn type_text(harness: &mut Shown, text: &str) {
+    for letter in text.chars() {
+        harness.event(egui::Event::Text(letter.into()));
+        harness.step();
+    }
+}
+
+fn pointer(harness: &mut Shown, pos: egui::Pos2, pressed: bool) {
+    harness.event(egui::Event::PointerMoved(pos));
+    harness.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+    steps(harness, 3);
+}
+
+#[test]
+fn a_typed_tempo_counts_once_it_is_complete() {
+    let (app, output, _host) = with_sound();
+    let mut harness = shown(app);
+    output.borrow_mut().calls.clear();
+    harness.get_by_label(TEMPO).click();
+    steps(&mut harness, 5);
+    let before = harness.state().model.bpm;
+    type_text(&mut harness, "140");
+    assert_eq!(harness.state().model.bpm, before);
+    harness.key_press(egui::Key::Enter);
+    steps(&mut harness, 5);
+    let sent: Vec<u16> = output
+        .borrow()
+        .calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::Tempo(tempo) => Some(*tempo),
+            _ => None,
+        })
+        .collect();
+    // Neither 20, which 1 would have been, nor 14 on the way.
+    assert_eq!(sent, [140]);
+}
+
+#[test]
+fn a_number_that_is_being_typed_is_saved_and_can_be_typed_on() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("groove.json");
+    let (mut harness, menu, host) = with_maker(None)?;
+    harness.get_by_label(TEMPO).click();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "93");
+    let field = harness.ctx.memory(egui::Memory::focused);
+    answer(&host, path.clone());
+    menu.send(MenuAction::SaveAs)?;
+    harness.step();
+    assert_eq!(crate::storage::load(&path)?.bpm.bpm(), 93);
+    assert!(!harness.state().is_edited());
+    steps(&mut harness, 2);
+    assert!(field.is_some());
+    assert_eq!(harness.ctx.memory(egui::Memory::focused), field);
+    Ok(())
+}
+
+#[test]
+fn a_knob_moved_by_a_key_counts_for_save_and_quit() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("groove.json");
+    let (mut harness, menu, _host) = with_maker(None)?;
+    assert!(harness.state_mut().save_to(&path));
+    let before = nudge(&mut harness)?;
+    menu.send(MenuAction::Save)?;
+    harness.step();
+    assert_ne!(design(&crate::storage::load(&path)?)?, before);
+    assert!(!harness.state().is_edited());
+
+    nudge(&mut harness)?;
+    menu.send(MenuAction::Quit)?;
+    harness.step();
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+    assert!(!matches!(harness.state().window, Window::Closing));
+    Ok(())
+}
+
+#[test]
+fn a_knob_moved_by_a_key_and_the_click_that_follows_both_count() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    let before = nudge(&mut harness)?;
+    harness.get_by_label("Track 3 step 1: rest").click();
+    steps(&mut harness, 60);
+    assert_ne!(design(&harness.state().model)?, before);
+    harness.get_by_label("Track 3 step 1: stroke");
+
+    // On the same track.
+    let before = nudge(&mut harness)?;
+    let length = row(&harness, 0)?.cell.len().get();
+    harness.get_by_label("Track 1 longer cell").click();
+    steps(&mut harness, 60);
+    assert_ne!(design(&harness.state().model)?, before);
+    assert_eq!(row(&harness, 0)?.cell.len().get(), length + 1);
+
+    // Also when the click adds a sound to that very instrument.
+    let before = nudge(&mut harness)?;
+    harness.get_by_label("Track 1 add a sound").click();
+    steps(&mut harness, 60);
+    assert_ne!(design(&harness.state().model)?, before);
+    assert_eq!(row(&harness, 0)?.instrument.sound_names(), ["Dry", "Dry 2"]);
+    assert_eq!(row(&harness, 0)?.sound_label(), "Dry 2");
+    harness.get_by_label("Track 1 sound Dry").click();
+    steps(&mut harness, 60);
+
+    // And when the track with the knob gets another number.
+    let before = nudge(&mut harness)?;
+    harness.get_by_label("Remove track 2").click();
+    steps(&mut harness, 60);
+    assert_ne!(design(&harness.state().model)?, before);
+    assert_eq!(harness.state().model.rows.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn a_knob_stays_with_its_track_when_the_click_removes_one_above() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    harness.state_mut().model.rows.swap(0, 2);
+    steps(&mut harness, 5);
+    let last = |harness: &Shown| -> Result<Design, Box<dyn Error>> {
+        let made = harness.state().model.made_instruments();
+        Ok(made.first().ok_or("not made")?.sounds.get(0).design)
+    };
+    let before = last(&harness)?;
+    slider(&harness, "Track 3 stick").focus();
+    steps(&mut harness, 30);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.step();
+    harness.get_by_label("Remove track 1").click();
+    steps(&mut harness, 60);
+    assert_eq!(harness.state().model.rows.len(), 3);
+    assert_ne!(last(&harness)?, before);
+    Ok(())
+}
+
+#[test]
+fn an_instrument_is_kept_as_it_was_just_changed() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut harness, _menu, _host) = with_maker(Some(folder.path()))?;
+    let before = nudge(&mut harness)?;
+    harness
+        .get_by_label("Track 1 add to my instruments")
+        .click();
+    steps(&mut harness, 60);
+    let app = harness.state();
+    let kept: Vec<Design> = app
+        .shelf
+        .own()
+        .iter()
+        .map(|made| made.sounds.get(0).design)
+        .collect();
+    assert_ne!(kept, [before]);
+    assert_eq!(kept, [design(&app.model)?]);
+    Ok(())
+}
+
+#[test]
+fn a_text_field_lets_go_of_the_keyboard_when_a_slider_is_dragged() -> TestResult {
+    let (app, output, _host) = with_sound();
+    let mut harness = shown(app);
+    let field = harness.get_by_label("Track 1 notation").rect();
+    harness.get_by_label("Track 1 notation").click();
+    steps(&mut harness, 5);
+    // Not for a press inside it.
+    pointer(&mut harness, field.center(), true);
+    assert!(harness.ctx.text_edit_focused());
+    pointer(&mut harness, field.center(), false);
+    assert!(harness.ctx.text_edit_focused());
+
+    let track = slider(&harness, "Track 1 volume").rect();
+    pointer(&mut harness, track.center(), true);
+    assert!(!harness.ctx.text_edit_focused());
+    pointer(&mut harness, track.center() - egui::vec2(10.0, 0.0), false);
+    let notation = row(&harness, 0)?.notation.clone();
+    output.borrow_mut().calls.clear();
+    harness.key_press(egui::Key::Space);
+    harness.event(egui::Event::Text(" ".into()));
+    steps(&mut harness, 5);
+    assert_eq!(row(&harness, 0)?.notation, notation);
+    assert!(output.borrow().calls.contains(&Call::Play));
+    Ok(())
+}
+
+#[test]
+fn escape_cancels_the_question_about_unsaved_changes() -> TestResult {
+    let (mut harness, menu, _host) = with_maker(None)?;
+    harness.state_mut().model.cycle_step(0, 0);
+    menu.send(MenuAction::Quit)?;
+    steps(&mut harness, 3);
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+    harness.key_press(egui::Key::Escape);
+    steps(&mut harness, 3);
+    assert_eq!(harness.state().pending_action(), None);
+    assert!(matches!(harness.state().window, Window::Open));
+    assert!(harness.state().is_edited());
+
+    // The offer of a recovered pattern cannot be asked again, so no key answers it.
+    harness.state_mut().recovered = Some(four_tracks());
+    steps(&mut harness, 3);
+    harness.key_press(egui::Key::Escape);
+    steps(&mut harness, 3);
+    assert!(harness.state().recovered.is_some());
+    Ok(())
+}
+
+/// Types `text` into the number of the stick knob of the first track.
+fn type_stick(harness: &mut Shown, text: &str) {
+    let number = harness.get_by(|node| {
+        node.role() != egui::Role::Slider && node.label().as_deref() == Some("Track 1 stick")
+    });
+    number.click();
+    steps(harness, 5);
+    type_text(harness, text);
+}
+
+fn stick(model: &Model) -> Result<f64, Box<dyn Error>> {
+    let mut design = design(model)?;
+    let knobs = design.knobs();
+    let stick = knobs.iter().find(|knob| knob.id == "stick");
+    Ok(*stick.ok_or("no stick")?.value)
+}
+
+#[test]
+fn a_number_typed_into_a_knob_counts_for_save_and_quit() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("groove.json");
+    let (mut harness, menu, _host) = with_maker(None)?;
+    assert!(harness.state_mut().save_to(&path));
+    // The notice about it moves the knobs down.
+    steps(&mut harness, 5);
+    type_stick(&mut harness, "40");
+    menu.send(MenuAction::Save)?;
+    harness.step();
+    assert!((stick(&crate::storage::load(&path)?)? - 0.4).abs() < 1e-9);
+    assert!(!harness.state().is_edited());
+
+    // With Enter it counts at once, and need not wait like a key that is held.
+    type_stick(&mut harness, "50");
+    harness.key_press(egui::Key::Enter);
+    steps(&mut harness, 2);
+    assert!((stick(&harness.state().model)? - 0.5).abs() < 1e-9);
+
+    type_stick(&mut harness, "60");
+    menu.send(MenuAction::Quit)?;
+    harness.step();
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+    assert!((stick(&harness.state().model)? - 0.6).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn a_knob_that_the_mouse_holds_counts_for_quit() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut harness, menu, _host) = with_maker(None)?;
+    assert!(
+        harness
+            .state_mut()
+            .save_to(&folder.path().join("groove.json"))
+    );
+    steps(&mut harness, 5);
+    let place = slider(&harness, "Track 1 stick").rect().center();
+    let before = stick(&harness.state().model)?;
+    pointer(&mut harness, place, true);
+    harness.event(egui::Event::PointerMoved(place + egui::vec2(20.0, 0.0)));
+    steps(&mut harness, 3);
+    // Not yet: its sound is made when it is let go of.
+    assert!((stick(&harness.state().model)? - before).abs() < 1e-9);
+    menu.send(MenuAction::Quit)?;
+    harness.step();
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+    assert!((stick(&harness.state().model)? - before).abs() > 0.1);
+    Ok(())
+}
+
+#[test]
+fn a_dragged_knob_counts_as_soon_as_it_is_let_go_of() -> TestResult {
+    // Wherever the keyboard is meanwhile.
+    for focused in [None, Some("Track 1 wash"), Some("Track 4 volume")] {
+        let (mut harness, _menu, _host) = with_maker(None)?;
+        if let Some(focused) = focused {
+            slider(&harness, focused).focus();
+            steps(&mut harness, 60);
+        }
+        let place = slider(&harness, "Track 1 stick").rect().center();
+        let before = stick(&harness.state().model)?;
+        pointer(&mut harness, place, true);
+        pointer(&mut harness, place + egui::vec2(20.0, 0.0), false);
+        let moved = stick(&harness.state().model)? - before;
+        assert!(moved.abs() > 0.1, "{focused:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_typed_knob_counts_as_soon_as_it_is_left() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    type_stick(&mut harness, "35");
+    harness.key_press(egui::Key::Tab);
+    steps(&mut harness, 2);
+    assert!((stick(&harness.state().model)? - 0.35).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn a_typed_number_counts_for_the_save_that_a_screen_reader_presses() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("groove.json");
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    assert!(harness.state_mut().save_to(&file));
+    steps(&mut harness, 5);
+    harness.get_by_label("Tempo in beats per minute").click();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "93");
+    harness.get_by_label("Save").click_accesskit();
+    steps(&mut harness, 5);
+    assert_eq!(crate::storage::load(&file)?.bpm.bpm(), 93);
+    assert!(!harness.state().is_edited());
+    Ok(())
+}
+
+#[test]
+fn save_leaves_the_tracks_where_they_are() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (menu, events) = mpsc::channel();
+    let app = with_model(fake::host([]), four_tracks()).with_menu_events(events);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 420.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
+    syzygy::theme::install(&harness.ctx);
+    assert!(harness.state_mut().save_to(&folder.path().join("a.json")));
+    steps(&mut harness, 5);
+    harness.get_by_label("Track 1 notation").click();
+    steps(&mut harness, 10);
+    let top = |harness: &Shown| harness.get_by_label("Track 1 notation").rect().top();
+    let start = top(&harness);
+    harness.hover_at(egui::pos2(500.0, 350.0));
+    for _ in 0..10 {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -40.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        harness.step();
+    }
+    steps(&mut harness, 60);
+    let scrolled = top(&harness);
+    assert!(scrolled < start - 300.0, "{start} {scrolled}");
+    menu.send(MenuAction::Save)?;
+    steps(&mut harness, 60);
+    assert!((top(&harness) - scrolled).abs() < 1.0);
+    // The keyboard is in the field again.
+    assert!(harness.ctx.text_edit_focused());
+    Ok(())
+}
+
+#[test]
+fn the_window_is_drawn_again_when_the_keys_have_rested() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    nudge(&mut harness)?;
+    // Until nothing that moves on screen asks for another frame.
+    steps(&mut harness, 12);
+    let output = &harness.output().viewport_output;
+    let root = output.get(&egui::ViewportId::ROOT).ok_or("no window")?;
+    assert!(root.repaint_delay <= std::time::Duration::from_millis(300));
+    Ok(())
+}
+
+#[test]
+fn what_a_screen_reader_presses_does_not_wait_for_the_keys() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    for button in [
+        "Track 1 done with the instrument",
+        "Track 1 add to my instruments",
+        "Track 1 add a sound",
+        "Track 1 colour forest",
+        "Remove track 2",
+    ] {
+        let (mut harness, _menu, _host) = with_maker(Some(folder.path()))?;
+        let before = nudge(&mut harness)?;
+        harness.get_by_label(button).click_accesskit();
+        harness.step();
+        let now = design(&harness.state().model)?;
+        assert_ne!(now, before, "{button}");
+        if button.ends_with("my instruments") {
+            let kept = harness.state().shelf.own().first().ok_or("not kept")?;
+            assert_eq!(kept.sounds.get(0).design, now);
+        }
+    }
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    harness.state_mut().model.cycle_step(1, 1);
+    let edited = row(&harness, 1)?.cell.clone();
+    let before = nudge(&mut harness)?;
+    harness.get_by_label("Undo").click_accesskit();
+    steps(&mut harness, 60);
+    // It takes back the knob, and not the step before it.
+    assert_eq!(design(&harness.state().model)?, before);
+    assert_eq!(row(&harness, 1)?.cell, edited);
+    harness.get_by_label("Redo").click_accesskit();
+    steps(&mut harness, 5);
+    assert_ne!(design(&harness.state().model)?, before);
+    Ok(())
+}
+
+/// Tracks 1 and 3 play one instrument with the sounds "Dry", "Dry 2" and "Dry 3",
+/// of which track 3 plays the last one. The instrument is open on both.
+fn two_open(data: &Path) -> Result<Shown, Box<dyn Error>> {
+    let mut made = shaker()?;
+    for _ in 0..3 {
+        made.sounds.add_like(0);
+    }
+    let shared = Arc::new(made);
+    let mut model = four_tracks();
+    for index in [0, 2] {
+        row_mut(&mut model, index)?.set_instrument(Arc::clone(&shared));
+    }
+    model.set_sound(2, SoundChoice::Builtin(2));
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = Some(data.to_owned());
+    let mut harness = shown(with_model(host, model));
+    for index in [0, 2] {
+        let id = row(&harness, index)?.id;
+        crate::ui::Section::Instrument.set_open(&harness.ctx, id, true);
+    }
+    steps(&mut harness, 60);
+    Ok(harness)
+}
+
+/// Where the stick of the sound called `name` stands.
+fn stick_of(harness: &Shown, name: &str) -> Result<f64, Box<dyn Error>> {
+    let made = harness.state().model.made_instruments();
+    let mut sounds = made.first().ok_or("not made")?.sounds.iter();
+    let sound = sounds.find(|sound| sound.name.as_str() == name);
+    let mut design = sound.ok_or("no such sound")?.design;
+    let knobs = design.knobs();
+    let stick = knobs.iter().find(|knob| knob.id == "stick");
+    Ok(*stick.ok_or("no stick")?.value)
+}
+
+#[test]
+fn a_knob_on_one_track_and_a_click_on_another_of_the_same_instrument_both_count() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    for (knob, turned, other) in [("Track 3 stick", "Dry 3", 1), ("Track 1 stick", "Dry", 3)] {
+        for by_mouse in [true, false] {
+            for button in ["add a sound", "remove the sound", "colour forest"] {
+                let mut harness = two_open(folder.path())?;
+                let before = stick_of(&harness, turned)?;
+                slider(&harness, knob).focus();
+                steps(&mut harness, 30);
+                harness.key_press(egui::Key::ArrowRight);
+                harness.step();
+                let label = format!("Track {other} {button}");
+                let node = harness.get_by_label(&label);
+                if by_mouse {
+                    node.click();
+                } else {
+                    node.click_accesskit();
+                }
+                steps(&mut harness, 60);
+                let case = format!("{knob}, {button}, by mouse: {by_mouse}");
+                assert!(stick_of(&harness, turned)? > before, "{case}");
+                let names = row(&harness, 0)?.instrument.sound_names();
+                match button {
+                    "add a sound" => assert_eq!(names.len(), 5, "{case}"),
+                    "remove the sound" => {
+                        assert_eq!(names.len(), 3, "{case}");
+                        // The track with the knob goes on with its own sound.
+                        let playing = row(&harness, if other == 1 { 2 } else { 0 })?;
+                        assert_eq!(playing.sound_label(), turned, "{case}");
+                    }
+                    _ => {
+                        let made = row(&harness, 0)?.instrument.made().ok_or("not made")?;
+                        assert_eq!(made.tint, Tint::Forest, "{case}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_number_dragged_on_one_track_survives_a_key_on_another() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut harness = two_open(folder.path())?;
+    let before = stick_of(&harness, "Dry")?;
+    slider(&harness, "Track 3 ping").focus();
+    steps(&mut harness, 30);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.step();
+    // The change by the key counts while the number is held.
+    let number = harness.get_by(|node| {
+        node.role() != egui::Role::Slider && node.label().as_deref() == Some("Track 1 stick")
+    });
+    let place = number.rect().center();
+    pointer(&mut harness, place, true);
+    for step in 1..=10_u8 {
+        let left = egui::vec2(f32::from(step) * -3.0, 0.0);
+        harness.event(egui::Event::PointerMoved(place + left));
+        harness.step();
+    }
+    steps(&mut harness, 30);
+    pointer(&mut harness, place - egui::vec2(30.0, 0.0), false);
+    assert!(stick_of(&harness, "Dry")? < before - 0.05);
+    Ok(())
+}
+
+#[test]
+fn two_knobs_of_one_sound_turned_on_two_tracks_both_count() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut harness = two_open(folder.path())?;
+    harness
+        .state_mut()
+        .model
+        .set_sound(2, SoundChoice::Builtin(0));
+    steps(&mut harness, 5);
+    let before = stick_of(&harness, "Dry")?;
+    slider(&harness, "Track 3 stick").focus();
+    steps(&mut harness, 30);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.step();
+    // A screen reader turns the other one at once, wherever the keyboard is.
+    let (target_node, target_tree) = {
+        let node = slider(&harness, "Track 1 ping");
+        node.accesskit_node().locate()
+    };
+    harness.event(egui::Event::AccessKitActionRequest(
+        egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Increment,
+            target_node,
+            target_tree,
+            data: None,
+        },
+    ));
+    harness.step();
+    assert!(stick_of(&harness, "Dry")? > before);
+    let ping = slider(&harness, "Track 1 ping")
+        .accesskit_node()
+        .numeric_value();
+    assert!(ping > Some(0.0), "{ping:?}");
+    Ok(())
+}
+
+#[test]
+fn a_click_on_a_button_for_my_instruments_never_does_what_another_would() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut harness, _menu, _host) = with_maker(Some(folder.path()))?;
+    let label = "Track 1 add to my instruments";
+    harness.get_by_label(label).click();
+    steps(&mut harness, 60);
+    let kept = harness.state().shelf.own().to_vec();
+    assert_eq!(kept.len(), 1);
+    // The change that the press ends makes "Replace Shaker" of this button. That
+    // cannot be undone, and nobody asked for it.
+    nudge(&mut harness)?;
+    harness
+        .get_by_label("Track 1 remove from my instruments")
+        .click();
+    steps(&mut harness, 60);
+    assert_eq!(harness.state().shelf.own(), kept);
+    let replace = harness.query_by_label("Track 1 replace shaker in my instruments");
+    assert!(replace.is_some());
+    Ok(())
+}
+
+#[test]
+fn an_undo_in_a_name_field_does_not_bring_back_the_name_of_something_else() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    let click = |harness: &mut Shown, label: &str| {
+        harness.get_by_label(label).click();
+        steps(harness, 30);
+    };
+    let rename = |harness: &mut Shown, field: &str, name: &str| {
+        click(harness, field);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        // egui notes the text there was when nothing was typed for a while.
+        steps(harness, 70);
+        harness.key_press(egui::Key::Backspace);
+        harness.event(egui::Event::Text(name.into()));
+        steps(harness, 100);
+        harness.key_press(egui::Key::Enter);
+        steps(harness, 5);
+    };
+    let undo_in = |harness: &mut Shown, field: &str| {
+        click(harness, field);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        steps(harness, 5);
+    };
+    click(&mut harness, "Track 1 add a sound");
+    click(&mut harness, "Track 1 sound Dry");
+    rename(&mut harness, "Track 1 sound name", "Wet");
+    assert_eq!(row(&harness, 0)?.instrument.sound_names(), ["Wet", "Dry 2"]);
+    click(&mut harness, "Track 1 remove the sound");
+    undo_in(&mut harness, "Track 1 sound name");
+    assert_eq!(row(&harness, 0)?.instrument.sound_names(), ["Dry 2"]);
+
+    rename(&mut harness, "Track 1 instrument name", "Egg");
+    click(&mut harness, "Track 1 instrument");
+    click(&mut harness, "Make an instrument…");
+    assert_eq!(row(&harness, 0)?.instrument.name(), "Egg 2");
+    undo_in(&mut harness, "Track 1 instrument name");
+    assert_eq!(row(&harness, 0)?.instrument.name(), "Egg 2");
+
+    // An emptied field goes back to the name there was when it was entered.
+    rename(&mut harness, "Track 1 instrument name", "Pod");
+    rename(&mut harness, "Track 1 instrument name", "");
+    assert_eq!(row(&harness, 0)?.instrument.name(), "Pod");
+    Ok(())
+}
+
+#[test]
+fn a_request_for_a_track_that_is_gone_does_nothing() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut harness, _menu, _host) = with_maker(Some(folder.path()))?;
+    let before = harness.state().model.clone();
+    let name = syzygy::instrument::Name::new("Egg")?;
+    for request in [Request::Keep(9), Request::KeepAs(9, name)] {
+        harness.state_mut().answer_request(request);
+    }
+    assert_eq!(harness.state().model, before);
+    assert_eq!(harness.state().shelf.own(), []);
+    assert!(harness.state().shown().is_none());
+    Ok(())
+}
+
+#[test]
+fn the_press_that_ends_a_wrong_text_reaches_what_was_pressed() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    harness.get_by_label("Track 1 instrument name").focus();
+    steps(&mut harness, 5);
+    for _ in 0.."Shaker".len() {
+        harness.key_press(egui::Key::Backspace);
+        harness.step();
+    }
+    assert!(harness.query_by_label("a name is needed").is_some());
+    click_at(&mut harness, "Track 1 add a sound");
+    assert_eq!(row(&harness, 0)?.instrument.sound_names().len(), 2);
+
+    // The steps are below the notation and what is wrong with it.
+    harness.get_by_label("Track 1 notation").focus();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "?");
+    // What is wrong moves the steps down.
+    steps(&mut harness, 5);
+    assert!(row(&harness, 0)?.notation_error.is_some());
+    let steps_of =
+        |harness: &Shown| -> Result<_, Box<dyn Error>> { Ok(row(harness, 0)?.cell.clone()) };
+    let before = steps_of(&harness)?;
+    click_at(&mut harness, "Track 1 step 1: accent");
+    assert_ne!(steps_of(&harness)?, before);
+    Ok(())
+}
+
+/// Clicks with the mouse, and holds it for some frames as a hand does.
+fn click_at(harness: &mut Shown, label: &str) {
+    let place = harness.get_by_label(label).rect().center();
+    pointer(harness, place, true);
+    pointer(harness, place, false);
+}
+
+#[test]
+fn a_typed_knob_counts_when_a_screen_reader_closes_the_equalizer() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    click_at(&mut harness, "Track 1 equalizer");
+    steps(&mut harness, 30);
+    type_stick(&mut harness, "35");
+    harness.get_by_label("Track 1 equalizer").click_accesskit();
+    steps(&mut harness, 5);
+    assert!((stick(&harness.state().model)? - 0.35).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn the_arrow_keys_change_every_number() -> TestResult {
+    let mut model = four_tracks();
+    model.set_own_bpm(1, Some(syzygy_engine::Tempo::clamped(120)));
+    row_mut(&mut model, 1)?.step = StepChoice::Tuplet {
+        strokes: 3,
+        beats: 2,
+    };
+    let mut harness = shown(quiet_for(model));
+    for number in [
+        TEMPO,
+        "Track 2 own tempo BPM",
+        "Track 2 tuplet strokes",
+        "Track 2 tuplet beats",
+    ] {
+        let before = harness.state().model.clone();
+        harness.get_by_label(number).focus();
+        steps(&mut harness, 3);
+        harness.key_press(egui::Key::ArrowUp);
+        steps(&mut harness, 3);
+        harness.key_press(egui::Key::Tab);
+        steps(&mut harness, 3);
+        assert_ne!(harness.state().model, before, "{number}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_typed_number_and_the_click_that_ends_it_are_two_steps_to_undo() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    harness.get_by_label(TEMPO).click();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "93");
+    click_at(&mut harness, "Track 4 mute");
+    assert!(row(&harness, 3)?.muted);
+    harness.get_by_label("Undo").click();
+    steps(&mut harness, 5);
+    assert!(!row(&harness, 3)?.muted);
+    assert_eq!(harness.state().model.bpm.bpm(), 93);
+    Ok(())
+}
+
+#[test]
+fn done_waits_for_a_knob_that_the_mouse_holds() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    let done = "Track 1 done with the instrument";
+    harness.get_by_label(done).focus();
+    steps(&mut harness, 30);
+    let place = slider(&harness, "Track 1 stick").rect().center();
+    let before = stick(&harness.state().model)?;
+    pointer(&mut harness, place, true);
+    harness.event(egui::Event::PointerMoved(place + egui::vec2(20.0, 0.0)));
+    steps(&mut harness, 3);
+    harness.get_by_label(done).click_accesskit();
+    steps(&mut harness, 3);
+    pointer(&mut harness, place + egui::vec2(20.0, 0.0), false);
+    assert!((stick(&harness.state().model)? - before).abs() > 0.1);
+    harness.get_by_label(done).click_accesskit();
+    steps(&mut harness, 3);
+    assert!(harness.query_by_label(done).is_none());
+    Ok(())
+}
+
+#[test]
+fn a_key_on_one_track_does_not_undo_a_later_drag_on_another() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut harness = two_open(folder.path())?;
+    harness
+        .state_mut()
+        .model
+        .set_sound(2, SoundChoice::Builtin(0));
+    steps(&mut harness, 5);
+    let before = stick_of(&harness, "Dry")?;
+    slider(&harness, "Track 1 stick").focus();
+    steps(&mut harness, 30);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.step();
+    let place = slider(&harness, "Track 3 stick").rect().center();
+    pointer(&mut harness, place, true);
+    pointer(&mut harness, place + egui::vec2(20.0, 0.0), false);
+    steps(&mut harness, 60);
+    assert!(stick_of(&harness, "Dry")? > before + 0.1);
+    Ok(())
+}
+
+#[test]
+fn a_screen_reader_takes_away_an_own_tempo_that_is_being_typed() -> TestResult {
+    let mut model = four_tracks();
+    model.set_own_bpm(1, Some(syzygy_engine::Tempo::clamped(120)));
+    let mut harness = shown(quiet_for(model));
+    harness.get_by_label("Track 2 own tempo BPM").click();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "77");
+    harness.get_by_label("Track 2 own tempo").click_accesskit();
+    steps(&mut harness, 5);
+    assert_eq!(row(&harness, 1)?.own_bpm, None);
+    Ok(())
+}
+
+#[test]
+fn a_letter_typed_in_the_frame_of_a_menu_item_counts_first() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("groove.json");
+    let (mut harness, menu, _host) = with_maker(None)?;
+    assert!(harness.state_mut().save_to(&file));
+    steps(&mut harness, 5);
+    harness.get_by_label(TEMPO).click();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "9");
+    menu.send(MenuAction::Save)?;
+    type_text(&mut harness, "3");
+    steps(&mut harness, 5);
+    assert_eq!(crate::storage::load(&file)?.bpm.bpm(), 93);
+    Ok(())
+}
+
+#[test]
+fn a_typed_number_counts_when_the_window_is_closed() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    let file = folder.path().join("groove.json");
+    assert!(harness.state_mut().save_to(&file));
+    steps(&mut harness, 5);
+    harness.get_by_label(TEMPO).click();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "93");
+    press_close(&mut harness);
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+    assert_eq!(harness.state().model.bpm.bpm(), 93);
+    Ok(())
+}
+
+#[test]
+fn a_press_in_the_field_that_is_typed_in_does_not_leave_it() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    harness.get_by_label(TEMPO).click();
+    steps(&mut harness, 5);
+    type_text(&mut harness, "93");
+    let field = harness.ctx.memory(egui::Memory::focused).ok_or("nowhere")?;
+    let place = harness.ctx.read_response(field).ok_or("not drawn")?.rect;
+    // It puts the cursor somewhere, and does not end the typing.
+    pointer(&mut harness, place.center(), true);
+    pointer(&mut harness, place.center(), false);
+    assert_eq!(harness.state().model.bpm.bpm(), 100);
+    harness.get_by_label(TEMPO).click_accesskit();
+    steps(&mut harness, 5);
+    assert_eq!(harness.state().model.bpm.bpm(), 100);
+    assert_eq!(harness.ctx.memory(egui::Memory::focused), Some(field));
+    Ok(())
+}

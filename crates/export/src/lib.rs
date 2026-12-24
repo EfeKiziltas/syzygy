@@ -21,7 +21,7 @@
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let pattern = Pattern {
 //!     tracks: vec![Track {
-//!         instrument: Instrument::Kick,
+//!         part: Instrument::Kick.into(),
 //!         cell: "X...".parse()?,
 //!         step: StepDuration::SIXTEENTH,
 //!     }],
@@ -39,12 +39,10 @@ mod span;
 mod wav;
 
 pub use error::ExportError;
-pub use midi::{
-    MAX_MIDI_STROKES, midi_bytes, midi_note, midi_velocity, ticks_per_beat, write_midi,
-};
+pub use midi::{MAX_MIDI_STROKES, midi_bytes, midi_velocity, ticks_per_beat, write_midi};
 pub use overview::{
     Colour, DEFAULT_PAGE_WIDTH, HEADER_HEIGHT, LayoutOptions, Line, MAX_PAGE_WIDTH, Piece,
     Playhead, Rect, Role, Shape, Sheet, SheetStyle, layout, look, write_overview_svg,
 };
 pub use span::{FALLBACK_BEATS, MAX_CYCLE_BEATS, export_span};
-pub use wav::{MAX_TAIL_SECONDS, MAX_WAV_SECONDS, TAIL_SECONDS, wav_bytes, write_wav};
+pub use wav::{MAX_TAIL_SECONDS, MAX_WAV_SECONDS, TAIL_SECONDS, ring_out, wav_bytes, write_wav};

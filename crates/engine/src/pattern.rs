@@ -3,7 +3,7 @@ use num_rational::Ratio;
 use crate::arith::{gcd, lcm};
 use crate::step::Step;
 use crate::time::Beats;
-use crate::track::{Instrument, Track};
+use crate::track::Track;
 
 /// Several tracks played together.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -19,8 +19,6 @@ pub struct Event {
     pub time: Beats,
     /// Index of the track in [`Pattern::tracks`].
     pub track: usize,
-    /// The instrument that plays.
-    pub instrument: Instrument,
     /// The strength of the stroke; never [`Step::Rest`].
     pub step: Step,
 }
@@ -53,38 +51,20 @@ impl Pattern {
 
     /// Every sounding step with `from <= time < to`, sorted by time, then by track.
     ///
-    /// Rests are skipped. A `from` or `to` whose denominator is zero (only
-    /// [`Ratio::new_raw`] can build one) is not a time, and gives no events. If a step time cannot be computed because of
-    /// overflow, that track's output simply ends there. This allocates, so it
-    /// is meant for export, tests and the UI, not for the audio thread.
+    /// Each track gives its [strokes](Track::strokes). This allocates, so it is
+    /// meant for export, tests and the UI, not for the audio thread.
     #[must_use]
     pub fn events(&self, from: Beats, to: Beats) -> Vec<Event> {
-        let mut events = Vec::new();
-        // Comparing a malformed fraction would divide by zero.
-        if *from.denom() == 0 || *to.denom() == 0 {
-            return events;
-        }
-        for (track_index, track) in self.tracks.iter().enumerate() {
-            let mut index = track.first_step_at_or_after(from);
-            while let Some(i) = index {
-                let Some(time) = track.step_time(i) else {
-                    break;
-                };
-                if time >= to {
-                    break;
-                }
-                let step = track.cell.step_at(i);
-                if step.is_sounding() {
-                    events.push(Event {
-                        time,
-                        track: track_index,
-                        instrument: track.instrument,
-                        step,
-                    });
-                }
-                index = i.checked_add(1);
-            }
-        }
+        let mut events: Vec<Event> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .flat_map(|(track, played)| {
+                played
+                    .strokes(from, to)
+                    .map(move |(time, step)| Event { time, track, step })
+            })
+            .collect();
         events.sort_by_key(|event| (event.time, event.track));
         events
     }
@@ -93,13 +73,14 @@ impl Pattern {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instrument::Instrument;
     use crate::time::StepDuration;
     use proptest::prelude::*;
     use std::error::Error;
 
     fn track(text: &str, step: StepDuration) -> Result<Track, Box<dyn Error>> {
         Ok(Track {
-            instrument: Instrument::Ride,
+            part: Instrument::Ride.into(),
             cell: text.parse()?,
             step,
         })
@@ -212,7 +193,7 @@ mod tests {
                 .get(choice)
                 .ok_or(TestCaseError::fail("bad step choice"))?;
             tracks.push(Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: crate::Cell::new(vec![Step::Stroke; length])?,
                 step,
             });

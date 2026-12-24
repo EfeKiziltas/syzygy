@@ -119,7 +119,7 @@ confirmed with Return.
 - `cargo: command not found`: open a new Terminal window, or run
   `source "$HOME/.cargo/env"` in the current one.
 - No sound: check the output device in macOS System Settings, Sound. The app
-  shows a warning banner when it has no audio device.
+  shows a red notice when it has no audio device.
 - Sound is delayed on Bluetooth headphones: that delay comes from the
   Bluetooth connection itself. Use wired headphones or the built-in speakers.
 - The build fails with linker errors: the command line tools step (step 2) was
@@ -131,12 +131,13 @@ The window opens at 1000 × 736 points when space allows. All four starter
 tracks and **Add track** fit at that size. On smaller screens, scroll down
 to reach the lower tracks and the overview.
 
-- **Play / Stop**: the button or the space bar (not while typing in a text
-  field).
+- **Play / Stop**: the button or the space bar. While you type in a text field,
+  or the keyboard is on a control that you went to with Tab, the space bar belongs
+  to that; Escape takes the keyboard off it.
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
   Export MIDI (⌘E), Export WAV (⇧⌘E), Export Overview and Quit (⌘Q); Edit has
-  Undo (⌘Z) and Redo (⇧⌘Z); Window and Help are the usual ones, and Help links
-  to the project page. The buttons under the transport do the same. While the
+  Undo (⌘Z), Redo (⇧⌘Z) and New Instrument; Playback has Play / Stop; Window
+  and Help are the usual ones, and Help links to the project page. The buttons under the transport do the same. While the
   app asks about unsaved changes or offers to restore a pattern, only Quit and
   the project page link work.
 - **Undo and redo**: the Undo and Redo buttons, the Edit menu and ⌘Z / ⇧⌘Z
@@ -166,8 +167,42 @@ to reach the lower tracks and the overview.
   stroke, `g` ghost, `.` rest).
 - **Step duration**: pick a note value, or "Tuplet" for N strokes over M beats.
   Step squares are drawn as wide as they last, so tracks line up in time.
-- **Sound**: every instrument has three built-in sounds, and "Load WAV…"
-  uses a file of your own (up to 10 seconds). A file that could not be loaded
+- **Instruments**: kick, snare, hi-hat, ride, ride bell and cowbell, and any
+  that you make yourself.
+- **Making an instrument**: choose "Make an instrument…" below the kit in a track's
+  instrument list, or New Instrument in the Edit menu. It starts out like the
+  sound the track had; if that was a WAV file, it plays the file. Give it a name
+  and a colour, and move the sliders while it plays: you hear a change when you
+  let go of the slider, or a moment after the last key press. "Start from"
+  goes to a kick, snare, tom, hi-hat, ride, ride bell or cowbell. "MIDI note" is
+  what other music programs play for it when you export a MIDI file. A change
+  reaches every track of the pattern that plays the same instrument, and Undo
+  takes it back.
+  - An instrument has up to 16 named sounds, such as "Deep" and "Punchy". "Add a
+    sound" copies the chosen one, ready to be changed and renamed. Click a sound
+    to change it, and to hear it while the groove plays: it is the sound of that
+    track. Each track that plays the instrument has its own choice, also in its
+    list of sounds.
+    "Remove this sound" takes one away; there is always at least one.
+  - "Load WAV…" on such a track adds the file as a sound, named after it. "Use
+    the knobs instead" takes the file off that sound again.
+  - The pattern file has the whole instrument in it, so you can pass the pattern
+    on. Syzygy 0.5.5 and older cannot open a pattern with such an instrument, or
+    with a cowbell.
+  - You cannot give an instrument the name of another one in the pattern. A
+    pattern can still have two of the same name, if you choose one from your own
+    list. The dot in the list of instruments shows the colour of each.
+  - **Add to my instruments** puts it in the list for your other patterns too.
+    Changing or removing it there never changes a pattern that uses it. If the
+    list has a different one of the same name, you choose: put this one in its
+    place, or add this one under a new name. On macOS
+    the list is `~/Library/Application Support/Syzygy/instruments.json`.
+- **Sound**: every instrument of the kit has several built-in sounds, modelled on
+  an acoustic kit. A ghost stroke, a stroke and an accent each have a sound of
+  their own: a harder hit is brighter as well as louder. "Load WAV…" uses a
+  file of your own (up to 10 seconds, uncompressed, with 8, 16, 24 or 32 bits),
+  which only gets louder. On an instrument of the kit the file belongs to the
+  track; on one that you made it becomes one of its sounds. A file that could not be loaded
   is not read again until it changes on disk or you pick it again. Pressing Play
   looks for it again too, so a file you put back is heard without picking it.
   A file that was loaded stays in memory. Opening a pattern and exporting a
@@ -188,7 +223,9 @@ to reach the lower tracks and the overview.
   louder peaks smoothly towards full scale; the speakers and WAV export
   share it. Up to 64 sounds ring at once. When more are needed, the oldest
   sound of the track with the most sounds ringing is taken over, so a busy
-  track gives up its own sounds before a long cymbal is cut.
+  track gives up its own sounds before a long cymbal is cut. A sound that is
+  ringing when its track gets another sound, or is removed, fades out over
+  three milliseconds, so it does not click.
 - **Realignment**: the top bar shows after how many beats every track is back
   at its first step together.
 - **Overview**: the panel below the tracks lays the pattern out over one whole
@@ -214,7 +251,8 @@ to reach the lower tracks and the overview.
   name the first time. The file dialogs start in the folder of the open
   pattern and propose its name for new files. The window title shows the file name and "(edited)"
   for work that still needs saving. Opening another pattern asks before
-  replacing unsaved work. Quit asks about new edits. With unfinished
+  replacing unsaved work. Quit asks about new edits. If something else changed the
+  file since, Save leaves it alone and says so; Save as can still replace it. With unfinished
   notation, Save writes the last playable cell on that track and keeps the
   editor open so you can finish typing.
 - **Picking up where you left off**. The first launch shows the example
@@ -222,14 +260,15 @@ to reach the lower tracks and the overview.
   start empty.
   - **Save changes** on Quit reopens the latest contents of the named file,
     including changes made outside Syzygy. If the file is missing or unreadable,
-    the last saved copy opens as Untitled and Save asks for a filename.
+    a notice says why, the last saved copy opens as Untitled and Save asks for
+    a filename.
   - **Discard changes** on Quit leaves the file alone. Syzygy tries to reopen
     your draft as Untitled, including unfinished notation and each track's last
     playable cell. The title says **Untitled (edited)** because Save still
     needs a filename. You can listen and quit again without another question.
     Changing even unfinished notation makes Quit ask again. Discard when
     opening another pattern still lets you switch to that pattern.
-  - **Cancel** keeps the window open.
+  - **Cancel**, or Escape, keeps the window open.
 
   On macOS the local copy lives in
   `~/Library/Application Support/Syzygy/last-session.json`. If a pattern or
@@ -243,21 +282,25 @@ to reach the lower tracks and the overview.
   playable changes and offers to restore them at the next launch. If you
   were editing a named pattern and decline recovery, you return to that
   file. Restoring opens the edits as Untitled and Quit asks before closing.
+  The copy stays until the restored pattern is saved, or another one is opened.
   A copy that this version cannot read, such as one from a newer version, is
-  moved to `recovery-kept.json` next to it and is not offered by itself.
+  moved to `recovery-kept.json` next to it (or `recovery-kept-2.json` and so on,
+  so that none is replaced) and is not offered by itself.
   If it cannot be moved, it is left alone and the session keeps its own copy
   in `recovery-session.json` instead (or none, if that one is blocked too). Once the
   blocking copy is gone, the next start offers that copy as usual.
 - **Sound files in a pattern**: a WAV file inside the pattern file's folder is
   saved with a path relative to that folder, so the folder can be moved or
   shared as a whole. Any other file is saved with its full path. A relative
-  path may not leave the folder with `..`.
+  path may not leave the folder with `..`. This goes for the files of tracks and
+  of the sounds of your instruments. Your list of instruments belongs to no
+  folder, so it has full paths only.
 - **Export MIDI / WAV**: one realignment cycle, or 64 beats when the cycle is
   longer than 512 beats. MIDI has one track per limb on the General MIDI drum
   channel. The instrument determines the MIDI note. For example, the starter
   groove's Open hi-hat exports as note 42 (closed hi-hat). WAV preserves the
   chosen sounds, volume and equalizer settings. MIDI omits those settings.
-  Exports run in the background, the status line says "Exporting…", and
+  Exports run in the background, a notice says "Exporting…", and
   the export buttons wait until it is done. The file is written to disk as it
   is made, a piece at a time, so even a very long export needs only a few
   megabytes of memory. It goes under a temporary name next to the file and is
@@ -266,8 +309,15 @@ to reach the lower tracks and the overview.
   during an export waits for it to finish first. If the system ends the app
   (Quit in the Dock menu, logging out), the temporary file can be left behind.
   With every track muted or not soloed, neither export writes a file.
+  A WAV file goes on after the last beat for as long as the longest sound rings
+  out, and the notice says how long that is: cut it off there to make a loop.
   A WAV export stops when the sound file of a track that is heard cannot be
   loaded; muted and not soloed tracks need none.
+- **Notices**: what the app has to say appears below the master controls. A
+  plain one says that something worked, an orange one is a warning (a sound file
+  is missing and another sound plays instead), and a red one is an error. The
+  cross at the right of each dismisses it. Plain ones and warnings also go away
+  by themselves after 30 seconds, errors stay.
 
 The window follows the system's light or dark theme.
 
@@ -310,7 +360,7 @@ While nothing moves the window is not redrawn at all. While playing it is
 redrawn at the next moment a playhead square or the beat readout moves on, as
 far as the audio thread's position, which is read once per audio buffer, can
 tell. Without a sound output it looks for one once a second. Rendering one
-second of audio takes about 0.19 ms for 16 tracks, and about 2.1 ms when all
+second of audio takes about 0.28 ms for 16 tracks, and about 2.4 ms when all
 16 tracks also use their volume and equalizer. A track whose volume and
 equalizer have nothing left to do costs nothing.
 
@@ -346,14 +396,16 @@ Production code is held at 100% line and function coverage, checked in CI.
 CI also builds the docs, and a link in a comment that leads nowhere fails it.
 CI and the release workflow run on Linux, where a machine is free within
 seconds. Nothing there runs on a Mac. The tests are the same on every
-platform, the audio test that compares bit for bit included. The release
-workflow lints the macOS code for the menu and the available screen space.
-Try both by opening the app on a Mac.
+platform, the audio test that compares bit for bit included. The macOS code
+for the menu and the available screen space is linted there, but not run: try
+both by opening the app on a Mac.
 [COVERAGE.md](COVERAGE.md) has the command and the few files left out because
 they need a real audio device, window, file dialog or menu bar.
+[CONTRIBUTING.md](CONTRIBUTING.md) shows how to make a sound or an instrument by
+ear with sliders, and how to add it to the app.
 
-Eighteen tests are ignored by default because they need real hardware. Two use
-the real audio output and sixteen render the screenshots in
+Some tests are ignored by default because they need real hardware: two use
+the real audio output, and the others render the screenshots in
 `crates/app/tests/snapshots`:
 
 ```bash

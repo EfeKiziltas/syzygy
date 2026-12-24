@@ -1,63 +1,19 @@
-use std::fmt;
-
 use num_rational::Ratio;
 use num_traits::CheckedMul;
 
 use crate::cell::Cell;
+use crate::part::Part;
+use crate::step::Step;
 use crate::time::{Beats, StepDuration};
 
-/// A drum or cymbal that a track plays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Instrument {
-    /// Bass drum.
-    Kick,
-    /// Snare drum.
-    Snare,
-    /// Hi-hat.
-    HiHat,
-    /// Ride cymbal.
-    Ride,
-    /// Bell of the ride cymbal.
-    RideBell,
-}
-
-impl Instrument {
-    /// Every instrument, in display order.
-    pub const ALL: [Self; 5] = [
-        Self::Kick,
-        Self::Snare,
-        Self::HiHat,
-        Self::Ride,
-        Self::RideBell,
-    ];
-
-    /// The human-readable name.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Kick => "Kick",
-            Self::Snare => "Snare",
-            Self::HiHat => "Hi-hat",
-            Self::Ride => "Ride",
-            Self::RideBell => "Ride bell",
-        }
-    }
-}
-
-impl fmt::Display for Instrument {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-/// One limb: an instrument, a looping cell, and how long each step lasts.
+/// One limb: what it plays, a looping cell, and how long each step lasts.
 ///
 /// Tracks with the same step duration but different cell lengths make
 /// polymetry. Tracks with different step durations make polyrhythm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
-    /// The instrument this track plays.
-    pub instrument: Instrument,
+    /// What this track plays.
+    pub part: Part,
     /// The steps that loop forever.
     pub cell: Cell,
     /// How long each step lasts, in beats.
@@ -83,25 +39,38 @@ impl Track {
     pub fn first_step_at_or_after(&self, time: Beats) -> Option<u64> {
         self.step.first_index_at_or_after(time)
     }
+
+    /// Every sounding step with `from <= time < to`, with its time, in order.
+    ///
+    /// Rests are skipped. A `from` or `to` whose denominator is zero (only
+    /// [`Ratio::new_raw`] can build one) is not a time, and gives nothing. The
+    /// strokes end where a step time overflows. Nothing is stored, so they can be
+    /// counted however many there are.
+    pub fn strokes(&self, from: Beats, to: Beats) -> impl Iterator<Item = (Beats, Step)> + '_ {
+        // Comparing a malformed fraction would divide by zero.
+        let first = if *to.denom() == 0 {
+            None
+        } else {
+            self.first_step_at_or_after(from)
+        };
+        std::iter::successors(first, |index| index.checked_add(1))
+            .map_while(|index| Some((self.step_time(index)?, self.cell.step_at(index))))
+            .take_while(move |(time, _)| *time < to)
+            .filter(|(_, step)| step.is_sounding())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instrument::Instrument;
 
     fn track(text: &str, step: StepDuration) -> Result<Track, crate::CellError> {
         Ok(Track {
-            instrument: Instrument::Ride,
+            part: Instrument::Ride.into(),
             cell: text.parse()?,
             step,
         })
-    }
-
-    #[test]
-    fn instrument_names() {
-        assert_eq!(Instrument::ALL.len(), 5);
-        assert_eq!(Instrument::HiHat.name(), "Hi-hat");
-        assert_eq!(Instrument::RideBell.to_string(), "Ride bell");
     }
 
     #[test]
@@ -133,6 +102,35 @@ mod tests {
         // Between steps 1 and 2: the next one is step 2.
         assert_eq!(ride.first_step_at_or_after(Beats::new(3, 8)), Some(2));
         assert_eq!(ride.first_step_at_or_after(Beats::from_integer(0)), Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn strokes_leave_out_the_rests_and_the_end() -> Result<(), crate::CellError> {
+        let ride = track("X.g", StepDuration::EIGHTH)?;
+        let strokes: Vec<_> = ride
+            .strokes(Beats::new(1, 2), Beats::from_integer(3))
+            .collect();
+        // Steps 0, 2, 3 and 5 sound; step 0 is before the start, step 6 is the end.
+        assert_eq!(
+            strokes,
+            [
+                (Beats::from_integer(1), Step::Ghost),
+                (Beats::new(3, 2), Step::Accent),
+                (Beats::new(5, 2), Step::Ghost),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn strokes_between_times_that_are_none_are_none() -> Result<(), crate::CellError> {
+        let ride = track("X", StepDuration::QUARTER)?;
+        let (zero, one) = (Beats::from_integer(0), Beats::from_integer(1));
+        let malformed = Beats::new_raw(1, 0);
+        assert_eq!(ride.strokes(zero, one).count(), 1);
+        assert_eq!(ride.strokes(malformed, one).count(), 0);
+        assert_eq!(ride.strokes(zero, malformed).count(), 0);
         Ok(())
     }
 }

@@ -7,7 +7,8 @@
 
 use std::time::{Duration, Instant};
 
-use syzygy::model::{Model, Position, SoundChoice, StripChoice};
+use syzygy::instrument::{OwnSound, Voice};
+use syzygy::model::{Model, Position, StripChoice};
 use syzygy_audio::{Arrangement, AudioError, StripSettings, TrackId};
 use syzygy_engine::{Pattern, Tempo};
 
@@ -82,8 +83,9 @@ impl Layout {
 pub struct Snapshot {
     /// The tracks and their timing.
     pub layout: Layout,
-    /// The sound each track asks for.
-    pub sounds: Vec<SoundChoice>,
+    /// What each track sounds like, with what stands in while that is a file
+    /// that cannot be loaded.
+    pub voices: Vec<(Voice, OwnSound)>,
     /// The master tempo.
     pub bpm: Tempo,
     /// The master volume and equalizer.
@@ -99,12 +101,14 @@ impl Snapshot {
     pub fn of(model: &Model) -> Self {
         Self {
             layout: Layout::of(model),
-            sounds: model.rows.iter().map(|row| row.sound.clone()).collect(),
+            voices: model
+                .rows
+                .iter()
+                .map(|row| (row.voice(), row.stand_in()))
+                .collect(),
             bpm: model.bpm,
             master: model.master,
-            strips: (0..model.rows.len())
-                .filter_map(|index| model.strip_settings(index))
-                .collect(),
+            strips: model.strips(),
         }
     }
 }
@@ -113,11 +117,8 @@ impl Snapshot {
 /// or has to be given again, is `None`.
 #[derive(Debug, Default)]
 struct Sent {
-    /// What the arrangement offered last was built from, whether the output
-    /// took it or not; `None` once something asked for another one.
-    offered: Option<(Layout, Vec<SoundChoice>)>,
-    /// Whether the output has that arrangement.
-    accepted: bool,
+    /// What the arrangement was built from; `None`, too, once it has to be sent again.
+    arrangement: Option<(Layout, Vec<(Voice, OwnSound)>)>,
     /// The tempo.
     tempo: Option<Tempo>,
     /// The master volume and equalizer.
@@ -128,16 +129,19 @@ struct Sent {
 }
 
 impl Sent {
-    /// Whether the arrangement offered last was built from what `wanted` asks for.
-    fn offered(&self, wanted: &Snapshot) -> bool {
-        self.offered
-            .as_ref()
-            .is_some_and(|(layout, sounds)| *layout == wanted.layout && *sounds == wanted.sounds)
-    }
-
     /// Whether the arrangement given last is the one `wanted` asks for.
     fn has_arrangement(&self, wanted: &Snapshot) -> bool {
-        self.accepted && self.offered(wanted)
+        self.arrangement
+            .as_ref()
+            .is_some_and(|(layout, voices)| *layout == wanted.layout && *voices == wanted.voices)
+    }
+
+    /// Whether [`send`](Self::send) has something of `wanted` to give.
+    fn lacks(&self, wanted: &Snapshot) -> bool {
+        !self.has_arrangement(wanted)
+            || self.tempo != Some(wanted.bpm)
+            || self.master != Some(wanted.master)
+            || self.strips != wanted.strips
     }
 
     /// Gives `output` what differs from `wanted`: the `arrangement`, if one is
@@ -154,10 +158,9 @@ impl Sent {
         arrangement: Option<Arrangement>,
     ) -> Result<(), AudioError> {
         if let Some(arrangement) = arrangement {
-            self.offered = Some((wanted.layout.clone(), wanted.sounds.clone()));
-            self.accepted = false;
+            self.arrangement = None;
             output.set_arrangement(arrangement)?;
-            self.accepted = true;
+            self.arrangement = Some((wanted.layout.clone(), wanted.voices.clone()));
             // The new arrangement carries every track's strip.
             self.strips.clone_from(&wanted.strips);
         }
@@ -202,7 +205,7 @@ struct Transport {
 pub struct AudioLink {
     /// The sound output, or `None` when it could not be opened.
     output: Option<Box<dyn AudioOutput>>,
-    /// Why there is no sound, or the last audio problem, for the banner.
+    /// Why there is no sound, or the last audio problem, for the notice.
     error: Option<String>,
     /// When a sound output was last tried while there was none.
     last_reconnect: Option<Instant>,
@@ -250,7 +253,7 @@ impl AudioLink {
         self.usable().is_none()
     }
 
-    /// The sentence for the banner at the top, if there is a problem with the sound.
+    /// The sentence for the user, if there is a problem with the sound.
     #[must_use]
     pub fn notice(&self) -> Option<String> {
         if self.output_lost() {
@@ -272,7 +275,7 @@ impl AudioLink {
     /// stopped: whoever was playing presses Play again. A command that was still
     /// waiting is given up, so that sound does not start on another device
     /// without being asked for. Until it works, the old
-    /// output stays in place so the banner keeps saying why there is no sound.
+    /// output stays in place so the notice keeps saying why there is no sound.
     pub fn reconnect_if_needed(&mut self, host: &mut dyn Host, tempo: Tempo, now: Instant) {
         if !self.searching() {
             return;
@@ -288,12 +291,7 @@ impl AudioLink {
             self.output = Some(output);
             self.error = None;
             self.transport = None;
-            // Nothing asked for another arrangement: the one that is built for
-            // the new output is the last one again, unless the model changed.
-            self.sent = Sent {
-                offered: self.sent.offered.take(),
-                ..Sent::default()
-            };
+            self.sent = Sent::default();
         }
     }
 
@@ -347,10 +345,7 @@ impl AudioLink {
     /// Whether there is something in `wanted` the audio thread has not been given yet.
     #[must_use]
     pub fn pending(&self, wanted: &Snapshot) -> bool {
-        !self.sent.has_arrangement(wanted)
-            || self.sent.tempo != Some(wanted.bpm)
-            || self.sent.master != Some(wanted.master)
-            || self.sent.strips != wanted.strips
+        self.sent.lacks(wanted)
     }
 
     /// Gives the audio thread what it does not have of `wanted`, with the
@@ -374,31 +369,11 @@ impl AudioLink {
         refused
     }
 
-    /// Has the arrangement sent again because something asked about its
-    /// sounds, although the model may not have changed: Play, or a sound file
-    /// that was picked. The next one is a new one, whatever it is built from.
+    /// Has the arrangement sent again although the model may not have changed:
+    /// a sound file behind it did, or the user asked for its sounds (Play, or a
+    /// file that was picked).
     pub fn forget_arrangement(&mut self) {
-        self.sent.offered = None;
-        self.sent.accepted = false;
-    }
-
-    /// Has the arrangement sent again because a sound file behind it changed,
-    /// without anything having asked about the sounds. Built from the same
-    /// pattern and sounds, the next one is still the last one again.
-    pub fn resend_arrangement(&mut self) {
-        self.sent.accepted = false;
-    }
-
-    /// Whether the arrangement that `wanted` needs now was built from the
-    /// same pattern and sounds once already, and is only needed again because
-    /// the audio thread refused it, the output was replaced, or an export
-    /// looked at a sound file again
-    /// ([`resend_arrangement`](Self::resend_arrangement)). Nothing asked for
-    /// it, so building it has nothing new to say unless a sound file changed
-    /// meanwhile.
-    #[must_use]
-    pub fn repeats_the_last_offer(&self, wanted: &Snapshot) -> bool {
-        !self.sent.accepted && self.sent.offered(wanted)
+        self.sent.arrangement = None;
     }
 
     /// Has everything sent again, as to an output that was given nothing.
@@ -453,7 +428,7 @@ impl AudioLink {
             .map(|transport| transport.next_try.saturating_duration_since(now))
     }
 
-    /// Shows a real audio problem in the banner. A full queue is not one: it clears itself.
+    /// Keeps a real audio problem for the notice. A full queue is not one: it clears itself.
     fn report(&mut self, result: Result<(), AudioError>) {
         match result {
             Ok(()) | Err(AudioError::QueueFull) => {}
@@ -467,13 +442,13 @@ impl AudioLink {
         self.output.is_some()
     }
 
-    /// The problem the banner shows, without its frame.
+    /// The problem the notice tells, without the words around it.
     #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
-    /// Takes the problem off the banner, for tests of the rest of the window.
+    /// Forgets the problem, for tests of the rest of the window.
     #[cfg(test)]
     pub fn dismiss_error(&mut self) {
         self.error = None;
@@ -586,27 +561,13 @@ mod tests {
         heard(&output);
         model.add_row();
         let changed = Snapshot::of(&model);
-        assert!(!link.repeats_the_last_offer(&changed));
         output.borrow_mut().queue = Queue::Full(1);
         assert!(send(&mut link, &changed));
-        // The same one again would be a repeat. The one before it is not: the
-        // change is undone before the audio thread took it.
-        assert!(link.repeats_the_last_offer(&changed));
-        assert!(!link.repeats_the_last_offer(&as_it_was));
+        // The change is undone before the audio thread took it.
         assert!(link.arrangement_needed(&as_it_was).is_some());
         assert!(!send(&mut link, &as_it_was));
         assert_eq!(heard(&output), ["arrangement"]);
         assert!(!link.pending(&as_it_was));
-        // What the output has is not needed again.
-        assert!(!link.repeats_the_last_offer(&as_it_was));
-
-        // One that is asked for after a refusal is no repeat.
-        output.borrow_mut().queue = Queue::Full(1);
-        link.forget_arrangement();
-        assert!(send(&mut link, &as_it_was));
-        assert!(link.repeats_the_last_offer(&as_it_was));
-        link.forget_arrangement();
-        assert!(!link.repeats_the_last_offer(&as_it_was));
     }
 
     #[test]
@@ -640,12 +601,6 @@ mod tests {
         link.forget_everything();
         send(&mut link, &wanted);
         assert_eq!(heard(&output), ["arrangement", "tempo", "master"]);
-        // Sent again without being asked for, it is the last one again.
-        assert!(!link.repeats_the_last_offer(&wanted));
-        link.resend_arrangement();
-        assert!(link.repeats_the_last_offer(&wanted));
-        send(&mut link, &wanted);
-        assert_eq!(heard(&output), ["arrangement"]);
     }
 
     #[test]
@@ -665,8 +620,6 @@ mod tests {
         let now = host.borrow().clock;
         link.reconnect_if_needed(&mut FakeHost(Rc::clone(&host)), wanted.bpm, now);
         assert!(!link.searching());
-        // The arrangement was asked for before the output was lost.
-        assert!(!link.repeats_the_last_offer(&wanted));
         send(&mut link, &wanted);
         assert_eq!(heard(&next), ["arrangement", "tempo", "master"]);
     }
@@ -674,7 +627,7 @@ mod tests {
     #[test]
     fn what_a_new_output_needs_is_the_last_arrangement_again() {
         let (mut link, output, host) = linked();
-        let mut model = four_tracks();
+        let model = four_tracks();
         let wanted = Snapshot::of(&model);
         send(&mut link, &wanted);
         output.borrow_mut().failed = true;
@@ -683,10 +636,6 @@ mod tests {
         link.reconnect_if_needed(&mut FakeHost(Rc::clone(&host)), wanted.bpm, now);
         // It has to be built, although nothing asked for another one.
         assert!(link.arrangement_needed(&wanted).is_some());
-        assert!(link.repeats_the_last_offer(&wanted));
-        // A pattern that changed meanwhile is another one.
-        model.add_row();
-        assert!(!link.repeats_the_last_offer(&Snapshot::of(&model)));
     }
 
     #[test]

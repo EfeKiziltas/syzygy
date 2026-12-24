@@ -31,7 +31,7 @@ fn benches(criterion: &mut Criterion) {
                 .collect::<Vec<SoundChoice>>()
         });
     });
-    // The whole comparison of an unchanged model, as the old frame did it.
+    // Copying and comparing the whole of an unchanged model.
     criterion.bench_function("model_clone_and_compare", |bencher| {
         bencher.iter(|| {
             let before = black_box(&model).clone();
@@ -44,7 +44,8 @@ fn benches(criterion: &mut Criterion) {
             model
                 .rows
                 .iter()
-                .map(|row| playhead_step(position.of_track(0), row))
+                .enumerate()
+                .map(|(index, row)| playhead_step(position.of_track(index), row))
                 .sum::<usize>()
         });
     });

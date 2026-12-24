@@ -1,0 +1,307 @@
+//! The window used without a mouse: where the keyboard is, whether that can be
+//! seen, and where it goes when what it was on is gone.
+
+use std::error::Error;
+use std::sync::Arc;
+
+use eframe::egui::{self, Key};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use syzygy::model::{Model, SoundChoice, StepChoice, TrackRow};
+use syzygy_engine::Instrument;
+
+use super::test_support::{quiet_for, with_model};
+use super::ui_tests::{row, window};
+use super::{DrumApp, Section};
+use crate::fake;
+use crate::fixtures::{four_tracks, shaker};
+
+type TestResult = Result<(), Box<dyn Error>>;
+type Shown = Harness<'static, DrumApp>;
+
+fn shown(model: Model) -> Shown {
+    let mut harness = window(quiet_for(model), 1000.0, egui::Theme::Dark);
+    harness.run();
+    harness
+}
+
+/// The name and the place of the control that the keyboard is on.
+fn focused(harness: &Shown) -> Option<(String, egui::Rect)> {
+    let mut nodes = harness.root().children_recursive();
+    nodes.find_map(|node| {
+        let control = node.accesskit_node();
+        let name = control.label().filter(|_| control.is_focused())?;
+        Some((name, node.rect()))
+    })
+}
+
+fn focused_name(harness: &Shown) -> Option<String> {
+    focused(harness).map(|(name, _)| name)
+}
+
+fn press(harness: &mut Shown, key: Key) {
+    harness.key_press(key);
+    harness.run();
+}
+
+/// Presses `key` until the keyboard is on the control called `name`.
+fn go_to(harness: &mut Shown, key: Key, name: &str) -> TestResult {
+    for _ in 0..200 {
+        press(harness, key);
+        if focused_name(harness).as_deref() == Some(name) {
+            return Ok(());
+        }
+    }
+    Err(format!("the keyboard never comes to {name}").into())
+}
+
+/// Opens the list called `list` with the space bar.
+fn open(harness: &mut Shown, list: &str) {
+    harness.get_by_label(list).focus();
+    harness.run();
+    press(harness, Key::Space);
+    assert!(egui::Popup::is_any_open(&harness.ctx), "{list}");
+}
+
+const LISTS: [(&str, &str); 6] = [
+    ("Track 1 instrument", "Cowbell"),
+    ("Track 1 instrument", "Make an instrument…"),
+    ("Track 1 sound", "Dark"),
+    ("Track 1 step duration", "1/8"),
+    ("Track 1 step duration", "Tuplet"),
+    ("Track 1 sound", "Load WAV…"),
+];
+
+#[test]
+fn a_list_closes_when_something_is_picked_and_the_keyboard_is_on_it_again() -> TestResult {
+    for (list, item) in LISTS {
+        for key in [Key::Tab, Key::ArrowDown] {
+            let mut harness = shown(four_tracks());
+            open(&mut harness, list);
+            go_to(&mut harness, key, item)?;
+            press(&mut harness, Key::Enter);
+            assert!(!egui::Popup::is_any_open(&harness.ctx), "{item}");
+            assert_eq!(focused_name(&harness).as_deref(), Some(list), "{item}");
+        }
+        // As a screen reader does it.
+        let mut harness = shown(four_tracks());
+        open(&mut harness, list);
+        harness.get_by_label(item).click_accesskit();
+        harness.run();
+        assert!(!egui::Popup::is_any_open(&harness.ctx), "{item}");
+    }
+    Ok(())
+}
+
+#[test]
+fn what_has_no_room_left_cannot_be_pressed() -> TestResult {
+    let mut model = four_tracks();
+    let disabled = |model: &Model, name: &str| {
+        let harness = shown(model.clone());
+        harness.get_by_label(name).accesskit_node().is_disabled()
+    };
+    let more = "Track 1 longer cell";
+    assert!(!disabled(&model, "Add track"));
+    assert!(!disabled(&model, more));
+    while model.add_row().is_some() {}
+    let first = model.rows.first_mut().ok_or("no track")?;
+    let cell = "X".repeat(syzygy::model::MAX_CELL_LEN).parse()?;
+    *first = TrackRow::from_cell(Instrument::Kick, cell, StepChoice::Eighth);
+    assert!(disabled(&model, "Add track"));
+    assert!(disabled(&model, more));
+    Ok(())
+}
+
+#[test]
+fn the_lists_of_an_instrument_close_too() -> TestResult {
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let id = model.rows.first().ok_or("no track")?.id;
+    let mut harness = shown(model);
+    Section::Instrument.set_open(&harness.ctx, id, true);
+    harness.run();
+    for (list, item) in [
+        ("Track 1 start from", "Tom"),
+        ("Track 1 MIDI note", "56 Cowbell"),
+    ] {
+        open(&mut harness, list);
+        harness.get_by_label(item).click_accesskit();
+        harness.run();
+        assert!(!egui::Popup::is_any_open(&harness.ctx), "{item}");
+        assert_eq!(focused_name(&harness).as_deref(), Some(list));
+    }
+    let made = row(&harness, 0)?.instrument.made().ok_or("not made")?;
+    assert_eq!(made.key.number(), 56);
+    assert_eq!(made.sounds.get(0).design.kind(), "drum");
+    Ok(())
+}
+
+#[test]
+fn escape_leaves_a_list_and_the_mouse_leaves_the_keyboard_alone() -> TestResult {
+    let mut harness = shown(four_tracks());
+    open(&mut harness, "Track 3 instrument");
+    go_to(&mut harness, Key::Tab, "Cowbell")?;
+    press(&mut harness, Key::Escape);
+    assert!(!egui::Popup::is_any_open(&harness.ctx));
+    let name = focused_name(&harness);
+    assert_eq!(name.as_deref(), Some("Track 3 instrument"));
+
+    // Opened with the mouse, it leaves the space bar to Play.
+    harness.ctx.memory_mut(egui::Memory::stop_text_input);
+    harness.get_by_label("Track 3 instrument").click();
+    harness.run();
+    assert!(egui::Popup::is_any_open(&harness.ctx));
+    press(&mut harness, Key::Escape);
+    assert!(!egui::Popup::is_any_open(&harness.ctx));
+    assert_eq!(focused_name(&harness), None);
+
+    // After a click the space bar is for Play, not for the list.
+    for second in ["Cowbell", "Track 1 instrument"] {
+        let mut harness = shown(four_tracks());
+        for label in ["Track 1 instrument", second] {
+            harness.get_by_label(label).click();
+            harness.run();
+        }
+        assert!(!egui::Popup::is_any_open(&harness.ctx), "{second}");
+        assert_eq!(focused_name(&harness), None, "{second}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_track_removed_by_a_key_leaves_the_keyboard_on_the_next_one() {
+    let mut harness = shown(four_tracks());
+    for (remove, next) in [
+        ("Remove track 2", Some("Track 2 handle")),
+        ("Remove track 3", Some("Track 2 handle")),
+        ("Remove track 1", Some("Track 1 handle")),
+        ("Remove track 1", None),
+    ] {
+        harness.get_by_label(remove).focus();
+        harness.run();
+        press(&mut harness, Key::Enter);
+        assert_eq!(focused_name(&harness).as_deref(), next, "{remove}");
+    }
+    assert_eq!(harness.state().model.rows.len(), 0);
+    // A click does not put it anywhere.
+    let mut harness = shown(four_tracks());
+    harness.get_by_label("Remove track 2").click();
+    harness.run();
+    assert_eq!(focused_name(&harness), None);
+}
+
+#[test]
+fn the_keyboard_can_be_seen_on_every_control() -> TestResult {
+    let mut model = four_tracks();
+    model.rows.truncate(1);
+    let mut harness = shown(model);
+    let mut names = Vec::new();
+    loop {
+        press(&mut harness, Key::Tab);
+        let name = focused_name(&harness).ok_or("nowhere")?;
+        // Once around the window. A slider and its number have one name.
+        if names.first() == Some(&name) {
+            break;
+        }
+        names.push(name);
+    }
+    assert!(names.len() > 25, "{names:?}");
+    let drawn = |harness: &Shown| format!("{:?}", harness.output().shapes);
+    names.dedup();
+    for name in names {
+        harness.ctx.memory_mut(egui::Memory::stop_text_input);
+        harness.run();
+        let without = drawn(&harness);
+        let control = harness.get_all_by_label(&name).next();
+        control.ok_or("it is gone")?.focus();
+        harness.run();
+        assert!(drawn(&harness) != without, "{name} looks the same");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_keyboard_never_goes_out_of_sight() -> TestResult {
+    let mut model = four_tracks();
+    for _ in 0..4 {
+        model.add_row();
+    }
+    model.set_length(0, 32);
+    let first = model.rows.first_mut().ok_or("no track")?;
+    first.step = StepChoice::Quarter;
+    let mut harness = shown(model);
+    let top = harness.get_by_label("Master volume").rect().bottom();
+    let mut seen = 0;
+    for _ in 0..260 {
+        press(&mut harness, Key::Tab);
+        let (name, place) = focused(&harness).ok_or("nowhere")?;
+        if name.starts_with("Track") {
+            seen += 1;
+            let shown = egui::Rect::from_min_max(egui::pos2(0.0, top), egui::pos2(1000.0, 640.0));
+            assert!(shown.contains_rect(place), "{name} is at {place:?}");
+        }
+    }
+    assert!(seen > 200, "{seen}");
+    Ok(())
+}
+
+#[test]
+fn a_button_that_goes_away_leaves_the_keyboard_near_it() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut made = shaker()?;
+    made.sounds.add_like(0);
+    made.sounds.add_file("/nothing.wav".into());
+    let mut model = four_tracks();
+    let first = model.rows.first_mut().ok_or("no track")?;
+    first.set_instrument(Arc::new(made));
+    let id = first.id;
+    model.set_sound(0, SoundChoice::Builtin(2));
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = Some(folder.path().to_owned());
+    let mut harness = window(with_model(host, model), 1000.0, egui::Theme::Dark);
+    Section::Instrument.set_open(&harness.ctx, id, true);
+    harness.run();
+    for (button, next) in [
+        ("Track 1 use the knobs instead", "Track 1 sound nothing"),
+        ("Track 1 remove the sound", "Track 1 sound Dry 2"),
+        ("Track 1 add to my instruments", "Track 1 sound Dry 2"),
+        ("Track 1 done with the instrument", "Track 1 handle"),
+    ] {
+        harness.get_by_label(button).focus();
+        harness.run();
+        press(&mut harness, Key::Enter);
+        assert_eq!(focused_name(&harness).as_deref(), Some(next), "{button}");
+        if button.ends_with("instead") {
+            let made = row(&harness, 0)?.instrument.made().ok_or("not made")?;
+            assert_eq!(made.sounds.get(2).file, None);
+        }
+    }
+    // The track plays a file of its own, so none of the sounds is chosen.
+    let model = &mut harness.state_mut().model;
+    model.set_sound(0, SoundChoice::Custom("/own.wav".into()));
+    Section::Instrument.set_open(&harness.ctx, id, true);
+    harness.run();
+    harness
+        .get_by_label("Track 1 remove from my instruments")
+        .focus();
+    harness.run();
+    press(&mut harness, Key::Enter);
+    assert_eq!(focused_name(&harness).as_deref(), Some("Track 1 handle"));
+    harness
+        .state_mut()
+        .model
+        .set_sound(0, SoundChoice::Builtin(0));
+    // The mouse does not move it.
+    harness.ctx.memory_mut(egui::Memory::stop_text_input);
+    for button in [
+        "add to my instruments",
+        "remove the sound",
+        "done with the instrument",
+    ] {
+        harness.run();
+        harness.get_by_label(&format!("Track 1 {button}")).click();
+        harness.run();
+        assert_eq!(focused_name(&harness), None, "{button}");
+    }
+    Ok(())
+}

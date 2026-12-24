@@ -4,6 +4,7 @@
 //! macOS application. It only builds the menus and turns a click into a
 //! [`MenuAction`] for the app; what the action does is in `app.rs`.
 
+use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui;
@@ -13,12 +14,6 @@ use muda::{
 };
 
 use crate::menu::MenuAction;
-
-/// A menu item for `action`, with `shortcut` (modifiers and key) if it has one.
-fn item(label: &str, action: MenuAction, shortcut: Option<(Modifiers, Code)>) -> MenuItem {
-    let accelerator = shortcut.map(|(modifiers, code)| Accelerator::new(modifiers, code));
-    MenuItem::with_id(action.id(), label, true, accelerator)
-}
 
 /// Makes a submenu titled `title` holding `items`.
 fn submenu(title: &str, items: &[&dyn IsMenuItem]) -> Result<Submenu> {
@@ -42,6 +37,15 @@ pub fn install(ctx: &egui::Context) -> Result<Receiver<MenuAction>> {
         ..AboutMetadata::default()
     };
     let separator = PredefinedMenuItem::separator;
+    // What each item asks for, found again by the id that muda gives the item.
+    let actions = RefCell::new(Vec::new());
+    // A menu item for `action`, with `shortcut` (modifiers and key) if it has one.
+    let item = |label: &str, action: MenuAction, shortcut: Option<(Modifiers, Code)>| {
+        let accelerator = shortcut.map(|(modifiers, code)| Accelerator::new(modifiers, code));
+        let item = MenuItem::new(label, true, accelerator);
+        actions.borrow_mut().push((item.id().clone(), action));
+        item
+    };
 
     let app = submenu(
         "Syzygy",
@@ -83,15 +87,17 @@ pub fn install(ctx: &egui::Context) -> Result<Receiver<MenuAction>> {
             &item("Export Overview…", MenuAction::ExportOverview, None),
         ],
     )?;
-    // Only Undo and Redo, no Cut, Copy, Paste or Select All: those keys reach the
+    // No Cut, Copy, Paste or Select All: those keys reach the
     // text fields through egui, and a menu item would take them first. Undo and
     // Redo are taken here too; the app hands them to a text field that has the
-    // keyboard (see `DrumApp::forward_text_undo`).
+    // keyboard (see `forward_text_undo` in `app.rs`).
     let edit = submenu(
         "Edit",
         &[
             &item("Undo", MenuAction::Undo, Some((command, Code::KeyZ))),
             &item("Redo", MenuAction::Redo, Some((command_shift, Code::KeyZ))),
+            &separator(),
+            &item("New Instrument…", MenuAction::NewInstrument, None),
         ],
     )?;
     // No accelerator: Space is handled by the window, which leaves it to a text
@@ -121,12 +127,13 @@ pub fn install(ctx: &egui::Context) -> Result<Receiver<MenuAction>> {
     // The application owns the menu from here on and it lives as long as the process.
     std::mem::forget(menu);
 
+    let actions = actions.into_inner();
     let (sender, receiver) = channel();
     let ctx = ctx.clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
-        if let Some(action) = MenuAction::from_id(event.id().as_ref()) {
+        if let Some((_, action)) = actions.iter().find(|(id, _)| id == event.id()) {
             // The app may be gone while the process shuts down; nothing to do then.
-            if sender.send(action).is_ok() {
+            if sender.send(*action).is_ok() {
                 ctx.request_repaint();
             }
         }

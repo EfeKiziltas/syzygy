@@ -62,7 +62,13 @@ const RATE: u32 = 48_000;
 /// gave when it handled one frame at a time, which was compared when the
 /// change was made; the same test as above shows that nothing changed where
 /// no voice is taken.
-const DRY_HASH: u64 = 0x02a1_dab3_1d96_efe4;
+///
+/// And from `0x02a1_dab3_1d96_efe4`, when a sound that a new arrangement
+/// replaces or removes began to fade out over 3 ms instead of stopping in one
+/// sample, which clicked. The swap of the scene does that to three tracks. The
+/// two outputs were compared when the change was made: they differ in the 144
+/// samples after the swap (72000 to 72143) and nowhere else.
+const DRY_HASH: u64 = 0xe246_faab_9661_b10f;
 
 /// The hash of the whole chain (sequencer and equalizer) in the reference
 /// scene. Only change it on purpose, and say why.
@@ -72,9 +78,13 @@ const DRY_HASH: u64 = 0x02a1_dab3_1d96_efe4;
 /// equalizer: it no longer clips its output, and it sets a filter memory below
 /// 1e-20 to exactly 0 (which the `f64` reference of
 /// `the_equalizer_matches_a_reference_within_tolerance` shows changes nothing
-/// audible). And from `0x746f_a230_1c9e_75cd` with the last change of
-/// [`DRY_HASH`], for the reason given there.
-const GOLDEN_HASH: u64 = 0x333b_4e19_c3c2_dda1;
+/// audible). And from `0x746f_a230_1c9e_75cd` and `0x333b_4e19_c3c2_dda1` with
+/// the last two changes of [`DRY_HASH`], for the reasons given there.
+///
+/// Changed from `0x37a0_7ecd_82eb_4302` when a change of the equalizer began to
+/// be blended in over 5 ms. Before, the filters went on with a memory that did not
+/// fit their new settings, which clicked. The scene changes them three times.
+const GOLDEN_HASH: u64 = 0xff48_5160_e54e_0cff;
 
 /// FNV-1a over the bit patterns of the samples (64-bit variant).
 fn fnv1a(hash: &mut u64, samples: &[f32]) {
@@ -105,7 +115,7 @@ fn test_sound(length: u16, pitch: u16) -> Sound {
 
 fn track(instrument: Instrument, cell: &str, step: StepDuration) -> Result<Track, Box<dyn Error>> {
     Ok(Track {
-        instrument,
+        part: instrument.into(),
         cell: cell.parse::<Cell>()?,
         step,
     })
@@ -331,48 +341,43 @@ impl RefBand {
     }
 }
 
-/// The scene's signal through the reference equalizer, in `f64`.
+/// The three filters of the reference for `settings`, which have heard nothing yet.
+fn reference_bands(settings: EqSettings) -> [RefBand; 3] {
+    let shelf = std::f64::consts::FRAC_1_SQRT_2;
+    let (low, mid, high) = (settings.low_db(), settings.mid_db(), settings.high_db());
+    [
+        RefBand::new(Kind::LowShelf, 200.0, shelf, f64::from(low)),
+        RefBand::new(Kind::Peak, 1_000.0, 0.7, f64::from(mid)),
+        RefBand::new(Kind::HighShelf, 5_000.0, shelf, f64::from(high)),
+    ]
+}
+
+/// The scene's signal through the reference equalizer, in `f64`. After a change
+/// the old filters fade out, and new ones in, over 5 ms.
 fn through_the_reference(scene: &Scene) -> Vec<f64> {
-    let mut bands = [RefBand::default(); 3];
+    const BLEND: u32 = RATE / 200;
     let mut current = EqSettings::FLAT;
+    let mut bands = reference_bands(current);
+    let mut before = bands;
+    let mut left = 0;
     let mut out = Vec::with_capacity(scene.dry.len());
     let mut start = 0;
     for &(length, settings) in &scene.blocks {
         if settings != current {
-            let old = bands;
-            let (low, mid, high) = (settings.low_db(), settings.mid_db(), settings.high_db());
-            bands = [
-                RefBand::new(
-                    Kind::LowShelf,
-                    200.0,
-                    std::f64::consts::FRAC_1_SQRT_2,
-                    f64::from(low),
-                ),
-                RefBand::new(Kind::Peak, 1_000.0, 0.7, f64::from(mid)),
-                RefBand::new(
-                    Kind::HighShelf,
-                    5_000.0,
-                    std::f64::consts::FRAC_1_SQRT_2,
-                    f64::from(high),
-                ),
-            ];
-            // The filters keep their memory across a change, except when going flat.
-            if !settings.is_flat() {
-                for (band, before) in bands.iter_mut().zip(old) {
-                    band.z = before.z;
-                }
-            }
+            before = bands;
+            bands = reference_bands(settings);
+            left = BLEND;
             current = settings;
         }
         for &sample in scene.dry.get(start..start + length).unwrap_or_default() {
-            let filtered = if current.is_flat() {
-                f64::from(sample)
-            } else {
+            let [old, new] = [&mut before, &mut bands].map(|bands| {
                 bands
                     .iter_mut()
                     .fold(f64::from(sample), |value, band| band.tick(value))
-            };
-            out.push(filtered);
+            });
+            let share = f64::from(left) / f64::from(BLEND);
+            left = left.saturating_sub(1);
+            out.push(old * share + new * (1.0 - share));
         }
         start += length;
     }

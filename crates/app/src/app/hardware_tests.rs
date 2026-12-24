@@ -10,6 +10,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use syzygy::model::{EqChoice, StepChoice, StripChoice};
+use syzygy::notice::{Notice, Topic};
 use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
@@ -34,7 +35,7 @@ impl Host for RealSound {
     fn now(&self) -> Instant {
         self.0.now()
     }
-    fn recovery_file(&self) -> Option<PathBuf> {
+    fn data_folder(&self) -> Option<PathBuf> {
         None
     }
     fn spawn(&mut self, job: Box<dyn FnOnce() + Send>) {
@@ -145,7 +146,7 @@ fn busy_app() -> DrumApp {
     if let Some(row) = app.model.rows.get_mut(2) {
         row.solo = true;
     }
-    app.set_status(Ok("Saved groove.json".to_owned()));
+    app.tell(Ok("Saved groove.json".to_owned()));
     app
 }
 
@@ -233,6 +234,33 @@ fn snapshot_of_a_busy_ui() {
 fn snapshot_of_a_busy_light_ui() {
     let size = egui::vec2(1000.0, 640.0);
     snapshot_of(busy_app(), egui::Theme::Light, size, "busy_ui_light");
+}
+
+/// One notice of each level, in the theme of this picture.
+fn snapshot_of_notices(theme: egui::Theme, name: &str) {
+    let mut app = silent();
+    let now = app.host.now();
+    let sounds = "could not read ride.wav: file not found; using the default sound instead";
+    app.notices
+        .post(Topic::Sounds, Notice::warning(sounds), now);
+    app.tell(Notice::info("Saved pattern.json"));
+    snapshot_of(app, theme, egui::vec2(1000.0, 420.0), name);
+}
+
+/// The three levels of notices in the dark theme; see
+/// [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_the_notices() {
+    snapshot_of_notices(egui::Theme::Dark, "notices_ui");
+}
+
+/// The three levels of notices in the light theme; see
+/// [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_the_light_notices() {
+    snapshot_of_notices(egui::Theme::Light, "notices_ui_light");
 }
 
 /// The narrowest supported window; see [`snapshot_of_the_default_ui`].
@@ -344,4 +372,34 @@ fn snapshot_of_the_overview_of_a_step_cut_at_the_end_of_a_line() -> Result<(), B
         "overview_three_over_four",
     );
     Ok(())
+}
+
+/// A track with an instrument that was made for it, and the section it is
+/// changed in; see [`snapshot_of_the_default_ui`].
+fn snapshot_making(theme: egui::Theme, name: &str) {
+    let mut harness = snapshot_window(starter_at(None), theme, OPENING_SIZE);
+    harness.get_by_label("Track 1 instrument").click();
+    harness.run();
+    harness.get_by_label("Make an instrument…").click();
+    harness.run();
+    // A few sounds, to see them side by side.
+    for _ in 0..2 {
+        harness.get_by_label("Track 1 add a sound").click();
+        harness.run();
+    }
+    harness.snapshot(name);
+}
+
+/// The section that an instrument is made in, in the dark theme.
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_making_an_instrument() {
+    snapshot_making(egui::Theme::Dark, "instrument_ui");
+}
+
+/// The section that an instrument is made in, in the light theme.
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_making_an_instrument_light() {
+    snapshot_making(egui::Theme::Light, "instrument_ui_light");
 }

@@ -8,9 +8,13 @@
 //! path with `std::fs::read` would freeze the window or eat all the memory, so
 //! every read in the app goes through [`read_limited`].
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use thiserror::Error;
 
@@ -41,18 +45,24 @@ pub fn display_stem(path: &Path) -> String {
         .map_or_else(|| display_name(path), |stem| display_name(Path::new(stem)))
 }
 
-/// The last part of `path` as text that is safe to show in the window.
-///
-/// A file name can hold anything, including line breaks and the invisible
-/// "right-to-left override" characters that make `kick\u{202e}vaw.exe` look
-/// like another name. Those are shown as the replacement character instead.
+/// The last part of `path` as text that is [safe to show](safe_to_show) in the
+/// window.
 #[must_use]
 pub fn display_name(path: &Path) -> String {
-    let name = path.file_name().map_or_else(
+    safe_to_show(&path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
-    );
-    name.chars()
+    ))
+}
+
+/// `text` from outside, such as a file name, as one line that shows what is in it.
+///
+/// It can hold anything, including line breaks and the invisible "right-to-left
+/// override" characters that make `kick\u{202e}vaw.exe` look like another name.
+/// Those are shown as the replacement character instead.
+#[must_use]
+pub fn safe_to_show(text: &str) -> String {
+    text.chars()
         .map(|character| {
             if character.is_control() || is_direction_control(character) {
                 char::REPLACEMENT_CHARACTER
@@ -65,7 +75,7 @@ pub fn display_name(path: &Path) -> String {
 
 /// The characters that change the direction text is drawn in, which are not
 /// "control" characters to Unicode but can still disguise a name.
-const fn is_direction_control(character: char) -> bool {
+pub(crate) const fn is_direction_control(character: char) -> bool {
     matches!(
         character,
         '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
@@ -126,7 +136,8 @@ pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
 /// # Errors
 ///
 /// The error of the system when the temporary file cannot be written or moved,
-/// the error of [`real_path`], or `InvalidInput` when `path` has no file name.
+/// the error of [`real_path`], `PermissionDenied` when the file at `path` is
+/// read-only, or `InvalidInput` when `path` has no file name.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_atomically_with(path, |writer| writer.write_all(bytes))
 }
@@ -143,8 +154,8 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// # Errors
 ///
 /// What `write` returns, or the error of the system when the temporary file
-/// cannot be made, flushed or moved, the error of [`real_path`], or
-/// `InvalidInput` when `path` has no file name.
+/// cannot be made, flushed or moved, the error of [`real_path`], `PermissionDenied`
+/// when the file at `path` is read-only, or `InvalidInput` when `path` has no file name.
 pub fn write_atomically_with(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
@@ -156,10 +167,14 @@ pub fn write_atomically_with(
             "the path has no file name",
         )
     })?;
-    let mut temporary_name = std::ffi::OsString::from(".");
-    temporary_name.push(name);
-    temporary_name.push(".syzygy-tmp");
-    let temporary = path.with_file_name(temporary_name);
+    if fs::metadata(&path).is_ok_and(|metadata| metadata.permissions().readonly()) {
+        // Moving a file over it would work all the same.
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the file is read-only",
+        ));
+    }
+    let temporary = path.with_file_name(temporary_name(name));
     let written = File::create(&temporary)
         .map(BufWriter::new)
         .and_then(|mut writer| {
@@ -173,6 +188,27 @@ pub fn write_atomically_with(
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+/// Whether a file can be written beside `path`, whose folder is made if need be.
+#[must_use]
+pub fn can_write_beside(path: &Path) -> bool {
+    let probe = path.with_file_name(temporary_name(OsStr::new("probe")));
+    fs::create_dir_all(path.parent().unwrap_or(Path::new("")))
+        .and_then(|()| File::create(&probe))
+        .and_then(|_| fs::remove_file(&probe))
+        .is_ok()
+}
+
+/// A name for the temporary file of a file called `name`. It is short, since a
+/// name can be as long as the disk allows, and never the same twice: another
+/// window may be writing the same file at this moment.
+fn temporary_name(name: &OsStr) -> String {
+    static WRITTEN: AtomicU64 = AtomicU64::new(0);
+    let number = WRITTEN.fetch_add(1, Ordering::Relaxed);
+    let mut hasher = DefaultHasher::new();
+    (name, process::id(), number).hash(&mut hasher);
+    format!(".{:016x}.syzygy-tmp", hasher.finish())
 }
 
 /// Gives `to` the permissions of the file at `from`, if there is one.
@@ -241,6 +277,35 @@ mod tests {
             names(directory.path())?,
             [std::ffi::OsString::from("out.bin")]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn two_that_write_the_same_file_at_once_do_not_mix() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("out.bin");
+        let result = write_atomically_with(&path, |writer| {
+            writer.write_all(b"first")?;
+            writer.flush()?;
+            // Another window writes it from start to end meanwhile.
+            write_atomically(&path, b"the second")?;
+            assert_eq!(fs::read(&path)?, b"the second");
+            writer.write_all(b" one")
+        });
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(fs::read(&path)?, b"first one");
+        assert_eq!(names(directory.path())?, ["out.bin"]);
+        Ok(())
+    }
+
+    #[test]
+    fn whether_a_file_can_be_written_is_found_out_without_a_trace() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("not there yet");
+        assert!(can_write_beside(&folder.join("out.bin")));
+        assert_eq!(names(&folder)?, Vec::<std::ffi::OsString>::new());
+        fs::write(directory.path().join("file"), "")?;
+        assert!(!can_write_beside(&directory.path().join("file/out.bin")));
         Ok(())
     }
 
@@ -500,6 +565,34 @@ mod tests {
         // Generous: the refusal is instant; only the old hang needs the timeout.
         let result = receiver.recv_timeout(Duration::from_secs(10))?;
         assert!(matches!(result, Err(ReadError::NotAFile)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_as_long_as_the_disk_allows_can_be_written() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(format!("{}.json", "a".repeat(250)));
+        write_atomically(&path, b"new")?;
+        assert_eq!(fs::read(&path)?, b"new");
+        assert_ne!(
+            temporary_name(OsStr::new("a")),
+            temporary_name(OsStr::new("b"))
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_file_is_not_replaced() -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("groove.json");
+        fs::write(&path, b"old")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+        let kind = write_atomically(&path, b"new").map_err(|error| error.kind());
+        assert_eq!(kind, Err(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(fs::read(&path)?, b"old");
+        assert_eq!(names(directory.path())?.len(), 1);
         Ok(())
     }
 }

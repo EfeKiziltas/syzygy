@@ -1,13 +1,13 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use num_traits::{CheckedAdd, CheckedDiv};
+use num_traits::CheckedAdd;
 use thiserror::Error;
 
+use crate::part::Part;
 use crate::pattern::Pattern;
 use crate::step::Step;
 use crate::time::Beats;
-use crate::track::Instrument;
 
 /// The most steps, summed over all tracks, that an [`Overview`] will hold.
 pub const MAX_OVERVIEW_STEPS: u64 = 20_000;
@@ -52,8 +52,8 @@ pub struct LaneStep {
 /// One track unrolled over the whole cycle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lane {
-    /// The instrument the track plays.
-    pub instrument: Instrument,
+    /// What the track plays.
+    pub part: Part,
     /// Every step of the cycle, in time order, with no gap and no overlap.
     pub steps: Vec<LaneStep>,
 }
@@ -87,7 +87,7 @@ pub struct Meeting {
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let track = |text: &str| -> Result<Track, Box<dyn std::error::Error>> {
 ///     Ok(Track {
-///         instrument: Instrument::Kick,
+///         part: Instrument::Kick.into(),
 ///         cell: text.parse()?,
 ///         step: StepDuration::SIXTEENTH,
 ///     })
@@ -145,7 +145,7 @@ impl Overview {
                 });
             }
             lanes.push(Lane {
-                instrument: track.instrument,
+                part: track.part.clone(),
                 steps,
             });
         }
@@ -181,13 +181,10 @@ fn step_counts(pattern: &Pattern, cycle: Beats) -> Result<Vec<u64>, OverviewErro
     let mut total = 0_u64;
     let mut counts = Vec::with_capacity(pattern.tracks.len());
     for track in &pattern.tracks {
-        let own = track.cycle().ok_or(OverviewError::TooLong)?;
-        // The cycle is a whole number of passes through every track's cell.
-        let passes = cycle.checked_div(&own).ok_or(OverviewError::TooLong)?;
-        let length = u64::try_from(track.cell.len().get()).unwrap_or(u64::MAX);
-        let count = passes
-            .to_integer()
-            .checked_mul(length)
+        // The cycle ends where a step of every track starts, so this is how many
+        // steps start before its end.
+        let count = track
+            .first_step_at_or_after(cycle)
             .ok_or(OverviewError::TooLong)?;
         total = total.checked_add(count).ok_or(OverviewError::TooLong)?;
         if total > MAX_OVERVIEW_STEPS {
@@ -241,6 +238,7 @@ fn following_stroke(lane: &Lane, number: usize, from: usize) -> Option<(Beats, u
 mod tests {
     use super::*;
     use crate::cell::Cell;
+    use crate::instrument::Instrument;
     use crate::time::StepDuration;
     use crate::track::Track;
     use proptest::prelude::*;
@@ -248,7 +246,7 @@ mod tests {
 
     fn track(text: &str, step: StepDuration) -> Result<Track, Box<dyn Error>> {
         Ok(Track {
-            instrument: Instrument::Ride,
+            part: Instrument::Ride.into(),
             cell: text.parse()?,
             step,
         })
@@ -505,7 +503,7 @@ mod tests {
         let mut tracks = Vec::new();
         for (steps, strokes, beats) in specs {
             tracks.push(Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: Cell::new(steps.clone())?,
                 step: tuplet(*strokes, *beats)?,
             });

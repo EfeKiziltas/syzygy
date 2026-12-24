@@ -1,5 +1,6 @@
 /target
 .DS_Store
+.idea
 
 # Leftovers from egui_kittest snapshot comparisons.
 *.diff.png

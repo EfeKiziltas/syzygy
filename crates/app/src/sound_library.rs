@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use syzygy_audio::{Sound, VARIANTS, decode_wav, synthesise};
-use syzygy_engine::Instrument;
+use syzygy_audio::{Sound, SoundSet, decode_wav};
 
 use crate::files::{ReadError, display_name, read_limited};
+use crate::instrument::{MadeSound, OwnSound, Voice};
 use crate::model::{SoundChoice, TrackRow};
 
 /// The biggest WAV file that is read, in bytes (50 MB).
@@ -21,8 +21,6 @@ use crate::model::{SoundChoice, TrackRow};
 /// be read into memory first, so a huge file is refused before that.
 pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
-/// Built-in sounds are identified by instrument, variant and sample rate.
-type BuiltinKey = (Instrument, usize, u32);
 /// Loaded files are identified by path and sample rate.
 type FileKey = (PathBuf, u32);
 /// The length and last change of a file, or `None` when the system cannot
@@ -131,6 +129,15 @@ impl Seen {
     }
 }
 
+/// What becomes of a loaded sound when its file can no longer be loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    /// It goes: the pattern is opened anew.
+    Drop,
+    /// It stays, for what is playing it: somebody else asked about the file.
+    Keep,
+}
+
 /// A sound read from a file.
 struct Loaded {
     /// What is known of the file it was read from.
@@ -139,19 +146,24 @@ struct Loaded {
     sound: Sound,
 }
 
-/// Hands out [`Sound`]s, remembering the ones it has already made.
+/// Hands out the sounds of tracks, remembering the files it has already read and
+/// the sounds of instruments that somebody made. Those of the kit are remembered
+/// by [`builtin_sound`](syzygy_audio::builtin_sound).
 ///
-/// A repeated request returns the very same `Arc`. That matters beyond speed:
+/// A repeated request returns the very same buffers. That matters beyond speed:
 /// the audio thread lets a ringing sound finish only if its track still has
 /// the same buffer after a pattern edit.
 #[derive(Default)]
 pub struct SoundLibrary {
-    builtin: HashMap<BuiltinKey, Sound>,
     /// The loaded files, each with how it looked just before it was read.
     files: HashMap<FileKey, Loaded>,
     /// What is known of a file that could not be loaded, and why it could
     /// not, so it is not read again while it stays the same.
     failures: HashMap<FileKey, (Seen, String)>,
+    /// The sounds of made instruments, each at the sample rate it was made for.
+    /// There are at most as many as tracks for each of the few sample rates in
+    /// use, so a list is quick enough.
+    made: Vec<(OwnSound, u32, SoundSet)>,
     /// How many times a file was read from the disk.
     reads: usize,
 }
@@ -163,23 +175,12 @@ impl SoundLibrary {
         Self::default()
     }
 
-    /// One of an instrument's built-in sounds at `sample_rate`.
-    ///
-    /// `variant` is clamped to the last built-in sound.
-    pub fn builtin(&mut self, instrument: Instrument, variant: usize, sample_rate: u32) -> Sound {
-        let variant = variant.min(VARIANTS - 1);
-        Arc::clone(
-            self.builtin
-                .entry((instrument, variant, sample_rate))
-                .or_insert_with(|| Arc::from(synthesise(instrument, variant, sample_rate))),
-        )
-    }
-
-    /// The sound a row plays, at `sample_rate`.
+    /// The sounds a row plays, at `sample_rate`. A sound file is one sound,
+    /// which every strength of stroke then plays.
     ///
     /// # Errors
     ///
-    /// For a custom sound, returns a sentence for the status line when the
+    /// For a sound from a file, returns a sentence for the user when the
     /// file is missing, unreadable, bigger than [`MAX_FILE_BYTES`] or not a
     /// usable WAV file. A failure is remembered and returned again without
     /// reading the file, for as long as the file looks the same from outside.
@@ -188,13 +189,45 @@ impl SoundLibrary {
     /// soon after it was written for its look to be trusted (within three
     /// seconds): once, when that time has passed, and whenever
     /// [`reread_changed`](Self::reread_changed) is asked.
-    pub fn sound_for(&mut self, row: &TrackRow, sample_rate: u32) -> Result<Sound, String> {
-        match &row.sound {
-            SoundChoice::Builtin(variant) => {
-                Ok(self.builtin(row.instrument, *variant, sample_rate))
-            }
-            SoundChoice::Custom(path) => self.file(path, sample_rate),
+    pub fn sound_for(&mut self, row: &TrackRow, sample_rate: u32) -> Result<SoundSet, String> {
+        match row.voice() {
+            Voice::Own(sound) => Ok(self.own(sound, sample_rate)),
+            Voice::File(path) => self.file(&path, sample_rate).map(SoundSet::from),
         }
+    }
+
+    /// Why the file of a row could not be loaded when it was last looked at, even
+    /// if its sound from before is still there to play.
+    #[must_use]
+    pub fn failure_of(&self, row: &TrackRow, sample_rate: u32) -> Option<&str> {
+        let Voice::File(path) = row.voice() else {
+            return None;
+        };
+        let failure = self.failures.get(&(path, sample_rate));
+        failure.map(|(_, failure)| failure.as_str())
+    }
+
+    /// The synthesised sound of a row (see [`TrackRow::stand_in`]), for when
+    /// the file it asks for cannot be had.
+    pub fn stand_in(&mut self, row: &TrackRow, sample_rate: u32) -> SoundSet {
+        self.own(row.stand_in(), sample_rate)
+    }
+
+    /// A sound that comes with an instrument, made now or before.
+    fn own(&mut self, sound: OwnSound, sample_rate: u32) -> SoundSet {
+        if let OwnSound::Builtin(..) = sound {
+            return sound.sounds(sample_rate);
+        }
+        let known = self
+            .made
+            .iter()
+            .find(|(known, rate, _)| *known == sound && *rate == sample_rate);
+        if let Some((_, _, sounds)) = known {
+            return sounds.clone();
+        }
+        let sounds = sound.sounds(sample_rate);
+        self.made.push((sound, sample_rate, sounds.clone()));
+        sounds
     }
 
     /// Reads the file at `path` again now, however it looks, for every rate
@@ -212,19 +245,19 @@ impl SoundLibrary {
             .map(|(_, sample_rate)| *sample_rate)
             .collect();
         if !rates.is_empty() {
-            self.reread_file(path, &look(path), rates);
+            self.reread_file(path, &look(path), rates, Lost::Drop);
         }
     }
 
     /// Reads again every loaded file that may have changed: one that no
     /// longer looks as it did when it was read, or whose look could not be
     /// trusted then (it was read within three seconds of its last change).
-    /// Returns whether any sound is, or may be, different now.
+    /// Returns whether any sound is, or may be, different now. `lost` says what
+    /// becomes of a sound whose file can no longer be loaded.
     ///
     /// A file whose sound turns out to be the same keeps the very buffer it
     /// had, so a sound that is ringing is not cut off: the audio thread lets
-    /// one finish only on the same buffer. A file that can no longer be
-    /// loaded becomes a failure.
+    /// one finish only on the same buffer.
     ///
     /// A failure that may no longer be true, by the same rule, is forgotten
     /// and counts as a difference: the next request tries the file again.
@@ -234,7 +267,7 @@ impl SoundLibrary {
     /// as it is on disk. A file that looks the same and can be trusted is not
     /// read. This is not done on every request: playing must not keep looking
     /// at the disk.
-    pub fn reread_changed(&mut self) -> bool {
+    pub fn reread_changed(&mut self, lost: Lost) -> bool {
         // The files to read again: how each looks now, and the rates it was loaded at.
         let mut stale: HashMap<PathBuf, (Look, Vec<u32>)> = HashMap::new();
         let mut looks: HashMap<&Path, Look> = HashMap::new();
@@ -253,7 +286,7 @@ impl SoundLibrary {
         let mut different = self.failures.len() != failures;
 
         for (path, (look, rates)) in stale {
-            different |= self.reread_file(&path, &look, rates);
+            different |= self.reread_file(&path, &look, rates, lost);
         }
         different
     }
@@ -261,8 +294,9 @@ impl SoundLibrary {
     /// Reads the file at `path`, which looks like `look`, once, and decodes
     /// it for each of the `rates` it was loaded at. Returns whether any of
     /// those sounds is different now. One that is the same keeps its buffer;
-    /// one that can no longer be loaded becomes a failure.
-    fn reread_file(&mut self, path: &Path, look: &Look, rates: Vec<u32>) -> bool {
+    /// one that can no longer be loaded becomes a failure, and `lost` says
+    /// whether its sound is kept beside it.
+    fn reread_file(&mut self, path: &Path, look: &Look, rates: Vec<u32>, lost: Lost) -> bool {
         self.reads += 1;
         let bytes = Self::read(path);
         let mut different = false;
@@ -282,27 +316,47 @@ impl SoundLibrary {
                     self.files.insert(key, Loaded { seen, sound });
                 }
                 Err(failure) => {
-                    different = true;
-                    self.failures.insert(key, (seen, failure));
+                    self.failures.insert(key.clone(), (seen, failure));
+                    match old.filter(|_| lost == Lost::Keep) {
+                        Some(old) => {
+                            self.files.insert(key, old);
+                        }
+                        None => different = true,
+                    }
                 }
             }
         }
         different
     }
 
-    /// Drops every cached file and failure that no row uses any more.
+    /// Drops every cached file, failure and made sound that no row uses any more.
     ///
-    /// Without this the cache only grew: each WAV is up to 10 seconds of
+    /// Without this the cache would only grow: each WAV is up to 10 seconds of
     /// audio (about 2 MB), and opening pattern files that name different
-    /// sounds, or picking many files, kept every one of them for the whole
-    /// session. Built-in sounds are few (instrument, variant, sample rate) and stay.
+    /// sounds, or picking many files, would keep every one of them for the whole
+    /// session.
+    ///
+    /// Every sound of an instrument in the pattern counts as used, so that going
+    /// from one to another gives back the very same buffers.
     pub fn retain_used(&mut self, rows: &[TrackRow]) {
-        let used = |cached: &Path| {
-            rows.iter()
-                .any(|row| matches!(&row.sound, SoundChoice::Custom(path) if path == cached))
-        };
-        self.files.retain(|(cached, _), _| used(cached));
-        self.failures.retain(|(failed, _), _| used(failed));
+        let made = rows.iter().filter_map(|row| row.instrument.made());
+        let sounds: Vec<&MadeSound> = made.flat_map(|made| made.sounds.iter()).collect();
+        let of_tracks = rows.iter().filter_map(|row| match &row.sound {
+            SoundChoice::Custom(path) => Some(path.as_path()),
+            SoundChoice::Builtin(_) => None,
+        });
+        let of_sounds = sounds.iter().filter_map(|sound| sound.file.as_deref());
+        let files: Vec<&Path> = of_tracks.chain(of_sounds).collect();
+        self.files
+            .retain(|(cached, _), _| files.contains(&cached.as_path()));
+        self.failures
+            .retain(|(failed, _), _| files.contains(&failed.as_path()));
+        // Those of sounds with a file too: they stand in while it is not there.
+        self.made.retain(|(known, _, _)| {
+            sounds
+                .iter()
+                .any(|sound| OwnSound::Made(sound.design) == *known)
+        });
     }
 
     /// How many decoded files are cached (one per file and sample rate).
@@ -379,7 +433,10 @@ mod tests {
     use hound::{SampleFormat, WavSpec, WavWriter};
 
     use super::*;
+    use crate::model::SoundChoice;
     use crate::model::StepChoice;
+    use syzygy_audio::builtin_sound;
+    use syzygy_engine::Instrument;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -414,38 +471,11 @@ mod tests {
     }
 
     #[test]
-    fn a_builtin_sound_is_made_once() -> TestResult {
-        let mut library = SoundLibrary::new();
+    fn a_builtin_sound_comes_from_the_bank() -> TestResult {
         let row = row_with(SoundChoice::Builtin(1))?;
-        let first = library.sound_for(&row, 48_000)?;
-        let second = library.sound_for(&row, 48_000)?;
-        assert!(Arc::ptr_eq(&first, &second));
-        assert_eq!(&*first, synthesise(Instrument::Snare, 1, 48_000).as_slice());
+        let sound = SoundLibrary::new().sound_for(&row, 48_000)?;
+        assert!(sound.is_same(&builtin_sound(Instrument::Snare, 1, 48_000)));
         Ok(())
-    }
-
-    #[test]
-    fn rate_variant_and_instrument_each_make_a_new_sound() {
-        let mut library = SoundLibrary::new();
-        let base = library.builtin(Instrument::Kick, 0, 48_000);
-        assert!(!Arc::ptr_eq(
-            &base,
-            &library.builtin(Instrument::Kick, 0, 44_100)
-        ));
-        assert!(!Arc::ptr_eq(
-            &base,
-            &library.builtin(Instrument::Kick, 1, 48_000)
-        ));
-        assert!(!Arc::ptr_eq(
-            &base,
-            &library.builtin(Instrument::Snare, 0, 48_000)
-        ));
-        // A variant that is too big shares the last one.
-        let last = library.builtin(Instrument::Kick, VARIANTS - 1, 48_000);
-        assert!(Arc::ptr_eq(
-            &last,
-            &library.builtin(Instrument::Kick, 50, 48_000)
-        ));
     }
 
     #[test]
@@ -456,21 +486,21 @@ mod tests {
         let row = row_with(SoundChoice::Custom(path.clone()))?;
         let first = library.sound_for(&row, 44_100)?;
         let second = library.sound_for(&row, 44_100)?;
-        assert!(Arc::ptr_eq(&first, &second));
+        assert!(first.is_same(&second));
         // 4 samples at 22,050 Hz become about 8 at 44,100 Hz.
-        assert!(first.len().abs_diff(8) <= 1, "{}", first.len());
+        assert!(first.frames().abs_diff(8) <= 1, "{}", first.frames());
 
         // Another rate is another sound.
         let other = library.sound_for(&row, 48_000)?;
-        assert!(!Arc::ptr_eq(&first, &other));
+        assert!(!first.is_same(&other));
 
         // A file that is picked again is read again, at every rate, in one
         // reading. It is the same, so the very same buffers stay.
         let reads = library.reads();
         library.reread(&path);
         assert_eq!(library.reads(), reads + 1);
-        assert!(Arc::ptr_eq(&first, &library.sound_for(&row, 44_100)?));
-        assert!(Arc::ptr_eq(&other, &library.sound_for(&row, 48_000)?));
+        assert!(first.is_same(&library.sound_for(&row, 44_100)?));
+        assert!(other.is_same(&library.sound_for(&row, 48_000)?));
 
         // Another take in the file, picked again: other sounds.
         write_samples(&path, &[700, -700, 700, -700])?;
@@ -640,26 +670,26 @@ mod tests {
             let old_low = library.sound_for(&row, 44_100)?;
             let old_high = library.sound_for(&row, 48_000)?;
             let unchanged = library.sound_for(&kept, 48_000)?;
-            assert!(!library.reread_changed());
+            assert!(!library.reread_changed(Lost::Drop));
             assert_eq!(library.reads(), 3);
-            assert!(Arc::ptr_eq(&old_low, &library.sound_for(&row, 44_100)?));
+            assert!(old_low.is_same(&library.sound_for(&row, 44_100)?));
 
             write_samples(&path, samples)?;
             set_changed(&path, changed)?;
             // Nothing is looked at until asked.
-            assert!(Arc::ptr_eq(&old_low, &library.sound_for(&row, 44_100)?));
+            assert!(old_low.is_same(&library.sound_for(&row, 44_100)?));
             // A rate first asked for now reads the new file, and is up to date.
             let late = library.sound_for(&row, 22_050)?;
             assert_eq!(library.reads(), 4);
 
             // One reading of the file serves both rates that are out of date.
-            assert!(library.reread_changed());
+            assert!(library.reread_changed(Lost::Drop));
             assert_eq!(library.reads(), 5);
             assert_ne!(old_low, library.sound_for(&row, 44_100)?);
             assert_ne!(old_high, library.sound_for(&row, 48_000)?);
-            assert!(Arc::ptr_eq(&late, &library.sound_for(&row, 22_050)?));
-            assert!(Arc::ptr_eq(&unchanged, &library.sound_for(&kept, 48_000)?));
-            assert!(!library.reread_changed());
+            assert!(late.is_same(&library.sound_for(&row, 22_050)?));
+            assert!(unchanged.is_same(&library.sound_for(&kept, 48_000)?));
+            assert!(!library.reread_changed(Lost::Drop));
             assert_eq!(library.reads(), 5);
         }
         Ok(())
@@ -678,7 +708,7 @@ mod tests {
 
         // Not a WAV file any more: both rates fail, from one reading.
         write_bad(&path, loaded + Duration::from_secs(60))?;
-        assert!(library.reread_changed());
+        assert!(library.reread_changed(Lost::Drop));
         assert_eq!(library.cached_files(), 0);
         let reads = library.reads();
         assert_eq!(reads, 3);
@@ -688,14 +718,14 @@ mod tests {
         }
         assert_eq!(library.reads(), reads);
         // There is nothing loaded to look at again.
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
 
         // Good again, then gone.
         write_wav(directory.path(), "hit.wav")?;
         set_changed(&path, loaded)?;
         library.sound_for(&row, 48_000)?;
         std::fs::remove_file(&path)?;
-        assert!(library.reread_changed());
+        assert!(library.reread_changed(Lost::Drop));
         let message = library.sound_for(&row, 48_000).err().ok_or("it loaded")?;
         assert!(message.starts_with("could not read hit.wav"), "{message}");
         Ok(())
@@ -711,7 +741,7 @@ mod tests {
         let row = row_with(SoundChoice::Custom(path.clone()))?;
         let mut library = SoundLibrary::new();
         let first = library.sound_for(&row, 48_000)?;
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
 
         // Another take of the same length, given the same time, is moved into place.
         let take = directory.path().join("take.wav");
@@ -719,17 +749,17 @@ mod tests {
         set_changed(&take, old)?;
         assert_eq!(look(&take).stamp, look(&path).stamp);
         std::fs::rename(&take, &path)?;
-        assert!(library.reread_changed());
+        assert!(library.reread_changed(Lost::Drop));
         assert_ne!(first, library.sound_for(&row, 48_000)?);
 
         // The same file written again, with its time set back: also noticed.
         let second = library.sound_for(&row, 48_000)?;
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         // Some systems note the time of a change only every few milliseconds.
         std::thread::sleep(Duration::from_millis(50));
         write_samples(&path, &[900, -900, 900, -900])?;
         set_changed(&path, old)?;
-        assert!(library.reread_changed());
+        assert!(library.reread_changed(Lost::Drop));
         assert_ne!(second, library.sound_for(&row, 48_000)?);
         Ok(())
     }
@@ -746,20 +776,20 @@ mod tests {
         // It is the same, so nothing changed and the very same buffer stays.
         let fresh = library.sound_for(&row, 48_000)?;
         assert_eq!(library.reads(), 1);
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         assert_eq!(library.reads(), 2);
-        assert!(Arc::ptr_eq(&fresh, &library.sound_for(&row, 48_000)?));
+        assert!(fresh.is_same(&library.sound_for(&row, 48_000)?));
         // As long as it was read that soon after it was written.
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         assert_eq!(library.reads(), 3);
 
         // Read once it has been left alone for long enough: trusted from then on.
         set_changed(&path, SystemTime::now() - UNSETTLED)?;
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         assert_eq!(library.reads(), 4);
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         assert_eq!(library.reads(), 4);
-        assert!(Arc::ptr_eq(&fresh, &library.sound_for(&row, 48_000)?));
+        assert!(fresh.is_same(&library.sound_for(&row, 48_000)?));
         Ok(())
     }
 
@@ -825,11 +855,33 @@ mod tests {
         assert_eq!(library.reads(), 1);
 
         // A check of the files does not trust it, and has it tried again.
-        assert!(library.reread_changed());
+        assert!(library.reread_changed(Lost::Drop));
         for _ in 0..3 {
             assert!(library.sound_for(&row, 48_000).is_err());
         }
         assert_eq!(library.reads(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_sound_whose_file_is_gone_can_be_kept_with_the_reason() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = write_wav(directory.path(), "hit.wav")?;
+        let row = row_with(SoundChoice::Custom(path.clone()))?;
+        let mut library = SoundLibrary::new();
+        let before = library.sound_for(&row, 48_000)?;
+        assert_eq!(library.failure_of(&row, 48_000), None);
+        std::fs::remove_file(&path)?;
+        // Nothing that is heard is different, but the file is not there.
+        assert!(!library.reread_changed(Lost::Keep));
+        assert_eq!(library.sound_for(&row, 48_000)?, before);
+        let failure = library.failure_of(&row, 48_000).ok_or("no reason")?;
+        assert!(failure.contains("hit.wav"), "{failure}");
+        let kit = row_with(SoundChoice::Builtin(0))?;
+        assert_eq!(library.failure_of(&kit, 48_000), None);
+        // For a pattern that is opened anew it is gone.
+        assert!(library.reread_changed(Lost::Drop));
+        assert!(library.sound_for(&row, 48_000).is_err());
         Ok(())
     }
 
@@ -841,15 +893,15 @@ mod tests {
         let mut library = SoundLibrary::new();
         assert!(library.sound_for(&row, 44_100).is_err());
         // Still missing: nothing is new, and nothing is read.
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         assert!(library.sound_for(&row, 44_100).is_err());
         assert_eq!(library.reads(), 1);
 
         write_wav(directory.path(), "hit.wav")?;
-        assert!(library.reread_changed());
+        assert!(library.reread_changed(Lost::Drop));
         assert!(library.sound_for(&row, 44_100).is_ok());
         // It is read again, being so new, and is the same: nothing more to tell.
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         Ok(())
     }
 
@@ -879,6 +931,73 @@ mod tests {
         // It is read and then rejected for not being a WAV file, not for its size.
         let message = library.sound_for(&row, 48_000).err().ok_or("it loaded")?;
         assert!(message.starts_with("could not use edge.wav"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn every_sound_of_an_instrument_keeps_its_buffer_while_another_plays() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = write_wav(directory.path(), "hit.wav")?;
+        let mut made = crate::fixtures::shaker()?;
+        made.sounds.add_like(0);
+        made.sounds.get_mut(1).design = syzygy_audio::Design::Drum(syzygy_audio::Drum::TOM);
+        made.sounds.add_file(path);
+        let mut row = row_with(SoundChoice::Builtin(0))?;
+        row.set_instrument(Arc::new(made));
+        let mut library = SoundLibrary::new();
+        let mut first = Vec::new();
+        for place in 0..3 {
+            row.sound = SoundChoice::Builtin(place);
+            first.push(library.sound_for(&row, 8_000)?);
+            library.retain_used(std::slice::from_ref(&row));
+        }
+        for (place, sounds) in first.iter().enumerate() {
+            row.sound = SoundChoice::Builtin(place);
+            assert!(sounds.is_same(&library.sound_for(&row, 8_000)?), "{place}");
+        }
+        assert_eq!(library.reads(), 1);
+        // The one that stands in for the file is that of its own knobs.
+        assert_eq!(Some(&library.stand_in(&row, 8_000)), first.first());
+        assert_eq!(library.failure_of(&row, 8_000), None);
+        Ok(())
+    }
+
+    #[test]
+    fn what_stands_in_for_the_file_of_a_sound_is_made_once() -> TestResult {
+        let mut made = crate::fixtures::shaker()?;
+        made.sounds.get_mut(0).file = Some(PathBuf::from("/nothing.wav"));
+        let mut row = row_with(SoundChoice::Builtin(0))?;
+        row.set_instrument(Arc::new(made));
+        let mut library = SoundLibrary::new();
+        library.stand_in(&row, 8_000);
+        library.retain_used(std::slice::from_ref(&row));
+        assert_eq!(library.made.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_made_sound_is_made_once_and_forgotten_with_its_last_track() -> Result<(), Box<dyn Error>> {
+        let mut library = SoundLibrary::new();
+        let mut row = row_with(SoundChoice::Builtin(0))?;
+        row.set_instrument(Arc::new(crate::fixtures::shaker()?));
+        let first = library.sound_for(&row, 8_000)?;
+        let again = library.sound_for(&row, 8_000)?;
+        assert_eq!(first, again);
+        assert!(Arc::ptr_eq(
+            first.of(syzygy_engine::Step::Accent),
+            again.of(syzygy_engine::Step::Accent)
+        ));
+        let other_rate = library.sound_for(&row, 16_000)?;
+        assert_ne!(first, other_rate);
+        assert_eq!(library.made.len(), 2);
+        // It stands in for a file that is not there, so it stays then.
+        row.sound = SoundChoice::Custom(PathBuf::from("/nothing.wav"));
+        assert_eq!(library.stand_in(&row, 8_000), first);
+        library.retain_used(std::slice::from_ref(&row));
+        assert_eq!(library.made.len(), 2);
+        row.set_instrument(syzygy_engine::Instrument::Kick);
+        library.retain_used(&[row]);
+        assert_eq!(library.made.len(), 0);
         Ok(())
     }
 }

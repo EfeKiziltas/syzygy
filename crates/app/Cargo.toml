@@ -28,6 +28,11 @@ proptest.workspace = true
 roxmltree.workspace = true
 tempfile.workspace = true
 
+# It changes source code, so its tests run with the others.
+[[example]]
+name = "sound_lab"
+test = true
+
 [[bench]]
 name = "frame"
 harness = false

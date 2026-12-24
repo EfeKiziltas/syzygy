@@ -1,16 +1,10 @@
 use std::fmt;
-use std::sync::Arc;
 
-use syzygy_engine::{Beats, Pattern, Tempo, Track};
+use syzygy_engine::{Beats, Pattern, StepDuration, Tempo, Track};
 use thiserror::Error;
 
+use crate::sound::SoundSet;
 use crate::strip::StripSettings;
-
-/// One sound as mono samples at the output sample rate.
-///
-/// Sounds are shared, not copied: the UI keeps one in a cache while the audio
-/// thread plays it, and cloning an `Arc` only counts a reference.
-pub type Sound = Arc<[f32]>;
 
 /// The shortest step an [`Arrangement`] accepts: 1/1024 of a beat.
 ///
@@ -53,27 +47,44 @@ pub enum ArrangementError {
     },
 }
 
-/// A [`Pattern`] together with the [`Sound`] each of its tracks plays.
+/// A [`Pattern`] together with the [`SoundSet`] each of its tracks plays.
 ///
 /// This is the unit handed to the audio thread, and handed back from it, as a
 /// whole. That way the pattern and its sounds can never get out of step.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Arrangement {
     pattern: Pattern,
     /// One per track, in track order.
-    sounds: Vec<Sound>,
-    /// The own tempo of each track that has one, in track order (missing means none).
-    own_tempo: Vec<Option<Tempo>>,
+    channels: Vec<Channel>,
     /// The master tempo the own-tempo tracks' steps were converted for.
     converted_for: Option<Tempo>,
-    /// The volume and equalizer of each track, in track order (missing means neutral).
-    strips: Vec<StripSettings>,
-    /// The name of each track, in track order (missing means its position).
-    ids: Vec<TrackId>,
+}
+
+/// All that the audio needs to know about a track beside its notes.
+#[derive(Clone, PartialEq)]
+struct Channel {
+    id: TrackId,
+    sounds: SoundSet,
+    strip: StripSettings,
+    /// The tempo of a track that does not follow the master.
+    own_tempo: Option<Tempo>,
+}
+
+impl fmt::Debug for Channel {
+    /// Prints how long the sound is instead of every sample.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Channel")
+            .field("id", &self.id)
+            .field("sound_length", &self.sounds.frames())
+            .field("strip", &self.strip)
+            .field("own_tempo", &self.own_tempo)
+            .finish()
+    }
 }
 
 impl Arrangement {
-    /// Pairs a pattern with one sound per track.
+    /// Pairs a pattern with the sounds of each track: a [`SoundSet`], or a
+    /// single [`Sound`](crate::Sound) for every strength of stroke.
     ///
     /// The sounds must already be at the sample rate they will be played at.
     ///
@@ -82,22 +93,17 @@ impl Arrangement {
     /// Returns [`ArrangementError::LengthMismatch`] when `sounds` does not
     /// have exactly one entry per track of `pattern`, and
     /// [`ArrangementError::StepTooShort`] when a step is shorter than [`MIN_STEP`].
-    pub fn new(pattern: Pattern, sounds: Vec<Sound>) -> Result<Self, ArrangementError> {
+    pub fn new<S: Into<SoundSet>>(
+        pattern: Pattern,
+        sounds: Vec<S>,
+    ) -> Result<Self, ArrangementError> {
         if pattern.tracks.len() != sounds.len() {
             return Err(ArrangementError::LengthMismatch {
                 tracks: pattern.tracks.len(),
                 sounds: sounds.len(),
             });
         }
-        check_steps(&pattern)?;
-        Ok(Self {
-            pattern,
-            sounds,
-            own_tempo: Vec::new(),
-            converted_for: None,
-            strips: Vec::new(),
-            ids: Vec::new(),
-        })
+        Self::from_tracks(pattern.tracks.into_iter().zip(sounds))
     }
 
     /// Pairs every track with its own sound.
@@ -108,19 +114,28 @@ impl Arrangement {
     /// # Errors
     ///
     /// Returns [`ArrangementError::StepTooShort`] when a step is shorter than [`MIN_STEP`].
-    pub fn from_tracks(
-        tracks: impl IntoIterator<Item = (Track, Sound)>,
+    pub fn from_tracks<S: Into<SoundSet>>(
+        tracks: impl IntoIterator<Item = (Track, S)>,
     ) -> Result<Self, ArrangementError> {
-        let (tracks, sounds) = tracks.into_iter().unzip();
+        let (tracks, channels) = tracks
+            .into_iter()
+            .zip(0..)
+            .map(|((track, sounds), position)| {
+                let channel = Channel {
+                    id: TrackId(position),
+                    sounds: sounds.into(),
+                    strip: StripSettings::NEUTRAL,
+                    own_tempo: None,
+                };
+                (track, channel)
+            })
+            .unzip();
         let pattern = Pattern { tracks };
         check_steps(&pattern)?;
         Ok(Self {
             pattern,
-            sounds,
-            own_tempo: Vec::new(),
+            channels,
             converted_for: None,
-            strips: Vec::new(),
-            ids: Vec::new(),
         })
     }
 
@@ -138,7 +153,9 @@ impl Arrangement {
     /// position when that tempo changes: only its speed changes.
     #[must_use]
     pub fn with_own_tempo_tracks(mut self, master: Tempo, own_tempo: Vec<Option<Tempo>>) -> Self {
-        self.own_tempo = own_tempo;
+        for (channel, own) in self.channels.iter_mut().zip(own_tempo) {
+            channel.own_tempo = own;
+        }
         self.converted_for = Some(master);
         self
     }
@@ -150,7 +167,9 @@ impl Arrangement {
     /// changes a strip later without a new arrangement.
     #[must_use]
     pub fn with_strips(mut self, strips: Vec<StripSettings>) -> Self {
-        self.strips = strips;
+        for (channel, strip) in self.channels.iter_mut().zip(strips) {
+            channel.strip = strip;
+        }
         self
     }
 
@@ -161,7 +180,9 @@ impl Arrangement {
     /// an entry is named by its position.
     #[must_use]
     pub fn with_track_ids(mut self, ids: Vec<TrackId>) -> Self {
-        self.ids = ids;
+        for (channel, id) in self.channels.iter_mut().zip(ids) {
+            channel.id = id;
+        }
         self
     }
 
@@ -172,39 +193,43 @@ impl Arrangement {
     }
 
     /// The sounds, one per track.
-    #[must_use]
-    pub fn sounds(&self) -> &[Sound] {
-        &self.sounds
+    pub fn sounds(&self) -> impl ExactSizeIterator<Item = &SoundSet> {
+        self.channels.iter().map(|channel| &channel.sounds)
     }
 
-    /// For a track with its own tempo, that tempo and the master tempo its
-    /// steps were converted for; `None` for a track that follows the master tempo.
+    /// For a track with its own tempo, that tempo and its step in beats of its
+    /// own (`None` if that does not fit); `None` for a track that follows the
+    /// master tempo.
     #[must_use]
-    pub(crate) fn own_tempo(&self, track: usize) -> Option<(Tempo, Tempo)> {
-        let own = self.own_tempo.get(track).copied().flatten()?;
-        Some((own, self.converted_for?))
+    pub(crate) fn own_timing(&self, track: usize) -> Option<(Tempo, Option<StepDuration>)> {
+        let own = self.channels.get(track)?.own_tempo?;
+        let step = self.pattern.tracks.get(track)?.step;
+        // Back from the master beats that the step was converted to.
+        Some((own, step.at_tempo(self.converted_for?, own)))
     }
 
     /// The name of one track: the one given with
     /// [`with_track_ids`](Self::with_track_ids), else its position.
     #[must_use]
     pub fn track_id(&self, track: usize) -> TrackId {
-        self.ids
-            .get(track)
-            .copied()
-            .unwrap_or_else(|| TrackId(u64::try_from(track).unwrap_or(u64::MAX)))
+        self.channels.get(track).map_or_else(
+            || TrackId(u64::try_from(track).unwrap_or(u64::MAX)),
+            |channel| channel.id,
+        )
     }
 
     /// The volume and equalizer of one track; neutral if there is no such track.
     #[must_use]
     pub fn strip(&self, track: usize) -> StripSettings {
-        self.strips.get(track).copied().unwrap_or_default()
+        self.channels
+            .get(track)
+            .map_or(StripSettings::NEUTRAL, |channel| channel.strip)
     }
 
-    /// The sound of one track, or `None` if there is no such track.
+    /// The sounds of one track, or `None` if there is no such track.
     #[must_use]
-    pub fn sound(&self, track: usize) -> Option<&Sound> {
-        self.sounds.get(track)
+    pub fn sound(&self, track: usize) -> Option<&SoundSet> {
+        self.channels.get(track).map(|channel| &channel.sounds)
     }
 }
 
@@ -220,33 +245,20 @@ fn check_steps(pattern: &Pattern) -> Result<(), ArrangementError> {
     }
 }
 
-impl fmt::Debug for Arrangement {
-    /// Prints how long each sound is instead of every sample.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let lengths: Vec<usize> = self.sounds.iter().map(|sound| sound.len()).collect();
-        f.debug_struct("Arrangement")
-            .field("pattern", &self.pattern)
-            .field("sound_lengths", &lengths)
-            .field("own_tempo", &self.own_tempo)
-            .field("converted_for", &self.converted_for)
-            .field("strips", &self.strips)
-            .field("ids", &self.ids)
-            .finish()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::sync::Arc;
 
     use syzygy_engine::{Instrument, StepDuration, Track};
 
     use super::*;
     use crate::eq::EqSettings;
+    use crate::sound::Sound;
 
     fn pattern(tracks: usize) -> Result<Pattern, Box<dyn Error>> {
         let track = Track {
-            instrument: Instrument::Kick,
+            part: Instrument::Kick.into(),
             cell: "X".parse()?,
             step: StepDuration::QUARTER,
         };
@@ -266,7 +278,7 @@ mod tests {
         assert_eq!(arrangement.pattern().tracks.len(), 2);
         assert_eq!(arrangement.sounds().len(), 2);
         let first = arrangement.sound(0).ok_or("no first sound")?;
-        assert!(Arc::ptr_eq(first, &shared));
+        assert!(first.is_same(&shared.into()));
         assert!(arrangement.sound(2).is_none());
         Ok(())
     }
@@ -288,7 +300,7 @@ mod tests {
     fn tracks_given_with_their_sounds_stay_paired() -> Result<(), Box<dyn Error>> {
         let kick = pattern(1)?.tracks;
         let snare = Track {
-            instrument: Instrument::Snare,
+            part: Instrument::Snare.into(),
             ..kick.first().cloned().ok_or("no track")?
         };
         let (a, b) = (sound(1.0), sound(0.5));
@@ -298,9 +310,12 @@ mod tests {
         ];
         let arrangement = Arrangement::from_tracks(tracks)?;
         assert_eq!(arrangement.pattern().tracks.get(1), Some(&snare));
-        assert!(arrangement.sound(0).is_some_and(|s| Arc::ptr_eq(s, &a)));
-        assert!(arrangement.sound(1).is_some_and(|s| Arc::ptr_eq(s, &b)));
-        assert_eq!(Arrangement::from_tracks([])?, Arrangement::default());
+        assert!(arrangement.sound(0).is_some_and(|s| s.is_same(&a.into())));
+        assert!(arrangement.sound(1).is_some_and(|s| s.is_same(&b.into())));
+        assert_eq!(
+            Arrangement::from_tracks::<Sound>([])?,
+            Arrangement::default()
+        );
         Ok(())
     }
 
@@ -346,10 +361,12 @@ mod tests {
         let (own, master) = (Tempo::new(90)?, Tempo::new(120)?);
         let arrangement = Arrangement::new(pattern(2)?, vec![sound(1.0), sound(1.0)])?
             .with_own_tempo_tracks(master, vec![None, Some(own)]);
-        assert_eq!(arrangement.own_tempo(0), None);
-        assert_eq!(arrangement.own_tempo(1), Some((own, master)));
+        assert_eq!(arrangement.own_timing(0), None);
+        // A master beat at 120 bpm is three quarters of a beat at 90 bpm.
+        let step = StepDuration::new(3, 4)?;
+        assert_eq!(arrangement.own_timing(1), Some((own, Some(step))));
         // A track past the end follows the master.
-        assert_eq!(arrangement.own_tempo(2), None);
+        assert_eq!(arrangement.own_timing(2), None);
         Ok(())
     }
 
@@ -382,6 +399,8 @@ mod tests {
         assert_eq!(named.track_id(0), TrackId(7));
         // A track without an entry keeps the name of its position.
         assert_eq!(named.track_id(1), TrackId(1));
+        // So does a track past the end.
+        assert_eq!(named.track_id(9), TrackId(9));
         assert_ne!(named, plain);
         Ok(())
     }

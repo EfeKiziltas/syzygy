@@ -27,7 +27,7 @@ fn sixteen_tracks() -> Result<Pattern, Box<dyn Error>> {
             break;
         };
         tracks.push(Track {
-            instrument: *instrument,
+            part: (*instrument).into(),
             cell: cell.parse::<Cell>()?,
             step: *step,
         });

@@ -17,7 +17,7 @@ pub enum ExportError {
     InvalidSampleRate,
     /// The MIDI writer failed.
     #[error("could not write the MIDI file: {0}")]
-    Midi(#[from] io::Error),
+    Midi(#[source] io::Error),
     /// The SVG could not be written.
     #[error("could not write the SVG file: {0}")]
     Svg(#[source] io::Error),

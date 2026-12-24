@@ -121,15 +121,15 @@ impl ChannelStrip {
     /// Changes the strip at once, with no slide: for a strip that has not sounded yet.
     pub fn snap(&mut self, settings: StripSettings) {
         self.set(settings);
+        self.equalizer.snap(settings.eq);
         self.current = self.target;
         self.refresh();
     }
 
     /// Works out again whether the strip is neutral and settled.
     fn refresh(&mut self) {
-        self.bypassed = same(self.current, 1.0)
-            && same(self.target, 1.0)
-            && self.equalizer.settings().is_flat();
+        self.bypassed =
+            same(self.current, 1.0) && same(self.target, 1.0) && self.equalizer.is_bypassed();
     }
 
     /// The settings being moved towards.
@@ -167,10 +167,10 @@ impl ChannelStrip {
                     *sample *= self.target;
                 }
             }
-            return;
-        }
-        for sample in samples.iter_mut() {
-            *sample *= self.next_gain();
+        } else {
+            for sample in samples.iter_mut() {
+                *sample *= self.next_gain();
+            }
         }
         self.refresh();
     }
@@ -315,7 +315,7 @@ mod tests {
         let input = ramp(600);
         let mut expected = input.clone();
         let mut equalizer = Equalizer::new(RATE);
-        equalizer.set(eq);
+        equalizer.snap(eq);
         equalizer.process(&mut expected);
         for sample in &mut expected {
             *sample *= 0.5;

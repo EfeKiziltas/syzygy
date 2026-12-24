@@ -9,15 +9,17 @@ use std::time::Duration;
 
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::kittest::Queryable as _;
 use syzygy::model::Model;
+use syzygy::notice::Level;
 use syzygy_audio::{EqSettings, StripSettings};
 use syzygy_engine::Tempo;
 use syzygy_export::{export_span, midi_bytes};
 
-use super::test_support::{quiet, quiet_with_host, with_quieter_ride, with_sound};
+use super::closing::{Answer, Offer};
+use super::test_support::{is_off, quiet, quiet_with_host, with_quieter_ride, with_sound};
 use super::ui_tests::{row, window};
-use super::{DrumApp, MenuAction};
+use super::{DrumApp, MenuAction, Window};
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
 use crate::fixtures::{four_tracks, row as model_row, row_mut};
 
@@ -29,11 +31,6 @@ fn with_menu(app: DrumApp) -> (Harness<'static, DrumApp>, Sender<MenuAction>) {
     let mut harness = window(app.with_menu_events(receiver), 1000.0, egui::Theme::Dark);
     harness.run();
     (harness, sender)
-}
-
-/// Whether the button called `label` is switched off.
-fn is_off(harness: &Harness<'static, DrumApp>, label: &str) -> bool {
-    harness.get_by_label(label).accesskit_node().is_disabled()
 }
 
 fn notation(harness: &Harness<'static, DrumApp>) -> Result<String, &'static str> {
@@ -587,7 +584,7 @@ fn a_midi_export_of_a_pattern_where_nothing_is_heard_says_so() -> TestResult {
         std::time::Instant::now(),
     );
     let status = app.shown().ok_or("no status")?;
-    assert!(status.is_error);
+    assert_eq!(status.level, Level::Error);
     assert!(
         status.text.contains("every track is muted"),
         "{}",
@@ -637,7 +634,7 @@ fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult 
     app.perform(MenuAction::ExportWav, &ctx, std::time::Instant::now());
     fake::run_jobs(&host);
     app.collect_export();
-    assert_eq!(app.shown().map(|status| status.is_error), Some(true));
+    assert_eq!(app.shown().map(|status| status.level), Some(Level::Error));
     // A folder where the file should go: the move fails after the whole file was written.
     let folder = directory.path().join("groove.mid");
     std::fs::create_dir(&folder)?;
@@ -645,7 +642,7 @@ fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult 
     app.perform(MenuAction::ExportMidi, &ctx, std::time::Instant::now());
     fake::run_jobs(&host);
     app.collect_export();
-    assert_eq!(app.shown().map(|status| status.is_error), Some(true));
+    assert_eq!(app.shown().map(|status| status.level), Some(Level::Error));
     assert!(folder.is_dir());
     let mut names = Vec::new();
     for entry in std::fs::read_dir(directory.path())? {
@@ -658,10 +655,10 @@ fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult 
 // ---------------------------------------------------------------------------
 // Session resume and system recovery
 
-/// An app whose host keeps its recovery copy at `path`.
+/// An app that keeps its own files, the recovery copy at `path` among them.
 fn with_recovery(path: &Path) -> (DrumApp, SharedHost) {
     let host = fake::host([]);
-    host.borrow_mut().recovery = Some(path.to_owned());
+    host.borrow_mut().data_folder = path.parent().map(Path::to_owned);
     let mut app = DrumApp::new(Box::new(FakeHost(Rc::clone(&host))));
     app.audio.dismiss_error();
     (app, host)
@@ -696,7 +693,7 @@ fn session_save_reopens_the_file_and_another_save_updates_it() -> TestResult {
     first.model.move_row(0, 3);
     first.ask_first(super::Then::Quit, &ctx);
     host.borrow_mut().answers.push_back(file.clone());
-    first.answer(super::Answer::Save, &ctx);
+    first.answer(Answer::Save, &ctx);
     assert_eq!(first.window, super::Window::Closing);
     first.on_exit();
 
@@ -740,7 +737,7 @@ fn session_discard_reopens_the_draft_and_never_targets_the_old_file() -> TestRes
     first.model.set_notation(2, "");
     first.model.move_row(0, 1);
     first.ask_first(super::Then::Quit, &ctx);
-    first.answer(super::Answer::Discard, &ctx);
+    first.answer(Answer::Discard, &ctx);
     first.on_exit();
     assert!(!recovery.exists());
 
@@ -757,7 +754,7 @@ fn session_discard_reopens_the_draft_and_never_targets_the_old_file() -> TestRes
     next.model.set_notation(2, "X..");
     next.ask_first(super::Then::Quit, &ctx);
     host.borrow_mut().answers.push_back(other.clone());
-    next.answer(super::Answer::Save, &ctx);
+    next.answer(Answer::Save, &ctx);
     next.on_exit();
     let (again, _) = with_recovery(&recovery);
     assert_eq!(again.model, next.model);
@@ -798,7 +795,7 @@ fn session_quit_shows_what_discard_keeps_and_cancel_leaves_the_window_open() -> 
 
     let output = fake::output();
     let host = fake::host([Ok(Rc::clone(&output))]);
-    host.borrow_mut().recovery = Some(recovery);
+    host.borrow_mut().data_folder = recovery.parent().map(Path::to_owned);
     let app = DrumApp::new(Box::new(FakeHost(host)));
     let mut next = window(app, 1000.0, egui::Theme::Dark);
     next.run();
@@ -828,12 +825,12 @@ fn session_invalid_save_then_discard_keeps_the_two_versions_separate() -> TestRe
     first.model.set_notation(0, "Xx?");
     first.ask_first(super::Then::Quit, &ctx);
     host.borrow_mut().answers.push_back(file.clone());
-    first.answer(super::Answer::Save, &ctx);
+    first.answer(Answer::Save, &ctx);
     assert_eq!(first.window, super::Window::Open);
     assert!(first.is_edited());
     assert_eq!(model_row(&crate::storage::load(&file)?, 0)?.notation, "Xxx");
     first.ask_first(super::Then::Quit, &ctx);
-    first.answer(super::Answer::Discard, &ctx);
+    first.answer(Answer::Discard, &ctx);
     first.on_exit();
 
     let (next, _) = with_recovery(&recovery);
@@ -955,7 +952,7 @@ fn session_destination_keeps_a_pattern_opened_through_a_link_on_discard() -> Tes
     app.model.bpm = Tempo::clamped(70);
     let ctx = egui::Context::default();
     app.ask_first(super::Then::Quit, &ctx);
-    app.answer(super::Answer::Discard, &ctx);
+    app.answer(Answer::Discard, &ctx);
     assert_eq!(app.window, super::Window::Closing);
     app.on_exit();
 
@@ -1041,7 +1038,7 @@ fn session_only_asks_again_on_quit_after_the_resumed_draft_changes() -> TestResu
     first.model.bpm = Tempo::clamped(61);
     first.model.set_notation(0, "Xx?");
     first.ask_first(super::Then::Quit, &ctx);
-    first.answer(super::Answer::Discard, &ctx);
+    first.answer(Answer::Discard, &ctx);
     first.on_exit();
 
     for _ in 0..3 {
@@ -1058,12 +1055,12 @@ fn session_only_asks_again_on_quit_after_the_resumed_draft_changes() -> TestResu
     let (mut next, _) = with_recovery(&recovery);
     next.ask_first(super::Then::Open, &ctx);
     assert_eq!(next.pending_action(), Some(super::Then::Open));
-    next.answer(super::Answer::Cancel, &ctx);
+    next.answer(Answer::Cancel, &ctx);
     next.model.set_notation(0, "Xx??");
     assert_eq!(next.model.as_saved(), first.model.as_saved());
     next.ask_first(super::Then::Quit, &ctx);
     assert_eq!(next.pending_action(), Some(super::Then::Quit));
-    next.answer(super::Answer::Cancel, &ctx);
+    next.answer(Answer::Cancel, &ctx);
     next.model.set_notation(0, "Xx?");
     next.ask_first(super::Then::Quit, &ctx);
     assert!(next.confirm.is_none());
@@ -1081,7 +1078,7 @@ fn session_unchanged_draft_needs_a_file_but_no_second_recovery_copy() -> TestRes
     let original = first.model.clone();
     first.model.set_notation(0, "Xx?");
     first.ask_first(super::Then::Quit, &ctx);
-    first.answer(super::Answer::Discard, &ctx);
+    first.answer(Answer::Discard, &ctx);
     first.on_exit();
 
     // A system quit bypasses the question. A recovery copy here would
@@ -1121,7 +1118,7 @@ fn session_after_system_quit_returns_to_the_last_file_if_recovery_is_declined() 
 
     let (mut next, _) = with_recovery(&recovery);
     assert_eq!(next.recovered.as_ref(), Some(&interrupted.model));
-    next.settle_offer(super::Offer::Discard);
+    next.settle_offer(Offer::Discard);
     assert_eq!(next.save_point.path(), Some(file.as_path()));
     assert_eq!(next.model, saved);
     assert!(!next.is_edited());
@@ -1155,7 +1152,7 @@ fn session_warns_when_a_corrupt_or_newer_copy_blocks_resume() -> TestResult {
             let (mut app, _) = with_recovery(&recovery);
             assert_eq!(app.model, Model::default());
             let warning = app.shown().ok_or("no warning about the blocked session")?;
-            assert!(warning.is_error && warning.text.contains("last-session.json"));
+            assert!(warning.level == Level::Error && warning.text.contains("last-session.json"));
             app.model.bpm = Tempo::clamped(bpm);
             assert!(app.save_to(&file));
             app.on_exit();
@@ -1184,7 +1181,7 @@ fn session_and_a_pending_recovery_survive_quitting_at_the_offer() -> TestResult 
     let (mut draft, _) = with_recovery(&recovery);
     draft.model.bpm = Tempo::clamped(60);
     draft.ask_first(super::Then::Quit, &ctx);
-    draft.answer(super::Answer::Discard, &ctx);
+    draft.answer(Answer::Discard, &ctx);
     draft.on_exit();
 
     let (mut interrupted, _) = with_recovery(&recovery);
@@ -1198,7 +1195,7 @@ fn session_and_a_pending_recovery_survive_quitting_at_the_offer() -> TestResult 
 
     let (mut next, _) = with_recovery(&recovery);
     assert_eq!(next.recovered.as_ref(), Some(&interrupted.model));
-    next.settle_offer(super::Offer::Discard);
+    next.settle_offer(Offer::Discard);
     assert!(!recovery.exists());
     assert_eq!(next.model, draft.model);
     assert!(next.is_edited());
@@ -1239,7 +1236,7 @@ fn text_that_no_copy_can_hold_is_no_reason_for_a_copy() -> TestResult {
 
     // A pattern that was brought back is in no file, so it is kept again.
     app.recovered = Some(Model::default());
-    app.settle_offer(super::Offer::Restore);
+    app.settle_offer(Offer::Restore);
     app.on_exit();
     assert!(path.exists());
     Ok(())
@@ -1285,8 +1282,14 @@ fn the_next_launch_offers_the_copy_and_restoring_it_brings_the_pattern_back() ->
     assert!(harness.state().is_edited());
     assert_eq!(harness.state().window_title(), "Untitled (edited) — Syzygy");
     assert!(is_off(&harness, "Undo"));
-    assert!(!path.exists());
     harness.get_by_label("Restored the pattern that was not saved");
+    // The copy is the only one until the pattern is somewhere else.
+    assert!(path.exists());
+    let app = harness.state_mut();
+    assert!(!app.save_to(&directory.path().join("no folder/groove.json")));
+    assert!(path.exists());
+    assert!(app.save_to(&directory.path().join("groove.json")));
+    assert!(!path.exists());
     Ok(())
 }
 
@@ -1297,7 +1300,7 @@ fn an_answer_about_a_copy_that_has_no_place_any_more_still_settles_it() {
     let mut lost = before.clone();
     lost.cycle_step(0, 0);
     app.recovered = Some(lost);
-    app.settle_offer(super::Offer::Discard);
+    app.settle_offer(Offer::Discard);
     assert_eq!(app.recovered, None);
     assert_eq!(app.model, before);
 }
@@ -1366,9 +1369,9 @@ fn a_copy_from_a_newer_version_survives_the_copy_of_this_session() -> TestResult
 /// A recovery copy from a newer version.
 const NEWER: &str = r#"{"version":99,"tracks":[]}"#;
 
-/// Puts a [`NEWER`] copy at `path` that cannot be moved aside: a folder is in the way.
+/// Puts a [`NEWER`] copy at `path` that cannot be moved aside: no name is free for it.
 fn block(path: &Path) -> TestResult {
-    std::fs::create_dir(crate::recovery::kept_path(path))?;
+    crate::recovery::take_all_names(path)?;
     std::fs::write(path, NEWER)?;
     Ok(())
 }
@@ -1376,7 +1379,7 @@ fn block(path: &Path) -> TestResult {
 #[test]
 fn a_copy_that_cannot_be_moved_aside_is_never_overwritten() -> TestResult {
     use eframe::App as _;
-    for offer in [super::Offer::Restore, super::Offer::Discard] {
+    for offer in [Offer::Restore, Offer::Discard] {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("recovery.json");
         let own = directory.path().join("recovery-session.json");
@@ -1391,7 +1394,7 @@ fn a_copy_that_cannot_be_moved_aside_is_never_overwritten() -> TestResult {
                  this session keeps its own copy as recovery-session.json"
             )
         );
-        assert_eq!(app.shown().map(|status| status.is_error), Some(true));
+        assert_eq!(app.shown().map(|status| status.level), Some(Level::Error));
         app.model.cycle_step(0, 0);
         app.on_exit();
         assert_eq!(std::fs::read_to_string(&path)?, NEWER);
@@ -1405,7 +1408,7 @@ fn a_copy_that_cannot_be_moved_aside_is_never_overwritten() -> TestResult {
         let (mut app, _host) = with_recovery(&path);
         assert_eq!(app.recovered, Some(lost));
         app.settle_offer(offer);
-        assert!(!own.exists());
+        assert_eq!(own.exists(), offer == Offer::Restore);
         assert_eq!(std::fs::read_to_string(&path)?, NEWER);
         // A later copy of this session goes to its own file too.
         app.model.cycle_step(0, 0);
@@ -1452,7 +1455,7 @@ fn a_tempo_of_the_restored_pattern_reaches_the_audio() -> TestResult {
     crate::recovery::write(&path, &lost)?;
     let output = fake::output();
     let host = fake::host([Ok(Rc::clone(&output))]);
-    host.borrow_mut().recovery = Some(path);
+    host.borrow_mut().data_folder = path.parent().map(Path::to_owned);
     let mut harness = window(
         DrumApp::new(Box::new(FakeHost(Rc::clone(&host)))),
         1000.0,
@@ -1464,5 +1467,23 @@ fn a_tempo_of_the_restored_pattern_reaches_the_audio() -> TestResult {
     harness.get_by_label("Restore it").click();
     harness.run();
     assert!(output.borrow().calls.contains(&Call::Tempo(133)));
+    Ok(())
+}
+
+#[test]
+fn a_restored_pattern_that_is_discarded_lives_on_in_the_session() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("recovery.json");
+    let mut lost = four_tracks();
+    lost.set_notation(0, "Xx.x");
+    crate::recovery::write(&path, &lost)?;
+    let (mut app, _host) = with_recovery(&path);
+    app.settle_offer(Offer::Restore);
+    app.window = Window::Closing;
+    app.on_exit();
+    assert!(!path.exists());
+    let (app, _host) = with_recovery(&path);
+    assert_eq!((app.recovered, app.model), (None, lost));
     Ok(())
 }

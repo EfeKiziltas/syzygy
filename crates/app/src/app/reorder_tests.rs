@@ -7,15 +7,17 @@ use std::time::Duration;
 
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::kittest::Queryable as _;
 use syzygy::model::{Model, RowId, SoundChoice};
 use syzygy_audio::{Arrangement, TrackId};
 use syzygy_engine::{Instrument, Pattern, Tempo};
 use syzygy_export::{export_span, midi_bytes};
 
-use super::test_support::{quiet, quiet_for, quiet_with_host, with_sound, with_sound_for};
+use super::playback::OrderChange;
+use super::redraw::{FRAME_INTERVAL, MAX_WAIT};
+use super::test_support::{is_off, quiet, quiet_for, quiet_with_host, with_sound, with_sound_for};
 use super::ui_tests::{repaint_delay, row, tall, texts, window};
-use super::{Alignment, DrumApp, FRAME_INTERVAL, Layout, MAX_WAIT, MenuAction, OrderChange};
+use super::{Alignment, DrumApp, Layout, MenuAction};
 use crate::fake::{self, Call, Queue, SharedHost, SharedOutput};
 use crate::fixtures::{four_tracks, twins};
 
@@ -88,11 +90,6 @@ fn plays(output: &SharedOutput) -> usize {
         .count()
 }
 
-/// Whether the button called `label` is switched off.
-fn is_off(harness: &Harness<'static, DrumApp>, label: &str) -> bool {
-    harness.get_by_label(label).accesskit_node().is_disabled()
-}
-
 #[test]
 fn the_handles_are_named_by_track_number() {
     let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
@@ -108,8 +105,8 @@ fn a_move_is_one_step_that_undo_and_redo_take_back_and_forth() -> TestResult {
     let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
     harness.run();
     let before = ids(&harness);
-    let first = row(&harness, 0)?.instrument;
-    let second = row(&harness, 1)?.instrument;
+    let first = row(&harness, 0)?.instrument.clone();
+    let second = row(&harness, 1)?.instrument.clone();
     assert_ne!(first, second);
     assert!(is_off(&harness, "Undo"));
     press_on_handle(&mut harness, 1, egui::Key::ArrowDown);

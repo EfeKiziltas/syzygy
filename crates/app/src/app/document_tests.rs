@@ -1,0 +1,536 @@
+//! Tests of opening and saving patterns, and of the window title.
+
+use std::error::Error;
+use std::rc::Rc;
+use std::time::Instant;
+
+use eframe::egui;
+use egui_kittest::kittest::Queryable as _;
+
+use super::DrumApp;
+use super::closing::{Offer, Then};
+use super::exports::EXPORT_SAMPLE_RATE;
+use super::playback::Which;
+use super::test_support::{
+    age, answer, calls, fresh_sound, harness, harness_for, quiet, quiet_with_host, replace_wav,
+    silent, status_text, tempo, window_commands, with_menu, with_sound, write_wav,
+};
+use crate::fake::{self, Call, Queue};
+use crate::fixtures::row;
+use crate::host::FileRequest;
+use crate::menu::MenuAction;
+use crate::storage;
+use syzygy::model::SoundChoice;
+use syzygy::notice::Level;
+
+#[test]
+fn the_file_buttons_exist() {
+    let harness = harness();
+    harness.get_by_label("Open…");
+    harness.get_by_label("Save as…");
+    harness.get_by_label("Export MIDI…");
+    harness.get_by_label("Export WAV…");
+}
+
+#[test]
+fn save_then_open_restores_the_model() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("pattern.json");
+    let mut saver = quiet();
+    saver.model.cycle_step(0, 1);
+    saver.model.set_own_bpm(1, Some(tempo(133)));
+    saver.model.bpm = tempo(87);
+    saver.save_to(&path);
+    assert_eq!(status_text(&saver)?, "Saved pattern.json");
+
+    let (mut opener, output, _host) = with_sound();
+    opener.send_changes();
+    output.borrow_mut().calls.clear();
+    opener.open_from(&path);
+    assert_eq!(opener.model, saver.model);
+    opener.send_changes();
+    // Everything is sent again, the master too, although it did not change.
+    assert!(matches!(
+        calls(&output).as_slice(),
+        [Call::Arrangement(_), Call::Tempo(87), Call::Master(_)]
+    ));
+    // So is a pattern that equals the one already playing.
+    output.borrow_mut().calls.clear();
+    opener.open_from(&path);
+    opener.send_changes();
+    assert_eq!(calls(&output).len(), 3);
+    assert_eq!(status_text(&opener)?, "Opened pattern.json");
+    assert_eq!(opener.shown().map(|s| s.level), Some(Level::Info));
+    Ok(())
+}
+
+#[test]
+fn opening_a_missing_file_keeps_the_model() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (mut app, output, _host) = with_sound();
+    app.send_changes();
+    output.borrow_mut().calls.clear();
+    let before = app.model.clone();
+    app.open_from(&directory.path().join("missing.json"));
+    assert_eq!(app.model, before);
+    app.send_changes();
+    assert_eq!(calls(&output), Vec::new());
+    assert!(status_text(&app)?.starts_with("Could not open missing.json"));
+    assert_eq!(app.shown().map(|s| s.level), Some(Level::Error));
+    Ok(())
+}
+
+#[test]
+fn opening_a_pattern_reads_a_replaced_sound_file_again() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let replaced = write_wav(directory.path(), "hit.wav")?;
+    let kept = write_wav(directory.path(), "kept.wav")?;
+    age(&kept)?;
+    let pattern = directory.path().join("pattern.json");
+    let mut app = quiet();
+    app.set_custom_sound(0, replaced.clone());
+    app.set_custom_sound(1, kept);
+    assert!(app.save_to(&pattern));
+    let (old, _) = app.resolve_arrangement(44_100, Which::EveryTrack);
+    let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+
+    replace_wav(&replaced)?;
+    app.open_from(&pattern);
+    for rate in [44_100, EXPORT_SAMPLE_RATE] {
+        let (new, problems) = app.resolve_arrangement(rate, Which::EveryTrack);
+        assert_eq!(problems, Vec::new());
+        assert_eq!(new.sound(0), Some(&fresh_sound(&replaced, rate)?));
+    }
+    // The file that did not change was not read again.
+    let (new, _) = app.resolve_arrangement(44_100, Which::EveryTrack);
+    let (before, after) = (old.sound(1), new.sound(1));
+    assert!(before.zip(after).is_some_and(|(a, b)| a.is_same(b)));
+    Ok(())
+}
+
+#[test]
+fn a_stop_asked_for_before_a_file_dialog_is_sent_before_it_opens() -> Result<(), Box<dyn Error>> {
+    let (mut harness, menu, output, host) = with_menu();
+    host.borrow_mut().watched = Some(Rc::clone(&output));
+    output.borrow_mut().playing = true;
+    harness.step();
+    output.borrow_mut().calls.clear();
+
+    // Both in one frame, Stop first.
+    menu.send(MenuAction::TogglePlay)?;
+    menu.send(MenuAction::SaveAs)?;
+    harness.step();
+    assert_eq!(host.borrow().asked.len(), 1);
+    assert_eq!(host.borrow().heard_when_asked, vec![vec![Call::Stop]]);
+    Ok(())
+}
+
+#[test]
+fn a_stop_that_is_tried_again_does_not_wait_for_a_file_dialog() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let sound = write_wav(directory.path(), "hit.wav")?;
+    let exported = directory.path().join("loop.wav");
+    let (mut harness, menu, output, host) = with_menu();
+    harness.state_mut().set_custom_sound(0, sound.clone());
+    harness.step();
+
+    // Stop is asked for while playing, and the audio thread does not take it.
+    output.borrow_mut().playing = true;
+    output.borrow_mut().queue = Queue::Full(1);
+    menu.send(MenuAction::TogglePlay)?;
+    harness.step();
+    assert!(harness.state().audio.retry_wait(Instant::now()).is_some());
+    output.borrow_mut().calls.clear();
+
+    // The next frame opens a file dialog, and what follows from it is
+    // sent to the audio thread: Stop went before.
+    replace_wav(&sound)?;
+    host.borrow_mut().answers.push_back(exported);
+    menu.send(MenuAction::ExportWav)?;
+    harness.step();
+    let sent = calls(&output);
+    assert_eq!(sent.first(), Some(&Call::Stop), "{sent:?}");
+    assert!(sent.iter().any(|call| call.arrangement().is_some()));
+    Ok(())
+}
+
+#[test]
+fn a_menu_choice_saves_to_the_chosen_file() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (mut harness, menu, _output, host) = with_menu();
+    let path = directory.path().join("from-menu.json");
+    answer(&host, path.clone());
+    menu.send(MenuAction::SaveAs)?;
+    harness.step();
+    assert!(path.exists());
+    Ok(())
+}
+
+#[test]
+fn a_save_with_invalid_notation_says_what_it_left_out_and_the_pattern_stays_edited()
+-> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("p.json");
+    let (mut app, host) = quiet_with_host();
+    let ctx = egui::Context::default();
+    answer(&host, path.clone());
+    assert!(app.save_as(&ctx));
+    let status = |app: &DrumApp| app.shown().map(|s| (s.text.clone(), s.level));
+    assert_eq!(status(&app), Some(("Saved p.json".to_owned(), Level::Info)));
+    assert!(!app.is_edited());
+
+    // Typing something that is not notation into track 2.
+    app.model.set_notation(1, "X..q");
+    assert!(app.is_edited());
+    assert!(app.save(&ctx));
+    assert_eq!(
+        status(&app),
+        Some((
+            "Saved p.json, without the invalid text in track 2".to_owned(),
+            Level::Warning
+        ))
+    );
+    // The save kept the last valid cell, so the text in the field is still unsaved.
+    assert!(app.is_edited());
+    assert_eq!(app.window_title(), "p.json (edited) — Syzygy");
+    // Asking to open another pattern or to quit asks about it first.
+    app.ask_first(Then::Open, &ctx);
+    assert_eq!(app.pending_action(), Some(Then::Open));
+    app.confirm = None;
+    app.ask_first(Then::Quit, &ctx);
+    assert_eq!(app.pending_action(), Some(Then::Quit));
+    app.confirm = None;
+
+    // Two and three tracks are named in words.
+    app.model.set_notation(0, "?");
+    assert!(app.save(&ctx));
+    assert_eq!(
+        status(&app).map(|s| s.0),
+        Some("Saved p.json, without the invalid text in tracks 1 and 2".to_owned())
+    );
+    app.model.set_notation(3, "!");
+    assert!(app.save(&ctx));
+    assert_eq!(
+        status(&app).map(|s| s.0),
+        Some("Saved p.json, without the invalid text in tracks 1, 2 and 4".to_owned())
+    );
+
+    // Writing valid notation again ends it: the next save is plain, and the pattern is clean.
+    for track in [0, 1, 3] {
+        app.model.set_notation(track, "X...");
+    }
+    assert!(app.is_edited());
+    assert!(app.save(&ctx));
+    assert_eq!(status(&app), Some(("Saved p.json".to_owned(), Level::Info)));
+    assert!(!app.is_edited());
+    assert_eq!(app.window_title(), "p.json — Syzygy");
+    Ok(())
+}
+
+#[test]
+fn the_file_buttons_ask_for_the_right_file() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (app, _output, host) = with_sound();
+    let mut harness = harness_for(app);
+    harness.run();
+
+    let saved = harness.state().model.clone();
+    let save = directory.path().join("kept.json");
+    answer(&host, save.clone());
+    harness.get_by_label("Save as…").click();
+    harness.run();
+    assert!(save.exists());
+    harness.get_by_label("Saved kept.json");
+
+    // Changing the model and opening the saved file brings the old one
+    // back, once the unsaved change has been given up.
+    harness.state_mut().model.cycle_step(0, 1);
+    answer(&host, save);
+    harness.get_by_label("Open…").click();
+    harness.run();
+    harness.get_by_label("Discard changes").click();
+    harness.run();
+    assert_eq!(harness.state().model, saved);
+    harness.get_by_label("Opened kept.json");
+
+    let midi = directory.path().join("beat.mid");
+    answer(&host, midi.clone());
+    harness.get_by_label("Export MIDI…").click();
+    harness.run();
+    fake::run_jobs(&host);
+    harness.run();
+    assert!(std::fs::read(&midi)?.starts_with(b"MThd"));
+
+    let wav = directory.path().join("beat.wav");
+    answer(&host, wav.clone());
+    harness.get_by_label("Export WAV…").click();
+    harness.run();
+    fake::run_jobs(&host);
+    harness.run();
+    assert!(std::fs::read(&wav)?.starts_with(b"RIFF"));
+
+    let svg = directory.path().join("beat.svg");
+    answer(&host, svg.clone());
+    harness.get_by_label("Export overview…").click();
+    harness.run();
+    fake::run_jobs(&host);
+    harness.run();
+    assert!(std::fs::read_to_string(&svg)?.starts_with("<?xml"));
+    harness.get_by_label("Exported beat.svg");
+
+    assert_eq!(
+        host.borrow().asked,
+        vec![
+            FileRequest::SavePattern,
+            FileRequest::OpenPattern,
+            FileRequest::ExportMidi,
+            FileRequest::ExportWav,
+            FileRequest::ExportOverview
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_dialog_changes_nothing() {
+    let (app, output, host) = with_sound();
+    let mut harness = harness_for(app);
+    harness.run();
+    output.borrow_mut().calls.clear();
+    for button in ["Open…", "Save as…", "Export MIDI…", "Export WAV…"] {
+        harness.get_by_label(button).click();
+        harness.run();
+    }
+    assert_eq!(host.borrow().asked.len(), 4);
+    assert!(harness.state().shown().is_none());
+    assert_eq!(calls(&output).len(), 0);
+}
+
+#[test]
+fn choosing_load_wav_asks_for_a_file_and_uses_it() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let sound = write_wav(directory.path(), "mine.wav")?;
+    let (app, output, host) = with_sound();
+    let mut harness = harness_for(app);
+    harness.run();
+    output.borrow_mut().calls.clear();
+
+    // Cancelled first: nothing changes.
+    let original = row(&harness.state().model, 1)?.sound.clone();
+    harness.get_by_label("Track 2 sound").click();
+    harness.run();
+    harness.get_by_label("Load WAV…").click();
+    harness.run();
+    assert_eq!(calls(&output).len(), 0);
+    assert_eq!(row(&harness.state().model, 1)?.sound, original);
+
+    // Then a file: the track plays it, and the new sounds are sent.
+    answer(&host, sound.clone());
+    harness.get_by_label("Track 2 sound").click();
+    harness.run();
+    harness.get_by_label("Load WAV…").click();
+    harness.run();
+    harness.run();
+    assert_eq!(
+        row(&harness.state().model, 1)?.sound,
+        SoundChoice::Custom(sound)
+    );
+    let sent = calls(&output);
+    assert_eq!(sent.len(), 1);
+    harness.get_by_label("Track 2 sound");
+    assert_eq!(host.borrow().asked, vec![FileRequest::LoadSound; 2]);
+    Ok(())
+}
+
+#[test]
+fn dialogs_propose_the_name_and_folder_of_the_open_file() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("seven.json");
+    let (mut app, host) = quiet_with_host();
+    let ctx = egui::Context::default();
+    app.perform(MenuAction::SaveAs, &ctx, Instant::now());
+    assert!(app.save_to(&path));
+    app.perform(MenuAction::ExportMidi, &ctx, Instant::now());
+    app.run_sound_dialog(0);
+    let proposed: Vec<_> = host
+        .borrow()
+        .suggested
+        .iter()
+        .map(|proposed| (proposed.name.clone(), proposed.folder.clone()))
+        .collect();
+    let folder = Some(directory.path().to_owned());
+    assert_eq!(
+        proposed,
+        [
+            (Some("pattern.json".to_owned()), None),
+            (Some("seven.mid".to_owned()), folder.clone()),
+            (None, folder),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn saving_to_an_unwritable_place_is_an_error() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let mut app = silent();
+    // A directory cannot be written as a file.
+    assert!(!app.save_to(directory.path()));
+    assert!(status_text(&app)?.starts_with("Could not save"));
+    assert_eq!(app.shown().map(|s| s.level), Some(Level::Error));
+    assert!(app.save_point.path().is_none());
+    Ok(())
+}
+
+// ---- unsaved changes -----------------------------------------------------
+
+/// The file holds the last valid cell, so typing exactly that again leaves
+/// nothing to save.
+#[test]
+fn correcting_invalid_text_to_what_was_saved_leaves_nothing_to_save() -> Result<(), Box<dyn Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let mut app = quiet();
+    let cell = app.model.rows.first().ok_or("no row")?.cell.to_string();
+    app.model.set_notation(0, "Xq");
+    assert!(app.save_to(&directory.path().join("p.json")));
+    assert!(app.is_edited());
+    app.model.set_notation(0, &cell);
+    assert!(!app.is_edited());
+    Ok(())
+}
+
+/// The recovered pattern is in no file, even when it says the same as the
+/// pattern a new window starts with.
+#[test]
+fn a_restored_pattern_like_the_starting_one_is_still_edited() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let mut app = quiet();
+    app.recovered = Some(app.model.clone());
+    app.settle_offer(Offer::Restore);
+    assert!(app.is_edited());
+    assert_eq!(app.window_title(), "Untitled (edited) — Syzygy");
+    assert!(app.save_to(&directory.path().join("p.json")));
+    assert!(!app.is_edited());
+    Ok(())
+}
+
+#[test]
+fn a_pattern_is_edited_once_it_differs_from_the_saved_one() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("kept.json");
+    let (mut app, host) = quiet_with_host();
+    assert!(!app.is_edited());
+    assert_eq!(app.window_title(), "Untitled — Syzygy");
+
+    app.model.cycle_step(0, 1);
+    assert!(app.is_edited());
+    assert_eq!(app.window_title(), "Untitled (edited) — Syzygy");
+
+    // Changing it back is not an edit any more.
+    app.model.cycle_step(0, 1);
+    app.model.cycle_step(0, 1);
+    app.model.cycle_step(0, 1);
+    assert!(!app.is_edited());
+
+    app.model.cycle_step(0, 1);
+    answer(&host, path.clone());
+    assert!(app.save_as(&egui::Context::default()));
+    assert!(!app.is_edited());
+    assert_eq!(app.window_title(), "kept.json — Syzygy");
+    Ok(())
+}
+
+#[test]
+fn the_title_is_sent_when_it_changes_and_only_then() {
+    // The first frame sends it; an unchanged title is not sent again.
+    let mut harness = harness();
+    harness.step();
+    assert_eq!(harness.state().title, "Untitled — Syzygy");
+    assert_eq!(window_commands(&harness), []);
+    harness.state_mut().model.cycle_step(0, 1);
+    harness.step();
+    assert!(
+        window_commands(&harness).contains(&egui::ViewportCommand::Title(
+            "Untitled (edited) — Syzygy".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn save_writes_to_the_current_file_and_asks_only_when_there_is_none() -> Result<(), Box<dyn Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("kept.json");
+    let (app, _output, host) = with_sound();
+    let mut harness = harness_for(app);
+    harness.run();
+
+    // No file yet: Save asks where, like Save as.
+    answer(&host, path.clone());
+    harness.get_by_label("Save").click();
+    harness.run();
+    assert_eq!(host.borrow().asked, vec![FileRequest::SavePattern]);
+    harness.get_by_label("Saved kept.json");
+
+    // Now it knows: no question, and the new text is in the file.
+    harness.state_mut().model.cycle_step(0, 1);
+    assert!(harness.state().is_edited());
+    harness.get_by_label("Save").click();
+    harness.run();
+    assert_eq!(host.borrow().asked, vec![FileRequest::SavePattern]);
+    assert_eq!(storage::load(&path)?, harness.state().model);
+    assert!(!harness.state().is_edited());
+
+    // Save as asks again, and moves the current file.
+    let other = directory.path().join("other.json");
+    answer(&host, other.clone());
+    harness.get_by_label("Save as…").click();
+    harness.run();
+    assert_eq!(harness.state().save_point.path(), Some(other.as_path()));
+    Ok(())
+}
+
+#[test]
+fn cancelling_save_as_or_failing_to_save_keeps_the_edit() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (mut app, host) = quiet_with_host();
+    let ctx = egui::Context::default();
+    app.model.cycle_step(0, 1);
+    assert!(!app.save(&ctx));
+    assert!(app.is_edited());
+    // A folder cannot be written as a file.
+    answer(&host, directory.path().to_owned());
+    assert!(!app.save(&ctx));
+    assert!(app.is_edited());
+    assert!(app.save_point.path().is_none());
+    Ok(())
+}
+
+#[test]
+fn a_file_that_something_else_changed_is_not_overwritten_by_save() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("groove.json");
+    let ctx = egui::Context::default();
+    let mut app = quiet();
+    assert!(app.save_to(&path));
+    app.model.cycle_step(0, 0);
+    assert!(app.save(&ctx));
+
+    let other = std::fs::read_to_string(&path)?.replace("\"bpm\": ", "\"bpm\": 1");
+    std::fs::write(&path, &other)?;
+    app.model.cycle_step(0, 1);
+    assert!(!app.save(&ctx));
+    assert!(status_text(&app)?.starts_with("Did not save groove.json: it was changed outside"));
+    assert_eq!(std::fs::read_to_string(&path)?, other);
+    // Nor is one that cannot be read any more.
+    std::fs::write(&path, "nothing")?;
+    assert!(!app.save(&ctx));
+    // One that is gone has nothing to lose, and Save as is a choice.
+    std::fs::remove_file(&path)?;
+    assert!(app.save(&ctx));
+    std::fs::write(&path, &other)?;
+    assert!(app.save_to(&path));
+    assert_ne!(std::fs::read_to_string(&path)?, other);
+    Ok(())
+}
