@@ -12,11 +12,11 @@ use syzygy_engine::{Beats, Cell, Instrument, Overview, Step, StepDuration, Tempo
 use super::test_support::{heard, ride_and_hat, tempo};
 use super::{
     EqChoice, MAX_CELL_LEN, MAX_DRAFT_LEN, Model, OverviewCache, OverviewState, Position, RowId,
-    SoundChoice, StepChoice, StripChoice, TrackRow, Voice, playhead_step, realignment_text,
+    SoundChoice, StepChoice, StripChoice, TrackRow, playhead_step, realignment_text,
     seconds_until_visible_change,
 };
 use crate::fixtures::{four_tracks, row, row_mut, shaker, sixteenths};
-use crate::instrument::{MadeInstrument, OwnSound, Tint};
+use crate::instrument::{MadeInstrument, OwnSound, SoundList, Tint, Voice};
 
 fn notations(model: &Model) -> Vec<String> {
     model.rows.iter().map(|row| row.notation.clone()).collect()
@@ -897,11 +897,32 @@ fn a_track_gets_an_instrument_of_its_own_that_starts_like_the_one_it_had()
     assert_eq!(tints.len(), 4);
     let kick = made.last().ok_or("no kick")?;
     assert_eq!(kick.key, Instrument::Kick.key());
-    assert_eq!(kick.design, design_like(Instrument::Kick, 0));
-    // The WAV file would hide it.
+    // One sound, which plays the file that the track played.
+    assert_eq!(kick.sounds.count(), 1);
+    let sound = kick.sounds.get(0);
+    assert_eq!(sound.name.as_str(), "kick");
+    assert_eq!(sound.design, design_like(Instrument::Kick, 0));
+    assert_eq!(row(&model, 3)?.voice(), Voice::File("/kick.wav".into()));
+    assert_eq!(row(&model, 3)?.sound, SoundChoice::Builtin(0));
+    Ok(())
+}
+
+#[test]
+fn a_new_instrument_starts_with_the_sound_the_track_played() -> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    model.set_sound(3, SoundChoice::Builtin(1));
+    model.make_instrument(3, &|_| false);
+    let made = row(&model, 3)?.instrument.made().ok_or("not made")?;
+    let names =
+        TrackRow::from_notation(Instrument::Kick, "X", StepChoice::Quarter).ok_or("no row")?;
+    assert_eq!(
+        made.sounds.get(0).name.as_str(),
+        *names.instrument.sound_names().get(1).ok_or("no sound")?
+    );
+    assert_eq!(made.sounds.get(0).design, design_like(Instrument::Kick, 1));
     assert_eq!(
         row(&model, 3)?.voice(),
-        Voice::Own(OwnSound::Made(kick.design))
+        Voice::Own(OwnSound::Made(design_like(Instrument::Kick, 1)))
     );
     Ok(())
 }
@@ -915,7 +936,7 @@ fn an_instrument_made_from_a_made_one_starts_as_its_copy() -> Result<(), Box<dyn
     let copy = row(&model, 0)?.instrument.made().ok_or("not made")?;
     assert_eq!(copy.name.as_str(), "Shaker 2");
     assert_ne!(copy.tint, shaker.tint);
-    assert_eq!((copy.key, copy.design), (shaker.key, shaker.design));
+    assert_eq!((copy.key, &copy.sounds), (shaker.key, &shaker.sounds));
     Ok(())
 }
 
@@ -938,5 +959,128 @@ fn a_change_of_an_instrument_reaches_every_track_that_plays_it() -> Result<(), B
     model.edit_instrument(1, brown.clone());
     model.edit_instrument(4, brown);
     assert_eq!(model, before);
+    Ok(())
+}
+
+/// A model whose first and third track share the shaker with three sounds,
+/// "Dry", "Dry 2" and "Dry 3".
+fn shared_sounds() -> Result<Model, Box<dyn Error>> {
+    let mut made = shaker()?;
+    made.sounds.add_like(0);
+    made.sounds.add_like(0);
+    // Each sounds different.
+    made.sounds.get_mut(1).design = design_like(Instrument::Ride, 0);
+    made.sounds.get_mut(2).design = design_like(Instrument::Kick, 0);
+    let made = Arc::new(made);
+    let mut model = four_tracks();
+    for index in [0, 2] {
+        row_mut(&mut model, index)?.set_instrument(Arc::clone(&made));
+    }
+    Ok(model)
+}
+
+/// The sounds that the first and the third track have chosen, by name.
+fn chosen(model: &Model) -> Result<[String; 2], Box<dyn Error>> {
+    Ok([row(model, 0)?.sound_label(), row(model, 2)?.sound_label()])
+}
+
+#[test]
+fn a_new_sound_is_for_all_who_share_the_instrument_and_chosen_by_one() -> Result<(), Box<dyn Error>>
+{
+    let mut model = shared_sounds()?;
+    model.set_sound(2, SoundChoice::Builtin(1));
+    model.add_sound(2);
+    assert_eq!(chosen(&model)?, ["Dry", "Dry 4"]);
+    let shared = model.made_instruments();
+    assert_eq!(shared.len(), 1);
+    let sounds = &shared.first().ok_or("none")?.sounds;
+    assert_eq!(sounds.count(), 4);
+    // It is like the one that the track played, not like the first.
+    assert_eq!(sounds.get(3).design, sounds.get(1).design);
+    assert_ne!(sounds.get(3).design, sounds.get(0).design);
+    // There is nothing to add to on a track of the kit, or on none.
+    let before = model.clone();
+    model.add_sound(1);
+    model.add_sound(9);
+    assert!(!model.add_sound_file(1, std::path::Path::new("/clap.wav")));
+    assert_eq!(model, before);
+    Ok(())
+}
+
+#[test]
+fn a_file_is_one_sound_however_often_it_is_added() -> Result<(), Box<dyn Error>> {
+    let mut model = shared_sounds()?;
+    let path = std::path::Path::new("/sounds/clap.wav");
+    assert!(model.add_sound_file(0, path));
+    assert!(model.add_sound_file(2, path));
+    assert_eq!(chosen(&model)?, ["clap", "clap"]);
+    assert_eq!(row(&model, 0)?.voice(), Voice::File(path.to_owned()));
+    let made = model.made_instruments();
+    assert_eq!(made.first().ok_or("none")?.sounds.count(), 4);
+    // With no room, only a file that is there already can be chosen.
+    for _ in 4..SoundList::MAX {
+        model.add_sound(0);
+    }
+    assert!(!model.add_sound_file(0, std::path::Path::new("/other.wav")));
+    assert!(model.add_sound_file(0, path));
+    assert_eq!(chosen(&model)?, ["clap", "clap"]);
+    Ok(())
+}
+
+#[test]
+fn every_track_keeps_its_sound_when_one_is_removed() -> Result<(), Box<dyn Error>> {
+    // Removed, then what the first and third track play.
+    for (place, expected) in [
+        (0, ["Dry 2", "Dry 3"]),
+        (1, ["Dry", "Dry 3"]),
+        (2, ["Dry", "Dry 2"]),
+    ] {
+        let mut model = shared_sounds()?;
+        model.set_sound(2, SoundChoice::Builtin(2));
+        model.remove_sound(0, place);
+        assert_eq!(chosen(&model)?, expected, "{place}");
+    }
+    // Also with others behind it.
+    let mut model = shared_sounds()?;
+    model.add_sound(0);
+    model.set_sound(0, SoundChoice::Builtin(1));
+    model.set_sound(2, SoundChoice::Builtin(2));
+    model.remove_sound(0, 0);
+    assert_eq!(chosen(&model)?, ["Dry 2", "Dry 3"]);
+    // The one that played the removed one plays what took its place.
+    let mut model = shared_sounds()?;
+    model.set_sound(0, SoundChoice::Builtin(1));
+    model.set_sound(2, SoundChoice::Custom("/own.wav".into()));
+    model.remove_sound(0, 1);
+    assert_eq!(chosen(&model)?, ["Dry 3", "own.wav"]);
+    // Neither the kit, nor a place with no sound, nor the only one.
+    let before = model.clone();
+    model.remove_sound(1, 0);
+    model.remove_sound(0, 7);
+    assert_eq!(model, before);
+    model.remove_sound(0, 0);
+    let before = model.clone();
+    model.remove_sound(0, 0);
+    assert_eq!(model, before);
+    Ok(())
+}
+
+#[test]
+fn a_file_of_the_track_becomes_a_sound_of_a_new_instrument() -> Result<(), Box<dyn Error>> {
+    let mut model = shared_sounds()?;
+    model.set_sound(0, SoundChoice::Custom("/sounds/clap.wav".into()));
+    model.make_instrument(0, &|_| false);
+    assert_eq!(chosen(&model)?, ["clap", "Dry"]);
+    let made = row(&model, 0)?.instrument.made().ok_or("not made")?;
+    assert_eq!(made.sounds.count(), 4);
+    // With no room the track goes on playing its file.
+    let mut model = shared_sounds()?;
+    for _ in 3..SoundList::MAX {
+        model.add_sound(2);
+    }
+    let file = SoundChoice::Custom("/sounds/clap.wav".into());
+    model.set_sound(0, file.clone());
+    model.make_instrument(0, &|_| false);
+    assert_eq!(row(&model, 0)?.sound, file);
     Ok(())
 }

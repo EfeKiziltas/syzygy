@@ -9,16 +9,17 @@ mod row;
 mod strip;
 mod wording;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use syzygy_audio::{MAX_TRACKS, StripSettings, design_like};
 use syzygy_engine::{Cell, Instrument, Pattern, Step, Tempo};
 
-use crate::instrument::{InstrumentName, MadeInstrument, Tint, TrackInstrument};
+use crate::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint, TrackInstrument};
 
 pub use overview::{OverviewCache, OverviewState, overview_sheet};
 pub use position::{Position, playhead_step, seconds_until_visible_change, step_beats};
-pub use row::{RowId, SoundChoice, StepChoice, TrackRow, Voice};
+pub use row::{RowId, SoundChoice, StepChoice, TrackRow};
 pub use strip::{EqChoice, StripChoice};
 pub use wording::{
     latency_text, mixed_number, realignment_after_play_text, realignment_text, unit,
@@ -237,48 +238,125 @@ impl Model {
             TrackInstrument::Kit(kit) => format!("My {}", kit.name()),
             TrackInstrument::Made(made) => made.name.to_string(),
         };
-        let name = InstrumentName::free(&like, |name| {
+        let name = Name::free(&like, |name| {
             taken(name) || known.iter().any(|made| made.name.as_str() == name)
         });
         let tint = Tint::free(|tint| known.iter().any(|made| made.tint == tint));
-        let (key, design) = match &row.instrument {
+        let (key, sounds, chosen) = match &row.instrument {
             TrackInstrument::Kit(kit) => {
-                let variant = match row.sound {
-                    SoundChoice::Builtin(variant) => variant,
-                    SoundChoice::Custom(_) => 0,
+                let sound = match &row.sound {
+                    SoundChoice::Builtin(variant) => MadeSound::like(*kit, *variant),
+                    SoundChoice::Custom(path) => {
+                        MadeSound::of_file(path.clone(), design_like(*kit, 0), |_| false)
+                    }
                 };
-                (kit.key(), design_like(*kit, variant))
+                (kit.key(), SoundList::from(sound), SoundChoice::default())
             }
-            TrackInstrument::Made(made) => (made.key, made.design),
+            TrackInstrument::Made(made) => {
+                let mut sounds = made.sounds.clone();
+                let chosen = match &row.sound {
+                    // With no room for it, the track goes on playing the file.
+                    SoundChoice::Custom(path) => sounds
+                        .add_file(path.clone())
+                        .map_or_else(|| row.sound.clone(), SoundChoice::Builtin),
+                    own @ SoundChoice::Builtin(_) => own.clone(),
+                };
+                (made.key, sounds, chosen)
+            }
         };
+        row.sound = chosen;
         row.set_instrument(Arc::new(MadeInstrument {
             name,
             tint,
             key,
-            design,
+            sounds,
         }));
-        // A WAV file would hide what the new instrument sounds like.
-        row.sound = SoundChoice::default();
     }
 
     /// Changes the instrument that somebody made and that a track plays, on every
     /// track that plays the same one. Does nothing for an instrument of the kit.
+    pub fn edit_instrument(&mut self, row: usize, edited: MadeInstrument) {
+        if let Some(before) = self.made_of(row) {
+            self.replace_instrument(&before, edited, |chosen| chosen);
+        }
+    }
+
+    /// Adds a copy of the sound that a track plays to its made instrument, and
+    /// has the track play it. Does nothing if there is no room.
+    pub fn add_sound(&mut self, row: usize) {
+        let place = self.rows.get(row).map_or(0, TrackRow::own_place);
+        self.grow_instrument(row, |sounds| sounds.add_like(place));
+    }
+
+    /// Has a track of a made instrument play the WAV file at `path` as one of the
+    /// sounds: the one that has it, or a new one. Returns `false` if there is no
+    /// room for a new one, or the instrument is one of the kit.
+    pub fn add_sound_file(&mut self, row: usize, path: &Path) -> bool {
+        self.grow_instrument(row, |sounds| sounds.add_file(path.to_owned()))
+    }
+
+    /// Takes the sound at `place` from the made instrument that a track plays,
+    /// but never its only one. Every track keeps the sound it had; one that
+    /// played this one plays what is in its place afterwards, or the last.
+    pub fn remove_sound(&mut self, row: usize, place: usize) {
+        let Some(before) = self.made_of(row) else {
+            return;
+        };
+        let mut edited = (*before).clone();
+        if edited.sounds.remove(place) {
+            self.replace_instrument(&before, edited, |chosen| {
+                if chosen > place { chosen - 1 } else { chosen }
+            });
+        }
+    }
+
+    /// The made instrument that the track at `row` plays, if it does.
+    fn made_of(&self, row: usize) -> Option<Arc<MadeInstrument>> {
+        let row = self.rows.get(row)?;
+        row.instrument.made().cloned()
+    }
+
+    /// Lets `add` put a sound in the instrument of a track, or find one, and has
+    /// that track play it. Returns whether there is such a sound.
+    fn grow_instrument(
+        &mut self,
+        row: usize,
+        add: impl FnOnce(&mut SoundList) -> Option<usize>,
+    ) -> bool {
+        let Some(before) = self.made_of(row) else {
+            return false;
+        };
+        let mut edited = (*before).clone();
+        let Some(place) = add(&mut edited.sounds) else {
+            return false;
+        };
+        self.replace_instrument(&before, edited, |chosen| chosen);
+        self.set_sound(row, SoundChoice::Builtin(place));
+        true
+    }
+
+    /// Puts `edited` in the place of `before` on every track that plays it, and
+    /// lets `moved` say where the sound that each had chosen is now.
     ///
     /// The same one is the one that is shared, not one that is equal: while its
     /// knobs are turned, an instrument can come to equal another one for a moment.
-    pub fn edit_instrument(&mut self, row: usize, edited: MadeInstrument) {
-        let playing = self.rows.get(row).and_then(|row| row.instrument.made());
-        let Some(before) = playing.cloned() else {
-            return;
-        };
+    fn replace_instrument(
+        &mut self,
+        before: &Arc<MadeInstrument>,
+        edited: MadeInstrument,
+        moved: impl Fn(usize) -> usize,
+    ) {
         let edited = Arc::new(edited);
         for row in &mut self.rows {
             if row
                 .instrument
                 .made()
-                .is_some_and(|made| Arc::ptr_eq(made, &before))
+                .is_some_and(|made| Arc::ptr_eq(made, before))
             {
-                row.instrument = Arc::clone(&edited).into();
+                if let SoundChoice::Builtin(chosen) = &mut row.sound {
+                    *chosen = moved(*chosen);
+                }
+                row.set_instrument(Arc::clone(&edited));
             }
         }
     }
@@ -333,7 +411,7 @@ impl Model {
         }
     }
 
-    /// Chooses the sound a track plays. A built-in variant past the last one becomes the last.
+    /// Chooses the sound a track plays. A place past the last sound becomes the last.
     pub fn set_sound(&mut self, row: usize, sound: SoundChoice) {
         if let Some(row) = self.rows.get_mut(row) {
             row.sound = sound.within(&row.instrument);

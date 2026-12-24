@@ -4,6 +4,8 @@
 //! Both lists are files of the same form. The app's own list is
 //! `assets/instruments.json` in the source code. A pattern has a copy of every
 //! instrument it uses, so changing or removing one here never changes a pattern.
+//! A list has no folder that the files of sounds could start from, so their
+//! paths are absolute.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,8 +14,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::file::MadeInstrumentDto;
-use super::{InstrumentName, MadeInstrument};
+use super::{MadeInstrument, Name};
 use crate::files::{ReadError, read_limited, write_atomically};
+use crate::sound_path::{self, SoundPathError};
 
 /// The name of the user's own list in the app's own folder.
 pub const FILE_NAME: &str = "instruments.json";
@@ -24,7 +27,7 @@ pub const FILE_NAME: &str = "instruments.json";
 /// list is from a later version; otherwise it would call the list broken. Older
 /// lists must still be read.
 const LIST_VERSION: u32 = 1;
-/// The biggest list that is read, in bytes. An instrument takes about 300.
+/// The biggest list that is read, in bytes. A sound takes about 300.
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
 /// The instruments that come with the app.
 const SHIPPED: &str = include_str!("../../assets/instruments.json");
@@ -46,7 +49,13 @@ pub enum ShelfError {
     UnknownVersion(u32),
     /// The list has another one of this name than was shown here.
     #[error("another window changed {0} in my instruments: look at it again before you change it")]
-    Changed(InstrumentName),
+    Changed(Name),
+    /// A sound file has a path that a list cannot have.
+    #[error("not a list of instruments: {0}")]
+    SoundPath(#[from] SoundPathError),
+    /// The list would be too big to be read again.
+    #[error("there is no room for {0} in my instruments: remove another one first")]
+    Full(Name),
     /// There is no place to keep one.
     #[error("there is no folder to keep instruments in")]
     NoPlace,
@@ -64,7 +73,8 @@ struct ListDto {
 ///
 /// # Errors
 ///
-/// Returns [`ShelfError::Json`] or [`ShelfError::UnknownVersion`].
+/// Returns [`ShelfError::Json`], [`ShelfError::UnknownVersion`], or
+/// [`ShelfError::SoundPath`] for a sound file with a relative path.
 pub fn list_from_json(text: &[u8]) -> Result<Vec<Arc<MadeInstrument>>, ShelfError> {
     /// Just the version, so a later file is reported as such.
     #[derive(Deserialize)]
@@ -76,18 +86,30 @@ pub fn list_from_json(text: &[u8]) -> Result<Vec<Arc<MadeInstrument>>, ShelfErro
         return Err(ShelfError::UnknownVersion(probe.version));
     }
     let list: ListDto = serde_json::from_slice(text)?;
-    Ok(list.instruments.into_iter().map(|made| made.0).collect())
+    list.instruments
+        .into_iter()
+        .map(|MadeInstrumentDto(made)| {
+            let made = made.map_files(|written| sound_path::from_written(written, None))?;
+            Ok(Arc::new(made))
+        })
+        .collect()
 }
 
 /// Writes a list of instruments as text that a person can read.
 ///
 /// # Errors
 ///
-/// Returns [`ShelfError::Json`], which plain data like this does not do in practice.
+/// Returns [`ShelfError::SoundPath`] for a sound file whose path is not
+/// absolute or not text, and [`ShelfError::Json`], which plain data like this
+/// does not do in practice.
 pub fn list_to_json(instruments: &[Arc<MadeInstrument>]) -> Result<String, ShelfError> {
+    let written = |made: &Arc<MadeInstrument>| {
+        let made = made.map_files(|path| sound_path::to_text(path, None).map(PathBuf::from))?;
+        Ok::<_, SoundPathError>(MadeInstrumentDto(Arc::new(made)))
+    };
     let list = ListDto {
         version: LIST_VERSION,
-        instruments: instruments.iter().cloned().map(MadeInstrumentDto).collect(),
+        instruments: instruments.iter().map(written).collect::<Result<_, _>>()?,
     };
     let mut text = serde_json::to_string_pretty(&list)?;
     text.push('\n');
@@ -162,8 +184,9 @@ impl Shelf {
     ///
     /// # Errors
     ///
-    /// Returns a [`ShelfError`] if the list cannot be written, or if another
-    /// window put a different one of that name there. It stays as it was then.
+    /// Returns a [`ShelfError`] if the list cannot be written or would be too
+    /// big, or if another window put a different one of that name there. It
+    /// stays as it was then.
     pub fn keep(&mut self, made: Arc<MadeInstrument>) -> Result<(), ShelfError> {
         self.change(&Arc::clone(&made), |own| put(own, made))
     }
@@ -197,8 +220,13 @@ impl Shelf {
             return Err(ShelfError::Changed(made.name.clone()));
         }
         edit(&mut own);
+        let text = list_to_json(&own)?;
+        // Nothing on it could be used any more, not even to take one off.
+        if text.len() as u64 > MAX_LIST_BYTES {
+            return Err(ShelfError::Full(made.name.clone()));
+        }
         std::fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
-        write_atomically(file, list_to_json(&own)?.as_bytes())?;
+        write_atomically(file, text.as_bytes())?;
         self.own = own;
         Ok(())
     }
@@ -217,13 +245,13 @@ fn read_list(path: &Path) -> Result<Vec<Arc<MadeInstrument>>, ShelfError> {
 mod tests {
     use super::*;
     use crate::fixtures::shaker;
-    use crate::instrument::{InstrumentName, Tint};
+    use crate::instrument::{Name, Tint};
     use std::collections::HashSet;
     use std::error::Error;
 
     fn named(name: &str) -> Result<Arc<MadeInstrument>, Box<dyn Error>> {
         Ok(Arc::new(MadeInstrument {
-            name: InstrumentName::new(name)?,
+            name: Name::new(name)?,
             ..shaker()?
         }))
     }
@@ -237,8 +265,10 @@ mod tests {
         let all: Vec<_> = shipped.iter().chain([&one]).collect();
         let names: HashSet<_> = all.iter().map(|made| made.name.as_str()).collect();
         assert_eq!(names.len(), all.len());
-        for made in all {
-            assert!(made.design.sounds(8_000).frames() > 0, "{}", made.name);
+        for sound in all.iter().flat_map(|made| made.sounds.iter()) {
+            assert!(sound.design.sounds(8_000).frames() > 0, "{}", sound.name);
+            // A file of this machine would be nowhere on the next.
+            assert_eq!(sound.file, None, "{}", sound.name);
         }
         // Written as the sound lab writes it, so that adding one changes nothing else.
         assert_eq!(list_to_json(&shipped)?, SHIPPED);
@@ -269,6 +299,29 @@ mod tests {
         shelf.forget(&brown)?;
         assert!(shelf.namesake(&one).is_none());
         assert_eq!(Shelf::open(Some(file)).0.own(), [two]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_files_of_sounds_have_whole_paths() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let with_file = |path: PathBuf| -> Result<Arc<MadeInstrument>, Box<dyn Error>> {
+            let mut made = shaker()?;
+            made.sounds.add_file(path);
+            Ok(Arc::new(made))
+        };
+        let whole = [with_file(folder.path().join("clap.wav"))?];
+        let text = list_to_json(&whole)?;
+        assert_eq!(list_from_json(text.as_bytes())?, whole);
+        // There is nothing for another kind to start from.
+        let relative = list_to_json(&[with_file("clap.wav".into())?]);
+        assert!(matches!(relative, Err(ShelfError::SoundPath(_))));
+        let text = text.replace(
+            &serde_json::to_string(&folder.path().join("clap.wav"))?,
+            "\"clap.wav\"",
+        );
+        let read = list_from_json(text.as_bytes());
+        assert!(matches!(read, Err(ShelfError::SoundPath(_))), "{read:?}");
         Ok(())
     }
 
@@ -339,6 +392,36 @@ mod tests {
         // A folder is not a list either.
         let (_, problem) = Shelf::open(Some(folder.path().to_owned()));
         assert!(matches!(problem, Some(ShelfError::Read(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn a_list_never_gets_too_big_to_be_read() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        let mut full = shaker()?;
+        while full.sounds.add_like(0).is_some() {}
+        let numbered = |number: usize| {
+            Arc::new(MadeInstrument {
+                name: Name::free(&number.to_string(), |_| false),
+                ..full.clone()
+            })
+        };
+        let list: Vec<_> = (0..400).map(numbered).collect();
+        // As many as fit.
+        let one = list_to_json(list.get(..1).ok_or("none")?)?.len() as u64;
+        let room = usize::try_from(MAX_LIST_BYTES / one)?;
+        std::fs::write(&file, list_to_json(list.get(..room).ok_or("too few")?)?)?;
+        let (mut shelf, problem) = Shelf::open(Some(file.clone()));
+        assert!(problem.is_none(), "{problem:?}");
+        let mut rest = list.iter().skip(room);
+        let refused = rest.find_map(|next| shelf.keep(Arc::clone(next)).err());
+        assert!(matches!(refused, Some(ShelfError::Full(_))), "{refused:?}");
+        assert!(shelf.own().len() >= room);
+        assert_eq!(Shelf::open(Some(file)).0.own(), shelf.own());
+        // Taking one off makes room.
+        shelf.forget(list.first().ok_or("none")?)?;
+        shelf.keep(named("New")?)?;
         Ok(())
     }
 

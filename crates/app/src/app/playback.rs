@@ -9,7 +9,8 @@ use super::redraw::FRAME_INTERVAL;
 use super::{Alignment, DrumApp};
 use crate::audio_link::{Command, Layout, RETRY_INTERVAL, Snapshot};
 use crate::document::SavePoint;
-use syzygy::model::{Model, Position, SoundChoice};
+use syzygy::instrument::Voice;
+use syzygy::model::{Model, Position};
 use syzygy::notice::{Notice, Topic};
 use syzygy::sound_library::Lost;
 
@@ -132,9 +133,9 @@ impl DrumApp {
 
     /// The pattern with the sound of every track at `sample_rate`.
     ///
-    /// A custom sound that cannot be loaded is replaced by the instrument's
-    /// first built-in sound, so playback always works. Each such problem is
-    /// also returned as a sentence.
+    /// A sound file that cannot be loaded is replaced by the synthesised sound
+    /// of the row (see [`TrackRow::stand_in`](syzygy::model::TrackRow::stand_in)),
+    /// so playback always works. Each such problem is also returned as a sentence.
     ///
     /// With [`Which::HeardTracks`], a track that is not heard gets an empty
     /// sound: nothing is read or made for it, and it does not count for how long
@@ -168,12 +169,12 @@ impl DrumApp {
                     .map_or_else(|| self.library.sound_for(row, sample_rate), Err)
                     .unwrap_or_else(|text| {
                         // Only a sound from a file can fail.
-                        if let SoundChoice::Custom(path) = &row.sound
+                        if let Voice::File(path) = row.voice()
                             && problems
                                 .iter()
-                                .all(|known| known.file.as_ref() != Some(path))
+                                .all(|known| known.file.as_ref() != Some(&path))
                         {
-                            let file = Some(path.clone());
+                            let file = Some(path);
                             problems.push(Problem { file, text });
                         }
                         self.library.stand_in(row, sample_rate)

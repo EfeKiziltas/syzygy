@@ -1,0 +1,299 @@
+//! The sounds of a made instrument. Each has a name of its own, and there is
+//! always at least one.
+
+use std::iter::once;
+use std::path::PathBuf;
+
+use syzygy_audio::{Design, builtin_names, design_like, last_builtin};
+use syzygy_engine::Instrument;
+use thiserror::Error;
+
+use super::Name;
+use crate::files::display_stem;
+
+/// One sound of a made instrument.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MadeSound {
+    /// What it is called.
+    pub name: Name,
+    /// Where the knobs stand. With a [`file`](Self::file) it stands in while
+    /// that cannot be loaded, and is heard when the file is taken off again.
+    pub design: Design,
+    /// The WAV file that it plays instead, if it has one.
+    pub file: Option<PathBuf>,
+}
+
+impl MadeSound {
+    /// One that starts as near as it can to a sound of the kit, under that
+    /// sound's name. A `variant` past the last one is the last one.
+    #[must_use]
+    pub fn like(kit: Instrument, variant: usize) -> Self {
+        let variant = variant.min(last_builtin(kit));
+        let name = builtin_names(kit).nth(variant).unwrap_or_default();
+        Self {
+            name: Name::free(name, |_| false),
+            design: design_like(kit, variant),
+            file: None,
+        }
+    }
+
+    /// One that plays the WAV file at `path`, named after it.
+    #[must_use]
+    pub fn of_file(path: PathBuf, design: Design, taken: impl Fn(&str) -> bool) -> Self {
+        Self {
+            name: Name::free(&display_stem(&path), taken),
+            design,
+            file: Some(path),
+        }
+    }
+}
+
+/// The sounds of one instrument, in the order a menu shows them: at least one
+/// and at most [`MAX`](Self::MAX).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundList {
+    /// The one that is always there.
+    first: MadeSound,
+    /// Those after it.
+    more: Vec<MadeSound>,
+}
+
+/// Why some sounds cannot be the sounds of an instrument.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SoundListError {
+    /// There is none.
+    #[error("an instrument needs a sound")]
+    Empty,
+    /// More than a menu has room for.
+    #[error("an instrument has at most {} sounds", SoundList::MAX)]
+    TooMany,
+    /// Two could not be told apart.
+    #[error("two sounds of an instrument are called {0}")]
+    Twice(Name),
+}
+
+impl From<MadeSound> for SoundList {
+    fn from(first: MadeSound) -> Self {
+        Self {
+            first,
+            more: Vec::new(),
+        }
+    }
+}
+
+impl SoundList {
+    /// The most sounds an instrument has.
+    pub const MAX: usize = 16;
+
+    /// The list of `sounds`, in their order.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SoundListError`] if there are none or too many of them, or
+    /// two have the same name.
+    pub fn new(sounds: Vec<MadeSound>) -> Result<Self, SoundListError> {
+        if sounds.len() > Self::MAX {
+            return Err(SoundListError::TooMany);
+        }
+        for (place, sound) in sounds.iter().enumerate() {
+            if sounds
+                .iter()
+                .take(place)
+                .any(|other| other.name == sound.name)
+            {
+                return Err(SoundListError::Twice(sound.name.clone()));
+            }
+        }
+        let mut sounds = sounds.into_iter();
+        let first = sounds.next().ok_or(SoundListError::Empty)?;
+        Ok(Self {
+            first,
+            more: sounds.collect(),
+        })
+    }
+
+    /// Every sound, in order.
+    pub fn iter(&self) -> impl Iterator<Item = &MadeSound> {
+        once(&self.first).chain(&self.more)
+    }
+
+    /// How many there are.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.more.len() + 1
+    }
+
+    /// The place of the last one, counted from 0.
+    #[must_use]
+    pub fn last(&self) -> usize {
+        self.more.len()
+    }
+
+    /// The sound at `place`. A place past the last one is the last one.
+    #[must_use]
+    pub fn get(&self, place: usize) -> &MadeSound {
+        let after_first = place.min(self.last()).checked_sub(1);
+        after_first
+            .and_then(|index| self.more.get(index))
+            .unwrap_or(&self.first)
+    }
+
+    /// The sound at `place`, to change. A place past the last one is the last one.
+    pub fn get_mut(&mut self, place: usize) -> &mut MadeSound {
+        let after_first = place.min(self.last()).checked_sub(1);
+        match after_first.and_then(|index| self.more.get_mut(index)) {
+            Some(sound) => sound,
+            None => &mut self.first,
+        }
+    }
+
+    /// The paths of the sounds that play a file, to change.
+    pub(super) fn files_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        let all = once(&mut self.first).chain(&mut self.more);
+        all.filter_map(|sound| sound.file.as_mut())
+    }
+
+    /// Adds a copy of the sound at `place`, under a name of its own. Returns
+    /// where it is, or `None` if there is no room.
+    pub fn add_like(&mut self, place: usize) -> Option<usize> {
+        let like = self.get(place).clone();
+        let name = Name::free(self.family(like.name.as_str()), |name| self.has(name));
+        self.push(MadeSound { name, ..like })
+    }
+
+    /// Adds a sound that plays the WAV file at `path`, named after it, with the
+    /// knobs of the first one, unless there is one that plays it. Returns where
+    /// it is, or `None` if there is no room.
+    pub fn add_file(&mut self, path: PathBuf) -> Option<usize> {
+        let known = self
+            .iter()
+            .position(|sound| sound.file.as_ref() == Some(&path));
+        known.or_else(|| {
+            let sound = MadeSound::of_file(path, self.first.design, |name| self.has(name));
+            self.push(sound)
+        })
+    }
+
+    /// Takes away the sound at `place`. Says no for a place that has none, and
+    /// for the only one.
+    pub fn remove(&mut self, place: usize) -> bool {
+        if self.more.is_empty() || place > self.last() {
+            return false;
+        }
+        match place.checked_sub(1) {
+            Some(index) => {
+                self.more.remove(index);
+            }
+            None => self.first = self.more.remove(0),
+        }
+        true
+    }
+
+    /// What a copy of the sound called `name` is named after: "Deep" for
+    /// "Deep 2" while there is a "Deep", so that it becomes "Deep 3".
+    fn family<'a>(&self, name: &'a str) -> &'a str {
+        name.rsplit_once(' ')
+            .filter(|(first, number)| number.parse::<u32>().is_ok() && self.has(first))
+            .map_or(name, |(first, _)| first)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.iter().any(|sound| sound.name.as_str() == name)
+    }
+
+    fn push(&mut self, sound: MadeSound) -> Option<usize> {
+        if self.count() >= Self::MAX {
+            return None;
+        }
+        self.more.push(sound);
+        Some(self.last())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+
+    fn names(sounds: &SoundList) -> Vec<&str> {
+        sounds.iter().map(|sound| sound.name.as_str()).collect()
+    }
+
+    /// "Deep", then copies of it.
+    fn deep(count: usize) -> SoundList {
+        let mut sounds = SoundList::from(MadeSound::like(Instrument::Kick, 0));
+        for _ in 1..count {
+            sounds.add_like(0);
+        }
+        sounds
+    }
+
+    #[test]
+    fn a_sound_like_one_of_the_kit_has_its_name_and_comes_near_it() {
+        let sound = MadeSound::like(Instrument::Kick, usize::MAX);
+        let last = last_builtin(Instrument::Kick);
+        assert_eq!(
+            Some(sound.name.as_str()),
+            builtin_names(Instrument::Kick).last()
+        );
+        assert_eq!(sound.design, design_like(Instrument::Kick, last));
+        assert_eq!(sound.file, None);
+    }
+
+    #[test]
+    fn a_copy_and_a_file_get_names_of_their_own() {
+        let mut sounds = deep(2);
+        assert_eq!(names(&sounds), ["Deep", "Deep 2"]);
+        sounds.get_mut(1).design = design_like(Instrument::Ride, 0);
+        assert_eq!(sounds.add_like(1), Some(2));
+        assert_eq!(sounds.get(2).design, sounds.get(1).design);
+        assert_eq!(sounds.add_file("/sounds/Deep.wav".into()), Some(3));
+        let file = sounds.get(3);
+        assert_eq!(file.name.as_str(), "Deep 4");
+        assert_eq!(file.design, sounds.get(0).design);
+        // The same file is not there twice.
+        assert_eq!(sounds.add_file("/sounds/Deep.wav".into()), Some(3));
+        assert_eq!(names(&sounds), ["Deep", "Deep 2", "Deep 3", "Deep 4"]);
+        // A number that is part of a name stays.
+        sounds.get_mut(3).name = Name::free("Kit 808", |_| false);
+        sounds.add_like(3);
+        assert_eq!(sounds.get(4).name.as_str(), "Kit 808 2");
+    }
+
+    #[test]
+    fn a_place_past_the_end_is_the_last_one() {
+        let mut sounds = deep(3);
+        assert_eq!(sounds.get(usize::MAX).name.as_str(), "Deep 3");
+        assert_eq!(sounds.get_mut(usize::MAX).name.as_str(), "Deep 3");
+        assert_eq!(sounds.get_mut(0).name.as_str(), "Deep");
+        assert_eq!((sounds.count(), sounds.last()), (3, 2));
+    }
+
+    #[test]
+    fn there_is_always_a_sound_and_never_too_many() {
+        let mut sounds = deep(SoundList::MAX);
+        assert_eq!(sounds.count(), SoundList::MAX);
+        assert_eq!(sounds.add_like(0), None);
+        assert_eq!(sounds.add_file("/clap.wav".into()), None);
+        assert!(!sounds.remove(SoundList::MAX));
+        let mut sounds = deep(3);
+        assert!(sounds.remove(1));
+        assert_eq!(names(&sounds), ["Deep", "Deep 3"]);
+        assert!(sounds.remove(0));
+        assert_eq!(names(&sounds), ["Deep 3"]);
+        assert!(!sounds.remove(0));
+    }
+
+    #[test]
+    fn a_list_is_checked_when_it_is_made() -> Result<(), Box<dyn Error>> {
+        let sounds: Vec<_> = deep(3).iter().cloned().collect();
+        assert_eq!(SoundList::new(sounds.clone())?, deep(3));
+        assert_eq!(SoundList::new(Vec::new()), Err(SoundListError::Empty));
+        let first = sounds.first().ok_or("no sound")?.clone();
+        let twice = SoundList::new(vec![first.clone(), first.clone()]);
+        assert_eq!(twice, Err(SoundListError::Twice(first.name.clone())));
+        let many = SoundList::new(vec![first; SoundList::MAX + 1]);
+        assert_eq!(many, Err(SoundListError::TooMany));
+        Ok(())
+    }
+}

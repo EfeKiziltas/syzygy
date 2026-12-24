@@ -55,8 +55,14 @@ pub(super) enum RowEdit {
     SetNotation(String),
     /// A new own tempo, or `None` to follow the master tempo again.
     SetOwnBpm(Option<Tempo>),
+    /// The track is to get an instrument of its own to change.
+    MakeInstrument,
     /// The instrument that somebody made is like this now.
     EditInstrument(MadeInstrument),
+    /// One more sound for that instrument.
+    AddSound,
+    /// The sound at this place is to go from that instrument.
+    RemoveSound(usize),
     /// A different sound was chosen from the list.
     SetSound(SoundChoice),
     /// The remove button.
@@ -93,8 +99,6 @@ struct RowOutput {
 pub enum Request {
     /// Load a WAV file for the track in this place.
     LoadSound(usize),
-    /// Give the track in this place an instrument of its own to change.
-    MakeInstrument(usize),
     /// Keep this instrument with the user's own.
     Keep(Arc<MadeInstrument>),
     /// Keep the instrument of the track with this index under this new name.
@@ -157,7 +161,7 @@ pub fn track_list(
                     // last, as the others go by the places on screen.
                     edits.sort_by_key(|(_, edit)| edit.moves_tracks());
                     for (index, edit) in edits {
-                        apply(model, index, edit);
+                        apply(model, shelf, index, edit);
                     }
                     let has_room = model.rows.len() < MAX_TRACKS;
                     let add = ui
@@ -182,10 +186,13 @@ pub fn track_list(
         .inner
 }
 
-/// Hands a row edit to the model.
-fn apply(model: &mut Model, row: usize, edit: RowEdit) {
+/// Hands a row edit to the model. A new instrument is not called like one of `shelf`.
+fn apply(model: &mut Model, shelf: &Shelf, row: usize, edit: RowEdit) {
     match edit {
+        RowEdit::MakeInstrument => model.make_instrument(row, &|name| shelf.has(name)),
         RowEdit::EditInstrument(made) => model.edit_instrument(row, made),
+        RowEdit::AddSound => model.add_sound(row),
+        RowEdit::RemoveSound(place) => model.remove_sound(row, place),
         RowEdit::CycleStep(step) => model.cycle_step(row, step),
         RowEdit::ClearStep(step) => model.clear_step(row, step),
         RowEdit::SetLength(length) => model.set_length(row, length),
@@ -272,7 +279,7 @@ fn row_ui(
                 && Section::Instrument.is_open(ui.ctx(), row.id)
             {
                 let output = maker_section(ui, index, row, made, choices);
-                edits.extend(output.edit.map(RowEdit::EditInstrument));
+                edits.extend(output.edits);
                 if output.request.is_some() {
                     request = output.request;
                 }
@@ -329,7 +336,7 @@ fn row_controls(
     };
     instrument_dot(ui, theme, &row.instrument);
     if instrument_picker(ui, index, row, choices) {
-        controls.request = Some(Request::MakeInstrument(index));
+        controls.edits.push(RowEdit::MakeInstrument);
     }
     match sound_picker(ui, index, row) {
         Some(SoundPick::Choose(sound)) => controls.edits.push(RowEdit::SetSound(sound)),

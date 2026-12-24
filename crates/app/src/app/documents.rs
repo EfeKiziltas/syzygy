@@ -9,6 +9,7 @@ use crate::document::SavePoint;
 use crate::host::{FileRequest, suggestion};
 use crate::storage;
 use syzygy::files::{display_name, display_stem};
+use syzygy::instrument::SoundListError;
 use syzygy::model::SoundChoice;
 use syzygy::notice::Notice;
 
@@ -74,17 +75,27 @@ impl DrumApp {
         }
     }
 
-    /// Makes `row` play the WAV file at `path`.
+    /// Makes `row` play the WAV file at `path`: as one more sound of a made
+    /// instrument, or as the track's own file with an instrument of the kit.
     ///
     /// A file that is new to the pattern is not read here: that happens when
-    /// the arrangement is built, where a problem falls back to the built-in
+    /// the arrangement is built, where a problem falls back to a synthesised
     /// sound and is reported in a notice.
     pub(super) fn set_custom_sound(&mut self, row: usize, path: PathBuf) {
         // Picking a file again usually means it changed, so it is read
         // afresh. If it is the same, its sound keeps its buffer, and what is
         // ringing on any track that uses it rings on.
         self.library.reread(&path);
-        self.model.set_sound(row, SoundChoice::Custom(path));
+        let made = self.model.rows.get(row);
+        if made.is_none_or(|row| row.instrument.made().is_none()) {
+            self.model.set_sound(row, SoundChoice::Custom(path));
+        } else if !self.model.add_sound_file(row, &path) {
+            self.tell(Notice::warning(format!(
+                "Did not load {}: {}",
+                display_name(&path),
+                SoundListError::TooMany
+            )));
+        }
         // The same file picked again leaves the model as it was, although
         // what is in the file may have changed.
         self.ask_for_sounds();

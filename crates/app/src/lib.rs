@@ -11,6 +11,7 @@ pub mod maker;
 pub mod model;
 pub mod notice;
 pub mod sound_library;
+pub mod sound_path;
 pub mod theme;
 pub mod widgets;
 

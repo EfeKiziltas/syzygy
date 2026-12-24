@@ -9,7 +9,7 @@ use syzygy_export::Sheet;
 use super::test_support::tempo;
 use super::{Model, OverviewCache, OverviewState, overview_sheet};
 use crate::fixtures::{four_tracks, row_mut, shaker, sixteenths};
-use crate::instrument::{InstrumentName, MadeInstrument};
+use crate::instrument::{MadeInstrument, Name};
 
 #[test]
 fn the_default_pattern_has_an_overview_with_a_summary() {
@@ -151,7 +151,7 @@ fn a_long_name_gets_more_room_in_the_overview() -> Result<(), Box<dyn Error>> {
     };
     let before = grid_left(&model)?;
     let long = MadeInstrument {
-        name: InstrumentName::new("Fourteen chars")?,
+        name: Name::new("Fourteen chars")?,
         ..shaker()?
     };
     row_mut(&mut model, 0)?.set_instrument(Arc::new(long));

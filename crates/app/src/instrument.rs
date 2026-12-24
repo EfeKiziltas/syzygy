@@ -6,8 +6,10 @@
 
 pub mod file;
 pub mod shelf;
+pub mod sounds;
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use syzygy_audio::{Design, SoundSet, builtin_names, builtin_sound, last_builtin};
@@ -16,16 +18,18 @@ use thiserror::Error;
 
 use crate::files::is_direction_control;
 
-/// What the only sound of a made instrument is called.
-const OWN_SOUND: &str = "As made";
+pub use sounds::{MadeSound, SoundList, SoundListError};
+
+/// What a name is made of when nothing of what was wanted can be seen.
+const UNNAMED: &str = "Unnamed";
 
 /// The instrument of a track.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TrackInstrument {
     /// One of the kit, with its list of built-in sounds.
     Kit(Instrument),
-    /// One that somebody made, with one sound of its own. Shared, as every undo
-    /// step and every track that plays it has a copy.
+    /// One that somebody made, with its list of named sounds. Shared, as every
+    /// undo step and every track that plays it has a copy.
     Made(Arc<MadeInstrument>),
 }
 
@@ -41,10 +45,14 @@ impl TrackInstrument {
 
     /// The names of its own sounds, in the order a menu shows them.
     #[must_use]
-    pub fn sound_names(&self) -> Vec<&'static str> {
+    pub fn sound_names(&self) -> Vec<&str> {
         match self {
             Self::Kit(instrument) => builtin_names(*instrument).collect(),
-            Self::Made(_) => vec![OWN_SOUND],
+            Self::Made(made) => made
+                .sounds
+                .iter()
+                .map(|sound| sound.name.as_str())
+                .collect(),
         }
     }
 
@@ -53,17 +61,27 @@ impl TrackInstrument {
     pub fn last_sound(&self) -> usize {
         match self {
             Self::Kit(instrument) => last_builtin(*instrument),
-            Self::Made(_) => 0,
+            Self::Made(made) => made.sounds.last(),
         }
     }
 
-    /// One of its own sounds. A `variant` past the last one is the last one.
+    /// The synthesised sound at `variant`. A `variant` past the last one is the
+    /// last one. A sound with a file has one too, which stands in for the file.
     #[must_use]
     pub fn own_sound(&self, variant: usize) -> OwnSound {
         match self {
             Self::Kit(instrument) => OwnSound::Builtin(*instrument, variant.min(self.last_sound())),
-            Self::Made(made) => OwnSound::Made(made.design),
+            Self::Made(made) => OwnSound::Made(made.sounds.get(variant).design),
         }
+    }
+
+    /// What the sound at `variant` plays: its file if it has one.
+    #[must_use]
+    pub fn voice(&self, variant: usize) -> Voice {
+        let file = self
+            .made()
+            .and_then(|made| made.sounds.get(variant).file.clone());
+        file.map_or_else(|| Voice::Own(self.own_sound(variant)), Voice::File)
     }
 
     /// The instrument that somebody made, if it is one.
@@ -103,13 +121,22 @@ impl PartialEq<Instrument> for TrackInstrument {
     }
 }
 
+/// What a track sounds like.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Voice {
+    /// A synthesised sound of its instrument.
+    Own(OwnSound),
+    /// A WAV file.
+    File(PathBuf),
+}
+
 /// A sound that comes with an instrument and has to be synthesised. Two that
 /// are equal sound the same.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OwnSound {
     /// A sound of the kit, by its instrument and its place in the list.
     Builtin(Instrument, usize),
-    /// The sound of a made instrument.
+    /// A sound of a made instrument.
     Made(Design),
 }
 
@@ -129,38 +156,51 @@ impl OwnSound {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MadeInstrument {
     /// What it is called.
-    pub name: InstrumentName,
+    pub name: Name,
     /// The colour its tracks are drawn in.
     pub tint: Tint,
     /// The key that exported MIDI files play it on.
     pub key: PercussionKey,
-    /// What makes its sound.
-    pub design: Design,
+    /// The sounds to choose from.
+    pub sounds: SoundList,
 }
 
-/// The name of a made instrument: not empty, short enough for every place that
-/// shows it, and on one line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstrumentName(String);
+impl MadeInstrument {
+    /// The same instrument with the paths of its sound files put through `map`,
+    /// as when it is written to a file or read from one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error of `map`.
+    pub fn map_files<E>(&self, map: impl Fn(&Path) -> Result<PathBuf, E>) -> Result<Self, E> {
+        let mut made = self.clone();
+        for file in made.sounds.files_mut() {
+            *file = map(file)?;
+        }
+        Ok(made)
+    }
+}
 
-/// Why a text cannot be the name of an instrument.
+/// The name of a made instrument or of one of its sounds: not empty, short
+/// enough for every place that shows it, and on one line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Name(String);
+
+/// Why a text cannot be a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum NameError {
     /// There is nothing in it that can be seen.
-    #[error("an instrument needs a name")]
+    #[error("a name is needed")]
     Empty,
     /// It would not fit beside the tracks of the overview.
-    #[error(
-        "the name of an instrument has at most {} characters",
-        InstrumentName::MAX_LEN
-    )]
+    #[error("a name has at most {} characters", Name::MAX_LEN)]
     TooLong,
     /// It has a line break, or something else that is not seen but changes the text.
-    #[error("the name of an instrument is one line of plain text")]
+    #[error("a name is one line of plain text")]
     NotPlain,
 }
 
-impl InstrumentName {
+impl Name {
     /// The most characters a name has.
     pub const MAX_LEN: usize = 14;
 
@@ -174,9 +214,7 @@ impl InstrumentName {
         if text.chars().all(is_unseen) {
             return Err(NameError::Empty);
         }
-        if text.chars().any(|one| {
-            one.is_control() || is_direction_control(one) || matches!(one, '\u{2028}' | '\u{2029}')
-        }) {
+        if text.chars().any(changes_text) {
             return Err(NameError::NotPlain);
         }
         if text.chars().nth(Self::MAX_LEN).is_some() {
@@ -193,8 +231,13 @@ impl InstrumentName {
 
     /// A name that is like `wanted`, cut to fit, and that `taken` says no to:
     /// "Kick", then "Kick 2", "Kick 3" and so on.
+    ///
+    /// Any text will do: what a name cannot have is left out, and it is
+    /// "Unnamed" if nothing that can be seen is left.
     #[must_use]
     pub fn free(wanted: &str, taken: impl Fn(&str) -> bool) -> Self {
+        let plain: String = wanted.chars().filter(|one| !changes_text(*one)).collect();
+        let plain = plain.trim();
         let mut name = String::new();
         for number in 1..=u32::MAX {
             let suffix = if number == 1 {
@@ -203,14 +246,27 @@ impl InstrumentName {
                 format!(" {number}")
             };
             let room = Self::MAX_LEN.saturating_sub(suffix.len());
-            let start: String = wanted.chars().take(room).collect();
-            name = format!("{}{suffix}", start.trim_end());
+            let cut = |text: &str| {
+                let start: String = text.chars().take(room).collect();
+                start.trim_end().to_owned()
+            };
+            let mut start = cut(plain);
+            if start.chars().all(is_unseen) {
+                start = cut(UNNAMED);
+            }
+            name = format!("{start}{suffix}");
             if !taken(&name) {
                 break;
             }
         }
         Self(name)
     }
+}
+
+/// Whether a character does more to a text than add to it, so that a name
+/// cannot have it.
+fn changes_text(one: char) -> bool {
+    one.is_control() || is_direction_control(one) || matches!(one, '\u{2028}' | '\u{2029}')
 }
 
 /// Whether a character leaves no mark: a space, or one that only does something
@@ -237,7 +293,7 @@ fn is_unseen(one: char) -> bool {
         )
 }
 
-impl fmt::Display for InstrumentName {
+impl fmt::Display for Name {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -339,8 +395,9 @@ mod tests {
         let made = Arc::new(shaker()?);
         let instrument = TrackInstrument::from(Arc::clone(&made));
         assert_eq!(instrument.name(), "Shaker");
-        assert_eq!(instrument.sound_names(), ["As made"]);
+        assert_eq!(instrument.sound_names(), ["Dry"]);
         assert_eq!(instrument.last_sound(), 0);
+        assert_eq!(instrument.voice(0), Voice::Own(instrument.own_sound(0)));
         assert_eq!(instrument.made(), Some(&made));
         assert_ne!(instrument, Instrument::Kick);
         let part = Part::from(&instrument);
@@ -362,14 +419,12 @@ mod tests {
         // The name and the colour are not heard, the design is.
         let made = shaker()?;
         let renamed = MadeInstrument {
-            name: InstrumentName::new("Maraca")?,
+            name: Name::new("Maraca")?,
             tint: Tint::Brown,
             ..made.clone()
         };
-        let other = MadeInstrument {
-            design: Design::Drum(Drum::TOM),
-            ..made.clone()
-        };
+        let mut other = made.clone();
+        other.sounds.get_mut(0).design = Design::Drum(Drum::TOM);
         let sound =
             |made: &MadeInstrument| TrackInstrument::from(Arc::new(made.clone())).own_sound(0);
         assert_eq!(sound(&made), sound(&renamed));
@@ -383,7 +438,7 @@ mod tests {
 
     #[test]
     fn a_name_is_short_plain_and_not_empty() {
-        let name = |text| InstrumentName::new(text).map(|name| name.to_string());
+        let name = |text| Name::new(text).map(|name| name.to_string());
         assert_eq!(name("  Low tom "), Ok("Low tom".to_owned()));
         assert_eq!(name("ääääääääääääää"), Ok("ääääääääääääää".to_owned()));
         assert_eq!(name("   "), Err(NameError::Empty));
@@ -401,9 +456,8 @@ mod tests {
 
     #[test]
     fn a_name_that_is_taken_gets_a_number() {
-        let free = |wanted, taken: &[&str]| {
-            InstrumentName::free(wanted, |name| taken.contains(&name)).to_string()
-        };
+        let free =
+            |wanted, taken: &[&str]| Name::free(wanted, |name| taken.contains(&name)).to_string();
         assert_eq!(free("My kick", &[]), "My kick");
         assert_eq!(free("My kick", &["My kick", "My kick 2"]), "My kick 3");
         assert_eq!(free("My long instrument", &[]), "My long instru");
@@ -411,6 +465,49 @@ mod tests {
             free("My long instrument", &["My long instru"]),
             "My long inst 2"
         );
+    }
+
+    #[test]
+    fn a_sound_with_a_file_plays_it_and_keeps_its_own_sound_to_stand_in()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut made = shaker()?;
+        made.sounds.add_file("/clap.wav".into());
+        let instrument = TrackInstrument::from(Arc::new(made));
+        assert_eq!(instrument.sound_names(), ["Dry", "clap"]);
+        assert_eq!(instrument.voice(1), Voice::File("/clap.wav".into()));
+        assert_eq!(instrument.own_sound(1), instrument.own_sound(0));
+        Ok(())
+    }
+
+    #[test]
+    fn a_free_name_is_a_name_whatever_was_wanted() {
+        let free = |wanted: &str| Name::free(wanted, |name| name == "Unnamed").to_string();
+        assert_eq!(free(" two\nlines "), "twolines");
+        for unseen in ["", " \u{200B} ", "\u{202E}\n"] {
+            assert_eq!(free(unseen), "Unnamed 2", "{unseen:?}");
+        }
+        // What can be seen is past what fits beside a number.
+        let late = format!("{}a", "\u{200B}".repeat(13));
+        assert_eq!(
+            Name::free(&late, |name| !name.starts_with("Unnamed")).as_str(),
+            "Unnamed 2"
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn any_text_gives_a_name_that_can_be_one(
+            letters in proptest::collection::vec(proptest::prelude::any::<char>(), 0..30),
+            taken in 0_usize..12,
+        ) {
+            let wanted: String = letters.into_iter().collect();
+            let asked = std::cell::Cell::new(0);
+            let name = Name::free(&wanted, |_| {
+                asked.set(asked.get() + 1);
+                asked.get() <= taken
+            });
+            proptest::prop_assert_eq!(Name::new(name.as_str()), Ok(name));
+        }
     }
 
     #[test]

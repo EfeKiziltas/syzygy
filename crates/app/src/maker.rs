@@ -1,20 +1,23 @@
-//! The panel that an instrument is made in: its name, its colour, its MIDI note
-//! and the knobs of its sound.
+//! The panel that an instrument is made in: its name, its colour, its MIDI note,
+//! its sounds and the knobs of the chosen one.
 //!
 //! The window shows it under a track and the sound lab shows it as its main
-//! part, so what one can do the other can too. It does not know which kinds of
-//! instrument there are: it draws the knobs that a [`Design`] says it has.
+//! part, so what one can do the other can too. It knows nothing of tracks or of
+//! files to load, and it does not know which kinds of instrument there are: it
+//! draws the knobs that a [`Design`] says it has.
 
+use std::path::Path;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, ComboBox, Id, Layout, Role, Sense, Slider, Stroke, TextEdit, WidgetInfo,
-    emath::round_to_decimals,
+    self, Align, Button, ComboBox, Id, Layout, RichText, Role, Sense, Slider, Stroke, TextEdit,
+    WidgetInfo, emath::round_to_decimals,
 };
 use syzygy_audio::{Design, Knob, Unit};
 use syzygy_engine::PercussionKey;
 
-use crate::instrument::{InstrumentName, MadeInstrument, Tint};
+use crate::files::display_name;
+use crate::instrument::{MadeInstrument, Name, SoundList, Tint};
 use crate::theme;
 use crate::widgets::{paint_dot, paint_focus, style_sliders};
 
@@ -31,6 +34,28 @@ const SWATCH: f32 = 24.0;
 /// seconds. A held key repeats much faster than this.
 const KEY_REST: f64 = 0.3;
 
+/// What the panel says after one frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelOutput {
+    /// The instrument as it is now, if it was changed.
+    pub made: Option<MadeInstrument>,
+    /// What else was asked. It can come with a change, when a click ends one
+    /// that a key was making: the change is made first.
+    pub sound: Option<SoundEdit>,
+}
+
+/// What the user asked for that the list of sounds, or whoever plays one of
+/// them, has to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundEdit {
+    /// The sound at this place is to be the one that is played.
+    Choose(usize),
+    /// One more sound, like the chosen one.
+    Add,
+    /// The sound at this place is to go.
+    Remove(usize),
+}
+
 /// What is being changed, between frames.
 ///
 /// A slider that is being dragged changes only this, and so do the keys while
@@ -43,13 +68,49 @@ struct Draft {
     of: MadeInstrument,
     /// What it is now.
     made: MadeInstrument,
-    /// The text of the name field, which may not be a name yet.
-    text: String,
-    /// The name it had before anything was typed, which it has again while the
-    /// text cannot be its name.
-    name_before: InstrumentName,
+    /// The name field of the instrument.
+    name: NameDraft,
+    /// That of the chosen sound, with its place.
+    sound_name: Option<(usize, NameDraft)>,
     /// The last change of a knob by a key, until it counts.
     keyed: Option<Keyed>,
+}
+
+/// The text of a name field, which may not be a name yet.
+#[derive(Debug, Clone)]
+struct NameDraft {
+    /// What is in the field.
+    text: String,
+    /// The name there was before anything was typed, which there is again while
+    /// the text cannot be the name.
+    before: Name,
+}
+
+/// The names that a name field cannot give.
+struct Others<'a> {
+    /// What has such a name, for the message.
+    what: &'static str,
+    /// Whether something else is called this.
+    taken: &'a dyn Fn(&str) -> bool,
+}
+
+impl NameDraft {
+    fn new(name: &Name) -> Self {
+        Self {
+            text: name.to_string(),
+            before: name.clone(),
+        }
+    }
+
+    /// The text as a name of what is called `now`, or why it cannot be.
+    fn typed(&self, now: &Name, others: &Others<'_>) -> Result<Name, String> {
+        let name = Name::new(&self.text).map_err(|problem| problem.to_string())?;
+        // Its own name is not taken, even if another one has it from before.
+        if name != *now && name != self.before && (others.taken)(name.as_str()) {
+            return Err(format!("another {} is called {name}", others.what));
+        }
+        Ok(name)
+    }
 }
 
 /// A change of a knob by a key.
@@ -74,27 +135,15 @@ impl Draft {
         Self {
             of: made.clone(),
             made: made.clone(),
-            text: made.name.to_string(),
-            name_before: made.name.clone(),
+            name: NameDraft::new(&made.name),
+            sound_name: None,
             keyed: None,
         }
     }
-
-    /// The text as the name of this instrument, or why it cannot be.
-    fn typed_name(&self, taken: &dyn Fn(&str) -> bool) -> Result<InstrumentName, String> {
-        let name = InstrumentName::new(&self.text).map_err(|problem| problem.to_string())?;
-        // Its own name is not taken, even if another one has it from before.
-        if name != self.made.name && name != self.name_before && taken(name.as_str()) {
-            return Err(format!(
-                "another instrument of this pattern is called {name}"
-            ));
-        }
-        Ok(name)
-    }
 }
 
-/// Draws the controls for `made`. Returns the instrument as it is now, if it
-/// was changed.
+/// Draws the controls for `made`, with the sound at `chosen` to change. `None`
+/// says that what is heard is a file that is no sound of the instrument.
 ///
 /// `scope` says whose controls they are ("Track 3") and names them for screen
 /// readers. `taken` says which names belong to another instrument beside this one.
@@ -105,42 +154,195 @@ pub fn instrument_maker(
     id: Id,
     scope: &str,
     made: &MadeInstrument,
+    chosen: Option<usize>,
     taken: &dyn Fn(&str) -> bool,
-) -> Option<MadeInstrument> {
+) -> PanelOutput {
     let mut draft = ui
         .data(|data| data.get_temp::<Draft>(id))
         .filter(|draft| draft.of == *made)
         .unwrap_or_else(|| Draft::new(made));
+    let others = Others {
+        what: "instrument of this pattern",
+        taken,
+    };
     ui.horizontal_wrapped(|ui| {
-        name_field(ui, id, scope, &mut draft, taken);
+        let field = NameField {
+            id: id.with("name"),
+            label: "Name",
+            accessible: format!("{scope} instrument name"),
+        };
+        name_field(ui, field, &mut draft.name, &mut draft.made.name, &others);
         tint_picker(ui, scope, &mut draft.made.tint);
         key_picker(ui, id, scope, &mut draft.made.key);
-        start_picker(ui, id, scope, &mut draft.made.design);
     });
-    if let Err(problem) = draft.typed_name(taken) {
-        ui.colored_label(ui.visuals().error_fg_color, problem);
-    }
-    let design = draft.made.design;
-    let dragged = ui
-        .horizontal_wrapped(|ui| {
-            let theme = theme::theme_of(ui);
-            let accent = theme::instrument_accent(draft.made.tint, theme);
-            style_sliders(ui, theme, Some(accent));
-            let mut dragged = false;
-            for knob in draft.made.design.knobs() {
-                dragged |= knob_slider(ui, scope, knob);
-            }
-            dragged
-        })
+    name_problem(ui, &draft.name, &draft.made.name, &others);
+    let chosen = chosen.map(|place| place.min(draft.made.sounds.last()));
+    let mut sound = ui
+        .horizontal_wrapped(|ui| sound_list(ui, scope, &draft.made.sounds, chosen))
         .inner;
-    let turned = draft.made.design != design;
-    let held = dragged || keys_are_busy(ui, turned, &mut draft.keyed);
+    let mut dragged = false;
+    let mut turned = false;
+    if let Some(place) = chosen {
+        let remove = sound_controls(ui, id, scope, &mut draft, place);
+        sound = sound.or(remove);
+        (dragged, turned) = sound_body(ui, scope, &mut draft.made, place);
+    } else {
+        let note = "This track plays a WAV file of its own. Choose a sound to hear the instrument.";
+        ui.label(RichText::new(note).weak());
+    }
+    let busy = keys_are_busy(ui, turned, &mut draft.keyed);
+    // What else was asked for does not wait for the keys to rest.
+    let held = sound.is_none() && (dragged || busy);
     let changed = (!held && draft.made != *made).then(|| draft.made.clone());
     if let Some(changed) = &changed {
         draft.of = changed.clone();
     }
     ui.data_mut(|data| data.insert_temp(id, draft));
-    changed
+    PanelOutput {
+        made: changed,
+        sound,
+    }
+}
+
+/// The sounds, side by side, with the chosen one marked, and the button that
+/// adds one.
+fn sound_list(
+    ui: &mut egui::Ui,
+    scope: &str,
+    sounds: &SoundList,
+    chosen: Option<usize>,
+) -> Option<SoundEdit> {
+    let mut edit = None;
+    ui.label("Sounds");
+    for (place, sound) in sounds.iter().enumerate() {
+        let selected = chosen == Some(place);
+        let button = Button::selectable(selected, sound.name.as_str()).frame_when_inactive(true);
+        let response = ui.add(button);
+        let name = format!("{scope} sound {}", sound.name);
+        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, &name));
+        if response.clicked() && !selected {
+            edit = Some(SoundEdit::Choose(place));
+        }
+    }
+    let full = format!("An instrument has at most {} sounds", SoundList::MAX);
+    if ui
+        .add_enabled(sounds.count() < SoundList::MAX, Button::new("Add a sound"))
+        .on_disabled_hover_text(full)
+        .accessible_name(format!("{scope} add a sound"))
+        .clicked()
+    {
+        edit = Some(SoundEdit::Add);
+    }
+    edit
+}
+
+/// The name of the chosen sound, what to start its knobs from, and the button
+/// that removes it.
+fn sound_controls(
+    ui: &mut egui::Ui,
+    id: Id,
+    scope: &str,
+    draft: &mut Draft,
+    place: usize,
+) -> Option<SoundEdit> {
+    let mut edit = None;
+    let mut name = draft.made.sounds.get(place).name.clone();
+    // The text of one sound's name is not carried over to another.
+    let mut text = draft
+        .sound_name
+        .take()
+        .filter(|(of, _)| *of == place)
+        .map_or_else(|| NameDraft::new(&name), |(_, text)| text);
+    let elsewhere: Vec<Name> = draft
+        .made
+        .sounds
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != place)
+        .map(|(_, sound)| sound.name.clone())
+        .collect();
+    let taken = |wanted: &str| elsewhere.iter().any(|name| name.as_str() == wanted);
+    let others = Others {
+        what: "sound of this instrument",
+        taken: &taken,
+    };
+    ui.horizontal_wrapped(|ui| {
+        let field = NameField {
+            id: id.with(("sound name", place)),
+            label: "Sound name",
+            accessible: format!("{scope} sound name"),
+        };
+        name_field(ui, field, &mut text, &mut name, &others);
+        let only = draft.made.sounds.count() == 1;
+        let sound = draft.made.sounds.get_mut(place);
+        // With a file, nobody would hear what it did.
+        if sound.file.is_none() {
+            start_picker(ui, id, scope, &mut sound.design);
+        }
+        if !only
+            && ui
+                .button("Remove this sound")
+                .accessible_name(format!("{scope} remove the sound"))
+                .clicked()
+        {
+            edit = Some(SoundEdit::Remove(place));
+        }
+    });
+    name_problem(ui, &text, &name, &others);
+    draft.made.sounds.get_mut(place).name = name;
+    draft.sound_name = Some((place, text));
+    edit
+}
+
+/// What the chosen sound plays: its knobs, or its file. Returns whether a knob
+/// is being dragged, and whether one was turned.
+fn sound_body(
+    ui: &mut egui::Ui,
+    scope: &str,
+    made: &mut MadeInstrument,
+    place: usize,
+) -> (bool, bool) {
+    let tint = made.tint;
+    let sound = made.sounds.get_mut(place);
+    if let Some(file) = &sound.file {
+        if file_line(ui, scope, file) {
+            sound.file = None;
+        }
+        return (false, false);
+    }
+    let before = sound.design;
+    // Each sound has sliders of its own: what is typed into one of them must
+    // never reach the next one.
+    let dragged = ui
+        .push_id(place, |ui| knobs(ui, scope, tint, &mut sound.design))
+        .inner;
+    (dragged, sound.design != before)
+}
+
+/// The file that a sound plays. Returns whether the knobs are wanted instead.
+fn file_line(ui: &mut egui::Ui, scope: &str, file: &Path) -> bool {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(format!("Plays {}", display_name(file)));
+        ui.button("Use the knobs instead")
+            .accessible_name(format!("{scope} use the knobs instead"))
+            .clicked()
+    })
+    .inner
+}
+
+/// The knobs of a sound as sliders. Returns whether one is being dragged.
+fn knobs(ui: &mut egui::Ui, scope: &str, tint: Tint, design: &mut Design) -> bool {
+    ui.horizontal_wrapped(|ui| {
+        let theme = theme::theme_of(ui);
+        let accent = theme::instrument_accent(tint, theme);
+        style_sliders(ui, theme, Some(accent));
+        let mut dragged = false;
+        for knob in design.knobs() {
+            dragged |= knob_slider(ui, scope, knob);
+        }
+        dragged
+    })
+    .inner
 }
 
 /// Whether more key presses on a knob may follow, so that its sound is not made
@@ -164,35 +366,49 @@ fn keys_are_busy(ui: &egui::Ui, turned: bool, keyed: &mut Option<Keyed>) -> bool
     wait.is_some()
 }
 
-/// The name. Text that cannot be one is kept while it is being typed. The
-/// instrument has its old name meanwhile, which the field shows once it is left.
+/// What tells one name field from another.
+struct NameField {
+    id: Id,
+    label: &'static str,
+    accessible: String,
+}
+
+/// A name. Text that cannot be one is kept while it is being typed. The old name
+/// stays meanwhile, which the field shows once it is left.
 fn name_field(
     ui: &mut egui::Ui,
-    id: Id,
-    scope: &str,
-    draft: &mut Draft,
-    taken: &dyn Fn(&str) -> bool,
+    field: NameField,
+    draft: &mut NameDraft,
+    name: &mut Name,
+    others: &Others<'_>,
 ) {
-    let label = ui.label("Name");
-    let field = ui
+    let label = ui.label(field.label);
+    let response = ui
         .add(
             TextEdit::singleline(&mut draft.text)
-                .id(id.with("name"))
-                .char_limit(InstrumentName::MAX_LEN)
+                .id(field.id)
+                .char_limit(Name::MAX_LEN)
                 .desired_width(112.0),
         )
         .labelled_by(label.id);
-    if field.gained_focus() {
-        draft.name_before = draft.made.name.clone();
+    if response.gained_focus() {
+        draft.before = name.clone();
     }
-    if field.changed() {
-        let name = draft.typed_name(taken);
-        draft.made.name = name.unwrap_or_else(|_| draft.name_before.clone());
+    if response.changed() {
+        let typed = draft.typed(name, others);
+        *name = typed.unwrap_or_else(|_| draft.before.clone());
     }
-    if field.lost_focus() {
-        draft.text = draft.made.name.to_string();
+    if response.lost_focus() {
+        draft.text = name.to_string();
     }
-    field.accessible_name(format!("{scope} instrument name"));
+    response.accessible_name(field.accessible);
+}
+
+/// Says why the text in a name field is not the name, if it is not.
+fn name_problem(ui: &mut egui::Ui, draft: &NameDraft, name: &Name, others: &Others<'_>) {
+    if let Err(problem) = draft.typed(name, others) {
+        ui.colored_label(ui.visuals().error_fg_color, problem);
+    }
 }
 
 /// The colours, side by side, with a ring around the one it has.
@@ -238,8 +454,8 @@ fn key_picker(ui: &mut egui::Ui, id: Id, scope: &str, key: &mut PercussionKey) {
         .accessible_name(format!("{scope} MIDI note"));
 }
 
-/// The known instruments to start again from. The knobs go to where they stand
-/// for that one; the name, the colour and the note stay.
+/// The known instruments to start a sound again from. The knobs go to where they
+/// stand for that one; the names, the colour and the note stay.
 fn start_picker(ui: &mut egui::Ui, id: Id, scope: &str, design: &mut Design) {
     ui.label("Start from");
     ComboBox::from_id_salt(id.with("start"))
@@ -308,7 +524,7 @@ fn percent(text: &str) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::fixtures::shaker;
-    use crate::instrument::NameError;
+    use crate::instrument::{MadeSound, NameError};
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use egui_kittest::{Harness, HarnessBuilder};
     use syzygy_audio::Drum;
@@ -318,8 +534,17 @@ mod tests {
     /// A window with only the panel in it, which does what the panel says.
     struct Bench {
         made: MadeInstrument,
+        /// The chosen sound; `None` for a track with a file of its own.
+        chosen: Option<usize>,
         /// How many times the instrument changed.
         changes: usize,
+        /// Everything else that was asked for.
+        asked: Vec<SoundEdit>,
+    }
+
+    /// Where the knobs of the first sound stand.
+    fn design(harness: &Harness<'static, Bench>) -> Design {
+        harness.state().made.sounds.get(0).design
     }
 
     fn theme_of(harness: &Harness<'static, Bench>) -> egui::Theme {
@@ -335,12 +560,31 @@ mod tests {
             |ui, bench: &mut Bench| {
                 let id = Id::NULL.with("maker");
                 let taken = |name: &str| name == "Maraca";
-                if let Some(made) = instrument_maker(ui, id, "Lab", &bench.made, &taken) {
+                let output = instrument_maker(ui, id, "Lab", &bench.made, bench.chosen, &taken);
+                if let Some(made) = output.made {
                     bench.made = made;
                     bench.changes += 1;
                 }
+                // What a track does: the change first, then the sounds.
+                if let Some(edit) = output.sound {
+                    bench.asked.push(edit);
+                    let sounds = &mut bench.made.sounds;
+                    let place = bench.chosen.unwrap_or(0);
+                    match edit {
+                        SoundEdit::Choose(place) => bench.chosen = Some(place),
+                        SoundEdit::Add => bench.chosen = sounds.add_like(place),
+                        SoundEdit::Remove(place) => {
+                            sounds.remove(place);
+                        }
+                    }
+                }
             },
-            Bench { made, changes: 0 },
+            Bench {
+                made,
+                chosen: Some(0),
+                changes: 0,
+                asked: Vec::new(),
+            },
         )
     }
 
@@ -348,9 +592,10 @@ mod tests {
     fn showing_an_instrument_does_not_change_it() -> TestResult {
         let mut made = shaker()?;
         for (_, start) in Design::STARTS {
-            made.design = start;
+            let design = &mut made.sounds.get_mut(0).design;
+            *design = start;
             // Finer than a slider shows.
-            for knob in made.design.knobs() {
+            for knob in design.knobs() {
                 *knob.value = knob.range.start() + (knob.range.end() - knob.range.start()) / 3.0;
             }
             let mut harness = bench(made.clone());
@@ -376,7 +621,7 @@ mod tests {
         harness.drop_at(from + egui::vec2(40.0, 0.0));
         harness.run();
         assert_eq!(harness.state().changes, 1);
-        assert_ne!(harness.state().made.design, shaker()?.design);
+        assert_ne!(design(&harness), shaker()?.sounds.get(0).design);
         assert_eq!(harness.state().made.name, shaker()?.name);
         Ok(())
     }
@@ -410,7 +655,7 @@ mod tests {
         assert_eq!(harness.state().changes, 0);
         harness.run_steps(30);
         assert_eq!(harness.state().changes, 1);
-        assert_ne!(harness.state().made.design, shaker()?.design);
+        assert_ne!(design(&harness), shaker()?.sounds.get(0).design);
         // It is over: nothing comes after it.
         harness.run_steps(30);
         assert_eq!(harness.state().changes, 1);
@@ -459,21 +704,13 @@ mod tests {
         harness.key_press(egui::Key::Backspace);
         harness.run();
         assert_eq!(harness.state().made.name.as_str(), "Shaker");
-        assert!(
-            harness
-                .query_by_label("an instrument needs a name")
-                .is_some()
-        );
+        assert!(harness.query_by_label("a name is needed").is_some());
         harness
             .get_by_label("Lab instrument name")
             .type_text("Egg ");
         harness.run();
         assert_eq!(harness.state().made.name.as_str(), "Egg");
-        assert!(
-            harness
-                .query_by_label("an instrument needs a name")
-                .is_none()
-        );
+        assert!(harness.query_by_label("a name is needed").is_none());
         // The space stays while more may follow, and is gone afterwards.
         let text = |harness: &Harness<'_, Bench>| {
             let field = harness.get_by_label("Lab instrument name");
@@ -514,7 +751,7 @@ mod tests {
     #[test]
     fn a_name_that_another_instrument_has_is_not_given() -> TestResult {
         let mut made = shaker()?;
-        made.name = InstrumentName::new("Maraca 2")?;
+        made.name = Name::new("Maraca 2")?;
         let mut harness = bench(made);
         let problem = "another instrument of this pattern is called Maraca";
         erase(&mut harness, 1);
@@ -530,7 +767,7 @@ mod tests {
     #[test]
     fn a_name_that_two_instruments_have_from_before_is_no_mistake() -> TestResult {
         let mut made = shaker()?;
-        made.name = InstrumentName::new("Maraca")?;
+        made.name = Name::new("Maraca")?;
         let mut harness = bench(made);
         harness.run();
         let problem = "another instrument of this pattern is called Maraca";
@@ -551,7 +788,7 @@ mod tests {
         harness.get_by_label("Tom").click();
         harness.run();
         let made = &harness.state().made;
-        assert_eq!(made.design, Design::Drum(Drum::TOM));
+        assert_eq!(made.sounds.get(0).design, Design::Drum(Drum::TOM));
         assert_eq!((made.name.as_str(), made.key.number()), ("Shaker", 36));
         // Its knobs are those of a drum now.
         assert!(harness.query_by_label("Lab snare wires").is_some());
@@ -582,6 +819,208 @@ mod tests {
         // This knob stands at its lowest.
         assert_eq!(filled.len(), 1);
         assert!(filled.iter().all(|width| *width < 30.0), "{filled:?}");
+        Ok(())
+    }
+
+    /// The shaker with a second sound, a tom, and the first one chosen.
+    fn two_sounds() -> Result<MadeInstrument, NameError> {
+        let mut made = shaker()?;
+        made.sounds.add_like(0);
+        made.sounds.get_mut(1).design = Design::Drum(Drum::TOM);
+        Ok(made)
+    }
+
+    fn click(harness: &mut Harness<'static, Bench>, label: &str) {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+
+    fn names(harness: &Harness<'static, Bench>) -> Vec<String> {
+        let sounds = harness.state().made.sounds.iter();
+        sounds.map(|sound| sound.name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_sound_is_chosen_added_and_removed() -> TestResult {
+        let mut harness = bench(shaker()?);
+        // The only one cannot go.
+        assert!(harness.query_by_label("Lab remove the sound").is_none());
+        click(&mut harness, "Lab add a sound");
+        assert_eq!(names(&harness), ["Dry", "Dry 2"]);
+        assert_eq!(harness.state().chosen, Some(1));
+        // A click on the chosen one asks for nothing.
+        click(&mut harness, "Lab sound Dry 2");
+        click(&mut harness, "Lab sound Dry");
+        click(&mut harness, "Lab remove the sound");
+        assert_eq!(
+            harness.state().asked,
+            [SoundEdit::Add, SoundEdit::Choose(0), SoundEdit::Remove(0)]
+        );
+        assert_eq!(names(&harness), ["Dry 2"]);
+        assert_eq!(harness.state().changes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn there_is_no_more_room_after_the_last_sound() -> TestResult {
+        let mut made = shaker()?;
+        while made.sounds.add_like(0).is_some() {}
+        let mut harness = bench(made);
+        let button = harness.get_by_label("Lab add a sound");
+        assert!(button.accesskit_node().is_disabled());
+        button.hover();
+        // The help waits a moment before it shows.
+        harness.run_steps(8);
+        harness.get_by_label_contains("at most 16 sounds");
+        Ok(())
+    }
+
+    #[test]
+    fn the_knobs_are_those_of_the_chosen_sound() -> TestResult {
+        let mut harness = bench(two_sounds()?);
+        assert!(harness.query_by_label("Lab wash").is_some());
+        click(&mut harness, "Lab sound Dry 2");
+        assert!(harness.query_by_label("Lab snare wires").is_some());
+        assert!(harness.query_by_label("Lab wash").is_none());
+        // Starting again changes that sound only.
+        click(&mut harness, "Lab start from");
+        click(&mut harness, "Kick");
+        assert_eq!(design(&harness), shaker()?.sounds.get(0).design);
+        let second = harness.state().made.sounds.get(1).design;
+        assert_eq!(second, Design::Drum(Drum::KICK));
+        Ok(())
+    }
+
+    #[test]
+    fn what_the_keys_did_stays_with_its_sound_when_another_is_chosen() -> TestResult {
+        for button in ["Lab sound Dry 2", "Lab add a sound"] {
+            let builder = Harness::builder().with_step_dt(1.0 / 60.0);
+            let mut harness = bench_with(builder, two_sounds()?);
+            focus_slider(&mut harness, "Lab stick");
+            harness.key_press(egui::Key::ArrowRight);
+            harness.step();
+            assert_eq!(harness.state().changes, 0);
+            harness.get_by_label(button).click();
+            harness.run_steps(30);
+            assert_eq!(harness.state().changes, 1, "{button}");
+            assert_ne!(design(&harness), shaker()?.sounds.get(0).design);
+            let second = harness.state().made.sounds.get(1).design;
+            assert_eq!(second, Design::Drum(Drum::TOM), "{button}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_click_does_not_wait_for_the_keys_to_rest() -> TestResult {
+        // The keyboard stays on the slider, as when a screen reader presses.
+        let mut harness = after_held_arrow(3)?;
+        harness.get_by_label("Lab add a sound").click_accesskit();
+        harness.step();
+        assert_eq!(harness.state().changes, 1);
+        assert_eq!(harness.state().asked, [SoundEdit::Add]);
+        assert_ne!(design(&harness), shaker()?.sounds.get(0).design);
+        Ok(())
+    }
+
+    #[test]
+    fn a_number_that_is_typed_stays_with_its_sound_when_another_is_chosen() -> TestResult {
+        let mut harness = bench(two_sounds()?);
+        // By its name alone, a slider is found at its number.
+        click(&mut harness, "Lab stick");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.event(egui::Event::Text("40".to_owned()));
+        harness.run();
+        click(&mut harness, "Lab sound Dry 2");
+        assert_ne!(design(&harness), shaker()?.sounds.get(0).design);
+        let second = harness.state().made.sounds.get(1).design;
+        assert_eq!(second, Design::Drum(Drum::TOM));
+        Ok(())
+    }
+
+    #[test]
+    fn a_number_that_is_being_typed_never_reaches_another_sound() -> TestResult {
+        let mut made = shaker()?;
+        made.sounds.add_like(0);
+        let mut harness = bench(made);
+        click(&mut harness, "Lab stick");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.event(egui::Event::Text("40".to_owned()));
+        harness.run();
+        // The keyboard stays in the field, as when a screen reader presses.
+        harness.get_by_label("Lab sound Dry 2").click_accesskit();
+        harness.run();
+        assert_eq!(harness.state().chosen, Some(1));
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        let second = harness.state().made.sounds.get(1).design;
+        assert_eq!(second, shaker()?.sounds.get(0).design);
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_of_another_sound_is_not_given_and_a_draft_stays_with_its_sound() -> TestResult {
+        let mut harness = bench(two_sounds()?);
+        click(&mut harness, "Lab sound Dry 2");
+        let problem = "another sound of this instrument is called Dry";
+        let erase = |harness: &mut Harness<'static, Bench>, letters: usize| {
+            harness.get_by_label("Lab sound name").focus();
+            harness.run();
+            harness.key_press(egui::Key::End);
+            for _ in 0..letters {
+                harness.key_press(egui::Key::Backspace);
+                harness.run();
+            }
+        };
+        erase(&mut harness, 2);
+        assert_eq!(names(&harness), ["Dry", "Dry 2"]);
+        assert!(harness.query_by_label(problem).is_some());
+        click(&mut harness, "Lab sound Dry");
+        let value = |harness: &Harness<'_, Bench>| {
+            let field = harness.get_by_label("Lab sound name");
+            field.accesskit_node().value()
+        };
+        assert_eq!(value(&harness).as_deref(), Some("Dry"));
+        assert!(harness.query_by_label(problem).is_none());
+        click(&mut harness, "Lab sound Dry 2");
+        erase(&mut harness, 5);
+        harness.get_by_label("Lab sound name").type_text("Wet");
+        harness.run();
+        assert_eq!(names(&harness), ["Dry", "Wet"]);
+        assert_eq!(harness.state().made.name.as_str(), "Shaker");
+        Ok(())
+    }
+
+    #[test]
+    fn a_sound_with_a_file_has_no_knobs_until_they_are_asked_for() -> TestResult {
+        let mut made = shaker()?;
+        made.sounds = MadeSound {
+            file: Some("/sounds/clap.wav".into()),
+            ..made.sounds.get(0).clone()
+        }
+        .into();
+        let mut harness = bench(made);
+        assert!(harness.query_by_label("Plays clap.wav").is_some());
+        assert!(harness.query_by_label("Lab wash").is_none());
+        assert!(harness.query_by_label("Lab start from").is_none());
+        click(&mut harness, "Lab use the knobs instead");
+        assert!(harness.query_by_label("Lab start from").is_some());
+        assert_eq!(harness.state().made, shaker()?);
+        assert!(harness.query_by_label("Lab wash").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_track_with_a_file_of_its_own_has_no_sound_chosen() -> TestResult {
+        let mut harness = bench(two_sounds()?);
+        harness.state_mut().chosen = None;
+        harness.run();
+        let note = "This track plays a WAV file of its own. Choose a sound to hear the instrument.";
+        assert!(harness.query_by_label(note).is_some());
+        assert!(harness.query_by_label("Lab wash").is_none());
+        assert!(harness.query_by_label("Lab sound name").is_none());
+        click(&mut harness, "Lab sound Dry");
+        assert_eq!(harness.state().asked, [SoundEdit::Choose(0)]);
+        assert!(harness.query_by_label(note).is_none());
         Ok(())
     }
 

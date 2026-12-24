@@ -7,7 +7,7 @@ use syzygy_engine::{Cell, Step, StepDuration, Tempo, Track};
 
 use super::{StripChoice, TUPLET_RANGE};
 use crate::files::display_name;
-use crate::instrument::{OwnSound, TrackInstrument};
+use crate::instrument::{OwnSound, TrackInstrument, Voice};
 
 /// Names a track row for as long as the app runs.
 ///
@@ -106,21 +106,22 @@ impl StepChoice {
 /// with fewer sounds gives its last one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SoundChoice {
-    /// One of the instrument's synthesised sounds, counted from 0 (see `builtin_names`).
+    /// One of the instrument's own sounds, by its place in
+    /// [`sound_names`](TrackInstrument::sound_names), counted from 0.
     Builtin(usize),
     /// A WAV file the user picked.
     Custom(PathBuf),
 }
 
 impl Default for SoundChoice {
-    /// The instrument's original built-in sound.
+    /// The instrument's first sound.
     fn default() -> Self {
         Self::Builtin(0)
     }
 }
 
 impl SoundChoice {
-    /// The text shown for this choice: a built-in's name such as "Deep", or a file's name.
+    /// The text shown for this choice: a sound's name such as "Deep", or a file's name.
     #[must_use]
     pub fn label(&self, instrument: &TrackInstrument) -> String {
         match self {
@@ -133,7 +134,7 @@ impl SoundChoice {
         }
     }
 
-    /// This choice for `instrument`: a built-in sound that it does not have
+    /// This choice for `instrument`: a sound of its own that it does not have
     /// becomes its last one.
     pub(super) fn within(self, instrument: &TrackInstrument) -> Self {
         match self {
@@ -141,15 +142,6 @@ impl SoundChoice {
             custom @ Self::Custom(_) => custom,
         }
     }
-}
-
-/// What a track sounds like: everything that decides it, and nothing else.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Voice {
-    /// A sound of its instrument.
-    Own(OwnSound),
-    /// A WAV file.
-    File(PathBuf),
 }
 
 /// One limb in the editor: what the engine needs, plus the text being typed.
@@ -232,12 +224,28 @@ impl TrackRow {
         self.sound = std::mem::take(&mut self.sound).within(&self.instrument);
     }
 
-    /// What this row sounds like. Two rows with equal voices sound the same.
+    /// What this row sounds like.
     #[must_use]
     pub fn voice(&self) -> Voice {
         match &self.sound {
-            SoundChoice::Builtin(variant) => Voice::Own(self.instrument.own_sound(*variant)),
+            SoundChoice::Builtin(variant) => self.instrument.voice(*variant),
             SoundChoice::Custom(path) => Voice::File(path.clone()),
+        }
+    }
+
+    /// The synthesised sound that is heard while a file of this row cannot be
+    /// loaded: that of the chosen sound, or of the first for a file of the track.
+    #[must_use]
+    pub fn stand_in(&self) -> OwnSound {
+        self.instrument.own_sound(self.own_place())
+    }
+
+    /// The place of the instrument's sound that the row goes by: the chosen one,
+    /// or the first when it plays a file of its own.
+    pub(super) fn own_place(&self) -> usize {
+        match self.sound {
+            SoundChoice::Builtin(variant) => variant,
+            SoundChoice::Custom(_) => 0,
         }
     }
 

@@ -170,13 +170,20 @@ to reach the lower tracks and the overview.
   that you make yourself.
 - **Making an instrument**: choose "Make an instrument…" below the kit in a track's
   instrument list, or New Instrument in the Edit menu. It starts out like the
-  sound the track had. Give it a name and a colour, and move the sliders
-  while it plays: you hear a change when you let go of the slider, or a moment
-  after the last key press. "Start from"
+  sound the track had; if that was a WAV file, it plays the file. Give it a name
+  and a colour, and move the sliders while it plays: you hear a change when you
+  let go of the slider, or a moment after the last key press. "Start from"
   goes to a kick, snare, tom, hi-hat, ride, ride bell or cowbell. "MIDI note" is
   what other music programs play for it when you export a MIDI file. A change
   reaches every track of the pattern that plays the same instrument, and Undo
   takes it back.
+  - An instrument has up to 16 named sounds, such as "Deep" and "Punchy". "Add a
+    sound" copies the chosen one, ready to be changed and renamed. Click a sound
+    to hear and change it: it is the sound of that track. Each track that plays
+    the instrument has its own choice, also in its list of sounds.
+    "Remove this sound" takes one away; there is always at least one.
+  - "Load WAV…" on such a track adds the file as a sound, named after it. "Use
+    the knobs instead" takes the file off that sound again.
   - The pattern file has the whole instrument in it, so you can pass the pattern
     on. Syzygy 0.5.5 and older cannot open a pattern with such an instrument, or
     with a cowbell.
@@ -188,11 +195,12 @@ to reach the lower tracks and the overview.
     list has a different one of the same name, you choose: put this one in its
     place, or add this one under a new name. On macOS
     the list is `~/Library/Application Support/Syzygy/instruments.json`.
-- **Sound**: every instrument has several built-in sounds, modelled on an
-  acoustic kit. A ghost stroke, a stroke and an accent each have a sound of
+- **Sound**: every instrument of the kit has several built-in sounds, modelled on
+  an acoustic kit. A ghost stroke, a stroke and an accent each have a sound of
   their own: a harder hit is brighter as well as louder. "Load WAV…" uses a
   file of your own (up to 10 seconds, uncompressed, with 8, 16, 24 or 32 bits),
-  which only gets louder. A file that could not be loaded
+  which only gets louder. On an instrument of the kit the file belongs to the
+  track; on one that you made it becomes one of its sounds. A file that could not be loaded
   is not read again until it changes on disk or you pick it again. Pressing Play
   looks for it again too, so a file you put back is heard without picking it.
   A file that was loaded stays in memory. Opening a pattern and exporting a
@@ -281,7 +289,9 @@ to reach the lower tracks and the overview.
 - **Sound files in a pattern**: a WAV file inside the pattern file's folder is
   saved with a path relative to that folder, so the folder can be moved or
   shared as a whole. Any other file is saved with its full path. A relative
-  path may not leave the folder with `..`.
+  path may not leave the folder with `..`. This goes for the files of tracks and
+  of the sounds of your instruments. Your list of instruments belongs to no
+  folder, so it has full paths only.
 - **Export MIDI / WAV**: one realignment cycle, or 64 beats when the cycle is
   longer than 512 beats. MIDI has one track per limb on the General MIDI drum
   channel. The instrument determines the MIDI note. For example, the starter

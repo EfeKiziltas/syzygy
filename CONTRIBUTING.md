@@ -17,15 +17,17 @@ cargo run -p syzygy --example sound_lab
 
 The sound lab is the panel that users make instruments in, on its own. Give the
 instrument a name, choose what to start from, press Play, and move the sliders
-while it plays, alone or in the starter groove. You can switch to the sounds of
-the kit to compare. When you like it, there are two ways to put it in the app:
+while it plays, alone or in the starter groove. An instrument can have several
+named sounds: add them, and click one to hear and change it. You can switch to
+the sounds of the kit to compare. When you like it, there are two ways to put it in the app:
 
-- **Add to the app** makes it an instrument of its own, which every user finds
-  in the instrument list. It writes it into `crates/app/assets/instruments.json`.
+- **Add to the app** makes it an instrument of its own, with all its sounds,
+  which every user finds in the instrument list. It writes it into
+  `crates/app/assets/instruments.json`. A sound there cannot play a WAV file.
   There is no code to change. Start the app again to see it. An instrument with
   the same name is replaced.
 - **Copy code** is for one more sound of an instrument of the kit. It copies the
-  entry that the next section is about.
+  chosen sound, under its name, as the entry that the next section is about.
 
 There are three kinds of instrument, each with its own knobs. They are in
 `crates/audio/src/synth/design/`:

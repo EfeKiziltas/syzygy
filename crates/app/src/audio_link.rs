@@ -7,7 +7,8 @@
 
 use std::time::{Duration, Instant};
 
-use syzygy::model::{Model, Position, StripChoice, TrackRow, Voice};
+use syzygy::instrument::{OwnSound, Voice};
+use syzygy::model::{Model, Position, StripChoice};
 use syzygy_audio::{Arrangement, AudioError, StripSettings, TrackId};
 use syzygy_engine::{Pattern, Tempo};
 
@@ -82,8 +83,9 @@ impl Layout {
 pub struct Snapshot {
     /// The tracks and their timing.
     pub layout: Layout,
-    /// What each track sounds like.
-    pub voices: Vec<Voice>,
+    /// What each track sounds like, with what stands in while that is a file
+    /// that cannot be loaded.
+    pub voices: Vec<(Voice, OwnSound)>,
     /// The master tempo.
     pub bpm: Tempo,
     /// The master volume and equalizer.
@@ -99,7 +101,11 @@ impl Snapshot {
     pub fn of(model: &Model) -> Self {
         Self {
             layout: Layout::of(model),
-            voices: model.rows.iter().map(TrackRow::voice).collect(),
+            voices: model
+                .rows
+                .iter()
+                .map(|row| (row.voice(), row.stand_in()))
+                .collect(),
             bpm: model.bpm,
             master: model.master,
             strips: model.strips(),
@@ -112,7 +118,7 @@ impl Snapshot {
 #[derive(Debug, Default)]
 struct Sent {
     /// What the arrangement was built from; `None`, too, once it has to be sent again.
-    arrangement: Option<(Layout, Vec<Voice>)>,
+    arrangement: Option<(Layout, Vec<(Voice, OwnSound)>)>,
     /// The tempo.
     tempo: Option<Tempo>,
     /// The master volume and equalizer.

@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime};
 use syzygy_audio::{Sound, SoundSet, decode_wav};
 
 use crate::files::{ReadError, display_name, read_limited};
-use crate::instrument::OwnSound;
-use crate::model::{TrackRow, Voice};
+use crate::instrument::{MadeSound, OwnSound, Voice};
+use crate::model::{SoundChoice, TrackRow};
 
 /// The biggest WAV file that is read, in bytes (50 MB).
 ///
@@ -180,7 +180,7 @@ impl SoundLibrary {
     ///
     /// # Errors
     ///
-    /// For a custom sound, returns a sentence for the user when the
+    /// For a sound from a file, returns a sentence for the user when the
     /// file is missing, unreadable, bigger than [`MAX_FILE_BYTES`] or not a
     /// usable WAV file. A failure is remembered and returned again without
     /// reading the file, for as long as the file looks the same from outside.
@@ -207,10 +207,10 @@ impl SoundLibrary {
         failure.map(|(_, failure)| failure.as_str())
     }
 
-    /// The first sound of a row's instrument, for when the one it asks for
-    /// cannot be had, or need not be looked at.
+    /// The synthesised sound of a row (see [`TrackRow::stand_in`]), for when
+    /// the file it asks for cannot be had.
     pub fn stand_in(&mut self, row: &TrackRow, sample_rate: u32) -> SoundSet {
-        self.own(row.instrument.own_sound(0), sample_rate)
+        self.own(row.stand_in(), sample_rate)
     }
 
     /// A sound that comes with an instrument, made now or before.
@@ -335,18 +335,28 @@ impl SoundLibrary {
     /// audio (about 2 MB), and opening pattern files that name different
     /// sounds, or picking many files, kept every one of them for the whole
     /// session.
+    ///
+    /// Every sound of an instrument in the pattern counts as used, so that going
+    /// from one to another gives back the very same buffers.
     pub fn retain_used(&mut self, rows: &[TrackRow]) {
-        let voices: Vec<Voice> = rows.iter().map(TrackRow::voice).collect();
-        let used = |cached: &Path| {
-            voices
+        let made = rows.iter().filter_map(|row| row.instrument.made());
+        let sounds: Vec<&MadeSound> = made.flat_map(|made| made.sounds.iter()).collect();
+        let of_tracks = rows.iter().filter_map(|row| match &row.sound {
+            SoundChoice::Custom(path) => Some(path.as_path()),
+            SoundChoice::Builtin(_) => None,
+        });
+        let of_sounds = sounds.iter().filter_map(|sound| sound.file.as_deref());
+        let files: Vec<&Path> = of_tracks.chain(of_sounds).collect();
+        self.files
+            .retain(|(cached, _), _| files.contains(&cached.as_path()));
+        self.failures
+            .retain(|(failed, _), _| files.contains(&failed.as_path()));
+        // Those of sounds with a file too: they stand in while it is not there.
+        self.made.retain(|(known, _, _)| {
+            sounds
                 .iter()
-                .any(|voice| matches!(voice, Voice::File(path) if path == cached))
-        };
-        self.files.retain(|(cached, _), _| used(cached));
-        self.failures.retain(|(failed, _), _| used(failed));
-        // The first sound counts too: it stands in for a file that is not there.
-        self.made
-            .retain(|(sound, _, _)| rows.iter().any(|row| row.instrument.own_sound(0) == *sound));
+                .any(|sound| OwnSound::Made(sound.design) == *known)
+        });
     }
 
     /// How many decoded files are cached (one per file and sample rate).
@@ -921,6 +931,34 @@ mod tests {
         // It is read and then rejected for not being a WAV file, not for its size.
         let message = library.sound_for(&row, 48_000).err().ok_or("it loaded")?;
         assert!(message.starts_with("could not use edge.wav"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn every_sound_of_an_instrument_keeps_its_buffer_while_another_plays() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = write_wav(directory.path(), "hit.wav")?;
+        let mut made = crate::fixtures::shaker()?;
+        made.sounds.add_like(0);
+        made.sounds.get_mut(1).design = syzygy_audio::Design::Drum(syzygy_audio::Drum::TOM);
+        made.sounds.add_file(path);
+        let mut row = row_with(SoundChoice::Builtin(0))?;
+        row.set_instrument(Arc::new(made));
+        let mut library = SoundLibrary::new();
+        let mut first = Vec::new();
+        for place in 0..3 {
+            row.sound = SoundChoice::Builtin(place);
+            first.push(library.sound_for(&row, 8_000)?);
+            library.retain_used(std::slice::from_ref(&row));
+        }
+        for (place, sounds) in first.iter().enumerate() {
+            row.sound = SoundChoice::Builtin(place);
+            assert!(sounds.is_same(&library.sound_for(&row, 8_000)?), "{place}");
+        }
+        assert_eq!(library.reads(), 1);
+        // The one that stands in for the file is that of its own knobs.
+        assert_eq!(Some(&library.stand_in(&row, 8_000)), first.first());
+        assert_eq!(library.failure_of(&row, 8_000), None);
         Ok(())
     }
 

@@ -28,13 +28,15 @@
 //! written out in full (see [`syzygy::instrument::file`]).
 //!
 //! A track's `"sound"` is `{ "builtin": 1 }` (its place in the instrument's
-//! list of built-in sounds, counted from 0) or
+//! list of sounds, counted from 0) or
 //! `{ "file": "sounds/kick.wav" }`. A file in the folder of the pattern file,
 //! or below it, is written as a path from that folder (with `/` between the
 //! parts), so a folder with its sounds can be moved or shared; any other file
 //! is written as an absolute path. A path from the folder may not leave it
-//! (`..`). Files from before sounds existed have no `"sound"` and get
-//! `{ "builtin": 0 }`, and files with absolute paths from before this still load.
+//! (`..`); see [`syzygy::sound_path`]. The files of the sounds of a made
+//! instrument are written by the same rules. Files from before sounds existed
+//! have no `"sound"` and get `{ "builtin": 0 }`, and files with absolute paths
+//! from before this still load.
 //!
 //! The optional `"eq"` holds the master equalizer in whole decibels, each from
 //! -12 to 12, and the optional `"volume"` the master volume from 0 to 100.
@@ -49,7 +51,8 @@
 
 pub mod session;
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use syzygy_audio::MAX_TRACKS;
@@ -63,6 +66,7 @@ use syzygy::model::{
     BPM_RANGE, EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, StripChoice, TUPLET_RANGE,
     TrackRow,
 };
+use syzygy::sound_path::{self, SoundPathError};
 
 /// The newest file format version, which this app reads and writes.
 ///
@@ -100,9 +104,9 @@ pub enum StorageError {
     /// The file is not UTF-8.
     #[error("the file is not text (UTF-8)")]
     NotText,
-    /// A sound file has a path that cannot be written as text.
-    #[error("the path of a sound file is not text (UTF-8), so it cannot be saved: {}", .0.display())]
-    PathNotText(PathBuf),
+    /// A sound file has a path that cannot be written.
+    #[error("{0}")]
+    SoundPath(#[from] SoundPathError),
 }
 
 /// The whole file.
@@ -239,35 +243,12 @@ impl Default for SoundDto {
     }
 }
 
-/// The path of a sound file as written in the file: from `dir` when the
-/// sound is inside it, else as it is.
-fn sound_path_text(path: &Path, dir: &Path) -> Result<String, StorageError> {
-    let inside = dir
-        .is_absolute()
-        .then(|| path.strip_prefix(dir).ok())
-        .flatten()
-        .filter(|inside| !inside.as_os_str().is_empty());
-    let Some(inside) = inside else {
-        return path
-            .to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| StorageError::PathNotText(path.to_owned()));
-    };
-    let parts: Option<Vec<&str>> = inside
-        .components()
-        .map(|part| part.as_os_str().to_str())
-        .collect();
-    parts
-        .map(|parts| parts.join("/"))
-        .ok_or_else(|| StorageError::PathNotText(path.to_owned()))
-}
-
 impl SoundDto {
     /// The file's way of saying `sound`, for a pattern file in `dir`.
     fn new(sound: &SoundChoice, dir: &Path) -> Result<Self, StorageError> {
         Ok(match sound {
             SoundChoice::Builtin(variant) => Self::Builtin(*variant),
-            SoundChoice::Custom(path) => Self::File(sound_path_text(path, dir)?),
+            SoundChoice::Custom(path) => Self::File(sound_path::to_text(path, Some(dir))?),
         })
     }
 }
@@ -283,26 +264,25 @@ fn sound_choice(
     let last = instrument.last_sound();
     match sound {
         SoundDto::Builtin(variant) if *variant <= last => Ok(SoundChoice::Builtin(*variant)),
-        SoundDto::Builtin(variant) => Err(format!(
-            "built-in sound {variant} is not between 0 and {last}"
-        )),
+        SoundDto::Builtin(variant) => Err(format!("sound {variant} is not between 0 and {last}")),
         SoundDto::File(text) => {
-            let path = Path::new(text);
-            if path.is_absolute() {
-                return Ok(SoundChoice::Custom(path.to_owned()));
-            }
-            let stays_inside = !text.is_empty()
-                && path
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(_)));
-            if !stays_inside {
-                return Err(format!(
-                    "the sound path {text} must be absolute or stay inside the pattern's folder"
-                ));
-            }
-            Ok(SoundChoice::Custom(dir.join(path)))
+            let path = sound_path::from_written(Path::new(text), Some(dir));
+            path.map(SoundChoice::Custom)
+                .map_err(|error| error.to_string())
         }
     }
+}
+
+/// `instrument` with the paths of its sound files put through `map`. One of the
+/// kit has none.
+fn with_files(
+    instrument: &TrackInstrument,
+    map: impl Fn(&Path) -> Result<PathBuf, SoundPathError>,
+) -> Result<TrackInstrument, SoundPathError> {
+    Ok(match instrument.made() {
+        Some(made) => Arc::new(made.map_files(map)?).into(),
+        None => instrument.clone(),
+    })
 }
 
 /// A step duration in the file.
@@ -367,7 +347,11 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
     }
     let own_bpm = dto.own_bpm.map(|bpm| tempo(bpm, "own tempo")).transpose()?;
     let step = step_choice(dto.step)?;
-    let mut row = TrackRow::from_cell(dto.instrument.0.clone(), cell, step);
+    let instrument = with_files(&dto.instrument.0, |written| {
+        sound_path::from_written(written, Some(dir))
+    })
+    .map_err(|error| error.to_string())?;
+    let mut row = TrackRow::from_cell(instrument, cell, step);
     row.own_bpm = own_bpm;
     row.sound = sound_choice(&dto.sound, &row.instrument, dir)?;
     row.strip = strip_choice("track", dto.volume, dto.eq)?;
@@ -424,7 +408,7 @@ fn check_version(version: u32) -> Result<(), StorageError> {
 ///
 /// # Errors
 ///
-/// Returns [`StorageError::PathNotText`] for a sound file whose path is not
+/// Returns [`StorageError::SoundPath`] for a sound file whose path is not
 /// valid UTF-8, and [`StorageError::Json`] if serialisation fails, which plain
 /// data like this does not do in practice.
 pub fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
@@ -439,8 +423,11 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
         .rows
         .iter()
         .map(|row| {
+            let instrument = with_files(&row.instrument, |path| {
+                sound_path::to_text(path, Some(dir)).map(PathBuf::from)
+            })?;
             Ok(TrackDto {
-                instrument: InstrumentDto(row.instrument.clone()),
+                instrument: InstrumentDto(instrument),
                 // The cell, not the text field, which may hold unfinished typing.
                 cell: row.cell.to_string(),
                 step: row.step.into(),
@@ -562,8 +549,7 @@ mod tests {
     use crate::fixtures::four_tracks;
     use std::error::Error;
     use std::io::ErrorKind;
-    use std::sync::Arc;
-    use syzygy::instrument::{InstrumentName, MadeInstrument, Tint};
+    use syzygy::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint};
     use syzygy_audio::Design;
     use syzygy_engine::Instrument;
     use syzygy_engine::PercussionKey;
@@ -861,7 +847,7 @@ mod tests {
         from_json(&file(last), Path::new(""))?;
         let message = invalid_message(&file(last + 1))?;
         assert!(message.starts_with("track 1:"), "{message}");
-        let expected = format!("built-in sound {} is not between 0 and {last}", last + 1);
+        let expected = format!("sound {} is not between 0 and {last}", last + 1);
         assert!(message.contains(&expected), "{message}");
         Ok(())
     }
@@ -941,10 +927,10 @@ mod tests {
             }
         }
         let made = MadeInstrument {
-            name: InstrumentName::new("Tom")?,
+            name: Name::new("Tom")?,
             tint: Tint::Sand,
             key: Instrument::Kick.key(),
-            design: Design::STARTS.map(|(_, design)| design)[0],
+            sounds: MadeSound::like(Instrument::Kick, 0).into(),
         };
         for new in [
             TrackInstrument::from(Instrument::Cowbell),
@@ -1263,7 +1249,7 @@ mod tests {
             (1_u64..=32, 1_u64..=32)
                 .prop_map(|(strokes, beats)| StepChoice::Tuplet { strokes, beats }),
         ];
-        let sound = prop_oneof![
+        let choice = prop_oneof![
             (0_usize..100).prop_map(SoundChoice::Builtin),
             "/[a-z0-9_ -]{1,10}(/[a-z0-9_ -]{1,10}){0,2}\\.wav"
                 .prop_map(|path| SoundChoice::Custom(PathBuf::from(path))),
@@ -1274,26 +1260,41 @@ mod tests {
                 .copied()
                 .map(TrackInstrument::from)
         });
-        let made = (
+        let sound = (
             "[A-Za-z0-9éß\"]{1,14}",
-            0_usize..6,
-            35_u8..=81,
             0_usize..7,
             0.0..=1.0,
+            proptest::option::of("/[a-z0-9_ -]{1,10}\\.wav"),
         )
             .prop_filter_map(
-                "an instrument",
-                |(name, tint, key, start, share): (String, usize, u8, usize, f64)| {
+                "a sound",
+                |(name, start, share, file): (String, usize, f64, Option<String>)| {
                     let (_, mut design) = *Design::STARTS.get(start)?;
                     for knob in design.knobs() {
                         let (low, high) = (*knob.range.start(), *knob.range.end());
                         *knob.value = (low + (high - low) * share).min(high);
                     }
+                    Some(MadeSound {
+                        name: Name::new(&name).ok()?,
+                        design,
+                        file: file.map(PathBuf::from),
+                    })
+                },
+            );
+        let made = (
+            "[A-Za-z0-9éß\"]{1,14}",
+            0_usize..6,
+            35_u8..=81,
+            proptest::collection::vec(sound, 1..=SoundList::MAX),
+        )
+            .prop_filter_map(
+                "an instrument",
+                |(name, tint, key, sounds): (String, usize, u8, Vec<MadeSound>)| {
                     Some(TrackInstrument::from(Arc::new(MadeInstrument {
-                        name: InstrumentName::new(&name).ok()?,
+                        name: Name::new(&name).ok()?,
                         tint: *Tint::ALL.get(tint)?,
                         key: PercussionKey::new(key)?,
-                        design,
+                        sounds: SoundList::new(sounds).ok()?,
                     })))
                 },
             );
@@ -1302,7 +1303,7 @@ mod tests {
             "[.gxX]{1,32}".prop_map(String::from),
             step,
             proptest::option::of((20_u16..=400).prop_map(Tempo::clamped)),
-            sound,
+            choice,
             any_strip(),
         )
             .prop_filter_map(
@@ -1440,7 +1441,7 @@ mod tests {
         let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/sounds/\xff.wav"));
         let model = model_with_sound(odd.clone());
         assert!(
-            matches!(to_json(&model, Path::new("")), Err(StorageError::PathNotText(path)) if path == odd)
+            matches!(to_json(&model, Path::new("")), Err(StorageError::SoundPath(SoundPathError::NotText(path))) if path == odd)
         );
         // Also when it lies inside the folder of the pattern file.
         let directory = tempfile::tempdir()?;
@@ -1450,7 +1451,7 @@ mod tests {
         let model = model_with_sound(inside);
         let target = directory.path().join("kept.json");
         let error = save(&target, &model).err().ok_or("it saved")?;
-        assert!(matches!(error, StorageError::PathNotText(_)), "{error:?}");
+        assert!(matches!(error, StorageError::SoundPath(_)), "{error:?}");
         assert!(error.to_string().contains("not text"), "{error}");
         assert!(!target.exists());
         Ok(())
@@ -1569,6 +1570,72 @@ mod tests {
         assert!(matches!(error, StorageError::Io(_)), "{error}");
         assert!(std::fs::symlink_metadata(&link)?.is_symlink());
         assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
+        Ok(())
+    }
+
+    /// The default pattern with an instrument of two sounds on its first track:
+    /// the second plays `file`, and is chosen.
+    fn model_with_named_file(file: PathBuf) -> Result<Model, Box<dyn Error>> {
+        let mut model = four_tracks();
+        let mut made = crate::fixtures::shaker()?;
+        made.sounds.add_file(file);
+        let row = model.rows.first_mut().ok_or("no row")?;
+        row.set_instrument(Arc::new(made));
+        row.sound = SoundChoice::Builtin(1);
+        Ok(model)
+    }
+
+    #[test]
+    fn a_file_of_a_sound_is_saved_like_that_of_a_track() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        std::fs::create_dir(&first)?;
+        let model = model_with_named_file(first.join("sounds").join("clap.wav"))?;
+        let path = first.join("kept.json");
+        save(&path, &model)?;
+        let text = std::fs::read_to_string(&path)?;
+        assert!(text.contains(r#""file": "sounds/clap.wav""#), "{text}");
+        assert_eq!(load(&path)?, model);
+        assert!(!holds_something_else(&path, &model));
+        // The folder can be moved with its sounds.
+        std::fs::rename(&first, &second)?;
+        let moved = model_with_named_file(second.join("sounds").join("clap.wav"))?;
+        assert_eq!(load(&second.join("kept.json"))?, moved);
+        // Elsewhere it keeps its whole path.
+        let elsewhere = directory.path().join("clap.wav");
+        let model = model_with_named_file(elsewhere.clone())?;
+        let text = to_json(&model, &second)?;
+        let value: serde_json::Value = serde_json::from_str(&text)?;
+        let written = value.pointer("/tracks/0/instrument/sounds/1/file");
+        assert_eq!(
+            written.and_then(serde_json::Value::as_str),
+            elsewhere.to_str()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_of_a_sound_may_not_leave_the_pattern_folder() -> Result<(), Box<dyn Error>> {
+        let text = to_json(&model_with_named_file("/clap.wav".into())?, Path::new(""))?;
+        for path in ["../clap.wav", ""] {
+            let text = text.replace("/clap.wav", path);
+            let message = invalid_message(&text)?;
+            assert!(
+                message.starts_with("track 1: the sound path"),
+                "{path}: {message}"
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_of_a_sound_that_is_not_text_is_not_saved() -> Result<(), Box<dyn Error>> {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/sounds/\xff.wav"));
+        let error = to_json(&model_with_named_file(odd)?, Path::new(""));
+        assert!(matches!(error, Err(StorageError::SoundPath(_))));
         Ok(())
     }
 

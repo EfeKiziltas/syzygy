@@ -132,7 +132,8 @@ fn made_entry(ui: &mut egui::Ui, selected: bool, made: &MadeInstrument) -> egui:
     entry.response
 }
 
-/// The sound drop-down: the built-in sounds, the loaded file if any, and "Load WAV…".
+/// The sound drop-down: the instrument's own sounds, the track's own file if it
+/// has one, and "Load WAV…".
 pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<SoundPick> {
     let mut edit = None;
     let combo = ComboBox::from_id_salt(("sound", row.id))

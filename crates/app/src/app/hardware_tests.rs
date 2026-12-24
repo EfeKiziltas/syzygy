@@ -382,6 +382,11 @@ fn snapshot_making(theme: egui::Theme, name: &str) {
     harness.run();
     harness.get_by_label("Make an instrument…").click();
     harness.run();
+    // A few sounds, to see them side by side.
+    for _ in 0..2 {
+        harness.get_by_label("Track 1 add a sound").click();
+        harness.run();
+    }
     harness.snapshot(name);
 }
 

@@ -27,7 +27,6 @@ use crate::fake::{self, Call, FakeHost, Queue};
 use crate::fixtures::{row, row_mut, shaker};
 use crate::host::FileRequest;
 use crate::menu::MenuAction;
-use syzygy::instrument::MadeInstrument;
 use syzygy::model::{Model, OverviewState, SoundChoice, overview_sheet};
 use syzygy::notice::Level;
 use syzygy::theme::{self, Paint};
@@ -754,13 +753,12 @@ fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), B
         app.model.rows.truncate(2);
         let muted = app.model.rows.first_mut().ok_or("no track")?;
         muted.muted = true;
-        muted.set_instrument(Arc::new(MadeInstrument {
-            design: Design::Cymbal(Cymbal {
-                seconds,
-                ..Cymbal::RIDE
-            }),
-            ..shaker()?
-        }));
+        let mut made = shaker()?;
+        made.sounds.get_mut(0).design = Design::Cymbal(Cymbal {
+            seconds,
+            ..Cymbal::RIDE
+        });
+        muted.set_instrument(Arc::new(made));
         let (heard, _) = app.resolve_arrangement(8_000, Which::HeardTracks);
         assert_eq!(heard.sound(0).ok_or("no sound")?.frames(), 0);
         let (all, _) = app.resolve_arrangement(8_000, Which::EveryTrack);

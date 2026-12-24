@@ -19,11 +19,11 @@ use std::time::Duration;
 use eframe::egui::{self, ComboBox, Id, Key, RichText};
 use syzygy::files::write_atomically;
 use syzygy::instrument::shelf::{list_from_json, list_to_json, put};
-use syzygy::instrument::{InstrumentName, MadeInstrument, OwnSound, Tint};
-use syzygy::maker::instrument_maker;
-use syzygy::model::{Model, StepChoice, TrackRow, Voice};
+use syzygy::instrument::{MadeInstrument, MadeSound, Name, OwnSound, SoundList, Tint, Voice};
+use syzygy::maker::{SoundEdit, instrument_maker};
+use syzygy::model::{Model, StepChoice, TrackRow};
 use syzygy::theme;
-use syzygy_audio::{Arrangement, Design, Player, builtin_names, design_like};
+use syzygy_audio::{Arrangement, Design, Player, builtin_names};
 use syzygy_engine::{Instrument, Tempo};
 
 /// What the instrument plays when it is alone: every strength is in it.
@@ -50,7 +50,7 @@ fn main() -> eframe::Result {
 
 /// The entry for the sound bank that makes `design` one of the sounds of an
 /// instrument of the kit.
-fn code(name: &InstrumentName, mut design: Design) -> String {
+fn code(name: &Name, mut design: Design) -> String {
     // A kind is called as its type is, in small letters.
     let mut family = design.kind().to_owned();
     if let Some(first) = family.get_mut(..1) {
@@ -68,6 +68,18 @@ fn code(name: &InstrumentName, mut design: Design) -> String {
     code
 }
 
+/// Does what the panel asked of the sounds, and returns the chosen place.
+fn edit_sounds(sounds: &mut SoundList, chosen: usize, edit: SoundEdit) -> usize {
+    match edit {
+        SoundEdit::Choose(place) => place,
+        SoundEdit::Add => sounds.add_like(chosen).unwrap_or(chosen),
+        SoundEdit::Remove(place) => {
+            sounds.remove(place);
+            chosen.min(sounds.last())
+        }
+    }
+}
+
 /// Adds `made` to the list in the file at `path`, in the place of one with the same name.
 fn add_to_app(path: &Path, made: Arc<MadeInstrument>) -> Result<String, Box<dyn Error>> {
     let mut list = list_from_json(&std::fs::read(path)?)?;
@@ -83,6 +95,8 @@ fn add_to_app(path: &Path, made: Arc<MadeInstrument>) -> Result<String, Box<dyn 
 struct Lab {
     player: Player,
     made: MadeInstrument,
+    /// The sound of it that is changed and heard.
+    chosen: usize,
     in_groove: bool,
     /// The instrument of the kit that it is compared with, and stands in for in the groove.
     rival: Instrument,
@@ -100,11 +114,12 @@ impl Lab {
         let mut lab = Self {
             player: Player::new(Tempo::new(100)?)?,
             made: MadeInstrument {
-                name: InstrumentName::new("My instrument")?,
+                name: Name::new("My instrument")?,
                 tint: Tint::Sand,
                 key: rival.key(),
-                design: design_like(rival, 0),
+                sounds: MadeSound::like(rival, 0).into(),
             },
+            chosen: 0,
             in_groove: false,
             rival,
             instead: None,
@@ -124,7 +139,7 @@ impl Lab {
         let rate = self.player.sample_rate();
         let sound = match self.instead {
             Some(variant) => OwnSound::Builtin(self.rival, variant),
-            None => OwnSound::Made(self.made.design),
+            None => OwnSound::Made(self.made.sounds.get(self.chosen).design),
         }
         .sounds(rate);
         let made = Arc::new(self.made.clone());
@@ -224,7 +239,8 @@ impl Lab {
                 )
                 .clicked()
             {
-                ui.ctx().copy_text(code(&self.made.name, self.made.design));
+                let sound = self.made.sounds.get(self.chosen);
+                ui.ctx().copy_text(code(&sound.name, sound.design));
             }
         });
         match &self.added {
@@ -248,11 +264,18 @@ impl eframe::App for Lab {
                 changed |= self.listening(ui);
                 ui.separator();
                 let id = Id::NULL.with("sound lab");
-                if let Some(made) = instrument_maker(ui, id, "Lab", &self.made, &|_| false) {
-                    self.made = made;
-                    // Whoever turns a knob wants to hear it.
+                let chosen = Some(self.chosen);
+                let panel = instrument_maker(ui, id, "Lab", &self.made, chosen, &|_| false);
+                // Whoever changes something wants to hear it.
+                if panel.made.is_some() || panel.sound.is_some() {
                     self.instead = None;
                     changed = true;
+                }
+                if let Some(made) = panel.made {
+                    self.made = made;
+                }
+                if let Some(edit) = panel.sound {
+                    self.chosen = edit_sounds(&mut self.made.sounds, self.chosen, edit);
                 }
                 ui.separator();
                 self.finished(ui);
@@ -274,10 +297,15 @@ mod tests {
 
     fn made(name: &str, design: Design) -> Result<Arc<MadeInstrument>, Box<dyn Error>> {
         Ok(Arc::new(MadeInstrument {
-            name: InstrumentName::new(name)?,
+            name: Name::new(name)?,
             tint: Tint::Brown,
             key: Instrument::Snare.key(),
-            design,
+            sounds: MadeSound {
+                name: Name::new("Dry")?,
+                design,
+                file: None,
+            }
+            .into(),
         }))
     }
 
@@ -300,6 +328,15 @@ mod tests {
     }
 
     #[test]
+    fn sounds_are_added_chosen_and_removed() {
+        let mut sounds = SoundList::from(MadeSound::like(Instrument::Ride, 0));
+        assert_eq!(edit_sounds(&mut sounds, 0, SoundEdit::Add), 1);
+        assert_eq!(edit_sounds(&mut sounds, 1, SoundEdit::Choose(0)), 0);
+        assert_eq!(edit_sounds(&mut sounds, 1, SoundEdit::Remove(1)), 0);
+        assert_eq!(sounds.count(), 1);
+    }
+
+    #[test]
     fn the_code_is_an_entry_for_the_sound_bank() -> Result<(), Box<dyn Error>> {
         let bell = Design::from_knobs("bell", [("pitch_hz", 562.0), ("level", 0.75)])?;
         let expected = r#"design(
@@ -315,7 +352,7 @@ mod tests {
     }),
 ),
 "#;
-        assert_eq!(code(&InstrumentName::new("Dry")?, bell), expected);
+        assert_eq!(code(&Name::new("Dry")?, bell), expected);
         Ok(())
     }
 }

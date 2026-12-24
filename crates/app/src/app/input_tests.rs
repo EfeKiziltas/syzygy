@@ -83,7 +83,13 @@ fn nudge(harness: &mut Shown) -> Result<Design, Box<dyn Error>> {
 
 fn design(model: &Model) -> Result<Design, Box<dyn Error>> {
     let row = model.rows.first().ok_or("no track")?;
-    Ok(row.instrument.made().ok_or("not made")?.design)
+    Ok(row
+        .instrument
+        .made()
+        .ok_or("not made")?
+        .sounds
+        .get(0)
+        .design)
 }
 
 fn type_text(harness: &mut Shown, text: &str) {
@@ -186,6 +192,16 @@ fn a_knob_moved_by_a_key_and_the_click_that_follows_both_count() -> TestResult {
     assert_ne!(design(&harness.state().model)?, before);
     assert_eq!(row(&harness, 0)?.cell.len().get(), length + 1);
 
+    // Also when the click adds a sound to that very instrument.
+    let before = nudge(&mut harness)?;
+    harness.get_by_label("Track 1 add a sound").click();
+    steps(&mut harness, 60);
+    assert_ne!(design(&harness.state().model)?, before);
+    assert_eq!(row(&harness, 0)?.instrument.sound_names(), ["Dry", "Dry 2"]);
+    assert_eq!(row(&harness, 0)?.sound_label(), "Dry 2");
+    harness.get_by_label("Track 1 sound Dry").click();
+    steps(&mut harness, 60);
+
     // And when the track with the knob gets another number.
     let before = nudge(&mut harness)?;
     harness.get_by_label("Remove track 2").click();
@@ -202,7 +218,7 @@ fn a_knob_stays_with_its_track_when_the_click_removes_one_above() -> TestResult 
     steps(&mut harness, 5);
     let last = |harness: &Shown| -> Result<Design, Box<dyn Error>> {
         let made = harness.state().model.made_instruments();
-        Ok(made.first().ok_or("not made")?.design)
+        Ok(made.first().ok_or("not made")?.sounds.get(0).design)
     };
     let before = last(&harness)?;
     slider(&harness, "Track 3 stick").focus();
@@ -226,7 +242,12 @@ fn an_instrument_is_kept_as_it_was_just_changed() -> TestResult {
         .click();
     steps(&mut harness, 60);
     let app = harness.state();
-    let kept: Vec<Design> = app.shelf.own().iter().map(|made| made.design).collect();
+    let kept: Vec<Design> = app
+        .shelf
+        .own()
+        .iter()
+        .map(|made| made.sounds.get(0).design)
+        .collect();
     assert_ne!(kept, [before]);
     assert_eq!(kept, [design(&app.model)?]);
     Ok(())

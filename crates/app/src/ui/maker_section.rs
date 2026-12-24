@@ -2,19 +2,20 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
 use super::pickers::Choices;
+use super::tracks::RowEdit;
 use super::{Request, Section, track_name};
 use syzygy::instrument::shelf::Shelf;
-use syzygy::instrument::{InstrumentName, MadeInstrument};
-use syzygy::maker::instrument_maker;
+use syzygy::instrument::{MadeInstrument, Name};
+use syzygy::maker::{SoundEdit, instrument_maker};
 use syzygy::model::{SoundChoice, TrackRow};
 
 /// What the user did in the section of a made instrument.
 pub(super) struct MakerOutput {
-    /// The instrument is like this now.
-    pub(super) edit: Option<MadeInstrument>,
+    /// The changes for the model, in the order they are to be made.
+    pub(super) edits: Vec<RowEdit>,
     /// The app has to do something.
     pub(super) request: Option<Request>,
 }
@@ -33,18 +34,25 @@ pub(super) fn maker_section(
         let mut others = choices.pattern.iter().filter(|other| *other != made);
         others.any(|other| other.name.as_str() == name)
     };
-    let mut output = MakerOutput {
-        edit: instrument_maker(ui, id, &scope, made, &taken),
-        request: None,
+    let chosen = match row.sound {
+        SoundChoice::Builtin(place) => Some(place),
+        SoundChoice::Custom(_) => None,
     };
+    let panel = instrument_maker(ui, id, &scope, made, chosen, &taken);
     // What the buttons keep is the instrument as it is now: the click on one of
     // them may be what ended the last change.
-    let now = output.edit.clone().map(Arc::new);
+    let now = panel.made.clone().map(Arc::new);
     let now = now.as_ref().unwrap_or(made);
-    if matches!(row.sound, SoundChoice::Custom(_)) {
-        let note = "This track plays a WAV file. Choose “As made” as its sound to hear these.";
-        ui.label(RichText::new(note).weak());
-    }
+    let sound_edit = panel.sound.map(|edit| match edit {
+        SoundEdit::Choose(place) => RowEdit::SetSound(SoundChoice::Builtin(place)),
+        SoundEdit::Add => RowEdit::AddSound,
+        SoundEdit::Remove(place) => RowEdit::RemoveSound(place),
+    });
+    let change = panel.made.map(RowEdit::EditInstrument);
+    let mut output = MakerOutput {
+        edits: change.into_iter().chain(sound_edit).collect(),
+        request: None,
+    };
     ui.horizontal_wrapped(|ui| {
         output.request = shelf_buttons(ui, index, now, choices.shelf, &taken);
         if ui
@@ -103,7 +111,7 @@ fn shelf_buttons(
             if button(ui, &format!("Replace {name} in my instruments"), &help) {
                 request = Some(Request::Keep(Arc::clone(made)));
             }
-            let free = InstrumentName::free(name.as_str(), |name| shelf.has(name) || taken(name));
+            let free = Name::free(name.as_str(), |name| shelf.has(name) || taken(name));
             let help = format!("Keeps both. This one is called {free} from now on");
             if button(ui, &format!("Add as {free}"), &help) {
                 let renamed = MadeInstrument {

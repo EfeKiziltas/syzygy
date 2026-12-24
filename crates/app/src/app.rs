@@ -22,11 +22,10 @@ use crate::host::Host;
 use crate::menu::{MenuAction, WEBSITE};
 use crate::ui::{self, Request, Section, TopBarInfo};
 use crate::{recovery, storage};
-use syzygy::files::display_name;
 use syzygy::history::{Field, Gesture, History};
 use syzygy::instrument::shelf::{self, Shelf};
 use syzygy::model::{
-    Model, OverviewCache, SoundChoice, latency_text, realignment_after_play_text, realignment_text,
+    Model, OverviewCache, latency_text, realignment_after_play_text, realignment_text,
 };
 use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::sound_library::SoundLibrary;
@@ -401,7 +400,8 @@ impl DrumApp {
             ));
             return;
         };
-        self.make_instrument(row);
+        self.model
+            .make_instrument(row, &|name| self.shelf.has(name));
         // It is there: it was just added. (Not an `if let`: its else would be a
         // line that no test can reach.)
         let added = self.model.rows.get(row).into_iter();
@@ -409,28 +409,10 @@ impl DrumApp {
         ctx.request_repaint();
     }
 
-    /// Gives a track an instrument of its own to change. A WAV file that it
-    /// played is no longer heard then, which is told.
-    fn make_instrument(&mut self, row: usize) {
-        let file = self.model.rows.get(row).and_then(|row| match &row.sound {
-            SoundChoice::Custom(path) => Some(display_name(path)),
-            SoundChoice::Builtin(_) => None,
-        });
-        self.model
-            .make_instrument(row, &|name| self.shelf.has(name));
-        if let Some(file) = file {
-            let track = row + 1;
-            self.tell(Notice::info(format!(
-                "Track {track} plays its new instrument instead of {file}; Undo brings the file back"
-            )));
-        }
-    }
-
     /// Does what the user asked for in the track list and that the list cannot do.
     fn answer_request(&mut self, request: Request) {
         let (result, done) = match request {
             Request::LoadSound(row) => return self.run_sound_dialog(row),
-            Request::MakeInstrument(row) => return self.make_instrument(row),
             Request::Keep(made) => {
                 let done = format!("{} is in my instruments", made.name);
                 (self.shelf.keep(made), done)
