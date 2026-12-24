@@ -145,13 +145,17 @@ impl Lab {
         let mut tracks = Vec::new();
         let mut strips = Vec::new();
         for mut row in rows {
-            strips.push(row.strip.to_settings());
-            if row.instrument == self.rival {
+            let sounds = if row.instrument == self.rival {
                 row.set_instrument(Arc::clone(&made));
-                tracks.push((row.to_track(groove.bpm), sound.clone()));
+                sound.clone()
             } else if let Voice::Own(own) = row.voice() {
-                tracks.push((row.to_track(groove.bpm), own.sounds(rate)));
-            }
+                own.sounds(rate)
+            } else {
+                // A sound from a file, which the starter groove has none of.
+                continue;
+            };
+            strips.push(row.strip.to_settings());
+            tracks.push((row.to_track(groove.bpm), sounds));
         }
         let arrangement = Arrangement::from_tracks(tracks)?.with_strips(strips);
         Ok(self.player.set_arrangement(arrangement)?)
