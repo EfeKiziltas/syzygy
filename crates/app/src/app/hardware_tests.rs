@@ -103,16 +103,25 @@ fn reports_a_small_latency_through_the_real_output() {
     );
 }
 
-/// Renders `app` in `theme` at `size` and compares it with `tests/snapshots/{name}.png`.
-fn snapshot_of(app: DrumApp, theme: egui::Theme, size: egui::Vec2, name: &str) {
+/// Draw the full eframe window. A widget harness adds an extra margin.
+fn snapshot_window(
+    app: DrumApp,
+    theme: egui::Theme,
+    size: egui::Vec2,
+) -> Harness<'static, DrumApp> {
     let mut harness = Harness::builder()
         .with_size(size)
         .with_theme(theme)
+        .with_context_setup(theme::install)
         .wgpu()
-        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
-    theme::install(&harness.ctx);
+        .build_eframe(|_| app);
     harness.run();
-    harness.snapshot(name);
+    harness
+}
+
+/// Compare the window with `tests/snapshots/{name}.png`.
+fn snapshot_of(app: DrumApp, theme: egui::Theme, size: egui::Vec2, name: &str) {
+    snapshot_window(app, theme, size).snapshot(name);
 }
 
 /// An app in a busier state, to judge the design: a tuplet track, a track with
@@ -140,44 +149,37 @@ fn busy_app() -> DrumApp {
     app
 }
 
-/// Use eframe's full window for the starter pictures. The widget harness
-/// adds an eight-point margin that would clip the Add track button.
-fn starter_window(
-    theme: egui::Theme,
-    size: egui::Vec2,
-    beat: Option<f64>,
-) -> Harness<'static, DrumApp> {
-    let mut harness = Harness::builder()
-        .with_size(size)
-        .with_theme(theme)
-        .with_context_setup(theme::install)
-        .wgpu()
-        .build_eframe(|_| starter_at(beat));
-    harness.run();
-    harness
-}
-
 /// Renders the default window to `tests/snapshots/default_ui.png`.
 ///
-/// Ignored because pixels depend on the GPU: run it by hand with
-/// `cargo test -p syzygy -- --ignored snapshot` (set `UPDATE_SNAPSHOTS=1`
-/// to rewrite the pictures). The light, busy and narrow variants follow.
+/// Run `cargo test -p syzygy -- --ignored snapshot` to check the pictures.
+/// Refresh the references on macOS with `UPDATE_SNAPSHOTS=force` to include
+/// small colour differences even when they fall within the tolerance.
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]
 fn snapshot_of_the_default_ui() {
-    starter_window(egui::Theme::Dark, OPENING_SIZE, None).snapshot("default_ui");
+    snapshot_of(
+        starter_at(None),
+        egui::Theme::Dark,
+        OPENING_SIZE,
+        "default_ui",
+    );
 }
 
 /// The light theme; see [`snapshot_of_the_default_ui`].
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]
 fn snapshot_of_the_light_ui() {
-    starter_window(egui::Theme::Light, OPENING_SIZE, None).snapshot("default_ui_light");
+    snapshot_of(
+        starter_at(None),
+        egui::Theme::Light,
+        OPENING_SIZE,
+        "default_ui_light",
+    );
 }
 
 /// Hold playback at the same place in the groove for every picture.
 fn snapshot_playing(theme: egui::Theme, size: egui::Vec2, name: &str) {
-    starter_window(theme, size, Some(1.3)).snapshot(name);
+    snapshot_of(starter_at(Some(1.3)), theme, size, name);
 }
 
 /// The playing window in the dark theme; see [`snapshot_of_the_default_ui`].
@@ -208,7 +210,7 @@ fn snapshot_of_the_whole_window_while_playing() {
 #[test]
 #[ignore = "needs a GPU and its pixels differ between machines"]
 fn snapshot_of_an_open_track_equalizer() -> Result<(), Box<dyn Error>> {
-    let mut harness = starter_window(egui::Theme::Dark, OPENING_SIZE, None);
+    let mut harness = snapshot_window(starter_at(None), egui::Theme::Dark, OPENING_SIZE);
     row_mut(&mut harness.state_mut().model, 1)?.strip =
         StripChoice::new(60, EqChoice::new(-4, 2, 5));
     harness.get_by_label("Track 2 equalizer").click();

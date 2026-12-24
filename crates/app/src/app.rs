@@ -1631,6 +1631,20 @@ mod tests {
     }
 
     #[test]
+    fn add_track_is_reachable_with_the_no_sound_notice() {
+        let app = DrumApp::new(Box::new(FakeHost(fake::host([]))));
+        let mut harness = harness_for(app);
+        harness.run();
+        harness.get_by_label_contains("No sound");
+        let before = harness.state().model.rows.len();
+        harness.get_by_label("Add track").scroll_to_me();
+        harness.run();
+        harness.get_by_label("Add track").click();
+        harness.run();
+        assert_eq!(harness.state().model.rows.len(), before + 1);
+    }
+
+    #[test]
     fn clicking_a_step_changes_the_model() -> Result<(), Box<dyn Error>> {
         let mut harness = harness();
         harness.get_by_label("Track 2 step 3: rest").click();

@@ -1,5 +1,8 @@
-# Metal and software Vulkan round some colours differently. Across the 16
-# v0.5.3 snapshots the largest squared YIQ distance was 3.1061. Allow that
-# rounding per pixel and fail on even one pixel outside the tolerance.
-threshold = 3.2
+# Keep the macOS reference images at egui_kittest's default tolerance.
+threshold = 0.6
 max_failed_pixels = 0
+
+[linux]
+# Software Vulkan and Metal differed by up to 3.1061 in squared YIQ
+# distance across the 16 v0.5.3 snapshots.
+threshold = 3.2
