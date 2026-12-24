@@ -9,8 +9,8 @@ use super::test_support::{
     TestResult, options, pattern, sheet_of, showcase, style, svg, three_over_four,
 };
 use super::{
-    Colour, DEFAULT_PAGE_WIDTH, LANE_HEIGHT, LayoutOptions, MARGIN, MAX_PAGE_WIDTH, Role, layout,
-    look, write_overview_svg,
+    Colour, DEFAULT_PAGE_WIDTH, LANE_HEIGHT, LayoutOptions, MARGIN, MAX_PAGE_WIDTH, Piece, Role,
+    Shape, layout, look, write_overview_svg,
 };
 
 #[test]
@@ -361,6 +361,39 @@ fn the_file_draws_a_tail_as_a_plain_bar_and_a_run_on_as_a_square_ended_shape() -
         .filter(|node| node.has_tag_name("path") && red(node))
         .count();
     assert_eq!((boxes, runs_on), (20, 1));
+    // The one that runs on: rounded at the left and square at the right.
+    let first = |shape: &&Shape| {
+        matches!(
+            shape.role,
+            Role::Step {
+                lane: 0,
+                piece: Piece::First,
+                ..
+            }
+        )
+    };
+    let rect = sheet
+        .shapes()
+        .iter()
+        .find(first)
+        .ok_or("none runs on")?
+        .rect;
+    let r = look::STEP_RADIUS.min(rect.width / 2.0);
+    let [left, inner, right] = [rect.x, rect.x + r, rect.right()].map(number);
+    let [top, high, low, bottom] =
+        [rect.y, rect.y + r, rect.bottom() - r, rect.bottom()].map(number);
+    let r = number(r);
+    let shape = format!(
+        "M{inner} {top} H{right} V{bottom} H{inner} A{r} {r} 0 0 1 {left} {low} \
+         V{high} A{r} {r} 0 0 1 {inner} {top} Z"
+    );
+    let drawn = document
+        .descendants()
+        .find(|node| node.has_tag_name("path") && red(node));
+    assert_eq!(
+        drawn.and_then(|node| node.attribute("d")),
+        Some(shape.as_str())
+    );
     // The tail is a bar with no rounding, a third as tall, and fainter.
     let bars: Vec<_> = document
         .descendants()

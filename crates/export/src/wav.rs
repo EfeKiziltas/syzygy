@@ -228,7 +228,7 @@ mod tests {
         Ok(())
     }
 
-    /// A sound longer than the tail of one second used to be cut off at it.
+    /// A sound longer than the shortest tail, one second, is not cut off at it.
     #[test]
     fn the_tail_is_as_long_as_the_longest_sound() -> TestResult {
         let (tempo, span) = (Tempo::new(120)?, Beats::from_integer(4));

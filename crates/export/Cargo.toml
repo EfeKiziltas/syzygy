@@ -1,6 +1,6 @@
 [package]
 name = "syzygy-export"
-description = "Turns a pattern into MIDI and WAV file contents."
+description = "Turns a pattern into the contents of MIDI, WAV and SVG files."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

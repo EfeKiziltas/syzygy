@@ -352,9 +352,8 @@ mod tests {
         Ok(bytes)
     }
 
-    /// The file the way it was built before the writer went track by track:
-    /// every track as a list of events in one `Smf`, written in a piece, with
-    /// the strokes of all tracks found at once.
+    /// The file built in another way: every track as a list of events in one `Smf`,
+    /// written in a piece, with the strokes of all tracks found at once.
     fn whole_file_bytes(
         pattern: &Pattern,
         tempo: Tempo,
@@ -716,6 +715,37 @@ mod tests {
         Ok(())
     }
 
+    /// The ticks of the note-ons and note-offs of a cell over two beats, at 96 ticks a beat.
+    fn ons_and_offs(cell: &str, step: StepDuration) -> Result<Vec<(u32, bool)>, Box<dyn Error>> {
+        let track = track(Instrument::Kick, cell, step)?;
+        let span = Beats::from_integer(2);
+        let strokes: Vec<_> = track.strokes(Beats::from_integer(0), span).collect();
+        let notes = track_notes(&strokes, u7::new(36), step.beats(), 96, 192)?;
+        let on_or_off = notes
+            .iter()
+            .map(|note| (note.tick, note.velocity.is_some()));
+        Ok(on_or_off.collect())
+    }
+
+    #[test]
+    fn a_note_lasts_an_eighth_of_a_beat_or_until_the_next_one() -> TestResult {
+        let quarters = ons_and_offs("X", StepDuration::QUARTER)?;
+        assert_eq!(quarters, [(0, true), (12, false), (96, true), (108, false)]);
+        // A tenth of a beat is 9.6 ticks: a note is 10 long, or 9 where the next one
+        // is that near.
+        let tenths = ons_and_offs("X", StepDuration::tuplet(10, 1)?)?;
+        let start = [
+            (0, true),
+            (10, false),
+            (10, true),
+            (19, false),
+            (19, true),
+            (29, false),
+        ];
+        assert!(tenths.starts_with(&start), "{tenths:?}");
+        Ok(())
+    }
+
     #[test]
     fn empty_pattern_is_an_error() -> TestResult {
         let result = midi_bytes(&Pattern::default(), tempo(120)?, Beats::from_integer(4));
@@ -845,7 +875,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// Exporting never panics: it gives a file that reads back, or an error.
+        /// Exporting gives a file that reads back with every stroke of the pattern.
         #[test]
         fn random_patterns_export_to_files_that_parse_back(
             specs in proptest::collection::vec(any_track(), 1..=16),
@@ -855,15 +885,26 @@ mod tests {
             let master_tempo = Tempo::new(master)?;
             let pattern = random_pattern(&specs, master_tempo)?;
             let span = Beats::from_integer(span_beats);
-            if let Ok(bytes) = midi_bytes(&pattern, master_tempo, span) {
-                let smf = midly::Smf::parse(&bytes)?;
-                // The tempo track plus one per pattern track.
-                proptest::prop_assert_eq!(smf.tracks.len(), pattern.tracks.len() + 1);
-                for midi_track in smf.tracks.iter().skip(1) {
-                    let notes = notes_of(midi_track);
-                    // Every note that starts also ends.
-                    proptest::prop_assert_eq!(ons(&notes).len() * 2, notes.len());
-                }
+            let bytes = midi_bytes(&pattern, master_tempo, span)?;
+            let smf = midly::Smf::parse(&bytes)?;
+            let ticks = u64::from(ticks_per_beat(&pattern));
+            // The tempo track plus one per pattern track.
+            proptest::prop_assert_eq!(smf.tracks.len(), pattern.tracks.len() + 1);
+            for (track, midi_track) in pattern.tracks.iter().zip(smf.tracks.iter().skip(1)) {
+                let notes = notes_of(midi_track);
+                // Every note that starts also ends.
+                proptest::prop_assert_eq!(ons(&notes).len() * 2, notes.len());
+                // Every stroke is a note, at the tick that is nearest to it.
+                let nearest = track.strokes(Beats::from_integer(0), span).map(|(time, step)| {
+                    let (over, under) = (time.numer() * ticks * 2 + time.denom(), time.denom() * 2);
+                    let tick = (over / under).min(span_beats * ticks - 1);
+                    (tick, midi_velocity(step))
+                });
+                let mut nearest: Vec<_> = nearest.collect();
+                nearest.dedup_by_key(|(tick, _)| *tick);
+                let played = ons(&notes);
+                let played: Vec<_> = played.iter().map(|on| (u64::from(on.0), on.2)).collect();
+                proptest::prop_assert_eq!(played, nearest);
             }
         }
     }

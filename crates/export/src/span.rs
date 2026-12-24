@@ -58,19 +58,16 @@ mod tests {
 
     #[test]
     fn a_very_long_cycle_uses_the_fallback() -> Result<(), Box<dyn Error>> {
-        // A step of 1000/7 beat only realigns with the quarter note after 1000 beats.
-        let pattern = Pattern {
-            tracks: vec![
-                track("X", StepDuration::QUARTER)?,
-                track("X", StepDuration::new(1000, 7)?)?,
-            ],
-        };
-        assert!(
-            pattern
-                .cycle()
-                .is_some_and(|c| c > Beats::from_integer(MAX_CYCLE_BEATS))
-        );
-        assert_eq!(export_span(&pattern), Beats::from_integer(FALLBACK_BEATS));
+        for (beats, covered) in [(512, 512), (513, FALLBACK_BEATS)] {
+            let pattern = Pattern {
+                tracks: vec![
+                    track("X", StepDuration::QUARTER)?,
+                    track("X", StepDuration::new(beats, 1)?)?,
+                ],
+            };
+            assert_eq!(pattern.cycle(), Some(Beats::from_integer(beats)));
+            assert_eq!(export_span(&pattern), Beats::from_integer(covered));
+        }
         Ok(())
     }
 }
