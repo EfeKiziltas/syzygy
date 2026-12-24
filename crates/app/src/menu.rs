@@ -9,6 +9,10 @@ pub const WEBSITE: &str = "https://github.com/EfeKiziltas/syzygy";
 
 /// Something the user can ask for from a menu, a button or the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "some of them are only in the menu bar of the Mac")
+)]
 pub enum MenuAction {
     /// "Open…": load a pattern file.
     Open,
