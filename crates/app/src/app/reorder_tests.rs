@@ -13,9 +13,11 @@ use syzygy_audio::{Arrangement, TrackId};
 use syzygy_engine::{Instrument, Pattern, Tempo};
 use syzygy_export::{export_span, midi_bytes};
 
+use super::playback::OrderChange;
+use super::redraw::{FRAME_INTERVAL, MAX_WAIT};
 use super::test_support::{quiet, quiet_for, quiet_with_host, with_sound, with_sound_for};
 use super::ui_tests::{repaint_delay, row, tall, texts, window};
-use super::{Alignment, DrumApp, FRAME_INTERVAL, Layout, MAX_WAIT, MenuAction, OrderChange};
+use super::{Alignment, DrumApp, Layout, MenuAction};
 use crate::fake::{self, Call, Queue, SharedHost, SharedOutput};
 use crate::fixtures::{four_tracks, twins};
 

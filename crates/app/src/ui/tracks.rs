@@ -1,0 +1,446 @@
+//! The list of tracks, and one track of it.
+
+use std::sync::Arc;
+
+use eframe::egui::{
+    self, Align, Color32, Layout, Pos2, Rect, RichText, ScrollArea, TextEdit, TextStyle, Theme,
+};
+use syzygy_audio::MAX_TRACKS;
+use syzygy_engine::Tempo;
+
+use super::glass_card;
+use super::handle::{
+    Grip, drag_of, grab_of, grip_handle, is_held, paint_drop_line, scroll_towards,
+};
+use super::maker_section::{MakerOutput, is_maker_open, maker_section};
+use super::overview::overview_panel;
+use super::pickers::{
+    Choices, SoundPick, instrument_picker, length_buttons, own_tempo_controls, sound_picker,
+    step_picker,
+};
+use super::steps::step_grid;
+use super::strip::{StripPart, channel_strip};
+use crate::reorder::{self, Extent};
+use syzygy::instrument::MadeInstrument;
+use syzygy::instrument::shelf::Shelf;
+use syzygy::model::{Model, OverviewCache, Position, SoundChoice, TrackRow, playhead_step};
+use syzygy::theme;
+use syzygy::widgets::instrument_dot;
+
+/// The width a track row keeps free at its right edge for its tools: the
+/// volume slider, the Mute, Solo, equalizer and remove buttons, and the four
+/// gaps between them (the gap is 8 points).
+const ROW_TOOLS_WIDTH: f32 =
+    ROW_VOLUME_SLOT + ROW_EQ_BUTTON_WIDTH + 3.0 * theme::CONTROL_HEIGHT + 4.0 * theme::GRID;
+
+/// The room for a track's volume slider and the number beside it. Wide enough
+/// for "100%", the widest, or the row would grow and push the next rows' tools out.
+const ROW_VOLUME_SLOT: f32 = 128.0;
+/// The width of the button that opens a track's equalizer.
+const ROW_EQ_BUTTON_WIDTH: f32 = 44.0;
+/// The width of a track's compact volume slider.
+const ROW_VOLUME_WIDTH: f32 = 56.0;
+/// How strongly the card of a track that is being dragged is drawn.
+const DRAGGED_OPACITY: f32 = 0.45;
+
+/// Something the user did to a row that needs the [`Model`] to act on it.
+pub(super) enum RowEdit {
+    /// Left click on the step with this index.
+    CycleStep(usize),
+    /// Right click on the step with this index.
+    ClearStep(usize),
+    /// The new cell length.
+    SetLength(usize),
+    /// New text in the notation field.
+    SetNotation(String),
+    /// A new own tempo, or `None` to follow the master tempo again.
+    SetOwnBpm(Option<Tempo>),
+    /// Give the track an instrument of its own to change.
+    MakeInstrument,
+    /// The instrument that somebody made is like this now.
+    EditInstrument(MadeInstrument),
+    /// A different sound was chosen from the list.
+    SetSound(SoundChoice),
+    /// The remove button.
+    Remove,
+    /// The row was moved, by its handle, to this place in the list.
+    MoveTo(usize),
+}
+
+/// What a row asks for after one frame.
+struct RowOutput {
+    /// Where the card of the row is on screen.
+    card: Extent,
+    /// What is being done with the row's handle.
+    grip: Grip,
+    /// How far the middle of the card is below the pointer where the handle
+    /// was grabbed; zero when it is not held.
+    grab: f32,
+    /// A change for the model, if the user made one.
+    edit: Option<RowEdit>,
+    /// What this row asks the app for, if anything.
+    request: Option<Request>,
+}
+
+/// What the user asked for that the app has to do, since it is about files.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    /// Load a WAV file for the track in this place.
+    LoadSound(usize),
+    /// Keep this instrument with the user's own.
+    Keep(Arc<MadeInstrument>),
+    /// Take the one of this name off the user's own.
+    Forget(Arc<MadeInstrument>),
+}
+
+/// Draws one row per track, the "Add track" button and the overview.
+///
+/// `position` is the playback position in beats while playing, `None` otherwise.
+/// `shelf` has the instruments that can be chosen besides the kit. Returns what
+/// the app has to do, if the user asked for something that is about files.
+pub fn track_list(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    shelf: &Shelf,
+    position: Option<Position>,
+    overview: &mut OverviewCache,
+) -> Option<Request> {
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new())
+        .show(ui, |ui| {
+            ScrollArea::vertical()
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = theme::GRID;
+                    let mut pending = None;
+                    let mut request = None;
+                    let choices = Choices {
+                        pattern: model.made_instruments(),
+                        shelf,
+                    };
+                    let mut cards = Vec::with_capacity(model.rows.len());
+                    let mut grips = Vec::with_capacity(model.rows.len());
+                    let mut grabs = Vec::with_capacity(model.rows.len());
+                    let master_bpm = model.bpm;
+                    let count = model.rows.len();
+                    for (index, row) in model.rows.iter_mut().enumerate() {
+                        let playhead =
+                            position.map(|position| playhead_step(position.of_track(index), row));
+                        let output =
+                            row_ui(ui, (index, count), row, &choices, master_bpm, playhead);
+                        request = output.request.or(request);
+                        cards.push(output.card);
+                        grips.push(output.grip);
+                        grabs.push(output.grab);
+                        pending = output.edit.map(|edit| (index, edit)).or(pending);
+                    }
+                    let drag = drag_of(ui.ctx(), &grips, &cards, &grabs);
+                    if let Some(drag) = drag.filter(|drag| !drag.dropped) {
+                        let half_gap = theme::GRID / 2.0;
+                        if let Some(y) = reorder::drop_line(&cards, drag.from, drag.to, half_gap) {
+                            paint_drop_line(ui, y);
+                        }
+                    }
+                    // At most one change is made to the model in a frame.
+                    pending = drag
+                        .filter(|drag| drag.dropped)
+                        .map(|drag| (drag.from, RowEdit::MoveTo(drag.to)))
+                        .or(pending);
+                    if let Some((index, edit)) = pending {
+                        apply(model, shelf, index, edit);
+                    }
+                    let has_room = model.rows.len() < MAX_TRACKS;
+                    let add = ui
+                        .horizontal(|ui| {
+                            ui.add_space(f32::from(theme::SIDE_MARGIN));
+                            ui.add_enabled(has_room, egui::Button::new("Add track"))
+                                .clicked()
+                        })
+                        .inner;
+                    if add {
+                        model.add_row();
+                    }
+                    overview_panel(ui, overview, model, position.map(|position| position.beats));
+                    ui.add_space(theme::GRID);
+                    if let Some(drag) = drag.filter(|drag| !drag.dropped) {
+                        scroll_towards(ui, drag.pointer, &cards);
+                    }
+                    request
+                })
+                .inner
+        })
+        .inner
+}
+
+/// Hands a row edit to the model.
+fn apply(model: &mut Model, shelf: &Shelf, row: usize, edit: RowEdit) {
+    match edit {
+        RowEdit::MakeInstrument => model.make_instrument(row, &|name| shelf.has(name)),
+        RowEdit::EditInstrument(made) => model.edit_instrument(row, made),
+        RowEdit::CycleStep(step) => model.cycle_step(row, step),
+        RowEdit::ClearStep(step) => model.clear_step(row, step),
+        RowEdit::SetLength(length) => model.set_length(row, length),
+        RowEdit::SetNotation(text) => model.set_notation(row, &text),
+        RowEdit::SetOwnBpm(own_bpm) => model.set_own_bpm(row, own_bpm),
+        RowEdit::SetSound(sound) => model.set_sound(row, sound),
+        RowEdit::Remove => model.remove_row(row),
+        RowEdit::MoveTo(place) => model.move_row(row, place),
+    }
+}
+
+/// Draws one track. Instrument and step-duration choices change the row directly.
+///
+/// Everything in the row is named for the row, not for its place, so that
+/// what egui keeps for a widget (the cursor and undo history of the notation
+/// field, say) stays with its track when the track moves. While the row's
+/// handle is being dragged the whole card is drawn faintly.
+fn row_ui(
+    ui: &mut egui::Ui,
+    (index, count): (usize, usize),
+    row: &mut TrackRow,
+    choices: &Choices<'_>,
+    master_bpm: Tempo,
+    playhead: Option<usize>,
+) -> RowOutput {
+    let mut edit = None;
+    let mut request = None;
+    let mut grip = Grip::Resting;
+    let theme = theme::theme_of(ui);
+    let accent = theme::instrument_accent(&row.instrument, theme);
+    let builder = egui::UiBuilder::new().scope_id(egui::Id::NULL.with(("row", row.id)));
+    let card = ui.scope_builder(builder, |ui| {
+        if is_held(ui.ctx(), row.id) {
+            ui.multiply_opacity(DRAGGED_OPACITY);
+        }
+        glass_card(ui, theme, |ui| {
+            ui.spacing_mut().item_spacing.y = theme::GRID;
+            let eq_open_id = ui.make_persistent_id(("equalizer open", row.id));
+            let eq_open = ui
+                .data(|data| data.get_temp::<bool>(eq_open_id))
+                .unwrap_or(false);
+            // The tools sit in a fixed place at the card's right edge, found from
+            // the edge and not from where the controls on the left ended, so they
+            // line up from row to row however the controls wrap. The controls wrap
+            // in the room that is left, with a gap before the volume slider.
+            ui.horizontal_top(|ui| {
+                let line = ui.available_rect_before_wrap();
+                let controls_width = (line.width() - ROW_TOOLS_WIDTH - theme::GRID).max(0.0);
+                let controls = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(controls_width, 0.0),
+                        Layout::left_to_right(Align::Center).with_main_wrap(true),
+                        |ui| row_controls(ui, theme, (index, count), row, choices, master_bpm),
+                    )
+                    .inner;
+                grip = controls.grip;
+                edit = controls.edit;
+                request = controls.request;
+                let tools = Rect::from_min_size(
+                    Pos2::new(line.right() - ROW_TOOLS_WIDTH, line.top()),
+                    egui::vec2(ROW_TOOLS_WIDTH, theme::CONTROL_HEIGHT),
+                );
+                let builder = egui::UiBuilder::new()
+                    .max_rect(tools)
+                    .layout(Layout::left_to_right(Align::Center));
+                let removed = ui
+                    .scope_builder(builder, |ui| row_tools(ui, index, row, accent, eq_open_id))
+                    .inner;
+                if removed {
+                    edit = Some(RowEdit::Remove);
+                }
+            });
+            if eq_open {
+                ui.horizontal_wrapped(|ui| {
+                    let scope = format!("Track {}", index + 1);
+                    channel_strip(
+                        ui,
+                        theme,
+                        &mut row.strip,
+                        &scope,
+                        Some(accent),
+                        StripPart::Equalizer,
+                    );
+                });
+            }
+            if let Some(made) = row.instrument.made()
+                && is_maker_open(ui.ctx(), row.id)
+            {
+                match maker_section(ui, index, row, made, choices.shelf) {
+                    Some(MakerOutput::Edit(made)) => edit = Some(RowEdit::EditInstrument(made)),
+                    Some(MakerOutput::Ask(asked)) => request = Some(asked),
+                    None => {}
+                }
+            }
+            if let Some(error) = &row.notation_error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            if let Some(step_edit) = step_grid(ui, index, row, master_bpm, playhead) {
+                edit = Some(step_edit);
+            }
+        });
+    });
+    let rect = card.response.rect;
+    let card = Extent {
+        top: rect.top(),
+        bottom: rect.bottom(),
+    };
+    RowOutput {
+        card,
+        grip,
+        grab: grab_of(ui, row.id, grip, card),
+        edit,
+        request,
+    }
+}
+
+/// What the wrapped controls at the left of a row say after one frame.
+struct RowControls {
+    /// What is being done with the row's handle.
+    grip: Grip,
+    /// A change for the model, if the user made one.
+    edit: Option<RowEdit>,
+    /// What this row asks the app for, if anything.
+    request: Option<Request>,
+}
+
+/// The controls of a row from its handle to its notation field, in the order
+/// they are drawn. If more than one is used in a frame the last one counts.
+fn row_controls(
+    ui: &mut egui::Ui,
+    theme: Theme,
+    (index, count): (usize, usize),
+    row: &mut TrackRow,
+    choices: &Choices<'_>,
+    master_bpm: Tempo,
+) -> RowControls {
+    let handle = grip_handle(ui, theme, index, count, row.id);
+    let mut controls = RowControls {
+        grip: handle.grip,
+        edit: handle.key_move.map(RowEdit::MoveTo),
+        request: None,
+    };
+    instrument_dot(ui, theme, &row.instrument);
+    if instrument_picker(ui, index, row, choices) {
+        controls.edit = Some(RowEdit::MakeInstrument);
+    }
+    match sound_picker(ui, index, row) {
+        Some(SoundPick::Choose(sound)) => controls.edit = Some(RowEdit::SetSound(sound)),
+        Some(SoundPick::LoadFile) => controls.request = Some(Request::LoadSound(index)),
+        None => {}
+    }
+    step_picker(ui, index, row);
+    if let Some(tempo_edit) = own_tempo_controls(ui, index, row.own_bpm, master_bpm) {
+        controls.edit = Some(tempo_edit);
+    }
+    if let Some(length) = length_buttons(ui, index, row.cell.len().get()) {
+        controls.edit = Some(RowEdit::SetLength(length));
+    }
+    if let Some(text) = notation_field(ui, index, row) {
+        controls.edit = Some(RowEdit::SetNotation(text));
+    }
+    controls
+}
+
+/// The notation text field. Says the new text if it was edited.
+///
+/// Its id is the row's, so the cursor and the undo history stay with the track.
+fn notation_field(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<String> {
+    let mut draft = row.notation.clone();
+    let response = ui.add(
+        TextEdit::singleline(&mut draft)
+            .id(egui::Id::NULL.with(("notation", row.id)))
+            .font(TextStyle::Monospace)
+            .desired_width(128.0),
+    );
+    let changed = response.changed();
+    response.accessible_name(format!("Track {} notation", index + 1));
+    changed.then_some(draft)
+}
+
+/// The tools at the right of a row, left to right: the volume, Mute, Solo, the
+/// button that opens the equalizer, and the remove button, which is what the
+/// result says was clicked.
+///
+/// Everything has a fixed width, so the group is exactly [`ROW_TOOLS_WIDTH`]
+/// wide and lines up from row to row.
+fn row_tools(
+    ui: &mut egui::Ui,
+    index: usize,
+    row: &mut TrackRow,
+    accent: Color32,
+    eq_open_id: egui::Id,
+) -> bool {
+    let theme = theme::theme_of(ui);
+    let eq_open = ui
+        .data(|data| data.get_temp::<bool>(eq_open_id))
+        .unwrap_or(false);
+    // The volume gets a slot of its own, kept at its full width (egui
+    // would take only what is used), so the buttons after it do not
+    // move when the number beside the slider gets longer or shorter.
+    let slot = egui::vec2(ROW_VOLUME_SLOT, theme::CONTROL_HEIGHT);
+    ui.allocate_ui_with_layout(slot, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_size(slot);
+        ui.spacing_mut().slider_width = ROW_VOLUME_WIDTH;
+        let scope = format!("Track {}", index + 1);
+        let part = StripPart::Volume;
+        channel_strip(ui, theme, &mut row.strip, &scope, Some(accent), part);
+    });
+    // Little padding: the widest letter (an M) and the × must still fit in
+    // their squares, or the group would grow past its width and push the
+    // tools of the rows below out of line.
+    ui.spacing_mut().button_padding.x = 4.0;
+    let number = index + 1;
+    let mute = theme::mute_look(theme);
+    let solo = theme::solo_look(theme);
+    if toggle_button(ui, "M", row.muted, mute, &format!("Track {number} mute")) {
+        row.muted = !row.muted;
+    }
+    if toggle_button(ui, "S", row.solo, solo, &format!("Track {number} solo")) {
+        row.solo = !row.solo;
+    }
+    // Something set behind the closed section is shown in bold.
+    let label = RichText::new("EQ");
+    let label = if row.strip.eq.is_flat() {
+        label
+    } else {
+        label.strong()
+    };
+    let toggle = ui
+        .add_sized(
+            [ROW_EQ_BUTTON_WIDTH, theme::CONTROL_HEIGHT],
+            egui::Button::selectable(eq_open, label).frame_when_inactive(true),
+        )
+        .on_hover_text("Show the equalizer")
+        .accessible_name(format!("Track {number} equalizer"));
+    if toggle.clicked() {
+        ui.data_mut(|data| data.insert_temp(eq_open_id, !eq_open));
+    }
+    ui.add(
+        egui::Button::new("×").min_size(egui::vec2(theme::CONTROL_HEIGHT, theme::CONTROL_HEIGHT)),
+    )
+    .on_hover_text("Remove this track")
+    .accessible_name(format!("Remove track {number}"))
+    .clicked()
+}
+
+/// A square toggle button with one letter, such as Mute or Solo. While it is
+/// `on` it is filled as `look` says. Returns whether it was clicked.
+fn toggle_button(
+    ui: &mut egui::Ui,
+    letter: &str,
+    on: bool,
+    look: theme::ToggleLook,
+    name: &str,
+) -> bool {
+    let saved = ui.visuals().selection;
+    let selection = &mut ui.visuals_mut().selection;
+    selection.bg_fill = look.fill;
+    selection.stroke.color = look.ink;
+    let response = ui
+        .add_sized(
+            [theme::CONTROL_HEIGHT, theme::CONTROL_HEIGHT],
+            egui::Button::selectable(on, letter).frame_when_inactive(true),
+        )
+        .accessible_name(name);
+    ui.visuals_mut().selection = saved;
+    response.clicked()
+}
