@@ -8,8 +8,8 @@ use std::time::Instant;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use syzygy::instrument::Tint;
 use syzygy::instrument::shelf::Shelf;
+use syzygy::instrument::{InstrumentName, MadeInstrument, Tint};
 use syzygy::model::{Model, SoundChoice};
 use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::Instrument;
@@ -125,9 +125,11 @@ fn an_instrument_is_kept_for_other_patterns_until_it_is_removed() -> TestResult 
         status(&harness),
         Some(("My Kick is in my instruments", false))
     );
-    // There is nothing to update until it changes.
+    // It is on the list as it is, until it changes.
+    let replace = "Track 4 replace my kick in my instruments";
+    assert!(harness.query_by_label(replace).is_none());
     click(&mut harness, "Track 4 colour forest");
-    click(&mut harness, "Track 4 update my instruments");
+    click(&mut harness, replace);
 
     // Another start of the app, with another pattern.
     let mut next = shown(app_in(folder.path(), four_tracks()));
@@ -234,5 +236,127 @@ fn an_instrument_is_listed_once_where_it_is_found_first() -> TestResult {
     click(&mut harness, "Shaker");
     assert_eq!(row(&harness, 0)?.instrument, row(&harness, 1)?.instrument);
     assert_ne!(row(&harness, 1)?.instrument, Instrument::HiHat);
+    Ok(())
+}
+
+#[test]
+fn an_instrument_of_the_same_name_is_only_replaced_by_a_button_that_says_so() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("instruments.json");
+    let mine = Arc::new(shaker()?);
+    Shelf::open(Some(file.clone())).0.keep(Arc::clone(&mine))?;
+    // A friend's pattern has a different one on two tracks.
+    let theirs = Arc::new(MadeInstrument {
+        tint: Tint::Brown,
+        ..shaker()?
+    });
+    let mut model = four_tracks();
+    for index in [0, 2] {
+        row_mut(&mut model, index)?.set_instrument(Arc::clone(&theirs));
+    }
+    let mut harness = shown(app_in(folder.path(), model));
+    choose(&mut harness, 1, "Change Shaker…");
+    let replace = "Track 1 replace shaker in my instruments";
+    let remove = "Track 1 remove from my instruments";
+    assert!(harness.query_by_label(replace).is_some());
+    // This would take away the other one.
+    assert!(harness.query_by_label(remove).is_none());
+
+    // Both are kept, and the pattern has the new name wherever it plays it.
+    click(&mut harness, "Track 1 add as shaker 2");
+    let renamed = row(&harness, 0)?.instrument.made().cloned();
+    let renamed = renamed.ok_or("not made")?;
+    assert_eq!(renamed.name.as_str(), "Shaker 2");
+    assert_eq!(renamed.tint, Tint::Brown);
+    assert_eq!(row(&harness, 2)?.instrument.made(), Some(&renamed));
+    assert_eq!(Shelf::open(Some(file)).0.own(), [mine, renamed]);
+    assert_eq!(
+        status(&harness),
+        Some(("Shaker 2 is in my instruments", false))
+    );
+    assert!(harness.query_by_label(remove).is_some());
+    Ok(())
+}
+
+#[test]
+fn two_instruments_do_not_become_one_while_a_name_is_typed() -> TestResult {
+    let mut model = four_tracks();
+    for (index, name) in [(0, "Egg"), (1, "Egg 2")] {
+        let made = MadeInstrument {
+            name: InstrumentName::new(name)?,
+            ..shaker()?
+        };
+        row_mut(&mut model, index)?.set_instrument(Arc::new(made));
+    }
+    let mut harness = shown(quiet_for(model));
+    choose(&mut harness, 2, "Change Egg 2…");
+    harness.get_by_label("Track 2 instrument name").focus();
+    harness.run();
+    harness.key_press(egui::Key::End);
+    for _ in 0..2 {
+        harness.key_press(egui::Key::Backspace);
+        harness.run();
+    }
+    harness
+        .get_by_label("Track 2 instrument name")
+        .type_text(" B");
+    harness.run();
+    let names: Vec<_> = (0..2)
+        .map(|index| Ok(row(&harness, index)?.instrument.name().to_owned()))
+        .collect::<Result<_, Box<dyn Error>>>()?;
+    assert_eq!(names, ["Egg", "Egg B"]);
+    Ok(())
+}
+
+#[test]
+fn a_new_instrument_is_scrolled_to() {
+    let mut harness = window(quiet_for(four_tracks()), 1000.0, egui::Theme::Dark);
+    harness.run();
+    let ctx = harness.ctx.clone();
+    let app = harness.state_mut();
+    app.perform(MenuAction::NewInstrument, &ctx, Instant::now());
+    harness.run();
+    let screen = harness.ctx.content_rect();
+    let in_sight = |harness: &Harness<'_, DrumApp>, label| {
+        screen.contains_rect(harness.get_by_label(label).rect())
+    };
+    assert!(in_sight(&harness, "Track 5 instrument name"));
+    assert!(in_sight(&harness, "Track 5 done with the instrument"));
+    // Only once: the user can scroll away from it.
+    let before = harness.get_by_label("Track 5 instrument name").rect();
+    harness.hover_at(screen.center());
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 300.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    harness.run();
+    let after = harness.get_by_label("Track 5 instrument name").rect();
+    assert!(after.top() > before.top() + 100.0, "{before} {after}");
+}
+
+#[test]
+fn making_and_changing_are_in_sight_however_many_instruments_there_are() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
+    for number in 0..30 {
+        shelf.keep(Arc::new(MadeInstrument {
+            name: InstrumentName::new(&format!("Shaker {number}"))?,
+            ..shaker()?
+        }))?;
+    }
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(shaker()?));
+    let mut harness = shown(app_in(folder.path(), model));
+    click(&mut harness, "Track 1 instrument");
+    let list = harness.get_by_label("Kick").rect();
+    for entry in ["Change Shaker…", "Make an instrument…"] {
+        let place = harness.get_by_label(entry).rect();
+        assert!(place.bottom() < list.top() + 300.0, "{entry} {place}");
+    }
+    click(&mut harness, "Change Shaker…");
+    assert!(harness.query_by_label("Track 1 instrument name").is_some());
     Ok(())
 }

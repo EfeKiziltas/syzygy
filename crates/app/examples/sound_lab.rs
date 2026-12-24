@@ -248,7 +248,7 @@ impl eframe::App for Lab {
                 changed |= self.listening(ui);
                 ui.separator();
                 let id = Id::NULL.with("sound lab");
-                if let Some(made) = instrument_maker(ui, id, "Lab", &self.made) {
+                if let Some(made) = instrument_maker(ui, id, "Lab", &self.made, &|_| false) {
                     self.made = made;
                     // Whoever turns a knob wants to hear it.
                     self.instead = None;

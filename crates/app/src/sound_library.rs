@@ -152,7 +152,8 @@ pub struct SoundLibrary {
     /// not, so it is not read again while it stays the same.
     failures: HashMap<FileKey, (Seen, String)>,
     /// The sounds of made instruments, each at the sample rate it was made for.
-    /// There are as many as tracks at most, so a list is quick enough.
+    /// There are at most as many as tracks for each of the few sample rates in
+    /// use, so a list is quick enough.
     made: Vec<(OwnSound, u32, SoundSet)>,
     /// How many times a file was read from the disk.
     reads: usize,

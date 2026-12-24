@@ -14,7 +14,7 @@ use syzygy_engine::PercussionKey;
 
 use crate::instrument::{InstrumentName, MadeInstrument, Tint};
 use crate::theme;
-use crate::widgets::{paint_dot, style_sliders};
+use crate::widgets::{paint_dot, paint_focus, style_sliders};
 
 /// The room for one knob, with its label in front. All the same, so that the
 /// knobs stand in columns.
@@ -38,7 +38,10 @@ struct Draft {
     /// What it is now.
     made: MadeInstrument,
     /// The text of the name field, which may not be a name yet.
-    name: String,
+    text: String,
+    /// The name it had before anything was typed, which it has again while the
+    /// text cannot be its name.
+    name_before: InstrumentName,
 }
 
 impl Draft {
@@ -46,8 +49,21 @@ impl Draft {
         Self {
             of: made.clone(),
             made: made.clone(),
-            name: made.name.to_string(),
+            text: made.name.to_string(),
+            name_before: made.name.clone(),
         }
+    }
+
+    /// The text as the name of this instrument, or why it cannot be.
+    fn typed_name(&self, taken: &dyn Fn(&str) -> bool) -> Result<InstrumentName, String> {
+        let name = InstrumentName::new(&self.text).map_err(|problem| problem.to_string())?;
+        // Its own name is not taken, even if another one has it from before.
+        if name != self.made.name && name != self.name_before && taken(name.as_str()) {
+            return Err(format!(
+                "another instrument of this pattern is called {name}"
+            ));
+        }
+        Ok(name)
     }
 }
 
@@ -55,25 +71,28 @@ impl Draft {
 /// was changed.
 ///
 /// `scope` says whose controls they are ("Track 3") and names them for screen
-/// readers.
+/// readers. `taken` says which names belong to another instrument beside this one.
+/// It cannot get one of those, not even in the middle of typing: two that are
+/// equal in everything are one instrument, and would stay so.
 pub fn instrument_maker(
     ui: &mut egui::Ui,
     id: Id,
     scope: &str,
     made: &MadeInstrument,
+    taken: &dyn Fn(&str) -> bool,
 ) -> Option<MadeInstrument> {
     let mut draft = ui
         .data(|data| data.get_temp::<Draft>(id))
         .filter(|draft| draft.of == *made)
         .unwrap_or_else(|| Draft::new(made));
     ui.horizontal_wrapped(|ui| {
-        name_field(ui, id, scope, &mut draft);
+        name_field(ui, id, scope, &mut draft, taken);
         tint_picker(ui, scope, &mut draft.made.tint);
         key_picker(ui, id, scope, &mut draft.made.key);
         start_picker(ui, id, scope, &mut draft.made.design);
     });
-    if let Err(problem) = InstrumentName::new(&draft.name) {
-        ui.colored_label(ui.visuals().error_fg_color, problem.to_string());
+    if let Err(problem) = draft.typed_name(taken) {
+        ui.colored_label(ui.visuals().error_fg_color, problem);
     }
     let held = ui
         .horizontal_wrapped(|ui| {
@@ -95,24 +114,33 @@ pub fn instrument_maker(
     changed
 }
 
-/// The name. Text that cannot be one is kept while it is being typed, and
-/// replaced by the last name that could be when the field is left.
-fn name_field(ui: &mut egui::Ui, id: Id, scope: &str, draft: &mut Draft) {
+/// The name. Text that cannot be one is kept while it is being typed. The
+/// instrument has its old name meanwhile, which the field shows once it is left.
+fn name_field(
+    ui: &mut egui::Ui,
+    id: Id,
+    scope: &str,
+    draft: &mut Draft,
+    taken: &dyn Fn(&str) -> bool,
+) {
     let label = ui.label("Name");
     let field = ui
         .add(
-            TextEdit::singleline(&mut draft.name)
+            TextEdit::singleline(&mut draft.text)
                 .id(id.with("name"))
+                .char_limit(InstrumentName::MAX_LEN)
                 .desired_width(112.0),
         )
         .labelled_by(label.id);
-    if field.changed()
-        && let Ok(name) = InstrumentName::new(&draft.name)
-    {
-        draft.made.name = name;
+    if field.gained_focus() {
+        draft.name_before = draft.made.name.clone();
+    }
+    if field.changed() {
+        let name = draft.typed_name(taken);
+        draft.made.name = name.unwrap_or_else(|_| draft.name_before.clone());
     }
     if field.lost_focus() {
-        draft.name = draft.made.name.to_string();
+        draft.text = draft.made.name.to_string();
     }
     field.accessible_name(format!("{scope} instrument name"));
 }
@@ -131,10 +159,11 @@ fn tint_picker(ui: &mut egui::Ui, scope: &str, tint: &mut Tint) {
             response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, chosen, &name));
             let colour = theme::instrument_accent(one, theme);
             paint_dot(ui.painter(), rect.center(), colour);
-            if chosen || response.has_focus() {
+            if chosen {
                 let ring = Stroke::new(1.5, ui.visuals().text_color());
                 ui.painter().circle_stroke(rect.center(), 9.5, ring);
             }
+            paint_focus(ui, &response, rect);
             if response.on_hover_text(one.name()).clicked() {
                 *tint = one;
             }
@@ -249,7 +278,8 @@ mod tests {
         Harness::builder().with_size([900.0, 400.0]).build_ui_state(
             |ui, bench: &mut Bench| {
                 let id = Id::NULL.with("maker");
-                if let Some(made) = instrument_maker(ui, id, "Lab", &bench.made) {
+                let taken = |name: &str| name == "Maraca";
+                if let Some(made) = instrument_maker(ui, id, "Lab", &bench.made, &taken) {
                     bench.made = made;
                     bench.changes += 1;
                 }
@@ -343,6 +373,58 @@ mod tests {
         harness.key_press(egui::Key::Enter);
         harness.run();
         assert_eq!(text(&harness).as_deref(), Some("Egg"));
+        Ok(())
+    }
+
+    /// Goes into the name field and takes `letters` off its end.
+    fn erase(harness: &mut Harness<'static, Bench>, letters: usize) {
+        harness.get_by_label("Lab instrument name").focus();
+        harness.run();
+        harness.key_press(egui::Key::End);
+        for _ in 0..letters {
+            harness.key_press(egui::Key::Backspace);
+            harness.run();
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_erased_and_left_is_the_old_one_again() -> TestResult {
+        let mut harness = bench(shaker()?);
+        erase(&mut harness, "Shaker".len());
+        // Already now, in case the pattern is saved at this moment.
+        assert_eq!(harness.state().made.name.as_str(), "Shaker");
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        let field = harness.get_by_label("Lab instrument name");
+        assert_eq!(field.accesskit_node().value().as_deref(), Some("Shaker"));
+        assert_eq!(harness.state().made, shaker()?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_that_another_instrument_has_is_not_given() -> TestResult {
+        let mut made = shaker()?;
+        made.name = InstrumentName::new("Maraca 2")?;
+        let mut harness = bench(made);
+        let problem = "another instrument of this pattern is called Maraca";
+        erase(&mut harness, 1);
+        assert_eq!(harness.state().made.name.as_str(), "Maraca 2");
+        assert!(harness.query_by_label(problem).is_some());
+        harness.get_by_label("Lab instrument name").type_text("B");
+        harness.run();
+        assert_eq!(harness.state().made.name.as_str(), "Maraca B");
+        assert!(harness.query_by_label(problem).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_that_two_instruments_have_from_before_is_no_mistake() -> TestResult {
+        let mut made = shaker()?;
+        made.name = InstrumentName::new("Maraca")?;
+        let mut harness = bench(made);
+        harness.run();
+        let problem = "another instrument of this pattern is called Maraca";
+        assert!(harness.query_by_label(problem).is_none());
         Ok(())
     }
 

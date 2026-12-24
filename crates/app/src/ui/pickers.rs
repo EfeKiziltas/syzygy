@@ -82,6 +82,19 @@ pub(super) fn instrument_picker(
                     chosen = Some(instrument.into());
                 }
             }
+            // Above the lists that grow, so that they are always in sight.
+            ui.separator();
+            if let Some(made) = row.instrument.made()
+                && ui
+                    .selectable_label(false, format!("Change {}…", made.name))
+                    .clicked()
+            {
+                Section::Instrument.reveal(ui.ctx(), row.id);
+            }
+            if ui.selectable_label(false, "Make an instrument…").clicked() {
+                Section::Instrument.reveal(ui.ctx(), row.id);
+                make = true;
+            }
             for (title, list) in choices.lists() {
                 if !list.is_empty() {
                     ui.separator();
@@ -96,18 +109,6 @@ pub(super) fn instrument_picker(
             }
             if let Some(chosen) = chosen {
                 row.set_instrument(chosen);
-            }
-            ui.separator();
-            if let Some(made) = row.instrument.made()
-                && ui
-                    .selectable_label(false, format!("Change {}…", made.name))
-                    .clicked()
-            {
-                Section::Instrument.set_open(ui.ctx(), row.id, true);
-            }
-            if ui.selectable_label(false, "Make an instrument…").clicked() {
-                Section::Instrument.set_open(ui.ctx(), row.id, true);
-                make = true;
             }
         });
     combo

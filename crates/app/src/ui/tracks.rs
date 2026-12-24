@@ -11,7 +11,7 @@ use syzygy_engine::Tempo;
 use super::handle::{
     Grip, drag_of, grab_of, grip_handle, is_held, paint_drop_line, scroll_towards,
 };
-use super::maker_section::{MakerOutput, maker_section};
+use super::maker_section::maker_section;
 use super::overview::overview_panel;
 use super::pickers::{
     Choices, SoundPick, instrument_picker, length_buttons, own_tempo_controls, sound_picker,
@@ -204,6 +204,7 @@ fn row_ui(
     let mut edit = None;
     let mut request = None;
     let mut grip = Grip::Resting;
+    let mut reveal = false;
     let theme = theme::theme_of(ui);
     let accent = theme::instrument_accent(&row.instrument, theme);
     let builder = egui::UiBuilder::new().scope_id(egui::Id::NULL.with(("row", row.id)));
@@ -260,11 +261,14 @@ fn row_ui(
             if let Some(made) = row.instrument.made()
                 && Section::Instrument.is_open(ui.ctx(), row.id)
             {
-                match maker_section(ui, index, row, made, choices.shelf) {
-                    Some(MakerOutput::Edit(made)) => edit = Some(RowEdit::EditInstrument(made)),
-                    Some(MakerOutput::Ask(asked)) => request = Some(asked),
-                    None => {}
+                let output = maker_section(ui, index, row, made, choices);
+                if let Some(made) = output.edit {
+                    edit = Some(RowEdit::EditInstrument(made));
                 }
+                if output.request.is_some() {
+                    request = output.request;
+                }
+                reveal = Section::Instrument.take_reveal(ui.ctx(), row.id);
             }
             if let Some(error) = &row.notation_error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
@@ -274,6 +278,9 @@ fn row_ui(
             }
         });
     });
+    if reveal {
+        card.response.scroll_to_me(None);
+    }
     let rect = card.response.rect;
     let card = Extent {
         top: rect.top(),

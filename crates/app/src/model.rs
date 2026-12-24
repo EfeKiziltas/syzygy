@@ -218,7 +218,11 @@ impl Model {
         let Some(row) = self.rows.get_mut(row) else {
             return;
         };
-        let name = InstrumentName::free(&format!("My {}", row.instrument.name()), |name| {
+        let like = match &row.instrument {
+            TrackInstrument::Kit(kit) => format!("My {}", kit.name()),
+            TrackInstrument::Made(made) => made.name.to_string(),
+        };
+        let name = InstrumentName::free(&like, |name| {
             taken(name) || known.iter().any(|made| made.name.as_str() == name)
         });
         let tint = Tint::free(|tint| known.iter().any(|made| made.tint == tint));

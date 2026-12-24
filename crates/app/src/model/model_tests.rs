@@ -913,7 +913,7 @@ fn an_instrument_made_from_a_made_one_starts_as_its_copy() -> Result<(), Box<dyn
     row_mut(&mut model, 0)?.set_instrument(Arc::clone(&shaker));
     model.make_instrument(0, &|_| false);
     let copy = row(&model, 0)?.instrument.made().ok_or("not made")?;
-    assert_eq!(copy.name.as_str(), "My Shaker");
+    assert_eq!(copy.name.as_str(), "Shaker 2");
     assert_ne!(copy.tint, shaker.tint);
     assert_eq!((copy.key, copy.design), (shaker.key, shaker.design));
     Ok(())

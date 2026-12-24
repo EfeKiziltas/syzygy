@@ -4,18 +4,19 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
 
+use super::pickers::Choices;
 use super::{Request, Section, track_name};
-use syzygy::instrument::MadeInstrument;
 use syzygy::instrument::shelf::Shelf;
+use syzygy::instrument::{InstrumentName, MadeInstrument};
 use syzygy::maker::instrument_maker;
 use syzygy::model::{SoundChoice, TrackRow};
 
 /// What the user did in the section of a made instrument.
-pub(super) enum MakerOutput {
+pub(super) struct MakerOutput {
     /// The instrument is like this now.
-    Edit(MadeInstrument),
+    pub(super) edit: Option<MadeInstrument>,
     /// The app has to do something.
-    Ask(Request),
+    pub(super) request: Option<Request>,
 }
 
 /// The section of a row that its instrument is changed in, below the controls.
@@ -24,41 +25,24 @@ pub(super) fn maker_section(
     index: usize,
     row: &TrackRow,
     made: &Arc<MadeInstrument>,
-    shelf: &Shelf,
-) -> Option<MakerOutput> {
+    choices: &Choices<'_>,
+) -> MakerOutput {
     let scope = track_name(index);
     let id = Section::Instrument.id(row.id).with("draft");
-    let mut output = instrument_maker(ui, id, &scope, made).map(MakerOutput::Edit);
+    let taken = |name: &str| {
+        let mut others = choices.pattern.iter().filter(|other| *other != made);
+        others.any(|other| other.name.as_str() == name)
+    };
+    let mut output = MakerOutput {
+        edit: instrument_maker(ui, id, &scope, made, &taken),
+        request: None,
+    };
     if matches!(row.sound, SoundChoice::Custom(_)) {
         let note = "This track plays a WAV file. Choose “As made” as its sound to hear these.";
         ui.label(RichText::new(note).weak());
     }
     ui.horizontal_wrapped(|ui| {
-        let kept = shelf.namesake(made);
-        let label = if kept.is_none() {
-            "Add to my instruments"
-        } else {
-            "Update my instruments"
-        };
-        let keep = ui
-            .add_enabled(
-                shelf.can_keep() && kept != Some(made),
-                egui::Button::new(label),
-            )
-            .on_hover_text("Use it in other patterns too")
-            .accessible_name(format!("{scope} {}", label.to_lowercase()));
-        if keep.clicked() {
-            output = Some(MakerOutput::Ask(Request::Keep(Arc::clone(made))));
-        }
-        if kept.is_some()
-            && ui
-                .button("Remove from my instruments")
-                .on_hover_text("Patterns that use it keep it")
-                .accessible_name(format!("{scope} remove from my instruments"))
-                .clicked()
-        {
-            output = Some(MakerOutput::Ask(Request::Forget(Arc::clone(made))));
-        }
+        shelf_buttons(ui, &scope, made, choices.shelf, &taken, &mut output);
         if ui
             .button("Done")
             .accessible_name(format!("{scope} done with the instrument"))
@@ -68,4 +52,57 @@ pub(super) fn maker_section(
         }
     });
     output
+}
+
+/// The buttons that put the instrument on the user's own list or take it off.
+///
+/// The list may have another one of the same name: an earlier state of this one,
+/// or one that has nothing to do with it, as in a pattern that a friend made.
+/// There is no Undo for the list, so the buttons say what happens to that one.
+fn shelf_buttons(
+    ui: &mut egui::Ui,
+    scope: &str,
+    made: &Arc<MadeInstrument>,
+    shelf: &Shelf,
+    taken: &dyn Fn(&str) -> bool,
+    output: &mut MakerOutput,
+) {
+    let button = |ui: &mut egui::Ui, label: &str, help: &str| {
+        ui.add_enabled(shelf.can_keep(), egui::Button::new(label))
+            .on_hover_text(help)
+            .accessible_name(format!("{scope} {}", label.to_lowercase()))
+            .clicked()
+    };
+    match shelf.namesake(made) {
+        None => {
+            if button(ui, "Add to my instruments", "Use it in other patterns too") {
+                output.request = Some(Request::Keep(Arc::clone(made)));
+            }
+        }
+        Some(kept) if kept == made => {
+            let help = "Patterns that use it keep it";
+            if button(ui, "Remove from my instruments", help) {
+                output.request = Some(Request::Forget(Arc::clone(made)));
+            }
+        }
+        Some(_) => {
+            let name = &made.name;
+            let help = format!(
+                "My instruments has another {name}. This one takes its place, and Undo does not bring that one back"
+            );
+            if button(ui, &format!("Replace {name} in my instruments"), &help) {
+                output.request = Some(Request::Keep(Arc::clone(made)));
+            }
+            let free = InstrumentName::free(name.as_str(), |name| shelf.has(name) || taken(name));
+            let help = format!("Keeps both. This one is called {free} from now on");
+            if button(ui, &format!("Add as {free}"), &help) {
+                let renamed = MadeInstrument {
+                    name: free,
+                    ..(**made).clone()
+                };
+                output.request = Some(Request::Keep(Arc::new(renamed.clone())));
+                output.edit = Some(renamed);
+            }
+        }
+    }
 }

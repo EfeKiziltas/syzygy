@@ -1,14 +1,14 @@
 //! The handle that a track is dragged by, and the drag itself.
 
 use eframe::egui::{
-    self, Color32, CursorIcon, EventFilter, Rect, Role, Sense, Stroke, StrokeKind, Theme,
-    WidgetInfo,
+    self, Color32, CursorIcon, EventFilter, Rect, Role, Sense, Stroke, Theme, WidgetInfo,
 };
 
 use super::control_name;
 use crate::reorder::{self, Extent};
 use syzygy::model::RowId;
 use syzygy::theme;
+use syzygy::widgets::paint_focus;
 
 /// The width of the handle that a track is dragged by.
 const GRIP_WIDTH: f32 = 16.0;
@@ -267,14 +267,5 @@ fn paint_grip(painter: &egui::Painter, rect: Rect, colour: Color32) {
         for line in [-6.0, 0.0, 6.0] {
             painter.circle_filled(centre + egui::vec2(column, line), 1.5, colour);
         }
-    }
-}
-
-/// Rings `rect` while the keyboard is on the handle, so it can be seen.
-fn paint_focus(ui: &egui::Ui, response: &egui::Response, rect: Rect) {
-    if response.has_focus() {
-        let stroke = ui.visuals().selection.stroke;
-        ui.painter()
-            .rect_stroke(rect.shrink(1.0), 4.0, stroke, StrokeKind::Inside);
     }
 }

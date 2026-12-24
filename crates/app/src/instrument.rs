@@ -146,7 +146,7 @@ pub struct InstrumentName(String);
 /// Why a text cannot be the name of an instrument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum NameError {
-    /// There is nothing but spaces in it.
+    /// There is nothing in it that can be seen.
     #[error("an instrument needs a name")]
     Empty,
     /// It would not fit beside the tracks of the overview.
@@ -171,13 +171,12 @@ impl InstrumentName {
     /// Returns a [`NameError`] if the text cannot be a name.
     pub fn new(text: &str) -> Result<Self, NameError> {
         let text = text.trim();
-        if text.is_empty() {
+        if text.chars().all(is_unseen) {
             return Err(NameError::Empty);
         }
-        if text
-            .chars()
-            .any(|one| one.is_control() || is_direction_control(one))
-        {
+        if text.chars().any(|one| {
+            one.is_control() || is_direction_control(one) || matches!(one, '\u{2028}' | '\u{2029}')
+        }) {
             return Err(NameError::NotPlain);
         }
         if text.chars().nth(Self::MAX_LEN).is_some() {
@@ -212,6 +211,30 @@ impl InstrumentName {
         }
         Self(name)
     }
+}
+
+/// Whether a character leaves no mark: a space, or one that only does something
+/// to those beside it, such as the ones that join two emoji into one.
+fn is_unseen(one: char) -> bool {
+    one.is_whitespace()
+        || matches!(
+            one,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
 }
 
 impl fmt::Display for InstrumentName {
@@ -367,6 +390,13 @@ mod tests {
         assert_eq!(name("fifteen letters"), Err(NameError::TooLong));
         assert_eq!(name("two\nlines"), Err(NameError::NotPlain));
         assert_eq!(name("back\u{202E}wards"), Err(NameError::NotPlain));
+        assert_eq!(name("two\u{2028}lines"), Err(NameError::NotPlain));
+        for unseen in ["\u{200B}", "\u{3164}", " \u{FEFF} \u{2060}"] {
+            assert_eq!(name(unseen), Err(NameError::Empty), "{unseen:?}");
+        }
+        // They are fine beside something that can be seen.
+        let joined = "\u{1F469}\u{200D}\u{1F3A4}";
+        assert_eq!(name(joined), Ok(joined.to_owned()));
     }
 
     #[test]

@@ -168,7 +168,7 @@ to reach the lower tracks and the overview.
   Step squares are drawn as wide as they last, so tracks line up in time.
 - **Instruments**: kick, snare, hi-hat, ride, ride bell and cowbell, and any
   that you make yourself.
-- **Making an instrument**: choose "Make an instrument…" at the end of a track's
+- **Making an instrument**: choose "Make an instrument…" below the kit in a track's
   instrument list, or New Instrument in the Edit menu. It starts out like the
   instrument the track had. Give it a name and a colour, and move the sliders
   while it plays: you hear a change when you let go of the slider. "Start from"
@@ -177,9 +177,13 @@ to reach the lower tracks and the overview.
   reaches every track of the pattern that plays the same instrument, and Undo
   takes it back.
   - The pattern file has the whole instrument in it, so you can pass the pattern
-    on. Syzygy 0.5.5 and older cannot open a pattern with such an instrument.
+    on. Syzygy 0.5.5 and older cannot open a pattern with such an instrument, or
+    with a cowbell.
+  - Two instruments of a pattern cannot be given the same name.
   - **Add to my instruments** puts it in the list for your other patterns too.
-    Changing or removing it there never changes a pattern that uses it. On macOS
+    Changing or removing it there never changes a pattern that uses it. If the
+    list has a different one of the same name, you choose: put this one in its
+    place, or add this one under a new name. On macOS
     the list is `~/Library/Application Support/Syzygy/instruments.json`.
 - **Sound**: every instrument has several built-in sounds, modelled on an
   acoustic kit. A ghost stroke, a stroke and an accent each have a sound of

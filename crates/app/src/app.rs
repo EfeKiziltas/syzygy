@@ -399,7 +399,7 @@ impl DrumApp {
         // It is there: it was just added. (Not an `if let`: its else would be a
         // line that no test can reach.)
         let added = self.model.rows.get(row).into_iter();
-        added.for_each(|row| Section::Instrument.set_open(ctx, row.id, true));
+        added.for_each(|row| Section::Instrument.reveal(ctx, row.id));
         ctx.request_repaint();
     }
 

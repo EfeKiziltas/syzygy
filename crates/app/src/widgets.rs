@@ -1,6 +1,8 @@
 //! Small pieces of the window that more than one part of it draws.
 
-use eframe::egui::{self, Color32, CornerRadius, Painter, Pos2, Sense, Theme};
+use eframe::egui::{
+    self, Color32, CornerRadius, Painter, Pos2, Rect, Response, Sense, StrokeKind, Theme,
+};
 
 use crate::theme::{self, Paint};
 
@@ -41,5 +43,14 @@ pub fn style_sliders(ui: &mut egui::Ui, theme: Theme, accent: Option<Color32>) {
     }
     if let Some(accent) = accent {
         visuals.selection.bg_fill = accent;
+    }
+}
+
+/// Rings `rect` while the keyboard is on what is drawn in it, so it can be seen.
+pub fn paint_focus(ui: &egui::Ui, response: &Response, rect: Rect) {
+    if response.has_focus() {
+        let stroke = ui.visuals().selection.stroke;
+        ui.painter()
+            .rect_stroke(rect.shrink(1.0), 4.0, stroke, StrokeKind::Inside);
     }
 }
