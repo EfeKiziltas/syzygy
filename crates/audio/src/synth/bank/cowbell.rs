@@ -19,12 +19,16 @@ static COWBELL_MODES: [Mode; 9] = [
 
 static COWBELL_STICK: [Burst; 1] = [burst(0.35, (1_500.0, 8_000.0), 0.01, 0.9)];
 
-/// What to start from when making an instrument like this one.
-pub(super) const START: Design = Design::Bell(Bell::COWBELL);
-
 pub(super) static SOUNDS: &[Builtin] = &[
     recipe(
         "Medium",
+        Design::Bell(Bell {
+            pitch_hz: 562.0,
+            seconds: 0.4,
+            brightness: 0.5,
+            level: 0.7,
+            ..Bell::COWBELL
+        }),
         Recipe {
             seconds: 0.4,
             level: 0.7,
@@ -38,6 +42,13 @@ pub(super) static SOUNDS: &[Builtin] = &[
     // A long bell, like the one a bongo player holds.
     recipe(
         "Low",
+        Design::Bell(Bell {
+            pitch_hz: 393.0,
+            seconds: 0.4,
+            brightness: 0.4,
+            level: 0.8,
+            ..Bell::COWBELL
+        }),
         Recipe {
             seconds: 0.4,
             level: 0.8,
@@ -52,6 +63,13 @@ pub(super) static SOUNDS: &[Builtin] = &[
     // A small bell for quick patterns.
     recipe(
         "High",
+        Design::Bell(Bell {
+            pitch_hz: 815.0,
+            seconds: 0.25,
+            brightness: 0.6,
+            level: 0.6,
+            ..Bell::COWBELL
+        }),
         Recipe {
             seconds: 0.25,
             level: 0.6,

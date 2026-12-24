@@ -29,12 +29,10 @@ const BELL_SHIMMER: Shimmer = Shimmer {
 
 static BELL_STICK: [Burst; 1] = [burst(0.3, (3_000.0, 11_000.0), 0.008, 0.9)];
 
-/// What to start from when making an instrument like this one.
-pub(super) const START: Design = Design::Bell(Bell::RIDE_BELL);
-
 pub(super) static SOUNDS: &[Builtin] = &[
     recipe(
         "Clear",
+        Design::Bell(Bell::RIDE_BELL),
         Recipe {
             seconds: 1.5,
             level: 0.75,
@@ -49,6 +47,13 @@ pub(super) static SOUNDS: &[Builtin] = &[
     // A bigger cup.
     recipe(
         "Low",
+        Design::Bell(Bell {
+            pitch_hz: 428.0,
+            seconds: 1.6,
+            brightness: 0.35,
+            level: 0.8,
+            ..Bell::RIDE_BELL
+        }),
         Recipe {
             seconds: 1.6,
             level: 0.8,
@@ -64,6 +69,13 @@ pub(super) static SOUNDS: &[Builtin] = &[
     // A small, thick cup that stops early.
     recipe(
         "Ping",
+        Design::Bell(Bell {
+            pitch_hz: 949.0,
+            seconds: 0.7,
+            brightness: 0.5,
+            level: 0.7,
+            ..Bell::RIDE_BELL
+        }),
         Recipe {
             seconds: 0.7,
             level: 0.7,

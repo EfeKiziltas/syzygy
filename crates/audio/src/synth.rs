@@ -33,16 +33,13 @@ static MADE: LazyLock<Mutex<HashMap<Key, SoundSet>>> = LazyLock::new(Mutex::defa
 /// There is at least one. A sound's place in this list, counted from 0, is
 /// the `variant` that the other functions ask for.
 pub fn builtin_names(instrument: Instrument) -> impl ExactSizeIterator<Item = &'static str> {
-    bank::entry(instrument)
-        .sounds
-        .iter()
-        .map(|sound| sound.name)
+    bank::sounds(instrument).iter().map(|sound| sound.name)
 }
 
 /// The highest `variant` an instrument has. A higher one is taken to be this one.
 #[must_use]
 pub const fn last_builtin(instrument: Instrument) -> usize {
-    bank::entry(instrument).sounds.len().saturating_sub(1)
+    bank::sounds(instrument).len().saturating_sub(1)
 }
 
 /// The name of one of an instrument's built-in sounds.
@@ -87,19 +84,16 @@ pub const fn gain(step: Step) -> f32 {
 
 /// What to start from when making an instrument that sounds like this built-in
 /// sound: its own design, or, if it was not made from one, the design that comes
-/// near `instrument`.
+/// nearest.
 #[must_use]
 pub fn design_like(instrument: Instrument, variant: usize) -> Design {
-    match find(instrument, variant).map(|sound| &sound.made_of) {
-        Some(MadeOf::Design(design)) => *design,
-        _ => bank::entry(instrument).start,
-    }
+    find(instrument, variant).map_or(Design::Drum(Drum::KICK), |sound| sound.start)
 }
 
 /// A built-in sound, or the last one for a `variant` that is too big. There
 /// is always one, since no list is empty (a test sees to it).
 fn find(instrument: Instrument, variant: usize) -> Option<&'static Builtin> {
-    let sounds = bank::entry(instrument).sounds;
+    let sounds = bank::sounds(instrument);
     sounds.get(variant).or(sounds.last())
 }
 
@@ -168,8 +162,7 @@ mod tests {
     /// name.
     fn builtin_designs() -> impl Iterator<Item = (Instrument, &'static str, Design)> {
         Instrument::ALL.into_iter().flat_map(|instrument| {
-            bank::entry(instrument)
-                .sounds
+            bank::sounds(instrument)
                 .iter()
                 .filter_map(move |sound| match sound.made_of {
                     MadeOf::Design(design) => Some((instrument, sound.name, design)),
@@ -285,19 +278,38 @@ mod tests {
         }
     }
 
+    /// Where in a sound most of what is heard is over, in frames.
+    fn heard_for(sound: &[f32]) -> usize {
+        let energy = |sound: &[f32]| -> f32 { sound.iter().map(|sample| sample.powi(2)).sum() };
+        let whole = energy(sound);
+        let mut so_far = 0.0;
+        sound
+            .iter()
+            .take_while(|sample| {
+                so_far += sample.powi(2);
+                so_far < 0.95 * whole
+            })
+            .count()
+    }
+
     #[test]
-    fn a_sound_without_a_design_has_that_of_its_instrument_to_start_from() {
+    fn a_new_instrument_starts_out_near_the_sound_it_is_made_from() {
         for instrument in Instrument::ALL {
-            let start = Design::STARTS
-                .into_iter()
-                .find(|(name, _)| *name == instrument.name());
-            assert_eq!(
-                start.map(|(_, design)| design),
-                Some(bank::entry(instrument).start)
-            );
+            for (variant, name) in builtin_names(instrument).enumerate() {
+                let sound = builtin_sound(instrument, variant, 48_000);
+                let start = design_like(instrument, variant).sounds(48_000);
+                let near = |a: usize, b: usize, percent: usize| a * 100 <= b * percent;
+                let (one, other) = (sound.frames(), start.frames());
+                let long = near(one, other, 105) && near(other, one, 105);
+                assert!(long, "{instrument} {name}: {one} and {other} frames");
+                let [one, other] = [&sound, &start].map(|made| heard_for(made.of(Step::Accent)));
+                let heard = near(one, other, 200) && near(other, one, 200);
+                assert!(
+                    heard,
+                    "{instrument} {name}: heard for {one} and {other} frames"
+                );
+            }
         }
-        let kick = Design::Drum(Drum::KICK);
-        assert_eq!(design_like(Instrument::Kick, 0), kick);
     }
 
     #[test]

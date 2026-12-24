@@ -3,9 +3,6 @@
 use super::{Builtin, Glide, PLAIN, Recipe, burst, mode, recipe};
 use crate::synth::{Design, Drum};
 
-/// What to start from when making an instrument like this one.
-pub(super) const START: Design = Design::Drum(Drum::KICK);
-
 pub(super) static SOUNDS: &[Builtin] = &[
     // A big drum with an open front head and a soft beater: it booms. What
     // makes it deep is the long low tone, with little above it. Small speakers
@@ -13,6 +10,17 @@ pub(super) static SOUNDS: &[Builtin] = &[
     // pitch still make the ear hear it.
     recipe(
         "Deep",
+        Design::Drum(Drum {
+            pitch_hz: 47.0,
+            seconds: 0.67,
+            drop: 0.4,
+            overtones: 0.5,
+            click: 0.15,
+            wires: 0.0,
+            brightness: 0.05,
+            punch: 0.7,
+            level: 1.0,
+        }),
         Recipe {
             seconds: 0.8,
             modes: &[
@@ -37,6 +45,17 @@ pub(super) static SOUNDS: &[Builtin] = &[
     // A hard beater on a tighter head: more click, a shorter tail.
     recipe(
         "Punchy",
+        Design::Drum(Drum {
+            pitch_hz: 58.0,
+            seconds: 0.28,
+            drop: 0.93,
+            overtones: 0.5,
+            click: 0.65,
+            wires: 0.0,
+            brightness: 0.4,
+            punch: 0.4,
+            level: 1.0,
+        }),
         Recipe {
             seconds: 0.34,
             modes: &[
@@ -63,6 +82,17 @@ pub(super) static SOUNDS: &[Builtin] = &[
     // A small drum stuffed with a blanket: a thud.
     recipe(
         "Tight",
+        Design::Drum(Drum {
+            pitch_hz: 70.0,
+            seconds: 0.18,
+            drop: 0.47,
+            overtones: 0.5,
+            click: 0.3,
+            wires: 0.0,
+            brightness: 0.2,
+            punch: 0.3,
+            level: 1.0,
+        }),
         Recipe {
             seconds: 0.22,
             modes: &[

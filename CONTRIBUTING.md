@@ -74,6 +74,8 @@ comes closest is a good start:
 // A dry jazz kick.
 recipe(
     "Jazz",
+    // What "Make an instrument…" starts from for this sound.
+    Design::Drum(Drum { pitch_hz: 62.0, seconds: 0.33, ..Drum::KICK }),
     Recipe {
         seconds: 0.4,
         modes: &[mode(62.0, 1.0, 0.35), mode(99.0, 0.5, 0.2)],
@@ -117,11 +119,12 @@ release. A new knob of an old kind must change nothing at its lowest, since that
 is where it stands in older files. Add it to the test that lists the released
 ones.
 
-After a release, a new knob, kind or colour also needs a new file version, so that
-older releases say that a file is from a later one instead of calling it broken:
-raise `LIST_VERSION` in `crates/app/src/instrument/shelf.rs`, and let `version_for` in
-`crates/app/src/storage.rs` choose a new version for the patterns that have it. Both
-must still read the older ones.
+After a release, a new knob, kind or colour also needs a new file version, and so
+does a new step unit or anything else new in a track, so that older releases say
+that a file is from a later one instead of calling it broken. Let `version_for` in
+`crates/app/src/storage.rs` choose a new version for the patterns that have it, and
+for a knob, kind or colour raise `LIST_VERSION` in
+`crates/app/src/instrument/shelf.rs` as well. Both must still read the older ones.
 
 ## Add an instrument to the kit
 
@@ -134,10 +137,10 @@ places in the code, one for each thing that has to be decided:
    name, the id that saved files use, and its key in the General MIDI
    percussion map. The id can never change after a release.
 2. **How it sounds**, in `crates/audio/src/synth/bank/`: a new file, named
-   after the id, with its `SOUNDS`, one or more, and the `START` for those who
-   make an instrument like it. `cowbell.rs` is a good one to copy, and `hi_hat.rs`
-   for anything that shimmers. In `bank.rs` it needs a `mod` line and a line in
-   `entry`.
+   after the id, with its `SOUNDS`, one or more. Beside its recipe, each has the
+   design that comes nearest, for those who make an instrument like it.
+   `cowbell.rs` is a good one to copy, and `hi_hat.rs` for anything that shimmers.
+   In `bank.rs` it needs a `mod` line and a line in `sounds`.
 3. **Its colour**, in `instrument_accent` in `crates/app/src/theme.rs`: one for the
    dark theme and one for the light one. The tests say which colour it is too
    close to. Bright green is taken: it marks where tracks meet.

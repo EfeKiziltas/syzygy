@@ -7,13 +7,17 @@
 use super::{Builtin, PLAIN, Recipe, Shimmer, burst, mode, recipe};
 use crate::synth::{Cymbal, Design};
 
-/// What to start from when making an instrument like this one.
-pub(super) const START: Design = Design::Cymbal(Cymbal::HI_HAT);
-
 pub(super) static SOUNDS: &[Builtin] = &[
     // The foot holds the cymbals together: a short, dry tick.
     recipe(
         "Closed",
+        Design::Cymbal(Cymbal {
+            seconds: 0.16,
+            brightness: 0.6,
+            stick: 0.6,
+            level: 0.85,
+            ..Cymbal::HI_HAT
+        }),
         Recipe {
             seconds: 0.16,
             level: 0.85,
@@ -43,6 +47,13 @@ pub(super) static SOUNDS: &[Builtin] = &[
     // The foot has let go a little: the cymbals sizzle against each other.
     recipe(
         "Half-open",
+        Design::Cymbal(Cymbal {
+            seconds: 0.5,
+            brightness: 0.6,
+            stick: 0.4,
+            level: 0.7,
+            ..Cymbal::HI_HAT
+        }),
         Recipe {
             seconds: 0.5,
             level: 0.7,
@@ -72,6 +83,13 @@ pub(super) static SOUNDS: &[Builtin] = &[
     // The cymbals ring freely.
     recipe(
         "Open",
+        Design::Cymbal(Cymbal {
+            seconds: 1.4,
+            brightness: 0.55,
+            stick: 0.4,
+            level: 0.65,
+            ..Cymbal::HI_HAT
+        }),
         Recipe {
             seconds: 1.4,
             level: 0.65,

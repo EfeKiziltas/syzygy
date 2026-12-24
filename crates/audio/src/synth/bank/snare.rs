@@ -3,13 +3,21 @@
 use super::{Builtin, Glide, PLAIN, Recipe, burst, mode, recipe};
 use crate::synth::{Design, Drum};
 
-/// What to start from when making an instrument like this one.
-pub(super) const START: Design = Design::Drum(Drum::SNARE);
-
 pub(super) static SOUNDS: &[Builtin] = &[
     // A tight metal drum: the head, a ring above it, and crisp wires.
     recipe(
         "Crack",
+        Design::Drum(Drum {
+            pitch_hz: 196.0,
+            seconds: 0.27,
+            drop: 0.12,
+            overtones: 0.9,
+            click: 0.7,
+            wires: 0.7,
+            brightness: 0.48,
+            punch: 0.6,
+            level: 1.0,
+        }),
         Recipe {
             seconds: 0.32,
             modes: &[
@@ -38,6 +46,17 @@ pub(super) static SOUNDS: &[Builtin] = &[
     // A deep wooden drum tuned low, with loose wires.
     recipe(
         "Fat",
+        Design::Drum(Drum {
+            pitch_hz: 152.0,
+            seconds: 0.35,
+            drop: 0.15,
+            overtones: 0.7,
+            click: 0.55,
+            wires: 0.6,
+            brightness: 0.34,
+            punch: 0.6,
+            level: 1.0,
+        }),
         Recipe {
             seconds: 0.42,
             modes: &[
@@ -65,6 +84,17 @@ pub(super) static SOUNDS: &[Builtin] = &[
     // The stick laid across the drum and clicked on its rim: wood, no wires.
     recipe(
         "Rim",
+        Design::Drum(Drum {
+            pitch_hz: 420.0,
+            seconds: 0.1,
+            drop: 0.0,
+            overtones: 1.0,
+            click: 0.4,
+            wires: 0.0,
+            brightness: 0.54,
+            punch: 0.3,
+            level: 0.9,
+        }),
         Recipe {
             seconds: 0.12,
             level: 0.9,

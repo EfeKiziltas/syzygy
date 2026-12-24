@@ -25,6 +25,9 @@ pub(super) struct Builtin {
     /// What the user picks it by, such as "Deep".
     pub name: &'static str,
     pub made_of: MadeOf,
+    /// What to start from when making an instrument that sounds like this: the
+    /// design that comes nearest.
+    pub start: Design,
 }
 
 /// The ways to describe a sound.
@@ -33,14 +36,23 @@ pub(super) enum MadeOf {
     Design(Design),
 }
 
-const fn recipe(name: &'static str, recipe: Recipe<'static>) -> Builtin {
+const fn recipe(name: &'static str, start: Design, recipe: Recipe<'static>) -> Builtin {
     let made_of = MadeOf::Recipe(recipe);
-    Builtin { name, made_of }
+    Builtin {
+        name,
+        made_of,
+        start,
+    }
 }
 
 const fn design(name: &'static str, design: Design) -> Builtin {
     let made_of = MadeOf::Design(design);
-    Builtin { name, made_of }
+    let start = design;
+    Builtin {
+        name,
+        made_of,
+        start,
+    }
 }
 
 /// Everything that rings or rattles when an instrument is hit.
@@ -150,28 +162,19 @@ pub(super) const PLAIN: Recipe<'static> = Recipe {
     drive: 1.5,
 };
 
-/// What the bank holds for one instrument.
-pub(super) struct Entry {
-    /// The built-in sounds, in the order the app lists them.
-    ///
-    /// There can be any number of them, but at least one. Saved patterns refer
-    /// to a sound by its place in the list, so a new one goes at the end.
-    pub sounds: &'static [Builtin],
-    /// What to start from when making an instrument like this one.
-    pub start: Design,
-}
-
-/// The entry of an instrument.
-pub(super) const fn entry(instrument: Instrument) -> Entry {
-    let (sounds, start) = match instrument {
-        Instrument::Kick => (kick::SOUNDS, kick::START),
-        Instrument::Snare => (snare::SOUNDS, snare::START),
-        Instrument::HiHat => (hi_hat::SOUNDS, hi_hat::START),
-        Instrument::Ride => (ride::SOUNDS, ride::START),
-        Instrument::RideBell => (ride_bell::SOUNDS, ride_bell::START),
-        Instrument::Cowbell => (cowbell::SOUNDS, cowbell::START),
-    };
-    Entry { sounds, start }
+/// The built-in sounds of an instrument, in the order the app lists them.
+///
+/// There can be any number of them, but at least one. Saved patterns refer
+/// to a sound by its place in the list, so a new one goes at the end.
+pub(super) const fn sounds(instrument: Instrument) -> &'static [Builtin] {
+    match instrument {
+        Instrument::Kick => kick::SOUNDS,
+        Instrument::Snare => snare::SOUNDS,
+        Instrument::HiHat => hi_hat::SOUNDS,
+        Instrument::Ride => ride::SOUNDS,
+        Instrument::RideBell => ride_bell::SOUNDS,
+        Instrument::Cowbell => cowbell::SOUNDS,
+    }
 }
 
 #[cfg(test)]
@@ -180,11 +183,12 @@ mod tests {
 
     #[test]
     fn an_entry_is_what_it_was_made_of() {
-        let whole = recipe("Whole", PLAIN);
-        assert_eq!(whole.name, "Whole");
-        assert!(matches!(whole.made_of, MadeOf::Recipe(_)));
         let knobs = Design::Drum(super::super::Drum::KICK);
+        let whole = recipe("Whole", knobs, PLAIN);
+        assert_eq!((whole.name, whole.start), ("Whole", knobs));
+        assert!(matches!(whole.made_of, MadeOf::Recipe(_)));
         let short = design("Short", knobs);
+        assert_eq!(short.start, knobs);
         assert_eq!(short.name, "Short");
         assert!(matches!(short.made_of, MadeOf::Design(made_of) if made_of == knobs));
     }
