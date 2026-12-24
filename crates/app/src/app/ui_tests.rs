@@ -511,31 +511,46 @@ fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult
     for width in (820_u16..=1400).step_by(4).map(f32::from) {
         harness.set_size(egui::vec2(width, crate::MIN_SIZE.y));
         harness.run();
-        for track in 1..=8 {
+        // A control that is not found fails the test, or a new name would leave it unchecked.
+        let phrase = ["strokes over", "beats"].map(|text| {
+            let rects: Vec<_> = harness
+                .query_all_by_label(text)
+                .map(|node| node.rect())
+                .collect();
+            assert_eq!(rects.len(), 4, "{text:?} is in each tuplet row, at {width}");
+            (text, rects)
+        });
+        for (index, step) in steps.into_iter().chain(steps).enumerate() {
+            let track = index + 1;
             let slider = harness
                 .get_by_role_and_label(egui::Role::Slider, &format!("Track {track} volume"))
                 .rect();
-            let controls = [
+            let mut names = vec![
                 "step duration",
-                "tuplet strokes",
-                "tuplet beats",
                 "own tempo",
-                "own tempo BPM",
                 "shorter cell",
                 "longer cell",
                 "notation",
-            ]
-            .map(|name| format!("Track {track} {name}"));
-            let texts = ["strokes over", "beats"].map(str::to_owned);
-            for name in controls.iter().chain(&texts) {
-                for control in harness.query_all_by_label(name) {
-                    let rect = control.rect();
-                    assert!(
-                        !rect.y_range().contains(slider.center().y)
-                            || rect.right() + theme::GRID <= slider.left(),
-                        "{name:?} of track {track} at {width}: {rect:?} near {slider:?}"
-                    );
-                }
+            ];
+            if matches!(step, StepChoice::Tuplet { .. }) {
+                names.extend(["tuplet strokes", "tuplet beats"]);
+            }
+            if index >= steps.len() {
+                names.push("own tempo BPM");
+            }
+            let controls = names.into_iter().map(|name| {
+                let label = format!("Track {track} {name}");
+                (name, harness.get_by_label(&label).rect())
+            });
+            let texts = phrase
+                .iter()
+                .flat_map(|(text, rects)| rects.iter().map(|rect| (*text, *rect)));
+            for (name, rect) in controls.chain(texts) {
+                assert!(
+                    !rect.y_range().contains(slider.center().y)
+                        || rect.right() + theme::GRID <= slider.left(),
+                    "{name:?} of track {track} at {width}: {rect:?} near {slider:?}"
+                );
             }
         }
     }
