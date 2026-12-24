@@ -7,6 +7,7 @@ use syzygy_export::{Piece, Role as Mark, Sheet, look};
 use super::glass_card;
 use syzygy::model::{Model, OverviewCache, OverviewState};
 use syzygy::theme::{self, Paint};
+use syzygy::widgets::paint_focus;
 
 /// Draws the overview below the rows, or says why there is none.
 ///
@@ -26,7 +27,7 @@ pub(super) fn overview_panel(
         if matches!(cache.state(), OverviewState::Shown(_)) {
             // The picture has its own lines; an indent line beside it would be one too many.
             ui.visuals_mut().indent_has_left_vline = false;
-            egui::CollapsingHeader::new(RichText::new(summary).strong())
+            let panel = egui::CollapsingHeader::new(RichText::new(summary).strong())
                 .id_salt("overview")
                 .default_open(true)
                 .show(ui, |ui| {
@@ -38,6 +39,8 @@ pub(super) fn overview_panel(
                         .into_iter()
                         .for_each(|sheet| paint_overview(ui, sheet, model, beat));
                 });
+            let heading = panel.header_response;
+            paint_focus(ui, &heading, heading.rect, 4.0);
         } else {
             ui.label(RichText::new(summary).small().weak());
         }

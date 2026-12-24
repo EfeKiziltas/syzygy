@@ -13,6 +13,7 @@ use crate::menu::MenuAction;
 use syzygy::model::{BPM_RANGE, StripChoice};
 use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
+use syzygy::widgets::paint_focus;
 
 /// The master card puts everything on one line when it is at least this wide.
 const WIDE_MASTER_CARD: f32 = 910.0;
@@ -212,6 +213,7 @@ fn play_button(ui: &mut egui::Ui, theme: Theme, playing: bool) -> bool {
             Stroke::NONE,
         ));
     }
+    paint_focus(ui, &response, rect, radius);
     painter.text(
         Pos2::new(rect.left() + 44.0, rect.center().y),
         Align2::LEFT_CENTER,

@@ -68,7 +68,7 @@ pub fn read(path: &Path) -> Result<Option<Snapshot>, StorageError> {
     Ok(Some(Snapshot { model, file }))
 }
 
-/// Whether [`write`] would work as things are now.
+/// Whether [`write()`] would work as things are now.
 #[must_use]
 pub fn can_be_written(path: &Path) -> bool {
     read(path).is_ok() && can_write_beside(path)

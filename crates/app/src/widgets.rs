@@ -1,7 +1,8 @@
 //! Small pieces of the window that more than one part of it draws.
 
 use eframe::egui::{
-    self, Color32, CornerRadius, Painter, Pos2, Rect, Response, Sense, StrokeKind, Theme,
+    self, Color32, ComboBox, CornerRadius, InnerResponse, Painter, Pos2, Rect, Response, Sense,
+    StrokeKind, Theme,
 };
 
 use crate::theme::{self, Paint};
@@ -46,11 +47,66 @@ pub fn style_sliders(ui: &mut egui::Ui, theme: Theme, accent: Option<Color32>) {
     }
 }
 
-/// Rings `rect` while the keyboard is on what is drawn in it, so it can be seen.
-pub fn paint_focus(ui: &egui::Ui, response: &Response, rect: Rect) {
+/// Rings `rect`, whose corners have this `radius`, while the keyboard is on what
+/// is drawn in it, so it can be seen.
+pub fn paint_focus(ui: &egui::Ui, response: &Response, rect: Rect, radius: f32) {
     if response.has_focus() {
         let stroke = ui.visuals().selection.stroke;
         ui.painter()
-            .rect_stroke(rect.shrink(1.0), 4.0, stroke, StrokeKind::Inside);
+            .rect_stroke(rect.shrink(1.0), radius, stroke, StrokeKind::Inside);
+    }
+}
+
+/// Shows `list`, a drop-down list that screen readers call `name`. `items` draws
+/// what is in it and says what was picked.
+///
+/// egui closes a list when the mouse is clicked, and only then. This one closes
+/// whenever something was picked, and a keyboard that was in it is on the list
+/// again afterwards, not at the start of the window.
+pub fn drop_down<T>(
+    ui: &mut egui::Ui,
+    list: ComboBox,
+    name: &str,
+    items: impl FnOnce(&mut egui::Ui) -> Option<T>,
+) -> InnerResponse<Option<T>> {
+    let shown = list.show_ui(ui, |ui| {
+        let picked = items(ui);
+        if picked.is_some() {
+            ui.close();
+        }
+        picked
+    });
+    let clicked = ui.input(|input| input.pointer.any_click());
+    let was_open = shown.response.id.with("open without a click");
+    if shown.inner.is_some() {
+        ui.data_mut(|data| data.insert_temp(was_open, !clicked));
+    } else if ui.data_mut(|data| data.remove_temp(was_open)) == Some(true) && !clicked {
+        shown.response.request_focus();
+    }
+    InnerResponse::new(shown.inner.flatten(), shown.response.accessible_name(name))
+}
+
+/// Scrolls to the control that the keyboard has just come to, if it is cut off
+/// or out of sight. For the end of a scroll area.
+pub fn scroll_to_focus(ui: &egui::Ui) {
+    let focused = ui.memory(egui::Memory::focused);
+    let seen = egui::Id::NULL.with("focus seen");
+    let before = ui.data_mut(|data| {
+        let before = data.get_temp::<Option<egui::Id>>(seen).flatten();
+        data.insert_temp(seen, focused);
+        before
+    });
+    // While the mouse is down, what it holds must not move away under it.
+    if focused == before || ui.input(|input| input.pointer.any_down()) {
+        return;
+    }
+    let control = focused.and_then(|id| ui.ctx().read_response(id));
+    // Only what is in a scroll area is ever cut off; a list that is open is in
+    // a layer of its own and sees to itself.
+    if let Some(control) = control
+        && control.layer_id == ui.layer_id()
+        && !control.interact_rect.contains_rect(control.rect)
+    {
+        ui.scroll_to_rect(control.rect, None);
     }
 }

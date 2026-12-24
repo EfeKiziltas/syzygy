@@ -9,7 +9,7 @@ use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::Tempo;
 
 use super::handle::{
-    Grip, drag_of, grab_of, grip_handle, is_held, paint_drop_line, scroll_towards,
+    Grip, drag_of, grab_of, grip_handle, grip_id, is_held, paint_drop_line, scroll_towards,
 };
 use super::maker_section::maker_section;
 use super::overview::overview_panel;
@@ -25,7 +25,7 @@ use syzygy::instrument::MadeInstrument;
 use syzygy::instrument::shelf::Shelf;
 use syzygy::model::{Model, OverviewCache, Position, SoundChoice, TrackRow, playhead_step};
 use syzygy::theme;
-use syzygy::widgets::instrument_dot;
+use syzygy::widgets::{instrument_dot, scroll_to_focus};
 
 /// The width a track row keeps free at its right edge for its tools: the
 /// volume slider, the Mute, Solo, equalizer and remove buttons, and the four
@@ -160,8 +160,13 @@ pub fn track_list(
                     // in another. One that moves the places of the tracks comes
                     // last, as the others go by the places on screen.
                     edits.sort_by_key(|(_, edit)| edit.moves_tracks());
+                    let clicked = ui.input(|input| input.pointer.any_click());
                     for (index, edit) in edits {
+                        let removed_by_key = matches!(edit, RowEdit::Remove) && !clicked;
                         apply(model, shelf, index, edit);
+                        if removed_by_key {
+                            focus_track(ui.ctx(), model, index);
+                        }
                     }
                     let has_room = model.rows.len() < MAX_TRACKS;
                     let add = ui
@@ -176,6 +181,7 @@ pub fn track_list(
                     }
                     overview_panel(ui, overview, model, position.map(|position| position.beats));
                     ui.add_space(theme::GRID);
+                    scroll_to_focus(ui);
                     if let Some(drag) = drag.filter(|drag| !drag.dropped) {
                         scroll_towards(ui, drag.pointer, &cards);
                     }
@@ -184,6 +190,14 @@ pub fn track_list(
                 .inner
         })
         .inner
+}
+
+/// Puts the keyboard on the handle of the track at `place`, or of the last one.
+/// (Not on its remove button: a key that is held would remove one after another.)
+fn focus_track(ctx: &egui::Context, model: &Model, place: usize) {
+    if let Some(row) = model.rows.get(place).or(model.rows.last()) {
+        ctx.memory_mut(|memory| memory.request_focus(grip_id(row.id)));
+    }
 }
 
 /// Hands a row edit to the model. A new instrument is not called like one of `shelf`.

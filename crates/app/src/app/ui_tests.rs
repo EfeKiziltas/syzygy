@@ -300,7 +300,14 @@ fn a_custom_sound_is_listed_as_chosen_and_can_be_replaced() -> TestResult {
     harness.get_by_label("Track 1 sound").click();
     harness.run();
     // The file is shown in the list, and clicking it changes nothing.
-    assert!(harness.get_all_by_label("snap.wav").count() >= 1);
+    let file = harness.get_all_by_label("snap.wav").last();
+    file.ok_or("it is not in the list")?.click();
+    harness.run();
+    assert!(!egui::Popup::is_any_open(&harness.ctx));
+    let kept = SoundChoice::Custom("/music/snap.wav".into());
+    assert_eq!(row(&harness, 0)?.sound, kept);
+    harness.get_by_label("Track 1 sound").click();
+    harness.run();
     harness.get_by_label("Dark").click();
     harness.run();
     assert_eq!(row(&harness, 0)?.sound, SoundChoice::Builtin(1));

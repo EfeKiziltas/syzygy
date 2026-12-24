@@ -228,7 +228,7 @@ pub(super) fn grip_handle(
     };
     let colour = theme::palette(theme).text_muted.gamma_multiply(strength);
     paint_grip(ui.painter(), rect, colour);
-    paint_focus(ui, &response, rect);
+    paint_focus(ui, &response, rect, 4.0);
     // The arrow keys are this handle's while it has the keyboard, and do not move the focus on.
     let arrows = EventFilter {
         vertical_arrows: true,

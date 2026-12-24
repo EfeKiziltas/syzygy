@@ -284,14 +284,15 @@ mod tests {
     fn two_that_write_the_same_file_at_once_do_not_mix() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("out.bin");
-        write_atomically_with(&path, |writer| {
+        let result = write_atomically_with(&path, |writer| {
             writer.write_all(b"first")?;
             writer.flush()?;
             // Another window writes it from start to end meanwhile.
             write_atomically(&path, b"the second")?;
             assert_eq!(fs::read(&path)?, b"the second");
             writer.write_all(b" one")
-        })?;
+        });
+        assert!(result.is_ok(), "{result:?}");
         assert_eq!(fs::read(&path)?, b"first one");
         assert_eq!(names(directory.path())?, ["out.bin"]);
         Ok(())

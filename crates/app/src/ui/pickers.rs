@@ -12,7 +12,7 @@ use syzygy::instrument::shelf::Shelf;
 use syzygy::instrument::{MadeInstrument, TrackInstrument};
 use syzygy::model::{MAX_CELL_LEN, SoundChoice, StepChoice, TUPLET_RANGE, TrackRow};
 use syzygy::theme;
-use syzygy::widgets::paint_dot;
+use syzygy::widgets::{drop_down, paint_dot};
 
 /// How tall the instrument drop-down gets before it scrolls.
 const MENU_HEIGHT: f32 = 420.0;
@@ -61,6 +61,16 @@ impl Choices<'_> {
     }
 }
 
+/// What the user did in a row's instrument drop-down.
+enum InstrumentPick {
+    /// One of the listed instruments was chosen.
+    Choose(TrackInstrument),
+    /// The one that the track has is to be changed.
+    Change,
+    /// The track is to get one of its own.
+    Make,
+}
+
 /// The instrument drop-down: the kit, the instruments that somebody made, and
 /// what can be done to have another one. Returns whether the track is to get an
 /// instrument of its own.
@@ -70,52 +80,62 @@ pub(super) fn instrument_picker(
     row: &mut TrackRow,
     choices: &Choices<'_>,
 ) -> bool {
-    let mut make = false;
-    let combo = ComboBox::from_id_salt(("instrument", row.id))
+    let list = ComboBox::from_id_salt(("instrument", row.id))
         .selected_text(row.instrument.name())
         .width(98.0)
-        .height(MENU_HEIGHT)
-        .show_ui(ui, |ui| {
-            let mut chosen: Option<TrackInstrument> = None;
-            for instrument in Instrument::ALL {
-                let selected = row.instrument == instrument;
-                if ui.selectable_label(selected, instrument.name()).clicked() {
-                    chosen = Some(instrument.into());
-                }
-            }
-            // Above the lists that grow, so that they are always in sight.
+        .height(MENU_HEIGHT);
+    let name = control_name(index, "instrument");
+    let picked = drop_down(ui, list, &name, |ui| instrument_entries(ui, row, choices));
+    match picked.inner {
+        Some(InstrumentPick::Choose(chosen)) => row.set_instrument(chosen),
+        Some(InstrumentPick::Change) => Section::Instrument.reveal(ui.ctx(), row.id),
+        Some(InstrumentPick::Make) => {
+            Section::Instrument.reveal(ui.ctx(), row.id);
+            return true;
+        }
+        None => {}
+    }
+    false
+}
+
+/// What is in the instrument drop-down. Returns what was picked.
+fn instrument_entries(
+    ui: &mut egui::Ui,
+    row: &TrackRow,
+    choices: &Choices<'_>,
+) -> Option<InstrumentPick> {
+    let mut picked = None;
+    for instrument in Instrument::ALL {
+        let selected = row.instrument == instrument;
+        if ui.selectable_label(selected, instrument.name()).clicked() {
+            picked = Some(InstrumentPick::Choose(instrument.into()));
+        }
+    }
+    // Above the lists that grow, so that they are always in sight.
+    ui.separator();
+    if let Some(made) = row.instrument.made()
+        && ui
+            .selectable_label(false, format!("Change {}…", made.name))
+            .clicked()
+    {
+        picked = Some(InstrumentPick::Change);
+    }
+    if ui.selectable_label(false, "Make an instrument…").clicked() {
+        picked = Some(InstrumentPick::Make);
+    }
+    for (title, list) in choices.lists() {
+        if !list.is_empty() {
             ui.separator();
-            if let Some(made) = row.instrument.made()
-                && ui
-                    .selectable_label(false, format!("Change {}…", made.name))
-                    .clicked()
-            {
-                Section::Instrument.reveal(ui.ctx(), row.id);
+            ui.label(RichText::new(title).small().weak());
+        }
+        for made in list {
+            let selected = row.instrument.made() == Some(made);
+            if made_entry(ui, selected, made).clicked() {
+                picked = Some(InstrumentPick::Choose(Arc::clone(made).into()));
             }
-            if ui.selectable_label(false, "Make an instrument…").clicked() {
-                Section::Instrument.reveal(ui.ctx(), row.id);
-                make = true;
-            }
-            for (title, list) in choices.lists() {
-                if !list.is_empty() {
-                    ui.separator();
-                    ui.label(RichText::new(title).small().weak());
-                }
-                for made in list {
-                    let selected = row.instrument.made() == Some(made);
-                    if made_entry(ui, selected, made).clicked() {
-                        chosen = Some(Arc::clone(made).into());
-                    }
-                }
-            }
-            if let Some(chosen) = chosen {
-                row.set_instrument(chosen);
-            }
-        });
-    combo
-        .response
-        .accessible_name(control_name(index, "instrument"));
-    make
+        }
+    }
+    picked
 }
 
 /// A made instrument in the instrument drop-down, with a dot in its colour: a
@@ -135,27 +155,29 @@ fn made_entry(ui: &mut egui::Ui, selected: bool, made: &MadeInstrument) -> egui:
 /// The sound drop-down: the instrument's own sounds, the track's own file if it
 /// has one, and "Load WAV…".
 pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<SoundPick> {
-    let mut edit = None;
-    let combo = ComboBox::from_id_salt(("sound", row.id))
+    let list = ComboBox::from_id_salt(("sound", row.id))
         .selected_text(row.sound_label())
-        .width(100.0)
-        .show_ui(ui, |ui| {
-            for (variant, name) in row.instrument.sound_names().into_iter().enumerate() {
-                let selected = row.sound == SoundChoice::Builtin(variant);
-                if ui.selectable_label(selected, name).clicked() {
-                    edit = Some(SoundPick::Choose(SoundChoice::Builtin(variant)));
-                }
+        .width(100.0);
+    let picked = drop_down(ui, list, &control_name(index, "sound"), |ui| {
+        let mut picked = None;
+        for (variant, name) in row.instrument.sound_names().into_iter().enumerate() {
+            let selected = row.sound == SoundChoice::Builtin(variant);
+            if ui.selectable_label(selected, name).clicked() {
+                picked = Some(SoundPick::Choose(SoundChoice::Builtin(variant)));
             }
-            if matches!(row.sound, SoundChoice::Custom(_)) {
-                // The current file, shown as chosen; clicking it changes nothing.
-                let _ = ui.selectable_label(true, row.sound_label());
-            }
-            if ui.selectable_label(false, "Load WAV…").clicked() {
-                edit = Some(SoundPick::LoadFile);
-            }
-        });
-    combo.response.accessible_name(control_name(index, "sound"));
-    edit
+        }
+        // The current file, shown as chosen; clicking it changes nothing.
+        if matches!(row.sound, SoundChoice::Custom(_))
+            && ui.selectable_label(true, row.sound_label()).clicked()
+        {
+            picked = Some(SoundPick::Choose(row.sound.clone()));
+        }
+        if ui.selectable_label(false, "Load WAV…").clicked() {
+            picked = Some(SoundPick::LoadFile);
+        }
+        picked
+    });
+    picked.inner
 }
 
 /// The step-duration drop-down, plus the two numbers when a tuplet is chosen.
@@ -164,21 +186,28 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
         StepChoice::Tuplet { .. } => "Tuplet".to_owned(),
         preset => preset.label(),
     };
-    let combo = ComboBox::from_id_salt(("step", row.id))
+    let list = ComboBox::from_id_salt(("step", row.id))
         .selected_text(selected)
-        .width(84.0)
-        .show_ui(ui, |ui| {
-            for preset in StepChoice::PRESETS {
-                ui.selectable_value(&mut row.step, preset, preset.label());
+        .width(84.0);
+    let picked = drop_down(ui, list, &control_name(index, "step duration"), |ui| {
+        let mut picked = None;
+        for preset in StepChoice::PRESETS {
+            if ui
+                .selectable_label(row.step == preset, preset.label())
+                .clicked()
+            {
+                picked = Some(preset);
             }
-            let is_tuplet = matches!(row.step, StepChoice::Tuplet { .. });
-            if ui.selectable_label(is_tuplet, "Tuplet").clicked() && !is_tuplet {
-                row.step = StepChoice::DEFAULT_TUPLET;
-            }
-        });
-    combo
-        .response
-        .accessible_name(control_name(index, "step duration"));
+        }
+        let is_tuplet = matches!(row.step, StepChoice::Tuplet { .. });
+        if ui.selectable_label(is_tuplet, "Tuplet").clicked() {
+            // One that is chosen already keeps its numbers.
+            let kept = is_tuplet.then_some(row.step);
+            picked = Some(kept.unwrap_or(StepChoice::DEFAULT_TUPLET));
+        }
+        picked
+    });
+    row.step = picked.inner.unwrap_or(row.step);
     if let StepChoice::Tuplet { strokes, beats } = &mut row.step {
         // Keep the phrase together: all of it goes to the next line, or none.
         if ui.available_size_before_wrap().x < TUPLET_WIDTH {

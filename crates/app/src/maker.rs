@@ -19,7 +19,7 @@ use syzygy_engine::PercussionKey;
 use crate::files::display_name;
 use crate::instrument::{MadeInstrument, Name, SoundList, Tint};
 use crate::theme;
-use crate::widgets::{paint_dot, paint_focus, style_sliders};
+use crate::widgets::{drop_down, paint_dot, paint_focus, style_sliders};
 
 /// The room for one knob, with its label in front. All the same, so that the
 /// knobs stand in columns.
@@ -429,7 +429,7 @@ fn tint_picker(ui: &mut egui::Ui, scope: &str, tint: &mut Tint) {
                 let ring = Stroke::new(1.5, ui.visuals().text_color());
                 ui.painter().circle_stroke(rect.center(), 9.5, ring);
             }
-            paint_focus(ui, &response, rect);
+            paint_focus(ui, &response, rect, 4.0);
             if response.on_hover_text(one.name()).clicked() {
                 *tint = one;
             }
@@ -441,35 +441,36 @@ fn tint_picker(ui: &mut egui::Ui, scope: &str, tint: &mut Tint) {
 fn key_picker(ui: &mut egui::Ui, id: Id, scope: &str, key: &mut PercussionKey) {
     let text = |key: PercussionKey| format!("{} {}", key.number(), key.name());
     ui.label("MIDI note");
-    ComboBox::from_id_salt(id.with("key"))
+    let list = ComboBox::from_id_salt(id.with("key"))
         .selected_text(text(*key))
-        .width(160.0)
-        .show_ui(ui, |ui| {
-            for one in PercussionKey::all() {
-                ui.selectable_value(key, one, text(one));
-            }
-        })
+        .width(160.0);
+    let picked = drop_down(ui, list, &format!("{scope} MIDI note"), |ui| {
+        let clicked = |one: &PercussionKey| ui.selectable_label(one == key, text(*one)).clicked();
+        PercussionKey::all().filter(clicked).last()
+    });
+    picked
         .response
-        .on_hover_text("What other music programs play when you export a MIDI file")
-        .accessible_name(format!("{scope} MIDI note"));
+        .on_hover_text("What other music programs play when you export a MIDI file");
+    *key = picked.inner.unwrap_or(*key);
 }
 
 /// The known instruments to start a sound again from. The knobs go to where they
 /// stand for that one; the names, the colour and the note stay.
 fn start_picker(ui: &mut egui::Ui, id: Id, scope: &str, design: &mut Design) {
     ui.label("Start from");
-    ComboBox::from_id_salt(id.with("start"))
+    let list = ComboBox::from_id_salt(id.with("start"))
         .selected_text("Choose…")
-        .width(98.0)
-        .show_ui(ui, |ui| {
-            for (name, start) in Design::STARTS {
-                if ui.selectable_label(*design == start, name).clicked() {
-                    *design = start;
-                }
+        .width(98.0);
+    let picked = drop_down(ui, list, &format!("{scope} start from"), |ui| {
+        let mut picked = None;
+        for (name, start) in Design::STARTS {
+            if ui.selectable_label(*design == start, name).clicked() {
+                picked = Some(start);
             }
-        })
-        .response
-        .accessible_name(format!("{scope} start from"));
+        }
+        picked
+    });
+    *design = picked.inner.unwrap_or(*design);
 }
 
 /// One knob as a slider, with its label in front. Returns whether it is being dragged.

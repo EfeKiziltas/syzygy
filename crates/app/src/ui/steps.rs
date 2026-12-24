@@ -6,6 +6,7 @@ use syzygy_engine::{Step, StepDuration, Tempo};
 use super::tracks::RowEdit;
 use syzygy::model::{TrackRow, step_beats};
 use syzygy::theme::{self, Paint};
+use syzygy::widgets::paint_focus;
 
 /// Width of one beat on screen. Step squares are sized from this, so tracks line up in time.
 const PIXELS_PER_BEAT: f32 = 96.0;
@@ -51,14 +52,14 @@ pub(super) fn step_grid(
                     if response.secondary_clicked() {
                         edit = Some(RowEdit::ClearStep(step_index));
                     }
+                    // A long cell is wider than the window.
+                    if response.gained_focus() {
+                        response.scroll_to_me(None);
+                    }
                     let is_playhead = playhead == Some(step_index);
-                    paint_step(
-                        ui,
-                        rect.shrink(STEP_GAP),
-                        *step,
-                        (&row.instrument).into(),
-                        is_playhead,
-                    );
+                    let tile = rect.shrink(STEP_GAP);
+                    paint_step(ui, tile, *step, (&row.instrument).into(), is_playhead);
+                    paint_focus(ui, &response, tile, f32::from(theme::TILE_RADIUS));
                 }
             });
         });

@@ -636,6 +636,9 @@ mod hardware_tests;
 mod input_tests;
 
 #[cfg(test)]
+mod keyboard_tests;
+
+#[cfg(test)]
 mod maker_tests;
 
 #[cfg(test)]
