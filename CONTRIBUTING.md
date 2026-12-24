@@ -117,6 +117,12 @@ release. A new knob of an old kind must change nothing at its lowest, since that
 is where it stands in older files. Add it to the test that lists the released
 ones.
 
+After a release, a new knob, kind or colour also needs a new file version, so that
+older releases say that a file is from a later one instead of calling it broken:
+raise `LIST_VERSION` in `crates/app/src/instrument/shelf.rs`, and let `version_for` in
+`crates/app/src/storage.rs` choose a new version for the patterns that have it. Both
+must still read the older ones.
+
 ## Add an instrument to the kit
 
 Making one in the sound lab is enough for most instruments. The kit is for those
@@ -141,8 +147,8 @@ Then add it to the list of instruments under "Using it" in `README.md`.
 The compiler points out what is missing in the code, with one exception: an
 instrument that is not in `ALL` does not show up in the app.
 
-Leave `version_for` in `crates/app/src/storage.rs` as it is. It lists what the first
-releases know, so that a pattern with anything newer tells them so.
+Leave the list in `version_for` in `crates/app/src/storage.rs` as it is. It has what
+the first releases know, so that a pattern with anything newer tells them so.
 
 ## Before you commit
 

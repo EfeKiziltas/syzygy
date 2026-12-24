@@ -42,7 +42,7 @@ pub(super) fn maker_section(
         ui.label(RichText::new(note).weak());
     }
     ui.horizontal_wrapped(|ui| {
-        shelf_buttons(ui, &scope, made, choices.shelf, &taken, &mut output);
+        output.request = shelf_buttons(ui, index, made, choices.shelf, &taken);
         if ui
             .button("Done")
             .accessible_name(format!("{scope} done with the instrument"))
@@ -61,12 +61,13 @@ pub(super) fn maker_section(
 /// There is no Undo for the list, so the buttons say what happens to that one.
 fn shelf_buttons(
     ui: &mut egui::Ui,
-    scope: &str,
+    index: usize,
     made: &Arc<MadeInstrument>,
     shelf: &Shelf,
     taken: &dyn Fn(&str) -> bool,
-    output: &mut MakerOutput,
-) {
+) -> Option<Request> {
+    let scope = track_name(index);
+    let mut request = None;
     let button = |ui: &mut egui::Ui, label: &str, help: &str| {
         ui.add_enabled(shelf.can_keep(), egui::Button::new(label))
             .on_hover_text(help)
@@ -76,13 +77,13 @@ fn shelf_buttons(
     match shelf.namesake(made) {
         None => {
             if button(ui, "Add to my instruments", "Use it in other patterns too") {
-                output.request = Some(Request::Keep(Arc::clone(made)));
+                request = Some(Request::Keep(Arc::clone(made)));
             }
         }
         Some(kept) if kept == made => {
             let help = "Patterns that use it keep it";
             if button(ui, "Remove from my instruments", help) {
-                output.request = Some(Request::Forget(Arc::clone(made)));
+                request = Some(Request::Forget(Arc::clone(made)));
             }
         }
         Some(_) => {
@@ -91,7 +92,7 @@ fn shelf_buttons(
                 "My instruments has another {name}. This one takes its place, and Undo does not bring that one back"
             );
             if button(ui, &format!("Replace {name} in my instruments"), &help) {
-                output.request = Some(Request::Keep(Arc::clone(made)));
+                request = Some(Request::Keep(Arc::clone(made)));
             }
             let free = InstrumentName::free(name.as_str(), |name| shelf.has(name) || taken(name));
             let help = format!("Keeps both. This one is called {free} from now on");
@@ -100,9 +101,9 @@ fn shelf_buttons(
                     name: free,
                     ..(**made).clone()
                 };
-                output.request = Some(Request::Keep(Arc::new(renamed.clone())));
-                output.edit = Some(renamed);
+                request = Some(Request::KeepAs(index, renamed));
             }
         }
     }
+    request
 }

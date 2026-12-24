@@ -6,11 +6,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui;
-use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::{Harness, Node};
 use syzygy::instrument::shelf::Shelf;
 use syzygy::instrument::{InstrumentName, MadeInstrument, Tint};
 use syzygy::model::{Model, SoundChoice};
+use syzygy::theme::instrument_accent;
 use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::Instrument;
 
@@ -359,4 +360,123 @@ fn making_and_changing_are_in_sight_however_many_instruments_there_are() -> Test
     click(&mut harness, "Change Shaker…");
     assert!(harness.query_by_label("Track 1 instrument name").is_some());
     Ok(())
+}
+
+#[test]
+fn a_held_arrow_key_on_a_slider_is_one_change_and_one_step_to_undo() -> TestResult {
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(shaker()?));
+    let mut harness = shown(quiet_for(model));
+    choose(&mut harness, 1, "Change Shaker…");
+    let start = harness.state().model.clone();
+    for slider in ["Track 1 stick", "Track 1 volume"] {
+        harness
+            .get_by(|node| {
+                node.role() == egui::Role::Slider && node.label().as_deref() == Some(slider)
+            })
+            .focus();
+        harness.run();
+        for _ in 0..20 {
+            harness.key_press(egui::Key::ArrowLeft);
+            harness.step();
+        }
+        for _ in 0..3 {
+            harness.step();
+        }
+    }
+    let after = harness.state().model.clone();
+    click(&mut harness, "Undo");
+    let between = harness.state().model.clone();
+    assert_eq!(between.made_instruments(), after.made_instruments());
+    assert_ne!(between, after);
+    assert_ne!(between.made_instruments(), start.made_instruments());
+    click(&mut harness, "Undo");
+    assert_eq!(harness.state().model, start);
+    assert!(!harness.state().history.can_undo());
+    Ok(())
+}
+
+#[test]
+fn an_instrument_that_could_not_be_kept_under_a_new_name_has_its_old_one() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("instruments.json");
+    Shelf::open(Some(file.clone()))
+        .0
+        .keep(Arc::new(shaker()?))?;
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(MadeInstrument {
+        tint: Tint::Brown,
+        ..shaker()?
+    }));
+    let mut harness = shown(app_in(folder.path(), model.clone()));
+    choose(&mut harness, 1, "Change Shaker…");
+    std::fs::write(&file, "broken by something else")?;
+    click(&mut harness, "Track 1 add as shaker 2");
+    assert_eq!(status(&harness).map(|(_, is_error)| is_error), Some(true));
+    assert_eq!(harness.state().model, model);
+    Ok(())
+}
+
+#[test]
+fn two_instruments_of_one_name_can_be_told_apart_and_chosen() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mine = Arc::new(shaker()?);
+    let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
+    shelf.keep(Arc::clone(&mine))?;
+    let theirs = Arc::new(MadeInstrument {
+        tint: Tint::Brown,
+        ..shaker()?
+    });
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::clone(&theirs));
+    let mut harness = shown(app_in(folder.path(), model));
+    click(&mut harness, "Track 2 instrument");
+    // One in the pattern, one in the user's own list, each with its own dot.
+    let colours: Vec<_> = [&theirs, &mine]
+        .map(|made| instrument_accent(made.tint, egui::Theme::Dark))
+        .into();
+    let menu = harness.get_by_label("Make an instrument…").rect().bottom();
+    let in_menu = |node: &Node<'_>| node.rect().top() > menu;
+    let entries: Vec<_> = harness.get_all_by_label("Shaker").filter(in_menu).collect();
+    assert_eq!(entries.len(), 2);
+    for (entry, colour) in entries.iter().map(Node::rect).zip(colours) {
+        let has_dot = harness.output().shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Circle(circle)
+                if circle.fill == colour && entry.contains(circle.center))
+        });
+        assert!(has_dot, "{entry}");
+    }
+    // The list has to be scrolled to it, which a click by a screen reader does not need.
+    entries.last().ok_or("no entry")?.click_accesskit();
+    drop(entries);
+    harness.run();
+    assert_eq!(row(&harness, 1)?.instrument.made(), Some(&mine));
+    assert_eq!(row(&harness, 0)?.instrument.made(), Some(&theirs));
+    Ok(())
+}
+
+#[test]
+fn a_slider_moved_by_a_screen_reader_is_one_step_to_undo() {
+    let mut harness = shown(quiet_for(four_tracks()));
+    let start = harness.state().model.clone();
+    let (target_node, target_tree) = harness
+        .get_by(|node| {
+            node.role() == egui::Role::Slider && node.label().as_deref() == Some("Track 1 volume")
+        })
+        .accesskit_node()
+        .locate();
+    for _ in 0..5 {
+        harness.event(egui::Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Decrement,
+                target_node,
+                target_tree,
+                data: None,
+            },
+        ));
+        harness.run();
+    }
+    assert_ne!(harness.state().model, start);
+    click(&mut harness, "Undo");
+    assert_eq!(harness.state().model, start);
 }

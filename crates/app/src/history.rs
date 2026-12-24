@@ -5,7 +5,7 @@
 //! row that comes back keeps the name the window and the audio know it by.
 //!
 //! One step is one gesture of the user: a click, or a drag or a stretch of
-//! typing from start to end. The window tells [`History::observe`] after every
+//! typing or of moving a slider with the keys, from start to end. The window tells [`History::observe`] after every
 //! frame what the user is doing, and changes made during one gesture are
 //! folded into the step that the gesture opened.
 
@@ -21,7 +21,7 @@ pub const MAX_STEPS: usize = 100;
 /// While typing, a pause this long starts a new step even if the field still has focus.
 pub const TYPING_PAUSE: Duration = Duration::from_secs(1);
 
-/// Which text field has the keyboard, as a number that is the field's own.
+/// Which control has the keyboard, as a number that is the control's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Field(pub u64);
 
@@ -34,6 +34,9 @@ pub enum Gesture {
     Dragging,
     /// This text field has the keyboard.
     Typing(Field),
+    /// A key moved this slider in this frame. There is no word of the frames in
+    /// between, so the presses of a held key belong together by their time.
+    Nudging(Field),
 }
 
 /// Whether two patterns are the same for the history: they say the same thing
@@ -97,7 +100,8 @@ impl History {
     ///
     /// A change starts a new step, unless it continues the gesture that made
     /// the last one: dragging goes on until the button is released, typing
-    /// in one field until it loses the keyboard or stops for [`TYPING_PAUSE`]. A new
+    /// in one field until it loses the keyboard or stops for [`TYPING_PAUSE`], and
+    /// the keys that move a slider until they stop for as long. A new
     /// step ends the redo history, as the future it led to no longer exists.
     pub fn observe(&mut self, model: &Model, gesture: Gesture, now: Instant) {
         if same_state(model, &self.current) {
@@ -105,13 +109,14 @@ impl History {
             // keyboard leaving the text field that was typed in.
             self.open = self.open.filter(|(open, _)| match open {
                 Gesture::Typing(_) => gesture == *open,
+                Gesture::Nudging(_) => gesture == *open || gesture == Gesture::Idle,
                 Gesture::Dragging | Gesture::Idle => gesture != Gesture::Idle,
             });
             return;
         }
         let continues = match self.open {
             Some((Gesture::Dragging, _)) => true,
-            // The open gesture is typing: only the same field goes on with it.
+            // The keyboard is at it: only the same control goes on with it.
             Some((open, last)) => {
                 gesture == open && now.saturating_duration_since(last) < TYPING_PAUSE
             }
@@ -191,6 +196,32 @@ mod tests {
             bpm: Tempo::clamped(bpm),
             ..ROWS.clone()
         }
+    }
+
+    #[test]
+    fn keys_that_move_a_slider_are_one_step_until_they_rest() {
+        let start = Instant::now();
+        let mut model = at(100);
+        let mut history = History::new(&model);
+        let nudging = Gesture::Nudging(Field(1));
+        let mut now = start;
+        for bpm in 101..=130 {
+            now += TYPING_PAUSE / 4;
+            history.observe(&at(bpm), nudging, now);
+            // The frames between two presses.
+            history.observe(&at(bpm), Gesture::Idle, now);
+        }
+        // After a rest, on another slider and by a click it is a new step.
+        now += TYPING_PAUSE;
+        history.observe(&at(140), nudging, now);
+        history.observe(&at(150), Gesture::Nudging(Field(2)), now);
+        history.observe(&at(160), Gesture::Idle, now);
+        model.clone_from(&at(160));
+        for bpm in [150, 140, 130, 100] {
+            assert!(history.undo(&mut model, now));
+            assert_eq!(model, at(bpm));
+        }
+        assert!(!history.can_undo());
     }
 
     #[test]

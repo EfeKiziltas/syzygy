@@ -68,6 +68,9 @@ use syzygy::model::{
 ///
 /// Version 2 has the same fields as version 1. It is written for a pattern with
 /// something that Syzygy 0.5.5 and older do not know (see [`version_for`]).
+///
+/// The first release that adds anything else to a file, such as a new knob, a kind
+/// of instrument or a colour, needs a version 3 for the patterns that have it.
 const FORMAT_VERSION: u32 = 2;
 /// The version that every release can read.
 const FIRST_VERSION: u32 = 1;

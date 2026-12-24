@@ -89,7 +89,9 @@ pub enum Request {
     LoadSound(usize),
     /// Keep this instrument with the user's own.
     Keep(Arc<MadeInstrument>),
-    /// Take the one of this name off the user's own.
+    /// Keep the instrument of the track with this index under this new name.
+    KeepAs(usize, MadeInstrument),
+    /// Take this one off the user's own.
     Forget(Arc<MadeInstrument>),
 }
 

@@ -5,6 +5,7 @@
 //! (see `README.md`). The app is told just before it ends, though, and then
 //! writes the pattern here. The next launch offers to bring it back.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use syzygy::model::Model;
@@ -14,9 +15,31 @@ use crate::storage::{self, StorageError};
 /// The name of the copy in the app's own folder.
 pub const FILE_NAME: &str = "recovery.json";
 
-/// Where a copy that cannot be read is moved to, next to the copy at `path`.
-pub fn kept_path(path: &Path) -> PathBuf {
-    path.with_file_name("recovery-kept.json")
+/// How many copies that cannot be read are kept. With more than that something
+/// else is wrong, and the next one stays where it is.
+const MAX_KEPT: u32 = 99;
+
+/// What the copy with this number that cannot be read is called, next to the one
+/// that is offered.
+fn kept_name(number: u32) -> String {
+    match number {
+        1 => "recovery-kept.json".to_owned(),
+        _ => format!("recovery-kept-{number}.json"),
+    }
+}
+
+/// The first of those names that is free next to the copy at `path`.
+fn free_name(path: &Path) -> Option<String> {
+    (1..=MAX_KEPT).map(kept_name).find(|name| {
+        let found = path.with_file_name(name).symlink_metadata();
+        found.is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    })
+}
+
+/// Takes all of those names, so that a copy cannot be moved.
+#[cfg(test)]
+pub fn take_all_names(path: &Path) -> std::io::Result<()> {
+    (1..=MAX_KEPT).try_for_each(|number| std::fs::write(path.with_file_name(kept_name(number)), ""))
 }
 
 /// Where a session keeps its own copy, next to a copy at `path` that is [`Found::Blocked`].
@@ -31,8 +54,8 @@ pub enum Found {
     Nothing,
     /// A pattern to offer.
     Pattern(Model),
-    /// A copy that cannot be read, now moved to [`kept_path`].
-    Kept,
+    /// A copy that cannot be read, which has this name now.
+    Kept(String),
     /// A copy that cannot be read and could not be moved, so it is still there.
     Blocked,
 }
@@ -45,7 +68,7 @@ pub struct Startup {
     /// A pattern that still needs a Restore or Discard decision.
     pub offer: Option<Model>,
     /// Why the ordinary recovery location was unavailable.
-    pub warning: Option<&'static str>,
+    pub warning: Option<String>,
 }
 
 /// Resolve the primary and fallback copies before the window opens.
@@ -59,18 +82,20 @@ pub fn prepare(mut path: Option<PathBuf>) -> Startup {
                 path = None;
                 Some(
                     "Recovery copies that this version cannot read were left in place; \
-                     this session keeps no copy",
+                     this session keeps no copy"
+                        .to_owned(),
                 )
             } else {
                 Some(
                     "A recovery copy that this version cannot read was left in place; \
-                     this session keeps its own copy as recovery-session.json",
+                     this session keeps its own copy as recovery-session.json"
+                        .to_owned(),
                 )
             }
         }
-        Found::Kept => {
-            Some("A recovery copy that this version cannot read was kept as recovery-kept.json")
-        }
+        Found::Kept(ref name) => Some(format!(
+            "A recovery copy that this version cannot read was kept as {name}"
+        )),
         Found::Nothing | Found::Pattern(_) => None,
     };
     let offer = match found {
@@ -99,18 +124,22 @@ pub fn write(path: &Path, model: &Model) -> Result<(), StorageError> {
 
 /// What is kept at `path`. A file that this version cannot read may still hold
 /// the only copy of someone's work: a newer version may have written it, with an
-/// instrument or a setting that this one does not know. It is moved to
-/// [`kept_path`], replacing an older one, so that the copy of this session
-/// cannot overwrite it. If it cannot be moved it stays where it is, and the
-/// caller must not write or remove it.
+/// instrument or a setting that this one does not know. It is moved to a name of
+/// its own, so that neither the copy of this session nor a later one can overwrite
+/// it. If it cannot be moved it stays where it is, and the caller must not write
+/// or remove it.
 pub fn read(path: &Path) -> Found {
     if !path.exists() {
         return Found::Nothing;
     }
     match storage::load(path) {
         Ok(model) => Found::Pattern(model),
-        Err(_) if std::fs::rename(path, kept_path(path)).is_ok() => Found::Kept,
-        Err(_) => Found::Blocked,
+        Err(_) => match free_name(path) {
+            Some(name) if std::fs::rename(path, path.with_file_name(&name)).is_ok() => {
+                Found::Kept(name)
+            }
+            _ => Found::Blocked,
+        },
     }
 }
 
@@ -164,9 +193,10 @@ mod tests {
             let directory = tempfile::tempdir()?;
             let path = directory.path().join(FILE_NAME);
             std::fs::write(&path, text)?;
-            assert_eq!(read(&path), Found::Kept);
+            assert_eq!(read(&path), Found::Kept(kept_name(1)));
             assert!(!path.exists());
-            assert_eq!(std::fs::read_to_string(kept_path(&path))?, text);
+            let kept = path.with_file_name("recovery-kept.json");
+            assert_eq!(std::fs::read_to_string(kept)?, text);
         }
         Ok(())
     }
@@ -176,13 +206,21 @@ mod tests {
     {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("recovery.json");
-        let kept = directory.path().join("recovery-kept.json");
-        // An older kept copy is replaced.
-        std::fs::write(&kept, "older")?;
-        std::fs::write(&path, r#"{ "version": 99 }"#)?;
-        assert_eq!(read(&path), Found::Kept);
-        assert!(!path.exists());
-        assert_eq!(std::fs::read_to_string(&kept)?, r#"{ "version": 99 }"#);
+        let names = [
+            "recovery-kept.json",
+            "recovery-kept-2.json",
+            "recovery-kept-3.json",
+        ];
+        // None takes the place of an older one.
+        let texts = [r#"{ "version": 99 }"#, "not a pattern", "{}"];
+        for (name, text) in names.into_iter().zip(texts) {
+            std::fs::write(&path, text)?;
+            assert_eq!(read(&path), Found::Kept(name.to_owned()));
+            assert!(!path.exists());
+        }
+        for (name, text) in names.into_iter().zip(texts) {
+            assert_eq!(std::fs::read_to_string(directory.path().join(name))?, text);
+        }
         Ok(())
     }
 
@@ -190,8 +228,7 @@ mod tests {
     fn a_copy_that_cannot_be_moved_aside_stays_where_it_is() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("recovery.json");
-        // A folder is in the way.
-        std::fs::create_dir(kept_path(&path))?;
+        take_all_names(&path)?;
         std::fs::write(&path, r#"{ "version": 99 }"#)?;
         assert_eq!(read(&path), Found::Blocked);
         assert_eq!(std::fs::read_to_string(&path)?, r#"{ "version": 99 }"#);
@@ -225,7 +262,7 @@ mod tests {
         // A copy that was just moved aside is not followed by the session's
         // copy at once, which could then take the place of the kept one.
         std::fs::write(&path, r#"{ "version": 99 }"#)?;
-        assert_eq!(read_or_adopt(&path), Found::Kept);
+        assert_eq!(read_or_adopt(&path), Found::Kept(kept_name(1)));
         assert!(session.exists());
         assert!(!path.exists());
         Ok(())

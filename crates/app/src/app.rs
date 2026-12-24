@@ -7,6 +7,7 @@ mod playback;
 mod redraw;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -153,11 +154,15 @@ impl DrumApp {
             title: String::new(),
             export: None,
         };
-        let warnings = [recovery.warning, session_warning, shelf_warning.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let warnings = [
+            recovery.warning.as_deref(),
+            session_warning,
+            shelf_warning.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
         if !warnings.is_empty() {
             app.set_status(Err(warnings));
         }
@@ -411,6 +416,15 @@ impl DrumApp {
                 let done = format!("{} is in my instruments", made.name);
                 (self.shelf.keep(made), done)
             }
+            Request::KeepAs(row, made) => {
+                let done = format!("{} is in my instruments", made.name);
+                let kept = self.shelf.keep(Arc::new(made.clone()));
+                // Only now: when it is not kept, there is no reason for a new name.
+                if kept.is_ok() {
+                    self.model.edit_instrument(row, made);
+                }
+                (kept, done)
+            }
             Request::Forget(made) => {
                 let done = format!("{} is no longer in my instruments", made.name);
                 (self.shelf.forget(&made), done)
@@ -488,8 +502,30 @@ fn gesture_of(ctx: &egui::Context) -> Gesture {
     match field {
         Some(id) => Gesture::Typing(Field(id.value())),
         None if ctx.input(|input| input.pointer.any_down()) => Gesture::Dragging,
-        None => Gesture::Idle,
+        None => nudged_slider(ctx).map_or(Gesture::Idle, Gesture::Nudging),
     }
+}
+
+/// The slider that a key moves in this frame, or that a screen reader does.
+/// Sliders are what the arrows to the left and right are for in this window.
+fn nudged_slider(ctx: &egui::Context) -> Option<Field> {
+    use egui::accesskit::Action;
+    let focus = ctx.memory(egui::Memory::focused);
+    ctx.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::Key {
+                key: egui::Key::ArrowLeft | egui::Key::ArrowRight,
+                pressed: true,
+                ..
+            } => focus.map(|id| Field(id.value())),
+            egui::Event::AccessKitActionRequest(request)
+                if matches!(request.action, Action::Increment | Action::Decrement) =>
+            {
+                Some(Field(request.target_node.0))
+            }
+            _ => None,
+        })
+    })
 }
 
 /// Hands Undo or Redo to the text field that has the keyboard, as the key

@@ -11,13 +11,18 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::MadeInstrument;
 use super::file::MadeInstrumentDto;
+use super::{InstrumentName, MadeInstrument};
 use crate::files::{ReadError, read_limited, write_atomically};
 
 /// The name of the user's own list in the app's own folder.
 pub const FILE_NAME: &str = "instruments.json";
 /// The only version of the list that this app reads and writes.
+///
+/// It has to go up with the first release that has a knob, a kind of instrument
+/// or a colour that the release before did not have. That one then says that the
+/// list is from a later version; otherwise it would call the list broken. Older
+/// lists must still be read.
 const LIST_VERSION: u32 = 1;
 /// The biggest list that is read, in bytes. An instrument takes about 300.
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
@@ -39,6 +44,9 @@ pub enum ShelfError {
     /// The file is from a later version of the app.
     #[error("the list of instruments is of version {0}, which this version does not know")]
     UnknownVersion(u32),
+    /// The list has another one of this name than was shown here.
+    #[error("another window changed {0} in my instruments: look at it again before you change it")]
+    Changed(InstrumentName),
     /// There is no place to keep one.
     #[error("there is no folder to keep instruments in")]
     NoPlace,
@@ -154,29 +162,40 @@ impl Shelf {
     ///
     /// # Errors
     ///
-    /// Returns a [`ShelfError`] if the list cannot be written. It stays as it was then.
+    /// Returns a [`ShelfError`] if the list cannot be written, or if another
+    /// window put a different one of that name there. It stays as it was then.
     pub fn keep(&mut self, made: Arc<MadeInstrument>) -> Result<(), ShelfError> {
-        self.change(|own| put(own, made))
+        self.change(&Arc::clone(&made), |own| put(own, made))
     }
 
-    /// Takes the one that is called like `made` off the user's own list.
+    /// Takes `made` off the user's own list.
     ///
     /// # Errors
     ///
-    /// Returns a [`ShelfError`] if the list cannot be written. It stays as it was then.
+    /// Returns a [`ShelfError`] if the list cannot be written, or if another
+    /// window put a different one of that name there. It stays as it was then.
     pub fn forget(&mut self, made: &MadeInstrument) -> Result<(), ShelfError> {
-        self.change(|own| own.retain(|known| known.name != made.name))
+        self.change(made, |own| own.retain(|known| **known != *made))
     }
 
-    /// Changes the user's own list, in the file first.
+    /// Changes what the user's own list has under the name of `made`, in the file
+    /// first.
     ///
-    /// The file is read again before: another window may have added to it.
+    /// The file is read again before: another window may have changed it. The user
+    /// decided by what this window showed, so nothing is done if that name stands
+    /// for something else by now. The list is up to date afterwards.
     fn change(
         &mut self,
+        made: &MadeInstrument,
         edit: impl FnOnce(&mut Vec<Arc<MadeInstrument>>),
     ) -> Result<(), ShelfError> {
         let file = self.file.as_deref().ok_or(ShelfError::NoPlace)?;
         let mut own = read_list(file)?;
+        let found = own.iter().find(|known| known.name == made.name);
+        if found.is_some_and(|found| **found != *made && Some(found) != self.namesake(made)) {
+            self.own = own;
+            return Err(ShelfError::Changed(made.name.clone()));
+        }
         edit(&mut own);
         std::fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
         write_atomically(file, list_to_json(&own)?.as_bytes())?;
@@ -246,8 +265,8 @@ mod tests {
         });
         shelf.keep(Arc::clone(&brown))?;
         assert_eq!(shelf.namesake(&one), Some(&brown));
-        assert_eq!(shelf.own(), [brown, Arc::clone(&two)]);
-        shelf.forget(&one)?;
+        assert_eq!(shelf.own(), [Arc::clone(&brown), Arc::clone(&two)]);
+        shelf.forget(&brown)?;
         assert!(shelf.namesake(&one).is_none());
         assert_eq!(Shelf::open(Some(file)).0.own(), [two]);
         Ok(())
@@ -262,6 +281,39 @@ mod tests {
         there.keep(named("There")?)?;
         here.keep(named("Here")?)?;
         assert_eq!(here.own(), [named("There")?, named("Here")?]);
+        Ok(())
+    }
+
+    #[test]
+    fn what_another_window_changed_is_not_taken_away_or_replaced() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        let old = named("Shaker")?;
+        let new = Arc::new(MadeInstrument {
+            tint: Tint::Brown,
+            ..(*old).clone()
+        });
+        let (mut there, _) = Shelf::open(Some(file.clone()));
+        // This window knows of none, and then of the old one.
+        let (mut early, _) = Shelf::open(Some(file.clone()));
+        there.keep(Arc::clone(&old))?;
+        let (mut late, _) = Shelf::open(Some(file.clone()));
+        there.keep(Arc::clone(&new))?;
+
+        let changed = |result| matches!(result, Err(ShelfError::Changed(name)) if name == old.name);
+        assert!(changed(early.keep(Arc::clone(&old))));
+        assert!(changed(late.forget(&old)));
+        for shelf in [&early, &late, &Shelf::open(Some(file.clone())).0] {
+            assert_eq!(shelf.own(), [Arc::clone(&new)]);
+        }
+        // Both have seen it now, so they can decide about it.
+        early.keep(Arc::clone(&old))?;
+        assert_eq!(Shelf::open(Some(file.clone())).0.own(), [Arc::clone(&old)]);
+        // What is gone already can be taken away without a word.
+        there.keep(Arc::clone(&old))?;
+        there.forget(&old)?;
+        early.forget(&old)?;
+        assert_eq!(Shelf::open(Some(file)).0.own(), []);
         Ok(())
     }
 

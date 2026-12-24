@@ -171,7 +171,8 @@ to reach the lower tracks and the overview.
 - **Making an instrument**: choose "Make an instrument…" below the kit in a track's
   instrument list, or New Instrument in the Edit menu. It starts out like the
   instrument the track had. Give it a name and a colour, and move the sliders
-  while it plays: you hear a change when you let go of the slider. "Start from"
+  while it plays: you hear a change when you let go of the slider, or a moment
+  after the last key press. "Start from"
   goes to a kick, snare, tom, hi-hat, ride, ride bell or cowbell. "MIDI note" is
   what other music programs play for it when you export a MIDI file. A change
   reaches every track of the pattern that plays the same instrument, and Undo
@@ -179,7 +180,9 @@ to reach the lower tracks and the overview.
   - The pattern file has the whole instrument in it, so you can pass the pattern
     on. Syzygy 0.5.5 and older cannot open a pattern with such an instrument, or
     with a cowbell.
-  - Two instruments of a pattern cannot be given the same name.
+  - You cannot give an instrument the name of another one in the pattern. A
+    pattern can still have two of the same name, if you choose one from your own
+    list. The dot in the list of instruments shows the colour of each.
   - **Add to my instruments** puts it in the list for your other patterns too.
     Changing or removing it there never changes a pattern that uses it. If the
     list has a different one of the same name, you choose: put this one in its
@@ -265,7 +268,8 @@ to reach the lower tracks and the overview.
   were editing a named pattern and decline recovery, you return to that
   file. Restoring opens the edits as Untitled and Quit asks before closing.
   A copy that this version cannot read, such as one from a newer version, is
-  moved to `recovery-kept.json` next to it and is not offered by itself.
+  moved to `recovery-kept.json` next to it (or `recovery-kept-2.json` and so on,
+  so that none is replaced) and is not offered by itself.
   If it cannot be moved, it is left alone and the session keeps its own copy
   in `recovery-session.json` instead (or none, if that one is blocked too). Once the
   blocking copy is gone, the next start offers that copy as usual.

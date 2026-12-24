@@ -5,6 +5,8 @@
 //! part, so what one can do the other can too. It does not know which kinds of
 //! instrument there are: it draws the knobs that a [`Design`] says it has.
 
+use std::time::Duration;
+
 use eframe::egui::{
     self, Align, ComboBox, Id, Layout, Role, Sense, Slider, Stroke, TextEdit, WidgetInfo,
     emath::round_to_decimals,
@@ -25,11 +27,15 @@ const KNOB_LABEL_WIDTH: f32 = 84.0;
 const KNOB_SLIDER_WIDTH: f32 = 110.0;
 /// The size of a colour to click on.
 const SWATCH: f32 = 24.0;
+/// How long the keys have to rest before what they did to a knob counts, in
+/// seconds. A held key repeats much faster than this.
+const KEY_REST: f64 = 0.3;
 
 /// What is being changed, between frames.
 ///
-/// A slider that is being dragged changes only this. The instrument itself
-/// changes when it is let go of, since making its sound takes a while.
+/// A slider that is being dragged changes only this, and so do the keys while
+/// they are busy with one. The instrument itself changes when the slider is let go
+/// of or the keys rest, since making its sound takes a while.
 #[derive(Debug, Clone)]
 struct Draft {
     /// The instrument it started from. When the window shows another one (it was
@@ -42,6 +48,25 @@ struct Draft {
     /// The name it had before anything was typed, which it has again while the
     /// text cannot be its name.
     name_before: InstrumentName,
+    /// The last change of a knob by a key, until it counts.
+    keyed: Option<Keyed>,
+}
+
+/// A change of a knob by a key: an arrow, or a digit of a typed number.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Keyed {
+    /// When it was, on egui's clock.
+    at: f64,
+    /// What had the keyboard. Once that is something else, no more will follow.
+    focus: Option<Id>,
+}
+
+impl Keyed {
+    /// How many seconds are left until the change counts, if any are.
+    fn wait(self, now: f64, focus: Option<Id>) -> Option<f64> {
+        let left = self.at + KEY_REST - now;
+        (self.focus == focus && left > 0.0).then_some(left)
+    }
 }
 
 impl Draft {
@@ -51,6 +76,7 @@ impl Draft {
             made: made.clone(),
             text: made.name.to_string(),
             name_before: made.name.clone(),
+            keyed: None,
         }
     }
 
@@ -94,24 +120,48 @@ pub fn instrument_maker(
     if let Err(problem) = draft.typed_name(taken) {
         ui.colored_label(ui.visuals().error_fg_color, problem);
     }
-    let held = ui
+    let design = draft.made.design;
+    let dragged = ui
         .horizontal_wrapped(|ui| {
             let theme = theme::theme_of(ui);
             let accent = theme::instrument_accent(draft.made.tint, theme);
             style_sliders(ui, theme, Some(accent));
-            let mut held = false;
+            let mut dragged = false;
             for knob in draft.made.design.knobs() {
-                held |= knob_slider(ui, scope, knob);
+                dragged |= knob_slider(ui, scope, knob);
             }
-            held
+            dragged
         })
         .inner;
+    let turned = draft.made.design != design;
+    let held = dragged || keys_are_busy(ui, turned, &mut draft.keyed);
     let changed = (!held && draft.made != *made).then(|| draft.made.clone());
     if let Some(changed) = &changed {
         draft.of = changed.clone();
     }
     ui.data_mut(|data| data.insert_temp(id, draft));
     changed
+}
+
+/// Whether more key presses on a knob may follow, so that its sound is not made
+/// yet. `turned` says whether a knob was turned in this frame, by whatever means.
+fn keys_are_busy(ui: &egui::Ui, turned: bool, keyed: &mut Option<Keyed>) -> bool {
+    let focus = ui.memory(egui::Memory::focused);
+    let (at, by_pointer) = ui.input(|input| {
+        let pointer = &input.pointer;
+        (input.time, pointer.any_down() || pointer.any_released())
+    });
+    if turned && !by_pointer {
+        *keyed = Some(Keyed { at, focus });
+    }
+    let wait = keyed.and_then(|keyed| keyed.wait(at, focus));
+    match wait {
+        Some(left) => ui
+            .ctx()
+            .request_repaint_after(Duration::from_secs_f64(left)),
+        None => *keyed = None,
+    }
+    wait.is_some()
 }
 
 /// The name. Text that cannot be one is kept while it is being typed. The
@@ -257,8 +307,9 @@ fn percent(text: &str) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::fixtures::shaker;
-    use egui_kittest::Harness;
+    use crate::instrument::NameError;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use egui_kittest::{Harness, HarnessBuilder};
     use syzygy_audio::Drum;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -275,7 +326,11 @@ mod tests {
     }
 
     fn bench(made: MadeInstrument) -> Harness<'static, Bench> {
-        Harness::builder().with_size([900.0, 400.0]).build_ui_state(
+        bench_with(Harness::builder(), made)
+    }
+
+    fn bench_with(builder: HarnessBuilder<Bench>, made: MadeInstrument) -> Harness<'static, Bench> {
+        builder.with_size([900.0, 400.0]).build_ui_state(
             |ui, bench: &mut Bench| {
                 let id = Id::NULL.with("maker");
                 let taken = |name: &str| name == "Maraca";
@@ -323,6 +378,60 @@ mod tests {
         assert_ne!(harness.state().made.design, shaker()?.design);
         assert_eq!(harness.state().made.name, shaker()?.name);
         Ok(())
+    }
+
+    /// Puts the keyboard on the slider for `knob`, and not on its number.
+    fn focus_slider(harness: &mut Harness<'static, Bench>, knob: &str) {
+        harness
+            .get_by(|node| node.role() == Role::Slider && node.label().as_deref() == Some(knob))
+            .focus();
+        // Only in the frame after does egui leave the arrow keys to the slider.
+        harness.run_steps(2);
+    }
+
+    /// A window that draws 60 frames a second, in which the right arrow has just
+    /// moved the stick slider this many times, as a held key does.
+    fn after_held_arrow(presses: usize) -> Result<Harness<'static, Bench>, NameError> {
+        let builder = Harness::builder().with_step_dt(1.0 / 60.0);
+        let mut harness = bench_with(builder, shaker()?);
+        focus_slider(&mut harness, "Lab stick");
+        for _ in 0..presses {
+            harness.key_press(egui::Key::ArrowRight);
+            harness.step();
+        }
+        Ok(harness)
+    }
+
+    #[test]
+    fn a_held_key_changes_the_sound_once_when_it_rests() -> TestResult {
+        // Together they take longer than the keys have to rest.
+        let mut harness = after_held_arrow(20)?;
+        assert_eq!(harness.state().changes, 0);
+        harness.run_steps(30);
+        assert_eq!(harness.state().changes, 1);
+        assert_ne!(harness.state().made.design, shaker()?.design);
+        // It is over: nothing comes after it.
+        harness.run_steps(30);
+        assert_eq!(harness.state().changes, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn what_the_keys_did_counts_at_once_when_the_slider_is_left() -> TestResult {
+        let mut harness = after_held_arrow(3)?;
+        assert_eq!(harness.state().changes, 0);
+        focus_slider(&mut harness, "Lab ping");
+        assert_eq!(harness.state().changes, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn keys_wait_only_for_the_control_they_are_on() {
+        let on = Some(Id::NULL.with("on"));
+        let keyed = Keyed { at: 5.0, focus: on };
+        assert!(keyed.wait(5.0, on).is_some());
+        assert_eq!(keyed.wait(5.0, None), None);
+        assert_eq!(keyed.wait(5.0 + KEY_REST, on), None);
     }
 
     #[test]

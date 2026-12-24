@@ -1362,9 +1362,9 @@ fn a_copy_from_a_newer_version_survives_the_copy_of_this_session() -> TestResult
 /// A recovery copy from a newer version.
 const NEWER: &str = r#"{"version":99,"tracks":[]}"#;
 
-/// Puts a [`NEWER`] copy at `path` that cannot be moved aside: a folder is in the way.
+/// Puts a [`NEWER`] copy at `path` that cannot be moved aside: no name is free for it.
 fn block(path: &Path) -> TestResult {
-    std::fs::create_dir(crate::recovery::kept_path(path))?;
+    crate::recovery::take_all_names(path)?;
     std::fs::write(path, NEWER)?;
     Ok(())
 }

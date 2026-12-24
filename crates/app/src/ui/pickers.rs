@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, ComboBox, DragValue, RichText, TextStyle};
+use eframe::egui::{self, Atom, Button, ComboBox, DragValue, IdSalt, RichText, TextStyle};
 use syzygy_engine::{Instrument, Tempo};
 
 use super::top_bar::tempo_control;
@@ -12,6 +12,7 @@ use syzygy::instrument::shelf::Shelf;
 use syzygy::instrument::{MadeInstrument, TrackInstrument};
 use syzygy::model::{MAX_CELL_LEN, SoundChoice, StepChoice, TUPLET_RANGE, TrackRow};
 use syzygy::theme;
+use syzygy::widgets::paint_dot;
 
 /// How tall the instrument drop-down gets before it scrolls.
 const MENU_HEIGHT: f32 = 420.0;
@@ -102,7 +103,7 @@ pub(super) fn instrument_picker(
                 }
                 for made in list {
                     let selected = row.instrument.made() == Some(made);
-                    if ui.selectable_label(selected, made.name.as_str()).clicked() {
+                    if made_entry(ui, selected, made).clicked() {
                         chosen = Some(Arc::clone(made).into());
                     }
                 }
@@ -115,6 +116,20 @@ pub(super) fn instrument_picker(
         .response
         .accessible_name(control_name(index, "instrument"));
     make
+}
+
+/// A made instrument in the instrument drop-down, with a dot in its colour: a
+/// pattern can have two of the same name.
+fn made_entry(ui: &mut egui::Ui, selected: bool, made: &MadeInstrument) -> egui::Response {
+    let dot = IdSalt::new("dot");
+    let size = egui::Vec2::splat(ui.text_style_height(&TextStyle::Button));
+    let entry = Button::selectable(selected, (Atom::custom(dot, size), made.name.as_str()));
+    let entry = entry.atom_ui(ui);
+    if let Some(rect) = entry.rect(dot) {
+        let colour = theme::instrument_accent(made.tint, theme::theme_of(ui));
+        paint_dot(ui.painter(), rect.center(), colour);
+    }
+    entry.response
 }
 
 /// The sound drop-down: the built-in sounds, the loaded file if any, and "Load WAV…".
