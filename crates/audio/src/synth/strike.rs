@@ -58,7 +58,9 @@ fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64) -> Sound {
         ring(part, modes, still, rate);
     });
 
-    for shimmer in recipe.shimmer {
+    // A knob at its lowest leaves a shimmer silent, and working out hundreds of
+    // tones that nobody hears is most of the work.
+    for shimmer in recipe.shimmer.iter().filter(|part| part.level > 0.0) {
         let motion = Motion {
             glide: 0.0,
             rise_seconds: shimmer.rise_seconds,
@@ -172,35 +174,41 @@ fn tones(shimmer: &Shimmer, edge: f64) -> impl Iterator<Item = Tone> {
 /// Eight tones, each a point that turns around zero and spirals into it. How
 /// high the point is, is the sound. Turning a point takes a few
 /// multiplications, where a sine would have to be worked out for every sample.
+///
+/// Each number has a list of its own, and the sum is taken last: that is what
+/// lets the compiler do all eight at once.
 #[derive(Default)]
 struct Ringing {
     across: [f32; LANES],
     height: [f32; LANES],
-    /// How a point moves in one sample: its turn, shrunk by its decay.
-    turn: [(f32, f32); LANES],
+    /// How a point moves in one sample: the cosine and the sine of its turn,
+    /// both shrunk by its decay.
+    cos: [f32; LANES],
+    sin: [f32; LANES],
 }
 
 impl Ringing {
     /// Sets how fast the points turn, with every pitch multiplied by `pitch`.
     fn tune(&mut self, tones: &[Tone], pitch: f64, rate: f64) {
-        for (turn, tone) in self.turn.iter_mut().zip(tones) {
+        let turns = self.cos.iter_mut().zip(&mut self.sin);
+        for ((turn_cos, turn_sin), tone) in turns.zip(tones) {
             let shrink = decay(tone.seconds, rate);
             let (sin, cos) = (TAU * tone.hz * pitch / rate).sin_cos();
-            *turn = (single(shrink * cos), single(shrink * sin));
+            *turn_cos = single(shrink * cos);
+            *turn_sin = single(shrink * sin);
         }
     }
 
     /// The next sample of all the tones together.
     fn next(&mut self) -> f32 {
-        let mut sum = 0.0;
         let points = self.across.iter_mut().zip(&mut self.height);
-        for ((across, height), (cos, sin)) in points.zip(&self.turn) {
+        let turns = self.cos.iter().zip(&self.sin);
+        for ((across, height), (cos, sin)) in points.zip(turns) {
             let moved = *across * cos - *height * sin;
             *height = *across * sin + *height * cos;
             *across = moved;
-            sum += *height;
         }
-        sum
+        self.height.iter().fold(0.0, |sum, height| sum + height)
     }
 
     fn is_inaudible(&self) -> bool {
@@ -323,6 +331,31 @@ mod tests {
         sound
             .iter()
             .fold(0.0, |peak, sample| peak.max(sample.abs()))
+    }
+
+    #[test]
+    fn a_silent_shimmer_is_not_worked_out() {
+        let silent = [Shimmer {
+            level: 0.0,
+            count: 500,
+            low_hz: 300.0,
+            high_hz: 9_000.0,
+            tilt: 0.0,
+            // Had it been, this would spoil every sample.
+            low_seconds: f64::NAN,
+            high_seconds: f64::NAN,
+            rise_seconds: 0.0,
+        }];
+        let modes = [super::super::bank::mode(480.0, 1.0, 0.1)];
+        let plain = Recipe {
+            modes: &modes,
+            ..super::super::bank::PLAIN
+        };
+        let with_it = Recipe {
+            shimmer: &silent,
+            ..plain
+        };
+        assert_eq!(strike(&with_it, 48_000), strike(&plain, 48_000));
     }
 
     #[test]
