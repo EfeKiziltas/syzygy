@@ -62,7 +62,13 @@ const RATE: u32 = 48_000;
 /// gave when it handled one frame at a time, which was compared when the
 /// change was made; the same test as above shows that nothing changed where
 /// no voice is taken.
-const DRY_HASH: u64 = 0x02a1_dab3_1d96_efe4;
+///
+/// And from `0x02a1_dab3_1d96_efe4`, when a sound that a new arrangement
+/// replaces or removes began to fade out over 3 ms instead of stopping in one
+/// sample, which clicked. The swap of the scene does that to three tracks. The
+/// two outputs were compared when the change was made: they differ in the 144
+/// samples after the swap (72000 to 72143) and nowhere else.
+const DRY_HASH: u64 = 0xe246_faab_9661_b10f;
 
 /// The hash of the whole chain (sequencer and equalizer) in the reference
 /// scene. Only change it on purpose, and say why.
@@ -72,9 +78,9 @@ const DRY_HASH: u64 = 0x02a1_dab3_1d96_efe4;
 /// equalizer: it no longer clips its output, and it sets a filter memory below
 /// 1e-20 to exactly 0 (which the `f64` reference of
 /// `the_equalizer_matches_a_reference_within_tolerance` shows changes nothing
-/// audible). And from `0x746f_a230_1c9e_75cd` with the last change of
-/// [`DRY_HASH`], for the reason given there.
-const GOLDEN_HASH: u64 = 0x333b_4e19_c3c2_dda1;
+/// audible). And from `0x746f_a230_1c9e_75cd` and `0x333b_4e19_c3c2_dda1` with
+/// the last two changes of [`DRY_HASH`], for the reasons given there.
+const GOLDEN_HASH: u64 = 0x37a0_7ecd_82eb_4302;
 
 /// FNV-1a over the bit patterns of the samples (64-bit variant).
 fn fnv1a(hash: &mut u64, samples: &[f32]) {

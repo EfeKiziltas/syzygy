@@ -217,6 +217,8 @@ fn removing_a_track_leaves_the_strips_of_the_others_where_they_were() -> TestRes
     // Track 2 goes: track 3 moves up a place and must keep its own 0.25,
     // with no slide from the 0.5 of the track that was there.
     let _ = sequencer.set_arrangement(tracks(&[1, 3], &[1.0, 0.25])?);
+    // The sound of track 2 fades out first, over 3 frames at this rate.
+    let _ = render(&mut sequencer, 3);
     let out = render(&mut sequencer, 300);
     let first = out
         .first()

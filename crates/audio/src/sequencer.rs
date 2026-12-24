@@ -1,12 +1,13 @@
 //! Which stroke sounds at which frame, and the mix of all that is ringing.
 //!
 //! Real-time rules for everything in this file and the ones below it: no
-//! allocation, no locking, no I/O and no panics. That is why the pools are
-//! fixed-size arrays, why arithmetic is checked with a quiet fallback, and why
-//! nothing is ever dropped here (a replaced [`Arrangement`] is handed back to the
-//! caller instead).
+//! allocation, no locking, no I/O and no panics. That is why the pools have a
+//! fixed size, set aside before playback, why arithmetic is checked with a quiet
+//! fallback, and why nothing is ever dropped here (a replaced [`Arrangement`] is
+//! handed back to the caller instead).
 
 mod clock;
+mod tail;
 mod voice;
 
 use std::mem;
@@ -15,6 +16,7 @@ use std::sync::Arc;
 use clock::{Clock, Lane, replace_lane};
 use num_traits::ToPrimitive as _;
 use syzygy_engine::{Beats, Tempo};
+use tail::Tails;
 use voice::{Voice, add_fading_voice, add_voice, fade_out, sound_of, start_voice};
 
 use crate::arrangement::Arrangement;
@@ -26,7 +28,8 @@ pub const MAX_TRACKS: usize = 16;
 const MAX_VOICES: usize = 64;
 /// How many stolen sounds can fade out at once; a further one is cut off.
 const MAX_FADING: usize = 8;
-/// How long a stolen sound takes to fade out, in thousandths of a second.
+/// How long a sound that is stolen, replaced or removed takes to fade out, in
+/// thousandths of a second.
 const FADE_MILLIS: u32 = 3;
 /// Frames handled per internal step of [`Sequencer::render`].
 const RENDER_CHUNK: usize = 128;
@@ -45,6 +48,21 @@ fn sources(old: &Arrangement, new: &Arrangement) -> Sources {
         let id = new.track_id(index);
         (0..known).find(|&before| old.track_id(before) == id)
     })
+}
+
+/// Where the sounds of a track are added up: straight in `out` if its strip
+/// does nothing (`direct`), else in the track's own bus, as many frames of it.
+fn input_of<'a>(
+    track: usize,
+    direct: &[bool; MAX_TRACKS],
+    buses: &'a mut [[f32; RENDER_CHUNK]; MAX_TRACKS],
+    out: &'a mut [f32],
+) -> &'a mut [f32] {
+    let is_direct = direct.get(track).copied().unwrap_or(true);
+    match buses.get_mut(track) {
+        Some(bus) if !is_direct => bus.get_mut(..out.len()).unwrap_or_default(),
+        _ => out,
+    }
 }
 
 /// Turns an [`Arrangement`] into audio, one block at a time.
@@ -67,7 +85,9 @@ pub struct Sequencer {
     voices: [Voice; MAX_VOICES],
     /// Sounds that were cut off to make room, fading out. Mixed after `voices`.
     fading: [Voice; MAX_FADING],
-    /// How long a stolen sound fades out, in frames; 0 cuts it off at once.
+    /// Ends of sounds whose buffers left with an old arrangement.
+    tails: Tails,
+    /// How long a sound fades out, in frames; 0 cuts it off at once.
     fade_frames: u16,
     /// The volume and equalizer of each track slot.
     strips: [ChannelStrip; MAX_TRACKS],
@@ -89,6 +109,7 @@ impl Sequencer {
             // Never zero, so the time maths cannot divide by zero.
             sample_rate: sample_rate.max(1),
         };
+        let fade_frames = u16::try_from(clock.sample_rate / 1000 * FADE_MILLIS).unwrap_or(u16::MAX);
         Self {
             arrangement: Arrangement::default(),
             clock,
@@ -98,7 +119,8 @@ impl Sequencer {
             lanes: [Lane::idle(clock); MAX_TRACKS],
             voices: [Voice::IDLE; MAX_VOICES],
             fading: [Voice::IDLE; MAX_FADING],
-            fade_frames: u16::try_from(clock.sample_rate / 1000 * FADE_MILLIS).unwrap_or(u16::MAX),
+            tails: Tails::new(fade_frames),
+            fade_frames,
             strips: std::array::from_fn(|_| ChannelStrip::new(sample_rate)),
             buses: [[0.0; RENDER_CHUNK]; MAX_TRACKS],
             #[cfg(test)]
@@ -165,8 +187,10 @@ impl Sequencer {
     /// A sound that is already ringing keeps ringing if its track still plays
     /// the very same sound buffer (the same `Arc`), so editing the pattern
     /// does not cut off the tails. A sound whose track now has a different
-    /// buffer is stopped: the old buffer is about to leave the audio thread
-    /// and must not be read from again.
+    /// buffer, or is gone, fades out over a few milliseconds instead of
+    /// stopping with a click. The old buffer is about to leave the audio thread
+    /// and must not be read from again, so that fade is worked out here and
+    /// played in the blocks that follow.
     ///
     /// The strips of the tracks take their settings from the new arrangement:
     /// by a short slide for a track that was already there, and at once for a
@@ -179,8 +203,9 @@ impl Sequencer {
         self.rebase();
         let old = mem::replace(&mut self.arrangement, arrangement);
         let sources = sources(&old, &self.arrangement);
-        self.carry_strips(&sources);
+        // The sounds first: those of a removed track need its old strip.
         self.carry_voices(&old, &sources);
+        self.carry_strips(&sources);
         if self.playing {
             self.place_lanes(&old, &sources);
         }
@@ -205,8 +230,13 @@ impl Sequencer {
         }
     }
 
-    /// Keeps the sounds that still play the same buffer, on the slot their track has now.
+    /// Keeps the sounds that still play the same buffer, on the slot their
+    /// track has now, and turns the others into tails.
     fn carry_voices(&mut self, old: &Arrangement, sources: &Sources) {
+        // A sound that was fading already goes on from where it was.
+        for voice in &mut self.voices {
+            voice.fade_left = self.fade_frames;
+        }
         let voices = self.voices.iter_mut().chain(&mut self.fading);
         for voice in voices.filter(|voice| voice.active) {
             let now = sources
@@ -221,9 +251,14 @@ impl Sequencer {
             });
             match now {
                 Some(slot) if unchanged => voice.track = slot,
-                _ => voice.active = false,
+                _ => {
+                    let end = self.tails.open(voice.track);
+                    add_fading_voice(voice, sound_of(old, voice), end, self.fade_frames);
+                    voice.active = false;
+                }
             }
         }
+        self.tails.carry(sources, &mut self.strips);
     }
 
     /// Changes the volume and equalizer of one track, sliding to the new volume.
@@ -446,9 +481,13 @@ impl Sequencer {
                 let sound = sound_of(&self.arrangement, voice);
                 add_fading_voice(voice, sound, out, self.fade_frames);
             }
+            for tail in self.tails.active() {
+                tail.add_to(out);
+            }
         } else {
             self.mix_through_strips(out);
         }
+        self.tails.add_removed_to(out);
     }
 
     /// [`mix`](Self::mix) when at least one strip has something to do.
@@ -458,8 +497,10 @@ impl Sequencer {
         // Whether a track's bus has anything to do in this block.
         let mut live = [false; MAX_TRACKS];
         let mut sounding = [false; MAX_TRACKS];
-        for voice in self.voices.iter().chain(&self.fading).filter(|v| v.active) {
-            for flag in sounding.iter_mut().skip(voice.track).take(1) {
+        let voices = self.voices.iter().chain(&self.fading);
+        let voices = voices.filter(|voice| voice.active).map(|voice| voice.track);
+        for track in voices.chain(self.tails.sounding()) {
+            for flag in sounding.iter_mut().skip(track).take(1) {
                 *flag = true;
             }
         }
@@ -483,17 +524,16 @@ impl Sequencer {
         for (voices, fade_len) in pools {
             for voice in voices.iter_mut().filter(|voice| voice.active) {
                 let sound = sound_of(&self.arrangement, voice);
-                let is_direct = direct.get(voice.track).copied().unwrap_or(true);
-                let target = match self.buses.get_mut(voice.track) {
-                    Some(bus) if !is_direct => bus.get_mut(..frames).unwrap_or_default(),
-                    _ => &mut *out,
-                };
+                let target = input_of(voice.track, &direct, &mut self.buses, out);
                 if fade_len == 0 {
                     add_voice(voice, sound, target);
                 } else {
                     add_fading_voice(voice, sound, target, fade_len);
                 }
             }
+        }
+        for tail in self.tails.active() {
+            tail.add_to(input_of(tail.track, &direct, &mut self.buses, out));
         }
         for ((strip, bus), live) in self.strips.iter_mut().zip(&mut self.buses).zip(live) {
             if live {
@@ -512,6 +552,9 @@ mod playing_tests;
 
 #[cfg(test)]
 mod strip_tests;
+
+#[cfg(test)]
+mod swap_tests;
 
 #[cfg(test)]
 mod test_support;

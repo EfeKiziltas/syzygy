@@ -18,8 +18,8 @@ pub(super) struct Voice {
     /// How many samples of the sound have been played; also its age.
     pub(super) position: usize,
     pub(super) gain: f32,
-    /// How many frames of its fade-out are left; only the voices in the
-    /// fading pool use it.
+    /// How many frames of its fade-out are left; it means nothing for a voice
+    /// that rings on and is not fading.
     pub(super) fade_left: u16,
 }
 

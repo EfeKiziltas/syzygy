@@ -7,7 +7,7 @@ use syzygy_engine::{Step, StepDuration, Tempo, Track};
 
 use super::test_support::{
     TestResult, arrangement_of, constant_arrangement, pattern, playing, render, render_fresh,
-    sample_at, sound, track,
+    render_in_buffers, sample_at, sound, track,
 };
 use super::voice::{Voice, add_fading_voice, start_voice};
 use super::{MAX_FADING, Sequencer};
@@ -88,26 +88,30 @@ fn the_same_sound_keeps_ringing_after_a_swap() -> TestResult {
 }
 
 #[test]
-fn a_different_sound_stops_the_ringing_voice() -> TestResult {
+fn a_different_sound_fades_the_ringing_voice_out() -> TestResult {
     let long = sound(vec![1.0, 0.5, 0.25, 0.125]);
     let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
     let _ = sequencer.set_arrangement(ringing(&long, "X.")?);
     sequencer.play();
     let _ = render(&mut sequencer, 2);
-    // Equal samples in a different buffer: the old voice must still stop.
+    // Equal samples in a different buffer: the old voice must still go.
     let other = sound(vec![1.0, 0.5, 0.25, 0.125]);
     let _ = sequencer.set_arrangement(ringing(&other, ".")?);
-    assert_eq!(render(&mut sequencer, 4), [0.0; 4]);
+    let next = 0.125 * (143.0 / 144.0);
+    assert_eq!(render(&mut sequencer, 4), [0.25, next, 0.0, 0.0]);
+    assert!(sequencer.voices.iter().all(|voice| !voice.active));
     Ok(())
 }
 
 #[test]
-fn only_a_voice_whose_own_sound_changed_stops_at_a_swap() -> TestResult {
+fn only_a_voice_whose_own_sound_changed_fades_at_a_swap() -> TestResult {
     let [ghost, stroke, accent] = [(); 3].map(|()| sound(vec![1.0; 4]));
     let before = SoundSet::new(ghost, stroke.clone(), accent.clone());
     // Only the ghost stroke has another buffer.
     let after = SoundSet::new(sound(vec![1.0; 4]), stroke, accent);
-    for (notation, rest) in [("X.", [gain(Step::Accent); 2]), ("g.", [0.0; 2])] {
+    let (accent, ghost) = (gain(Step::Accent), gain(Step::Ghost));
+    let fading = [ghost, ghost * (143.0 / 144.0)];
+    for (notation, rest) in [("X.", [accent; 2]), ("g.", fading)] {
         let mut sequencer = playing(before.clone(), notation)?;
         let _ = render(&mut sequencer, 2);
         let silent = pattern(vec![track(".", StepDuration::QUARTER)?]);
@@ -118,14 +122,15 @@ fn only_a_voice_whose_own_sound_changed_stops_at_a_swap() -> TestResult {
 }
 
 #[test]
-fn removing_a_track_stops_its_voice() -> TestResult {
+fn removing_a_track_fades_its_voice_out() -> TestResult {
     let long = sound(vec![1.0, 0.5, 0.25, 0.125]);
     let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
     let _ = sequencer.set_arrangement(ringing(&long, "X.")?);
     sequencer.play();
     let _ = render(&mut sequencer, 2);
     let _ = sequencer.set_arrangement(Arrangement::default());
-    assert_eq!(render(&mut sequencer, 4), [0.0; 4]);
+    let next = 0.125 * (143.0 / 144.0);
+    assert_eq!(render(&mut sequencer, 4), [0.25, next, 0.0, 0.0]);
     Ok(())
 }
 
@@ -183,15 +188,6 @@ fn stealing_a_voice_changes_nothing_but_the_fade() -> TestResult {
     }
     assert!(differing > 0);
     Ok(())
-}
-
-/// Renders `frames` frames in buffers of `buffer` frames, as an audio device asks for them.
-fn render_in_buffers(sequencer: &mut Sequencer, frames: usize, buffer: usize) -> Vec<f32> {
-    let mut out = vec![0.0; frames];
-    for part in out.chunks_mut(buffer) {
-        sequencer.render(part);
-    }
-    out
 }
 
 /// Three tracks that strike a long sound at different, short distances,

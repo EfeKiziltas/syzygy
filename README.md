@@ -212,7 +212,9 @@ to reach the lower tracks and the overview.
   louder peaks smoothly towards full scale; the speakers and WAV export
   share it. Up to 64 sounds ring at once. When more are needed, the oldest
   sound of the track with the most sounds ringing is taken over, so a busy
-  track gives up its own sounds before a long cymbal is cut.
+  track gives up its own sounds before a long cymbal is cut. A sound that is
+  ringing when its track gets another sound, or is removed, fades out over
+  three milliseconds, so it does not click.
 - **Realignment**: the top bar shows after how many beats every track is back
   at its first step together.
 - **Overview**: the panel below the tracks lays the pattern out over one whole

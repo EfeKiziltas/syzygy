@@ -58,6 +58,19 @@ pub(super) fn render(sequencer: &mut Sequencer, frames: usize) -> Vec<f32> {
     out
 }
 
+/// Renders `frames` frames in buffers of `buffer` frames, as an audio device asks for them.
+pub(super) fn render_in_buffers(
+    sequencer: &mut Sequencer,
+    frames: usize,
+    buffer: usize,
+) -> Vec<f32> {
+    let mut out = vec![0.0; frames];
+    for part in out.chunks_mut(buffer) {
+        sequencer.render(part);
+    }
+    out
+}
+
 /// The (frame, height) of every non-zero sample.
 pub(super) fn impulses(samples: &[f32]) -> Vec<(usize, f32)> {
     samples
