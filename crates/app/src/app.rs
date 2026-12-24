@@ -29,6 +29,7 @@ use syzygy::model::{
     Model, OverviewCache, latency_text, realignment_after_play_text, realignment_text,
 };
 use syzygy::notice::{Notice, Notices, Topic};
+use syzygy::seen::SeenPlaces;
 use syzygy::sound_library::SoundLibrary;
 use syzygy::theme;
 
@@ -194,6 +195,8 @@ impl DrumApp {
     /// Draws one frame and handles everything it triggers.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // Only the first time: egui keeps one of a kind.
+        ctx.add_plugin(SeenPlaces);
         let now = self.host.now();
         self.audio
             .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
