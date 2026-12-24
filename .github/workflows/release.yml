@@ -67,7 +67,7 @@ jobs:
           sudo apt-get install --yes pkg-config libasound2-dev clang-18 lld-18 llvm-18 zip
       # No cache here: a release must not consume a cache another run could have written.
       # The release does not wait for CI, which may see this commit for the
-      # first time too, so the checks of its `check` job are made here as well.
+      # first time too, so format, lints and tests are checked here as well.
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy

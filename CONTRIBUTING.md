@@ -106,8 +106,8 @@ place in the list. Renaming one is safe, but a test in
 
 ## Add a kind of instrument
 
-A kind is a set of knobs and what they do to the sound, such as `Drum`. It takes
-one folder, `crates/audio/src/synth/design/`:
+A kind is a set of knobs and what they do to the sound, such as `Drum`. Nearly
+all of it is in one folder, `crates/audio/src/synth/design/`:
 
 1. A new file with the struct, its knobs and how they make the sound. `bell.rs`
    is the shortest one to copy. The `knobs` list is the only place that says
@@ -115,6 +115,8 @@ one folder, `crates/audio/src/synth/design/`:
    saved files go by it.
 2. In `design.rs`, a variant of `Design`, a line in `factory` and `factory_mut`,
    and at least one instrument in `STARTS` that uses it.
+3. The name of the struct in the `pub use` lines of `design.rs` and, one folder
+   up, of `synth.rs`, so that the sounds of the kit can use it too.
 
 The names of kinds and knobs are in saved files, so they can never change after a
 release. A new knob of an old kind must change nothing at its lowest, since that
@@ -153,7 +155,8 @@ The compiler points out what is missing in the code, with one exception: an
 instrument that is not in `ALL` does not show up in the app.
 
 Leave the list in `version_for` in `crates/app/src/storage.rs` as it is. It has what
-the first releases know, so that a pattern with anything newer tells them so.
+Syzygy 0.5.5 and older know, so that a pattern with anything newer tells them so.
+Later versions say by themselves which instrument or sound they do not know.
 
 ## Before you commit
 
