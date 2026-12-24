@@ -19,7 +19,7 @@ use syzygy_export::{export_span, midi_bytes};
 use super::closing::{Answer, Offer};
 use super::test_support::{is_off, quiet, quiet_with_host, with_quieter_ride, with_sound};
 use super::ui_tests::{row, window};
-use super::{DrumApp, MenuAction};
+use super::{DrumApp, MenuAction, Window};
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
 use crate::fixtures::{four_tracks, row as model_row, row_mut};
 
@@ -1282,8 +1282,14 @@ fn the_next_launch_offers_the_copy_and_restoring_it_brings_the_pattern_back() ->
     assert!(harness.state().is_edited());
     assert_eq!(harness.state().window_title(), "Untitled (edited) — Syzygy");
     assert!(is_off(&harness, "Undo"));
-    assert!(!path.exists());
     harness.get_by_label("Restored the pattern that was not saved");
+    // The copy is the only one until the pattern is somewhere else.
+    assert!(path.exists());
+    let app = harness.state_mut();
+    assert!(!app.save_to(&directory.path().join("no folder/groove.json")));
+    assert!(path.exists());
+    assert!(app.save_to(&directory.path().join("groove.json")));
+    assert!(!path.exists());
     Ok(())
 }
 
@@ -1402,7 +1408,7 @@ fn a_copy_that_cannot_be_moved_aside_is_never_overwritten() -> TestResult {
         let (mut app, _host) = with_recovery(&path);
         assert_eq!(app.recovered, Some(lost));
         app.settle_offer(offer);
-        assert!(!own.exists());
+        assert_eq!(own.exists(), offer == Offer::Restore);
         assert_eq!(std::fs::read_to_string(&path)?, NEWER);
         // A later copy of this session goes to its own file too.
         app.model.cycle_step(0, 0);
@@ -1461,5 +1467,23 @@ fn a_tempo_of_the_restored_pattern_reaches_the_audio() -> TestResult {
     harness.get_by_label("Restore it").click();
     harness.run();
     assert!(output.borrow().calls.contains(&Call::Tempo(133)));
+    Ok(())
+}
+
+#[test]
+fn a_restored_pattern_that_is_discarded_lives_on_in_the_session() -> TestResult {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("recovery.json");
+    let mut lost = four_tracks();
+    lost.set_notation(0, "Xx.x");
+    crate::recovery::write(&path, &lost)?;
+    let (mut app, _host) = with_recovery(&path);
+    app.settle_offer(Offer::Restore);
+    app.window = Window::Closing;
+    app.on_exit();
+    assert!(!path.exists());
+    let (app, _host) = with_recovery(&path);
+    assert_eq!((app.recovered, app.model), (None, lost));
     Ok(())
 }

@@ -37,12 +37,16 @@ pub(super) fn maker_section(
         edit: instrument_maker(ui, id, &scope, made, &taken),
         request: None,
     };
+    // What the buttons keep is the instrument as it is now: the click on one of
+    // them may be what ended the last change.
+    let now = output.edit.clone().map(Arc::new);
+    let now = now.as_ref().unwrap_or(made);
     if matches!(row.sound, SoundChoice::Custom(_)) {
         let note = "This track plays a WAV file. Choose “As made” as its sound to hear these.";
         ui.label(RichText::new(note).weak());
     }
     ui.horizontal_wrapped(|ui| {
-        output.request = shelf_buttons(ui, index, made, choices.shelf, &taken);
+        output.request = shelf_buttons(ui, index, now, choices.shelf, &taken);
         if ui
             .button("Done")
             .accessible_name(format!("{scope} done with the instrument"))
@@ -53,6 +57,10 @@ pub(super) fn maker_section(
     });
     output
 }
+
+/// Why the buttons for the user's own list cannot be pressed.
+const NO_LIST: &str =
+    "The list of your instruments cannot be read or written, so nothing can be kept in it";
 
 /// The buttons that put the instrument on the user's own list or take it off.
 ///
@@ -71,6 +79,7 @@ fn shelf_buttons(
     let button = |ui: &mut egui::Ui, label: &str, help: &str| {
         ui.add_enabled(shelf.can_keep(), egui::Button::new(label))
             .on_hover_text(help)
+            .on_disabled_hover_text(NO_LIST)
             .accessible_name(format!("{scope} {}", label.to_lowercase()))
             .clicked()
     };

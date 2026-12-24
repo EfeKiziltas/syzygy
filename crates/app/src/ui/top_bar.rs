@@ -129,9 +129,15 @@ fn transport_card(
 }
 
 /// A tempo control: a number that can be dragged or typed, kept in the engine's range.
+/// A typed one counts when it is complete, so that 140 is not 1 and 14 on the way.
 pub(super) fn tempo_control(ui: &mut egui::Ui, tempo: &mut Tempo) -> egui::Response {
     let mut bpm = tempo.bpm();
-    let response = ui.add(DragValue::new(&mut bpm).range(BPM_RANGE).speed(0.5));
+    let response = ui.add(
+        DragValue::new(&mut bpm)
+            .range(BPM_RANGE)
+            .speed(0.5)
+            .update_while_editing(false),
+    );
     *tempo = Tempo::clamped(bpm);
     response
 }

@@ -172,6 +172,21 @@ fn a_list_of_instruments_that_cannot_be_read_is_reported_and_kept() -> TestResul
 }
 
 #[test]
+fn a_button_for_a_list_that_cannot_be_read_says_why_it_is_grey() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    std::fs::write(folder.path().join("instruments.json"), "broken")?;
+    let mut harness = shown(app_in(folder.path(), four_tracks()));
+    choose(&mut harness, 1, "Make an instrument…");
+    harness
+        .get_by_label("Track 1 add to my instruments")
+        .hover();
+    // The help waits a moment before it shows.
+    harness.run_steps(8);
+    harness.get_by_label_contains("cannot be read or written");
+    Ok(())
+}
+
+#[test]
 fn a_failure_to_keep_an_instrument_is_told() -> TestResult {
     let folder = tempfile::tempdir()?;
     let mut harness = shown(app_in(folder.path(), four_tracks()));
@@ -481,4 +496,72 @@ fn a_slider_moved_by_a_screen_reader_is_one_step_to_undo() {
     assert_ne!(harness.state().model, start);
     click(&mut harness, "Undo");
     assert_eq!(harness.state().model, start);
+}
+
+#[test]
+fn an_instrument_that_equals_another_for_a_moment_stays_its_own() -> TestResult {
+    let mut model = four_tracks();
+    for (index, tint) in [(0, Tint::Sand), (1, Tint::Brown)] {
+        let made = MadeInstrument { tint, ..shaker()? };
+        row_mut(&mut model, index)?.set_instrument(Arc::new(made));
+    }
+    let edit = |model: &mut Model, row: usize, tint: Tint| -> TestResult {
+        model.edit_instrument(row, MadeInstrument { tint, ..shaker()? });
+        Ok(())
+    };
+    edit(&mut model, 0, Tint::Brown)?;
+    assert_eq!(
+        model.rows.first().map(|row| &row.instrument),
+        model.rows.get(1).map(|row| &row.instrument)
+    );
+    edit(&mut model, 0, Tint::Sand)?;
+    let tints: Vec<_> = model
+        .rows
+        .iter()
+        .filter_map(|row| row.instrument.made().map(|made| made.tint))
+        .collect();
+    assert_eq!(tints, [Tint::Sand, Tint::Brown]);
+    Ok(())
+}
+
+#[test]
+fn tracks_that_shared_an_instrument_share_it_after_the_file_is_opened() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("groove.json");
+    let mut model = four_tracks();
+    let made = Arc::new(shaker()?);
+    for index in [0, 2] {
+        row_mut(&mut model, index)?.set_instrument(Arc::clone(&made));
+    }
+    crate::storage::save(&path, &model)?;
+    let mut opened = crate::storage::load(&path)?;
+    let brown = MadeInstrument {
+        tint: Tint::Brown,
+        ..shaker()?
+    };
+    opened.edit_instrument(2, brown.clone());
+    for index in [0, 2] {
+        let made = opened.rows.get(index).and_then(|row| row.instrument.made());
+        assert_eq!(made.map(Arc::as_ref), Some(&brown));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wav_file_that_a_new_instrument_replaces_is_named() -> TestResult {
+    let mut model = four_tracks();
+    let file = SoundChoice::Custom("/sounds/clap.wav".into());
+    row_mut(&mut model, 0)?.sound = file.clone();
+    let mut harness = shown(quiet_for(model));
+    choose(&mut harness, 1, "Make an instrument…");
+    assert_eq!(
+        status(&harness),
+        Some((
+            "Track 1 plays its new instrument instead of clap.wav; Undo brings the file back",
+            false
+        ))
+    );
+    click(&mut harness, "Undo");
+    assert_eq!(row(&harness, 0)?.sound, file);
+    Ok(())
 }

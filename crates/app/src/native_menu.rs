@@ -86,7 +86,7 @@ pub fn install(ctx: &egui::Context) -> Result<Receiver<MenuAction>> {
     // No Cut, Copy, Paste or Select All: those keys reach the
     // text fields through egui, and a menu item would take them first. Undo and
     // Redo are taken here too; the app hands them to a text field that has the
-    // keyboard (see `DrumApp::forward_text_undo`).
+    // keyboard (see `forward_text_undo` in `app.rs`).
     let edit = submenu(
         "Edit",
         &[

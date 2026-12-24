@@ -385,6 +385,14 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
 fn version_for(model: &Model) -> u32 {
     // What version 1 knows, now and for ever: anything newer is not in here.
     let known = |row: &TrackRow| {
+        // Each by its name, so that a new unit cannot be added without a decision here.
+        let step = match row.step {
+            StepChoice::Quarter
+            | StepChoice::Eighth
+            | StepChoice::EighthTriplet
+            | StepChoice::Sixteenth
+            | StepChoice::Tuplet { .. } => true,
+        };
         let instruments = [
             Instrument::Kick,
             Instrument::Snare,
@@ -392,7 +400,7 @@ fn version_for(model: &Model) -> u32 {
             Instrument::Ride,
             Instrument::RideBell,
         ];
-        instruments.iter().any(|one| row.instrument == *one)
+        step && instruments.iter().any(|one| row.instrument == *one)
             && !matches!(row.sound, SoundChoice::Builtin(3..))
     };
     if model.rows.iter().all(known) {
@@ -492,7 +500,9 @@ fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
                 .map_err(|problem| StorageError::Invalid(format!("track {}: {problem}", index + 1)))
         })
         .collect::<Result<_, _>>()?;
-    Ok(Model { rows, bpm, master })
+    let mut model = Model { rows, bpm, master };
+    model.share_instruments();
+    Ok(model)
 }
 
 /// Saves `model` to the file at `path`, replacing it if it exists.
@@ -531,6 +541,19 @@ pub fn load(path: &Path) -> Result<Model, StorageError> {
     let text = String::from_utf8(bytes).map_err(|_| StorageError::NotText)?;
     let real = real_path(path)?;
     from_json(&text, real.parent().unwrap_or(Path::new("")))
+}
+
+/// Whether the file at `path`, which had the pattern `expected`, has something
+/// else by now. A file that is gone has nothing that could be lost.
+#[must_use]
+pub fn holds_something_else(path: &Path, expected: &Model) -> bool {
+    // As they are written: the same sound file can have more than one path.
+    let dir = path.parent().unwrap_or(Path::new(""));
+    match load(path) {
+        Ok(found) => to_json(&found, dir).ok() != to_json(expected, dir).ok(),
+        Err(StorageError::Io(error)) => error.kind() != std::io::ErrorKind::NotFound,
+        Err(_) => true,
+    }
 }
 
 #[cfg(test)]

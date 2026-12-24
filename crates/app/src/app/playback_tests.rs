@@ -262,10 +262,14 @@ fn a_dismissed_warning_about_a_sound_comes_back_only_when_it_is_asked_for()
     app.send_changes();
     let pattern = directory.path().join("pattern.json");
     assert!(app.save_to(&pattern));
-    let asks: [&dyn Fn(&mut DrumApp); 3] = [
+    let asks: [&dyn Fn(&mut DrumApp); 4] = [
         &|app| app.toggle_play(),
         &|app| app.set_custom_sound(0, gone.clone()),
         &|app| app.open_from(&pattern),
+        &|app| {
+            app.recovered = Some(app.model.clone());
+            app.settle_offer(Offer::Restore);
+        },
     ];
     for ask in asks {
         app.notices.take(Topic::Sounds).ok_or("no warning")?;
@@ -1483,5 +1487,28 @@ fn a_pattern_the_audio_cannot_play_is_reported_not_hidden() -> Result<(), Box<dy
             .to_owned(),
     };
     assert_eq!(problem, Some(expected));
+    Ok(())
+}
+
+#[test]
+fn a_refused_export_leaves_the_sound_that_is_playing() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let sound = write_wav(directory.path(), "hit.wav")?;
+    let (mut app, output, host) = with_sound();
+    app.set_custom_sound(0, sound.clone());
+    app.send_changes();
+    std::fs::remove_file(&sound)?;
+    output.borrow_mut().calls.clear();
+    let exported = directory.path().join("loop.wav");
+    export(&mut app, &host, MenuAction::ExportWav, &exported);
+    assert!(!exported.exists());
+    assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
+    app.send_changes();
+    assert_eq!(calls(&output), vec![]);
+
+    // The next export finds it when it is back.
+    write_wav(directory.path(), "hit.wav")?;
+    export(&mut app, &host, MenuAction::ExportWav, &exported);
+    assert!(exported.exists());
     Ok(())
 }

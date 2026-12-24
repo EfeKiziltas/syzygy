@@ -45,4 +45,4 @@ pub use overview::{
     Playhead, Rect, Role, Shape, Sheet, SheetStyle, layout, look, write_overview_svg,
 };
 pub use span::{FALLBACK_BEATS, MAX_CYCLE_BEATS, export_span};
-pub use wav::{MAX_TAIL_SECONDS, MAX_WAV_SECONDS, TAIL_SECONDS, wav_bytes, write_wav};
+pub use wav::{MAX_TAIL_SECONDS, MAX_WAV_SECONDS, TAIL_SECONDS, ring_out, wav_bytes, write_wav};

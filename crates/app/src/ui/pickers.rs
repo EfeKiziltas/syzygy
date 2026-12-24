@@ -183,11 +183,19 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
         if ui.available_size_before_wrap().x < TUPLET_WIDTH {
             ui.end_row();
         }
-        ui.add(DragValue::new(strokes).range(TUPLET_RANGE))
-            .accessible_name(control_name(index, "tuplet strokes"));
+        ui.add(
+            DragValue::new(strokes)
+                .range(TUPLET_RANGE)
+                .update_while_editing(false),
+        )
+        .accessible_name(control_name(index, "tuplet strokes"));
         ui.label("strokes over");
-        ui.add(DragValue::new(beats).range(TUPLET_RANGE))
-            .accessible_name(control_name(index, "tuplet beats"));
+        ui.add(
+            DragValue::new(beats)
+                .range(TUPLET_RANGE)
+                .update_while_editing(false),
+        )
+        .accessible_name(control_name(index, "tuplet beats"));
         ui.label("beats");
     }
 }

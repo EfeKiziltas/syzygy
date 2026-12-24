@@ -8,7 +8,9 @@
 //! path with `std::fs::read` would freeze the window or eat all the memory, so
 //! every read in the app goes through [`read_limited`].
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -126,7 +128,8 @@ pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
 /// # Errors
 ///
 /// The error of the system when the temporary file cannot be written or moved,
-/// the error of [`real_path`], or `InvalidInput` when `path` has no file name.
+/// the error of [`real_path`], `PermissionDenied` when the file at `path` is
+/// read-only, or `InvalidInput` when `path` has no file name.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_atomically_with(path, |writer| writer.write_all(bytes))
 }
@@ -143,8 +146,8 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// # Errors
 ///
 /// What `write` returns, or the error of the system when the temporary file
-/// cannot be made, flushed or moved, the error of [`real_path`], or
-/// `InvalidInput` when `path` has no file name.
+/// cannot be made, flushed or moved, the error of [`real_path`], `PermissionDenied`
+/// when the file at `path` is read-only, or `InvalidInput` when `path` has no file name.
 pub fn write_atomically_with(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
@@ -156,10 +159,14 @@ pub fn write_atomically_with(
             "the path has no file name",
         )
     })?;
-    let mut temporary_name = std::ffi::OsString::from(".");
-    temporary_name.push(name);
-    temporary_name.push(".syzygy-tmp");
-    let temporary = path.with_file_name(temporary_name);
+    if fs::metadata(&path).is_ok_and(|metadata| metadata.permissions().readonly()) {
+        // Moving a file over it would work all the same.
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the file is read-only",
+        ));
+    }
+    let temporary = path.with_file_name(temporary_name(name));
     let written = File::create(&temporary)
         .map(BufWriter::new)
         .and_then(|mut writer| {
@@ -173,6 +180,14 @@ pub fn write_atomically_with(
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+/// The name of the temporary file for a file called `name`: always the same one for
+/// the same name, and short, since a name can be as long as the disk allows.
+fn temporary_name(name: &OsStr) -> String {
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    format!(".{:016x}.syzygy-tmp", hasher.finish())
 }
 
 /// Gives `to` the permissions of the file at `from`, if there is one.
@@ -500,6 +515,34 @@ mod tests {
         // Generous: the refusal is instant; only the old hang needs the timeout.
         let result = receiver.recv_timeout(Duration::from_secs(10))?;
         assert!(matches!(result, Err(ReadError::NotAFile)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_as_long_as_the_disk_allows_can_be_written() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(format!("{}.json", "a".repeat(250)));
+        write_atomically(&path, b"new")?;
+        assert_eq!(fs::read(&path)?, b"new");
+        assert_ne!(
+            temporary_name(OsStr::new("a")),
+            temporary_name(OsStr::new("b"))
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_file_is_not_replaced() -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("groove.json");
+        fs::write(&path, b"old")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+        let kind = write_atomically(&path, b"new").map_err(|error| error.kind());
+        assert_eq!(kind, Err(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(fs::read(&path)?, b"old");
+        assert_eq!(names(directory.path())?.len(), 1);
         Ok(())
     }
 }

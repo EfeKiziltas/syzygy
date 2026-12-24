@@ -96,8 +96,13 @@ pub enum Topic {
     Output,
     /// The sound files that the tracks ask for.
     Sounds,
-    /// The last thing the user asked for, such as saving or exporting.
+    /// What the app keeps for itself, as it was found at the start.
+    Storage,
+    /// The last thing the user asked for, such as saving or opening.
     Action,
+    /// The export: it ends while the user is busy with something else, and must
+    /// not hide how that went.
+    Export,
 }
 
 impl Topic {
@@ -107,7 +112,9 @@ impl Topic {
         match self {
             Self::Output => "Dismiss the notice about the sound output",
             Self::Sounds => "Dismiss the notice about the sound files",
+            Self::Storage => "Dismiss the notice about the files the app keeps",
             Self::Action => "Dismiss the notice about the last action",
+            Self::Export => "Dismiss the notice about the export",
         }
     }
 }
@@ -149,6 +156,12 @@ impl Notices {
             self.followed.remove(&topic);
             self.take(topic);
         }
+    }
+
+    /// Has what is wrong with `topic` posted again by the next
+    /// [`follow`](Self::follow), even if it was dismissed: the user ran into it.
+    pub fn remind(&mut self, topic: Topic) {
+        self.followed.remove(&topic);
     }
 
     /// Takes the notice about `topic` off the screen: it was dismissed, or is no
@@ -245,6 +258,10 @@ mod tests {
         assert_eq!(notices.take(Topic::Output), lost());
         notices.follow(Topic::Output, lost(), now);
         assert_eq!(notices.about(Topic::Output), None);
+        // Until the user runs into it.
+        notices.remind(Topic::Output);
+        notices.follow(Topic::Output, lost(), now);
+        assert_eq!(notices.about(Topic::Output), lost().as_ref());
         // Something else is wrong, then nothing, then the same as at first.
         notices.follow(Topic::Output, Some(Notice::error("None")), now);
         assert!(notices.about(Topic::Output).is_some());

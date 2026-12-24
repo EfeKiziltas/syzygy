@@ -8,8 +8,10 @@ use syzygy_audio::{Arrangement, ArrangementError, Sound, SoundSet};
 use super::redraw::FRAME_INTERVAL;
 use super::{Alignment, DrumApp};
 use crate::audio_link::{Command, Layout, RETRY_INTERVAL, Snapshot};
+use crate::document::SavePoint;
 use syzygy::model::{Model, Position, SoundChoice};
 use syzygy::notice::{Notice, Topic};
+use syzygy::sound_library::Lost;
 
 /// Whether a change of the order of the tracks is still on its way to the audio thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +47,7 @@ pub(super) enum Sounds {
 impl Sounds {
     /// Has what is wrong told again, even if it is the same: the user just asked
     /// for these sounds.
-    pub(super) fn say_again(&mut self) {
+    fn say_again(&mut self) {
         if let Self::StandIn(problems) = self {
             problems.clear();
         }
@@ -82,6 +84,8 @@ impl DrumApp {
     /// [`ready_to_play`](Self::ready_to_play)).
     pub(super) fn toggle_play(&mut self) {
         let Some(playing) = self.audio.playing() else {
+            // Nothing can play. The notice says why, unless it was dismissed.
+            self.notices.remind(Topic::Output);
             return;
         };
         let command = if playing {
@@ -89,8 +93,7 @@ impl DrumApp {
         } else {
             self.alignment = Alignment::FromStart;
             if matches!(self.sounds, Sounds::StandIn(_)) {
-                self.audio.forget_arrangement();
-                self.sounds.say_again();
+                self.ask_for_sounds();
             }
             if !self.ready_to_play() {
                 self.audio.hold(Command::Play, self.host.now());
@@ -155,8 +158,14 @@ impl DrumApp {
                 if which == Which::HeardTracks && !self.model.is_audible(index) {
                     return SoundSet::from(Sound::from([]));
                 }
-                self.library
-                    .sound_for(row, sample_rate)
+                // A file is for what one hears now, even if the sound that
+                // was read from it before is still playing.
+                let failure = (which == Which::HeardTracks)
+                    .then(|| self.library.failure_of(row, sample_rate))
+                    .flatten()
+                    .map(str::to_owned);
+                failure
+                    .map_or_else(|| self.library.sound_for(row, sample_rate), Err)
                     .unwrap_or_else(|text| {
                         // Only a sound from a file can fail.
                         if let SoundChoice::Custom(path) = &row.sound
@@ -178,6 +187,28 @@ impl DrumApp {
         (arrangement, problems)
     }
 
+    /// Has the sounds given to the audio thread again, and what is wrong with them
+    /// told again, although the model may not have changed: the user asked for them.
+    pub(super) fn ask_for_sounds(&mut self) {
+        self.audio.forget_arrangement();
+        self.sounds.say_again();
+    }
+
+    /// Puts another pattern, opened or restored, in place of the model. There is
+    /// no Undo back to the one before.
+    pub(super) fn replace_pattern(&mut self, model: Model, save_point: SavePoint) {
+        self.set_save_point(save_point);
+        self.history.reset(&model);
+        self.model = model;
+        // A sound file of this pattern replaced since it was read is read again.
+        self.library.retain_used(&self.model.rows);
+        self.library.reread_changed(Lost::Drop);
+        // The audio thread is given the pattern whole, even one that equals what
+        // it has: its sound files may have changed.
+        self.audio.forget_everything();
+        self.sounds.say_again();
+    }
+
     /// Like [`resolve_arrangement`](Self::resolve_arrangement), and tells the
     /// user about any sound problem. Several problems are summed up, so that the
     /// notice stays short however many tracks there are.
@@ -186,7 +217,8 @@ impl DrumApp {
     /// refused it. The same wrong with the same files is no news then: the user
     /// was told, and may have dismissed it. Whoever asks for the sounds, by Play,
     /// by picking a file or by opening a pattern, is told again
-    /// ([`Sounds::say_again`]).
+    /// ([`ask_for_sounds`](Self::ask_for_sounds),
+    /// [`replace_pattern`](Self::replace_pattern)).
     pub(super) fn build_arrangement(&mut self, sample_rate: u32) -> Arrangement {
         let (arrangement, problems) = self.resolve_arrangement(sample_rate, Which::EveryTrack);
         let warning = match problems.as_slice() {

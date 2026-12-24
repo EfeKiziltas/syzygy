@@ -144,7 +144,7 @@ fn a_stop_that_is_tried_again_does_not_wait_for_a_file_dialog() -> Result<(), Bo
 
     // The next frame opens a file dialog, and what follows from it is
     // sent to the audio thread: Stop went before.
-    std::fs::remove_file(&sound)?;
+    replace_wav(&sound)?;
     host.borrow_mut().answers.push_back(exported);
     menu.send(MenuAction::ExportWav)?;
     harness.step();
@@ -504,5 +504,33 @@ fn cancelling_save_as_or_failing_to_save_keeps_the_edit() -> Result<(), Box<dyn 
     assert!(!app.save(&ctx));
     assert!(app.is_edited());
     assert!(app.save_point.path().is_none());
+    Ok(())
+}
+
+#[test]
+fn a_file_that_something_else_changed_is_not_overwritten_by_save() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("groove.json");
+    let ctx = egui::Context::default();
+    let mut app = quiet();
+    assert!(app.save_to(&path));
+    app.model.cycle_step(0, 0);
+    assert!(app.save(&ctx));
+
+    let other = std::fs::read_to_string(&path)?.replace("\"bpm\": ", "\"bpm\": 1");
+    std::fs::write(&path, &other)?;
+    app.model.cycle_step(0, 1);
+    assert!(!app.save(&ctx));
+    assert!(status_text(&app)?.starts_with("Did not save groove.json: it was changed outside"));
+    assert_eq!(std::fs::read_to_string(&path)?, other);
+    // Nor is one that cannot be read any more.
+    std::fs::write(&path, "nothing")?;
+    assert!(!app.save(&ctx));
+    // One that is gone has nothing to lose, and Save as is a choice.
+    std::fs::remove_file(&path)?;
+    assert!(app.save(&ctx));
+    std::fs::write(&path, &other)?;
+    assert!(app.save_to(&path));
+    assert_ne!(std::fs::read_to_string(&path)?, other);
     Ok(())
 }

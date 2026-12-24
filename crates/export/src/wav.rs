@@ -1,4 +1,5 @@
 use std::io::{Cursor, Seek, Write};
+use std::time::Duration;
 
 use hound::{SampleFormat, WavSpec, WavWriter};
 use num_traits::ToPrimitive;
@@ -61,6 +62,14 @@ fn tail_frames(arrangement: &Arrangement, sample_rate: u32) -> u64 {
         rate * u64::from(TAIL_SECONDS),
         rate * u64::from(MAX_TAIL_SECONDS),
     )
+}
+
+/// How long a WAV file goes on after its beats, for the last hits to ring out.
+#[must_use]
+pub fn ring_out(arrangement: &Arrangement, sample_rate: u32) -> Duration {
+    let nanoseconds = tail_frames(arrangement, sample_rate).saturating_mul(1_000_000_000);
+    let nanoseconds = nanoseconds.checked_div(u64::from(sample_rate));
+    Duration::from_nanos(nanoseconds.unwrap_or(0))
 }
 
 /// Renders the first `span` beats of an arrangement to a mono, 16-bit WAV file

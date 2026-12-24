@@ -145,28 +145,40 @@ impl DrumApp {
     fn close_after_export(&mut self, ctx: &egui::Context) {
         self.window = Window::ClosingAfterExport(Box::new(self.model.clone()));
         let text = "Closing when the export has finished…";
-        self.tell(Notice::info(text).until_replaced());
+        self.tell_about_export(Notice::info(text).until_replaced());
         ctx.request_repaint();
     }
 
     /// Acts on the answer to the offer to bring back the pattern of the last session.
     ///
-    /// Either way the copy is deleted. A restored pattern belongs to no file
-    /// and counts as edited, so closing the window asks about it.
+    /// A restored pattern belongs to no file and counts as edited, so closing the
+    /// window asks about it. The copy stays on the disk until the pattern is
+    /// somewhere else: it is the only one there is.
     pub(super) fn settle_offer(&mut self, offer: Offer) {
+        let recovered = self.recovered.take();
+        match recovered.filter(|_| offer == Offer::Restore) {
+            Some(model) => {
+                self.replace_pattern(model, SavePoint::Recovered);
+                self.tell(Notice::info("Restored the pattern that was not saved"));
+            }
+            None => self.remove_recovery_copy(),
+        }
+    }
+
+    /// Deletes the recovery copy: what is in it is not needed any more.
+    pub(super) fn remove_recovery_copy(&self) {
         if let Some(path) = &self.recovery_path {
             recovery::remove(path);
         }
-        let recovered = self.recovered.take();
-        if offer == Offer::Restore
-            && let Some(model) = recovered
-        {
-            self.history.reset(&model);
-            self.model = model;
-            self.save_point = SavePoint::Recovered;
-            self.audio.forget_everything();
-            self.tell(Notice::info("Restored the pattern that was not saved"));
+    }
+
+    /// From now on the pattern is safe at `save_point`. The recovery copy that it
+    /// was restored from, if it was, has done its duty.
+    pub(super) fn set_save_point(&mut self, save_point: SavePoint) {
+        if matches!(self.save_point, SavePoint::Recovered) {
+            self.remove_recovery_copy();
         }
+        self.save_point = save_point;
     }
 
     /// Acts on the answer to the question about unsaved changes.
@@ -247,6 +259,8 @@ fn offer_recovery(ctx: &egui::Context) -> Option<Offer> {
             ("Restore it", Offer::Restore),
             ("Discard it", Offer::Discard),
         ],
+        // Neither can be taken back, so no key stands for one of them.
+        None,
     )
 }
 
@@ -267,18 +281,22 @@ fn ask_about_unsaved(
             ("Discard changes", Answer::Discard),
             ("Cancel", Answer::Cancel),
         ],
+        Some(Answer::Cancel),
     )
 }
 
 /// Draws a question over the window, with a button for each of the `answers`,
-/// and returns the one that was clicked.
+/// and returns the one that was clicked. Escape gives the answer `escape`, if
+/// there is one.
 fn ask<T: Copy>(
     ctx: &egui::Context,
     heading: &str,
     lines: &[&str],
     answers: &[(&str, T)],
+    escape: Option<T>,
 ) -> Option<T> {
-    let mut answer = None;
+    let pressed = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    let mut answer = escape.filter(|_| pressed);
     egui::Modal::new(egui::Id::unique(heading)).show(ctx, |ui| {
         ui.heading(heading);
         for line in lines {

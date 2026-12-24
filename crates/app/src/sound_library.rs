@@ -129,6 +129,15 @@ impl Seen {
     }
 }
 
+/// What becomes of a loaded sound when its file can no longer be loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    /// It goes: the pattern is opened anew.
+    Drop,
+    /// It stays, for what is playing it: somebody else asked about the file.
+    Keep,
+}
+
 /// A sound read from a file.
 struct Loaded {
     /// What is known of the file it was read from.
@@ -187,6 +196,17 @@ impl SoundLibrary {
         }
     }
 
+    /// Why the file of a row could not be loaded when it was last looked at, even
+    /// if its sound from before is still there to play.
+    #[must_use]
+    pub fn failure_of(&self, row: &TrackRow, sample_rate: u32) -> Option<&str> {
+        let Voice::File(path) = row.voice() else {
+            return None;
+        };
+        let failure = self.failures.get(&(path, sample_rate));
+        failure.map(|(_, failure)| failure.as_str())
+    }
+
     /// The first sound of a row's instrument, for when the one it asks for
     /// cannot be had, or need not be looked at.
     pub fn stand_in(&mut self, row: &TrackRow, sample_rate: u32) -> SoundSet {
@@ -225,19 +245,19 @@ impl SoundLibrary {
             .map(|(_, sample_rate)| *sample_rate)
             .collect();
         if !rates.is_empty() {
-            self.reread_file(path, &look(path), rates);
+            self.reread_file(path, &look(path), rates, Lost::Drop);
         }
     }
 
     /// Reads again every loaded file that may have changed: one that no
     /// longer looks as it did when it was read, or whose look could not be
     /// trusted then (it was read within three seconds of its last change).
-    /// Returns whether any sound is, or may be, different now.
+    /// Returns whether any sound is, or may be, different now. `lost` says what
+    /// becomes of a sound whose file can no longer be loaded.
     ///
     /// A file whose sound turns out to be the same keeps the very buffer it
     /// had, so a sound that is ringing is not cut off: the audio thread lets
-    /// one finish only on the same buffer. A file that can no longer be
-    /// loaded becomes a failure.
+    /// one finish only on the same buffer.
     ///
     /// A failure that may no longer be true, by the same rule, is forgotten
     /// and counts as a difference: the next request tries the file again.
@@ -247,7 +267,7 @@ impl SoundLibrary {
     /// as it is on disk. A file that looks the same and can be trusted is not
     /// read. This is not done on every request: playing must not keep looking
     /// at the disk.
-    pub fn reread_changed(&mut self) -> bool {
+    pub fn reread_changed(&mut self, lost: Lost) -> bool {
         // The files to read again: how each looks now, and the rates it was loaded at.
         let mut stale: HashMap<PathBuf, (Look, Vec<u32>)> = HashMap::new();
         let mut looks: HashMap<&Path, Look> = HashMap::new();
@@ -266,7 +286,7 @@ impl SoundLibrary {
         let mut different = self.failures.len() != failures;
 
         for (path, (look, rates)) in stale {
-            different |= self.reread_file(&path, &look, rates);
+            different |= self.reread_file(&path, &look, rates, lost);
         }
         different
     }
@@ -274,8 +294,9 @@ impl SoundLibrary {
     /// Reads the file at `path`, which looks like `look`, once, and decodes
     /// it for each of the `rates` it was loaded at. Returns whether any of
     /// those sounds is different now. One that is the same keeps its buffer;
-    /// one that can no longer be loaded becomes a failure.
-    fn reread_file(&mut self, path: &Path, look: &Look, rates: Vec<u32>) -> bool {
+    /// one that can no longer be loaded becomes a failure, and `lost` says
+    /// whether its sound is kept beside it.
+    fn reread_file(&mut self, path: &Path, look: &Look, rates: Vec<u32>, lost: Lost) -> bool {
         self.reads += 1;
         let bytes = Self::read(path);
         let mut different = false;
@@ -295,8 +316,13 @@ impl SoundLibrary {
                     self.files.insert(key, Loaded { seen, sound });
                 }
                 Err(failure) => {
-                    different = true;
-                    self.failures.insert(key, (seen, failure));
+                    self.failures.insert(key.clone(), (seen, failure));
+                    match old.filter(|_| lost == Lost::Keep) {
+                        Some(old) => {
+                            self.files.insert(key, old);
+                        }
+                        None => different = true,
+                    }
                 }
             }
         }
@@ -634,7 +660,7 @@ mod tests {
             let old_low = library.sound_for(&row, 44_100)?;
             let old_high = library.sound_for(&row, 48_000)?;
             let unchanged = library.sound_for(&kept, 48_000)?;
-            assert!(!library.reread_changed());
+            assert!(!library.reread_changed(Lost::Drop));
             assert_eq!(library.reads(), 3);
             assert!(old_low.is_same(&library.sound_for(&row, 44_100)?));
 
@@ -647,13 +673,13 @@ mod tests {
             assert_eq!(library.reads(), 4);
 
             // One reading of the file serves both rates that are out of date.
-            assert!(library.reread_changed());
+            assert!(library.reread_changed(Lost::Drop));
             assert_eq!(library.reads(), 5);
             assert_ne!(old_low, library.sound_for(&row, 44_100)?);
             assert_ne!(old_high, library.sound_for(&row, 48_000)?);
             assert!(late.is_same(&library.sound_for(&row, 22_050)?));
             assert!(unchanged.is_same(&library.sound_for(&kept, 48_000)?));
-            assert!(!library.reread_changed());
+            assert!(!library.reread_changed(Lost::Drop));
             assert_eq!(library.reads(), 5);
         }
         Ok(())
@@ -672,7 +698,7 @@ mod tests {
 
         // Not a WAV file any more: both rates fail, from one reading.
         write_bad(&path, loaded + Duration::from_secs(60))?;
-        assert!(library.reread_changed());
+        assert!(library.reread_changed(Lost::Drop));
         assert_eq!(library.cached_files(), 0);
         let reads = library.reads();
         assert_eq!(reads, 3);
@@ -682,14 +708,14 @@ mod tests {
         }
         assert_eq!(library.reads(), reads);
         // There is nothing loaded to look at again.
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
 
         // Good again, then gone.
         write_wav(directory.path(), "hit.wav")?;
         set_changed(&path, loaded)?;
         library.sound_for(&row, 48_000)?;
         std::fs::remove_file(&path)?;
-        assert!(library.reread_changed());
+        assert!(library.reread_changed(Lost::Drop));
         let message = library.sound_for(&row, 48_000).err().ok_or("it loaded")?;
         assert!(message.starts_with("could not read hit.wav"), "{message}");
         Ok(())
@@ -705,7 +731,7 @@ mod tests {
         let row = row_with(SoundChoice::Custom(path.clone()))?;
         let mut library = SoundLibrary::new();
         let first = library.sound_for(&row, 48_000)?;
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
 
         // Another take of the same length, given the same time, is moved into place.
         let take = directory.path().join("take.wav");
@@ -713,17 +739,17 @@ mod tests {
         set_changed(&take, old)?;
         assert_eq!(look(&take).stamp, look(&path).stamp);
         std::fs::rename(&take, &path)?;
-        assert!(library.reread_changed());
+        assert!(library.reread_changed(Lost::Drop));
         assert_ne!(first, library.sound_for(&row, 48_000)?);
 
         // The same file written again, with its time set back: also noticed.
         let second = library.sound_for(&row, 48_000)?;
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         // Some systems note the time of a change only every few milliseconds.
         std::thread::sleep(Duration::from_millis(50));
         write_samples(&path, &[900, -900, 900, -900])?;
         set_changed(&path, old)?;
-        assert!(library.reread_changed());
+        assert!(library.reread_changed(Lost::Drop));
         assert_ne!(second, library.sound_for(&row, 48_000)?);
         Ok(())
     }
@@ -740,18 +766,18 @@ mod tests {
         // It is the same, so nothing changed and the very same buffer stays.
         let fresh = library.sound_for(&row, 48_000)?;
         assert_eq!(library.reads(), 1);
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         assert_eq!(library.reads(), 2);
         assert!(fresh.is_same(&library.sound_for(&row, 48_000)?));
         // As long as it was read that soon after it was written.
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         assert_eq!(library.reads(), 3);
 
         // Read once it has been left alone for long enough: trusted from then on.
         set_changed(&path, SystemTime::now() - UNSETTLED)?;
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         assert_eq!(library.reads(), 4);
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         assert_eq!(library.reads(), 4);
         assert!(fresh.is_same(&library.sound_for(&row, 48_000)?));
         Ok(())
@@ -819,11 +845,33 @@ mod tests {
         assert_eq!(library.reads(), 1);
 
         // A check of the files does not trust it, and has it tried again.
-        assert!(library.reread_changed());
+        assert!(library.reread_changed(Lost::Drop));
         for _ in 0..3 {
             assert!(library.sound_for(&row, 48_000).is_err());
         }
         assert_eq!(library.reads(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_sound_whose_file_is_gone_can_be_kept_with_the_reason() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = write_wav(directory.path(), "hit.wav")?;
+        let row = row_with(SoundChoice::Custom(path.clone()))?;
+        let mut library = SoundLibrary::new();
+        let before = library.sound_for(&row, 48_000)?;
+        assert_eq!(library.failure_of(&row, 48_000), None);
+        std::fs::remove_file(&path)?;
+        // Nothing that is heard is different, but the file is not there.
+        assert!(!library.reread_changed(Lost::Keep));
+        assert_eq!(library.sound_for(&row, 48_000)?, before);
+        let failure = library.failure_of(&row, 48_000).ok_or("no reason")?;
+        assert!(failure.contains("hit.wav"), "{failure}");
+        let kit = row_with(SoundChoice::Builtin(0))?;
+        assert_eq!(library.failure_of(&kit, 48_000), None);
+        // For a pattern that is opened anew it is gone.
+        assert!(library.reread_changed(Lost::Drop));
+        assert!(library.sound_for(&row, 48_000).is_err());
         Ok(())
     }
 
@@ -835,15 +883,15 @@ mod tests {
         let mut library = SoundLibrary::new();
         assert!(library.sound_for(&row, 44_100).is_err());
         // Still missing: nothing is new, and nothing is read.
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         assert!(library.sound_for(&row, 44_100).is_err());
         assert_eq!(library.reads(), 1);
 
         write_wav(directory.path(), "hit.wav")?;
-        assert!(library.reread_changed());
+        assert!(library.reread_changed(Lost::Drop));
         assert!(library.sound_for(&row, 44_100).is_ok());
         // It is read again, being so new, and is the same: nothing more to tell.
-        assert!(!library.reread_changed());
+        assert!(!library.reread_changed(Lost::Drop));
         Ok(())
     }
 

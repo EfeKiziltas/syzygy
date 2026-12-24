@@ -35,6 +35,7 @@ pub(super) fn channel_strip(
         ui.add(
             egui::Slider::new(&mut strip.volume, StripChoice::VOLUME_RANGE)
                 .suffix("%")
+                .update_while_editing(false)
                 .trailing_fill(true)
                 .handle_shape(egui::style::HandleShape::Circle),
         )
@@ -51,6 +52,7 @@ pub(super) fn channel_strip(
             ui.add(
                 egui::Slider::new(value, EqChoice::RANGE)
                     .suffix(" dB")
+                    .update_while_editing(false)
                     .integer()
                     .handle_shape(egui::style::HandleShape::Circle),
             )

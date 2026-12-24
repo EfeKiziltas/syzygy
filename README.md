@@ -135,8 +135,8 @@ to reach the lower tracks and the overview.
   field).
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
   Export MIDI (⌘E), Export WAV (⇧⌘E), Export Overview and Quit (⌘Q); Edit has
-  Undo (⌘Z), Redo (⇧⌘Z) and New Instrument; Window and Help are the usual ones, and Help links
-  to the project page. The buttons under the transport do the same. While the
+  Undo (⌘Z), Redo (⇧⌘Z) and New Instrument; Playback has Play / Stop; Window
+  and Help are the usual ones, and Help links to the project page. The buttons under the transport do the same. While the
   app asks about unsaved changes or offers to restore a pattern, only Quit and
   the project page link work.
 - **Undo and redo**: the Undo and Redo buttons, the Edit menu and ⌘Z / ⇧⌘Z
@@ -170,7 +170,7 @@ to reach the lower tracks and the overview.
   that you make yourself.
 - **Making an instrument**: choose "Make an instrument…" below the kit in a track's
   instrument list, or New Instrument in the Edit menu. It starts out like the
-  instrument the track had. Give it a name and a colour, and move the sliders
+  sound the track had. Give it a name and a colour, and move the sliders
   while it plays: you hear a change when you let go of the slider, or a moment
   after the last key press. "Start from"
   goes to a kick, snare, tom, hi-hat, ride, ride bell or cowbell. "MIDI note" is
@@ -191,7 +191,8 @@ to reach the lower tracks and the overview.
 - **Sound**: every instrument has several built-in sounds, modelled on an
   acoustic kit. A ghost stroke, a stroke and an accent each have a sound of
   their own: a harder hit is brighter as well as louder. "Load WAV…" uses a
-  file of your own (up to 10 seconds), which only gets louder. A file that could not be loaded
+  file of your own (up to 10 seconds, uncompressed, with 8, 16, 24 or 32 bits),
+  which only gets louder. A file that could not be loaded
   is not read again until it changes on disk or you pick it again. Pressing Play
   looks for it again too, so a file you put back is heard without picking it.
   A file that was loaded stays in memory. Opening a pattern and exporting a
@@ -240,7 +241,8 @@ to reach the lower tracks and the overview.
   name the first time. The file dialogs start in the folder of the open
   pattern and propose its name for new files. The window title shows the file name and "(edited)"
   for work that still needs saving. Opening another pattern asks before
-  replacing unsaved work. Quit asks about new edits. With unfinished
+  replacing unsaved work. Quit asks about new edits. If something else changed the
+  file since, Save leaves it alone and says so; Save as can still replace it. With unfinished
   notation, Save writes the last playable cell on that track and keeps the
   editor open so you can finish typing.
 - **Picking up where you left off**. The first launch shows the example
@@ -255,7 +257,7 @@ to reach the lower tracks and the overview.
     needs a filename. You can listen and quit again without another question.
     Changing even unfinished notation makes Quit ask again. Discard when
     opening another pattern still lets you switch to that pattern.
-  - **Cancel** keeps the window open.
+  - **Cancel**, or Escape, keeps the window open.
 
   On macOS the local copy lives in
   `~/Library/Application Support/Syzygy/last-session.json`. If a pattern or
@@ -269,6 +271,7 @@ to reach the lower tracks and the overview.
   playable changes and offers to restore them at the next launch. If you
   were editing a named pattern and decline recovery, you return to that
   file. Restoring opens the edits as Untitled and Quit asks before closing.
+  The copy stays until the restored pattern is saved, or another one is opened.
   A copy that this version cannot read, such as one from a newer version, is
   moved to `recovery-kept.json` next to it (or `recovery-kept-2.json` and so on,
   so that none is replaced) and is not offered by itself.
@@ -293,6 +296,8 @@ to reach the lower tracks and the overview.
   during an export waits for it to finish first. If the system ends the app
   (Quit in the Dock menu, logging out), the temporary file can be left behind.
   With every track muted or not soloed, neither export writes a file.
+  A WAV file goes on after the last beat for as long as the longest sound rings
+  out, and the notice says how long that is: cut it off there to make a loop.
   A WAV export stops when the sound file of a track that is heard cannot be
   loaded; muted and not soloed tracks need none.
 - **Notices**: what the app has to say appears below the master controls. A
@@ -386,8 +391,8 @@ they need a real audio device, window, file dialog or menu bar.
 [CONTRIBUTING.md](CONTRIBUTING.md) shows how to make a sound or an instrument by
 ear with sliders, and how to add it to the app.
 
-Twenty tests are ignored by default because they need real hardware. Two use
-the real audio output and eighteen render the screenshots in
+Some tests are ignored by default because they need real hardware: two use
+the real audio output, and the others render the screenshots in
 `crates/app/tests/snapshots`:
 
 ```bash

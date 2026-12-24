@@ -25,7 +25,7 @@ pub enum SavePoint {
     },
     /// The exact draft already in last-session.json, including unfinished text.
     Resumed(Model),
-    /// Restoring removed the recovery copy. This draft is nowhere on disk.
+    /// Restored from the recovery copy, which stays until this is somewhere else.
     Recovered,
 }
 

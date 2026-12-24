@@ -52,7 +52,7 @@ struct Draft {
     keyed: Option<Keyed>,
 }
 
-/// A change of a knob by a key: an arrow, or a digit of a typed number.
+/// A change of a knob by a key.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Keyed {
     /// When it was, on egui's clock.
@@ -275,6 +275,7 @@ fn knob_slider(ui: &mut egui::Ui, scope: &str, knob: Knob<'_>) -> bool {
         let mut turned = shown;
         let slider = Slider::new(&mut turned, knob.range)
             .max_decimals(decimals)
+            .update_while_editing(false)
             .trailing_fill(true)
             .handle_shape(egui::style::HandleShape::Circle);
         let slider = match knob.unit {

@@ -55,8 +55,6 @@ pub(super) enum RowEdit {
     SetNotation(String),
     /// A new own tempo, or `None` to follow the master tempo again.
     SetOwnBpm(Option<Tempo>),
-    /// Give the track an instrument of its own to change.
-    MakeInstrument,
     /// The instrument that somebody made is like this now.
     EditInstrument(MadeInstrument),
     /// A different sound was chosen from the list.
@@ -65,6 +63,13 @@ pub(super) enum RowEdit {
     Remove,
     /// The row was moved, by its handle, to this place in the list.
     MoveTo(usize),
+}
+
+impl RowEdit {
+    /// Whether other tracks have another place afterwards.
+    fn moves_tracks(&self) -> bool {
+        matches!(self, Self::Remove | Self::MoveTo(_))
+    }
 }
 
 /// What a row asks for after one frame.
@@ -76,17 +81,20 @@ struct RowOutput {
     /// How far the middle of the card is below the pointer where the handle
     /// was grabbed; zero when it is not held.
     grab: f32,
-    /// A change for the model, if the user made one.
-    edit: Option<RowEdit>,
+    /// The changes for the model, in the order they were made.
+    edits: Vec<RowEdit>,
     /// What this row asks the app for, if anything.
     request: Option<Request>,
 }
 
-/// What the user asked for that the app has to do, since it is about files.
+/// What the user asked for that the app has to do: it is about files, or there is
+/// something to tell the user about it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     /// Load a WAV file for the track in this place.
     LoadSound(usize),
+    /// Give the track in this place an instrument of its own to change.
+    MakeInstrument(usize),
     /// Keep this instrument with the user's own.
     Keep(Arc<MadeInstrument>),
     /// Keep the instrument of the track with this index under this new name.
@@ -99,7 +107,7 @@ pub enum Request {
 ///
 /// `position` is the playback position in beats while playing, `None` otherwise.
 /// `shelf` has the instruments that can be chosen besides the kit. Returns what
-/// the app has to do, if the user asked for something that is about files.
+/// the app has to do, if the user asked for such a thing.
 pub fn track_list(
     ui: &mut egui::Ui,
     model: &mut Model,
@@ -113,7 +121,7 @@ pub fn track_list(
             ScrollArea::vertical()
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = theme::GRID;
-                    let mut pending = None;
+                    let mut edits = Vec::new();
                     let mut request = None;
                     let choices = Choices {
                         pattern: model.made_instruments(),
@@ -133,7 +141,7 @@ pub fn track_list(
                         cards.push(output.card);
                         grips.push(output.grip);
                         grabs.push(output.grab);
-                        pending = output.edit.map(|edit| (index, edit)).or(pending);
+                        edits.extend(output.edits.into_iter().map(|edit| (index, edit)));
                     }
                     let drag = drag_of(ui.ctx(), &grips, &cards, &grabs);
                     if let Some(drag) = drag.filter(|drag| !drag.dropped) {
@@ -142,13 +150,14 @@ pub fn track_list(
                             paint_drop_line(ui, y);
                         }
                     }
-                    // At most one change is made to the model in a frame.
-                    pending = drag
-                        .filter(|drag| drag.dropped)
-                        .map(|drag| (drag.from, RowEdit::MoveTo(drag.to)))
-                        .or(pending);
-                    if let Some((index, edit)) = pending {
-                        apply(model, shelf, index, edit);
+                    let dropped = drag.filter(|drag| drag.dropped);
+                    edits.extend(dropped.map(|drag| (drag.from, RowEdit::MoveTo(drag.to))));
+                    // There can be several: a click on one control ends the typing
+                    // in another. One that moves the places of the tracks comes
+                    // last, as the others go by the places on screen.
+                    edits.sort_by_key(|(_, edit)| edit.moves_tracks());
+                    for (index, edit) in edits {
+                        apply(model, index, edit);
                     }
                     let has_room = model.rows.len() < MAX_TRACKS;
                     let add = ui
@@ -174,9 +183,8 @@ pub fn track_list(
 }
 
 /// Hands a row edit to the model.
-fn apply(model: &mut Model, shelf: &Shelf, row: usize, edit: RowEdit) {
+fn apply(model: &mut Model, row: usize, edit: RowEdit) {
     match edit {
-        RowEdit::MakeInstrument => model.make_instrument(row, &|name| shelf.has(name)),
         RowEdit::EditInstrument(made) => model.edit_instrument(row, made),
         RowEdit::CycleStep(step) => model.cycle_step(row, step),
         RowEdit::ClearStep(step) => model.clear_step(row, step),
@@ -203,7 +211,7 @@ fn row_ui(
     master_bpm: Tempo,
     playhead: Option<usize>,
 ) -> RowOutput {
-    let mut edit = None;
+    let mut edits = Vec::new();
     let mut request = None;
     let mut grip = Grip::Resting;
     let mut reveal = false;
@@ -231,7 +239,7 @@ fn row_ui(
                     )
                     .inner;
                 grip = controls.grip;
-                edit = controls.edit;
+                edits = controls.edits;
                 request = controls.request;
                 let tools = Rect::from_min_size(
                     Pos2::new(line.right() - ROW_TOOLS_WIDTH, line.top()),
@@ -244,7 +252,7 @@ fn row_ui(
                     .scope_builder(builder, |ui| row_tools(ui, index, row, accent))
                     .inner;
                 if removed {
-                    edit = Some(RowEdit::Remove);
+                    edits.push(RowEdit::Remove);
                 }
             });
             if Section::Equalizer.is_open(ui.ctx(), row.id) {
@@ -264,9 +272,7 @@ fn row_ui(
                 && Section::Instrument.is_open(ui.ctx(), row.id)
             {
                 let output = maker_section(ui, index, row, made, choices);
-                if let Some(made) = output.edit {
-                    edit = Some(RowEdit::EditInstrument(made));
-                }
+                edits.extend(output.edit.map(RowEdit::EditInstrument));
                 if output.request.is_some() {
                     request = output.request;
                 }
@@ -275,9 +281,7 @@ fn row_ui(
             if let Some(error) = &row.notation_error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            if let Some(step_edit) = step_grid(ui, index, row, master_bpm, playhead) {
-                edit = Some(step_edit);
-            }
+            edits.extend(step_grid(ui, index, row, master_bpm, playhead));
         });
     });
     if reveal {
@@ -292,7 +296,7 @@ fn row_ui(
         card,
         grip,
         grab: grab_of(ui, row.id, grip, card),
-        edit,
+        edits,
         request,
     }
 }
@@ -301,14 +305,14 @@ fn row_ui(
 struct RowControls {
     /// What is being done with the row's handle.
     grip: Grip,
-    /// A change for the model, if the user made one.
-    edit: Option<RowEdit>,
+    /// The changes for the model, in the order they were made.
+    edits: Vec<RowEdit>,
     /// What this row asks the app for, if anything.
     request: Option<Request>,
 }
 
 /// The controls of a row from its handle to its notation field, in the order
-/// they are drawn. If more than one is used in a frame the last one counts.
+/// they are drawn.
 fn row_controls(
     ui: &mut egui::Ui,
     theme: Theme,
@@ -320,28 +324,23 @@ fn row_controls(
     let handle = grip_handle(ui, theme, index, count, row.id);
     let mut controls = RowControls {
         grip: handle.grip,
-        edit: handle.key_move.map(RowEdit::MoveTo),
+        edits: handle.key_move.map(RowEdit::MoveTo).into_iter().collect(),
         request: None,
     };
     instrument_dot(ui, theme, &row.instrument);
     if instrument_picker(ui, index, row, choices) {
-        controls.edit = Some(RowEdit::MakeInstrument);
+        controls.request = Some(Request::MakeInstrument(index));
     }
     match sound_picker(ui, index, row) {
-        Some(SoundPick::Choose(sound)) => controls.edit = Some(RowEdit::SetSound(sound)),
+        Some(SoundPick::Choose(sound)) => controls.edits.push(RowEdit::SetSound(sound)),
         Some(SoundPick::LoadFile) => controls.request = Some(Request::LoadSound(index)),
         None => {}
     }
     step_picker(ui, index, row);
-    if let Some(tempo_edit) = own_tempo_controls(ui, index, row.own_bpm, master_bpm) {
-        controls.edit = Some(tempo_edit);
-    }
-    if let Some(length) = length_buttons(ui, index, row.cell.len().get()) {
-        controls.edit = Some(RowEdit::SetLength(length));
-    }
-    if let Some(text) = notation_field(ui, index, row) {
-        controls.edit = Some(RowEdit::SetNotation(text));
-    }
+    let edits = &mut controls.edits;
+    edits.extend(own_tempo_controls(ui, index, row.own_bpm, master_bpm));
+    edits.extend(length_buttons(ui, index, row.cell.len().get()).map(RowEdit::SetLength));
+    edits.extend(notation_field(ui, index, row).map(RowEdit::SetNotation));
     controls
 }
 

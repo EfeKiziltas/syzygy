@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy_audio::{Cymbal, Design};
-use syzygy_engine::{Beats, Instrument, Tempo};
+use syzygy_engine::{Instrument, Tempo};
 use syzygy_export::{ExportError, HEADER_HEIGHT, write_overview_svg};
 
 use super::exports::{EXPORT_SAMPLE_RATE, OVERVIEW_FILE_WIDTH, export_file};
@@ -50,7 +50,10 @@ fn exporting_wav_writes_a_wav_file() -> Result<(), Box<dyn Error>> {
     let (mut app, host) = quiet_with_host();
     export(&mut app, &host, MenuAction::ExportWav, &path);
     assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
-    assert_eq!(status_text(&app)?, "Exported 15 beats to groove.wav");
+    assert_eq!(
+        status_text(&app)?,
+        "Exported 15 beats, plus 2.2 s to ring out, to groove.wav"
+    );
     Ok(())
 }
 
@@ -670,6 +673,8 @@ fn a_refused_export_says_why_even_when_playback_changes_too() -> Result<(), Box<
 
     std::fs::remove_file(&sound)?;
     export(&mut app, &host, MenuAction::ExportWav, &exported);
+    // The user asks for the sound that is gone, which playback has to tell then.
+    app.set_custom_sound(0, sound);
     // What the end of the frame does.
     app.send_changes();
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
@@ -776,7 +781,10 @@ fn exporting_wav_with_a_custom_sound_works() -> Result<(), Box<dyn Error>> {
     app.set_custom_sound(0, sound);
     export(&mut app, &host, MenuAction::ExportWav, &path);
     assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
-    assert_eq!(status_text(&app)?, "Exported 15 beats to groove.wav");
+    assert_eq!(
+        status_text(&app)?,
+        "Exported 15 beats, plus 1.0 s to ring out, to groove.wav"
+    );
     Ok(())
 }
 
@@ -814,7 +822,7 @@ fn exporting_wav_with_every_track_muted_is_refused() -> Result<(), Box<dyn Error
 fn a_pattern_the_exporter_refuses_shows_the_reason() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("never.mid");
-    let result = export_file(&path, Some(Beats::from_integer(1)), |_| {
+    let result = export_file(&path, Some("1 beat".to_owned()), |_| {
         Err(ExportError::TooLong)
     });
     assert!(!path.exists());
@@ -879,7 +887,7 @@ fn an_export_runs_in_the_background_and_reports_when_it_is_done() -> Result<(), 
     // The other thread finishes; the next frame shows the result.
     fake::run_jobs(&host);
     harness.run();
-    harness.get_by_label("Exported 15 beats to beat.wav");
+    harness.get_by_label("Exported 15 beats, plus 2.2 s to ring out, to beat.wav");
     assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
     assert!(
         !harness
@@ -917,14 +925,14 @@ fn write_data(out: &mut BufWriter<File>) -> Result<(), ExportError> {
 fn an_export_job_says_what_it_wrote_or_why_it_could_not() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("beat.bin");
-    let span = Some(Beats::new(7, 2));
+    let length = || Some("3½ beats".to_owned());
     assert_eq!(
-        export_file(&path, span, write_data),
+        export_file(&path, length(), write_data),
         Ok("Exported 3½ beats to beat.bin".to_owned())
     );
     assert_eq!(std::fs::read(&path)?, b"data");
     // An export that fails half way leaves the old file untouched, and no other file.
-    let result = export_file(&path, span, |out| {
+    let result = export_file(&path, length(), |out| {
         out.write_all(b"half").map_err(ExportError::Svg)?;
         Err(ExportError::TooLong)
     });
@@ -936,7 +944,7 @@ fn an_export_job_says_what_it_wrote_or_why_it_could_not() -> Result<(), Box<dyn 
     assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
     // A folder that is not there.
     let missing = directory.path().join("no").join("beat.bin");
-    let result = export_file(&missing, span, write_data);
+    let result = export_file(&missing, length(), write_data);
     assert!(
         matches!(&result, Err(text) if text.starts_with("Could not export beat.bin: ")),
         "{result:?}"

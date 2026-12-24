@@ -87,8 +87,7 @@ impl DrumApp {
         self.model.set_sound(row, SoundChoice::Custom(path));
         // The same file picked again leaves the model as it was, although
         // what is in the file may have changed.
-        self.audio.forget_arrangement();
-        self.sounds.say_again();
+        self.ask_for_sounds();
     }
 
     /// Replaces the model with the pattern in the file at `path` and tells the user.
@@ -97,16 +96,8 @@ impl DrumApp {
     pub(super) fn open_from(&mut self, path: &Path) {
         match storage::load(path) {
             Ok(model) => {
-                self.save_point = SavePoint::in_file(path.to_owned(), &model);
-                self.history.reset(&model);
-                self.model = model;
-                // A sound file of this pattern replaced since it was read is read again.
-                self.library.retain_used(&self.model.rows);
-                self.library.reread_changed();
-                // The audio thread is given an opened pattern whole, even one
-                // that equals what it has: its sound files may have changed.
-                self.audio.forget_everything();
-                self.sounds.say_again();
+                let save_point = SavePoint::in_file(path.to_owned(), &model);
+                self.replace_pattern(model, save_point);
                 self.tell(Notice::info(format!("Opened {}", display_name(path))));
             }
             Err(error) => {
@@ -120,11 +111,22 @@ impl DrumApp {
 
     /// Saves to the current file, or asks where to when there is none.
     /// Returns whether the pattern was saved.
+    ///
+    /// A file that something else has changed since is left alone, and the user is
+    /// told: Save would undo that change without a word.
     pub(super) fn save(&mut self, ctx: &egui::Context) -> bool {
-        match self.save_point.path().map(Path::to_owned) {
-            Some(path) => self.save_to(&path),
-            None => self.save_as(ctx),
+        let SavePoint::File { path, holds } = &self.save_point else {
+            return self.save_as(ctx);
+        };
+        let path = path.clone();
+        if storage::holds_something_else(&path, holds) {
+            let name = display_name(&path);
+            self.tell(Notice::error(format!(
+                "Did not save {name}: it was changed outside this window. Use Save as… to keep this pattern, or open {name} again to have the other one"
+            )));
+            return false;
         }
+        self.save_to(&path)
     }
 
     /// Asks where to save and saves there. Returns whether the pattern was saved.
@@ -139,7 +141,7 @@ impl DrumApp {
         let result = storage::save(path, &self.model);
         let saved = result.is_ok();
         if saved {
-            self.save_point = SavePoint::in_file(path.to_owned(), &self.model);
+            self.set_save_point(SavePoint::in_file(path.to_owned(), &self.model));
         }
         self.tell(match result {
             Ok(()) => saved_notice(path, &self.model.invalid_notation_rows()),

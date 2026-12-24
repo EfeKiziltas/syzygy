@@ -15,7 +15,6 @@ use closing::{Confirmation, Then, Window};
 use eframe::egui;
 use exports::ExportResult;
 use playback::{OrderChange, Sounds};
-use redraw::Activity;
 
 use crate::audio_link::{AudioLink, Command, Layout};
 use crate::document::SavePoint;
@@ -23,10 +22,11 @@ use crate::host::Host;
 use crate::menu::{MenuAction, WEBSITE};
 use crate::ui::{self, Request, Section, TopBarInfo};
 use crate::{recovery, storage};
+use syzygy::files::display_name;
 use syzygy::history::{Field, Gesture, History};
 use syzygy::instrument::shelf::{self, Shelf};
 use syzygy::model::{
-    Model, OverviewCache, latency_text, realignment_after_play_text, realignment_text,
+    Model, OverviewCache, SoundChoice, latency_text, realignment_after_play_text, realignment_text,
 };
 use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::sound_library::SoundLibrary;
@@ -156,8 +156,10 @@ impl DrumApp {
         .collect::<Vec<_>>()
         .join(" ");
         if !warnings.is_empty() {
-            // They are about what was kept, so they stay until they were seen.
-            app.tell(Notice::error(warnings));
+            // In a place of its own, so that the first thing the user does, such
+            // as answering the recovery offer, does not hide it.
+            let (now, notice) = (app.host.now(), Notice::error(warnings));
+            app.notices.post(Topic::Storage, notice, now);
         }
         app
     }
@@ -192,9 +194,15 @@ impl DrumApp {
             .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
         self.collect_export();
         self.retry(Command::Stop, now);
-        self.handle_close_request(&ctx);
         // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
         let mut requests = self.early_requests(&ctx);
+        leave_field_on_press(&ctx);
+        // What was typed or turned just now counts first: it belongs in the file
+        // that is about to be saved, and in the question about unsaved changes.
+        let closing = ctx.input(|input| input.viewport().close_requested());
+        let field = (closing || !requests.is_empty())
+            .then(|| finish_typing(&ctx))
+            .flatten();
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ctx.content_rect());
         let before = Layout::of(&self.model);
         self.overview
@@ -203,7 +211,6 @@ impl DrumApp {
         let playing = self.audio.playing() == Some(true);
         let position = self.heard_position();
         let latency = latency_text(self.audio.latency());
-        let buffer = self.audio.buffer_duration();
 
         let space_pressed = ui.input(space_was_pressed)
             && !ctx.egui_wants_keyboard_input()
@@ -238,8 +245,6 @@ impl DrumApp {
 
         if let Some(topic) = top_bar.dismissed {
             self.notices.take(topic);
-            // It was drawn before it was dismissed.
-            ctx.request_repaint();
         }
 
         // The buttons, the keys and the menu bar all end up in `perform`.
@@ -259,7 +264,13 @@ impl DrumApp {
         if let Some(request) = request {
             self.answer_request(request);
         }
+        self.handle_close_request(&ctx);
         self.show_questions(&ctx);
+        if self.confirm.is_none()
+            && let Some(field) = field
+        {
+            ctx.memory_mut(|memory| memory.request_focus(field));
+        }
         self.note_changes(&before, playing, &ctx);
         self.history
             .observe(&self.model, gesture_of(&ctx), self.host.now());
@@ -274,16 +285,7 @@ impl DrumApp {
         self.close_if_waiting(&ctx);
         self.update_title(&ctx);
 
-        let activity = Activity {
-            playing,
-            settling: false,
-            searching: self.audio.searching(),
-            retrying: self.audio.retry_wait(now),
-            position,
-            buffer,
-            look_again: None,
-        };
-        self.schedule_repaint(&ctx, now, activity);
+        self.schedule_repaint(&ctx, now, playing, position);
     }
 
     /// How the pattern of `layout` lines up again, in words, for the top bar.
@@ -399,8 +401,7 @@ impl DrumApp {
             ));
             return;
         };
-        self.model
-            .make_instrument(row, &|name| self.shelf.has(name));
+        self.make_instrument(row);
         // It is there: it was just added. (Not an `if let`: its else would be a
         // line that no test can reach.)
         let added = self.model.rows.get(row).into_iter();
@@ -408,10 +409,28 @@ impl DrumApp {
         ctx.request_repaint();
     }
 
-    /// Does what the user asked for in the track list and what is about files.
+    /// Gives a track an instrument of its own to change. A WAV file that it
+    /// played is no longer heard then, which is told.
+    fn make_instrument(&mut self, row: usize) {
+        let file = self.model.rows.get(row).and_then(|row| match &row.sound {
+            SoundChoice::Custom(path) => Some(display_name(path)),
+            SoundChoice::Builtin(_) => None,
+        });
+        self.model
+            .make_instrument(row, &|name| self.shelf.has(name));
+        if let Some(file) = file {
+            let track = row + 1;
+            self.tell(Notice::info(format!(
+                "Track {track} plays its new instrument instead of {file}; Undo brings the file back"
+            )));
+        }
+    }
+
+    /// Does what the user asked for in the track list and that the list cannot do.
     fn answer_request(&mut self, request: Request) {
         let (result, done) = match request {
             Request::LoadSound(row) => return self.run_sound_dialog(row),
+            Request::MakeInstrument(row) => return self.make_instrument(row),
             Request::Keep(made) => {
                 let done = format!("{} is in my instruments", made.name);
                 (self.shelf.keep(made), done)
@@ -454,12 +473,14 @@ impl DrumApp {
         self.notices.post(Topic::Action, notice.into(), now);
     }
 
-    /// What the user was told last about what they asked for, or else about the
-    /// sound files.
+    /// What the user was told last about what they asked for, or else about an
+    /// export, the files of the app or the sound files.
     #[cfg(test)]
     fn shown(&self) -> Option<&Notice> {
-        let action = self.notices.about(Topic::Action);
-        action.or_else(|| self.notices.about(Topic::Sounds))
+        let topics = [Topic::Action, Topic::Export, Topic::Storage, Topic::Sounds];
+        topics
+            .into_iter()
+            .find_map(|topic| self.notices.about(topic))
     }
 }
 
@@ -476,6 +497,35 @@ fn space_was_pressed(input: &egui::InputState) -> bool {
             }
         )
     })
+}
+
+/// Takes the keyboard from a text field when the pointer is pressed outside it.
+/// egui does so for a click, but not when a slider is dragged: the keys would go
+/// on writing in the field.
+fn leave_field_on_press(ctx: &egui::Context) {
+    let pressed = ctx.input(|input| {
+        let pressed = input.pointer.any_pressed();
+        input.pointer.interact_pos().filter(|_| pressed)
+    });
+    let field = ctx
+        .memory(egui::Memory::focused)
+        .filter(|_| ctx.text_edit_focused());
+    if let Some((field, at)) = field.zip(pressed)
+        && !ctx
+            .read_response(field)
+            .is_some_and(|field| field.rect.contains(at))
+    {
+        ctx.memory_mut(|memory| memory.surrender_focus(field));
+    }
+}
+
+/// Takes the keyboard from the control that has it, so that a number that is
+/// still being typed, or a knob that the keys are moving, counts in this frame.
+/// Returns that control, to give the keyboard back afterwards.
+fn finish_typing(ctx: &egui::Context) -> Option<egui::Id> {
+    let focused = ctx.memory(egui::Memory::focused)?;
+    ctx.memory_mut(|memory| memory.surrender_focus(focused));
+    Some(focused)
 }
 
 /// What the user is doing that decides how changes to the pattern are grouped into undo steps.
@@ -567,7 +617,11 @@ impl eframe::App for DrumApp {
         }
         if !unanswered && changed {
             // Discard leaves the original file alone and detaches the draft.
-            let _ = storage::session::write(path, &self.model, None);
+            // It is what a restored pattern is in from now on.
+            let kept = storage::session::write(path, &self.model, None).is_ok();
+            if kept && matches!(self.save_point, SavePoint::Recovered) {
+                self.remove_recovery_copy();
+            }
         } else if let SavePoint::File { path: file, holds } = &self.save_point {
             // Even if recovery is declined, return to this file. Only its
             // saved contents may be used as a fallback if it goes missing.
@@ -590,6 +644,9 @@ mod export_tests;
 
 #[cfg(test)]
 mod hardware_tests;
+
+#[cfg(test)]
+mod input_tests;
 
 #[cfg(test)]
 mod maker_tests;

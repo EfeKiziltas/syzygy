@@ -39,28 +39,28 @@ pub(super) struct Activity {
 impl DrumApp {
     /// Asks egui to draw the window again when it can look different, if ever:
     /// for playback and the sound output, and when a notice goes away by itself.
+    /// `playing` and `position` are what this frame was drawn from.
     pub(super) fn schedule_repaint(
         &mut self,
         ctx: &egui::Context,
         now: Instant,
-        activity: Activity,
+        playing: bool,
+        position: Option<Position>,
     ) {
-        let settling = self.settle_until.is_some_and(|until| now < until);
-        if !settling {
-            self.settle_until = None;
-        }
-        let looking = self.look_again.filter(|at| now < *at);
-        if looking.is_none() {
-            self.look_again = None;
-        }
-        if let Some(wait) = self.repaint_wait(Activity {
-            settling,
-            look_again: looking.map(|at| at.saturating_duration_since(now)),
-            ..activity
-        }) {
-            ctx.request_repaint_after(wait);
-        }
-        if let Some(wait) = self.notices.next_end(now) {
+        // What is over is forgotten.
+        self.settle_until = self.settle_until.filter(|until| now < *until);
+        self.look_again = self.look_again.filter(|at| now < *at);
+        let activity = Activity {
+            playing,
+            settling: self.settle_until.is_some(),
+            searching: self.audio.searching(),
+            retrying: self.audio.retry_wait(now),
+            position,
+            buffer: self.audio.buffer_duration(),
+            look_again: self.look_again.map(|at| at.saturating_duration_since(now)),
+        };
+        let waits = [self.repaint_wait(activity), self.notices.next_end(now)];
+        for wait in waits.into_iter().flatten() {
             ctx.request_repaint_after(wait);
         }
     }

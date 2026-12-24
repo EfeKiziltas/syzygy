@@ -208,6 +208,21 @@ impl Model {
         found
     }
 
+    /// Has tracks whose made instruments are equal share one, as when a pattern was
+    /// read from a file: that is how the tracks that play the same one are known.
+    pub fn share_instruments(&mut self) {
+        let known = self.made_instruments();
+        for row in &mut self.rows {
+            let same = row
+                .instrument
+                .made()
+                .and_then(|made| known.iter().find(|one| *one == made));
+            if let Some(same) = same {
+                row.instrument = Arc::clone(same).into();
+            }
+        }
+    }
+
     /// Gives a track an instrument of its own to change, which starts out as
     /// near as it can to the one it played.
     ///
@@ -248,6 +263,9 @@ impl Model {
 
     /// Changes the instrument that somebody made and that a track plays, on every
     /// track that plays the same one. Does nothing for an instrument of the kit.
+    ///
+    /// The same one is the one that is shared, not one that is equal: while its
+    /// knobs are turned, an instrument can come to equal another one for a moment.
     pub fn edit_instrument(&mut self, row: usize, edited: MadeInstrument) {
         let playing = self.rows.get(row).and_then(|row| row.instrument.made());
         let Some(before) = playing.cloned() else {
@@ -255,7 +273,11 @@ impl Model {
         };
         let edited = Arc::new(edited);
         for row in &mut self.rows {
-            if row.instrument.made() == Some(&before) {
+            if row
+                .instrument
+                .made()
+                .is_some_and(|made| Arc::ptr_eq(made, &before))
+            {
                 row.instrument = Arc::clone(&edited).into();
             }
         }
