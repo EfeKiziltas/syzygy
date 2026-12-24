@@ -46,6 +46,6 @@ pub use sequencer::{MAX_TRACKS, Sequencer};
 pub use sound::{Sound, SoundSet};
 pub use strip::{ChannelStrip, StripSettings};
 pub use synth::{
-    Bell, Cymbal, Design, Drum, builtin_designs, builtin_name, builtin_names, builtin_sound, gain,
-    last_builtin,
+    Bell, Cymbal, Design, DesignError, Drum, Knob, Unit, builtin_designs, builtin_name,
+    builtin_names, builtin_sound, design_like, gain, last_builtin,
 };

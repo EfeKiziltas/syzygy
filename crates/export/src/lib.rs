@@ -21,7 +21,7 @@
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let pattern = Pattern {
 //!     tracks: vec![Track {
-//!         instrument: Instrument::Kick,
+//!         part: Instrument::Kick.into(),
 //!         cell: "X...".parse()?,
 //!         step: StepDuration::SIXTEENTH,
 //!     }],

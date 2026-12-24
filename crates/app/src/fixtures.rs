@@ -1,8 +1,10 @@
 //! Small patterns for tests of editing, playback and storage. Only tests of
 //! the actual starter groove should depend on its instruments and rhythm.
 
+use crate::instrument::{InstrumentName, MadeInstrument, NameError, Tint};
 use crate::model::{Model, StepChoice, StripChoice, TrackRow};
-use syzygy_engine::{Instrument, Tempo};
+use syzygy_audio::{Cymbal, Design};
+use syzygy_engine::{Instrument, PercussionKey, Tempo};
 
 /// Each call creates fresh row IDs, even for two identical tracks.
 #[track_caller]
@@ -54,4 +56,22 @@ pub(crate) fn twins() -> Model {
         (Instrument::Snare, "..X."),
         (Instrument::HiHat, "X.x."),
     ])
+}
+
+/// An instrument that is not in the kit, short enough to be made quickly.
+pub(crate) fn shaker() -> Result<MadeInstrument, NameError> {
+    Ok(MadeInstrument {
+        name: InstrumentName::new("Shaker")?,
+        tint: Tint::Sand,
+        key: PercussionKey::new(70).unwrap_or(Instrument::HiHat.key()),
+        design: Design::Cymbal(Cymbal {
+            seconds: 0.12,
+            brightness: 0.75,
+            stick: 0.1,
+            ping: 0.0,
+            wash: 1.0,
+            ring: 0.0,
+            level: 0.6,
+        }),
+    })
 }

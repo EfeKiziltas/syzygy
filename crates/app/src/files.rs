@@ -65,7 +65,7 @@ pub fn display_name(path: &Path) -> String {
 
 /// The characters that change the direction text is drawn in, which are not
 /// "control" characters to Unicode but can still disguise a name.
-const fn is_direction_control(character: char) -> bool {
+pub(crate) const fn is_direction_control(character: char) -> bool {
     matches!(
         character,
         '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'

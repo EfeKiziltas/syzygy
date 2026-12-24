@@ -93,11 +93,11 @@ struct Note {
 }
 
 /// Turns notes sorted by tick into events with delta times, then ends the track.
-fn with_deltas(
+fn with_deltas<'a>(
     notes: &[Note],
     end_tick: u32,
-    mut events: MidiTrack<'static>,
-) -> Result<MidiTrack<'static>, ExportError> {
+    mut events: MidiTrack<'a>,
+) -> Result<MidiTrack<'a>, ExportError> {
     let mut previous = 0;
     for note in notes {
         let message = match note.velocity {
@@ -130,12 +130,13 @@ fn delta(from: u32, to: u32) -> Result<u28, ExportError> {
 
 /// The notes of one pattern track: every stroke with its note-off.
 ///
-/// `strokes` are the events of that track alone. Nothing lies after
+/// `strokes` are the events of that track alone, and `key` is what it plays. Nothing lies after
 /// `end_tick`, the end of the span, so that the file is as long as the span: a
 /// note that would end later ends there, and a stroke that rounds to the end
 /// or past it is moved one tick before it.
 fn track_notes(
     strokes: &[Event],
+    key: u7,
     step_beats: Beats,
     ticks_per_beat: u16,
     end_tick: u32,
@@ -153,7 +154,6 @@ fn track_notes(
 
     let mut notes = Vec::new();
     for (index, (tick, event)) in hits.iter().enumerate() {
-        let key = u7::new(event.instrument.midi_key());
         // A note ends after its length, but never after the next stroke starts
         // or the span ends.
         let next = hits.get(index + 1).map_or(u32::MAX, |(next, _)| *next);
@@ -298,9 +298,10 @@ fn write_midi_limited(
         let strokes = alone.events(Beats::from_integer(0), span);
         let name = vec![TrackEvent {
             delta: u28::new(0),
-            kind: TrackEventKind::Meta(MetaMessage::TrackName(track.instrument.name().as_bytes())),
+            kind: TrackEventKind::Meta(MetaMessage::TrackName(track.part.name().as_bytes())),
         }];
-        let notes = track_notes(&strokes, track.step.beats(), resolution, end_tick)?;
+        let key = u7::new(track.part.key().number());
+        let notes = track_notes(&strokes, key, track.step.beats(), resolution, end_tick)?;
         let events = with_deltas(&notes, end_tick, name)?;
         write_track(&mut out, header, &events, &mut chunk)?;
     }
@@ -339,7 +340,7 @@ mod tests {
         step: StepDuration,
     ) -> Result<Track, Box<dyn Error>> {
         Ok(Track {
-            instrument,
+            part: instrument.into(),
             cell: text.parse()?,
             step,
         })
@@ -396,16 +397,20 @@ mod tests {
         for (index, track) in pattern.tracks.iter().enumerate() {
             let name = vec![TrackEvent {
                 delta: u28::new(0),
-                kind: TrackEventKind::Meta(MetaMessage::TrackName(
-                    track.instrument.name().as_bytes(),
-                )),
+                kind: TrackEventKind::Meta(MetaMessage::TrackName(track.part.name().as_bytes())),
             }];
             let of_track: Vec<Event> = strokes
                 .iter()
                 .filter(|event| event.track == index)
                 .copied()
                 .collect();
-            let notes = track_notes(&of_track, track.step.beats(), resolution, end_tick)?;
+            let notes = track_notes(
+                &of_track,
+                u7::new(track.part.key().number()),
+                track.step.beats(),
+                resolution,
+                end_tick,
+            )?;
             smf.tracks.push(with_deltas(&notes, end_tick, name)?);
         }
         let mut bytes = Vec::new();
@@ -847,7 +852,7 @@ mod tests {
                 .get(*instrument)
                 .ok_or(TestCaseError::fail("instrument"))?;
             tracks.push(Track {
-                instrument,
+                part: instrument.into(),
                 cell: text.parse()?,
                 step,
             });

@@ -7,8 +7,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use std::sync::Arc;
+
 use crate::files::display_name;
-use syzygy_audio::{EqSettings, MAX_TRACKS, StripSettings, builtin_name, last_builtin};
+use crate::instrument::{InstrumentName, MadeInstrument, OwnSound, Tint, TrackInstrument};
+use syzygy_audio::{EqSettings, MAX_TRACKS, StripSettings, design_like};
 use syzygy_engine::{
     Beats, Cell, Instrument, Overview, OverviewError, Pattern, Step, StepDuration, Tempo, Track,
 };
@@ -144,21 +147,34 @@ impl Default for SoundChoice {
 impl SoundChoice {
     /// The text shown for this choice: a built-in's name such as "Deep", or a file's name.
     #[must_use]
-    pub fn label(&self, instrument: Instrument) -> String {
+    pub fn label(&self, instrument: &TrackInstrument) -> String {
         match self {
-            Self::Builtin(variant) => builtin_name(instrument, *variant).to_owned(),
+            Self::Builtin(variant) => {
+                let names = instrument.sound_names();
+                let name = names.get(*variant).or(names.last());
+                name.copied().unwrap_or_default().to_owned()
+            }
             Self::Custom(path) => display_name(path),
         }
     }
 
     /// This choice for `instrument`: a built-in sound that it does not have
     /// becomes its last one.
-    fn within(self, instrument: Instrument) -> Self {
+    fn within(self, instrument: &TrackInstrument) -> Self {
         match self {
-            Self::Builtin(variant) => Self::Builtin(variant.min(last_builtin(instrument))),
+            Self::Builtin(variant) => Self::Builtin(variant.min(instrument.last_sound())),
             custom @ Self::Custom(_) => custom,
         }
     }
+}
+
+/// What a track sounds like: everything that decides it, and nothing else.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Voice {
+    /// A sound of its instrument.
+    Own(OwnSound),
+    /// A WAV file.
+    File(PathBuf),
 }
 
 /// One limb in the editor: what the engine needs, plus the text being typed.
@@ -167,7 +183,7 @@ pub struct TrackRow {
     /// Who this row is, whatever its place in the list. Not part of equality.
     pub id: RowId,
     /// The instrument this row plays.
-    pub instrument: Instrument,
+    pub instrument: TrackInstrument,
     /// The steps that loop forever.
     pub cell: Cell,
     /// How long each step lasts.
@@ -204,22 +220,24 @@ impl PartialEq for TrackRow {
     }
 }
 
-impl Eq for TrackRow {}
-
 impl TrackRow {
     /// Builds a row from notation text such as `X..x`, or `None` if it is invalid.
     #[must_use]
-    pub fn from_notation(instrument: Instrument, notation: &str, step: StepChoice) -> Option<Self> {
+    pub fn from_notation(
+        instrument: impl Into<TrackInstrument>,
+        notation: &str,
+        step: StepChoice,
+    ) -> Option<Self> {
         let cell = notation.parse().ok()?;
         Some(Self::from_cell(instrument, cell, step))
     }
 
     /// Builds a fresh row from a playable cell and fills in its notation for the editor.
     #[must_use]
-    pub fn from_cell(instrument: Instrument, cell: Cell, step: StepChoice) -> Self {
+    pub fn from_cell(instrument: impl Into<TrackInstrument>, cell: Cell, step: StepChoice) -> Self {
         Self {
             id: RowId::next(),
-            instrument,
+            instrument: instrument.into(),
             notation: cell.to_string(),
             cell,
             step,
@@ -234,15 +252,24 @@ impl TrackRow {
 
     /// Changes the instrument and keeps the choice of sound as far as the new
     /// one has it (see [`SoundChoice`]).
-    pub fn set_instrument(&mut self, instrument: Instrument) {
-        self.instrument = instrument;
-        self.sound = std::mem::take(&mut self.sound).within(instrument);
+    pub fn set_instrument(&mut self, instrument: impl Into<TrackInstrument>) {
+        self.instrument = instrument.into();
+        self.sound = std::mem::take(&mut self.sound).within(&self.instrument);
+    }
+
+    /// What this row sounds like. Two rows with equal voices sound the same.
+    #[must_use]
+    pub fn voice(&self) -> Voice {
+        match &self.sound {
+            SoundChoice::Builtin(variant) => Voice::Own(self.instrument.own_sound(*variant)),
+            SoundChoice::Custom(path) => Voice::File(path.clone()),
+        }
     }
 
     /// The name of this row's sound, as shown in its drop-down.
     #[must_use]
     pub fn sound_label(&self) -> String {
-        self.sound.label(self.instrument)
+        self.sound.label(&self.instrument)
     }
 
     /// How long one step lasts, in master beats.
@@ -263,7 +290,7 @@ impl TrackRow {
     #[must_use]
     pub fn to_track(&self, master: Tempo) -> Track {
         Track {
-            instrument: self.instrument,
+            part: (&self.instrument).into(),
             cell: self.cell.clone(),
             step: self.effective_step(master),
         }
@@ -408,7 +435,7 @@ impl Default for StripChoice {
 }
 
 /// Everything the user can edit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Model {
     /// The tracks, top to bottom.
     pub rows: Vec<TrackRow>,
@@ -535,10 +562,11 @@ impl Model {
     /// Appends a track, unless there are already [`MAX_TRACKS`] of them.
     ///
     /// The new track plays the first instrument no row uses yet, or the kick
-    /// when all of them are taken.
-    pub fn add_row(&mut self) {
-        if self.rows.len() >= MAX_TRACKS {
-            return;
+    /// when all of them are taken. Returns the place of the new track.
+    pub fn add_row(&mut self) -> Option<usize> {
+        let place = self.rows.len();
+        if place >= MAX_TRACKS {
+            return None;
         }
         let instrument = Instrument::ALL
             .into_iter()
@@ -549,6 +577,69 @@ impl Model {
             NEW_TRACK_NOTATION,
             StepChoice::Sixteenth,
         ));
+        Some(place)
+    }
+
+    /// The instruments that somebody made and that a track plays, each once, from
+    /// the top.
+    #[must_use]
+    pub fn made_instruments(&self) -> Vec<Arc<MadeInstrument>> {
+        let mut found: Vec<Arc<MadeInstrument>> = Vec::new();
+        for made in self.rows.iter().filter_map(|row| row.instrument.made()) {
+            if !found.contains(made) {
+                found.push(Arc::clone(made));
+            }
+        }
+        found
+    }
+
+    /// Gives a track an instrument of its own to change, which starts out as
+    /// near as it can to the one it played.
+    ///
+    /// It has a name that no instrument of the pattern has and that `taken` says
+    /// no to, and a colour that is not used yet, while there is one.
+    pub fn make_instrument(&mut self, row: usize, taken: &dyn Fn(&str) -> bool) {
+        let known = self.made_instruments();
+        let Some(row) = self.rows.get_mut(row) else {
+            return;
+        };
+        let name = InstrumentName::free(&format!("My {}", row.instrument.name()), |name| {
+            taken(name) || known.iter().any(|made| made.name.as_str() == name)
+        });
+        let tint = Tint::free(|tint| known.iter().any(|made| made.tint == tint));
+        let (key, design) = match &row.instrument {
+            TrackInstrument::Kit(kit) => {
+                let variant = match row.sound {
+                    SoundChoice::Builtin(variant) => variant,
+                    SoundChoice::Custom(_) => 0,
+                };
+                (kit.key(), design_like(*kit, variant))
+            }
+            TrackInstrument::Made(made) => (made.key, made.design),
+        };
+        row.set_instrument(Arc::new(MadeInstrument {
+            name,
+            tint,
+            key,
+            design,
+        }));
+        // A WAV file would hide what the new instrument sounds like.
+        row.sound = SoundChoice::default();
+    }
+
+    /// Changes the instrument that somebody made and that a track plays, on every
+    /// track that plays the same one. Does nothing for an instrument of the kit.
+    pub fn edit_instrument(&mut self, row: usize, edited: MadeInstrument) {
+        let playing = self.rows.get(row).and_then(|row| row.instrument.made());
+        let Some(before) = playing.cloned() else {
+            return;
+        };
+        let edited = Arc::new(edited);
+        for row in &mut self.rows {
+            if row.instrument.made() == Some(&before) {
+                row.instrument = Arc::clone(&edited).into();
+            }
+        }
     }
 
     /// Removes a track; does nothing if `index` is out of range.
@@ -604,7 +695,7 @@ impl Model {
     /// Chooses the sound a track plays. A built-in variant past the last one becomes the last.
     pub fn set_sound(&mut self, row: usize, sound: SoundChoice) {
         if let Some(row) = self.rows.get_mut(row) {
-            row.sound = sound.within(row.instrument);
+            row.sound = sound.within(&row.instrument);
         }
     }
 
@@ -780,8 +871,10 @@ impl OverviewState {
     }
 }
 
-/// The room for the track names at the left of every line of the overview.
+/// The least room for the track names at the left of every line of the overview.
 const OVERVIEW_LABEL_WIDTH: f32 = 76.0;
+/// The room for one character of a track name: enough for all but the widest.
+const OVERVIEW_CHARACTER_WIDTH: f32 = 6.3;
 
 /// The overview laid out on a page `width` units wide, with `header_height`
 /// units free above it for a title. Each lane is named by its track number and
@@ -792,13 +885,17 @@ pub fn overview_sheet(overview: &Overview, width: f32, header_height: f32) -> Sh
         .lanes()
         .iter()
         .enumerate()
-        .map(|(index, lane)| format!("{} {}", index + 1, lane.instrument.name()))
-        .collect();
+        .map(|(index, lane)| format!("{} {}", index + 1, lane.part.name()))
+        .collect::<Vec<_>>();
+    let longest = labels.iter().map(|label| label.chars().count()).max();
+    let needed: f32 = (0..longest.unwrap_or(0))
+        .map(|_| OVERVIEW_CHARACTER_WIDTH)
+        .sum();
     layout(
         overview,
         &LayoutOptions {
             width,
-            label_width: OVERVIEW_LABEL_WIDTH,
+            label_width: OVERVIEW_LABEL_WIDTH.max(needed),
             header_height,
             labels,
         },
@@ -1052,11 +1149,12 @@ fn float_to_index(value: f64, length: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{four_tracks, row, row_mut, sixteenths};
+    use crate::fixtures::{four_tracks, row, row_mut, shaker, sixteenths};
     use proptest::prelude::*;
     use std::collections::HashSet;
     use std::error::Error;
     use syzygy_audio::MAX_GAIN_DB;
+    use syzygy_audio::last_builtin;
     use syzygy_engine::Track;
 
     /// Two different cells for edits and independent playheads.
@@ -1139,7 +1237,11 @@ mod tests {
         assert_eq!(model.bpm, tempo(100));
         assert_eq!(model.master, StripChoice::default());
         // Cymbals at the top, the snare in the middle and the kick at the bottom.
-        let instruments: Vec<_> = model.rows.iter().map(|row| row.instrument).collect();
+        let instruments: Vec<_> = model
+            .rows
+            .iter()
+            .map(|row| row.instrument.clone())
+            .collect();
         assert_eq!(
             instruments,
             [
@@ -1230,7 +1332,7 @@ mod tests {
         assert_eq!(row(&model, 0)?.sound_label(), "big kick.wav");
         // A path without a file name falls back to the whole path.
         assert_eq!(
-            SoundChoice::Custom(PathBuf::from("/")).label(Instrument::Kick),
+            SoundChoice::Custom(PathBuf::from("/")).label(&Instrument::Kick.into()),
             "/"
         );
         Ok(())
@@ -1328,7 +1430,7 @@ mod tests {
     fn a_pattern_that_never_realigns_says_so() -> Result<(), Box<dyn Error>> {
         let slow = |numer: u64| -> Result<Track, Box<dyn Error>> {
             Ok(Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: "X".parse()?,
                 step: StepDuration::new(numer, 1)?,
             })
@@ -1523,7 +1625,11 @@ mod tests {
         while model.rows.len() < Instrument::ALL.len() {
             model.add_row();
         }
-        let used: HashSet<_> = model.rows.iter().map(|row| row.instrument).collect();
+        let used: HashSet<_> = model
+            .rows
+            .iter()
+            .map(|row| row.instrument.name().to_owned())
+            .collect();
         assert_eq!(used.len(), Instrument::ALL.len());
         // All are taken now, so it starts again.
         model.add_row();
@@ -1548,8 +1654,8 @@ mod tests {
         let pattern = four_tracks().pattern();
         assert_eq!(pattern.tracks.len(), 4);
         assert_eq!(
-            pattern.tracks.first().map(|t| t.instrument),
-            Some(Instrument::Ride)
+            pattern.tracks.first().map(|t| t.part.name()),
+            Some(Instrument::Ride.name())
         );
     }
 
@@ -2059,7 +2165,9 @@ mod tests {
 
     fn apply(model: &mut Model, operation: &Operation) {
         match operation {
-            Operation::AddRow => model.add_row(),
+            Operation::AddRow => {
+                model.add_row();
+            }
             Operation::RemoveRow(row) => model.remove_row(*row),
             Operation::MoveRow(from, to) => model.move_row(*from, *to),
             Operation::CycleStep(row, step) => model.cycle_step(*row, *step),
@@ -2452,7 +2560,7 @@ mod tests {
                         prop_assert!(row.notation.chars().count() <= MAX_CELL_LEN);
                     }
                                         if let SoundChoice::Builtin(variant) = row.sound {
-                        prop_assert!(variant <= last_builtin(row.instrument));
+                        prop_assert!(variant <= row.instrument.last_sound());
                     }
                     let step = row.effective_step(model.bpm);
                     prop_assert!(step.beats() > Beats::from_integer(0));
@@ -2469,5 +2577,87 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_track_gets_an_instrument_of_its_own_that_starts_like_the_one_it_had()
+    -> Result<(), Box<dyn Error>> {
+        let mut model = four_tracks();
+        model.set_sound(3, SoundChoice::Custom(PathBuf::from("/kick.wav")));
+        for index in 0..4 {
+            model.make_instrument(index, &|name| name == "My Kick");
+        }
+        // There is no such track.
+        model.make_instrument(4, &|_| false);
+        let made = model.made_instruments();
+        let names: Vec<_> = made.iter().map(|made| made.name.as_str()).collect();
+        assert_eq!(names, ["My Ride", "My Hi-hat", "My Snare", "My Kick 2"]);
+        let tints: HashSet<_> = made.iter().map(|made| made.tint).collect();
+        assert_eq!(tints.len(), 4);
+        let kick = made.last().ok_or("no kick")?;
+        assert_eq!(kick.key, Instrument::Kick.key());
+        assert_eq!(kick.design, design_like(Instrument::Kick, 0));
+        // The WAV file would hide it.
+        assert_eq!(
+            row(&model, 3)?.voice(),
+            Voice::Own(OwnSound::Made(kick.design))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_instrument_made_from_a_made_one_starts_as_its_copy() -> Result<(), Box<dyn Error>> {
+        let mut model = four_tracks();
+        let shaker = Arc::new(shaker()?);
+        row_mut(&mut model, 0)?.set_instrument(Arc::clone(&shaker));
+        model.make_instrument(0, &|_| false);
+        let copy = row(&model, 0)?.instrument.made().ok_or("not made")?;
+        assert_eq!(copy.name.as_str(), "My Shaker");
+        assert_ne!(copy.tint, shaker.tint);
+        assert_eq!((copy.key, copy.design), (shaker.key, shaker.design));
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_of_an_instrument_reaches_every_track_that_plays_it() -> Result<(), Box<dyn Error>> {
+        let mut model = four_tracks();
+        let shaker = Arc::new(shaker()?);
+        for index in [0, 2] {
+            row_mut(&mut model, index)?.set_instrument(Arc::clone(&shaker));
+        }
+        assert_eq!(model.made_instruments(), [Arc::clone(&shaker)]);
+        let brown = MadeInstrument {
+            tint: Tint::Brown,
+            ..(*shaker).clone()
+        };
+        model.edit_instrument(2, brown.clone());
+        assert_eq!(model.made_instruments(), [Arc::new(brown.clone())]);
+        // The kit cannot be changed, and there is no fifth track.
+        let before = model.clone();
+        model.edit_instrument(1, brown.clone());
+        model.edit_instrument(4, brown);
+        assert_eq!(model, before);
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_name_gets_more_room_in_the_overview() -> Result<(), Box<dyn Error>> {
+        let mut model = four_tracks();
+        let grid_left = |model: &Model| {
+            let overview = Overview::new(&model.pattern())?;
+            let sheet = overview_sheet(&overview, 800.0, 0.0);
+            let line = sheet.line_shapes(0).iter().find_map(|shape| {
+                matches!(shape.role, syzygy_export::Role::BeatLine).then_some(shape.rect.x)
+            });
+            Ok::<f32, Box<dyn Error>>(line.ok_or("no beat line")?)
+        };
+        let before = grid_left(&model)?;
+        let long = MadeInstrument {
+            name: InstrumentName::new("Fourteen chars")?,
+            ..shaker()?
+        };
+        row_mut(&mut model, 0)?.set_instrument(Arc::new(long));
+        assert!(grid_left(&model)? > before);
+        Ok(())
     }
 }

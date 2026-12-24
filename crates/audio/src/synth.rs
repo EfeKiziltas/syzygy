@@ -13,7 +13,7 @@ use syzygy_engine::{Instrument, Step};
 use crate::sound::{Sound, SoundSet};
 use bank::{Builtin, MadeOf};
 
-pub use design::{Bell, Cymbal, Design, Drum};
+pub use design::{Bell, Cymbal, Design, DesignError, Drum, Knob, Unit};
 
 /// The loudest sample of the loudest built-in sounds. Below 1.0 to leave room for
 /// strokes that land together; where they still add up past full scale, the
@@ -79,6 +79,17 @@ pub const fn gain(step: Step) -> f32 {
         Step::Ghost => 0.2,
         Step::Stroke => 0.55,
         Step::Accent => 1.0,
+    }
+}
+
+/// What to start from when making an instrument that sounds like this built-in
+/// sound: its own design, or, if it was not made from one, the design that comes
+/// near `instrument`.
+#[must_use]
+pub fn design_like(instrument: Instrument, variant: usize) -> Design {
+    match find(instrument, variant).map(|sound| &sound.made_of) {
+        Some(MadeOf::Design(design)) => *design,
+        _ => bank::start_of(instrument),
     }
 }
 
@@ -267,6 +278,30 @@ mod tests {
             let sound = builtin_sound(instrument, 99, 48_000);
             assert!(sound.is_same(&builtin_sound(instrument, last, 48_000)));
             assert_eq!(builtin_name(instrument, 99), builtin_name(instrument, last));
+        }
+    }
+
+    #[test]
+    fn a_sound_without_a_design_has_that_of_its_instrument_to_start_from() {
+        for instrument in Instrument::ALL {
+            let start = Design::STARTS
+                .into_iter()
+                .find(|(name, _)| *name == instrument.name());
+            assert_eq!(
+                start.map(|(_, design)| design),
+                Some(bank::start_of(instrument))
+            );
+        }
+        let kick = Design::Drum(Drum::KICK);
+        assert_eq!(design_like(Instrument::Kick, 0), kick);
+    }
+
+    #[test]
+    fn a_sound_with_a_design_is_its_own_start() {
+        for (instrument, name, design) in builtin_designs() {
+            let variant = builtin_names(instrument).position(|other| other == name);
+            let like = design_like(instrument, variant.unwrap_or(usize::MAX));
+            assert_eq!(like, design, "{instrument} {name}");
         }
     }
 

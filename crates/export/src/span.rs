@@ -29,7 +29,7 @@ mod tests {
 
     fn track(text: &str, step: StepDuration) -> Result<Track, Box<dyn Error>> {
         Ok(Track {
-            instrument: Instrument::Kick,
+            part: Instrument::Kick.into(),
             cell: text.parse()?,
             step,
         })

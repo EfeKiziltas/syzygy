@@ -530,7 +530,7 @@ mod tests {
     /// One kick sound that is a single full-scale sample, so a stroke is easy to find.
     fn arrangement() -> Result<Arrangement, Box<dyn Error>> {
         let track = Track {
-            instrument: Instrument::Kick,
+            part: Instrument::Kick.into(),
             cell: "X".parse::<Cell>()?,
             step: StepDuration::QUARTER,
         };
@@ -747,7 +747,7 @@ mod tests {
                 .at_tempo(own, master)
                 .ok_or("no step")?;
             let track = Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: "X".parse::<Cell>()?,
                 step,
             };
@@ -893,7 +893,7 @@ mod tests {
         let long: Sound = Arc::from(vec![0.8_f32; 20_000]);
         let loud = || -> Result<Arrangement, Box<dyn Error>> {
             let track = Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: "X".parse::<Cell>()?,
                 step: StepDuration::QUARTER,
             };
@@ -924,7 +924,7 @@ mod tests {
         let run = |gain: Option<f32>| -> Result<Vec<f32>, Box<dyn Error>> {
             let (mut callback, mut player) = wired()?;
             let track = Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: "X".parse::<Cell>()?,
                 step: StepDuration::QUARTER,
             };
@@ -1039,7 +1039,7 @@ mod tests {
         let cell = "XxXxXxXx".parse::<Cell>()?;
         let tracks = (0..16)
             .map(|_| Track {
-                instrument: Instrument::Snare,
+                part: Instrument::Snare.into(),
                 cell: cell.clone(),
                 step: StepDuration::SIXTEENTH,
             })

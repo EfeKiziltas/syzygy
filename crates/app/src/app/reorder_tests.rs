@@ -108,8 +108,8 @@ fn a_move_is_one_step_that_undo_and_redo_take_back_and_forth() -> TestResult {
     let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
     harness.run();
     let before = ids(&harness);
-    let first = row(&harness, 0)?.instrument;
-    let second = row(&harness, 1)?.instrument;
+    let first = row(&harness, 0)?.instrument.clone();
+    let second = row(&harness, 1)?.instrument.clone();
     assert_ne!(first, second);
     assert!(is_off(&harness, "Undo"));
     press_on_handle(&mut harness, 1, egui::Key::ArrowDown);

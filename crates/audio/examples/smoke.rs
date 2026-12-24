@@ -9,7 +9,7 @@ use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
 
 fn track(instrument: Instrument, cell: &str) -> Result<Track, Box<dyn Error>> {
     Ok(Track {
-        instrument,
+        part: instrument.into(),
         cell: cell.parse::<Cell>()?,
         step: StepDuration::SIXTEENTH,
     })
@@ -19,26 +19,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut player = Player::new(Tempo::new(100)?)?;
     let rate = player.sample_rate();
     println!("sample rate: {rate} Hz");
-    let pattern = Pattern {
-        tracks: vec![
-            track(Instrument::Kick, "X...")?,
-            track(Instrument::HiHat, "X..")?,
-            track(Instrument::RideBell, "X.xx.")?,
-        ],
-    };
-    // Each track picks one of its instrument's built-in sounds (the second one here).
-    let sounds: Vec<SoundSet> = pattern
-        .tracks
-        .iter()
-        .map(|track| {
-            println!(
-                "{}: {}",
-                track.instrument,
-                builtin_name(track.instrument, 1)
-            );
-            builtin_sound(track.instrument, 1, rate)
-        })
-        .collect();
+    let parts = [
+        (Instrument::Kick, "X..."),
+        (Instrument::HiHat, "X.."),
+        (Instrument::RideBell, "X.xx."),
+    ];
+    let mut tracks = Vec::new();
+    let mut sounds: Vec<SoundSet> = Vec::new();
+    for (instrument, cell) in parts {
+        // Each track picks one of its instrument's built-in sounds (the second one here).
+        println!("{instrument}: {}", builtin_name(instrument, 1));
+        tracks.push(track(instrument, cell)?);
+        sounds.push(builtin_sound(instrument, 1, rate));
+    }
+    let pattern = Pattern { tracks };
     player.set_arrangement(Arrangement::new(pattern, sounds)?)?;
     player.play()?;
     for _ in 0..6 {

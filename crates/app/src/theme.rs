@@ -17,6 +17,8 @@ use eframe::egui::{
 use syzygy_engine::{Instrument, Step};
 use syzygy_export::{Colour, SheetStyle, look};
 
+use crate::instrument::{Tint, TrackInstrument};
+
 /// The unit of the spacing grid, in points. Gaps and paddings are multiples of it.
 pub const GRID: f32 = 8.0;
 /// Corner radius of the big glass cards.
@@ -263,23 +265,60 @@ fn grid_fraction(index: usize) -> f32 {
     }
 }
 
+/// What gives a track its colour: the instrument of the kit it plays, or the
+/// tint of one that somebody made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paint {
+    /// The colour of an instrument of the kit.
+    Kit(Instrument),
+    /// The colour that was picked for a made instrument.
+    Tint(Tint),
+}
+
+impl From<Instrument> for Paint {
+    fn from(instrument: Instrument) -> Self {
+        Self::Kit(instrument)
+    }
+}
+
+impl From<Tint> for Paint {
+    fn from(tint: Tint) -> Self {
+        Self::Tint(tint)
+    }
+}
+
+impl From<&TrackInstrument> for Paint {
+    fn from(instrument: &TrackInstrument) -> Self {
+        match instrument {
+            TrackInstrument::Kit(kit) => Self::Kit(*kit),
+            TrackInstrument::Made(made) => Self::Tint(made.tint),
+        }
+    }
+}
+
 /// The colour of one instrument, so tracks can be told apart at a glance.
 #[must_use]
-pub const fn instrument_accent(instrument: Instrument, theme: Theme) -> Color32 {
-    match (theme, instrument) {
-        (Theme::Dark, Instrument::Kick) => Color32::from_rgb(0xff, 0x6b, 0x5e),
-        (Theme::Dark, Instrument::Snare) => Color32::from_rgb(0xff, 0xb3, 0x40),
-        (Theme::Dark, Instrument::HiHat) => Color32::from_rgb(0x2e, 0xd3, 0xb7),
-        (Theme::Dark, Instrument::Ride) => Color32::from_rgb(0x4c, 0xb4, 0xff),
-        (Theme::Dark, Instrument::RideBell) => Color32::from_rgb(0xc2, 0x80, 0xff),
-        (Theme::Dark, Instrument::Cowbell) => Color32::from_rgb(0xff, 0x7a, 0xc8),
-        (Theme::Light, Instrument::Kick) => Color32::from_rgb(0xe0, 0x4a, 0x3c),
-        (Theme::Light, Instrument::Snare) => Color32::from_rgb(0xe8, 0x93, 0x0c),
-        (Theme::Light, Instrument::HiHat) => Color32::from_rgb(0x12, 0xa8, 0x90),
-        (Theme::Light, Instrument::Ride) => Color32::from_rgb(0x1f, 0x86, 0xe0),
-        (Theme::Light, Instrument::RideBell) => Color32::from_rgb(0x92, 0x49, 0xdc),
-        (Theme::Light, Instrument::Cowbell) => Color32::from_rgb(0xe2, 0x5a, 0xa8),
-    }
+pub fn instrument_accent(paint: impl Into<Paint>, theme: Theme) -> Color32 {
+    let (dark, light) = match paint.into() {
+        Paint::Kit(Instrument::Kick) => (0xff_6b_5e, 0xe0_4a_3c),
+        Paint::Kit(Instrument::Snare) => (0xff_b3_40, 0xe8_93_0c),
+        Paint::Kit(Instrument::HiHat) => (0x2e_d3_b7, 0x12_a8_90),
+        Paint::Kit(Instrument::Ride) => (0x4c_b4_ff, 0x1f_86_e0),
+        Paint::Kit(Instrument::RideBell) => (0xc2_80_ff, 0x92_49_dc),
+        Paint::Kit(Instrument::Cowbell) => (0xff_7a_c8, 0xe2_5a_a8),
+        Paint::Tint(Tint::Sand) => (0xff_f0_b0, 0xb0_98_68),
+        Paint::Tint(Tint::Silver) => (0xc8_cf_e0, 0x56_60_78),
+        Paint::Tint(Tint::Indigo) => (0x6a_74_ff, 0x30_38_c0),
+        Paint::Tint(Tint::Brown) => (0xb0_78_50, 0x7e_38_24),
+        Paint::Tint(Tint::Crimson) => (0xd0_30_5a, 0xa4_08_44),
+        Paint::Tint(Tint::Forest) => (0x3f_9a_5a, 0x10_60_38),
+    };
+    let shade: u32 = match theme {
+        Theme::Dark => dark,
+        Theme::Light => light,
+    };
+    let [_, red, green, blue] = shade.to_be_bytes();
+    Color32::from_rgb(red, green, blue)
 }
 
 /// How much of the instrument colour a step shows: 0 for a rest, 1 for an accent.
@@ -304,12 +343,12 @@ pub struct StepLook {
     pub symbol: Color32,
 }
 
-/// The look of a step of `instrument`: a faint outline for a rest, then
+/// The look of a step of an instrument: a faint outline for a rest, then
 /// stronger fills of the instrument's colour.
 #[must_use]
-pub fn step_look(theme: Theme, instrument: Instrument, step: Step) -> StepLook {
+pub fn step_look(theme: Theme, paint: impl Into<Paint>, step: Step) -> StepLook {
     let colours = palette(theme);
-    let accent = instrument_accent(instrument, theme);
+    let accent = instrument_accent(paint, theme);
     let strength = step_strength(step);
     if matches!(step, Step::Rest) {
         return StepLook {
@@ -341,8 +380,8 @@ pub const fn playhead_ring(theme: Theme) -> Stroke {
 
 /// The soft glow under the step that is playing, in the instrument's colour.
 #[must_use]
-pub const fn playhead_glow(theme: Theme, instrument: Instrument) -> Shadow {
-    let accent = instrument_accent(instrument, theme);
+pub fn playhead_glow(theme: Theme, paint: impl Into<Paint>) -> Shadow {
+    let accent = instrument_accent(paint, theme);
     Shadow {
         offset: [0, 0],
         blur: 14,
@@ -370,10 +409,10 @@ pub fn meeting_band(theme: Theme) -> Color32 {
 }
 
 /// The colours and words of the overview file: a light page, the light
-/// theme's colour for each of `instruments` (one per lane) and its meeting colour.
+/// theme's colour for each of `lanes` and its meeting colour.
 #[must_use]
 pub fn overview_file_style(
-    instruments: &[Instrument],
+    lanes: &[Paint],
     audible: &[bool],
     title: String,
     subtitle: String,
@@ -381,9 +420,9 @@ pub fn overview_file_style(
     let colour = |colour: Color32| Colour::rgb(colour.r(), colour.g(), colour.b());
     let light = palette(Theme::Light);
     SheetStyle {
-        lanes: instruments
+        lanes: lanes
             .iter()
-            .map(|instrument| colour(instrument_accent(*instrument, Theme::Light)))
+            .map(|paint| colour(instrument_accent(*paint, Theme::Light)))
             .collect(),
         background: Colour::rgb(255, 255, 255),
         text: colour(light.text),
@@ -583,6 +622,13 @@ mod tests {
     use super::*;
 
     const THEMES: [Theme; 2] = [Theme::Dark, Theme::Light];
+
+    /// Everything that a track can be coloured by.
+    fn paints() -> Vec<Paint> {
+        let kit = Instrument::ALL.into_iter().map(Paint::from);
+        kit.chain(Tint::ALL.into_iter().map(Paint::from)).collect()
+    }
+
     const MIN_TEXT_CONTRAST: f32 = 4.5;
 
     /// Every opaque colour a card can sit on: its fill over each backdrop colour.
@@ -615,11 +661,11 @@ mod tests {
     fn the_meeting_mark_is_far_from_every_instrument_colour_and_from_the_text() {
         for theme in THEMES {
             let mark = meeting_mark(theme);
-            for instrument in Instrument::ALL {
-                let apart = distance(mark, instrument_accent(instrument, theme));
+            for paint in paints() {
+                let apart = distance(mark, instrument_accent(paint, theme));
                 assert!(
                     apart > 90.0,
-                    "{instrument} in {theme:?} looks like the green that marks where \
+                    "{paint:?} in {theme:?} looks like the green that marks where \
                      tracks meet: {apart} apart, more than 90 is needed"
                 );
             }
@@ -643,7 +689,7 @@ mod tests {
     #[test]
     fn the_overview_file_uses_the_light_colours_of_each_lane() {
         let style = overview_file_style(
-            &[Instrument::Snare, Instrument::Kick],
+            &[Instrument::Snare.into(), Instrument::Kick.into()],
             &[true, false],
             "Groove".to_owned(),
             "100 bpm".to_owned(),
@@ -669,15 +715,15 @@ mod tests {
     #[test]
     fn every_instrument_has_its_own_colour_in_each_theme() {
         for theme in THEMES {
-            for (index, one) in Instrument::ALL.into_iter().enumerate() {
-                for other in Instrument::ALL.into_iter().skip(index + 1) {
+            for (index, one) in paints().into_iter().enumerate() {
+                for other in paints().into_iter().skip(index + 1) {
                     let apart = distance(
                         instrument_accent(one, theme),
                         instrument_accent(other, theme),
                     );
                     assert!(
                         apart > 60.0,
-                        "{one} and {other} look alike in {theme:?}: {apart} apart, \
+                        "{one:?} and {other:?} look alike in {theme:?}: {apart} apart, \
                          more than 60 is needed"
                     );
                 }
@@ -692,10 +738,10 @@ mod tests {
             assert!(step_strength(*weaker) < step_strength(*stronger));
         }
         for theme in THEMES {
-            for instrument in Instrument::ALL {
+            for paint in paints() {
                 let alphas: Vec<u8> = order
                     .iter()
-                    .map(|step| step_look(theme, instrument, *step).fill.a())
+                    .map(|step| step_look(theme, paint, *step).fill.a())
                     .collect();
                 // A rest has a faint fill; the sounding steps grow from there.
                 assert!(
@@ -742,13 +788,13 @@ mod tests {
     fn step_symbols_are_readable_on_their_fills() {
         for theme in THEMES {
             let surface = card_surface(theme);
-            for instrument in Instrument::ALL {
+            for paint in paints() {
                 for step in [Step::Ghost, Step::Stroke, Step::Accent] {
-                    let look = step_look(theme, instrument, step);
+                    let look = step_look(theme, paint, step);
                     let shown = surface.blend(look.fill);
                     assert!(
                         contrast_ratio(look.symbol, shown) >= MIN_TEXT_CONTRAST,
-                        "{instrument:?} {step:?} in {theme:?}"
+                        "{paint:?} {step:?} in {theme:?}"
                     );
                 }
             }
@@ -831,5 +877,14 @@ mod tests {
         let painter = Painter::new(ctx, egui::LayerId::background(), rect);
         paint_backdrop(&painter, Theme::Dark, rect);
         paint_card_highlight(&painter, Theme::Dark, rect);
+    }
+
+    #[test]
+    fn a_track_has_the_colour_of_its_instrument() -> Result<(), Box<dyn std::error::Error>> {
+        let kick = TrackInstrument::from(Instrument::Kick);
+        assert_eq!(Paint::from(&kick), Paint::Kit(Instrument::Kick));
+        let shaker = TrackInstrument::from(std::sync::Arc::new(crate::fixtures::shaker()?));
+        assert_eq!(Paint::from(&shaker), Paint::Tint(Tint::Sand));
+        Ok(())
     }
 }

@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use syzygy_audio::{Sound, SoundSet, builtin_sound, decode_wav};
+use syzygy_audio::{Sound, SoundSet, decode_wav};
 
 use crate::files::{ReadError, display_name, read_limited};
-use crate::model::{SoundChoice, TrackRow};
+use crate::instrument::OwnSound;
+use crate::model::{TrackRow, Voice};
 
 /// The biggest WAV file that is read, in bytes (50 MB).
 ///
@@ -136,8 +137,9 @@ struct Loaded {
     sound: Sound,
 }
 
-/// Hands out the sounds of tracks, remembering the files it has already read.
-/// The built-in ones come from [`builtin_sound`], which remembers them too.
+/// Hands out the sounds of tracks, remembering the files it has already read and
+/// the sounds of instruments that somebody made. Those of the kit are remembered
+/// by [`builtin_sound`](syzygy_audio::builtin_sound).
 ///
 /// A repeated request returns the very same buffers. That matters beyond speed:
 /// the audio thread lets a ringing sound finish only if its track still has
@@ -149,6 +151,9 @@ pub struct SoundLibrary {
     /// What is known of a file that could not be loaded, and why it could
     /// not, so it is not read again while it stays the same.
     failures: HashMap<FileKey, (Seen, String)>,
+    /// The sounds of made instruments, each at the sample rate it was made for.
+    /// There are as many as tracks at most, so a list is quick enough.
+    made: Vec<(OwnSound, u32, SoundSet)>,
     /// How many times a file was read from the disk.
     reads: usize,
 }
@@ -175,12 +180,33 @@ impl SoundLibrary {
     /// seconds): once, when that time has passed, and whenever
     /// [`reread_changed`](Self::reread_changed) is asked.
     pub fn sound_for(&mut self, row: &TrackRow, sample_rate: u32) -> Result<SoundSet, String> {
-        match &row.sound {
-            SoundChoice::Builtin(variant) => {
-                Ok(builtin_sound(row.instrument, *variant, sample_rate))
-            }
-            SoundChoice::Custom(path) => self.file(path, sample_rate).map(SoundSet::from),
+        match row.voice() {
+            Voice::Own(sound) => Ok(self.own(sound, sample_rate)),
+            Voice::File(path) => self.file(&path, sample_rate).map(SoundSet::from),
         }
+    }
+
+    /// The first sound of a row's instrument, for when the one it asks for
+    /// cannot be had, or need not be looked at.
+    pub fn stand_in(&mut self, row: &TrackRow, sample_rate: u32) -> SoundSet {
+        self.own(row.instrument.own_sound(0), sample_rate)
+    }
+
+    /// A sound that comes with an instrument, made now or before.
+    fn own(&mut self, sound: OwnSound, sample_rate: u32) -> SoundSet {
+        if let OwnSound::Builtin(..) = sound {
+            return sound.sounds(sample_rate);
+        }
+        let known = self
+            .made
+            .iter()
+            .find(|(known, rate, _)| *known == sound && *rate == sample_rate);
+        if let Some((_, _, sounds)) = known {
+            return sounds.clone();
+        }
+        let sounds = sound.sounds(sample_rate);
+        self.made.push((sound, sample_rate, sounds.clone()));
+        sounds
     }
 
     /// Reads the file at `path` again now, however it looks, for every rate
@@ -276,19 +302,24 @@ impl SoundLibrary {
         different
     }
 
-    /// Drops every cached file and failure that no row uses any more.
+    /// Drops every cached file, failure and made sound that no row uses any more.
     ///
     /// Without this the cache only grew: each WAV is up to 10 seconds of
     /// audio (about 2 MB), and opening pattern files that name different
     /// sounds, or picking many files, kept every one of them for the whole
     /// session.
     pub fn retain_used(&mut self, rows: &[TrackRow]) {
+        let voices: Vec<Voice> = rows.iter().map(TrackRow::voice).collect();
         let used = |cached: &Path| {
-            rows.iter()
-                .any(|row| matches!(&row.sound, SoundChoice::Custom(path) if path == cached))
+            voices
+                .iter()
+                .any(|voice| matches!(voice, Voice::File(path) if path == cached))
         };
         self.files.retain(|(cached, _), _| used(cached));
         self.failures.retain(|(failed, _), _| used(failed));
+        // The first sound counts too: it stands in for a file that is not there.
+        self.made
+            .retain(|(sound, _, _)| rows.iter().any(|row| row.instrument.own_sound(0) == *sound));
     }
 
     /// How many decoded files are cached (one per file and sample rate).
@@ -365,7 +396,9 @@ mod tests {
     use hound::{SampleFormat, WavSpec, WavWriter};
 
     use super::*;
+    use crate::model::SoundChoice;
     use crate::model::StepChoice;
+    use syzygy_audio::builtin_sound;
     use syzygy_engine::Instrument;
 
     type TestResult = Result<(), Box<dyn Error>>;
@@ -839,6 +872,32 @@ mod tests {
         // It is read and then rejected for not being a WAV file, not for its size.
         let message = library.sound_for(&row, 48_000).err().ok_or("it loaded")?;
         assert!(message.starts_with("could not use edge.wav"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_made_sound_is_made_once_and_forgotten_with_its_last_track() -> Result<(), Box<dyn Error>> {
+        let mut library = SoundLibrary::new();
+        let mut row = row_with(SoundChoice::Builtin(0))?;
+        row.set_instrument(Arc::new(crate::fixtures::shaker()?));
+        let first = library.sound_for(&row, 8_000)?;
+        let again = library.sound_for(&row, 8_000)?;
+        assert_eq!(first, again);
+        assert!(Arc::ptr_eq(
+            first.of(syzygy_engine::Step::Accent),
+            again.of(syzygy_engine::Step::Accent)
+        ));
+        let other_rate = library.sound_for(&row, 16_000)?;
+        assert_ne!(first, other_rate);
+        assert_eq!(library.made.len(), 2);
+        // It stands in for a file that is not there, so it stays then.
+        row.sound = SoundChoice::Custom(PathBuf::from("/nothing.wav"));
+        assert_eq!(library.stand_in(&row, 8_000), first);
+        library.retain_used(std::slice::from_ref(&row));
+        assert_eq!(library.made.len(), 2);
+        row.set_instrument(syzygy_engine::Instrument::Kick);
+        library.retain_used(&[row]);
+        assert_eq!(library.made.len(), 0);
         Ok(())
     }
 }

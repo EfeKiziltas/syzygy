@@ -1,0 +1,402 @@
+//! The panel that an instrument is made in: its name, its colour, its MIDI note
+//! and the knobs of its sound.
+//!
+//! The window shows it under a track and the sound lab shows it as its main
+//! part, so what one can do the other can too. It does not know which kinds of
+//! instrument there are: it draws the knobs that a [`Design`] says it has.
+
+use eframe::egui::{
+    self, Align, ComboBox, Id, Layout, Role, Sense, Slider, Stroke, TextEdit, WidgetInfo,
+    emath::round_to_decimals,
+};
+use syzygy_audio::{Design, Knob, Unit};
+use syzygy_engine::PercussionKey;
+
+use crate::instrument::{InstrumentName, MadeInstrument, Tint};
+use crate::theme;
+use crate::widgets::{paint_dot, style_sliders};
+
+/// The room for one knob, with its label in front. All the same, so that the
+/// knobs stand in columns.
+const KNOB_WIDTH: f32 = 268.0;
+/// The room for the label of a knob.
+const KNOB_LABEL_WIDTH: f32 = 84.0;
+/// The length of a slider.
+const KNOB_SLIDER_WIDTH: f32 = 110.0;
+/// The size of a colour to click on.
+const SWATCH: f32 = 24.0;
+
+/// What is being changed, between frames.
+///
+/// A slider that is being dragged changes only this. The instrument itself
+/// changes when it is let go of, since making its sound takes a while.
+#[derive(Debug, Clone)]
+struct Draft {
+    /// The instrument it started from. When the window shows another one (it was
+    /// undone, say), this draft is no longer about it.
+    of: MadeInstrument,
+    /// What it is now.
+    made: MadeInstrument,
+    /// The text of the name field, which may not be a name yet.
+    name: String,
+}
+
+impl Draft {
+    fn new(made: &MadeInstrument) -> Self {
+        Self {
+            of: made.clone(),
+            made: made.clone(),
+            name: made.name.to_string(),
+        }
+    }
+}
+
+/// Draws the controls for `made`. Returns the instrument as it is now, if it
+/// was changed.
+///
+/// `scope` says whose controls they are ("Track 3") and names them for screen
+/// readers.
+pub fn instrument_maker(
+    ui: &mut egui::Ui,
+    id: Id,
+    scope: &str,
+    made: &MadeInstrument,
+) -> Option<MadeInstrument> {
+    let mut draft = ui
+        .data(|data| data.get_temp::<Draft>(id))
+        .filter(|draft| draft.of == *made)
+        .unwrap_or_else(|| Draft::new(made));
+    ui.horizontal_wrapped(|ui| {
+        name_field(ui, id, scope, &mut draft);
+        tint_picker(ui, scope, &mut draft.made.tint);
+        key_picker(ui, id, scope, &mut draft.made.key);
+        start_picker(ui, id, scope, &mut draft.made.design);
+    });
+    if let Err(problem) = InstrumentName::new(&draft.name) {
+        ui.colored_label(ui.visuals().error_fg_color, problem.to_string());
+    }
+    let held = ui
+        .horizontal_wrapped(|ui| {
+            let theme = theme::theme_of(ui);
+            let accent = theme::instrument_accent(draft.made.tint, theme);
+            style_sliders(ui, theme, Some(accent));
+            let mut held = false;
+            for knob in draft.made.design.knobs() {
+                held |= knob_slider(ui, scope, knob);
+            }
+            held
+        })
+        .inner;
+    let changed = (!held && draft.made != *made).then(|| draft.made.clone());
+    if let Some(changed) = &changed {
+        draft.of = changed.clone();
+    }
+    ui.data_mut(|data| data.insert_temp(id, draft));
+    changed
+}
+
+/// The name. Text that cannot be one is kept while it is being typed, and
+/// replaced by the last name that could be when the field is left.
+fn name_field(ui: &mut egui::Ui, id: Id, scope: &str, draft: &mut Draft) {
+    let label = ui.label("Name");
+    let field = ui
+        .add(
+            TextEdit::singleline(&mut draft.name)
+                .id(id.with("name"))
+                .desired_width(112.0),
+        )
+        .labelled_by(label.id);
+    if field.changed()
+        && let Ok(name) = InstrumentName::new(&draft.name)
+    {
+        draft.made.name = name;
+    }
+    if field.lost_focus() {
+        draft.name = draft.made.name.to_string();
+    }
+    field.accessible_name(format!("{scope} instrument name"));
+}
+
+/// The colours, side by side, with a ring around the one it has.
+fn tint_picker(ui: &mut egui::Ui, scope: &str, tint: &mut Tint) {
+    let theme = theme::theme_of(ui);
+    ui.label("Colour");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for one in Tint::ALL {
+            let size = egui::vec2(SWATCH, theme::CONTROL_HEIGHT);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let chosen = *tint == one;
+            let name = format!("{scope} colour {}", one.name().to_lowercase());
+            response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, chosen, &name));
+            let colour = theme::instrument_accent(one, theme);
+            paint_dot(ui.painter(), rect.center(), colour);
+            if chosen || response.has_focus() {
+                let ring = Stroke::new(1.5, ui.visuals().text_color());
+                ui.painter().circle_stroke(rect.center(), 9.5, ring);
+            }
+            if response.on_hover_text(one.name()).clicked() {
+                *tint = one;
+            }
+        }
+    });
+}
+
+/// The key that MIDI files play it on, with the sound that General MIDI has there.
+fn key_picker(ui: &mut egui::Ui, id: Id, scope: &str, key: &mut PercussionKey) {
+    let text = |key: PercussionKey| format!("{} {}", key.number(), key.name());
+    ui.label("MIDI note");
+    ComboBox::from_id_salt(id.with("key"))
+        .selected_text(text(*key))
+        .width(160.0)
+        .show_ui(ui, |ui| {
+            for one in PercussionKey::all() {
+                ui.selectable_value(key, one, text(one));
+            }
+        })
+        .response
+        .on_hover_text("What other music programs play when you export a MIDI file")
+        .accessible_name(format!("{scope} MIDI note"));
+}
+
+/// The known instruments to start again from. The knobs go to where they stand
+/// for that one; the name, the colour and the note stay.
+fn start_picker(ui: &mut egui::Ui, id: Id, scope: &str, design: &mut Design) {
+    ui.label("Start from");
+    ComboBox::from_id_salt(id.with("start"))
+        .selected_text("Choose…")
+        .width(98.0)
+        .show_ui(ui, |ui| {
+            for (name, start) in Design::STARTS {
+                if ui.selectable_label(*design == start, name).clicked() {
+                    *design = start;
+                }
+            }
+        })
+        .response
+        .accessible_name(format!("{scope} start from"));
+}
+
+/// One knob as a slider, with its label in front. Returns whether it is being dragged.
+fn knob_slider(ui: &mut egui::Ui, scope: &str, knob: Knob<'_>) -> bool {
+    let slot = egui::vec2(KNOB_WIDTH, theme::CONTROL_HEIGHT);
+    ui.allocate_ui_with_layout(slot, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_size(slot);
+        let left = ui.cursor().left();
+        ui.label(knob.label).on_hover_text(knob.help);
+        ui.add_space((left + KNOB_LABEL_WIDTH - ui.cursor().left()).max(0.0));
+        ui.spacing_mut().slider_width = KNOB_SLIDER_WIDTH;
+        // The slider rounds what it shows. Only a turn may change the design, so
+        // the number is rounded here first, to tell the two apart.
+        let decimals = match knob.unit {
+            Unit::Share | Unit::Seconds => 2,
+            Unit::Hertz => 0,
+        };
+        let shown = round_to_decimals(*knob.value, decimals);
+        let mut turned = shown;
+        let slider = Slider::new(&mut turned, knob.range)
+            .max_decimals(decimals)
+            .trailing_fill(true)
+            .handle_shape(egui::style::HandleShape::Circle);
+        let slider = match knob.unit {
+            Unit::Share => slider
+                .custom_formatter(|share, _| format!("{:.0}%", share * 100.0))
+                .custom_parser(percent),
+            Unit::Hertz => slider.logarithmic(true).suffix(" Hz"),
+            Unit::Seconds => slider.logarithmic(true).suffix(" s"),
+        };
+        let name = format!("{scope} {}", knob.label.to_lowercase());
+        let response = ui
+            .add(slider)
+            .on_hover_text(knob.help)
+            .accessible_name(name);
+        if (turned - shown).abs() > f64::EPSILON {
+            *knob.value = turned;
+        }
+        response.dragged()
+    })
+    .inner
+}
+
+/// A typed percentage, with or without its sign, as a share of 1.
+fn percent(text: &str) -> Option<f64> {
+    let number: f64 = text.trim().trim_end_matches('%').trim().parse().ok()?;
+    Some(number / 100.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::shaker;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use syzygy_audio::Drum;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A window with only the panel in it, which does what the panel says.
+    struct Bench {
+        made: MadeInstrument,
+        /// How many times the instrument changed.
+        changes: usize,
+    }
+
+    fn theme_of(harness: &Harness<'static, Bench>) -> egui::Theme {
+        harness.ctx.theme()
+    }
+
+    fn bench(made: MadeInstrument) -> Harness<'static, Bench> {
+        Harness::builder().with_size([900.0, 400.0]).build_ui_state(
+            |ui, bench: &mut Bench| {
+                let id = Id::NULL.with("maker");
+                if let Some(made) = instrument_maker(ui, id, "Lab", &bench.made) {
+                    bench.made = made;
+                    bench.changes += 1;
+                }
+            },
+            Bench { made, changes: 0 },
+        )
+    }
+
+    #[test]
+    fn showing_an_instrument_does_not_change_it() -> TestResult {
+        let mut made = shaker()?;
+        for (_, start) in Design::STARTS {
+            made.design = start;
+            // Finer than a slider shows.
+            for knob in made.design.knobs() {
+                *knob.value = knob.range.start() + (knob.range.end() - knob.range.start()) / 3.0;
+            }
+            let mut harness = bench(made.clone());
+            harness.run();
+            assert_eq!(harness.state().changes, 0);
+            assert_eq!(harness.state().made, made);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_slider_changes_the_sound_once_when_it_is_let_go_of() -> TestResult {
+        let mut harness = bench(shaker()?);
+        let rect = harness.get_by_label("Lab stick").rect();
+        let from = rect.left_center() + egui::vec2(12.0, 0.0);
+        harness.drag_at(from);
+        harness.run();
+        for step in 1_u8..=4 {
+            harness.hover_at(from + egui::vec2(10.0 * f32::from(step), 0.0));
+            harness.run();
+        }
+        assert_eq!(harness.state().changes, 0);
+        harness.drop_at(from + egui::vec2(40.0, 0.0));
+        harness.run();
+        assert_eq!(harness.state().changes, 1);
+        assert_ne!(harness.state().made.design, shaker()?.design);
+        assert_eq!(harness.state().made.name, shaker()?.name);
+        Ok(())
+    }
+
+    #[test]
+    fn the_knobs_go_back_when_the_instrument_does() -> TestResult {
+        let mut harness = bench(shaker()?);
+        harness.get_by_label("Lab colour brown").click();
+        harness.run();
+        assert_eq!(harness.state().made.tint, Tint::Brown);
+        // As Undo does.
+        harness.state_mut().made = shaker()?;
+        harness.run();
+        assert_eq!(harness.state().made, shaker()?);
+        assert_eq!(harness.state().changes, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_text_that_can_be_a_name_becomes_one() -> TestResult {
+        let mut harness = bench(shaker()?);
+        let field = harness.get_by_label("Lab instrument name");
+        field.focus();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.key_press(egui::Key::Backspace);
+        harness.run();
+        assert_eq!(harness.state().made.name.as_str(), "Shaker");
+        assert!(
+            harness
+                .query_by_label("an instrument needs a name")
+                .is_some()
+        );
+        harness
+            .get_by_label("Lab instrument name")
+            .type_text("Egg ");
+        harness.run();
+        assert_eq!(harness.state().made.name.as_str(), "Egg");
+        assert!(
+            harness
+                .query_by_label("an instrument needs a name")
+                .is_none()
+        );
+        // The space stays while more may follow, and is gone afterwards.
+        let text = |harness: &Harness<'_, Bench>| {
+            let field = harness.get_by_label("Lab instrument name");
+            field.accesskit_node().value()
+        };
+        assert_eq!(text(&harness).as_deref(), Some("Egg "));
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert_eq!(text(&harness).as_deref(), Some("Egg"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_note_and_the_start_come_from_lists() -> TestResult {
+        let mut harness = bench(shaker()?);
+        harness.get_by_label("Lab MIDI note").click();
+        harness.run();
+        harness.get_by_label("36 Bass Drum 1").click();
+        harness.run();
+        assert_eq!(harness.state().made.key.number(), 36);
+        harness.get_by_label("Lab start from").click();
+        harness.run();
+        harness.get_by_label("Tom").click();
+        harness.run();
+        let made = &harness.state().made;
+        assert_eq!(made.design, Design::Drum(Drum::TOM));
+        assert_eq!((made.name.as_str(), made.key.number()), ("Shaker", 36));
+        // Its knobs are those of a drum now.
+        assert!(harness.query_by_label("Lab snare wires").is_some());
+        assert!(harness.query_by_label("Lab wash").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_coloured_part_of_a_slider_ends_at_its_handle() -> TestResult {
+        let mut harness = bench(shaker()?);
+        theme::install(&harness.ctx);
+        harness.run();
+        let accent = theme::instrument_accent(Tint::Sand, theme_of(&harness));
+        // The number of the slider, which is right after its rail.
+        let number = harness.get_by_label("Lab ring").rect();
+        let filled: Vec<f32> = harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == accent => Some(rect.rect),
+                _ => None,
+            })
+            .filter(|rect| number.y_range().contains(rect.center().y))
+            .filter(|rect| (0.0..KNOB_WIDTH / 2.0).contains(&(number.left() - rect.left())))
+            .map(|rect| rect.width())
+            .collect();
+        // This knob stands at its lowest.
+        assert_eq!(filled.len(), 1);
+        assert!(filled.iter().all(|width| *width < 30.0), "{filled:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_share_is_typed_as_a_percentage() {
+        assert_eq!(percent("75%"), Some(0.75));
+        assert_eq!(percent(" 5 "), Some(0.05));
+        assert_eq!(percent("loud"), None);
+    }
+}

@@ -83,7 +83,7 @@ pub fn install(ctx: &egui::Context) -> Result<Receiver<MenuAction>> {
             &item("Export Overview…", MenuAction::ExportOverview, None),
         ],
     )?;
-    // Only Undo and Redo, no Cut, Copy, Paste or Select All: those keys reach the
+    // No Cut, Copy, Paste or Select All: those keys reach the
     // text fields through egui, and a menu item would take them first. Undo and
     // Redo are taken here too; the app hands them to a text field that has the
     // keyboard (see `DrumApp::forward_text_undo`).
@@ -92,6 +92,8 @@ pub fn install(ctx: &egui::Context) -> Result<Receiver<MenuAction>> {
         &[
             &item("Undo", MenuAction::Undo, Some((command, Code::KeyZ))),
             &item("Redo", MenuAction::Redo, Some((command_shift, Code::KeyZ))),
+            &separator(),
+            &item("New Instrument…", MenuAction::NewInstrument, None),
         ],
     )?;
     // No accelerator: Space is handled by the window, which leaves it to a text

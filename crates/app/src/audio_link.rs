@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use syzygy::model::{Model, Position, SoundChoice, StripChoice};
+use syzygy::model::{Model, Position, StripChoice, TrackRow, Voice};
 use syzygy_audio::{Arrangement, AudioError, StripSettings, TrackId};
 use syzygy_engine::{Pattern, Tempo};
 
@@ -82,8 +82,8 @@ impl Layout {
 pub struct Snapshot {
     /// The tracks and their timing.
     pub layout: Layout,
-    /// The sound each track asks for.
-    pub sounds: Vec<SoundChoice>,
+    /// What each track sounds like.
+    pub voices: Vec<Voice>,
     /// The master tempo.
     pub bpm: Tempo,
     /// The master volume and equalizer.
@@ -99,7 +99,7 @@ impl Snapshot {
     pub fn of(model: &Model) -> Self {
         Self {
             layout: Layout::of(model),
-            sounds: model.rows.iter().map(|row| row.sound.clone()).collect(),
+            voices: model.rows.iter().map(TrackRow::voice).collect(),
             bpm: model.bpm,
             master: model.master,
             strips: (0..model.rows.len())
@@ -115,7 +115,7 @@ impl Snapshot {
 struct Sent {
     /// What the arrangement offered last was built from, whether the output
     /// took it or not; `None` once something asked for another one.
-    offered: Option<(Layout, Vec<SoundChoice>)>,
+    offered: Option<(Layout, Vec<Voice>)>,
     /// Whether the output has that arrangement.
     accepted: bool,
     /// The tempo.
@@ -132,7 +132,7 @@ impl Sent {
     fn offered(&self, wanted: &Snapshot) -> bool {
         self.offered
             .as_ref()
-            .is_some_and(|(layout, sounds)| *layout == wanted.layout && *sounds == wanted.sounds)
+            .is_some_and(|(layout, voices)| *layout == wanted.layout && *voices == wanted.voices)
     }
 
     /// Whether the arrangement given last is the one `wanted` asks for.
@@ -154,7 +154,7 @@ impl Sent {
         arrangement: Option<Arrangement>,
     ) -> Result<(), AudioError> {
         if let Some(arrangement) = arrangement {
-            self.offered = Some((wanted.layout.clone(), wanted.sounds.clone()));
+            self.offered = Some((wanted.layout.clone(), wanted.voices.clone()));
             self.accepted = false;
             output.set_arrangement(arrangement)?;
             self.accepted = true;

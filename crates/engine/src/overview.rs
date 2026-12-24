@@ -4,7 +4,7 @@ use std::collections::BinaryHeap;
 use num_traits::{CheckedAdd, CheckedDiv};
 use thiserror::Error;
 
-use crate::instrument::Instrument;
+use crate::part::Part;
 use crate::pattern::Pattern;
 use crate::step::Step;
 use crate::time::Beats;
@@ -52,8 +52,8 @@ pub struct LaneStep {
 /// One track unrolled over the whole cycle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lane {
-    /// The instrument the track plays.
-    pub instrument: Instrument,
+    /// What the track plays.
+    pub part: Part,
     /// Every step of the cycle, in time order, with no gap and no overlap.
     pub steps: Vec<LaneStep>,
 }
@@ -87,7 +87,7 @@ pub struct Meeting {
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let track = |text: &str| -> Result<Track, Box<dyn std::error::Error>> {
 ///     Ok(Track {
-///         instrument: Instrument::Kick,
+///         part: Instrument::Kick.into(),
 ///         cell: text.parse()?,
 ///         step: StepDuration::SIXTEENTH,
 ///     })
@@ -145,7 +145,7 @@ impl Overview {
                 });
             }
             lanes.push(Lane {
-                instrument: track.instrument,
+                part: track.part.clone(),
                 steps,
             });
         }
@@ -241,6 +241,7 @@ fn following_stroke(lane: &Lane, number: usize, from: usize) -> Option<(Beats, u
 mod tests {
     use super::*;
     use crate::cell::Cell;
+    use crate::instrument::Instrument;
     use crate::time::StepDuration;
     use crate::track::Track;
     use proptest::prelude::*;
@@ -248,7 +249,7 @@ mod tests {
 
     fn track(text: &str, step: StepDuration) -> Result<Track, Box<dyn Error>> {
         Ok(Track {
-            instrument: Instrument::Ride,
+            part: Instrument::Ride.into(),
             cell: text.parse()?,
             step,
         })
@@ -505,7 +506,7 @@ mod tests {
         let mut tracks = Vec::new();
         for (steps, strokes, beats) in specs {
             tracks.push(Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: Cell::new(steps.clone())?,
                 step: tuplet(*strokes, *beats)?,
             });

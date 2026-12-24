@@ -1046,7 +1046,7 @@ mod tests {
         let mut built = Vec::new();
         for (text, step) in tracks {
             built.push(Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: text.parse()?,
                 step: *step,
             });
@@ -1772,7 +1772,7 @@ mod tests {
         let mut built = Vec::new();
         for (length, step) in tracks {
             built.push(Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: "x".repeat(*length).parse()?,
                 step: *step,
             });
@@ -2354,7 +2354,7 @@ mod tests {
             let mut tracks = Vec::new();
             for (steps, strokes, beats) in &specs {
                 tracks.push(Track {
-                    instrument: Instrument::Snare,
+                    part: Instrument::Snare.into(),
                     cell: Cell::new(steps.clone())?,
                     step: StepDuration::tuplet(*strokes, *beats)?,
                 });

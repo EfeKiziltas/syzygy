@@ -1,7 +1,6 @@
 use num_rational::Ratio;
 
 use crate::arith::{gcd, lcm};
-use crate::instrument::Instrument;
 use crate::step::Step;
 use crate::time::Beats;
 use crate::track::Track;
@@ -20,8 +19,6 @@ pub struct Event {
     pub time: Beats,
     /// Index of the track in [`Pattern::tracks`].
     pub track: usize,
-    /// The instrument that plays.
-    pub instrument: Instrument,
     /// The strength of the stroke; never [`Step::Rest`].
     pub step: Step,
 }
@@ -79,7 +76,6 @@ impl Pattern {
                     events.push(Event {
                         time,
                         track: track_index,
-                        instrument: track.instrument,
                         step,
                     });
                 }
@@ -94,13 +90,14 @@ impl Pattern {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instrument::Instrument;
     use crate::time::StepDuration;
     use proptest::prelude::*;
     use std::error::Error;
 
     fn track(text: &str, step: StepDuration) -> Result<Track, Box<dyn Error>> {
         Ok(Track {
-            instrument: Instrument::Ride,
+            part: Instrument::Ride.into(),
             cell: text.parse()?,
             step,
         })
@@ -213,7 +210,7 @@ mod tests {
                 .get(choice)
                 .ok_or(TestCaseError::fail("bad step choice"))?;
             tracks.push(Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: crate::Cell::new(vec![Step::Stroke; length])?,
                 step,
             });

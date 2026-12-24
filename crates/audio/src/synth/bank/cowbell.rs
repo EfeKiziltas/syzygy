@@ -1,6 +1,7 @@
 //! The built-in sounds of the cowbell.
 
 use super::{Builtin, Burst, Mode, PLAIN, Recipe, burst, mode, recipe};
+use crate::synth::{Bell, Design};
 
 /// The tones of a cowbell. The two lowest are the ones it is known by: they
 /// are nearly a fifth apart, but not quite, which is what makes it clank.
@@ -17,6 +18,9 @@ static COWBELL_MODES: [Mode; 9] = [
 ];
 
 static COWBELL_STICK: [Burst; 1] = [burst(0.35, (1_500.0, 8_000.0), 0.01, 0.9)];
+
+/// What to start from when making an instrument like this one.
+pub(super) const START: Design = Design::Bell(Bell::COWBELL);
 
 pub(super) static SOUNDS: &[Builtin] = &[
     recipe(

@@ -1,4 +1,4 @@
-use super::knob;
+use super::{Factory, Knob};
 use crate::sound::SoundSet;
 use crate::synth::bank::{PLAIN, Recipe, burst, mode};
 use crate::synth::strike::strike;
@@ -17,13 +17,12 @@ const TONES: [(f64, f64, f64); 7] = [
 
 /// A bell, described by what one hears.
 ///
-/// Except for `pitch_hz` and `seconds` everything goes from 0 to 1. A number
-/// outside its range is taken to be the nearest one inside it.
+/// How far each knob goes is in [`Design::knobs`](super::Design::knobs).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bell {
-    /// Its lowest tone, from 100 to 3,000 Hz.
+    /// Its lowest tone, in Hz.
     pub pitch_hz: f64,
-    /// How long it rings, from 0.05 to 4 seconds.
+    /// How long it rings, in seconds.
     pub seconds: f64,
     /// 0 rings like a cup, 1 clanks like a cowbell.
     pub clank: f64,
@@ -58,16 +57,49 @@ impl Bell {
         brightness: 0.45,
         level: 0.75,
     };
+}
 
-    pub(super) fn sounds(&self, sample_rate: u32) -> SoundSet {
-        let hz = self.pitch_hz.clamp(100.0, 3_000.0);
-        let seconds = self.seconds.clamp(0.05, 4.0);
-        let clank = knob(self.clank);
-        let bright = knob(self.brightness);
+impl Factory for Bell {
+    fn kind(&self) -> &'static str {
+        "bell"
+    }
+
+    fn knobs(&mut self) -> Vec<Knob<'_>> {
+        vec![
+            Knob::pitch(100.0..=3_000.0, &mut self.pitch_hz),
+            Knob::length(4.0, &mut self.seconds),
+            Knob::share(
+                "clank",
+                "Clank",
+                "None rings like a cup, all of it clanks like a cowbell",
+                &mut self.clank,
+            ),
+            Knob::share(
+                "overtones",
+                "Overtones",
+                "The tones above the lowest one",
+                &mut self.overtones,
+            ),
+            Knob::share("stick", "Stick", "The stick landing", &mut self.stick),
+            Knob::share(
+                "brightness",
+                "Brightness",
+                "How high it sounds",
+                &mut self.brightness,
+            ),
+            Knob::level(&mut self.level),
+        ]
+    }
+
+    fn sounds(&self, sample_rate: u32) -> SoundSet {
+        let hz = self.pitch_hz;
+        let seconds = self.seconds;
+        let clank = self.clank;
+        let bright = self.brightness;
         let modes = TONES.map(|(cup, cowbell, level)| {
             let ratio = cup + (cowbell - cup) * clank;
             let level = if ratio > 1.0 {
-                level * knob(self.overtones)
+                level * self.overtones
             } else {
                 level
             };
@@ -77,14 +109,9 @@ impl Bell {
         strike(
             &Recipe {
                 seconds,
-                level: knob(self.level),
+                level: self.level,
                 modes: &modes,
-                bursts: &[burst(
-                    knob(self.stick),
-                    (2_000.0 * up, 9_000.0 * up),
-                    0.01,
-                    0.9,
-                )],
+                bursts: &[burst(self.stick, (2_000.0 * up, 9_000.0 * up), 0.01, 0.9)],
                 edge_hz: 1_500.0 * (3.0 * bright).exp2(),
                 drive: 1.0,
                 ..PLAIN

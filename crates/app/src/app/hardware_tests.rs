@@ -345,3 +345,28 @@ fn snapshot_of_the_overview_of_a_step_cut_at_the_end_of_a_line() -> Result<(), B
     );
     Ok(())
 }
+
+/// A track with an instrument that was made for it, and the section it is
+/// changed in; see [`snapshot_of_the_default_ui`].
+fn snapshot_making(theme: egui::Theme, name: &str) {
+    let mut harness = snapshot_window(starter_at(None), theme, OPENING_SIZE);
+    harness.get_by_label("Track 1 instrument").click();
+    harness.run();
+    harness.get_by_label("Make an instrument…").click();
+    harness.run();
+    harness.snapshot(name);
+}
+
+/// The section that an instrument is made in, in the dark theme.
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_making_an_instrument() {
+    snapshot_making(egui::Theme::Dark, "instrument_ui");
+}
+
+/// The section that an instrument is made in, in the light theme.
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_making_an_instrument_light() {
+    snapshot_making(egui::Theme::Light, "instrument_ui_light");
+}

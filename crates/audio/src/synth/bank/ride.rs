@@ -3,6 +3,9 @@
 use super::{Builtin, design};
 use crate::synth::{Cymbal, Design};
 
+/// What to start from when making an instrument like this one.
+pub(super) const START: Design = Design::Cymbal(Cymbal::RIDE);
+
 pub(super) static SOUNDS: &[Builtin] = &[
     // The tip of the stick on a heavy cymbal: a clear ping over a light wash.
     design(

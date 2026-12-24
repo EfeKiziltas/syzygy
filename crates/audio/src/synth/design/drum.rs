@@ -1,4 +1,4 @@
-use super::knob;
+use super::{Factory, Knob};
 use crate::sound::SoundSet;
 use crate::synth::bank::{Glide, PLAIN, Recipe, burst, mode};
 use crate::synth::strike::strike;
@@ -18,13 +18,12 @@ const HEAD: [(f64, f64); 6] = [
 
 /// A drum, described by what one hears.
 ///
-/// Except for `pitch_hz` and `seconds` everything goes from 0 to 1. A number
-/// outside its range is taken to be the nearest one inside it.
+/// How far each knob goes is in [`Design::knobs`](super::Design::knobs).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Drum {
-    /// Its lowest tone, from 25 to 600 Hz. A kick is near 50, a snare near 190.
+    /// Its lowest tone, in Hz. A kick is near 50, a snare near 190.
     pub pitch_hz: f64,
-    /// How long the head rings, from 0.05 to 3 seconds.
+    /// How long the head rings, in seconds.
     pub seconds: f64,
     /// How far the pitch falls right after the hit.
     pub drop: f64,
@@ -79,12 +78,57 @@ impl Drum {
         punch: 0.3,
         level: 1.0,
     };
+}
 
-    pub(super) fn sounds(&self, sample_rate: u32) -> SoundSet {
-        let hz = self.pitch_hz.clamp(25.0, 600.0);
-        let seconds = self.seconds.clamp(0.05, 3.0);
-        let overtones = knob(self.overtones);
-        let bright = knob(self.brightness);
+impl Factory for Drum {
+    fn kind(&self) -> &'static str {
+        "drum"
+    }
+
+    fn knobs(&mut self) -> Vec<Knob<'_>> {
+        vec![
+            Knob::pitch(25.0..=600.0, &mut self.pitch_hz),
+            Knob::length(3.0, &mut self.seconds),
+            Knob::share(
+                "drop",
+                "Pitch drop",
+                "How far the pitch falls right after the hit",
+                &mut self.drop,
+            ),
+            Knob::share(
+                "overtones",
+                "Overtones",
+                "None is a pure boom, all of them an open drum",
+                &mut self.overtones,
+            ),
+            Knob::share(
+                "click",
+                "Click",
+                "The beater or the stick landing",
+                &mut self.click,
+            ),
+            Knob::share(
+                "wires",
+                "Snare wires",
+                "The rattle under a snare drum",
+                &mut self.wires,
+            ),
+            Knob::share(
+                "brightness",
+                "Brightness",
+                "How high all but the lowest tone sounds",
+                &mut self.brightness,
+            ),
+            Knob::share("punch", "Punch", "How full it is", &mut self.punch),
+            Knob::level(&mut self.level),
+        ]
+    }
+
+    fn sounds(&self, sample_rate: u32) -> SoundSet {
+        let hz = self.pitch_hz;
+        let seconds = self.seconds;
+        let overtones = self.overtones;
+        let bright = self.brightness;
         let up = (3.0 * bright).exp2();
         let modes = HEAD.map(|(ratio, level)| {
             let level = if ratio > 1.0 {
@@ -100,18 +144,18 @@ impl Drum {
         strike(
             &Recipe {
                 seconds: rattle.max(0.06),
-                level: knob(self.level),
+                level: self.level,
                 modes: &modes,
                 glide: Glide {
-                    amount: knob(self.drop) * 1.5,
+                    amount: self.drop * 1.5,
                     seconds: seconds * 0.25,
                 },
                 bursts: &[
-                    burst(knob(self.click), (800.0 * up, 3_200.0 * up), 0.02, 1.0),
-                    burst(knob(self.wires), (600.0 * up, 3_000.0 * up), rattle, 0.7),
+                    burst(self.click, (800.0 * up, 3_200.0 * up), 0.02, 1.0),
+                    burst(self.wires, (600.0 * up, 3_000.0 * up), rattle, 0.7),
                 ],
                 edge_hz: 500.0 * (5.0 * bright).exp2(),
-                drive: 1.0 + 2.0 * knob(self.punch),
+                drive: 1.0 + 2.0 * self.punch,
                 ..PLAIN
             },
             sample_rate,

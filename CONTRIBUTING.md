@@ -9,21 +9,23 @@ cargo run -p syzygy-audio --example audition -- cowbell
 This plays every built-in sound of an instrument: ghost strokes, strokes,
 accents, then a mix. Without a name it lists the instruments.
 
-## Make a sound by ear
+## Make an instrument by ear
 
 ```bash
 cargo run -p syzygy --example sound_lab
 ```
 
-The sound lab is a window with a slider for each knob of an instrument. Choose
-what to start from, press Play, and move the sliders while it plays, alone or in
-a groove. You can switch to the built-in sounds to compare.
+The sound lab is the panel that users make instruments in, on its own. Give the
+instrument a name, choose what to start from, press Play, and move the sliders
+while it plays, alone or in the starter groove. You can switch to the sounds of
+the kit to compare. When you like it, there are two ways to put it in the app:
 
-When you like it, choose the instrument it is a sound of, give it a name and
-press **Add to the bank**. That writes the entry described below into the
-instrument's file, so there is nothing else to do: start the app again and the
-sound is in its menu. `git diff` shows what was added. **Copy code** only copies
-the entry.
+- **Add to the app** makes it an instrument of its own, which every user finds
+  in the instrument list. It writes it into `crates/app/assets/instruments.json`.
+  There is no code to change. Start the app again to see it. An instrument with
+  the same name is replaced.
+- **Copy code** is for one more sound of an instrument of the kit. It copies the
+  entry that the next section is about.
 
 There are three kinds of instrument, each with its own knobs. They are in
 `crates/audio/src/synth/design/`:
@@ -44,7 +46,7 @@ more `stick` or `click`.
 
 One file: the instrument's own in `crates/audio/src/synth/bank/`.
 
-Add an entry **at the end** of `SOUNDS`, as the sound lab does:
+Add an entry **at the end** of `SOUNDS`. **Copy code** in the sound lab gives you one:
 
 ```rust
 // A big, airy cymbal.
@@ -98,18 +100,38 @@ Ghost strokes, strokes and accents are all made from the same entry.
 place in the list. Renaming one is safe, but a test in
 `crates/app/src/storage.rs` lists the released names and has to follow.
 
-## Add an instrument
+## Add a kind of instrument
 
-Three places in the code, one for each thing that has to be decided:
+A kind is a set of knobs and what they do to the sound, such as `Drum`. It takes
+one folder, `crates/audio/src/synth/design/`:
+
+1. A new file with the struct, its knobs and how they make the sound. `bell.rs`
+   is the shortest one to copy. The `knobs` list is the only place that says
+   what a knob is called, what it does and how far it goes: the sliders and the
+   saved files go by it.
+2. In `design.rs`, a variant of `Design`, a line in `factory` and `factory_mut`,
+   and at least one instrument in `STARTS` that uses it.
+
+The names of kinds and knobs are in saved files, so they can never change after a
+release. A new knob of an old kind must change nothing at its lowest, since that
+is where it stands in older files. Add it to the test that lists the released
+ones.
+
+## Add an instrument to the kit
+
+Making one in the sound lab is enough for most instruments. The kit is for those
+with several sounds, and those that the starter groove needs. There are three
+places in the code, one for each thing that has to be decided:
 
 1. **What it is**, in `crates/engine/src/instrument.rs`: a variant of the enum, a
    place in `ALL` (and one more in its length), and a line in `facts` with its
    name, the id that saved files use, and its key in the General MIDI
    percussion map. The id can never change after a release.
 2. **How it sounds**, in `crates/audio/src/synth/bank/`: a new file, named
-   after the id, with its `SOUNDS`, one or more. `cowbell.rs` is a good one to copy, and `hi_hat.rs`
+   after the id, with its `SOUNDS`, one or more, and the `START` for those who
+   make an instrument like it. `cowbell.rs` is a good one to copy, and `hi_hat.rs`
    for anything that shimmers. In `bank.rs` it needs a `mod` line and a line in
-   `sounds_of`.
+   `sounds_of` and `start_of`.
 3. **Its colour**, in `instrument_accent` in `crates/app/src/theme.rs`: one for the
    dark theme and one for the light one. The tests say which colour it is too
    close to. Bright green is taken: it marks where tracks meet.

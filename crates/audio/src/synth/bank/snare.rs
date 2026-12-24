@@ -1,6 +1,10 @@
 //! The built-in sounds of the snare drum.
 
 use super::{Builtin, Glide, PLAIN, Recipe, burst, mode, recipe};
+use crate::synth::{Design, Drum};
+
+/// What to start from when making an instrument like this one.
+pub(super) const START: Design = Design::Drum(Drum::SNARE);
 
 pub(super) static SOUNDS: &[Builtin] = &[
     // A tight metal drum: the head, a ring above it, and crisp wires.

@@ -3,23 +3,31 @@
 //! These functions only draw and report what the user did. Changes to the
 //! cells go through [`Model`] methods, which keeps the rules in one place.
 
+use std::sync::Arc;
+
 use eframe::egui::{
     self, Align, Align2, Color32, ComboBox, CursorIcon, DragValue, EventFilter, FontId, Layout,
     Pos2, Rect, RichText, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, TextStyle,
     Theme, WidgetInfo,
 };
-use syzygy_audio::{MAX_TRACKS, builtin_names};
+use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::{Instrument, Step, StepDuration, Tempo};
 use syzygy_export::{Piece, Role as Mark, Sheet, look};
 
 use crate::menu::MenuAction;
 use crate::reorder::{self, Extent};
-use crate::theme;
+use syzygy::instrument::shelf::Shelf;
+use syzygy::instrument::{MadeInstrument, TrackInstrument};
+use syzygy::maker::instrument_maker;
 use syzygy::model::{
     BPM_RANGE, EqChoice, MAX_CELL_LEN, Model, OverviewCache, OverviewState, Position, RowId,
     SoundChoice, StepChoice, StripChoice, TUPLET_RANGE, TrackRow, playhead_step, step_beats,
 };
+use syzygy::theme::{self, Paint};
+use syzygy::widgets::{instrument_dot, style_sliders};
 
+/// How tall the instrument drop-down gets before it scrolls.
+const MENU_HEIGHT: f32 = 420.0;
 /// Width of one beat on screen. Step squares are sized from this, so tracks line up in time.
 const PIXELS_PER_BEAT: f32 = 96.0;
 /// Height of a step square.
@@ -69,6 +77,10 @@ enum RowEdit {
     SetNotation(String),
     /// A new own tempo, or `None` to follow the master tempo again.
     SetOwnBpm(Option<Tempo>),
+    /// Give the track an instrument of its own to change.
+    MakeInstrument,
+    /// The instrument that somebody made is like this now.
+    EditInstrument(MadeInstrument),
     /// A different sound was chosen from the list.
     SetSound(SoundChoice),
     /// The remove button.
@@ -115,8 +127,53 @@ struct RowOutput {
     grab: f32,
     /// A change for the model, if the user made one.
     edit: Option<RowEdit>,
-    /// "Load WAV…" was chosen for this row.
-    wants_file: bool,
+    /// What this row asks the app for, if anything.
+    request: Option<Request>,
+}
+
+/// What the user asked for that the app has to do, since it is about files.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    /// Load a WAV file for the track in this place.
+    LoadSound(usize),
+    /// Keep this instrument with the user's own.
+    Keep(Arc<MadeInstrument>),
+    /// Take the one of this name off the user's own.
+    Forget(Arc<MadeInstrument>),
+}
+
+/// The instruments to choose from besides the kit.
+struct Choices<'a> {
+    /// Those that the pattern uses.
+    pattern: Vec<Arc<MadeInstrument>>,
+    /// Those that any pattern can use.
+    shelf: &'a Shelf,
+}
+
+impl Choices<'_> {
+    /// The lists to show, each with its title. An instrument is in the first
+    /// one that has it.
+    fn lists(&self) -> [(&'static str, Vec<&Arc<MadeInstrument>>); 3] {
+        let mut seen: Vec<&Arc<MadeInstrument>> = Vec::new();
+        let sources = [
+            ("In this pattern", self.pattern.as_slice()),
+            ("My instruments", self.shelf.own()),
+            ("More instruments", self.shelf.shipped()),
+        ];
+        sources.map(|(title, source)| {
+            let known = seen.len();
+            seen.extend(
+                source
+                    .iter()
+                    .filter(|made| {
+                        let known = seen.get(..known).unwrap_or_default();
+                        !known.contains(made)
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            (title, seen.get(known..).unwrap_or_default().to_vec())
+        })
+    }
 }
 
 /// The result of the last file action, shown next to the file buttons.
@@ -411,15 +468,7 @@ fn channel_strip(
     accent: Option<Color32>,
     part: StripPart,
 ) {
-    // Slider handles must hide the rail behind them, so they get opaque fills.
-    let [rest, hovered, pressed] = theme::slider_fills(theme);
-    let visuals = ui.visuals_mut();
-    visuals.widgets.inactive.bg_fill = rest;
-    visuals.widgets.hovered.bg_fill = hovered;
-    visuals.widgets.active.bg_fill = pressed;
-    if let Some(accent) = accent {
-        visuals.selection.bg_fill = accent;
-    }
+    style_sliders(ui, theme, accent);
     if part != StripPart::Equalizer {
         ui.add(
             egui::Slider::new(&mut strip.volume, StripChoice::VOLUME_RANGE)
@@ -457,14 +506,15 @@ fn channel_strip(
 /// Draws one row per track, the "Add track" button and the overview.
 ///
 /// `position` is the playback position in beats while playing, `None` otherwise.
-/// Returns the index of the row whose "Load WAV…" entry was chosen, if any, so
-/// the app can ask for a file.
+/// `shelf` has the instruments that can be chosen besides the kit. Returns what
+/// the app has to do, if the user asked for something that is about files.
 pub fn track_list(
     ui: &mut egui::Ui,
     model: &mut Model,
+    shelf: &Shelf,
     position: Option<Position>,
     overview: &mut OverviewCache,
-) -> Option<usize> {
+) -> Option<Request> {
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
         .show(ui, |ui| {
@@ -472,7 +522,11 @@ pub fn track_list(
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = theme::GRID;
                     let mut pending = None;
-                    let mut wants_file = None;
+                    let mut request = None;
+                    let choices = Choices {
+                        pattern: model.made_instruments(),
+                        shelf,
+                    };
                     let mut cards = Vec::with_capacity(model.rows.len());
                     let mut grips = Vec::with_capacity(model.rows.len());
                     let mut grabs = Vec::with_capacity(model.rows.len());
@@ -481,10 +535,9 @@ pub fn track_list(
                     for (index, row) in model.rows.iter_mut().enumerate() {
                         let playhead =
                             position.map(|position| playhead_step(position.of_track(index), row));
-                        let output = row_ui(ui, index, count, row, master_bpm, playhead);
-                        if output.wants_file {
-                            wants_file = Some(index);
-                        }
+                        let output =
+                            row_ui(ui, (index, count), row, &choices, master_bpm, playhead);
+                        request = output.request.or(request);
                         cards.push(output.card);
                         grips.push(output.grip);
                         grabs.push(output.grab);
@@ -503,7 +556,7 @@ pub fn track_list(
                         .map(|drag| (drag.from, RowEdit::MoveTo(drag.to)))
                         .or(pending);
                     if let Some((index, edit)) = pending {
-                        apply(model, index, edit);
+                        apply(model, shelf, index, edit);
                     }
                     let has_room = model.rows.len() < MAX_TRACKS;
                     let add = ui
@@ -521,7 +574,7 @@ pub fn track_list(
                     if let Some(drag) = drag.filter(|drag| !drag.dropped) {
                         scroll_towards(ui, drag.pointer, &cards);
                     }
-                    wants_file
+                    request
                 })
                 .inner
         })
@@ -664,11 +717,11 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
     let strength = |lane: usize| look::lane_strength(model.is_audible(lane));
     // The beat lines and the rules between lines are drawn alike.
     let grid = Stroke::new(look::GRID_WIDTH, colours.text_muted.gamma_multiply(0.3));
-    let instrument = |lane: usize| {
-        model
-            .rows
-            .get(lane)
-            .map_or(Instrument::Kick, |row| row.instrument)
+    let paint = |lane: usize| {
+        let row = model.rows.get(lane);
+        row.map_or(Paint::from(Instrument::Kick), |row| {
+            (&row.instrument).into()
+        })
     };
     for (number, line) in sheet.lines().iter().enumerate() {
         if origin.y + line.bottom < visible.top() || origin.y + line.top > visible.bottom() {
@@ -684,7 +737,7 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
                     painter.vline(rect.left(), rect.y_range(), grid);
                 }
                 Mark::Step { lane, kind, piece } => {
-                    let step = theme::step_look(theme, instrument(*lane), *kind);
+                    let step = theme::step_look(theme, paint(*lane), *kind);
                     paint_overview_step(painter, rect, &step, strength(*lane), *piece);
                 }
                 Mark::Meeting { .. } => {
@@ -764,8 +817,10 @@ fn paint_overview_step(
 }
 
 /// Hands a row edit to the model.
-fn apply(model: &mut Model, row: usize, edit: RowEdit) {
+fn apply(model: &mut Model, shelf: &Shelf, row: usize, edit: RowEdit) {
     match edit {
+        RowEdit::MakeInstrument => model.make_instrument(row, &|name| shelf.has(name)),
+        RowEdit::EditInstrument(made) => model.edit_instrument(row, made),
         RowEdit::CycleStep(step) => model.cycle_step(row, step),
         RowEdit::ClearStep(step) => model.clear_step(row, step),
         RowEdit::SetLength(length) => model.set_length(row, length),
@@ -785,17 +840,17 @@ fn apply(model: &mut Model, row: usize, edit: RowEdit) {
 /// handle is being dragged the whole card is drawn faintly.
 fn row_ui(
     ui: &mut egui::Ui,
-    index: usize,
-    count: usize,
+    (index, count): (usize, usize),
     row: &mut TrackRow,
+    choices: &Choices<'_>,
     master_bpm: Tempo,
     playhead: Option<usize>,
 ) -> RowOutput {
     let mut edit = None;
-    let mut wants_file = false;
+    let mut request = None;
     let mut grip = Grip::Resting;
     let theme = theme::theme_of(ui);
-    let accent = theme::instrument_accent(row.instrument, theme);
+    let accent = theme::instrument_accent(&row.instrument, theme);
     let builder = egui::UiBuilder::new().scope_id(egui::Id::NULL.with(("row", row.id)));
     let card = ui.scope_builder(builder, |ui| {
         if is_held(ui.ctx(), row.id) {
@@ -818,12 +873,12 @@ fn row_ui(
                     .allocate_ui_with_layout(
                         egui::vec2(controls_width, 0.0),
                         Layout::left_to_right(Align::Center).with_main_wrap(true),
-                        |ui| row_controls(ui, theme, index, count, row, master_bpm),
+                        |ui| row_controls(ui, theme, (index, count), row, choices, master_bpm),
                     )
                     .inner;
                 grip = controls.grip;
                 edit = controls.edit;
-                wants_file = controls.wants_file;
+                request = controls.request;
                 let tools = Rect::from_min_size(
                     Pos2::new(line.right() - ROW_TOOLS_WIDTH, line.top()),
                     egui::vec2(ROW_TOOLS_WIDTH, theme::CONTROL_HEIGHT),
@@ -851,6 +906,15 @@ fn row_ui(
                     );
                 });
             }
+            if let Some(made) = row.instrument.made()
+                && is_maker_open(ui.ctx(), row.id)
+            {
+                match maker_section(ui, index, row, made, choices.shelf) {
+                    Some(MakerOutput::Edit(made)) => edit = Some(RowEdit::EditInstrument(made)),
+                    Some(MakerOutput::Ask(asked)) => request = Some(asked),
+                    None => {}
+                }
+            }
             if let Some(error) = &row.notation_error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
@@ -869,7 +933,7 @@ fn row_ui(
         grip,
         grab: grab_of(ui, row.id, grip, card),
         edit,
-        wants_file,
+        request,
     }
 }
 
@@ -879,8 +943,8 @@ struct RowControls {
     grip: Grip,
     /// A change for the model, if the user made one.
     edit: Option<RowEdit>,
-    /// "Load WAV…" was chosen.
-    wants_file: bool,
+    /// What this row asks the app for, if anything.
+    request: Option<Request>,
 }
 
 /// The controls of a row from its handle to its notation field, in the order
@@ -888,22 +952,24 @@ struct RowControls {
 fn row_controls(
     ui: &mut egui::Ui,
     theme: Theme,
-    index: usize,
-    count: usize,
+    (index, count): (usize, usize),
     row: &mut TrackRow,
+    choices: &Choices<'_>,
     master_bpm: Tempo,
 ) -> RowControls {
     let handle = grip_handle(ui, theme, index, count, row.id);
     let mut controls = RowControls {
         grip: handle.grip,
         edit: handle.key_move.map(RowEdit::MoveTo),
-        wants_file: false,
+        request: None,
     };
-    instrument_dot(ui, theme, row.instrument);
-    instrument_picker(ui, index, row);
+    instrument_dot(ui, theme, &row.instrument);
+    if instrument_picker(ui, index, row, choices) {
+        controls.edit = Some(RowEdit::MakeInstrument);
+    }
     match sound_picker(ui, index, row) {
         Some(SoundPick::Choose(sound)) => controls.edit = Some(RowEdit::SetSound(sound)),
-        Some(SoundPick::LoadFile) => controls.wants_file = true,
+        Some(SoundPick::LoadFile) => controls.request = Some(Request::LoadSound(index)),
         None => {}
     }
     step_picker(ui, index, row);
@@ -1173,32 +1239,137 @@ fn toggle_button(
     response.clicked()
 }
 
-/// A small dot in the instrument's colour, in front of the track's controls.
-fn instrument_dot(ui: &mut egui::Ui, theme: Theme, instrument: Instrument) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, theme::CONTROL_HEIGHT), Sense::hover());
-    let colour = theme::instrument_accent(instrument, theme);
-    let centre = rect.center();
-    ui.painter()
-        .circle_filled(centre, 8.0, colour.gamma_multiply(0.25));
-    ui.painter().circle_filled(centre, 4.5, colour);
+/// What names the open or closed instrument section of a row for egui.
+fn maker_id(row: RowId) -> egui::Id {
+    egui::Id::NULL.with(("instrument maker", row))
 }
 
-/// The instrument drop-down.
-fn instrument_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
+/// Whether the section that the instrument of `row` is changed in is open.
+fn is_maker_open(ctx: &egui::Context, row: RowId) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(maker_id(row)))
+        .unwrap_or(false)
+}
+
+/// Opens or closes the section that the instrument of `row` is changed in. An
+/// instrument of the kit has none.
+pub fn open_maker(ctx: &egui::Context, row: RowId, open: bool) {
+    ctx.data_mut(|data| data.insert_temp(maker_id(row), open));
+}
+
+/// The instrument drop-down: the kit, the instruments that somebody made, and
+/// what can be done to have another one. Returns whether the track is to get an
+/// instrument of its own.
+fn instrument_picker(
+    ui: &mut egui::Ui,
+    index: usize,
+    row: &mut TrackRow,
+    choices: &Choices<'_>,
+) -> bool {
+    let mut make = false;
     let combo = ComboBox::from_id_salt(("instrument", row.id))
         .selected_text(row.instrument.name())
         .width(98.0)
+        .height(MENU_HEIGHT)
         .show_ui(ui, |ui| {
+            let mut chosen: Option<TrackInstrument> = None;
             for instrument in Instrument::ALL {
                 let selected = row.instrument == instrument;
                 if ui.selectable_label(selected, instrument.name()).clicked() {
-                    row.set_instrument(instrument);
+                    chosen = Some(instrument.into());
                 }
+            }
+            for (title, list) in choices.lists() {
+                if !list.is_empty() {
+                    ui.separator();
+                    ui.label(RichText::new(title).small().weak());
+                }
+                for made in list {
+                    let selected = row.instrument.made() == Some(made);
+                    if ui.selectable_label(selected, made.name.as_str()).clicked() {
+                        chosen = Some(Arc::clone(made).into());
+                    }
+                }
+            }
+            if let Some(chosen) = chosen {
+                row.set_instrument(chosen);
+            }
+            ui.separator();
+            if let Some(made) = row.instrument.made()
+                && ui
+                    .selectable_label(false, format!("Change {}…", made.name))
+                    .clicked()
+            {
+                open_maker(ui.ctx(), row.id, true);
+            }
+            if ui.selectable_label(false, "Make an instrument…").clicked() {
+                open_maker(ui.ctx(), row.id, true);
+                make = true;
             }
         });
     combo
         .response
         .accessible_name(format!("Track {} instrument", index + 1));
+    make
+}
+
+/// What the user did in the section of a made instrument.
+enum MakerOutput {
+    /// The instrument is like this now.
+    Edit(MadeInstrument),
+    /// The app has to do something.
+    Ask(Request),
+}
+
+/// The section of a row that its instrument is changed in, below the controls.
+fn maker_section(
+    ui: &mut egui::Ui,
+    index: usize,
+    row: &TrackRow,
+    made: &Arc<MadeInstrument>,
+    shelf: &Shelf,
+) -> Option<MakerOutput> {
+    let scope = format!("Track {}", index + 1);
+    let id = maker_id(row.id).with("draft");
+    let mut output = instrument_maker(ui, id, &scope, made).map(MakerOutput::Edit);
+    if matches!(row.sound, SoundChoice::Custom(_)) {
+        let note = "This track plays a WAV file. Choose “As made” as its sound to hear these.";
+        ui.label(RichText::new(note).weak());
+    }
+    ui.horizontal_wrapped(|ui| {
+        let kept = shelf.namesake(made);
+        let label = if kept.is_none() {
+            "Add to my instruments"
+        } else {
+            "Update my instruments"
+        };
+        let keep = ui
+            .add_enabled(
+                shelf.can_keep() && kept != Some(made),
+                egui::Button::new(label),
+            )
+            .on_hover_text("Use it in other patterns too")
+            .accessible_name(format!("{scope} {}", label.to_lowercase()));
+        if keep.clicked() {
+            output = Some(MakerOutput::Ask(Request::Keep(Arc::clone(made))));
+        }
+        if kept.is_some()
+            && ui
+                .button("Remove from my instruments")
+                .on_hover_text("Patterns that use it keep it")
+                .accessible_name(format!("{scope} remove from my instruments"))
+                .clicked()
+        {
+            output = Some(MakerOutput::Ask(Request::Forget(Arc::clone(made))));
+        }
+        if ui
+            .button("Done")
+            .accessible_name(format!("{scope} done with the instrument"))
+            .clicked()
+        {
+            open_maker(ui.ctx(), row.id, false);
+        }
+    });
+    output
 }
 
 /// The sound drop-down: the built-in sounds, the loaded file if any, and "Load WAV…".
@@ -1208,7 +1379,7 @@ fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<Sound
         .selected_text(row.sound_label())
         .width(100.0)
         .show_ui(ui, |ui| {
-            for (variant, name) in builtin_names(row.instrument).enumerate() {
+            for (variant, name) in row.instrument.sound_names().into_iter().enumerate() {
                 let selected = row.sound == SoundChoice::Builtin(variant);
                 if ui.selectable_label(selected, name).clicked() {
                     edit = Some(SoundPick::Choose(SoundChoice::Builtin(variant)));
@@ -1374,7 +1545,7 @@ fn step_grid(
                         ui,
                         rect.shrink(STEP_GAP),
                         *step,
-                        row.instrument,
+                        (&row.instrument).into(),
                         is_playhead,
                     );
                 }
@@ -1385,23 +1556,17 @@ fn step_grid(
 
 /// Draws one step tile: a rounded square in the instrument's colour, its symbol
 /// in the middle and, for the step being played, a bright ring with a glow.
-fn paint_step(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    step: Step,
-    instrument: Instrument,
-    is_playhead: bool,
-) {
+fn paint_step(ui: &egui::Ui, rect: egui::Rect, step: Step, paint: Paint, is_playhead: bool) {
     let theme = theme::theme_of(ui);
-    let look = theme::step_look(theme, instrument, step);
+    let look = theme::step_look(theme, paint, step);
     let painter = ui.painter();
     let radius = f32::from(theme::TILE_RADIUS);
     let mut fill = look.fill;
     if is_playhead {
-        painter.add(theme::playhead_glow(theme, instrument).as_shape(rect, radius));
+        painter.add(theme::playhead_glow(theme, paint).as_shape(rect, radius));
         if !step.is_sounding() {
             // A rest under the playhead lights up faintly, so the ring has something to hold.
-            fill = theme::instrument_accent(instrument, theme).gamma_multiply(0.3);
+            fill = theme::instrument_accent(paint, theme).gamma_multiply(0.3);
         }
     }
     painter.rect_filled(rect, radius, fill);
@@ -1453,6 +1618,7 @@ const fn step_name(step: Step) -> &'static str {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use syzygy::instrument::shelf::Shelf;
 
     use eframe::egui;
     use egui_kittest::Harness;
@@ -1477,7 +1643,13 @@ mod tests {
             .with_size(egui::vec2(1000.0, height))
             .build_ui_state(
                 |ui, panel: &mut Panel| {
-                    track_list(ui, &mut panel.model, None, &mut panel.overview);
+                    track_list(
+                        ui,
+                        &mut panel.model,
+                        &Shelf::default(),
+                        None,
+                        &mut panel.overview,
+                    );
                 },
                 panel,
             );

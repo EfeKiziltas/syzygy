@@ -1,6 +1,7 @@
 //! The built-in sounds of the bell of the ride cymbal.
 
 use super::{Builtin, Burst, Mode, PLAIN, Recipe, Shimmer, burst, mode, recipe};
+use crate::synth::{Bell, Design};
 
 /// The tones of the cup of a ride cymbal.
 static BELL_MODES: [Mode; 8] = [
@@ -27,6 +28,9 @@ const BELL_SHIMMER: Shimmer = Shimmer {
 };
 
 static BELL_STICK: [Burst; 1] = [burst(0.3, (3_000.0, 11_000.0), 0.008, 0.9)];
+
+/// What to start from when making an instrument like this one.
+pub(super) const START: Design = Design::Bell(Bell::RIDE_BELL);
 
 pub(super) static SOUNDS: &[Builtin] = &[
     recipe(

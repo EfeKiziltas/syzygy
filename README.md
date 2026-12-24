@@ -135,7 +135,7 @@ to reach the lower tracks and the overview.
   field).
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
   Export MIDI (⌘E), Export WAV (⇧⌘E), Export Overview and Quit (⌘Q); Edit has
-  Undo (⌘Z) and Redo (⇧⌘Z); Window and Help are the usual ones, and Help links
+  Undo (⌘Z), Redo (⇧⌘Z) and New Instrument; Window and Help are the usual ones, and Help links
   to the project page. The buttons under the transport do the same. While the
   app asks about unsaved changes or offers to restore a pattern, only Quit and
   the project page link work.
@@ -166,7 +166,21 @@ to reach the lower tracks and the overview.
   stroke, `g` ghost, `.` rest).
 - **Step duration**: pick a note value, or "Tuplet" for N strokes over M beats.
   Step squares are drawn as wide as they last, so tracks line up in time.
-- **Instruments**: kick, snare, hi-hat, ride, ride bell and cowbell.
+- **Instruments**: kick, snare, hi-hat, ride, ride bell and cowbell, and any
+  that you make yourself.
+- **Making an instrument**: choose "Make an instrument…" at the end of a track's
+  instrument list, or New Instrument in the Edit menu. It starts out like the
+  instrument the track had. Give it a name and a colour, and move the sliders
+  while it plays: you hear a change when you let go of the slider. "Start from"
+  goes to a kick, snare, tom, hi-hat, ride, ride bell or cowbell. "MIDI note" is
+  what other music programs play for it when you export a MIDI file. A change
+  reaches every track of the pattern that plays the same instrument, and Undo
+  takes it back.
+  - The pattern file has the whole instrument in it, so you can pass the pattern
+    on. Syzygy 0.5.5 and older cannot open a pattern with such an instrument.
+  - **Add to my instruments** puts it in the list for your other patterns too.
+    Changing or removing it there never changes a pattern that uses it. On macOS
+    the list is `~/Library/Application Support/Syzygy/instruments.json`.
 - **Sound**: every instrument has several built-in sounds, modelled on an
   acoustic kit. A ghost stroke, a stroke and an accent each have a sound of
   their own: a harder hit is brighter as well as louder. "Load WAV…" uses a
@@ -354,11 +368,11 @@ workflow lints the macOS code for the menu and the available screen space.
 Try both by opening the app on a Mac.
 [COVERAGE.md](COVERAGE.md) has the command and the few files left out because
 they need a real audio device, window, file dialog or menu bar.
-[CONTRIBUTING.md](CONTRIBUTING.md) shows how to make a sound by ear with sliders, and
-how to add a sound or an instrument.
+[CONTRIBUTING.md](CONTRIBUTING.md) shows how to make a sound or an instrument by
+ear with sliders, and how to add it to the app.
 
-Eighteen tests are ignored by default because they need real hardware. Two use
-the real audio output and sixteen render the screenshots in
+Twenty tests are ignored by default because they need real hardware. Two use
+the real audio output and eighteen render the screenshots in
 `crates/app/tests/snapshots`:
 
 ```bash

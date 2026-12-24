@@ -5,6 +5,10 @@
 //! is noise in a few bands, over a dense and quiet shimmer.
 
 use super::{Builtin, PLAIN, Recipe, Shimmer, burst, mode, recipe};
+use crate::synth::{Cymbal, Design};
+
+/// What to start from when making an instrument like this one.
+pub(super) const START: Design = Design::Cymbal(Cymbal::HI_HAT);
 
 pub(super) static SOUNDS: &[Builtin] = &[
     // The foot holds the cymbals together: a short, dry tick.

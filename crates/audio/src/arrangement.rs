@@ -241,7 +241,7 @@ mod tests {
 
     fn pattern(tracks: usize) -> Result<Pattern, Box<dyn Error>> {
         let track = Track {
-            instrument: Instrument::Kick,
+            part: Instrument::Kick.into(),
             cell: "X".parse()?,
             step: StepDuration::QUARTER,
         };
@@ -283,7 +283,7 @@ mod tests {
     fn tracks_given_with_their_sounds_stay_paired() -> Result<(), Box<dyn Error>> {
         let kick = pattern(1)?.tracks;
         let snare = Track {
-            instrument: Instrument::Snare,
+            part: Instrument::Snare.into(),
             ..kick.first().cloned().ok_or("no track")?
         };
         let (a, b) = (sound(1.0), sound(0.5));

@@ -823,7 +823,7 @@ mod tests {
 
     fn track(text: &str, step: StepDuration) -> Result<Track, TestCaseError> {
         Ok(Track {
-            instrument: Instrument::Kick,
+            part: Instrument::Kick.into(),
             cell: text.parse::<Cell>()?,
             step,
         })

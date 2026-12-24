@@ -979,7 +979,7 @@ fn every_lane_is_painted_in_the_colour_of_its_own_instrument() -> TestResult {
     for (index, lane) in overview.lanes().iter().enumerate() {
         let fill = theme::step_look(
             egui::Theme::Dark,
-            lane.instrument,
+            &row(&harness, index)?.instrument,
             syzygy_engine::Step::Accent,
         )
         .fill;

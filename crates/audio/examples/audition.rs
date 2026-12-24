@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (variant, name) in builtin_names(instrument).enumerate() {
         println!("{instrument}: {name}");
         let track = Track {
-            instrument,
+            part: instrument.into(),
             cell: CELL.parse()?,
             step: StepDuration::SIXTEENTH,
         };

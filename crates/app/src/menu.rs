@@ -26,6 +26,8 @@ pub enum MenuAction {
     Undo,
     /// "Redo": do again what Undo took back.
     Redo,
+    /// "New Instrument…": add a track with an instrument of its own to change.
+    NewInstrument,
     /// Play when stopped, Stop when playing.
     TogglePlay,
     /// Open the project page in the default browser.
@@ -36,7 +38,7 @@ pub enum MenuAction {
 
 impl MenuAction {
     /// Every action, in menu order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Open,
         Self::Save,
         Self::SaveAs,
@@ -45,6 +47,7 @@ impl MenuAction {
         Self::ExportOverview,
         Self::Undo,
         Self::Redo,
+        Self::NewInstrument,
         Self::TogglePlay,
         Self::OpenWebsite,
         Self::Quit,
@@ -62,6 +65,7 @@ impl MenuAction {
             Self::ExportOverview => "export-overview",
             Self::Undo => "undo",
             Self::Redo => "redo",
+            Self::NewInstrument => "new-instrument",
             Self::TogglePlay => "toggle-play",
             Self::OpenWebsite => "open-website",
             Self::Quit => "quit",

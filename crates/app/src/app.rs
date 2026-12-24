@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use syzygy_audio::{Arrangement, ArrangementError, SoundSet, builtin_sound};
+use syzygy_audio::{Arrangement, ArrangementError, SoundSet};
 use syzygy_engine::Beats;
 use syzygy_export::{
     ExportError, HEADER_HEIGHT, export_span, write_midi, write_overview_svg, write_wav,
@@ -19,16 +19,17 @@ use crate::host::{FileRequest, Host, suggestion};
 use crate::menu::{MenuAction, WEBSITE};
 use crate::recovery;
 use crate::storage;
-use crate::theme;
-use crate::ui::{self, Exports, Status, TopBarInfo};
+use crate::ui::{self, Exports, Request, Status, TopBarInfo};
 use syzygy::files::{display_name, display_stem, write_atomically_with};
 use syzygy::history::{Field, Gesture, History};
+use syzygy::instrument::shelf::Shelf;
 use syzygy::model::{
     Model, OverviewCache, OverviewState, Position, SoundChoice, latency_text, mixed_number,
     overview_sheet, realignment_after_play_text, realignment_text, seconds_until_visible_change,
     unit,
 };
 use syzygy::sound_library::SoundLibrary;
+use syzygy::theme::{self, Paint};
 
 /// The sample rate of exported WAV files, in frames per second.
 const EXPORT_SAMPLE_RATE: u32 = 48_000;
@@ -174,7 +175,7 @@ enum Which {
 }
 
 /// Whether the window is still in use or is being closed for good.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Window {
     /// In use: closing it asks about unsaved changes first.
     Open,
@@ -200,6 +201,8 @@ pub struct DrumApp {
     audio: AudioLink,
     /// Ready-made sounds, shared between playback and export.
     library: SoundLibrary,
+    /// The instruments that any pattern can use.
+    shelf: Shelf,
     /// Whether the sounds last built for playback are the ones asked for.
     sounds: Sounds,
     /// Whether the tracks with their own tempo still line up as from beat 0.
@@ -248,6 +251,13 @@ impl DrumApp {
         let session_path = recovery_path
             .as_ref()
             .map(|path| path.with_file_name("last-session.json"));
+        let shelf_path = recovery_path
+            .as_ref()
+            .map(|path| path.with_file_name("instruments.json"));
+        let (shelf, shelf_problem) = Shelf::open(shelf_path);
+        let shelf_warning = shelf_problem.map(|problem| {
+            format!("My instruments: {problem}. Move instruments.json aside to keep new ones.")
+        });
         let session = session_path
             .as_deref()
             .map_or(Ok(None), storage::session::read);
@@ -265,6 +275,7 @@ impl DrumApp {
             host,
             audio,
             library: SoundLibrary::new(),
+            shelf,
             sounds: Sounds::AsChosen,
             alignment: Alignment::FromStart,
             status: None,
@@ -280,7 +291,7 @@ impl DrumApp {
             title: String::new(),
             export: None,
         };
-        let warnings = [recovery.warning, session_warning]
+        let warnings = [recovery.warning, session_warning, shelf_warning.as_deref()]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -371,9 +382,10 @@ impl DrumApp {
                 can_redo: self.history.can_redo(),
             },
         );
-        let wants_file = ui::track_list(
+        let request = ui::track_list(
             ui,
             &mut self.model,
+            &self.shelf,
             position.filter(|_| playing),
             &mut self.overview,
         );
@@ -392,8 +404,8 @@ impl DrumApp {
         for action in others {
             self.perform(action, &ctx, now);
         }
-        if let Some(row) = wants_file {
-            self.run_sound_dialog(row);
+        if let Some(request) = request {
+            self.answer_request(request);
         }
         self.show_questions(&ctx);
         self.note_changes(&before, playing, &ctx);
@@ -593,6 +605,7 @@ impl DrumApp {
             }
             MenuAction::Undo => self.step_back(ctx, now, History::undo),
             MenuAction::Redo => self.step_back(ctx, now, History::redo),
+            MenuAction::NewInstrument => self.new_instrument(ctx),
             MenuAction::OpenWebsite => ctx.open_url(egui::OpenUrl::new_tab(WEBSITE)),
             MenuAction::Open => self.ask_first(Then::Open, ctx),
             MenuAction::Quit => self.ask_first(Then::Quit, ctx),
@@ -606,6 +619,39 @@ impl DrumApp {
             MenuAction::ExportWav => self.export_wav(ctx),
             MenuAction::ExportOverview => self.export_overview(ctx),
         }
+    }
+
+    /// Adds a track with an instrument of its own, ready to be changed.
+    fn new_instrument(&mut self, ctx: &egui::Context) {
+        let Some(row) = self.model.add_row() else {
+            self.set_status(Err(
+                "There is no room for another track; make an instrument in the list of one that is there".to_owned(),
+            ));
+            return;
+        };
+        self.model
+            .make_instrument(row, &|name| self.shelf.has(name));
+        // It is there: it was just added. (Not an `if let`: its else would be a
+        // line that no test can reach.)
+        let added = self.model.rows.get(row).into_iter();
+        added.for_each(|row| ui::open_maker(ctx, row.id, true));
+        ctx.request_repaint();
+    }
+
+    /// Does what the user asked for in the track list and what is about files.
+    fn answer_request(&mut self, request: Request) {
+        let (result, done) = match request {
+            Request::LoadSound(row) => return self.run_sound_dialog(row),
+            Request::Keep(made) => {
+                let done = format!("{} is in my instruments", made.name);
+                (self.shelf.keep(made), done)
+            }
+            Request::Forget(made) => {
+                let done = format!("{} is no longer in my instruments", made.name);
+                (self.shelf.forget(&made), done)
+            }
+        };
+        self.set_status(result.map(|()| done).map_err(|error| error.to_string()));
     }
 
     /// Undoes or redoes one step of the pattern, using `step` of the history.
@@ -994,10 +1040,11 @@ impl DrumApp {
         let Some(path) = self.pick(ctx, FileRequest::ExportOverview) else {
             return;
         };
-        let instruments: Vec<_> = overview
-            .lanes()
+        let lanes: Vec<Paint> = self
+            .model
+            .rows
             .iter()
-            .map(|lane| lane.instrument)
+            .map(|row| Paint::from(&row.instrument))
             .collect();
         let subtitle = format!(
             "{} bpm, realigns every {} {}",
@@ -1005,10 +1052,10 @@ impl DrumApp {
             mixed_number(overview.cycle()),
             unit(overview.cycle(), "beat"),
         );
-        let audible: Vec<bool> = (0..instruments.len())
+        let audible: Vec<bool> = (0..lanes.len())
             .map(|lane| self.model.is_audible(lane))
             .collect();
-        let style = theme::overview_file_style(&instruments, &audible, self.file_stem(), subtitle);
+        let style = theme::overview_file_style(&lanes, &audible, self.file_stem(), subtitle);
         // The page is laid out on the export's thread too, like the other files are rendered.
         self.start_export(ctx, path, None, move |out| {
             let sheet = overview_sheet(&overview, OVERVIEW_FILE_WIDTH, HEADER_HEIGHT);
@@ -1185,7 +1232,7 @@ impl DrumApp {
             .enumerate()
             .map(|(index, row)| {
                 if which == Which::HeardTracks && !self.model.is_audible(index) {
-                    return builtin_sound(row.instrument, 0, sample_rate);
+                    return self.library.stand_in(row, sample_rate);
                 }
                 self.library
                     .sound_for(row, sample_rate)
@@ -1199,7 +1246,7 @@ impl DrumApp {
                             let file = Some(path.clone());
                             problems.push(Problem { file, text });
                         }
-                        builtin_sound(row.instrument, 0, sample_rate)
+                        self.library.stand_in(row, sample_rate)
                     })
             })
             .collect();
@@ -1526,6 +1573,9 @@ mod edit_tests;
 mod hardware_tests;
 
 #[cfg(test)]
+mod maker_tests;
+
+#[cfg(test)]
 mod reorder_tests;
 
 #[cfg(test)]
@@ -1555,6 +1605,7 @@ mod tests {
     use super::*;
     use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
     use crate::fixtures::{four_tracks, row, row_mut};
+    use syzygy_audio::builtin_sound;
 
     /// A playback position with every track at `beats`.
     fn steady(beats: f64) -> Position {
@@ -2022,20 +2073,16 @@ mod tests {
         let state = OverviewState::of(model);
         let overview = state.overview().ok_or("no overview")?;
         let sheet = overview_sheet(overview, width, HEADER_HEIGHT);
-        let instruments: Vec<_> = overview
-            .lanes()
+        let lanes: Vec<Paint> = model
+            .rows
             .iter()
-            .map(|lane| lane.instrument)
+            .map(|row| (&row.instrument).into())
             .collect();
-        let audible: Vec<bool> = (0..instruments.len())
+        let audible: Vec<bool> = (0..lanes.len())
             .map(|lane| model.is_audible(lane))
             .collect();
-        let style = theme::overview_file_style(
-            &instruments,
-            &audible,
-            words.0.to_owned(),
-            words.1.to_owned(),
-        );
+        let style =
+            theme::overview_file_style(&lanes, &audible, words.0.to_owned(), words.1.to_owned());
         let mut bytes = Vec::new();
         write_overview_svg(&mut bytes, &sheet, &style)?;
         Ok(String::from_utf8(bytes)?)
@@ -5373,7 +5420,7 @@ mod tests {
         assert!(problem.is_none());
 
         let short = Track {
-            instrument: Instrument::Kick,
+            part: Instrument::Kick.into(),
             cell: "X".parse()?,
             step: syzygy_engine::StepDuration::new(1, 2_000_000)?,
         };
@@ -5399,7 +5446,7 @@ mod tests {
         // Two tracks on the same instrument still need distinct control names.
         let model = &mut harness.state_mut().model;
         model.add_row();
-        row_mut(model, 4)?.instrument = row(model, 0)?.instrument;
+        row_mut(model, 4)?.instrument = row(model, 0)?.instrument.clone();
         harness.run();
         let model = &harness.state().model;
         assert_eq!(row(model, 0)?.instrument, row(model, 4)?.instrument);

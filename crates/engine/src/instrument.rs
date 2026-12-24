@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::part::PercussionKey;
+
 /// A drum or cymbal that a track plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Instrument {
@@ -21,11 +23,15 @@ pub enum Instrument {
 struct Facts {
     name: &'static str,
     id: &'static str,
-    midi_key: u8,
+    key: PercussionKey,
 }
 
 const fn facts(name: &'static str, id: &'static str, midi_key: u8) -> Facts {
-    Facts { name, id, midi_key }
+    Facts {
+        name,
+        id,
+        key: PercussionKey::of_the_kit(midi_key),
+    }
 }
 
 impl Instrument {
@@ -75,8 +81,8 @@ impl Instrument {
     /// Its key in the General MIDI percussion map, which is how other music
     /// programs know it.
     #[must_use]
-    pub const fn midi_key(self) -> u8 {
-        self.facts().midi_key
+    pub const fn key(self) -> PercussionKey {
+        self.facts().key
     }
 }
 
@@ -112,10 +118,13 @@ mod tests {
         let count = Instrument::ALL.len();
         let names: HashSet<_> = Instrument::ALL.iter().map(|one| one.name()).collect();
         let ids: HashSet<_> = Instrument::ALL.iter().map(|one| one.id()).collect();
-        let keys: HashSet<_> = Instrument::ALL.iter().map(|one| one.midi_key()).collect();
+        let keys: HashSet<_> = Instrument::ALL.iter().map(|one| one.key()).collect();
         assert_eq!((names.len(), ids.len(), keys.len()), (count, count, count));
         // General MIDI has percussion on the keys from 35 to 81.
-        assert!(keys.iter().all(|key| (35..=81).contains(key)));
+        assert!(
+            keys.iter()
+                .all(|key| PercussionKey::new(key.number()) == Some(*key))
+        );
     }
 
     #[test]
@@ -129,7 +138,7 @@ mod tests {
             (Instrument::RideBell, "ride_bell", 53),
         ];
         for (instrument, id, midi_key) in released {
-            assert_eq!((instrument.id(), instrument.midi_key()), (id, midi_key));
+            assert_eq!((instrument.id(), instrument.key().number()), (id, midi_key));
         }
     }
 }

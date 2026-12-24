@@ -165,6 +165,18 @@ pub(super) const fn sounds_of(instrument: Instrument) -> &'static [Builtin] {
     }
 }
 
+/// What to start from when making an instrument like this one.
+pub(super) const fn start_of(instrument: Instrument) -> Design {
+    match instrument {
+        Instrument::Kick => kick::START,
+        Instrument::Snare => snare::START,
+        Instrument::HiHat => hi_hat::START,
+        Instrument::Ride => ride::START,
+        Instrument::RideBell => ride_bell::START,
+        Instrument::Cowbell => cowbell::START,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

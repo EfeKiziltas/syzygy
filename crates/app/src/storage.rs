@@ -24,6 +24,9 @@
 //! }
 //! ```
 //!
+//! A track's `"instrument"` is one of the kit, or one that somebody made,
+//! written out in full (see [`syzygy::instrument::file`]).
+//!
 //! A track's `"sound"` is `{ "builtin": 1 }` (its place in the instrument's
 //! list of built-in sounds, counted from 0) or
 //! `{ "file": "sounds/kick.wav" }`. A file in the folder of the pattern file,
@@ -46,11 +49,13 @@ pub mod session;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use syzygy_audio::{MAX_TRACKS, last_builtin};
-use syzygy_engine::{Cell, Instrument, Tempo};
+use syzygy_audio::MAX_TRACKS;
+use syzygy_engine::{Cell, Tempo};
 use thiserror::Error;
 
 use syzygy::files::{ReadError, read_limited, real_path, write_atomically};
+use syzygy::instrument::TrackInstrument;
+use syzygy::instrument::file::InstrumentDto;
 use syzygy::model::{
     BPM_RANGE, EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, StripChoice, TUPLET_RANGE,
     TrackRow,
@@ -261,10 +266,10 @@ impl SoundDto {
 /// A path that is not absolute is from `dir` and may not leave it.
 fn sound_choice(
     sound: &SoundDto,
-    instrument: Instrument,
+    instrument: &TrackInstrument,
     dir: &Path,
 ) -> Result<SoundChoice, String> {
-    let last = last_builtin(instrument);
+    let last = instrument.last_sound();
     match sound {
         SoundDto::Builtin(variant) if *variant <= last => Ok(SoundChoice::Builtin(*variant)),
         SoundDto::Builtin(variant) => Err(format!(
@@ -286,28 +291,6 @@ fn sound_choice(
             }
             Ok(SoundChoice::Custom(dir.join(path)))
         }
-    }
-}
-
-/// An instrument in the file, written as its [`id`](Instrument::id).
-#[derive(Serialize, Deserialize, Clone, Copy)]
-#[serde(try_from = "String", into = "&'static str")]
-struct InstrumentDto(Instrument);
-
-impl From<InstrumentDto> for &'static str {
-    fn from(instrument: InstrumentDto) -> Self {
-        instrument.0.id()
-    }
-}
-
-impl TryFrom<String> for InstrumentDto {
-    type Error = String;
-
-    fn try_from(id: String) -> Result<Self, String> {
-        Instrument::from_id(&id).map(Self).ok_or_else(|| {
-            let known = Instrument::ALL.map(Instrument::id).join(", ");
-            format!("unknown instrument \"{id}\"; this version knows {known}")
-        })
     }
 }
 
@@ -373,9 +356,9 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
     }
     let own_bpm = dto.own_bpm.map(|bpm| tempo(bpm, "own tempo")).transpose()?;
     let step = step_choice(dto.step)?;
-    let mut row = TrackRow::from_cell(dto.instrument.0, cell, step);
+    let mut row = TrackRow::from_cell(dto.instrument.0.clone(), cell, step);
     row.own_bpm = own_bpm;
-    row.sound = sound_choice(&dto.sound, dto.instrument.0, dir)?;
+    row.sound = sound_choice(&dto.sound, &row.instrument, dir)?;
     row.strip = strip_choice("track", dto.volume, dto.eq)?;
     row.muted = dto.muted;
     row.solo = dto.solo;
@@ -403,7 +386,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
         .iter()
         .map(|row| {
             Ok(TrackDto {
-                instrument: InstrumentDto(row.instrument),
+                instrument: InstrumentDto(row.instrument.clone()),
                 // The cell, not the text field, which may hold unfinished typing.
                 cell: row.cell.to_string(),
                 step: row.step.into(),
@@ -512,6 +495,11 @@ mod tests {
     use crate::fixtures::four_tracks;
     use std::error::Error;
     use std::io::ErrorKind;
+    use std::sync::Arc;
+    use syzygy::instrument::{InstrumentName, MadeInstrument, Tint};
+    use syzygy_audio::Design;
+    use syzygy_engine::Instrument;
+    use syzygy_engine::PercussionKey;
 
     /// A one-track file with `track` as the track's JSON and `bpm` as the master tempo.
     fn file_with(bpm: u32, track: &str) -> String {
@@ -580,7 +568,11 @@ mod tests {
         let opened = from_json(&text, Path::new(""))?;
         assert_eq!(opened, model);
         assert_ne!(opened, original);
-        let instruments: Vec<_> = opened.rows.iter().map(|row| row.instrument).collect();
+        let instruments: Vec<_> = opened
+            .rows
+            .iter()
+            .map(|row| row.instrument.clone())
+            .collect();
         assert_eq!(
             instruments,
             [
@@ -796,7 +788,7 @@ mod tests {
     #[test]
     fn a_builtin_sound_number_out_of_range_names_the_track() -> Result<(), Box<dyn Error>> {
         // `with_sound` makes a kick.
-        let last = last_builtin(Instrument::Kick);
+        let last = syzygy_audio::last_builtin(Instrument::Kick);
         let file =
             |sound: usize| file_with(100, &with_sound(&format!(r#"{{ "builtin": {sound} }}"#)));
         from_json(&file(last), Path::new(""))?;
@@ -1123,7 +1115,7 @@ mod tests {
             prop_assert!(StripChoice::VOLUME_RANGE.contains(&row.strip.volume));
             prop_assert!(row.cell.len().get() <= MAX_CELL_LEN);
             if let SoundChoice::Builtin(variant) = row.sound {
-                prop_assert!(variant <= last_builtin(row.instrument));
+                prop_assert!(variant <= row.instrument.last_sound());
             }
         }
         Ok(())
@@ -1158,8 +1150,37 @@ mod tests {
             "/[a-z0-9_ -]{1,10}(/[a-z0-9_ -]{1,10}){0,2}\\.wav"
                 .prop_map(|path| SoundChoice::Custom(PathBuf::from(path))),
         ];
+        let kit = (0_usize..Instrument::ALL.len()).prop_filter_map("an instrument", |index| {
+            Instrument::ALL
+                .get(index)
+                .copied()
+                .map(TrackInstrument::from)
+        });
+        let made = (
+            "[A-Za-z0-9éß\"]{1,14}",
+            0_usize..6,
+            35_u8..=81,
+            0_usize..7,
+            0.0..=1.0,
+        )
+            .prop_filter_map(
+                "an instrument",
+                |(name, tint, key, start, share): (String, usize, u8, usize, f64)| {
+                    let (_, mut design) = *Design::STARTS.get(start)?;
+                    for knob in design.knobs() {
+                        let (low, high) = (*knob.range.start(), *knob.range.end());
+                        *knob.value = (low + (high - low) * share).min(high);
+                    }
+                    Some(TrackInstrument::from(Arc::new(MadeInstrument {
+                        name: InstrumentName::new(&name).ok()?,
+                        tint: *Tint::ALL.get(tint)?,
+                        key: PercussionKey::new(key)?,
+                        design,
+                    })))
+                },
+            );
         (
-            0_usize..Instrument::ALL.len(),
+            prop_oneof![kit, made],
             "[.gxX]{1,32}".prop_map(String::from),
             step,
             proptest::option::of((20_u16..=400).prop_map(Tempo::clamped)),
@@ -1169,12 +1190,11 @@ mod tests {
             .prop_filter_map(
                 "a valid row",
                 |(instrument, cell, step, own_bpm, sound, strip)| {
-                    let mut row =
-                        TrackRow::from_notation(*Instrument::ALL.get(instrument)?, &cell, step)?;
+                    let mut row = TrackRow::from_notation(instrument.clone(), &cell, step)?;
                     row.own_bpm = own_bpm;
                     row.sound = sound;
                     // Brings a built-in sound into the instrument's range.
-                    row.set_instrument(row.instrument);
+                    row.set_instrument(instrument);
                     row.strip = strip;
                     Some(row)
                 },

@@ -105,7 +105,7 @@ fn test_sound(length: u16, pitch: u16) -> Sound {
 
 fn track(instrument: Instrument, cell: &str, step: StepDuration) -> Result<Track, Box<dyn Error>> {
     Ok(Track {
-        instrument,
+        part: instrument.into(),
         cell: cell.parse::<Cell>()?,
         step,
     })

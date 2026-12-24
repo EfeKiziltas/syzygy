@@ -1,6 +1,10 @@
 //! The built-in sounds of the bass drum.
 
 use super::{Builtin, Glide, PLAIN, Recipe, burst, mode, recipe};
+use crate::synth::{Design, Drum};
+
+/// What to start from when making an instrument like this one.
+pub(super) const START: Design = Design::Drum(Drum::KICK);
 
 pub(super) static SOUNDS: &[Builtin] = &[
     // A big drum with an open front head and a soft beater: it booms. What

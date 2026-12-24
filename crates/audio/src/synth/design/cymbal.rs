@@ -1,16 +1,16 @@
-use super::knob;
+use super::{Factory, Knob};
 use crate::sound::SoundSet;
 use crate::synth::bank::{PLAIN, Recipe, Shimmer, burst};
 use crate::synth::strike::strike;
 
 /// A cymbal, described by what one hears.
 ///
-/// Except for `seconds` everything goes from 0 to 1. A number outside its range
-/// is taken to be the nearest one inside it. `stick`, `ping`, `wash` and `ring`
-/// are mixed together, so only how they compare with each other matters.
+/// `stick`, `ping`, `wash` and `ring` are mixed together, so only how they
+/// compare with each other matters. How far each knob goes is in
+/// [`Design::knobs`](super::Design::knobs).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cymbal {
-    /// How long it rings, from 0.05 to 6 seconds.
+    /// How long it rings, in seconds.
     pub seconds: f64,
     /// How high it sounds: 0 is dark, 1 is crisp.
     pub brightness: f64,
@@ -48,12 +48,45 @@ impl Cymbal {
         ring: 0.0,
         level: 0.85,
     };
+}
 
-    pub(super) fn sounds(&self, sample_rate: u32) -> SoundSet {
-        let (stick, ping, wash) = (knob(self.stick), knob(self.ping), knob(self.wash));
-        let seconds = self.seconds.clamp(0.05, 6.0);
+impl Factory for Cymbal {
+    fn kind(&self) -> &'static str {
+        "cymbal"
+    }
+
+    fn knobs(&mut self) -> Vec<Knob<'_>> {
+        vec![
+            Knob::length(6.0, &mut self.seconds),
+            Knob::share(
+                "brightness",
+                "Brightness",
+                "None is dark, all of it is crisp",
+                &mut self.brightness,
+            ),
+            Knob::share(
+                "stick",
+                "Stick",
+                "The stick landing: a noisy tick",
+                &mut self.stick,
+            ),
+            Knob::share("ping", "Ping", "The ting right after it", &mut self.ping),
+            Knob::share("wash", "Wash", "The hiss that stays", &mut self.wash),
+            Knob::share(
+                "ring",
+                "Ring",
+                "Tones that keep ringing: much of it sounds metallic",
+                &mut self.ring,
+            ),
+            Knob::level(&mut self.level),
+        ]
+    }
+
+    fn sounds(&self, sample_rate: u32) -> SoundSet {
+        let (stick, ping, wash) = (self.stick, self.ping, self.wash);
+        let seconds = self.seconds;
         // From three quarters of an octave down to as much up.
-        let up = (1.5 * (knob(self.brightness) - 0.5)).exp2();
+        let up = (1.5 * (self.brightness - 0.5)).exp2();
         let band = |low: f64, high: f64| (low * up, (high * up).min(14_000.0));
 
         let ping_tones = Shimmer {
@@ -67,7 +100,7 @@ impl Cymbal {
             rise_seconds: 0.001,
         };
         let ring_tones = Shimmer {
-            level: knob(self.ring),
+            level: self.ring,
             count: 500,
             low_hz: 900.0 * up,
             high_hz: 10_000.0 * up,
@@ -80,7 +113,7 @@ impl Cymbal {
             &Recipe {
                 // The wash is 60 dB down after `seconds`, which is long gone.
                 seconds,
-                level: knob(self.level),
+                level: self.level,
                 shimmer: &[ping_tones, ring_tones],
                 bursts: &[
                     burst(stick, band(4_000.0, 13_000.0), 0.05, 0.8),

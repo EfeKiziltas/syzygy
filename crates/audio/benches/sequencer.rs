@@ -26,7 +26,7 @@ fn arrangement(count: usize) -> Result<Arrangement, Box<dyn Error>> {
     let parts = cells.iter().cycle().zip(Instrument::ALL.iter().cycle());
     for ((cell, instrument), variant) in parts.zip((0..3).cycle()).take(count) {
         tracks.push(Track {
-            instrument: *instrument,
+            part: (*instrument).into(),
             cell: cell.parse::<Cell>()?,
             step: StepDuration::SIXTEENTH,
         });
@@ -58,7 +58,7 @@ fn crowd(
     let parts = Instrument::ALL.iter().cycle().zip((0..3).cycle());
     for (index, (instrument, variant)) in (0..16).zip(parts) {
         let track = Track {
-            instrument: *instrument,
+            part: (*instrument).into(),
             cell: "Xxgx".parse::<Cell>()?,
             step: step(index).ok_or("no such step")?,
         };

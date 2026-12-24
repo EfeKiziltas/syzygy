@@ -2,17 +2,17 @@ use num_rational::Ratio;
 use num_traits::CheckedMul;
 
 use crate::cell::Cell;
-use crate::instrument::Instrument;
+use crate::part::Part;
 use crate::time::{Beats, StepDuration};
 
-/// One limb: an instrument, a looping cell, and how long each step lasts.
+/// One limb: what it plays, a looping cell, and how long each step lasts.
 ///
 /// Tracks with the same step duration but different cell lengths make
 /// polymetry. Tracks with different step durations make polyrhythm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
-    /// The instrument this track plays.
-    pub instrument: Instrument,
+    /// What this track plays.
+    pub part: Part,
     /// The steps that loop forever.
     pub cell: Cell,
     /// How long each step lasts, in beats.
@@ -43,10 +43,11 @@ impl Track {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instrument::Instrument;
 
     fn track(text: &str, step: StepDuration) -> Result<Track, crate::CellError> {
         Ok(Track {
-            instrument: Instrument::Ride,
+            part: Instrument::Ride.into(),
             cell: text.parse()?,
             step,
         })

@@ -178,7 +178,7 @@ mod tests {
     fn with_sound(text: &str, sound: impl Into<SoundSet>) -> Result<Arrangement, Box<dyn Error>> {
         let pattern = Pattern {
             tracks: vec![Track {
-                instrument: Instrument::Kick,
+                part: Instrument::Kick.into(),
                 cell: text.parse()?,
                 step: StepDuration::QUARTER,
             }],
@@ -378,7 +378,7 @@ mod tests {
     /// Two tracks that both play a flat 0.8 at once: a mix of 1.6.
     fn too_loud() -> Result<Arrangement, Box<dyn Error>> {
         let track = Track {
-            instrument: Instrument::Kick,
+            part: Instrument::Kick.into(),
             cell: "X...".parse()?,
             step: StepDuration::QUARTER,
         };

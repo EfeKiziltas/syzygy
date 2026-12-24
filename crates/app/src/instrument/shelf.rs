@@ -1,0 +1,302 @@
+//! The made instruments that any pattern can use: those that come with the app
+//! and those that the user keeps.
+//!
+//! Both lists are files of the same form. The app's own list is
+//! `assets/instruments.json` in the source code. A pattern has a copy of every
+//! instrument it uses, so changing or removing one here never changes a pattern.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use super::MadeInstrument;
+use super::file::MadeInstrumentDto;
+use crate::files::{ReadError, read_limited, write_atomically};
+
+/// The only version of the list that this app reads and writes.
+const LIST_VERSION: u32 = 1;
+/// The biggest list that is read, in bytes. An instrument takes about 300.
+const MAX_LIST_BYTES: u64 = 1024 * 1024;
+/// The instruments that come with the app.
+const SHIPPED: &str = include_str!("../../assets/instruments.json");
+
+/// Why a list of instruments cannot be read or written.
+#[derive(Debug, Error)]
+pub enum ShelfError {
+    /// The file could not be read.
+    #[error("could not read the list of instruments: {0}")]
+    Read(#[from] ReadError),
+    /// The file could not be written.
+    #[error("could not write the list of instruments: {0}")]
+    Write(#[from] std::io::Error),
+    /// The file is not a list of instruments.
+    #[error("not a list of instruments: {0}")]
+    Json(#[from] serde_json::Error),
+    /// The file is from a later version of the app.
+    #[error("the list of instruments is of version {0}, which this version does not know")]
+    UnknownVersion(u32),
+    /// There is no place to keep one.
+    #[error("there is no folder to keep instruments in")]
+    NoPlace,
+}
+
+/// The file.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListDto {
+    version: u32,
+    instruments: Vec<MadeInstrumentDto>,
+}
+
+/// Reads a list of instruments from text.
+///
+/// # Errors
+///
+/// Returns [`ShelfError::Json`] or [`ShelfError::UnknownVersion`].
+pub fn list_from_json(text: &[u8]) -> Result<Vec<Arc<MadeInstrument>>, ShelfError> {
+    /// Just the version, so a later file is reported as such.
+    #[derive(Deserialize)]
+    struct Probe {
+        version: u32,
+    }
+    let probe: Probe = serde_json::from_slice(text)?;
+    if probe.version != LIST_VERSION {
+        return Err(ShelfError::UnknownVersion(probe.version));
+    }
+    let list: ListDto = serde_json::from_slice(text)?;
+    Ok(list.instruments.into_iter().map(|made| made.0).collect())
+}
+
+/// Writes a list of instruments as text that a person can read.
+///
+/// # Errors
+///
+/// Returns [`ShelfError::Json`], which plain data like this does not do in practice.
+pub fn list_to_json(instruments: &[Arc<MadeInstrument>]) -> Result<String, ShelfError> {
+    let list = ListDto {
+        version: LIST_VERSION,
+        instruments: instruments.iter().cloned().map(MadeInstrumentDto).collect(),
+    };
+    let mut text = serde_json::to_string_pretty(&list)?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// Puts `made` into `list`: in the place of the one with the same name, or at the end.
+pub fn put(list: &mut Vec<Arc<MadeInstrument>>, made: Arc<MadeInstrument>) {
+    match list.iter_mut().find(|known| known.name == made.name) {
+        Some(known) => *known = made,
+        None => list.push(made),
+    }
+}
+
+/// The instruments to choose from besides the kit.
+#[derive(Debug, Default)]
+pub struct Shelf {
+    shipped: Vec<Arc<MadeInstrument>>,
+    own: Vec<Arc<MadeInstrument>>,
+    /// Where the user's own are kept; `None` when they cannot be.
+    file: Option<PathBuf>,
+}
+
+impl Shelf {
+    /// The instruments that come with the app, and the user's own from `file`.
+    ///
+    /// A file that cannot be read is left alone, and nothing can be kept then:
+    /// writing would lose what is in it. The second value says why.
+    #[must_use]
+    pub fn open(file: Option<PathBuf>) -> (Self, Option<ShelfError>) {
+        // A test sees to it that the app's own list can be read.
+        let shipped = list_from_json(SHIPPED.as_bytes()).unwrap_or_default();
+        let (own, file, problem) = match file.as_deref().map(read_list).transpose() {
+            Ok(own) => (own.unwrap_or_default(), file, None),
+            Err(problem) => (Vec::new(), None, Some(problem)),
+        };
+        (Self { shipped, own, file }, problem)
+    }
+
+    /// The instruments that come with the app.
+    #[must_use]
+    pub fn shipped(&self) -> &[Arc<MadeInstrument>] {
+        &self.shipped
+    }
+
+    /// The instruments that the user keeps.
+    #[must_use]
+    pub fn own(&self) -> &[Arc<MadeInstrument>] {
+        &self.own
+    }
+
+    /// Whether instruments can be kept.
+    #[must_use]
+    pub const fn can_keep(&self) -> bool {
+        self.file.is_some()
+    }
+
+    /// The one of the user's own that is called like `made`, if there is one.
+    #[must_use]
+    pub fn namesake(&self, made: &MadeInstrument) -> Option<&Arc<MadeInstrument>> {
+        self.own.iter().find(|known| known.name == made.name)
+    }
+
+    /// Whether any of the instruments here is called `name`.
+    #[must_use]
+    pub fn has(&self, name: &str) -> bool {
+        let all = self.own.iter().chain(&self.shipped);
+        all.into_iter().any(|made| made.name.as_str() == name)
+    }
+
+    /// Keeps `made` with the user's own, in the place of one with the same name.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShelfError`] if the list cannot be written. It stays as it was then.
+    pub fn keep(&mut self, made: Arc<MadeInstrument>) -> Result<(), ShelfError> {
+        self.change(|own| put(own, made))
+    }
+
+    /// Takes the one that is called like `made` off the user's own list.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShelfError`] if the list cannot be written. It stays as it was then.
+    pub fn forget(&mut self, made: &MadeInstrument) -> Result<(), ShelfError> {
+        self.change(|own| own.retain(|known| known.name != made.name))
+    }
+
+    /// Changes the user's own list, in the file first.
+    ///
+    /// The file is read again before: another window may have added to it.
+    fn change(
+        &mut self,
+        edit: impl FnOnce(&mut Vec<Arc<MadeInstrument>>),
+    ) -> Result<(), ShelfError> {
+        let file = self.file.as_deref().ok_or(ShelfError::NoPlace)?;
+        let mut own = read_list(file)?;
+        edit(&mut own);
+        std::fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
+        write_atomically(file, list_to_json(&own)?.as_bytes())?;
+        self.own = own;
+        Ok(())
+    }
+}
+
+/// The list in the file at `path`; an empty one if there is no file yet.
+fn read_list(path: &Path) -> Result<Vec<Arc<MadeInstrument>>, ShelfError> {
+    match read_limited(path, MAX_LIST_BYTES) {
+        Ok(text) => list_from_json(&text),
+        Err(ReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::shaker;
+    use crate::instrument::{InstrumentName, Tint};
+    use std::collections::HashSet;
+    use std::error::Error;
+
+    fn named(name: &str) -> Result<Arc<MadeInstrument>, Box<dyn Error>> {
+        Ok(Arc::new(MadeInstrument {
+            name: InstrumentName::new(name)?,
+            ..shaker()?
+        }))
+    }
+
+    #[test]
+    fn the_instruments_that_come_with_the_app_can_be_read_and_tell_apart()
+    -> Result<(), Box<dyn Error>> {
+        let shipped = list_from_json(SHIPPED.as_bytes())?;
+        // There may be none, and what is checked here must be right all the same.
+        let one = named("Of this test")?;
+        let all: Vec<_> = shipped.iter().chain([&one]).collect();
+        let names: HashSet<_> = all.iter().map(|made| made.name.as_str()).collect();
+        assert_eq!(names.len(), all.len());
+        for made in all {
+            assert!(made.design.sounds(8_000).frames() > 0, "{}", made.name);
+        }
+        // Written as the sound lab writes it, so that adding one changes nothing else.
+        assert_eq!(list_to_json(&shipped)?, SHIPPED);
+        assert_eq!(Shelf::open(None).0.shipped(), shipped);
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_kept_is_there_the_next_time() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("not there yet").join("instruments.json");
+        let (mut shelf, problem) = Shelf::open(Some(file.clone()));
+        assert!(problem.is_none() && shelf.own().is_empty() && shelf.can_keep());
+        let (one, two) = (named("One")?, named("Two")?);
+        shelf.keep(Arc::clone(&one))?;
+        shelf.keep(Arc::clone(&two))?;
+        assert_eq!(shelf.own(), [Arc::clone(&one), Arc::clone(&two)]);
+        assert!(shelf.has("One") && !shelf.has("Three"));
+        assert_eq!(Shelf::open(Some(file.clone())).0.own(), shelf.own());
+        // One with the same name takes its place.
+        let brown = Arc::new(MadeInstrument {
+            tint: Tint::Brown,
+            ..(*one).clone()
+        });
+        shelf.keep(Arc::clone(&brown))?;
+        assert_eq!(shelf.namesake(&one), Some(&brown));
+        assert_eq!(shelf.own(), [brown, Arc::clone(&two)]);
+        shelf.forget(&one)?;
+        assert!(shelf.namesake(&one).is_none());
+        assert_eq!(Shelf::open(Some(file)).0.own(), [two]);
+        Ok(())
+    }
+
+    #[test]
+    fn what_another_window_kept_is_not_lost() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        let (mut here, _) = Shelf::open(Some(file.clone()));
+        let (mut there, _) = Shelf::open(Some(file));
+        there.keep(named("There")?)?;
+        here.keep(named("Here")?)?;
+        assert_eq!(here.own(), [named("There")?, named("Here")?]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_left_alone() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        for (text, expected) in [
+            ("{ oops", "not a list of instruments"),
+            (r#"{ "version": 2, "sets": [] }"#, "is of version 2"),
+        ] {
+            std::fs::write(&file, text)?;
+            let (mut shelf, problem) = Shelf::open(Some(file.clone()));
+            let problem = problem.map(|problem| problem.to_string());
+            assert!(problem.is_some_and(|problem| problem.contains(expected)));
+            assert!(!shelf.can_keep());
+            assert!(matches!(
+                shelf.keep(named("New")?),
+                Err(ShelfError::NoPlace)
+            ));
+            assert_eq!(std::fs::read_to_string(&file)?, text);
+        }
+        // A folder is not a list either.
+        let (_, problem) = Shelf::open(Some(folder.path().to_owned()));
+        assert!(matches!(problem, Some(ShelfError::Read(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_written_stays_as_it_was() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let blocked = folder.path().join("a file");
+        let file = blocked.join("instruments.json");
+        let (mut shelf, _) = Shelf::open(Some(file));
+        std::fs::write(&blocked, "in the way")?;
+        assert!(shelf.keep(named("New")?).is_err());
+        assert_eq!(shelf.own(), []);
+        Ok(())
+    }
+}
