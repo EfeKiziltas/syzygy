@@ -1,3 +1,5 @@
+use std::io::Read;
+
 use hound::{SampleFormat, WavReader, WavSpec};
 use num_traits::ToPrimitive;
 use thiserror::Error;
@@ -27,7 +29,13 @@ const FADE_DIVISOR: u32 = 20;
 pub enum SoundError {
     /// The bytes are not a WAV file this decoder understands.
     #[error("not a readable WAV file: {0}")]
-    Wav(#[from] hound::Error),
+    Wav(#[source] hound::Error),
+    /// It is a WAV file, but its samples are of a kind this decoder does not know.
+    #[error("only uncompressed WAV files with 8, 16, 24 or 32 bits work")]
+    Unsupported,
+    /// The file is shorter than it says.
+    #[error("the file ends too early: it may be damaged, or not copied completely")]
+    CutShort,
     /// The file holds no audio at all.
     #[error("the sound is empty")]
     Empty,
@@ -45,6 +53,15 @@ pub enum SoundError {
     /// The rate to convert to is zero.
     #[error("the target sample rate must be greater than zero")]
     ZeroTargetRate,
+}
+
+impl From<hound::Error> for SoundError {
+    fn from(error: hound::Error) -> Self {
+        match error {
+            hound::Error::Unsupported => Self::Unsupported,
+            other => Self::Wav(other),
+        }
+    }
 }
 
 /// The first part of a file, folded down to one channel, before resampling.
@@ -67,9 +84,10 @@ struct Mono {
 ///
 /// # Errors
 ///
-/// Returns [`SoundError::Wav`] for bytes that are not a supported WAV file
-/// (including one that ends early), [`SoundError::Empty`] when there is no
-/// audio, [`SoundError::SampleRateTooHigh`] for a declared rate above
+/// Returns [`SoundError::Wav`] for bytes that are not a WAV file,
+/// [`SoundError::Unsupported`] for a WAV file with other samples than those above,
+/// [`SoundError::CutShort`] for one that ends early, [`SoundError::Empty`] when
+/// there is no audio, [`SoundError::SampleRateTooHigh`] for a declared rate above
 /// [`MAX_SOURCE_SAMPLE_RATE`] (checked before any sample is read),
 /// [`SoundError::ZeroSampleRate`] or [`SoundError::NoChannels`] for a
 /// header that says so, and [`SoundError::ZeroTargetRate`] when
@@ -78,7 +96,14 @@ pub fn decode_wav(bytes: &[u8], target_sample_rate: u32) -> Result<Vec<f32>, Sou
     if target_sample_rate == 0 {
         return Err(SoundError::ZeroTargetRate);
     }
-    let mut reader = WavReader::new(bytes)?;
+    let mut header = Vec::new();
+    // What is no WAV file goes to the reader as it is, which says what is wrong.
+    let mut samples = bytes;
+    if let Some(parts) = Parts::of(bytes) {
+        header = parts.header()?;
+        samples = parts.samples;
+    }
+    let mut reader = WavReader::new(header.as_slice().chain(samples))?;
     let spec = reader.spec();
     check_spec(spec)?;
     let channels = usize::from(spec.channels);
@@ -117,6 +142,91 @@ pub fn decode_wav(bytes: &[u8], target_sample_rate: u32) -> Result<Vec<f32>, Sou
         fade_out(&mut sound, fade);
     }
     Ok(sound)
+}
+
+/// The size that a program gives the samples when it does not know it yet: it
+/// writes the file from start to end and cannot go back. Some give a little less.
+const SIZE_UNKNOWN: u32 = 0x7fff_0000;
+
+/// The two parts of a WAV file that are needed to play it.
+///
+/// The WAV reader is strict about what else may be in a file. A comment with an
+/// odd number of letters, a size that was not known when it was written or a
+/// longer description of the samples are common, and nothing is wrong with the
+/// sound. So the reader is given these two parts alone.
+struct Parts<'a> {
+    /// What the samples are.
+    format: &'a [u8],
+    samples: &'a [u8],
+    /// Fewer samples are there than the file says.
+    cut_short: bool,
+}
+
+impl<'a> Parts<'a> {
+    /// Finds the parts. `None` for what is no WAV file or lacks one of the two.
+    fn of(file: &'a [u8]) -> Option<Self> {
+        let content = file.strip_prefix(b"RIFF")?.get(4..)?;
+        let mut rest = content.strip_prefix(b"WAVE")?;
+        let mut format = None;
+        loop {
+            let (id, after) = rest.split_first_chunk::<4>()?;
+            let (size, after) = after.split_first_chunk::<4>()?;
+            let declared = u32::from_le_bytes(*size);
+            let length = usize::try_from(declared).ok()?;
+            let chunk = after.get(..length);
+            if id == b"data" {
+                return Some(Self {
+                    format: format?,
+                    samples: chunk.unwrap_or(after),
+                    cut_short: chunk.is_none() && declared < SIZE_UNKNOWN,
+                });
+            }
+            if id == b"fmt " {
+                format = chunk;
+            }
+            rest = after.get(length..)?;
+            // A zero follows a chunk of an odd length, but some programs forget it.
+            if length % 2 == 1 {
+                rest = rest.strip_prefix(&[0]).unwrap_or(rest);
+            }
+        }
+    }
+
+    /// A number of two bytes in the description of the samples.
+    fn number(&self, at: usize) -> u16 {
+        let bytes = self.format.get(at..).and_then(<[u8]>::first_chunk);
+        bytes.map_or(0, |bytes| u16::from_le_bytes(*bytes))
+    }
+
+    /// The header of a file that has these parts and nothing else.
+    fn header(&self) -> Result<Vec<u8>, SoundError> {
+        /// Plain samples, which 16 bytes describe: whole numbers and floats.
+        const PLAIN: [u16; 2] = [1, 3];
+        if self.number(14) > 32 {
+            return Err(SoundError::Unsupported);
+        }
+        if self.cut_short {
+            return Err(SoundError::CutShort);
+        }
+        let format = match self.format.get(..16) {
+            Some(short) if PLAIN.contains(&self.number(0)) => short,
+            _ => self.format,
+        };
+        // Bytes after the last whole frame are no sound.
+        let frame = usize::from(self.number(12)).max(1);
+        let whole = self.samples.len() - self.samples.len() % frame;
+        let size = |length: usize| u32::try_from(length).unwrap_or(u32::MAX).to_le_bytes();
+        Ok([
+            b"RIFF".as_slice(),
+            &size(whole),
+            b"WAVEfmt ",
+            &size(format.len()),
+            format,
+            b"data",
+            &size(whole),
+        ]
+        .concat())
+    }
 }
 
 /// Refuses a header that would make the decoder divide by zero or read far too much.
@@ -468,8 +578,96 @@ mod tests {
         for (offset, byte) in (40..44).zip([0xFF; 4]) {
             *bytes.get_mut(offset).ok_or("short")? = byte;
         }
-        // Reading ends with an error because the data is missing; it must not abort.
-        assert!(decode_wav(&bytes, 8_000).is_err());
+        // That is what programs write that cannot go back: what is there counts.
+        assert_eq!(decode_wav(&bytes, 8_000)?.len(), 4);
+        // Any other number that is too high is a file that is not complete.
+        let bytes = patched(bytes, 40, &1_000_000_u32.to_le_bytes())?;
+        assert!(matches!(
+            decode_wav(&bytes, 8_000),
+            Err(SoundError::CutShort)
+        ));
+        Ok(())
+    }
+
+    /// A WAV file of these chunks. `padded` ends one of an odd length with a zero.
+    fn chunks(padded: bool, chunks: &[(&[u8; 4], &[u8])]) -> Result<Vec<u8>, Box<dyn Error>> {
+        let mut bytes = b"RIFF\0\0\0\0WAVE".to_vec();
+        for (id, content) in chunks {
+            bytes.extend_from_slice(*id);
+            bytes.extend_from_slice(&u32::try_from(content.len())?.to_le_bytes());
+            bytes.extend_from_slice(content);
+            if padded && content.len() % 2 == 1 {
+                bytes.push(0);
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// The description of mono samples at 8 kHz of this kind (1 is whole numbers,
+    /// 3 is floats), in `length` bytes.
+    fn format(kind: u16, bits: u16, length: usize) -> Vec<u8> {
+        let frame = bits / 8;
+        let mut format = [kind.to_le_bytes(), 1_u16.to_le_bytes()].concat();
+        format.extend_from_slice(&8_000_u32.to_le_bytes());
+        format.extend_from_slice(&(8_000 * u32::from(frame)).to_le_bytes());
+        format.extend_from_slice(&frame.to_le_bytes());
+        format.extend_from_slice(&bits.to_le_bytes());
+        format.resize(length, 0);
+        format
+    }
+
+    #[test]
+    fn what_other_programs_add_to_a_file_does_not_matter() -> TestResult {
+        let half = 16_384_i16.to_le_bytes();
+        let plain = format(1, 16, 16);
+        for padded in [true, false] {
+            let bytes = chunks(
+                padded,
+                &[
+                    (b"LIST", b"odd"),
+                    (b"fmt ", &plain),
+                    (b"note", b"x"),
+                    (b"data", &half),
+                ],
+            )?;
+            assert_close(&decode_wav(&bytes, 8_000)?, &[0.25]);
+        }
+        // Half a sample at the end.
+        let bytes = chunks(
+            true,
+            &[(b"fmt ", &plain), (b"data", &[half[0], half[1], 7])],
+        )?;
+        assert_close(&decode_wav(&bytes, 8_000)?, &[0.25]);
+        // A description that is longer than it has to be.
+        let long = 0.5_f32.to_le_bytes();
+        for length in [16, 18, 40] {
+            let bytes = chunks(true, &[(b"fmt ", &format(3, 32, length)), (b"data", &long)])?;
+            assert_close(&decode_wav(&bytes, 8_000)?, &[0.25]);
+        }
+        let whole = 1_073_741_824_i32.to_le_bytes();
+        let bytes = chunks(true, &[(b"fmt ", &format(1, 32, 18)), (b"data", &whole)])?;
+        assert_close(&decode_wav(&bytes, 8_000)?, &[0.25]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_kind_of_sample_that_does_not_work_is_told_apart_from_a_broken_file() -> TestResult {
+        for (kind, bits) in [(3, 64), (1, 64), (2, 16), (6, 8)] {
+            let bytes = chunks(
+                true,
+                &[(b"fmt ", &format(kind, bits, 16)), (b"data", &[0; 8])],
+            )?;
+            let result = decode_wav(&bytes, 8_000);
+            assert!(
+                matches!(result, Err(SoundError::Unsupported)),
+                "{kind} {bits}"
+            );
+        }
+        // Without the samples or what they are, it is none.
+        for lacking in [chunks(true, &[(b"data", &[0; 8])])?, chunks(true, &[])?] {
+            let result = decode_wav(&lacking, 8_000);
+            assert!(matches!(result, Err(SoundError::Wav(_))));
+        }
         Ok(())
     }
 
