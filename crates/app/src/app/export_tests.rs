@@ -5,10 +5,12 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use syzygy_audio::{Cymbal, Design};
 use syzygy_engine::{Beats, Instrument, Tempo};
 use syzygy_export::{ExportError, HEADER_HEIGHT, write_overview_svg};
 
@@ -22,9 +24,10 @@ use super::{DrumApp, ui_tests};
 use crate::audio_link::RECONNECT_INTERVAL;
 use crate::document::SavePoint;
 use crate::fake::{self, Call, FakeHost, Queue};
-use crate::fixtures::{row, row_mut};
+use crate::fixtures::{row, row_mut, shaker};
 use crate::host::FileRequest;
 use crate::menu::MenuAction;
+use syzygy::instrument::MadeInstrument;
 use syzygy::model::{Model, OverviewState, SoundChoice, overview_sheet};
 use syzygy::theme::{self, Paint};
 
@@ -732,6 +735,33 @@ fn a_wav_export_needs_no_file_for_a_track_that_is_not_heard() -> Result<(), Box<
             status_text(&app)?.starts_with("Could not export loop.wav: could not read gone.wav")
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("loop.wav");
+    let length = |seconds: f64| -> Result<u64, Box<dyn Error>> {
+        let (mut app, host) = quiet_with_host();
+        app.model.rows.truncate(2);
+        let muted = app.model.rows.first_mut().ok_or("no track")?;
+        muted.muted = true;
+        muted.set_instrument(Arc::new(MadeInstrument {
+            design: Design::Cymbal(Cymbal {
+                seconds,
+                ..Cymbal::RIDE
+            }),
+            ..shaker()?
+        }));
+        let (heard, _) = app.resolve_arrangement(8_000, Which::HeardTracks);
+        assert_eq!(heard.sound(0).ok_or("no sound")?.frames(), 0);
+        let (all, _) = app.resolve_arrangement(8_000, Which::EveryTrack);
+        assert!(all.sound(0).ok_or("no sound")?.frames() > 0);
+        export(&mut app, &host, MenuAction::ExportWav, &path);
+        Ok(std::fs::metadata(&path)?.len())
+    };
+    assert_eq!(length(0.5)?, length(6.0)?);
     Ok(())
 }
 

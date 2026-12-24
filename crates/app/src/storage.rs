@@ -41,6 +41,9 @@
 //! A track has the same two optional fields for its own channel strip. Files
 //! without them load with a flat equalizer and full volume.
 //!
+//! The `"version"` is 1, or 2 for a pattern with an instrument that Syzygy 0.5.5
+//! and older do not know. Both have the same fields.
+//!
 //! A track may also have `"muted": true` and `"solo": true`. They are only
 //! written when true, and a file without them loads with both off.
 
@@ -50,7 +53,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use syzygy_audio::MAX_TRACKS;
-use syzygy_engine::{Cell, Tempo};
+use syzygy_engine::{Cell, Instrument, Tempo};
 use thiserror::Error;
 
 use syzygy::files::{ReadError, read_limited, real_path, write_atomically};
@@ -61,8 +64,13 @@ use syzygy::model::{
     TrackRow,
 };
 
-/// The only file format version this app can read and write.
-const FORMAT_VERSION: u32 = 1;
+/// The newest file format version, which this app reads and writes.
+///
+/// Version 2 has the same fields as version 1. It is written for a pattern with
+/// something that Syzygy 0.5.5 and older do not know (see [`version_for`]).
+const FORMAT_VERSION: u32 = 2;
+/// The version that every release can read.
+const FIRST_VERSION: u32 = 1;
 
 /// The biggest pattern file that is read, in bytes. A full 16-track pattern is
 /// about 4 KB, so 1 MiB is far more than any real file needs.
@@ -365,6 +373,41 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
     Ok(row)
 }
 
+/// The version to write `model` as: the oldest one whose readers know all that
+/// is in it.
+///
+/// A reader that meets a version it does not know says so, and keeps a recovery
+/// copy. One that meets an instrument it does not know calls the file broken, and
+/// Syzygy 0.5.5 and older then delete a recovery copy.
+fn version_for(model: &Model) -> u32 {
+    // What version 1 knows, now and for ever: anything newer is not in here.
+    let known = |row: &TrackRow| {
+        let instruments = [
+            Instrument::Kick,
+            Instrument::Snare,
+            Instrument::HiHat,
+            Instrument::Ride,
+            Instrument::RideBell,
+        ];
+        instruments.iter().any(|one| row.instrument == *one)
+            && !matches!(row.sound, SoundChoice::Builtin(3..))
+    };
+    if model.rows.iter().all(known) {
+        FIRST_VERSION
+    } else {
+        FORMAT_VERSION
+    }
+}
+
+/// Refuses a file of a version that this app does not know.
+fn check_version(version: u32) -> Result<(), StorageError> {
+    if (FIRST_VERSION..=FORMAT_VERSION).contains(&version) {
+        Ok(())
+    } else {
+        Err(StorageError::UnsupportedVersion(version))
+    }
+}
+
 /// Writes `model` as pretty-printed JSON that ends with a newline, for a
 /// pattern file in the folder `dir` (sounds inside it are written relative to it).
 ///
@@ -400,7 +443,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
         })
         .collect::<Result<_, StorageError>>()?;
     Ok(FileDto {
-        version: FORMAT_VERSION,
+        version: version_for(model),
         bpm: model.bpm.bpm(),
         eq: model.master.eq.into(),
         volume: i64::from(model.master.volume),
@@ -414,7 +457,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
 /// # Errors
 ///
 /// Returns [`StorageError::Json`] for text that is not a pattern file,
-/// [`StorageError::UnsupportedVersion`] for a version other than 1, and
+/// [`StorageError::UnsupportedVersion`] for a version other than 1 and 2, and
 /// [`StorageError::Invalid`] (naming the track, counted from 1) for a tempo,
 /// equalizer band outside -12 to 12 dB, volume outside 0 to 100, track count, cell, tuplet or built-in sound number that is out of range.
 pub fn from_json(text: &str, dir: &Path) -> Result<Model, StorageError> {
@@ -424,9 +467,7 @@ pub fn from_json(text: &str, dir: &Path) -> Result<Model, StorageError> {
         version: u32,
     }
     let probe: Probe = serde_json::from_str(text)?;
-    if probe.version != FORMAT_VERSION {
-        return Err(StorageError::UnsupportedVersion(probe.version));
-    }
+    check_version(probe.version)?;
     checked_pattern(&serde_json::from_str(text)?, dir)
 }
 
@@ -835,11 +876,62 @@ mod tests {
 
     #[test]
     fn an_unknown_version_is_refused() {
-        let text = r#"{ "version": 2, "something": "new" }"#;
-        assert!(matches!(
-            from_json(text, Path::new("")),
-            Err(StorageError::UnsupportedVersion(2))
-        ));
+        for version in [0, 3] {
+            let text = format!(r#"{{ "version": {version}, "something": "new" }}"#);
+            assert!(matches!(
+                from_json(&text, Path::new("")),
+                Err(StorageError::UnsupportedVersion(found)) if found == version
+            ));
+        }
+    }
+
+    #[test]
+    fn a_pattern_that_old_releases_do_not_know_says_so_in_its_version() -> Result<(), Box<dyn Error>>
+    {
+        let version = |model: &Model| -> Result<u64, Box<dyn Error>> {
+            let text = to_json(model, Path::new(""))?;
+            assert_eq!(&from_json(&text, Path::new(""))?, model);
+            let file: serde_json::Value = serde_json::from_str(&text)?;
+            Ok(file
+                .get("version")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or("no version")?)
+        };
+        // Everything that 0.5.5 has, so it can still open these.
+        let old = [
+            Instrument::Kick,
+            Instrument::Snare,
+            Instrument::HiHat,
+            Instrument::Ride,
+            Instrument::RideBell,
+        ];
+        let mut model = four_tracks();
+        for instrument in old {
+            for sound in 0..3 {
+                let row = model.rows.first_mut().ok_or("no row")?;
+                row.set_instrument(instrument);
+                row.sound = SoundChoice::Builtin(sound);
+                assert_eq!(version(&model)?, 1, "{instrument} {sound}");
+            }
+        }
+        let made = MadeInstrument {
+            name: InstrumentName::new("Tom")?,
+            tint: Tint::Sand,
+            key: Instrument::Kick.key(),
+            design: Design::STARTS.map(|(_, design)| design)[0],
+        };
+        for new in [
+            TrackInstrument::from(Instrument::Cowbell),
+            Arc::new(made).into(),
+        ] {
+            let mut model = four_tracks();
+            model.rows.last_mut().ok_or("no row")?.set_instrument(new);
+            assert_eq!(version(&model)?, 2);
+        }
+        // A fourth sound, if the kit ever has one.
+        model.rows.first_mut().ok_or("no row")?.sound = SoundChoice::Builtin(3);
+        assert_eq!(version_for(&model), 2);
+        Ok(())
     }
 
     #[test]

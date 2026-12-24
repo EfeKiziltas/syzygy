@@ -141,6 +141,9 @@ Then add it to the list of instruments under "Using it" in `README.md`.
 The compiler points out what is missing in the code, with one exception: an
 instrument that is not in `ALL` does not show up in the app.
 
+Leave `version_for` in `crates/app/src/storage.rs` as it is. It lists what the first
+releases know, so that a pattern with anything newer tells them so.
+
 ## Before you commit
 
 ```bash

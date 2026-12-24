@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use syzygy_audio::{Arrangement, ArrangementError, SoundSet};
+use syzygy_audio::{Arrangement, ArrangementError, Sound, SoundSet};
 
 use super::redraw::FRAME_INTERVAL;
 use super::{Alignment, DrumApp, Source};
@@ -121,10 +121,10 @@ impl DrumApp {
     /// first built-in sound, so playback always works. Each such problem is
     /// also returned as a sentence.
     ///
-    /// With [`Which::HeardTracks`], a track that is not heard gets the built-in
-    /// sound too, and its file is not looked at. It stays in the arrangement,
-    /// silent, so the length of the pattern does not change. Its file no longer
-    /// counts for how long a WAV export lets the last sounds ring out.
+    /// With [`Which::HeardTracks`], a track that is not heard gets an empty
+    /// sound: nothing is read or made for it, and it does not count for how long
+    /// a WAV export lets the last sounds ring out. It stays in the arrangement,
+    /// so the length of the pattern does not change.
     pub(super) fn resolve_arrangement(
         &mut self,
         sample_rate: u32,
@@ -141,7 +141,7 @@ impl DrumApp {
             .enumerate()
             .map(|(index, row)| {
                 if which == Which::HeardTracks && !self.model.is_audible(index) {
-                    return self.library.stand_in(row, sample_rate);
+                    return SoundSet::from(Sound::from([]));
                 }
                 self.library
                     .sound_for(row, sample_rate)
