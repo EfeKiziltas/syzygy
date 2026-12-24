@@ -42,6 +42,8 @@ const ROW_VOLUME_SLOT: f32 = 128.0;
 const ROW_EQ_BUTTON_WIDTH: f32 = 44.0;
 /// The width of a track's compact volume slider.
 const ROW_VOLUME_WIDTH: f32 = 56.0;
+/// Room for "32 strokes over 32 beats" with both draggable numbers.
+const TUPLET_WIDTH: f32 = 216.0;
 
 /// The width of the handle that a track is dragged by.
 const GRIP_WIDTH: f32 = 16.0;
@@ -808,10 +810,10 @@ fn row_ui(
             // The tools sit in a fixed place at the card's right edge, found from
             // the edge and not from where the controls on the left ended, so they
             // line up from row to row however the controls wrap. The controls wrap
-            // in the room that is left.
+            // in the room that is left, with a gap before the volume slider.
             ui.horizontal_top(|ui| {
                 let line = ui.available_rect_before_wrap();
-                let controls_width = (line.width() - ROW_TOOLS_WIDTH).max(0.0);
+                let controls_width = (line.width() - ROW_TOOLS_WIDTH - theme::GRID).max(0.0);
                 let controls = ui
                     .allocate_ui_with_layout(
                         egui::vec2(controls_width, 0.0),
@@ -1246,6 +1248,10 @@ fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
         .response
         .accessible_name(format!("Track {} step duration", index + 1));
     if let StepChoice::Tuplet { strokes, beats } = &mut row.step {
+        // Keep the phrase together: all of it goes to the next line, or none.
+        if ui.available_size_before_wrap().x < TUPLET_WIDTH {
+            ui.end_row();
+        }
         ui.add(DragValue::new(strokes).range(TUPLET_RANGE))
             .accessible_name(format!("Track {} tuplet strokes", index + 1));
         ui.label("strokes over");

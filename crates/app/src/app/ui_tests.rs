@@ -451,6 +451,113 @@ fn eframe_can_run_the_window() {
 }
 
 #[test]
+fn the_tuplet_wraps_as_one_phrase_clear_of_the_volume_slider() -> TestResult {
+    // At 928 points even the two widest numbers just fit on the first line.
+    let widest = StepChoice::Tuplet {
+        strokes: 32,
+        beats: 32,
+    };
+    for (width, step) in [
+        (crate::MIN_SIZE.x, StepChoice::DEFAULT_TUPLET),
+        (928.0, widest),
+    ] {
+        let mut app = quiet();
+        crate::fixtures::row_mut(&mut app.model, 1)?.step = step;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(width, crate::MIN_SIZE.y))
+            .with_context_setup(theme::install)
+            .build_eframe(|_| app);
+        harness.run();
+        let strokes = harness.get_by_label("Track 2 tuplet strokes").rect();
+        let beats = harness.get_by_label("beats").rect();
+        // The percentage field and the slider have the same accessible name.
+        let slider = harness
+            .get_by_role_and_label(egui::Role::Slider, "Track 2 volume")
+            .rect();
+        assert!(
+            beats.y_range().contains(strokes.center().y),
+            "split tuplet at {width}"
+        );
+        assert!(
+            beats.right() + theme::GRID <= slider.left(),
+            "{beats:?} near {slider:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult {
+    let widest = StepChoice::Tuplet {
+        strokes: 32,
+        beats: 32,
+    };
+    let steps = [
+        StepChoice::Sixteenth,
+        StepChoice::EighthTriplet,
+        StepChoice::DEFAULT_TUPLET,
+        widest,
+    ];
+    // Every kind of step twice: with the master tempo, and with its own.
+    let mut model = sixteenths(&[(Instrument::Kick, "X..."); 8]);
+    for (index, step) in steps.into_iter().chain(steps).enumerate() {
+        crate::fixtures::row_mut(&mut model, index)?.step = step;
+        if index >= steps.len() {
+            model.set_own_bpm(index, Some(Tempo::clamped(133)));
+        }
+    }
+    let mut harness = small_window(model, crate::MIN_SIZE);
+    // A control is too near in a band of eight widths, so no band falls between two of these.
+    for width in (820_u16..=1400).step_by(4).map(f32::from) {
+        harness.set_size(egui::vec2(width, crate::MIN_SIZE.y));
+        harness.run();
+        // A control that is not found fails the test, or a new name would leave it unchecked.
+        let phrase = ["strokes over", "beats"].map(|text| {
+            let rects: Vec<_> = harness
+                .query_all_by_label(text)
+                .map(|node| node.rect())
+                .collect();
+            assert_eq!(rects.len(), 4, "{text:?} is in each tuplet row, at {width}");
+            (text, rects)
+        });
+        for (index, step) in steps.into_iter().chain(steps).enumerate() {
+            let track = index + 1;
+            let slider = harness
+                .get_by_role_and_label(egui::Role::Slider, &format!("Track {track} volume"))
+                .rect();
+            let mut names = vec![
+                "step duration",
+                "own tempo",
+                "shorter cell",
+                "longer cell",
+                "notation",
+            ];
+            if matches!(step, StepChoice::Tuplet { .. }) {
+                names.extend(["tuplet strokes", "tuplet beats"]);
+            }
+            if index >= steps.len() {
+                names.push("own tempo BPM");
+            }
+            let controls = names.into_iter().map(|name| {
+                let label = format!("Track {track} {name}");
+                (name, harness.get_by_label(&label).rect())
+            });
+            let texts = phrase
+                .iter()
+                .flat_map(|(text, rects)| rects.iter().map(|rect| (*text, *rect)));
+            for (name, rect) in controls.chain(texts) {
+                assert!(
+                    !rect.y_range().contains(slider.center().y)
+                        || rect.right() + theme::GRID <= slider.left(),
+                    "{name:?} of track {track} at {width}: {rect:?} near {slider:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn the_tools_of_every_row_line_up_however_the_controls_wrap() {
     for width in [820.0, 1000.0] {
         // A tuplet row has the most controls, so it wraps first.
@@ -1072,8 +1179,8 @@ fn small_window(model: syzygy::model::Model, size: egui::Vec2) -> Harness<'stati
     let (app, _, _) = with_sound_for(model);
     let mut harness = Harness::builder()
         .with_size(size)
-        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
-    theme::install(&harness.ctx);
+        .with_context_setup(theme::install)
+        .build_eframe(|_| app);
     harness.run();
     harness
 }

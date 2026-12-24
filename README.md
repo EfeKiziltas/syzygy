@@ -291,19 +291,20 @@ Two rules shape the code:
 
 ## Resource use
 
-These figures come from ten runs of a release build on an Apple Silicon
-Mac (M4 Pro, macOS 27.3) at the previous window size of 1000 × 560 points.
-Each run started fresh with the starter groove. Four runs were idle and
-six were playing.
+These figures come from twelve runs of a release build on an Apple Silicon
+Mac (M4 Pro, macOS 27.3.1) at the opening window size of 1000 × 736 points.
+Each run started fresh with the starter groove. Six runs were idle and six
+were playing, and no other window covered the app in any of them.
 
 | State | CPU | Memory footprint |
 |---|---|---|
-| Idle | 0.1% | 55–70 MB |
-| Playing | 2–3% | 260–365 MB |
+| Idle | 0.1% | 45–70 MB |
+| Playing | 3% | 257 MB |
 
 Most of the memory used during playback is graphics memory that macOS
-holds while presenting frames. Five of the six playing runs stayed at
-about 263 MB. One rose to 364 MB, with the CPU at about 20% for a moment.
+holds while presenting frames. One of the idle runs averaged 1.3% CPU. In
+other runs, such as those where another window covered the app for a moment,
+the memory varied more and reached 278 MB, even when idle.
 
 While nothing moves the window is not redrawn at all. While playing it is
 redrawn at the next moment a playhead square or the beat readout moves on, as
