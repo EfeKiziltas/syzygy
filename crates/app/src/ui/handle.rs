@@ -54,7 +54,7 @@ pub(super) struct Drag {
 
 /// The drag in progress or just ended, from what every handle did and where the cards are.
 ///
-/// `grabs` say, for each card, how far its middle is below the pointer where
+/// `grabs` say, for each card, how far its hold is below the pointer where
 /// its handle was grabbed, so the card is moved as if held at that point.
 /// `None` when no handle is held, or when the pointer is not known.
 pub(super) fn drag_of(
@@ -130,7 +130,7 @@ pub(super) fn scroll_towards(ui: &egui::Ui, pointer: f32, cards: &[Extent]) {
     }
 }
 
-/// How far the middle of a row's card is below the pointer where its handle
+/// How far the [hold](Extent::hold) of a row's card is below the pointer where its handle
 /// was grabbed, so that a dragged card can be placed as if held there.
 ///
 /// Worked out on the first frame of a drag and kept, in egui's temporary
@@ -141,7 +141,7 @@ pub(super) fn grab_of(ui: &egui::Ui, row: RowId, grip: Grip, card: Extent) -> f3
     if grip == Grip::Held {
         return kept.unwrap_or_else(|| {
             let pressed = ui.input(|input| input.pointer.press_origin().map(|at| at.y));
-            let grab = pressed.map_or(0.0, |y| card.middle() - y);
+            let grab = pressed.map_or(0.0, |y| card.hold() - y);
             ui.data_mut(|data| data.insert_temp(id, grab));
             grab
         });

@@ -95,7 +95,7 @@ struct RowOutput {
     card: Extent,
     /// What is being done with the row's handle.
     grip: Grip,
-    /// How far the middle of the card is below the pointer where the handle
+    /// How far the hold of the card is below the pointer where the handle
     /// was grabbed; zero when it is not held.
     grab: f32,
     /// The changes for the model, in the order they were made.

@@ -543,12 +543,14 @@ fn with_tall_second_row() -> Harness<'static, Panel> {
     harness
 }
 
-/// The distance between the middles of the cards of tracks `upper` and `upper + 1`,
-/// worked out from where their handles are: a handle is at the same place in
-/// every card, so the distance from one to the next is the card and a gap.
-fn between_middles(harness: &Harness<'static, Panel>, upper: usize) -> f32 {
-    let at = |number| handle(harness, number).y;
-    (at(upper + 1) - at(upper) + at(upper + 2) - at(upper + 1)) / 2.0
+/// How far tracks `upper` and `upper + 1` have to be dragged to pass each other: the
+/// gap between them, and half of each card as far as it counts.
+fn travel(harness: &Harness<'static, Panel>, upper: usize) -> Result<f32, &'static str> {
+    let cards = cards(harness, 4);
+    let card = |number: usize| cards.get(number - 1).copied().ok_or("no card");
+    let (upper, lower) = (card(upper)?, card(upper + 1)?);
+    let half = |card: Rect| card.height().min(125.0) / 2.0;
+    Ok(half(upper) + lower.top() - upper.bottom() + half(lower))
 }
 
 /// Drags track `from` by `by` points, down if positive, lets go, and says
@@ -567,12 +569,13 @@ fn dragged_by(from: usize, by: f32) -> Vec<usize> {
 }
 
 #[test]
-fn passing_a_neighbour_takes_the_same_travel_down_as_up_whatever_the_heights() {
+fn passing_a_neighbour_takes_the_same_travel_down_as_up_whatever_the_heights()
+-> Result<(), Box<dyn Error>> {
     let harness = with_tall_second_row();
     let pitch = |number: usize| handle(&harness, number + 1).y - handle(&harness, number).y;
     // The tall row really is taller than the first.
     assert!(pitch(2) > pitch(1) + 20.0, "{} {}", pitch(1), pitch(2));
-    let (first, second) = (between_middles(&harness, 1), between_middles(&harness, 2));
+    let (first, second) = (travel(&harness, 1)?, travel(&harness, 2)?);
     // Track 1 down past the tall track 2, and track 2 up past track 1: one distance.
     assert_eq!(dragged_by(1, first - 3.0), [0, 1, 2, 3]);
     assert_eq!(dragged_by(1, first + 3.0), [1, 0, 2, 3]);
@@ -583,6 +586,40 @@ fn passing_a_neighbour_takes_the_same_travel_down_as_up_whatever_the_heights() {
     assert_eq!(dragged_by(2, second + 3.0), [0, 2, 1, 3]);
     assert_eq!(dragged_by(3, -(second - 3.0)), [0, 1, 2, 3]);
     assert_eq!(dragged_by(3, -(second + 3.0)), [0, 2, 1, 3]);
+    Ok(())
+}
+
+#[test]
+fn a_track_whose_instrument_is_open_is_moved_by_a_short_drag() -> Result<(), Box<dyn Error>> {
+    let open = || -> Result<_, Box<dyn Error>> {
+        let mut harness = panel(1400.0);
+        harness.run();
+        let row = harness.state().model.rows.get(1).ok_or("no row")?.id;
+        harness.state_mut().model.make_instrument(1, &|_| false);
+        crate::ui::Section::Instrument.set_open(&harness.ctx, row, true);
+        harness.run();
+        let card = cards(&harness, 4).get(1).copied().ok_or("no card")?;
+        assert!(card.height() > 250.0, "{card}");
+        Ok(harness)
+    };
+    // Track 2 down past 3 and up past 1, then its neighbours past it.
+    for (from, by, order) in [
+        (2, 135.0, [0, 2, 1, 3]),
+        (2, -135.0, [1, 0, 2, 3]),
+        (1, 135.0, [1, 0, 2, 3]),
+        (3, -135.0, [0, 2, 1, 3]),
+        (2, 50.0, [0, 1, 2, 3]),
+        (2, -50.0, [0, 1, 2, 3]),
+    ] {
+        let mut harness = open()?;
+        let before = ids(&harness);
+        let target = handle(&harness, from) + egui::vec2(0.0, by);
+        drag_between(&mut harness, from, target);
+        harness.drop_at(target);
+        harness.run();
+        assert_eq!(ids(&harness), picked(&before, &order), "{from} by {by}");
+    }
+    Ok(())
 }
 
 // ---- the keyboard and the text fields ---------------------------------------
