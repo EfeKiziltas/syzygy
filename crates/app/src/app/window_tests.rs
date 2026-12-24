@@ -28,7 +28,8 @@ fn a_first_launch_shows_the_starter_groove_with_nothing_to_save() {
 fn assert_starter_fits(beat: Option<f64>) {
     let mut harness = harness_for(starter_at(beat));
     harness.run();
-    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::OPENING_SIZE);
+    // Less than the window: what is cut off is said to end at its edge.
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::OPENING_SIZE).shrink(1.0);
     for label in [
         "Track 1 step 1: accent",
         "Track 2 step 1: accent",
@@ -218,4 +219,33 @@ fn steps_and_cell_buttons_are_named_by_track_number() -> Result<(), Box<dyn Erro
     harness.get_by_label("Track 1 shorter cell");
     harness.get_by_label("Track 5 longer cell");
     Ok(())
+}
+
+#[test]
+fn a_screen_reader_finds_what_is_seen_and_not_what_is_scrolled_behind_it() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 420.0))
+        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), quiet());
+    theme::install(&harness.ctx);
+    harness.run();
+    harness.get_by_label("Add track").scroll_to_me();
+    harness.run();
+    let hidden = "Track 1 notation";
+    let window = harness.ctx.content_rect();
+    assert!(harness.get_by_label(hidden).rect().bottom() <= window.top());
+    let covering = ["Play", "Open…", "Save", "Reset master equalizer"];
+    for place in covering.map(|label| harness.get_by_label(label).rect()) {
+        let under: Vec<_> = harness
+            .get_all_by(|node| {
+                node.label()
+                    .is_some_and(|label| label.starts_with("Track "))
+            })
+            .filter(|node| node.rect().contains(place.center()))
+            .collect();
+        assert!(under.is_empty(), "{under:?}");
+    }
+    // It can still be reached.
+    harness.get_by_label(hidden).scroll_to_me();
+    harness.run();
+    assert!(window.contains_rect(harness.get_by_label(hidden).rect()));
 }

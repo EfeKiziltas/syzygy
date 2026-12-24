@@ -434,10 +434,10 @@ fn save_leaves_the_tracks_where_they_are() -> TestResult {
     steps(&mut harness, 5);
     harness.get_by_label("Track 1 notation").click();
     steps(&mut harness, 10);
-    let top = |harness: &Shown| harness.get_by_label("Track 1 notation").rect().top();
-    let start = top(&harness);
+    // A track that is still in sight afterwards.
+    let top = |harness: &Shown| harness.get_by_label("Track 3 notation").rect().top();
     harness.hover_at(egui::pos2(500.0, 350.0));
-    for _ in 0..10 {
+    for _ in 0..3 {
         harness.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, -40.0),
@@ -449,7 +449,15 @@ fn save_leaves_the_tracks_where_they_are() -> TestResult {
     }
     steps(&mut harness, 60);
     let scrolled = top(&harness);
-    assert!(scrolled < start - 300.0, "{start} {scrolled}");
+    // The field with the keyboard is out of sight.
+    let field = harness.get_by_label("Track 1 notation").rect();
+    assert!(field.bottom() <= 0.0, "{field}");
+    assert!(
+        harness
+            .ctx
+            .content_rect()
+            .contains(egui::pos2(0.0, scrolled))
+    );
     menu.send(MenuAction::Save)?;
     steps(&mut harness, 60);
     assert!((top(&harness) - scrolled).abs() < 1.0);
