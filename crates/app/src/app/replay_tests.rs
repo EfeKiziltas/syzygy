@@ -13,9 +13,9 @@ use syzygy_audio::Sequencer;
 use syzygy_document::model::{StepChoice, TrackRow};
 use syzygy_engine::{Instrument, Tempo};
 
+use super::DrumApp;
 use super::test_support::with_model;
 use super::ui_tests::{row, window};
-use super::{DrumApp, Layout};
 use crate::fake::{self, Call, SharedOutput};
 use syzygy_document::fixtures::{four_tracks, sixteenths};
 use syzygy_document::model::{Model, SoundChoice};
@@ -367,39 +367,6 @@ fn with_own_tempos(base: &Model, own: &[Option<u16>]) -> Result<Model, Box<dyn E
         model.set_own_bpm(index, bpm.map(Tempo::new).transpose()?);
     }
     Ok(model)
-}
-
-#[test]
-fn what_moves_a_track_against_the_others() -> TestResult {
-    let base = four_tracks();
-    let plain = Layout::of(&base);
-    let own_model = with_own_tempos(&base, &[Some(80)])?;
-    let own = Layout::of(&own_model);
-
-    // The master tempo, with no own-tempo track: nothing to be out of step with.
-    let mut faster = base.clone();
-    faster.bpm = Tempo::new(120)?;
-    assert!(!plain.shifts_alignment(&Layout::of(&faster)));
-    // With one, it moves it.
-    let mut faster = own_model.clone();
-    faster.bpm = Tempo::new(120)?;
-    assert!(own.shifts_alignment(&Layout::of(&faster)));
-    // An own tempo that appears, changes or goes away, on a track that stays.
-    assert!(plain.shifts_alignment(&own));
-    assert!(own.shifts_alignment(&Layout::of(&with_own_tempos(&base, &[Some(90)])?)));
-    assert!(own.shifts_alignment(&plain));
-    // Nothing changed.
-    assert!(!own.shifts_alignment(&own));
-    // A new track with an own tempo moves; one without does not; a track that leaves does not.
-    let mut added = own_model.clone();
-    added.add_row();
-    assert!(!own.shifts_alignment(&Layout::of(&added)));
-    added.set_own_bpm(4, Some(Tempo::new(70)?));
-    assert!(own.shifts_alignment(&Layout::of(&added)));
-    let mut removed = own_model;
-    removed.remove_row(2);
-    assert!(!own.shifts_alignment(&Layout::of(&removed)));
-    Ok(())
 }
 
 // ---- moving a track while playing ---------------------------------------------

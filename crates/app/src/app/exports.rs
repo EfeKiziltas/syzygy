@@ -13,11 +13,11 @@ use syzygy_export::{
 
 use super::DrumApp;
 use super::closing::Window;
-use super::playback::Which;
 use crate::host::FileRequest;
 use crate::ui::Exports;
 use syzygy::notice::{Notice, Topic};
 use syzygy::theme::{self, Paint};
+use syzygy_document::arrangement::Which;
 use syzygy_document::files::{display_name, write_atomically_with};
 use syzygy_document::model::{OverviewState, mixed_number, overview_sheet, unit};
 use syzygy_document::sound_library::Lost;

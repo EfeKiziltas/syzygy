@@ -12,7 +12,6 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy_audio::SoundSet;
 use syzygy_engine::Tempo;
 
-use super::playback::Which;
 use super::redraw::Activity;
 use super::{DrumApp, Model, OverviewCache, SavePoint};
 use crate::audio_link::Snapshot;
@@ -20,6 +19,7 @@ use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
 use crate::menu::MenuAction;
 use syzygy::notice::Topic;
 use syzygy::theme;
+use syzygy_document::arrangement::Which;
 use syzygy_document::fixtures::{four_tracks, row_mut};
 use syzygy_document::model::{Position, SoundChoice};
 

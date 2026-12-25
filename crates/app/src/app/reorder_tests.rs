@@ -16,7 +16,7 @@ use syzygy_export::{export_span, midi_bytes};
 use super::redraw::{FRAME_INTERVAL, MAX_WAIT};
 use super::test_support::{is_off, quiet, quiet_for, quiet_with_host, with_sound, with_sound_for};
 use super::ui_tests::{repaint_delay, row, tall, texts, window};
-use super::{DrumApp, Layout, MenuAction};
+use super::{DrumApp, MenuAction};
 use crate::fake::{self, Call, Queue, SharedHost, SharedOutput};
 use syzygy_document::fixtures::{four_tracks, twins};
 use syzygy_document::storage;
@@ -569,22 +569,6 @@ fn another_pattern_does_not_take_over_what_was_said_of_the_tempo() -> TestResult
     harness.run();
     assert!(host.borrow().answers.is_empty());
     assert!(says_so(&harness));
-    Ok(())
-}
-
-#[test]
-fn a_reorder_is_not_a_shift_of_the_alignment_but_is_a_new_layout() -> TestResult {
-    let mut model = four_tracks();
-    model.set_own_bpm(1, Some(Tempo::new(80)?));
-    let before = Layout::of(&model);
-    for (from, to) in [(0, 3), (3, 0), (1, 2), (2, 1)] {
-        let mut moved = model.clone();
-        moved.move_row(from, to);
-        let after = Layout::of(&moved);
-        assert!(!before.shifts_alignment(&after), "{from} to {to}");
-        assert_ne!(before, after, "{from} to {to}");
-        assert!(!after.shifts_alignment(&before), "{to} to {from}");
-    }
     Ok(())
 }
 

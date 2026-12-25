@@ -17,12 +17,12 @@ use syzygy_document::model::{Model, SoundChoice};
 use syzygy_engine::Instrument;
 
 use super::DrumApp;
-use super::playback::Which;
 use super::test_support::{quiet_for, sound_text, with_model, with_sound_for, write_wav};
 use super::ui_tests::{in_sight, row, window};
 use crate::fake;
 use crate::menu::MenuAction;
 use crate::{MIN_SIZE, OPENING_SIZE};
+use syzygy_document::arrangement::Which;
 use syzygy_document::fixtures::{four_tracks, row_mut, shaker};
 
 type TestResult = Result<(), Box<dyn Error>>;

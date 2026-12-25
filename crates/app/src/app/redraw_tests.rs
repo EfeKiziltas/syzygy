@@ -12,8 +12,9 @@ use super::redraw::{Activity, FRAME_INTERVAL, MAX_WAIT};
 use super::test_support::{
     activity, harness_for, quiet, quiet_with_host, silent, steady, with_sound,
 };
-use crate::audio_link::{Layout, RECONNECT_INTERVAL};
+use crate::audio_link::RECONNECT_INTERVAL;
 use crate::fake;
+use syzygy_document::arrangement::Layout;
 use syzygy_document::model::{Model, Position};
 
 #[test]

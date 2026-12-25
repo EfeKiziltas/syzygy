@@ -19,7 +19,7 @@ use exports::ExportResult;
 use playback::Sounds;
 use playback_notes::PlaybackNotes;
 
-use crate::audio_link::{AudioLink, Command, Layout};
+use crate::audio_link::{AudioLink, Command};
 use crate::host::Host;
 use crate::menu::{MenuAction, WEBSITE};
 use crate::ui::{self, Request, Section, TopBarInfo, TopBarOutput, TrackListOutput};
@@ -27,6 +27,7 @@ use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::seen::SeenPlaces;
 use syzygy::theme;
 use syzygy_audio::Start;
+use syzygy_document::arrangement::Layout;
 use syzygy_document::history::History;
 use syzygy_document::instrument::shelf::{self, Shelf};
 use syzygy_document::model::{

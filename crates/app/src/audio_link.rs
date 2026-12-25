@@ -7,10 +7,11 @@
 
 use std::time::{Duration, Instant};
 
-use syzygy_audio::{Arrangement, StripSettings, TrackId};
+use syzygy_audio::{Arrangement, StripSettings};
+use syzygy_document::arrangement::Layout;
 use syzygy_document::instrument::{OwnSound, Voice};
 use syzygy_document::model::{Model, Position, StripChoice};
-use syzygy_engine::{Pattern, Step, Tempo};
+use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
 
 use crate::host::{AudioOutput, Host};
@@ -22,61 +23,6 @@ pub const RECONNECT_INTERVAL: Duration = Duration::from_secs(1);
 /// A Play or Stop that the audio thread did not take is sent again, but not
 /// more often than this, so a thread that stays behind cannot keep the program busy.
 pub const RETRY_INTERVAL: Duration = Duration::from_millis(50);
-
-/// Everything of the model that goes into the arrangement besides the sounds and strips.
-///
-/// The arrangement is built from it, and so is the check whether the audio
-/// thread must be given a new one, so a part of the model that reaches the
-/// audio cannot be left out of that check.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Layout {
-    /// The tracks as the audio plays them, in master beats.
-    pub pattern: Pattern,
-    /// The name of each track, which the audio keeps its clock and its sound under.
-    pub ids: Vec<TrackId>,
-    /// The own tempo of each track, if it has one.
-    pub own_tempos: Vec<Option<Tempo>>,
-    /// The master tempo the steps of the own-tempo tracks were converted for;
-    /// `None` when no track has an own tempo, as nothing then depends on it.
-    pub converted_for: Option<Tempo>,
-}
-
-impl Layout {
-    /// The layout `model` asks for.
-    #[must_use]
-    pub fn of(model: &Model) -> Self {
-        let own_tempos: Vec<Option<Tempo>> = model.rows.iter().map(|row| row.own_bpm).collect();
-        Self {
-            pattern: model.pattern(),
-            ids: model.rows.iter().map(|row| TrackId(row.id.get())).collect(),
-            converted_for: own_tempos.iter().any(Option::is_some).then_some(model.bpm),
-            own_tempos,
-        }
-    }
-
-    /// Whether any track has an own tempo.
-    #[must_use]
-    pub fn has_own_tempo(&self) -> bool {
-        self.converted_for.is_some()
-    }
-
-    /// Whether going from this layout to `later`, while playing, moves a track
-    /// with its own tempo against the others: the master tempo changed with
-    /// such a track around, or a track that is still there got, lost or
-    /// changed its own tempo. From then on the tracks no longer line up as
-    /// they would have from beat 0, until the next Play.
-    #[must_use]
-    pub fn shifts_alignment(&self, later: &Self) -> bool {
-        let master_moved = later.has_own_tempo() && self.converted_for != later.converted_for;
-        let own_moved = later.ids.iter().zip(&later.own_tempos).any(|(id, own)| {
-            match self.ids.iter().position(|before| before == id) {
-                Some(index) => self.own_tempos.get(index) != Some(own),
-                None => own.is_some(),
-            }
-        });
-        master_moved || own_moved
-    }
-}
 
 /// What the model asks of the audio thread at one moment: all of it that
 /// reaches the sound.

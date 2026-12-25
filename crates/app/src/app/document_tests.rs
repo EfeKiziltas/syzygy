@@ -10,7 +10,6 @@ use egui_kittest::kittest::Queryable as _;
 use super::DrumApp;
 use super::closing::{Offer, Then};
 use super::exports::EXPORT_SAMPLE_RATE;
-use super::playback::Which;
 use super::test_support::{
     age, answer, calls, fresh_sound, harness, harness_for, quiet, quiet_with_host, replace_wav,
     silent, status_text, tempo, window_commands, with_menu, with_sound, write_wav,
@@ -19,6 +18,7 @@ use crate::fake::{self, Call, Queue};
 use crate::host::FileRequest;
 use crate::menu::MenuAction;
 use syzygy::notice::Level;
+use syzygy_document::arrangement::Which;
 use syzygy_document::fixtures::row;
 use syzygy_document::model::SoundChoice;
 use syzygy_document::storage;

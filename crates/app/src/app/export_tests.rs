@@ -15,7 +15,7 @@ use syzygy_engine::{Instrument, Tempo};
 use syzygy_export::{ExportError, HEADER_HEIGHT, write_overview_svg};
 
 use super::exports::{EXPORT_SAMPLE_RATE, OVERVIEW_FILE_WIDTH, export_file};
-use super::playback::{Sounds, Which};
+use super::playback::Sounds;
 use super::test_support::{
     Change, age, answer, calls, export, fresh_sound, harness_for, has_arrangement, quiet,
     quiet_with_host, refused_export, replace_wav, sound_text, status_text, with_sound, write_wav,
@@ -27,6 +27,7 @@ use crate::host::FileRequest;
 use crate::menu::MenuAction;
 use syzygy::notice::Level;
 use syzygy::theme::{self, Paint};
+use syzygy_document::arrangement::Which;
 use syzygy_document::fixtures::{row, row_mut, shaker};
 use syzygy_document::model::{Model, OverviewState, SoundChoice, overview_sheet};
 use syzygy_document::save_point::SavePoint;

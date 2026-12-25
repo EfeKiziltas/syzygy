@@ -7,23 +7,24 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use syzygy_audio::{Arrangement, EqSettings, SoundSet, StripSettings, TrackId, builtin_sound};
-use syzygy_engine::{Instrument, Step, Tempo, Track};
+use syzygy_audio::{Arrangement, EqSettings, SoundSet, StripSettings, builtin_sound};
+use syzygy_engine::{Instrument, Step, Tempo};
 
 use super::DrumApp;
 use super::closing::Offer;
 use super::exports::EXPORT_SAMPLE_RATE;
-use super::playback::{Problem, Sounds, Which, arrange};
+use super::playback::Sounds;
 use super::redraw::{Activity, FRAME_INTERVAL, MAX_WAIT};
 use super::test_support::{
     Change, activity, age, calls, export, fresh_sound, harness, harness_for, has_arrangement,
     quiet, quiet_with_host, refused_export, replace_wav, silent, silent_with_host, sound_text,
     status_text, tempo, with_menu, with_quieter_ride, with_sound, write_wav,
 };
-use crate::audio_link::{Command, Layout, RETRY_INTERVAL, Snapshot};
+use crate::audio_link::{Command, RETRY_INTERVAL, Snapshot};
 use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
 use crate::menu::MenuAction;
 use syzygy::notice::{Level, Topic};
+use syzygy_document::arrangement::Which;
 use syzygy_document::fixtures::four_tracks;
 use syzygy_document::model::{Model, SoundChoice, StripChoice};
 
@@ -1444,52 +1445,6 @@ fn every_track_is_heard_at_its_own_published_position() -> Result<(), Box<dyn Er
     assert!((heard.beats - 3.5).abs() < 1e-9);
     assert!((heard.of_track(1) - 3.5).abs() < 1e-9);
     assert!((heard.of_track(2) - 5.5).abs() < 1e-9);
-    Ok(())
-}
-
-#[test]
-fn the_arrangement_names_tracks_by_their_row_and_not_their_place() {
-    let mut app = quiet();
-    let (before, _) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
-    let names: Vec<_> = (0..4).map(|track| before.track_id(track)).collect();
-    assert_eq!(
-        names,
-        app.model
-            .rows
-            .iter()
-            .map(|row| TrackId(row.id.get()))
-            .collect::<Vec<_>>()
-    );
-    app.model.remove_row(1);
-    let (after, _) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
-    // The third track is the second now, and still has its name.
-    assert_eq!(after.track_id(1), before.track_id(2));
-    assert_eq!(after.track_id(2), before.track_id(3));
-}
-
-#[test]
-fn a_pattern_the_audio_cannot_play_is_reported_not_hidden() -> Result<(), Box<dyn Error>> {
-    let model = four_tracks();
-    let sound = syzygy_audio::Sound::from(vec![0.0_f32]);
-    let (arrangement, problem) = arrange(Layout::of(&model), &model, Vec::new());
-    assert_eq!(arrangement.pattern().tracks.len(), 0);
-    assert!(problem.is_none());
-
-    let short = Track {
-        part: Instrument::Kick.into(),
-        cell: "X".parse()?,
-        step: syzygy_engine::StepDuration::new(1, 2_000_000)?,
-    };
-    let mut layout = Layout::of(&model);
-    layout.pattern.tracks = vec![short];
-    let (arrangement, problem) = arrange(layout, &model, vec![sound.into()]);
-    assert_eq!(arrangement, Arrangement::default());
-    let expected = Problem {
-        file: None,
-        text: "the pattern cannot be played: track 0 has a step shorter than 1/1024 of a beat"
-            .to_owned(),
-    };
-    assert_eq!(problem, Some(expected));
     Ok(())
 }
 
