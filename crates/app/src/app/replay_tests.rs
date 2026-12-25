@@ -73,7 +73,7 @@ impl Rig {
             Call::Play => {
                 self.sequencer.play();
                 // The real output publishes this a buffer later; the fake is told now.
-                self.output.borrow_mut().transport = Transport::Playing;
+                self.output.borrow_mut().transport = self.sequencer.transport();
             }
             Call::Stop => {
                 self.sequencer.stop();
@@ -88,6 +88,10 @@ impl Rig {
                 self.sequencer.set_track_strip(*track, *settings);
             }
             Call::Strike(track, step) => self.sequencer.strike(*track, *step),
+            Call::Metronome(metronome) => {
+                let _ = self.sequencer.set_metronome(metronome.clone());
+            }
+            Call::Click => self.sequencer.click(),
         }
     }
 

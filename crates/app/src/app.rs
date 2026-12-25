@@ -31,13 +31,14 @@ use syzygy_document::arrangement::Layout;
 use syzygy_document::history::History;
 use syzygy_document::instrument::shelf::{self, Shelf};
 use syzygy_document::model::{
-    Model, OverviewCache, Position, latency_text, realignment_after_play_text, realignment_text,
+    Model, OverviewCache, Position, latency_text, place_text, realignment_after_play_text,
+    realignment_text,
 };
 use syzygy_document::recovery::{self, RecoveryCopy};
 use syzygy_document::save_point::{Opening, SavePoint};
+use syzygy_document::settings::{self, Settings, SettingsFile};
 use syzygy_document::sound_library::SoundLibrary;
 use syzygy_document::storage;
-use syzygy_engine::BeatsPerBar;
 
 /// The Syzygy window.
 pub struct DrumApp {
@@ -59,6 +60,10 @@ pub struct DrumApp {
     sounds: Sounds,
     /// What a later frame has to know of the playback.
     playback: PlaybackNotes,
+    /// How the user has set the app, whatever the pattern.
+    settings: Settings,
+    /// Where that is kept.
+    settings_file: SettingsFile,
     /// What the user is being told.
     notices: Notices,
     /// Where the native menu bar sends what was chosen, if there is one.
@@ -99,6 +104,11 @@ impl DrumApp {
         let shelf_warning = shelf_problem.map(|problem| {
             format!("My instruments: {problem}. Move instruments.json aside to keep new ones.")
         });
+        let (settings, settings_file, settings_problem) =
+            SettingsFile::open(own_file(settings::FILE_NAME));
+        let settings_warning = settings_problem.map(|problem| {
+            format!("Settings: {problem}. Move settings.json aside to keep new ones.")
+        });
         let session = session_path
             .as_deref()
             .map_or(Ok(None), storage::session::read);
@@ -123,6 +133,8 @@ impl DrumApp {
             shelf,
             sounds: Sounds::AsChosen,
             playback: PlaybackNotes::default(),
+            settings,
+            settings_file,
             notices: Notices::default(),
             menu_events: None,
             confirm: None,
@@ -140,6 +152,7 @@ impl DrumApp {
             session_warning,
             file_warning.as_deref(),
             shelf_warning.as_deref(),
+            settings_warning.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -189,6 +202,7 @@ impl DrumApp {
         // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
         let mut input = self.read_input(&ctx);
         let before = Layout::of(&self.model);
+        let settings_before = self.settings;
         self.overview
             .refresh(&before.pattern, before.has_own_tempo());
         let transport = self.audio.transport().unwrap_or_default();
@@ -199,6 +213,11 @@ impl DrumApp {
         self.notices.expire(now);
 
         let (top_bar, tracks) = self.draw(ui, &before, position.filter(|_| running));
+        self.hear_metronome(settings_before);
+        if self.settings != settings_before {
+            // The bars in which the pattern lines up were drawn before that.
+            ctx.request_repaint();
+        }
         if let Some(topic) = top_bar.dismissed {
             self.notices.take(topic);
         }
@@ -242,11 +261,12 @@ impl DrumApp {
         self.close_if_waiting(&ctx);
         self.update_title(&ctx);
         self.keep_copy(&ctx);
+        self.keep_settings(&ctx);
         self.schedule_repaint(&ctx, now, running, position);
     }
 
     /// Draws the window. `before` is the pattern as this frame found it, and
-    /// `position` where it is heard, while it plays.
+    /// `position` where it is heard, while it plays or counts in.
     fn draw(
         &mut self,
         ui: &mut egui::Ui,
@@ -256,7 +276,9 @@ impl DrumApp {
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
         let realignment = self.realignment(before);
         let latency = latency_text(self.audio.latency());
+        let place = position.map(|position| place_text(position, self.settings.metronome.bar()));
         let info = TopBarInfo {
+            place: place.as_deref(),
             realignment: &realignment,
             latency: latency.as_deref(),
             exports: self.exports(),
@@ -264,13 +286,18 @@ impl DrumApp {
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
         };
-        let beat = position.map(|position| position.beats);
-        let top_bar = ui::top_bar(ui, &mut self.model.bpm, &mut self.model.master, beat, info);
+        let top_bar = ui::top_bar(
+            ui,
+            &mut self.model.bpm,
+            &mut self.model.master,
+            &mut self.settings.metronome,
+            info,
+        );
         let tracks = ui::track_list(
             ui,
             &mut self.model,
             &self.shelf,
-            position,
+            position.filter(|position| !position.is_counting_in()),
             &mut self.overview,
         );
         (top_bar, tracks)
@@ -281,7 +308,7 @@ impl DrumApp {
         if self.playback.has_lost_alignment() && layout.has_own_tempo() {
             realignment_after_play_text(&layout.pattern)
         } else {
-            realignment_text(&layout.pattern, BeatsPerBar::FOUR)
+            realignment_text(&layout.pattern, self.settings.metronome.bar())
         }
     }
 
@@ -468,6 +495,9 @@ mod keyboard_tests;
 
 #[cfg(test)]
 mod maker_tests;
+
+#[cfg(test)]
+mod metronome_tests;
 
 #[cfg(test)]
 mod notice_tests;

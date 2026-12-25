@@ -15,7 +15,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use syzygy_audio::{Arrangement, StripSettings, Transport};
+use syzygy_audio::{Arrangement, Metronome, StripSettings, Transport};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
 
@@ -73,8 +73,25 @@ pub trait AudioOutput {
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
     fn strike(&mut self, track: usize, step: Step) -> Result<(), AudioError>;
 
-    /// The current position in beats, for display.
+    /// Switches the metronome on, changes it, or with `None` switches it off.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    fn set_metronome(&mut self, metronome: Option<Metronome>) -> Result<(), AudioError>;
+
+    /// Has the click of the metronome heard once, now, playing or stopped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    fn click(&mut self) -> Result<(), AudioError>;
+
+    /// The current position in beats, for display; before 0 while the metronome counts in.
     fn position_beats(&self) -> f64;
+
+    /// The position at which the last Play began: 0, or before that by the count-in.
+    fn start_beats(&self) -> f64;
 
     /// The position of one track on its own clock, in its own beats, for display.
     fn track_position_beats(&self, track: usize) -> f64;

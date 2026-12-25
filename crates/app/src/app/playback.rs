@@ -7,13 +7,15 @@ use syzygy_audio::{Arrangement, Transport};
 use syzygy_engine::Step;
 
 use super::DrumApp;
+use super::playback_notes::Heard;
 use super::redraw::FRAME_INTERVAL;
-use crate::audio_link::{Command, RETRY_INTERVAL};
+use crate::audio_link::{Command, RETRY_INTERVAL, Wanted};
 use crate::ui::TrackListOutput;
 use syzygy::notice::{Notice, Topic};
 use syzygy_document::arrangement::{Problem, Snapshot, Which, arrange};
 use syzygy_document::model::{Model, Position, RowId};
 use syzygy_document::save_point::SavePoint;
+use syzygy_document::settings::Settings;
 use syzygy_document::sound_library::Lost;
 
 /// Whether the sounds last built for playback are the ones the tracks ask for.
@@ -96,12 +98,20 @@ impl DrumApp {
         }
     }
 
+    /// Everything that the audio thread is to have now.
+    pub(super) fn wanted(&self) -> Wanted {
+        Wanted {
+            pattern: Snapshot::of(&self.model),
+            metronome: self.settings.metronome,
+        }
+    }
+
     /// Whether Play can be sent now. Pending changes are sent first, and Play
     /// has to wait only if the audio thread's queue refused one of them, or
     /// the first beats would be played without it. Another kind of problem
     /// does not hold Play back.
     fn ready_to_play(&mut self) -> bool {
-        !self.audio.pending(&Snapshot::of(&self.model)) || !self.send_changes()
+        !self.audio.pending(&self.wanted()) || !self.send_changes()
     }
 
     /// What is `wanted` of the model, with the sound of every track at `sample_rate`,
@@ -136,7 +146,7 @@ impl DrumApp {
         self.library.reread_changed(Lost::Drop);
         // The audio thread is given the pattern whole, even one that equals what
         // it has: its sound files may have changed.
-        self.audio.forget_everything();
+        self.audio.forget_pattern();
         self.sounds.say_again();
     }
 
@@ -177,18 +187,18 @@ impl DrumApp {
         arrangement
     }
 
-    /// Gives the audio thread any pattern, sounds, tempo, volume or equalizer
-    /// it has not seen yet (see [`AudioLink::send`](crate::audio_link::AudioLink::send)). Returns whether the
+    /// Gives the audio thread any pattern, sounds, tempo, volume, equalizer or
+    /// metronome it has not seen yet (see [`AudioLink::send`](crate::audio_link::AudioLink::send)). Returns whether the
     /// queue refused something.
     pub(super) fn send_changes(&mut self) -> bool {
-        let wanted = Snapshot::of(&self.model);
+        let wanted = self.wanted();
         // In two steps: building the arrangement needs `self` as a whole.
         let arrangement = self
             .audio
-            .arrangement_needed(&wanted)
-            .map(|sample_rate| self.build_arrangement(&wanted, sample_rate));
+            .arrangement_needed(&wanted.pattern)
+            .map(|sample_rate| self.build_arrangement(&wanted.pattern, sample_rate));
         let refused = self.audio.send(&wanted, arrangement);
-        if self.audio.has_arrangement(&wanted) {
+        if self.audio.has_arrangement(&wanted.pattern) {
             // The audio thread publishes the positions in the new order from its
             // next buffer on.
             let seen_by = self.host.now() + self.audio.buffer_duration() + FRAME_INTERVAL;
@@ -206,24 +216,35 @@ impl DrumApp {
         let Some(track) = tracks.listen else {
             return;
         };
-        self.playback.hear(track);
+        self.playback.hear(Heard::Track(track));
         if self.audio.transport().is_none() {
             // Nothing can be heard. The notice says why, unless it was dismissed.
             self.notices.remind(Topic::Output);
         }
     }
 
-    /// Has the track that was `changed`, if any, heard once, unless the groove
-    /// plays: then it is heard anyway.
+    /// Has the track that was `changed`, if any, heard once.
     pub(super) fn hear_change(&mut self, changed: Option<RowId>) {
-        if let Some(track) = changed
+        self.hear_if_stopped(changed.map(Heard::Track));
+    }
+
+    /// Has the metronome heard once if it was given another sound since `before`.
+    pub(super) fn hear_metronome(&mut self, before: Settings) {
+        let is_new = self.settings.metronome.sound != before.metronome.sound;
+        self.hear_if_stopped(is_new.then_some(Heard::Click));
+    }
+
+    /// Has `what` changed heard once, unless the groove plays or the metronome
+    /// counts: then it is heard anyway.
+    fn hear_if_stopped(&mut self, what: Option<Heard>) {
+        if let Some(what) = what
             && self.audio.transport().unwrap_or_default() == Transport::Stopped
         {
-            self.playback.hear(track);
+            self.playback.hear(what);
         }
     }
 
-    /// Sends the stroke of the track that is to be heard once. `refused` says
+    /// Sends the stroke or the click that is to be heard once. `refused` says
     /// that the queue of the audio thread had no room for all the changes before
     /// it.
     ///
@@ -235,14 +256,19 @@ impl DrumApp {
         if ctx.input(|input| input.pointer.any_down()) {
             return;
         }
-        let Some(id) = self.playback.take_heard() else {
+        let Some(what) = self.playback.take_heard() else {
             return;
         };
-        let Some(place) = self.model.place_of(id) else {
-            return;
-        };
-        if refused || self.audio.strike(place, Step::Accent) {
-            self.playback.hear(id);
+        let refused = refused
+            || match what {
+                Heard::Track(id) => {
+                    let place = self.model.place_of(id);
+                    place.is_some_and(|place| self.audio.strike(place, Step::Accent))
+                }
+                Heard::Click => self.audio.click(),
+            };
+        if refused {
+            self.playback.hear(what);
             ctx.request_repaint_after(RETRY_INTERVAL);
         }
     }

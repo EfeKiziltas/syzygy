@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use syzygy_engine::{Beats, BeatsPerBar, Pattern};
 
+use super::Position;
+
 /// How the pattern lines up again, in words, for the top bar. The time is given
 /// in beats, and in bars of the length that somebody counts.
 ///
@@ -41,6 +43,25 @@ fn realignment(pattern: &Pattern, bar: Option<BeatsPerBar>) -> String {
         },
     );
     format!("Realigns every {beats} {} {when}", unit(cycle, "beat"))
+}
+
+/// Where playback is, in words: `Beat 5`, or `Count-in 3` while the metronome counts
+/// the last bars, of this length, before the tracks start.
+///
+/// Musicians count from beat 1. Whole beats only: what changed every tenth would
+/// force ten redraws per beat.
+#[must_use]
+pub fn place_text(position: Position, bar: BeatsPerBar) -> String {
+    let beat = position.beats.floor();
+    if position.is_counting_in() {
+        // As the metronome stresses it: the tracks start with the first beat of a bar.
+        format!(
+            "Count-in {:.0}",
+            beat.rem_euclid(f64::from(bar.get())) + 1.0
+        )
+    } else {
+        format!("Beat {:.0}", beat + 1.0)
+    }
 }
 
 /// `noun`, pluralised unless `amount` is one or less.

@@ -1,0 +1,415 @@
+//! Tests of the metronome in the window: its controls, the count-in, and what is kept.
+
+use std::error::Error;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
+
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
+use syzygy_audio::{ClickSound, CountIn, Transport};
+use syzygy_engine::{BeatsPerBar, Tempo};
+
+use super::DrumApp;
+use super::test_support::{calls, harness_for, quiet, quit, with_sound};
+use super::ui_tests::{Painted, painted, tall};
+use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
+use crate::theme;
+use syzygy::notice::Topic;
+use syzygy_document::metronome::MetronomeChoice;
+use syzygy_document::settings::{FILE_NAME, Settings, SettingsFile};
+use syzygy_document::volume::Volume;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+/// A window with a sound output, drawn once, with what it was told until then forgotten.
+fn window() -> (Harness<'static, DrumApp>, SharedOutput, SharedHost) {
+    let (app, output, host) = with_sound();
+    let mut harness = harness_for(app);
+    harness.run();
+    output.borrow_mut().calls.clear();
+    (harness, output, host)
+}
+
+/// A host without a sound output, whose own files are in `folder`.
+fn host_in(folder: &Path) -> SharedHost {
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = Some(folder.to_owned());
+    host
+}
+
+fn launch(host: &SharedHost) -> DrumApp {
+    DrumApp::new(Box::new(FakeHost(Rc::clone(host))))
+}
+
+fn click(harness: &mut Harness<'static, DrumApp>, label: &str) {
+    harness.get_by_label(label).click();
+    harness.run();
+}
+
+fn set(harness: &mut Harness<'static, DrumApp>, label: &str, value: f64) {
+    harness.get_by_label(label).set_value_accesskit(value);
+    harness.run();
+}
+
+fn switched_on() -> MetronomeChoice {
+    MetronomeChoice {
+        on: true,
+        ..MetronomeChoice::default()
+    }
+}
+
+/// What the output is told of a metronome that is set like this.
+fn told(choice: MetronomeChoice) -> Call {
+    Call::Metronome(choice.to_play(44_100))
+}
+
+/// What is kept in `folder` for the next launch.
+fn kept(folder: &Path) -> Settings {
+    SettingsFile::open(Some(folder.join(FILE_NAME))).0
+}
+
+const CONTROLS: [&str; 4] = [
+    "Metronome sound",
+    "Metronome volume",
+    "Metronome beats in a bar",
+    "Metronome count-in",
+];
+
+#[test]
+fn while_it_is_off_nothing_is_different() {
+    let (mut harness, output, _host) = window();
+    for label in CONTROLS {
+        assert!(harness.query_by_label(label).is_none(), "{label}");
+    }
+    click(&mut harness, "Play");
+    assert_eq!(calls(&output), [Call::Play]);
+}
+
+#[test]
+fn the_switch_shows_what_can_be_set_and_takes_it_away() {
+    let (mut harness, output, _host) = window();
+    click(&mut harness, "Metronome");
+    for label in CONTROLS {
+        assert!(harness.query_by_label(label).is_some(), "{label}");
+    }
+    click(&mut harness, "Metronome");
+    for label in CONTROLS {
+        assert!(harness.query_by_label(label).is_none(), "{label}");
+    }
+    assert_eq!(calls(&output), [told(switched_on()), Call::Metronome(None)]);
+}
+
+#[test]
+fn everything_that_can_be_set_reaches_the_output() -> TestResult {
+    let (mut harness, output, _host) = window();
+    let mut expected = switched_on();
+    click(&mut harness, "Metronome");
+    click(&mut harness, "Metronome sound");
+    click(&mut harness, "Wood block");
+    expected.sound = ClickSound::WoodBlock;
+    assert!(calls(&output).contains(&told(expected)));
+    set(&mut harness, "Metronome volume", 30.0);
+    expected.volume = Volume::clamped(30);
+    assert_eq!(calls(&output).last(), Some(&told(expected)));
+    set(&mut harness, "Metronome beats in a bar", 7.0);
+    expected.beats_per_bar = BeatsPerBar::new(7).ok_or("no bar of 7")?;
+    assert_eq!(calls(&output).last(), Some(&told(expected)));
+    click(&mut harness, "Metronome count-in");
+    click(&mut harness, "2 bars");
+    expected.count_in = CountIn::TwoBars;
+    assert_eq!(calls(&output).last(), Some(&told(expected)));
+    assert_eq!(harness.state().settings.metronome, expected);
+    Ok(())
+}
+
+#[test]
+fn another_sound_is_heard_once_unless_it_is_heard_anyway() {
+    let (mut harness, output, _host) = window();
+    click(&mut harness, "Metronome");
+    assert!(!calls(&output).contains(&Call::Click));
+    click(&mut harness, "Metronome sound");
+    click(&mut harness, "Beep");
+    let mut beep = switched_on();
+    beep.sound = ClickSound::Beep;
+    let wanted = [told(switched_on()), told(beep), Call::Click];
+    assert_eq!(calls(&output), wanted);
+    // Picked again, it is no change.
+    click(&mut harness, "Metronome sound");
+    click(&mut harness, "Beep");
+    assert_eq!(calls(&output), wanted);
+    for transport in [Transport::CountingIn, Transport::Playing] {
+        output.borrow_mut().transport = transport;
+        harness.run_steps(2);
+        output.borrow_mut().calls.clear();
+        harness.state_mut().settings.metronome.sound = ClickSound::Beep;
+        harness.run_steps(2);
+        harness.get_by_label("Metronome sound").click();
+        harness.run_steps(2);
+        harness.get_by_label("Wood block").click();
+        harness.run_steps(3);
+        let heard = calls(&output);
+        assert!(!heard.contains(&Call::Click), "{transport:?}");
+        assert!(matches!(heard.last(), Some(Call::Metronome(Some(_)))));
+    }
+}
+
+#[test]
+fn a_click_that_was_refused_is_heard_later() {
+    let (mut harness, output, host) = window();
+    click(&mut harness, "Metronome");
+    click(&mut harness, "Metronome sound");
+    output.borrow_mut().calls.clear();
+    // The new metronome fits in the queue, and the click after it does not.
+    output.borrow_mut().queue = Queue::FullAfter(1);
+    harness.get_by_label("Beep").click();
+    harness.run_steps(2);
+    fake::advance(&host, Duration::from_secs(1));
+    harness.run();
+    let heard = calls(&output);
+    assert_eq!(heard.last(), Some(&Call::Click));
+    assert_eq!(heard.len(), 2);
+}
+
+#[test]
+fn play_goes_after_a_metronome_of_the_same_frame() {
+    for queue in [Queue::Open, Queue::Full(2)] {
+        let (mut harness, output, _host) = window();
+        output.borrow_mut().queue = queue;
+        harness.get_by_label("Metronome").click();
+        harness.get_by_label("Play").click();
+        harness.run_steps(8);
+        assert_eq!(
+            calls(&output),
+            [told(switched_on()), Call::Play],
+            "{queue:?}"
+        );
+    }
+}
+
+#[test]
+fn space_on_the_switch_ticks_it_and_does_not_play() {
+    let (mut harness, output, _host) = window();
+    harness.get_by_label("Metronome").focus();
+    harness.step();
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(calls(&output), [told(switched_on())]);
+}
+
+#[test]
+fn a_count_in_shows_its_number_and_no_track_moves() {
+    let (app, output, _host) = with_sound();
+    let mut harness = tall(app);
+    click(&mut harness, "Metronome");
+    {
+        let mut state = output.borrow_mut();
+        state.transport = Transport::CountingIn;
+        state.start = -4.0;
+        state.position = -1.5;
+    }
+    harness.step();
+    assert!(harness.query_by_label("Count-in 3").is_some());
+    assert!(harness.query_by_label("Stop").is_some());
+    // Neither on a track nor on the overview.
+    let ring = theme::playhead_ring(egui::Theme::Dark);
+    let playheads = |harness: &Harness<'static, DrumApp>| {
+        let (lines, boxes) = painted(harness);
+        let rings = boxes.iter().filter(|drawn| drawn.stroke == ring).count();
+        let line = |line: &&Painted| {
+            line.width.to_bits() == ring.width.to_bits() && line.colour == ring.color
+        };
+        (rings, lines.iter().filter(line).count())
+    };
+    assert_eq!(playheads(&harness), (0, 0));
+    // The tracks have started, but what is heard is still the last beat of the count.
+    {
+        let mut state = output.borrow_mut();
+        state.transport = Transport::Playing;
+        state.position = 0.1;
+        state.latency = Some(Duration::from_millis(300));
+    }
+    harness.step();
+    assert!(harness.query_by_label("Count-in 4").is_some());
+    assert_eq!(playheads(&harness), (0, 0));
+    output.borrow_mut().position = 1.6;
+    harness.step();
+    assert!(harness.query_by_label("Beat 2").is_some());
+    assert_eq!(playheads(&harness), (4, 1));
+}
+
+#[test]
+fn play_is_stop_while_it_counts() {
+    let (mut harness, output, _host) = window();
+    output.borrow_mut().transport = Transport::CountingIn;
+    harness.step();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert_eq!(calls(&output), [Call::Stop]);
+}
+
+#[test]
+fn a_play_that_was_refused_is_done_once_it_counts() {
+    let (mut harness, output, host) = window();
+    output.borrow_mut().queue = Queue::Full(1);
+    harness.get_by_label("Play").click();
+    harness.step();
+    output.borrow_mut().transport = Transport::CountingIn;
+    fake::advance(&host, Duration::from_secs(1));
+    harness.run_steps(3);
+    // It counts, so Play was heard: another one would start the count again.
+    assert_eq!(calls(&output), []);
+}
+
+/// The tracks start together when the count is over, whatever was changed before.
+#[test]
+fn a_tempo_change_while_it_counts_puts_no_track_out_of_line() -> TestResult {
+    let (mut app, output, _host) = with_sound();
+    app.model.set_own_bpm(0, Some(Tempo::new(80)?));
+    let mut harness = harness_for(app);
+    for (transport, lost) in [(Transport::CountingIn, false), (Transport::Playing, true)] {
+        output.borrow_mut().transport = transport;
+        harness.step();
+        let bpm = f64::from(harness.state().model.bpm.bpm()) + 10.0;
+        let tempo = harness.get_by_label("Tempo in beats per minute");
+        tempo.set_value_accesskit(bpm);
+        harness.run_steps(2);
+        assert_eq!(harness.state().playback.has_lost_alignment(), lost);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_pattern_lines_up_in_the_bars_that_are_counted() {
+    let (mut harness, _output, _host) = window();
+    click(&mut harness, "Metronome");
+    set(&mut harness, "Metronome beats in a bar", 7.0);
+    let text = harness.query_by_label_contains("of 7/4");
+    assert!(text.is_some());
+    click(&mut harness, "Metronome");
+    assert!(harness.query_by_label_contains("of 4/4").is_some());
+}
+
+#[test]
+fn undo_and_the_pattern_do_not_know_it() {
+    let (mut harness, _output, _host) = window();
+    let before = harness.state().model.clone();
+    click(&mut harness, "Metronome");
+    set(&mut harness, "Metronome volume", 30.0);
+    let app = harness.state();
+    assert_eq!(app.model, before);
+    assert!(!app.history.can_undo());
+    assert!(!app.save_point.has_new_edits(&app.model));
+}
+
+#[test]
+fn it_is_set_as_it_was_at_the_next_launch() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let host = host_in(folder.path());
+    let mut harness = harness_for(launch(&host));
+    click(&mut harness, "Metronome");
+    set(&mut harness, "Metronome volume", 30.0);
+    // While the app runs: a crash does not lose it.
+    let mut choice = switched_on();
+    choice.volume = Volume::clamped(30);
+    assert_eq!(kept(folder.path()).metronome, choice);
+    let output = fake::output();
+    let host = host_in(folder.path());
+    host.borrow_mut().outputs.push_back(Ok(Rc::clone(&output)));
+    let app = launch(&host).with_autoplay(true);
+    assert_eq!(app.settings.metronome, choice);
+    // Play has to find it.
+    let heard = calls(&output);
+    let place = |call: &Call| heard.iter().position(|heard| heard == call);
+    let metronome = place(&told(choice)).ok_or("no metronome")?;
+    assert!(metronome < place(&Call::Play).ok_or("no Play")?);
+    Ok(())
+}
+
+#[test]
+fn a_slider_is_kept_when_it_is_let_go() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut harness = harness_for(launch(&host_in(folder.path())));
+    harness.run();
+    click(&mut harness, "Metronome");
+    let before = kept(folder.path());
+    let slider = harness.get_by_label("Metronome volume").rect();
+    harness.drag_at(slider.center());
+    harness.step();
+    harness.hover_at(slider.left_center() + egui::vec2(2.0, 0.0));
+    harness.run_steps(2);
+    let dragged = harness.state().settings;
+    assert_ne!(dragged, before);
+    assert_eq!(kept(folder.path()), before);
+    harness.drop_at(slider.left_center() + egui::vec2(2.0, 0.0));
+    harness.run();
+    assert_eq!(kept(folder.path()), harness.state().settings);
+    Ok(())
+}
+
+#[test]
+fn what_changed_last_is_kept_when_the_app_ends() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut app = launch(&host_in(folder.path()));
+    app.settings.metronome = switched_on();
+    quit(&mut app);
+    assert_eq!(kept(folder.path()).metronome, switched_on());
+    Ok(())
+}
+
+#[test]
+fn settings_that_cannot_be_read_are_said_and_left_alone() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join(FILE_NAME);
+    std::fs::write(&path, "nonsense")?;
+    let mut harness = harness_for(launch(&host_in(folder.path())));
+    let told = |harness: &Harness<'static, DrumApp>| {
+        let notice = harness.state().notices.about(Topic::Storage);
+        notice.map_or_default(|notice| notice.text.clone())
+    };
+    let text = told(&harness);
+    assert!(text.starts_with("Settings: the file is broken"), "{text}");
+    assert!(text.contains("Move settings.json aside"), "{text}");
+    click(&mut harness, "Metronome");
+    assert_eq!(std::fs::read_to_string(&path)?, "nonsense");
+    assert_eq!(told(&harness), text);
+    Ok(())
+}
+
+#[test]
+fn settings_that_cannot_be_kept_are_said_once() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut harness = harness_for(launch(&host_in(folder.path())));
+    harness.run();
+    // A folder is where the file is to go.
+    std::fs::create_dir(folder.path().join(FILE_NAME))?;
+    click(&mut harness, "Metronome");
+    let notice = harness.state_mut().notices.take(Topic::Storage);
+    let text = notice.ok_or("nothing was said")?.text;
+    assert!(text.starts_with("Cannot keep the settings: "), "{text}");
+    harness.run_steps(3);
+    assert!(harness.state().notices.about(Topic::Storage).is_none());
+    Ok(())
+}
+
+#[test]
+fn its_controls_are_in_the_window_at_every_size() {
+    for size in [crate::OPENING_SIZE, crate::MIN_SIZE] {
+        let mut harness = harness_for(quiet());
+        harness.set_size(size);
+        harness.run();
+        let files = |harness: &Harness<'static, DrumApp>| harness.get_by_label("Open…").rect();
+        let top = files(&harness).top();
+        click(&mut harness, "Metronome");
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        for label in CONTROLS.iter().chain(&["Metronome", "Redo"]) {
+            let rect = harness.get_by_label(label).rect();
+            assert!(window.contains_rect(rect), "{label} at {size}: {rect}");
+        }
+        assert!(files(&harness).top() > top);
+        // Switched off, it takes no room.
+        click(&mut harness, "Metronome");
+        assert!((files(&harness).top() - top).abs() < f32::EPSILON);
+    }
+}

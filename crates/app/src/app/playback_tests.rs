@@ -98,7 +98,7 @@ fn audio_error_is_shown() {
 
 /// Whether something of the model has not been given to the audio thread.
 fn is_pending(app: &DrumApp) -> bool {
-    app.audio.pending(&Snapshot::of(&app.model))
+    app.audio.pending(&app.wanted())
 }
 
 #[test]

@@ -6,8 +6,8 @@ use std::time::Duration;
 use syzygy_engine::{Beats, BeatsPerBar, Instrument, Pattern, StepDuration, Track};
 
 use super::{
-    DEFAULT_TEMPO, Model, StepChoice, StripChoice, TrackRow, latency_text, mixed_number,
-    realignment_after_play_text, realignment_text,
+    DEFAULT_TEMPO, Model, Position, StepChoice, StripChoice, TrackRow, latency_text, mixed_number,
+    place_text, realignment_after_play_text, realignment_text,
 };
 use crate::fixtures::four_tracks;
 
@@ -178,5 +178,26 @@ fn realignment_in_the_bars_that_are_counted() -> Result<(), Box<dyn Error>> {
         realignment_text(&model.pattern(), three),
         "Realigns every 6 beats (2 bars of 3/4)"
     );
+    Ok(())
+}
+
+#[test]
+fn the_place_is_a_beat_or_what_the_metronome_counts() -> Result<(), Box<dyn Error>> {
+    let bar = |beats| BeatsPerBar::new(beats).ok_or("no such bar");
+    for (beats, bar, text) in [
+        (0.0, bar(4)?, "Beat 1"),
+        (0.99, bar(4)?, "Beat 1"),
+        (41.5, bar(3)?, "Beat 42"),
+        (-4.0, bar(4)?, "Count-in 1"),
+        (-3.01, bar(4)?, "Count-in 1"),
+        (-0.01, bar(4)?, "Count-in 4"),
+        // Two bars, so it counts twice to the end of one.
+        (-6.0, bar(3)?, "Count-in 1"),
+        (-3.5, bar(3)?, "Count-in 3"),
+        (-3.0, bar(3)?, "Count-in 1"),
+        (-1.0, bar(1)?, "Count-in 1"),
+    ] {
+        assert_eq!(place_text(Position::steady(beats), bar), text, "{beats}");
+    }
     Ok(())
 }

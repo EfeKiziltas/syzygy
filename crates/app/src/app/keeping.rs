@@ -35,6 +35,20 @@ impl DrumApp {
         }
     }
 
+    /// Writes the settings of the app if they changed. While the mouse is down it
+    /// waits, so that dragging a slider writes them once.
+    pub(super) fn keep_settings(&mut self, ctx: &egui::Context) {
+        if ctx.input(|input| input.pointer.any_down()) {
+            return;
+        }
+        if let Err(problem) = self.settings_file.keep(self.settings) {
+            let now = self.host.now();
+            let notice = Notice::error(format!("Cannot keep the settings: {problem}"));
+            self.notices.post(Topic::Storage, notice, now);
+            ctx.request_repaint();
+        }
+    }
+
     /// Has the newest unsaved changes in the copy without waiting.
     pub(super) fn copy_now(&mut self) {
         let wanted = self.save_point.to_recover(&self.model);
@@ -47,6 +61,8 @@ impl DrumApp {
     /// unsaved edits are in the recovery copy, and declining that leads back to
     /// the last saved file.
     pub(super) fn keep_for_next_launch(&mut self) {
+        // There is no window left to say it in if that fails.
+        let _ = self.settings_file.keep(self.settings);
         // Quitting at the recovery question must leave both copies alone.
         if self.recovered.is_some() {
             return;

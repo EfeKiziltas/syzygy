@@ -24,7 +24,7 @@ pub use position::{Position, playhead_step, seconds_until_visible_change, step_b
 pub use row::{RowId, SoundChoice, StepChoice, TrackRow};
 pub use strip::{EqChoice, StripChoice};
 pub use wording::{
-    latency_text, mixed_number, realignment_after_play_text, realignment_text, unit,
+    latency_text, mixed_number, place_text, realignment_after_play_text, realignment_text, unit,
 };
 
 /// The longest cell a track can have when it is resized with the buttons.

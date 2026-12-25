@@ -674,19 +674,19 @@ fn the_tools_of_every_row_line_up_however_the_controls_wrap() {
 // ---- the overview ----------------------------------------------------------
 
 /// A straight line the window painted.
-struct Painted {
+pub(super) struct Painted {
     from: egui::Pos2,
     to: egui::Pos2,
-    width: f32,
-    colour: egui::Color32,
+    pub(super) width: f32,
+    pub(super) colour: egui::Color32,
 }
 
 /// A rectangle the window painted, filled and outlined as it was asked to be.
-struct Boxed {
+pub(super) struct Boxed {
     rect: egui::Rect,
     corners: egui::CornerRadius,
     fill: egui::Color32,
-    stroke: egui::Stroke,
+    pub(super) stroke: egui::Stroke,
 }
 
 fn collect(shape: &egui::Shape, lines: &mut Vec<Painted>, boxes: &mut Vec<Boxed>) {
@@ -712,7 +712,7 @@ fn collect(shape: &egui::Shape, lines: &mut Vec<Painted>, boxes: &mut Vec<Boxed>
 }
 
 /// Every straight line and every rectangle of the last frame.
-fn painted(harness: &Harness<'static, DrumApp>) -> (Vec<Painted>, Vec<Boxed>) {
+pub(super) fn painted(harness: &Harness<'static, DrumApp>) -> (Vec<Painted>, Vec<Boxed>) {
     let (mut lines, mut boxes) = (Vec::new(), Vec::new());
     for clipped in &harness.output().shapes {
         collect(&clipped.shape, &mut lines, &mut boxes);

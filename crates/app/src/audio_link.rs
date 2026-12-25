@@ -1,14 +1,15 @@
 //! The link to the audio thread: the sound output, what it was last given,
 //! and a Play or Stop it has not taken yet.
 //!
-//! What has to be sent is not noted when the model changes. It is found by
-//! comparing what the model asks for now ([`Snapshot`]) with what the output
+//! What has to be sent is not noted when something changes. It is found by
+//! comparing what is asked for now ([`Wanted`]) with what the output
 //! accepted last, so no change can be forgotten on the way.
 
 use std::time::{Duration, Instant};
 
 use syzygy_audio::{Arrangement, StripSettings, Transport};
 use syzygy_document::arrangement::{Snapshot, Tracks};
+use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{Position, StripChoice};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
@@ -23,6 +24,15 @@ pub const RECONNECT_INTERVAL: Duration = Duration::from_secs(1);
 /// more often than this, so a thread that stays behind cannot keep the program busy.
 pub const RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
+/// Everything that the audio thread is to have.
+#[derive(Debug, Clone)]
+pub struct Wanted {
+    /// What the pattern asks for.
+    pub pattern: Snapshot,
+    /// How the metronome is set.
+    pub metronome: MetronomeChoice,
+}
+
 /// What the output accepted last, part by part. A part that was never given,
 /// or has to be given again, is `None`.
 #[derive(Debug, Default)]
@@ -36,6 +46,8 @@ struct Sent {
     /// The strip of each track. An arrangement carries every one, so this has
     /// one entry per track of the arrangement.
     strips: Vec<StripSettings>,
+    /// The metronome, or `None` when the output has none, like one that is new.
+    metronome: Option<MetronomeChoice>,
 }
 
 impl Sent {
@@ -45,7 +57,8 @@ impl Sent {
     }
 
     /// Whether [`send`](Self::send) has something of `wanted` to give.
-    fn lacks(&self, wanted: &Snapshot) -> bool {
+    fn lacks(&self, wanted: &Wanted) -> bool {
+        let Wanted { pattern, metronome } = wanted;
         // Every part by its name, so that a new one cannot be forgotten here.
         let Snapshot {
             // The arrangement.
@@ -55,15 +68,16 @@ impl Sent {
             bpm,
             master,
             strips,
-        } = wanted;
-        !self.has_arrangement(wanted)
+        } = pattern;
+        !self.has_arrangement(pattern)
             || self.tempo != Some(*bpm)
             || self.master != Some(*master)
             || self.strips != *strips
+            || self.metronome != switched_on(*metronome)
     }
 
     /// Gives `output` what differs from `wanted`: the `arrangement`, if one is
-    /// given, then the tempo, the master and the strips. Stops at the first
+    /// given, then the tempo, the master, the strips and the metronome. Stops at the first
     /// refusal, and counts only what was accepted as sent.
     ///
     /// An arrangement that is refused is asked for again, even if the model
@@ -72,9 +86,13 @@ impl Sent {
     fn send(
         &mut self,
         output: &mut dyn AudioOutput,
-        wanted: &Snapshot,
+        wanted: &Wanted,
         arrangement: Option<Arrangement>,
     ) -> Result<(), AudioError> {
+        let Wanted {
+            pattern: wanted,
+            metronome,
+        } = wanted;
         if let Some(arrangement) = arrangement {
             self.arrangement = None;
             output.set_arrangement(arrangement)?;
@@ -97,8 +115,19 @@ impl Sent {
                 *sent = strip;
             }
         }
+        let wanted = switched_on(*metronome);
+        if self.metronome != wanted {
+            output.set_metronome(metronome.to_play(output.sample_rate()))?;
+            self.metronome = wanted;
+        }
         Ok(())
     }
+}
+
+/// The metronome that the output is to have: how it is set while it is off is
+/// nothing to the output.
+fn switched_on(metronome: MetronomeChoice) -> Option<MetronomeChoice> {
+    metronome.on.then_some(metronome)
 }
 
 /// What the transport can be told to do.
@@ -227,6 +256,7 @@ impl AudioLink {
         self.usable().map(|output| Position {
             beats: output.position_beats(),
             tracks: std::array::from_fn(|track| output.track_position_beats(track)),
+            start: output.start_beats(),
         })
     }
 
@@ -262,7 +292,7 @@ impl AudioLink {
 
     /// Whether there is something in `wanted` the audio thread has not been given yet.
     #[must_use]
-    pub fn pending(&self, wanted: &Snapshot) -> bool {
+    pub fn pending(&self, wanted: &Wanted) -> bool {
         self.sent.lacks(wanted)
     }
 
@@ -277,7 +307,7 @@ impl AudioLink {
     /// that only the next one takes back. Nothing is sent to a lost output:
     /// its replacement gets everything. Returns whether the queue refused
     /// something.
-    pub fn send(&mut self, wanted: &Snapshot, arrangement: Option<Arrangement>) -> bool {
+    pub fn send(&mut self, wanted: &Wanted, arrangement: Option<Arrangement>) -> bool {
         let Some(output) = self.output.as_mut().filter(|output| !output.has_failed()) else {
             return false;
         };
@@ -294,19 +324,36 @@ impl AudioLink {
         self.sent.arrangement = None;
     }
 
-    /// Has everything sent again, as to an output that was given nothing.
-    pub fn forget_everything(&mut self) {
-        self.sent = Sent::default();
+    /// Has everything of the pattern sent again, as to an output that was given
+    /// nothing. The metronome is no part of it, and the output keeps the one it has.
+    pub fn forget_pattern(&mut self) {
+        self.sent = Sent {
+            metronome: self.sent.metronome,
+            ..Sent::default()
+        };
     }
 
     /// Has the track at `track` heard once, with a stroke of `step`. Returns
     /// whether the audio thread's queue refused it, so it is worth another try.
     /// Without an output that works there is nothing to try.
     pub fn strike(&mut self, track: usize, step: Step) -> bool {
+        self.try_once(|output| output.strike(track, step))
+    }
+
+    /// Has the click of the metronome heard once. Returns the same as
+    /// [`strike`](Self::strike).
+    pub fn click(&mut self) -> bool {
+        self.try_once(|output| output.click())
+    }
+
+    fn try_once(
+        &mut self,
+        ask: impl FnOnce(&mut dyn AudioOutput) -> Result<(), AudioError>,
+    ) -> bool {
         let Some(output) = self.output.as_mut().filter(|output| !output.has_failed()) else {
             return false;
         };
-        let result = output.strike(track, step);
+        let result = ask(output.as_mut());
         let refused = matches!(result, Err(AudioError::QueueFull));
         self.report(result);
         refused
@@ -394,6 +441,7 @@ mod tests {
     use super::*;
     use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
     use syzygy_document::fixtures::four_tracks;
+    use syzygy_document::model::Model;
     use syzygy_document::volume::Volume;
 
     /// A link to a fake output that accepts everything.
@@ -404,10 +452,18 @@ mod tests {
         (link, output, host)
     }
 
+    /// What `model` asks for, with a metronome as at the first launch.
+    fn of_model(model: &Model) -> Wanted {
+        Wanted {
+            pattern: Snapshot::of(model),
+            metronome: MetronomeChoice::default(),
+        }
+    }
+
     /// Sends `wanted` as the window does, with an empty arrangement where one is needed.
-    fn send(link: &mut AudioLink, wanted: &Snapshot) -> bool {
+    fn send(link: &mut AudioLink, wanted: &Wanted) -> bool {
         let arrangement = link
-            .arrangement_needed(wanted)
+            .arrangement_needed(&wanted.pattern)
             .map(|_| Arrangement::default());
         link.send(wanted, arrangement)
     }
@@ -424,21 +480,99 @@ mod tests {
                 Call::Master(_) => "master",
                 Call::TrackStrip(..) => "strip",
                 Call::Strike(..) => "strike",
+                Call::Metronome(_) => "metronome",
+                Call::Click => "click",
             })
             .collect()
+    }
+
+    /// The same with a metronome that is switched on, in bars of 4 beats.
+    fn with_metronome(model: &Model) -> Wanted {
+        let mut wanted = of_model(model);
+        wanted.metronome.on = true;
+        wanted
+    }
+
+    #[test]
+    fn a_metronome_is_sent_while_it_is_on_and_taken_back_when_it_goes_off() {
+        let (mut link, output, _host) = linked();
+        let model = four_tracks();
+        let mut wanted = of_model(&model);
+        send(&mut link, &wanted);
+        heard(&output);
+        // Nobody hears how it is set while it is off.
+        wanted.metronome.volume = Volume::clamped(10);
+        assert!(!link.pending(&wanted));
+        wanted.metronome.on = true;
+        assert!(link.pending(&wanted));
+        assert!(!send(&mut link, &wanted));
+        let given = Call::Metronome(wanted.metronome.to_play(44_100));
+        assert_eq!(output.borrow().calls, [given]);
+        heard(&output);
+        assert!(!link.pending(&wanted));
+        send(&mut link, &wanted);
+        assert_eq!(heard(&output), Vec::<&str>::new());
+        send(&mut link, &of_model(&model));
+        assert_eq!(output.borrow().calls, [Call::Metronome(None)]);
+    }
+
+    #[test]
+    fn a_metronome_that_was_refused_is_sent_again() {
+        let (mut link, output, _host) = linked();
+        let model = four_tracks();
+        send(&mut link, &of_model(&model));
+        heard(&output);
+        output.borrow_mut().queue = Queue::Full(1);
+        let wanted = with_metronome(&model);
+        assert!(send(&mut link, &wanted));
+        assert!(link.pending(&wanted));
+        assert!(!send(&mut link, &wanted));
+        assert_eq!(heard(&output), ["metronome"]);
+    }
+
+    #[test]
+    fn another_pattern_leaves_the_metronome_and_another_output_needs_it() {
+        let (mut link, output, host) = linked();
+        let model = four_tracks();
+        let wanted = with_metronome(&model);
+        send(&mut link, &wanted);
+        heard(&output);
+        link.forget_pattern();
+        // Switched off in the same frame: the output still has the one from before.
+        send(&mut link, &of_model(&model));
+        assert_eq!(
+            heard(&output),
+            ["arrangement", "tempo", "master", "metronome"]
+        );
+        send(&mut link, &wanted);
+        link.forget_pattern();
+        heard(&output);
+        send(&mut link, &wanted);
+        assert_eq!(heard(&output), ["arrangement", "tempo", "master"]);
+
+        output.borrow_mut().failed = true;
+        let next = fake::output();
+        host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+        let now = host.borrow().clock;
+        link.reconnect_if_needed(&mut FakeHost(host), wanted.pattern.bpm, now);
+        send(&mut link, &wanted);
+        assert_eq!(
+            heard(&next),
+            ["arrangement", "tempo", "master", "metronome"]
+        );
     }
 
     #[test]
     fn everything_is_sent_in_order_and_then_nothing() {
         let (mut link, output, _host) = linked();
-        let wanted = Snapshot::of(&four_tracks());
-        assert_eq!(link.arrangement_needed(&wanted), Some(44_100));
+        let wanted = of_model(&four_tracks());
+        assert_eq!(link.arrangement_needed(&wanted.pattern), Some(44_100));
         assert!(link.pending(&wanted));
         assert!(!send(&mut link, &wanted));
         assert_eq!(heard(&output), ["arrangement", "tempo", "master"]);
-        assert!(link.has_arrangement(&wanted));
+        assert!(link.has_arrangement(&wanted.pattern));
         assert!(!link.pending(&wanted));
-        assert_eq!(link.arrangement_needed(&wanted), None);
+        assert_eq!(link.arrangement_needed(&wanted.pattern), None);
         assert!(!send(&mut link, &wanted));
         assert_eq!(heard(&output), Vec::<&str>::new());
     }
@@ -459,11 +593,11 @@ mod tests {
     fn sending_stops_at_a_refusal_and_goes_on_from_there() {
         let (mut link, output, _host) = linked();
         let mut model = four_tracks();
-        let wanted = Snapshot::of(&model);
+        let wanted = of_model(&model);
         output.borrow_mut().queue = Queue::Full(1);
         assert!(send(&mut link, &wanted));
         assert_eq!(heard(&output), Vec::<&str>::new());
-        assert!(!link.has_arrangement(&wanted));
+        assert!(!link.has_arrangement(&wanted.pattern));
         // A full queue is no problem to show.
         assert_eq!(link.error(), None);
 
@@ -473,7 +607,7 @@ mod tests {
         heard(&output);
         model.bpm = Tempo::clamped(73);
         model.master.volume = Volume::clamped(40);
-        let wanted = Snapshot::of(&model);
+        let wanted = of_model(&model);
         output.borrow_mut().queue = Queue::Full(1);
         assert!(send(&mut link, &wanted));
         assert_eq!(heard(&output), Vec::<&str>::new());
@@ -485,13 +619,13 @@ mod tests {
     #[test]
     fn a_refusal_after_the_arrangement_keeps_the_arrangement_as_sent() {
         let (mut link, output, _host) = linked();
-        let wanted = Snapshot::of(&four_tracks());
+        let wanted = of_model(&four_tracks());
         output.borrow_mut().queue = Queue::FullAfter(1);
         assert!(send(&mut link, &wanted));
         assert_eq!(heard(&output), ["arrangement"]);
-        assert!(link.has_arrangement(&wanted));
+        assert!(link.has_arrangement(&wanted.pattern));
         assert!(link.pending(&wanted));
-        assert_eq!(link.arrangement_needed(&wanted), None);
+        assert_eq!(link.arrangement_needed(&wanted.pattern), None);
         assert!(!send(&mut link, &wanted));
         assert_eq!(heard(&output), ["tempo", "master"]);
         assert!(!link.pending(&wanted));
@@ -501,15 +635,15 @@ mod tests {
     fn a_refused_arrangement_is_asked_for_again_even_for_the_model_as_it_was() {
         let (mut link, output, _host) = linked();
         let mut model = four_tracks();
-        let as_it_was = Snapshot::of(&model);
+        let as_it_was = of_model(&model);
         send(&mut link, &as_it_was);
         heard(&output);
         model.add_row();
-        let changed = Snapshot::of(&model);
+        let changed = of_model(&model);
         output.borrow_mut().queue = Queue::Full(1);
         assert!(send(&mut link, &changed));
         // The change is undone before the audio thread took it.
-        assert!(link.arrangement_needed(&as_it_was).is_some());
+        assert!(link.arrangement_needed(&as_it_was.pattern).is_some());
         assert!(!send(&mut link, &as_it_was));
         assert_eq!(heard(&output), ["arrangement"]);
         assert!(!link.pending(&as_it_was));
@@ -519,10 +653,10 @@ mod tests {
     fn a_strip_that_changed_is_sent_alone_and_again_if_refused() -> Result<(), Box<dyn Error>> {
         let (mut link, output, _host) = linked();
         let mut model = four_tracks();
-        send(&mut link, &Snapshot::of(&model));
+        send(&mut link, &of_model(&model));
         heard(&output);
         model.rows.get_mut(1).ok_or("no row")?.strip.volume = Volume::clamped(50);
-        let wanted = Snapshot::of(&model);
+        let wanted = of_model(&model);
         output.borrow_mut().queue = Queue::Full(1);
         assert!(send(&mut link, &wanted));
         assert!(link.pending(&wanted));
@@ -537,13 +671,13 @@ mod tests {
     #[test]
     fn what_is_forgotten_is_sent_again() {
         let (mut link, output, _host) = linked();
-        let wanted = Snapshot::of(&four_tracks());
+        let wanted = of_model(&four_tracks());
         send(&mut link, &wanted);
         heard(&output);
         link.forget_arrangement();
         send(&mut link, &wanted);
         assert_eq!(heard(&output), ["arrangement"]);
-        link.forget_everything();
+        link.forget_pattern();
         send(&mut link, &wanted);
         assert_eq!(heard(&output), ["arrangement", "tempo", "master"]);
     }
@@ -551,19 +685,19 @@ mod tests {
     #[test]
     fn a_new_output_is_given_everything() {
         let (mut link, output, host) = linked();
-        let wanted = Snapshot::of(&four_tracks());
+        let wanted = of_model(&four_tracks());
         send(&mut link, &wanted);
         output.borrow_mut().failed = true;
         assert!(link.searching());
         // Nothing goes to a lost output, and nothing is built for it.
         link.forget_arrangement();
-        assert_eq!(link.arrangement_needed(&wanted), None);
+        assert_eq!(link.arrangement_needed(&wanted.pattern), None);
         assert!(!send(&mut link, &wanted));
 
         let next = fake::output();
         host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
         let now = host.borrow().clock;
-        link.reconnect_if_needed(&mut FakeHost(Rc::clone(&host)), wanted.bpm, now);
+        link.reconnect_if_needed(&mut FakeHost(Rc::clone(&host)), wanted.pattern.bpm, now);
         assert!(!link.searching());
         send(&mut link, &wanted);
         assert_eq!(heard(&next), ["arrangement", "tempo", "master"]);
@@ -573,14 +707,14 @@ mod tests {
     fn what_a_new_output_needs_is_the_last_arrangement_again() {
         let (mut link, output, host) = linked();
         let model = four_tracks();
-        let wanted = Snapshot::of(&model);
+        let wanted = of_model(&model);
         send(&mut link, &wanted);
         output.borrow_mut().failed = true;
         host.borrow_mut().outputs.push_back(Ok(fake::output()));
         let now = host.borrow().clock;
-        link.reconnect_if_needed(&mut FakeHost(Rc::clone(&host)), wanted.bpm, now);
+        link.reconnect_if_needed(&mut FakeHost(Rc::clone(&host)), wanted.pattern.bpm, now);
         // It has to be built, although nothing asked for another one.
-        assert!(link.arrangement_needed(&wanted).is_some());
+        assert!(link.arrangement_needed(&wanted.pattern).is_some());
     }
 
     #[test]

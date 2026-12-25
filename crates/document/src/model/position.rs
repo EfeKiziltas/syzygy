@@ -29,6 +29,9 @@ pub struct Position {
     pub beats: f64,
     /// The beats of each track since Play, counted at its own tempo, by track number.
     pub tracks: [f64; MAX_TRACKS],
+    /// The master beat at which Play began: 0, or before that by the count-in of the
+    /// metronome. Until beat 0 the metronome counts and no track plays.
+    pub start: f64,
 }
 
 impl Position {
@@ -38,6 +41,7 @@ impl Position {
         Self {
             beats,
             tracks: [beats; MAX_TRACKS],
+            start: 0.0,
         }
     }
 
@@ -52,13 +56,14 @@ impl Position {
     ///
     /// Every clock goes back by the same time, which is more or fewer beats
     /// depending on its tempo: `master` for the master clock and the tracks
-    /// that follow it, the own tempo for the others. None goes below zero:
+    /// that follow it, the own tempo for the others. None goes below the start:
     /// before the first sound is heard, nothing moved.
     #[must_use]
     pub fn delayed(self, latency: Duration, master: Tempo, rows: &[TrackRow]) -> Self {
         let delay = latency.as_secs_f64();
-        let earlier =
-            |beats: f64, tempo: Tempo| (beats - delay * f64::from(tempo.bpm()) / 60.0).max(0.0);
+        let earlier = |beats: f64, tempo: Tempo| {
+            (beats - delay * f64::from(tempo.bpm()) / 60.0).max(self.start)
+        };
         let mut tracks = self.tracks;
         for (index, beats) in tracks.iter_mut().enumerate() {
             let own = rows.get(index).and_then(|row| row.own_bpm);
@@ -67,7 +72,14 @@ impl Position {
         Self {
             beats: earlier(self.beats, master),
             tracks,
+            ..self
         }
+    }
+
+    /// Whether the metronome counts and the tracks have not started.
+    #[must_use]
+    pub fn is_counting_in(&self) -> bool {
+        self.beats < 0.0
     }
 }
 
@@ -98,20 +110,20 @@ pub fn seconds_until_visible_change(
     rows: &[TrackRow],
     master: Tempo,
 ) -> Option<f64> {
-    let sensible = |value: f64| value.is_finite() && value >= 0.0;
-    if !sensible(position.beats) {
+    if !position.beats.is_finite() {
         return None;
     }
     let seconds_per_beat = |tempo: Tempo| 60.0 / f64::from(tempo.bpm());
-    // The playhead of a row moves on at every multiple of its step length on
-    // its own clock; the beat readout, which shows whole beats, at every whole
+    // The playhead of a row, which has none before beat 0, moves on at every multiple
+    // of its step length on its own clock; the beat readout, which shows whole beats, at every whole
     // beat of the master.
     let readout = Some(left_until_next_multiple(position.beats, 1.0) * seconds_per_beat(master));
     let playheads = rows.iter().enumerate().filter_map(|(index, row)| {
         let beats = position.of_track(index);
         let step = step_beats(row.step.duration());
         let tempo = row.own_bpm.unwrap_or(master);
-        sensible(beats).then(|| left_until_next_multiple(beats, step) * seconds_per_beat(tempo))
+        (beats.is_finite() && beats >= 0.0)
+            .then(|| left_until_next_multiple(beats, step) * seconds_per_beat(tempo))
     });
     playheads
         .chain(readout)

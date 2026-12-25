@@ -134,6 +134,21 @@ to reach the lower tracks and the overview.
 - **Play / Stop**: the button or the space bar. While you type in a text field,
   or the keyboard is on a control that you went to with Tab, the space bar belongs
   to that; Escape takes the keyboard off it.
+- **Metronome**: tick "Metronome" beside the tempo for a click on every beat. It
+  is off until you do. While it is on, a line below has its settings:
+  - **Sound**: Click, Wood block or Beep. While stopped, you hear the one you pick.
+  - The slider is how loud it clicks. The master volume and equalizer act on it too.
+  - **Beats in a bar**, from 1 to 16. The first beat of a bar clicks higher, and
+    the top bar counts in such bars when it says where the tracks realign.
+  - **Count-in**: how much it counts before the tracks start when you press Play:
+    1 bar, 2 bars, or Off. The top bar shows the number, as in "Count-in 3". Stop
+    ends the count, and unticking the metronome starts the tracks at once.
+
+  Ticked while the tracks play, it clicks from the next beat on. It follows the
+  tempo in the top bar, not a track's own tempo. The metronome is how you practise
+  and not part of a pattern: no file you save or export has it, Undo leaves it
+  alone, and it is as you left it at the next launch. On macOS that is kept in
+  `~/Library/Application Support/Syzygy/settings.json`.
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
   Export MIDI (⌘E), Export WAV (⇧⌘E), Export Overview and Quit (⌘Q); Edit has
   Undo (⌘Z), Redo (⇧⌘Z) and New Instrument, with its list of what to start
@@ -233,7 +248,8 @@ to reach the lower tracks and the overview.
   ringing when its track gets another sound, or is removed, fades out over
   three milliseconds, so it does not click.
 - **Realignment**: the top bar shows after how many beats every track is back
-  at its first step together.
+  at its first step together, and how many bars that is: bars of the metronome while
+  it is on, and of 4/4 while it is off.
 - **Overview**: the panel below the tracks lays the pattern out over one whole
   cycle, until every track is back at its first step. Each track is a lane of
   boxes as wide as its steps last, so a triplet step is wider than a sixteenth.
@@ -338,7 +354,7 @@ A Cargo workspace of six crates. Dependencies point one way only.
 | Crate | Path | Role |
 |---|---|---|
 | `syzygy` | `crates/app` | Desktop GUI |
-| `syzygy-document` | `crates/document` | The pattern being edited, undo, instruments and files, no window |
+| `syzygy-document` | `crates/document` | The pattern being edited, undo, instruments, settings and files, no window |
 | `syzygy-player` | `crates/player` | Real-time playback on the sound card |
 | `syzygy-export` | `crates/export` | MIDI and WAV file contents, and the overview as a picture (SVG) |
 | `syzygy-audio` | `crates/audio` | The sounds and the mixer, no sound card |
