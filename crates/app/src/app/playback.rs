@@ -103,11 +103,14 @@ impl DrumApp {
         !self.audio.pending(&Snapshot::of(&self.model)) || !self.send_changes()
     }
 
-    /// The pattern with the sound of every track at `sample_rate`, and what is
-    /// wrong with it (see [`arrange`]).
-    pub(super) fn resolve_arrangement(&mut self, sample_rate: u32) -> (Arrangement, Vec<Problem>) {
-        let wanted = Snapshot::of(&self.model);
-        let arranged = arrange(&wanted, &mut self.library, sample_rate, Which::EveryTrack);
+    /// What is `wanted` of the model, with the sound of every track at `sample_rate`,
+    /// and what is wrong with it (see [`arrange`]).
+    pub(super) fn resolve_arrangement(
+        &mut self,
+        wanted: &Snapshot,
+        sample_rate: u32,
+    ) -> (Arrangement, Vec<Problem>) {
+        let arranged = arrange(wanted, &mut self.library, sample_rate, Which::EveryTrack);
         // Sounds of tracks that were removed or changed are no longer needed.
         self.library.retain_used(&self.model.rows);
         arranged
@@ -146,8 +149,8 @@ impl DrumApp {
     /// by picking a file or by opening a pattern, is told again
     /// ([`ask_for_sounds`](Self::ask_for_sounds),
     /// [`replace_pattern`](Self::replace_pattern)).
-    pub(super) fn build_arrangement(&mut self, sample_rate: u32) -> Arrangement {
-        let (arrangement, problems) = self.resolve_arrangement(sample_rate);
+    pub(super) fn build_arrangement(&mut self, wanted: &Snapshot, sample_rate: u32) -> Arrangement {
+        let (arrangement, problems) = self.resolve_arrangement(wanted, sample_rate);
         let warning = match problems.as_slice() {
             [] => None,
             [one] => Some(format!("{}; using the default sound instead", one.text)),
@@ -182,7 +185,7 @@ impl DrumApp {
         let arrangement = self
             .audio
             .arrangement_needed(&wanted)
-            .map(|sample_rate| self.build_arrangement(sample_rate));
+            .map(|sample_rate| self.build_arrangement(&wanted, sample_rate));
         let refused = self.audio.send(&wanted, arrangement);
         if self.audio.has_arrangement(&wanted) {
             // The audio thread publishes the positions in the new order from its

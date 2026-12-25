@@ -57,8 +57,7 @@ impl TrackInstrument {
     }
 
     /// The place of the last of its own sounds, counted from 0.
-    #[must_use]
-    pub fn last_sound(&self) -> usize {
+    pub(crate) fn last_sound(&self) -> usize {
         match self {
             Self::Kit(instrument) => last_builtin(*instrument),
             Self::Made(made) => made.sounds.last(),

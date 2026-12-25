@@ -589,7 +589,7 @@ fn a_wav_export_needs_no_file_for_a_track_that_is_not_heard() -> Result<(), Box<
         export(&mut app, &host, MenuAction::ExportWav, &exported);
         assert_eq!(std::fs::read(&exported)?, std::fs::read(&control)?);
         // Playback still needs the file, and says that it is not there.
-        let (_, problems) = app.resolve_arrangement(44_100);
+        let (_, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), 44_100);
         assert_eq!(problems.len(), 1);
 
         // A file that is there is not read for a track that is not heard.
@@ -635,7 +635,7 @@ fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), B
             Which::HeardTracks,
         );
         assert_eq!(heard.sound(0).ok_or("no sound")?.frames(), 0);
-        let (all, _) = app.resolve_arrangement(8_000);
+        let (all, _) = app.resolve_arrangement(&Snapshot::of(&app.model), 8_000);
         assert!(all.sound(0).ok_or("no sound")?.frames() > 0);
         export(&mut app, &host, MenuAction::ExportWav, &path);
         Ok(std::fs::metadata(&path)?.len())

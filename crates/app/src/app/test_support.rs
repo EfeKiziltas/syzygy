@@ -221,7 +221,7 @@ pub(super) fn age(path: &Path) -> Result<(), Box<dyn Error>> {
 pub(super) fn fresh_sound(path: &Path, rate: u32) -> Result<SoundSet, Box<dyn Error>> {
     let mut app = quiet();
     app.set_custom_sound(0, path.to_owned());
-    let (arrangement, problems) = app.resolve_arrangement(rate);
+    let (arrangement, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), rate);
     assert_eq!(problems, Vec::new());
     Ok(arrangement.sound(0).ok_or("no sound")?.clone())
 }

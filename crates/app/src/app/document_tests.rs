@@ -17,6 +17,7 @@ use crate::fake::{self, Call, Queue};
 use crate::host::FileRequest;
 use crate::menu::MenuAction;
 use syzygy::notice::Level;
+use syzygy_document::arrangement::Snapshot;
 use syzygy_document::exports::EXPORT_SAMPLE_RATE;
 use syzygy_document::fixtures::row;
 use syzygy_document::model::SoundChoice;
@@ -91,18 +92,18 @@ fn opening_a_pattern_reads_a_replaced_sound_file_again() -> Result<(), Box<dyn E
     app.set_custom_sound(0, replaced.clone());
     app.set_custom_sound(1, kept);
     assert!(app.save_to(&pattern));
-    let (old, _) = app.resolve_arrangement(44_100);
-    let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
+    let (old, _) = app.resolve_arrangement(&Snapshot::of(&app.model), 44_100);
+    let _ = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
 
     replace_wav(&replaced)?;
     app.open_from(&pattern);
     for rate in [44_100, EXPORT_SAMPLE_RATE] {
-        let (new, problems) = app.resolve_arrangement(rate);
+        let (new, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), rate);
         assert_eq!(problems, Vec::new());
         assert_eq!(new.sound(0), Some(&fresh_sound(&replaced, rate)?));
     }
     // The file that did not change was not read again.
-    let (new, _) = app.resolve_arrangement(44_100);
+    let (new, _) = app.resolve_arrangement(&Snapshot::of(&app.model), 44_100);
     let (before, after) = (old.sound(1), new.sound(1));
     assert!(before.zip(after).is_some_and(|(a, b)| a.is_same(b)));
     Ok(())

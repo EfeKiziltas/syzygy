@@ -198,8 +198,7 @@ impl SoundLibrary {
 
     /// Why the file of `voice` could not be loaded when it was last looked at, even
     /// if its sound from before is still there to play.
-    #[must_use]
-    pub fn failure_of(&self, voice: &Voice, sample_rate: u32) -> Option<&str> {
+    pub(crate) fn failure_of(&self, voice: &Voice, sample_rate: u32) -> Option<&str> {
         let Voice::File(path) = voice else {
             return None;
         };
