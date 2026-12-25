@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use syzygy::instrument::{OwnSound, Voice};
 use syzygy::model::{Model, Position, StripChoice};
-use syzygy_audio::{Arrangement, AudioError, StripSettings, TrackId};
+use syzygy_audio::{Arrangement, StripSettings, TrackId};
 use syzygy_engine::{Pattern, Step, Tempo};
+use syzygy_player::AudioError;
 
 use crate::host::{AudioOutput, Host};
 

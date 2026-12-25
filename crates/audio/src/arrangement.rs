@@ -163,7 +163,7 @@ impl Arrangement {
     /// Sets the volume and equalizer of each track, in track order.
     ///
     /// A track without an entry stays neutral. The sequencer takes these as
-    /// the starting point; [`Player::set_track_strip`](crate::Player::set_track_strip)
+    /// the starting point; [`Sequencer::set_track_strip`](crate::Sequencer::set_track_strip)
     /// changes a strip later without a new arrangement.
     #[must_use]
     pub fn with_strips(mut self, strips: Vec<StripSettings>) -> Self {

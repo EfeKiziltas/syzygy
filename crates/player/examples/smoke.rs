@@ -4,8 +4,9 @@ use std::error::Error;
 use std::thread::sleep;
 use std::time::Duration;
 
-use syzygy_audio::{Arrangement, Player, SoundSet, builtin_name, builtin_sound};
+use syzygy_audio::{Arrangement, SoundSet, builtin_name, builtin_sound};
 use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
+use syzygy_player::Player;
 
 fn track(instrument: Instrument, cell: &str) -> Result<Track, Box<dyn Error>> {
     Ok(Track {

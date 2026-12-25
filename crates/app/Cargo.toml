@@ -14,6 +14,7 @@ workspace = true
 syzygy-audio.workspace = true
 syzygy-engine.workspace = true
 syzygy-export.workspace = true
+syzygy-player.workspace = true
 eframe.workspace = true
 rfd.workspace = true
 serde.workspace = true

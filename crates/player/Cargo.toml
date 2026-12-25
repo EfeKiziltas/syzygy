@@ -1,0 +1,18 @@
+[package]
+name = "syzygy-player"
+description = "Plays an arrangement on the sound card."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cpal.workspace = true
+rtrb.workspace = true
+syzygy-audio.workspace = true
+syzygy-engine.workspace = true
+thiserror.workspace = true

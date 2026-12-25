@@ -15,12 +15,13 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use syzygy_audio::{Arrangement, AudioError, StripSettings};
+use syzygy_audio::{Arrangement, StripSettings};
 use syzygy_engine::{Step, Tempo};
+use syzygy_player::AudioError;
 
 /// The sound output, as far as the window is concerned.
 ///
-/// The real implementation is `syzygy_audio::Player`; see its documentation
+/// The real implementation is `syzygy_player::Player`; see its documentation
 /// for what each method does.
 pub trait AudioOutput {
     /// Restarts playback from beat 0.

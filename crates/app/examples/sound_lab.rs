@@ -23,8 +23,9 @@ use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::model::{Model, StepChoice, TrackRow};
 use syzygy::theme;
 use syzygy::widgets::{drop_down, space_was_pressed};
-use syzygy_audio::{Arrangement, Design, Player, Start, builtin_names};
+use syzygy_audio::{Arrangement, Design, Start, builtin_names};
 use syzygy_engine::{Instrument, Step, Tempo};
+use syzygy_player::Player;
 
 /// What the instrument plays when it is alone: every strength is in it.
 const ALONE: &str = "X.x.x.g.X.xgx.g.";

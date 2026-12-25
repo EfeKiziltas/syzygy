@@ -3,15 +3,16 @@
 //! accents, then a rhythm that mixes the three.
 //!
 //! ```sh
-//! cargo run -p syzygy-audio --example audition -- cowbell
+//! cargo run -p syzygy-player --example audition -- cowbell
 //! ```
 
 use std::error::Error;
 use std::thread::sleep;
 use std::time::Duration;
 
-use syzygy_audio::{Arrangement, Player, builtin_names, builtin_sound};
+use syzygy_audio::{Arrangement, builtin_names, builtin_sound};
 use syzygy_engine::{Instrument, Pattern, StepDuration, Tempo, Track};
+use syzygy_player::Player;
 
 /// Three bars of quarter notes and one of sixteenths, all in sixteenth steps.
 const CELL: &str = "g...g...g...g...x...x...x...x...X...X...X...X...X.ggx.g.X.ggxgx.";

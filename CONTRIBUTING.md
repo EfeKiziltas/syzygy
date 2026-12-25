@@ -3,7 +3,7 @@
 ## Listen to a sound
 
 ```bash
-cargo run -p syzygy-audio --example audition -- cowbell
+cargo run -p syzygy-player --example audition -- cowbell
 ```
 
 This plays every built-in sound of an instrument: ghost strokes, strokes,

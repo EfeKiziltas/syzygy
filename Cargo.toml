@@ -33,6 +33,7 @@ rtrb = "0.4.1"
 syzygy-engine = { path = "crates/engine" }
 syzygy-audio = { path = "crates/audio" }
 syzygy-export = { path = "crates/export" }
+syzygy-player = { path = "crates/player" }
 hound = "3.5.1"
 midly = "0.5.3"
 eframe = "0.38.1"

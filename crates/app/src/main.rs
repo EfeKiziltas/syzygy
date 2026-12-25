@@ -32,8 +32,9 @@ use std::time::{Duration, Instant};
 use app::DrumApp;
 use eframe::egui;
 use host::{AudioOutput, FileRequest, Host, Suggestion};
-use syzygy_audio::{Arrangement, AudioError, Notifier, Player, StripSettings};
+use syzygy_audio::{Arrangement, StripSettings};
 use syzygy_engine::{Step, Tempo};
+use syzygy_player::{AudioError, Notifier, Player};
 
 use syzygy::theme;
 
