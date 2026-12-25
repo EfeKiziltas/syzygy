@@ -12,7 +12,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use syzygy_audio::{Design, SoundSet, builtin_names, builtin_sound, last_builtin};
+use syzygy_audio::{Design, Flaw, SoundSet, builtin_names, builtin_sound, last_builtin};
 use syzygy_engine::{Instrument, Part, PercussionKey};
 use thiserror::Error;
 
@@ -165,6 +165,16 @@ pub struct MadeInstrument {
 }
 
 impl MadeInstrument {
+    /// What keeps it from coming with the app: the first of its sounds that has a
+    /// [`Flaw`], and which one. A sound file is not looked at.
+    #[must_use]
+    pub fn flaw(&self) -> Option<(&Name, Flaw)> {
+        self.sounds.iter().find_map(|sound| {
+            let flaw = Flaw::of(|rate| sound.design.sounds(rate))?;
+            Some((&sound.name, flaw))
+        })
+    }
+
     /// The same instrument with the paths of its sound files put through `map`,
     /// as when it is written to a file or read from one.
     ///

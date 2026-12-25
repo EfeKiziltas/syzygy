@@ -3,6 +3,7 @@
 
 mod bank;
 mod design;
+mod flaw;
 mod strike;
 
 use std::collections::HashMap;
@@ -14,6 +15,7 @@ use crate::sound::{Sound, SoundSet};
 use bank::{Builtin, MadeOf};
 
 pub use design::{Bell, Cymbal, Design, DesignError, Drum, Knob, Start, Unit};
+pub use flaw::Flaw;
 
 /// The loudest sample of the loudest built-in sounds. Below 1.0 to leave room for
 /// strokes that land together; where they still add up past full scale, the
@@ -115,9 +117,8 @@ impl Noise {
 mod tests {
     use syzygy_engine::Step;
 
+    use super::flaw::brightness;
     use super::*;
-
-    const STRENGTHS: [Step; 3] = [Step::Ghost, Step::Stroke, Step::Accent];
 
     /// Every built-in sound at `rate`, with a name for messages.
     fn every_sound(rate: u32) -> Vec<(String, SoundSet)> {
@@ -134,24 +135,6 @@ mod tests {
             .collect()
     }
 
-    fn peak(sound: &[f32]) -> f32 {
-        sound
-            .iter()
-            .fold(0.0, |peak, sample| peak.max(sample.abs()))
-    }
-
-    /// How much of the sound is high: how far it jumps from sample to sample,
-    /// for how loud it is.
-    fn brightness(sound: &Sound) -> f32 {
-        let jumps: f32 = sound
-            .iter()
-            .zip(sound.iter().skip(1))
-            .map(|(before, after)| (after - before).powi(2))
-            .sum();
-        let loudness: f32 = sound.iter().map(|sample| sample.powi(2)).sum();
-        jumps / loudness
-    }
-
     /// Every built-in sound that is made from a [`Design`], with its instrument and
     /// name.
     fn builtin_designs() -> impl Iterator<Item = (Instrument, &'static str, Design)> {
@@ -166,49 +149,17 @@ mod tests {
     }
 
     #[test]
-    fn every_sound_is_sane() {
-        for rate in [8_000, 44_100, 48_000, 192_000] {
-            for (name, sounds) in every_sound(rate) {
-                let loudest = peak(sounds.of(Step::Accent));
-                assert!(loudest > 0.2 && loudest <= 0.4501, "{name}: {loudest}");
-                for step in STRENGTHS {
-                    let sound = sounds.of(step);
-                    assert!(sound.iter().all(|sample| sample.is_finite()), "{name}");
-                    // Only the gain makes a stroke louder than another.
-                    assert!((peak(sound) - loudest).abs() < 1e-4, "{name} {step:?}");
-                    // It ends in silence, so it does not click.
-                    let end = sound.last().copied().unwrap_or(1.0);
-                    assert!(end.abs() < 1e-4, "{name} {step:?} ends at {end}");
-                }
+    fn no_sound_of_the_kit_has_a_flaw() {
+        for instrument in Instrument::ALL {
+            for (variant, name) in builtin_names(instrument).enumerate() {
+                let flaw = Flaw::of(|rate| builtin_sound(instrument, variant, rate));
+                assert_eq!(flaw, None, "{instrument} {name}");
             }
         }
-    }
-
-    #[test]
-    fn every_stroke_is_heard_at_once() {
-        // The app is for practising timing: a sound may not lag behind its step.
-        for (name, sounds) in every_sound(48_000) {
-            for step in STRENGTHS {
-                let sound = sounds.of(step);
-                let half = peak(sound) / 2.0;
-                let reached = sound.iter().position(|sample| sample.abs() >= half);
-                // 480 samples are 10 ms.
-                assert!(
-                    reached.is_some_and(|sample| sample < 480),
-                    "{name} {step:?}: {reached:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_harder_stroke_is_brighter_and_not_only_louder() {
-        for (name, sounds) in every_sound(48_000) {
-            let [ghost, stroke, accent] = STRENGTHS.map(|step| brightness(sounds.of(step)));
-            assert!(
-                ghost < stroke && stroke < accent,
-                "{name}: {ghost} {stroke} {accent}"
-            );
+        // At a low rate there is no room for the high tones, and nothing else is wrong.
+        for (name, sounds) in every_sound(8_000) {
+            let flaw = Flaw::at(&sounds, 8_000);
+            assert!(matches!(flaw, None | Some(Flaw::Dull)), "{name}: {flaw:?}");
         }
     }
 
@@ -293,7 +244,14 @@ mod tests {
         for instrument in Instrument::ALL {
             for (variant, name) in builtin_names(instrument).enumerate() {
                 let sound = builtin_sound(instrument, variant, 48_000);
-                let start = design_like(instrument, variant).sounds(48_000);
+                let start = design_like(instrument, variant);
+                // It is heard as it is until somebody moves a knob.
+                assert_eq!(
+                    Flaw::of(|rate| start.sounds(rate)),
+                    None,
+                    "{instrument} {name}"
+                );
+                let start = start.sounds(48_000);
                 let near = |a: usize, b: usize, percent: usize| a * 100 <= b * percent;
                 let (one, other) = (sound.frames(), start.frames());
                 let long = near(one, other, 105) && near(other, one, 105);

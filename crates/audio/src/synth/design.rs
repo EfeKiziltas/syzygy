@@ -197,22 +197,16 @@ impl Design {
 mod testing {
     use super::Design;
     use crate::sound::SoundSet;
+    use crate::synth::flaw;
     use syzygy_engine::Step;
 
     pub fn energy(sound: &[f32]) -> f32 {
         sound.iter().map(|sample| sample.powi(2)).sum()
     }
 
-    /// How far a sound jumps from sample to sample, for how loud it is.
-    pub fn jumpiness(sound: &[f32]) -> f32 {
-        let after = sound.iter().skip(1);
-        let jumps: f32 = sound.iter().zip(after).map(|(a, b)| (a - b).powi(2)).sum();
-        jumps / energy(sound)
-    }
-
     /// How bright the accent is.
     pub fn brightness(sounds: &SoundSet) -> f32 {
-        jumpiness(sounds.of(Step::Accent))
+        flaw::brightness(sounds.of(Step::Accent))
     }
 
     /// The share of the accent's energy that comes after its first `frames`.
@@ -239,22 +233,15 @@ mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{assert_unbroken, jumpiness};
+    use super::testing::assert_unbroken;
     use super::*;
-    use syzygy_engine::Step;
+    use crate::synth::Flaw;
 
     #[test]
     fn every_start_is_a_good_drum_kit_sound() {
         for start in Start::ALL.map(Start::design) {
             assert_unbroken(start);
-            let sounds = start.sounds(48_000);
-            // A harder hit is brighter, and not only louder.
-            let [ghost, stroke, accent] =
-                [Step::Ghost, Step::Stroke, Step::Accent].map(|step| jumpiness(sounds.of(step)));
-            assert!(
-                ghost < stroke && stroke < accent,
-                "{start:?}: {ghost} {stroke} {accent}"
-            );
+            assert_eq!(Flaw::of(|rate| start.sounds(rate)), None, "{start:?}");
         }
     }
 
