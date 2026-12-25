@@ -1,6 +1,6 @@
 use super::{Factory, Knob};
 use crate::sound::SoundSet;
-use crate::synth::recipe::{Glide, PLAIN, Recipe, burst, mode};
+use crate::synth::recipe::{Glide, Recipe, burst, mode};
 use crate::synth::strike::strike;
 
 /// How much higher than its lowest tone the other tones of a drum head are,
@@ -150,13 +150,13 @@ impl Factory for Drum {
                     amount: self.drop * 1.5,
                     seconds: seconds * 0.25,
                 },
+                shimmer: &[],
                 bursts: &[
                     burst(self.click, (800.0 * up, 3_200.0 * up), 0.02, 1.0),
                     burst(self.wires, (600.0 * up, 3_000.0 * up), rattle, 0.7),
                 ],
                 edge_hz: 500.0 * (5.0 * bright).exp2(),
                 drive: 1.0 + 2.0 * self.punch,
-                ..PLAIN
             },
             sample_rate,
         )

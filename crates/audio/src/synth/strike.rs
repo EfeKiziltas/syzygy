@@ -45,8 +45,8 @@ fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64) -> Sound {
     let glide = recipe.glide.amount * hardness;
 
     let modes = recipe.modes.iter().map(|mode| Tone {
-        hz: mode.hz * recipe.pitch,
-        level: mode.level * softened(mode.hz * recipe.pitch, edge),
+        hz: mode.hz,
+        level: mode.level * softened(mode.hz, edge),
         seconds: mode.seconds,
     });
     let still = Motion {
@@ -54,7 +54,7 @@ fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64) -> Sound {
         glide_seconds: recipe.glide.seconds,
         rise_seconds: 0.0,
     };
-    add_part(&mut mix, recipe.body, |part| {
+    add_part(&mut mix, 1.0, |part| {
         ring(part, modes, still, rate);
     });
 
@@ -153,7 +153,6 @@ fn tones(shimmer: &Shimmer, edge: f64) -> impl Iterator<Item = Tone> {
         count,
         low_hz,
         high_hz,
-        tilt,
         low_seconds,
         high_seconds,
         ..
@@ -165,7 +164,7 @@ fn tones(shimmer: &Shimmer, edge: f64) -> impl Iterator<Item = Tone> {
         let height = (hz / low_hz).ln() / octaves;
         Tone {
             hz,
-            level: (0.2 + random()) * (hz / low_hz).powf(tilt) * softened(hz, edge),
+            level: (0.2 + random()) * softened(hz, edge),
             seconds: low_seconds * (high_seconds / low_seconds).powf(height),
         }
     })
@@ -340,7 +339,6 @@ mod tests {
             count: 500,
             low_hz: 300.0,
             high_hz: 9_000.0,
-            tilt: 0.0,
             // Had it been, this would spoil every sample.
             low_seconds: f64::NAN,
             high_seconds: f64::NAN,
@@ -348,8 +346,14 @@ mod tests {
         }];
         let modes = [super::super::recipe::mode(480.0, 1.0, 0.1)];
         let plain = Recipe {
+            seconds: 0.1,
+            level: 1.0,
             modes: &modes,
-            ..super::super::recipe::PLAIN
+            glide: super::super::recipe::STILL,
+            shimmer: &[],
+            bursts: &[],
+            edge_hz: 5_000.0,
+            drive: 1.5,
         };
         let with_it = Recipe {
             shimmer: &silent,

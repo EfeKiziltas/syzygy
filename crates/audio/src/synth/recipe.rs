@@ -10,12 +10,9 @@ pub(super) struct Recipe<'a> {
     pub seconds: f64,
     /// How loud it is next to the rest of the kit, at the loudest sample.
     pub level: f64,
-    /// Multiplies the frequency of every mode.
-    pub pitch: f64,
-    /// The tones that can be told apart, such as those of a drum head.
+    /// The tones that can be told apart, such as those of a drum head. Together
+    /// they peak at 1, which the levels of the other parts are next to.
     pub modes: &'a [Mode],
-    /// How loud the modes are together, next to the other parts.
-    pub body: f64,
     /// A drum head that is stretched by a blow sounds higher for a moment.
     pub glide: Glide,
     /// The dense ringing of a cymbal, if it is one.
@@ -54,8 +51,6 @@ pub(super) struct Shimmer {
     pub count: u16,
     pub low_hz: f64,
     pub high_hz: f64,
-    /// How the level goes with frequency: below 0 the high tones are weaker.
-    pub tilt: f64,
     /// How long the lowest tone rings...
     pub low_seconds: f64,
     /// ...and the highest.
@@ -90,24 +85,9 @@ pub(super) const fn burst(level: f64, band: (f64, f64), seconds: f64, bite: f64)
 }
 
 /// For everything whose pitch does not move.
-const STILL: Glide = Glide {
+pub(super) const STILL: Glide = Glide {
     amount: 0.0,
     seconds: 0.01,
-};
-
-/// What a recipe says when it says nothing else: `..PLAIN` fills in the fields
-/// that a sound has no need for.
-pub(super) const PLAIN: Recipe<'static> = Recipe {
-    seconds: 0.1,
-    level: 1.0,
-    pitch: 1.0,
-    modes: &[],
-    body: 1.0,
-    glide: STILL,
-    shimmer: &[],
-    bursts: &[],
-    edge_hz: 5_000.0,
-    drive: 1.5,
 };
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use super::{Factory, Knob};
 use crate::sound::SoundSet;
-use crate::synth::recipe::{PLAIN, Recipe, Shimmer, burst};
+use crate::synth::recipe::{Recipe, STILL, Shimmer, burst};
 use crate::synth::strike::strike;
 
 /// A cymbal, described by what one hears.
@@ -94,7 +94,6 @@ impl Factory for Cymbal {
             count: 300,
             low_hz: 3_200.0 * up,
             high_hz: 9_000.0 * up,
-            tilt: 0.0,
             low_seconds: 0.35,
             high_seconds: 0.25,
             rise_seconds: 0.001,
@@ -107,13 +106,14 @@ impl Factory for Cymbal {
             low_seconds: seconds,
             high_seconds: seconds * 0.6,
             rise_seconds: 0.003,
-            ..ping_tones
         };
         strike(
             &Recipe {
                 // The wash is 60 dB down after `seconds`, which is long gone.
                 seconds,
                 level: self.level,
+                modes: &[],
+                glide: STILL,
                 shimmer: &[ping_tones, ring_tones],
                 bursts: &[
                     burst(stick, band(4_000.0, 13_000.0), 0.05, 0.8),
@@ -123,7 +123,6 @@ impl Factory for Cymbal {
                 ],
                 edge_hz: 14_000.0 * up,
                 drive: 1.2,
-                ..PLAIN
             },
             sample_rate,
         )
