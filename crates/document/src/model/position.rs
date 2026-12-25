@@ -25,9 +25,9 @@ pub fn step_beats(step: StepDuration) -> f64 {
 /// audio thread publishes them, so a playhead is always where the sound is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position {
-    /// Master beats since Play.
+    /// Master beats since beat 0 of the pattern, and before 0 while the metronome counts in.
     pub beats: f64,
-    /// The beats of each track since Play, counted at its own tempo, by track number.
+    /// The same for each track, counted at its own tempo, by track number.
     pub tracks: [f64; MAX_TRACKS],
     /// The master beat at which Play began: 0, or before that by the count-in of the
     /// metronome. Until beat 0 the metronome counts and no track plays.

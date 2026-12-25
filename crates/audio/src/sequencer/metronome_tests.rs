@@ -536,6 +536,26 @@ fn a_click_can_be_heard_without_playing() -> TestResult {
 }
 
 #[test]
+fn a_click_that_nobody_heard_yet_makes_way_without_a_trace() -> TestResult {
+    let clicks = metronome(CountIn::OneBar, 4)?;
+    let once = clicks_at(&clicks, &[(0, Step::Accent)], BEAT);
+    let mut sequencer = quarters("X")?;
+    let _ = sequencer.set_metronome(Some(clicks));
+    sequencer.click();
+    sequencer.click();
+    sequencer.play();
+    assert_eq!(render(&mut sequencer, BEAT), once);
+    // Nor does it wait for the next metronome.
+    sequencer.stop();
+    render(&mut sequencer, BEAT);
+    sequencer.click();
+    let _ = sequencer.set_metronome(None);
+    let _ = sequencer.set_metronome(Some(metronome(CountIn::OneBar, 4)?));
+    assert_eq!(frames_of(&render(&mut sequencer, BEAT)), []);
+    Ok(())
+}
+
+#[test]
 fn a_click_goes_through_the_strip_of_no_track() -> TestResult {
     let muted = StripSettings::new(0.0, EqSettings::FLAT);
     let arrangement = arrangement_of(quarter_pattern("X")?, &[1.0; 50])?;

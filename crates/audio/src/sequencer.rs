@@ -621,8 +621,9 @@ impl Sequencer {
     }
 
     /// Fades out the click that is ringing, so that another can take its place or its
-    /// samples can go.
+    /// samples can go. One of which nobody has heard anything yet has nothing to fade.
     fn end_click(&mut self) {
+        self.click.active &= self.click.position > 0;
         if let Some(metronome) = self.metronome.as_ref().filter(|_| self.click.active) {
             self.click.fade_left = self.fade_frames;
             let end = self.tails.open_loose();

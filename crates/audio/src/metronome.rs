@@ -39,25 +39,20 @@ impl ClickSound {
 
     /// How it is made: for the first beat of a bar, and for the others, which are lower.
     const fn designs(self) -> [Design; 2] {
-        let (first, others, bell) = match self {
-            Self::Click => (2_000.0, 1_500.0, CLICK),
-            Self::WoodBlock => (1_150.0, 860.0, WOOD_BLOCK),
-            Self::Beep => (1_500.0, 1_000.0, BEEP),
+        let (first, others_hz) = match self {
+            Self::Click => (CLICK, 1_500.0),
+            Self::WoodBlock => (WOOD_BLOCK, 860.0),
+            Self::Beep => (BEEP, 1_000.0),
         };
-        [
-            Design::Bell(Bell {
-                pitch_hz: first,
-                ..bell
-            }),
-            Design::Bell(Bell {
-                pitch_hz: others,
-                ..bell
-            }),
-        ]
+        let others = Bell {
+            pitch_hz: others_hz,
+            ..first
+        };
+        [Design::Bell(first), Design::Bell(others)]
     }
 }
 
-/// The tick, at the pitch of the first beat.
+/// The tick of the first beat.
 const CLICK: Bell = Bell {
     pitch_hz: 2_000.0,
     seconds: 0.07,
@@ -67,7 +62,7 @@ const CLICK: Bell = Bell {
     brightness: 0.7,
     level: 1.0,
 };
-/// The knock.
+/// The knock of the first beat.
 const WOOD_BLOCK: Bell = Bell {
     pitch_hz: 1_150.0,
     seconds: 0.07,
@@ -77,7 +72,7 @@ const WOOD_BLOCK: Bell = Bell {
     brightness: 0.4,
     level: 1.0,
 };
-/// The tone.
+/// The tone of the first beat.
 const BEEP: Bell = Bell {
     pitch_hz: 1_500.0,
     seconds: 0.1,
