@@ -63,18 +63,26 @@ impl Layout {
     }
 }
 
-/// What a pattern asks of the audio at one moment: all of it that reaches the sound.
+/// The tracks as they are played: when, and with which sounds.
 ///
-/// An arrangement is built from this alone, and this is also what is compared to
-/// tell whether the audio has to be given something new. So a setting that is heard
-/// cannot be left out of that comparison.
-#[derive(Debug, Clone)]
-pub struct Snapshot {
+/// It is compared as a whole to tell whether the audio needs another arrangement. So
+/// what an arrangement is made of belongs here, and only what can be changed while
+/// it plays has a place of its own in a [`Snapshot`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tracks {
     /// The tracks and their timing.
     pub layout: Layout,
     /// What each track sounds like, with what stands in while that is a file
     /// that cannot be loaded.
     pub voices: Vec<(Voice, OwnSound)>,
+}
+
+/// What a pattern asks of the audio at one moment: all of it that reaches the sound.
+/// An arrangement is built from this alone.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    /// The tracks, which take an arrangement to change.
+    pub tracks: Tracks,
     /// Whether each track is heard: not muted, nor silent beside a soloed one.
     pub heard: Vec<bool>,
     /// The master tempo.
@@ -92,11 +100,13 @@ impl Snapshot {
     pub fn of(model: &Model) -> Self {
         let rows = &model.rows;
         Self {
-            layout: Layout::of(model),
-            voices: rows
-                .iter()
-                .map(|row| (row.voice(), row.stand_in()))
-                .collect(),
+            tracks: Tracks {
+                layout: Layout::of(model),
+                voices: rows
+                    .iter()
+                    .map(|row| (row.voice(), row.stand_in()))
+                    .collect(),
+            },
             heard: (0..rows.len()).map(|row| model.is_audible(row)).collect(),
             bpm: model.bpm,
             master: model.master,
@@ -151,7 +161,8 @@ pub fn arrange(
     // same name in different folders have two, although the sentences
     // read the same.
     let mut problems: Vec<Problem> = Vec::new();
-    let voices = wanted.voices.iter().zip(&wanted.heard);
+    let Tracks { layout, voices } = &wanted.tracks;
+    let voices = voices.iter().zip(&wanted.heard);
     let sounds = voices.map(|((voice, stand_in), heard)| {
         if which == Which::HeardTracks && !heard {
             return SoundSet::from(Sound::from([]));
@@ -177,7 +188,6 @@ pub fn arrange(
                 library.own(*stand_in, sample_rate)
             })
     });
-    let layout = &wanted.layout;
     let tracks: Vec<_> = layout.pattern.tracks.iter().cloned().zip(sounds).collect();
     let built = Arrangement::from_tracks(tracks).map(|arrangement| {
         let arrangement = arrangement
@@ -248,7 +258,7 @@ mod tests {
     #[test]
     fn a_pattern_the_audio_cannot_play_is_reported_not_hidden() -> TestResult {
         let mut wanted = Snapshot::of(&four_tracks());
-        wanted.layout.pattern.tracks = vec![Track {
+        wanted.tracks.layout.pattern.tracks = vec![Track {
             part: Instrument::Kick.into(),
             cell: "X".parse()?,
             step: StepDuration::new(1, 2_000_000)?,

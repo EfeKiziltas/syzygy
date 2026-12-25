@@ -26,7 +26,7 @@ use crate::fake::{self, Call, FakeHost, Queue};
 use crate::host::FileRequest;
 use crate::menu::MenuAction;
 use syzygy::notice::Level;
-use syzygy_document::arrangement::Which;
+use syzygy_document::arrangement::{Snapshot, Which, arrange};
 use syzygy_document::exports::{EXPORT_SAMPLE_RATE, OVERVIEW_FILE_WIDTH};
 use syzygy_document::fixtures::{row, row_mut, shaker};
 use syzygy_document::model::{Model, OverviewState, SoundChoice, overview_sheet};
@@ -589,7 +589,7 @@ fn a_wav_export_needs_no_file_for_a_track_that_is_not_heard() -> Result<(), Box<
         export(&mut app, &host, MenuAction::ExportWav, &exported);
         assert_eq!(std::fs::read(&exported)?, std::fs::read(&control)?);
         // Playback still needs the file, and says that it is not there.
-        let (_, problems) = app.resolve_arrangement(44_100, Which::EveryTrack);
+        let (_, problems) = app.resolve_arrangement(44_100);
         assert_eq!(problems.len(), 1);
 
         // A file that is there is not read for a track that is not heard.
@@ -628,9 +628,14 @@ fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), B
             ..Cymbal::RIDE
         });
         muted.set_instrument(Arc::new(made));
-        let (heard, _) = app.resolve_arrangement(8_000, Which::HeardTracks);
+        let (heard, _) = arrange(
+            &Snapshot::of(&app.model),
+            &mut app.library,
+            8_000,
+            Which::HeardTracks,
+        );
         assert_eq!(heard.sound(0).ok_or("no sound")?.frames(), 0);
-        let (all, _) = app.resolve_arrangement(8_000, Which::EveryTrack);
+        let (all, _) = app.resolve_arrangement(8_000);
         assert!(all.sound(0).ok_or("no sound")?.frames() > 0);
         export(&mut app, &host, MenuAction::ExportWav, &path);
         Ok(std::fs::metadata(&path)?.len())

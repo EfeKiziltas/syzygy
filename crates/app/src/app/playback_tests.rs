@@ -23,7 +23,7 @@ use crate::audio_link::{Command, RETRY_INTERVAL};
 use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
 use crate::menu::MenuAction;
 use syzygy::notice::{Level, Topic};
-use syzygy_document::arrangement::{Snapshot, Which};
+use syzygy_document::arrangement::Snapshot;
 use syzygy_document::exports::EXPORT_SAMPLE_RATE;
 use syzygy_document::fixtures::four_tracks;
 use syzygy_document::model::{Model, SoundChoice, StripChoice};
@@ -99,7 +99,7 @@ fn a_custom_wav_replaces_the_builtin_sound_of_its_track() -> Result<(), Box<dyn 
     let path = write_wav(directory.path(), "hit.wav")?;
     let (mut app, _output, _host) = with_sound();
     app.send_changes();
-    let (before, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+    let (before, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
     assert_eq!(problems, Vec::new());
 
     app.set_custom_sound(0, path.clone());
@@ -108,7 +108,7 @@ fn a_custom_wav_replaces_the_builtin_sound_of_its_track() -> Result<(), Box<dyn 
         app.model.rows.first().map(|row| row.sound.clone()),
         Some(SoundChoice::Custom(path))
     );
-    let (after, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+    let (after, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
     assert_eq!(problems, Vec::new());
     assert_eq!(after.sounds().len(), 4);
     let first = after.sound(0).ok_or("no sound")?;
@@ -132,21 +132,21 @@ fn sounds_that_no_track_uses_any_more_are_dropped_from_the_cache() -> Result<(),
     let mut app = quiet();
     app.set_custom_sound(0, first);
     app.set_custom_sound(1, second.clone());
-    let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+    let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
     assert_eq!(app.library.cached_files(), 2);
 
     // Track 1 goes back to a built-in sound: its file is not needed.
     app.model.set_sound(1, SoundChoice::Builtin(0));
-    let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+    let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
     assert_eq!(app.library.cached_files(), 1);
 
     // Replacing the whole model (as opening a file does) frees the rest.
     app.model = four_tracks();
-    let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+    let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
     assert_eq!(app.library.cached_files(), 0);
     // A file that is used again is simply read again.
     app.set_custom_sound(0, second);
-    let (arrangement, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+    let (arrangement, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE);
     assert_eq!(problems, Vec::new());
     assert_eq!(arrangement.sound(0).map(SoundSet::frames), Some(5));
     Ok(())
@@ -169,7 +169,7 @@ fn changing_the_master_tempo_does_not_disturb_a_track_with_its_own_tempo()
         app.model.bpm = tempo(100);
         app.model.set_own_bpm(0, Some(tempo(120)));
         let mut sequencer = Sequencer::new(RATE, Tempo::new(100)?);
-        let _ = sequencer.set_arrangement(app.resolve_arrangement(RATE, Which::EveryTrack).0);
+        let _ = sequencer.set_arrangement(app.resolve_arrangement(RATE).0);
         sequencer.play();
         let mut out = Vec::new();
         let mut done = 0;
@@ -180,7 +180,7 @@ fn changing_the_master_tempo_does_not_disturb_a_track_with_its_own_tempo()
             done = frame;
             // What `send_changes` does when the tempo box changes.
             app.model.bpm = tempo(bpm);
-            let _ = sequencer.set_arrangement(app.resolve_arrangement(RATE, Which::EveryTrack).0);
+            let _ = sequencer.set_arrangement(app.resolve_arrangement(RATE).0);
             sequencer.set_tempo(Tempo::new(bpm)?);
         }
         Ok(out)
@@ -1376,16 +1376,13 @@ fn a_sound_file_restored_after_failing_is_used_at_every_rate() -> Result<(), Box
     let directory = tempfile::tempdir()?;
     let (mut app, host) = quiet_with_host();
     app.set_custom_sound(0, directory.path().join("hit.wav"));
-    assert_eq!(
-        app.resolve_arrangement(44_100, Which::EveryTrack).1.len(),
-        1
-    );
+    assert_eq!(app.resolve_arrangement(44_100).1.len(), 1);
     write_wav(directory.path(), "hit.wav")?;
     let exported = directory.path().join("loop.wav");
     export(&mut app, &host, MenuAction::ExportWav, &exported);
     assert!(exported.exists());
     for rate in [44_100, EXPORT_SAMPLE_RATE] {
-        let (arrangement, problems) = app.resolve_arrangement(rate, Which::EveryTrack);
+        let (arrangement, problems) = app.resolve_arrangement(rate);
         assert_eq!(problems, Vec::new());
         let fallback = builtin_sound(Instrument::Ride, 0, rate);
         let ride = arrangement.sound(0).ok_or("no sound")?;

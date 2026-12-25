@@ -105,13 +105,9 @@ impl DrumApp {
 
     /// The pattern with the sound of every track at `sample_rate`, and what is
     /// wrong with it (see [`arrange`]).
-    pub(super) fn resolve_arrangement(
-        &mut self,
-        sample_rate: u32,
-        which: Which,
-    ) -> (Arrangement, Vec<Problem>) {
+    pub(super) fn resolve_arrangement(&mut self, sample_rate: u32) -> (Arrangement, Vec<Problem>) {
         let wanted = Snapshot::of(&self.model);
-        let arranged = arrange(&wanted, &mut self.library, sample_rate, which);
+        let arranged = arrange(&wanted, &mut self.library, sample_rate, Which::EveryTrack);
         // Sounds of tracks that were removed or changed are no longer needed.
         self.library.retain_used(&self.model.rows);
         arranged
@@ -151,7 +147,7 @@ impl DrumApp {
     /// ([`ask_for_sounds`](Self::ask_for_sounds),
     /// [`replace_pattern`](Self::replace_pattern)).
     pub(super) fn build_arrangement(&mut self, sample_rate: u32) -> Arrangement {
-        let (arrangement, problems) = self.resolve_arrangement(sample_rate, Which::EveryTrack);
+        let (arrangement, problems) = self.resolve_arrangement(sample_rate);
         let warning = match problems.as_slice() {
             [] => None,
             [one] => Some(format!("{}; using the default sound instead", one.text)),

@@ -22,7 +22,6 @@ use super::ui_tests::{in_sight, row, window};
 use crate::fake;
 use crate::menu::MenuAction;
 use crate::{MIN_SIZE, OPENING_SIZE};
-use syzygy_document::arrangement::Which;
 use syzygy_document::fixtures::{four_tracks, row_mut, shaker};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -727,7 +726,7 @@ fn a_loaded_wav_file_is_a_named_sound_and_is_stood_in_for_when_it_is_gone() -> T
     let row = app.model.rows.first().ok_or("no track")?;
     assert_eq!(row.instrument.sound_names(), ["Dry", "clap"]);
     assert_eq!(row.sound, SoundChoice::Builtin(1));
-    let (heard, problems) = app.resolve_arrangement(44_100, Which::EveryTrack);
+    let (heard, problems) = app.resolve_arrangement(44_100);
     assert_eq!(problems, Vec::new());
     assert_ne!(
         heard.sound(0),
@@ -745,7 +744,7 @@ fn a_loaded_wav_file_is_a_named_sound_and_is_stood_in_for_when_it_is_gone() -> T
 
     std::fs::remove_file(&path)?;
     app.set_custom_sound(0, path.clone());
-    let (heard, problems) = app.resolve_arrangement(44_100, Which::EveryTrack);
+    let (heard, problems) = app.resolve_arrangement(44_100);
     assert_eq!(problems.len(), 1);
     assert_eq!(
         heard.sound(0),

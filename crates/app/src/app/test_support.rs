@@ -18,7 +18,7 @@ use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
 use crate::menu::MenuAction;
 use syzygy::notice::Topic;
 use syzygy::theme;
-use syzygy_document::arrangement::{Snapshot, Which};
+use syzygy_document::arrangement::Snapshot;
 use syzygy_document::fixtures::{four_tracks, row_mut};
 use syzygy_document::model::{Position, SoundChoice};
 
@@ -221,7 +221,7 @@ pub(super) fn age(path: &Path) -> Result<(), Box<dyn Error>> {
 pub(super) fn fresh_sound(path: &Path, rate: u32) -> Result<SoundSet, Box<dyn Error>> {
     let mut app = quiet();
     app.set_custom_sound(0, path.to_owned());
-    let (arrangement, problems) = app.resolve_arrangement(rate, Which::EveryTrack);
+    let (arrangement, problems) = app.resolve_arrangement(rate);
     assert_eq!(problems, Vec::new());
     Ok(arrangement.sound(0).ok_or("no sound")?.clone())
 }

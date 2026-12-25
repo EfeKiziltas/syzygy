@@ -8,8 +8,7 @@
 use std::time::{Duration, Instant};
 
 use syzygy_audio::{Arrangement, StripSettings};
-use syzygy_document::arrangement::{Layout, Snapshot};
-use syzygy_document::instrument::{OwnSound, Voice};
+use syzygy_document::arrangement::{Snapshot, Tracks};
 use syzygy_document::model::{Position, StripChoice};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
@@ -29,7 +28,7 @@ pub const RETRY_INTERVAL: Duration = Duration::from_millis(50);
 #[derive(Debug, Default)]
 struct Sent {
     /// What the arrangement was built from; `None`, too, once it has to be sent again.
-    arrangement: Option<(Layout, Vec<(Voice, OwnSound)>)>,
+    arrangement: Option<Tracks>,
     /// The tempo.
     tempo: Option<Tempo>,
     /// The master volume and equalizer.
@@ -42,18 +41,15 @@ struct Sent {
 impl Sent {
     /// Whether the arrangement given last is the one `wanted` asks for.
     fn has_arrangement(&self, wanted: &Snapshot) -> bool {
-        self.arrangement
-            .as_ref()
-            .is_some_and(|(layout, voices)| *layout == wanted.layout && *voices == wanted.voices)
+        self.arrangement.as_ref() == Some(&wanted.tracks)
     }
 
     /// Whether [`send`](Self::send) has something of `wanted` to give.
     fn lacks(&self, wanted: &Snapshot) -> bool {
         // Every part by its name, so that a new one cannot be forgotten here.
         let Snapshot {
-            // These two are the arrangement.
-            layout: _,
-            voices: _,
+            // The arrangement.
+            tracks: _,
             // The strip of a track that is not heard says so too.
             heard: _,
             bpm,
@@ -82,7 +78,7 @@ impl Sent {
         if let Some(arrangement) = arrangement {
             self.arrangement = None;
             output.set_arrangement(arrangement)?;
-            self.arrangement = Some((wanted.layout.clone(), wanted.voices.clone()));
+            self.arrangement = Some(wanted.tracks.clone());
             // The new arrangement carries every track's strip.
             self.strips.clone_from(&wanted.strips);
         }

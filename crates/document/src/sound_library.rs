@@ -208,7 +208,7 @@ impl SoundLibrary {
     }
 
     /// A sound that comes with an instrument, made now or before.
-    pub fn own(&mut self, sound: OwnSound, sample_rate: u32) -> SoundSet {
+    pub(crate) fn own(&mut self, sound: OwnSound, sample_rate: u32) -> SoundSet {
         if let OwnSound::Builtin(..) = sound {
             return sound.sounds(sample_rate);
         }
