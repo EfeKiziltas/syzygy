@@ -1,0 +1,258 @@
+//! When a track is heard once: after a change of how it sounds while the
+//! groove is stopped, and when the user asks for it.
+
+use std::error::Error;
+use std::sync::Arc;
+use std::time::Instant;
+
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use syzygy::model::Model;
+use syzygy_engine::Step;
+
+use super::DrumApp;
+use super::test_support::{calls, with_sound_for};
+use super::ui_tests::window;
+use crate::fake::{Call, Queue, SharedHost, SharedOutput};
+use crate::fixtures::{four_tracks, row_mut, shaker};
+use crate::menu::MenuAction;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+/// A window with a sound output that has been given the whole pattern.
+struct Rig {
+    harness: Harness<'static, DrumApp>,
+    output: SharedOutput,
+    host: SharedHost,
+}
+
+impl Rig {
+    fn new(model: Model) -> Self {
+        let (app, output, host) = with_sound_for(model);
+        let mut harness = window(app, 1100.0, egui::Theme::Dark);
+        harness.set_size(egui::vec2(1100.0, 1200.0));
+        harness.run();
+        output.borrow_mut().calls.clear();
+        Self {
+            harness,
+            output,
+            host,
+        }
+    }
+
+    fn click(&mut self, label: &str) {
+        self.harness.get_by_label(label).click();
+        self.harness.run();
+    }
+
+    /// Moves the slider called `label` to `value`, as a screen reader does.
+    fn set(&mut self, label: &str, value: f64) {
+        let slider = self.harness.get_by(|node| {
+            node.role() == egui::Role::Slider && node.label().as_deref() == Some(label)
+        });
+        slider.set_value_accesskit(value);
+        self.harness.run();
+    }
+
+    /// The strokes that were asked for since the last look, by their tracks.
+    fn heard(&mut self) -> Vec<usize> {
+        let tracks = calls(&self.output)
+            .iter()
+            .filter_map(|call| match call {
+                Call::Strike(track, Step::Accent) => Some(*track),
+                _ => None,
+            })
+            .collect();
+        self.output.borrow_mut().calls.clear();
+        tracks
+    }
+
+    fn open_panel(&mut self, track: usize) {
+        self.click(&format!("Track {track} edit the instrument"));
+    }
+}
+
+/// The first and the third track play one shaker, with a second sound that is a tom.
+fn shared_shaker() -> Result<Model, Box<dyn Error>> {
+    let mut made = shaker()?;
+    made.sounds.add_like(0);
+    made.sounds.get_mut(1).design = syzygy_audio::Start::Tom.design();
+    let made = Arc::new(made);
+    let mut model = four_tracks();
+    for index in [0, 2] {
+        row_mut(&mut model, index)?.set_instrument(Arc::clone(&made));
+    }
+    Ok(model)
+}
+
+#[test]
+fn what_is_picked_for_a_stopped_track_is_heard_once() {
+    let mut rig = Rig::new(four_tracks());
+    rig.click("Track 1 sound");
+    rig.click("Dark");
+    assert_eq!(rig.heard(), [0]);
+    rig.click("Track 2 instrument");
+    rig.click("Cowbell");
+    assert_eq!(rig.heard(), [1]);
+    rig.click("Track 3 instrument");
+    rig.click("Make my own Snare…");
+    assert_eq!(rig.heard(), [2]);
+    rig.click("New instrument");
+    rig.click("Tom");
+    assert_eq!(rig.heard(), [4]);
+}
+
+#[test]
+fn what_is_changed_in_the_panel_is_heard_on_that_track_only() -> TestResult {
+    let mut rig = Rig::new(shared_shaker()?);
+    rig.open_panel(3);
+    assert_eq!(rig.heard(), Vec::<usize>::new());
+    // Both tracks of the instrument change, and the one that was touched is heard.
+    rig.set("Track 3 stick", 0.9);
+    assert_eq!(rig.heard(), [2]);
+    rig.click("Track 3 start from");
+    rig.click("Cowbell");
+    assert_eq!(rig.heard(), [2]);
+    rig.click("Track 3 sound Dry 2");
+    assert_eq!(rig.heard(), [2]);
+    rig.click("Track 3 remove the sound");
+    assert_eq!(rig.heard(), [2]);
+    Ok(())
+}
+
+#[test]
+fn the_knobs_that_take_over_from_a_file_are_heard() -> TestResult {
+    let mut made = shaker()?;
+    made.sounds.get_mut(0).file = Some("/nowhere/clap.wav".into());
+    let mut model = four_tracks();
+    row_mut(&mut model, 1)?.set_instrument(Arc::new(made));
+    let mut rig = Rig::new(model);
+    rig.open_panel(2);
+    rig.click("Track 2 use the knobs instead");
+    assert_eq!(rig.heard(), [1]);
+    Ok(())
+}
+
+#[test]
+fn what_does_not_change_the_sound_of_a_track_is_not_heard() -> TestResult {
+    let mut rig = Rig::new(shared_shaker()?);
+    rig.open_panel(1);
+    rig.click("Track 1 colour brown");
+    rig.harness.get_by_label("Track 1 instrument name").focus();
+    rig.harness.run();
+    let field = rig.harness.get_by_label("Track 1 instrument name");
+    field.type_text("s");
+    rig.harness.run();
+    rig.click("Track 2 mute");
+    rig.click("Track 1 add a sound");
+    rig.click("Track 1 instrument");
+    rig.click("Make a copy of Shakers…");
+    assert_eq!(rig.heard(), Vec::<usize>::new());
+    Ok(())
+}
+
+#[test]
+fn neither_undo_nor_an_opened_pattern_is_heard() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("other.json");
+    crate::storage::save(&path, &shared_shaker()?)?;
+    let mut rig = Rig::new(four_tracks());
+    rig.click("Track 1 sound");
+    rig.click("Dark");
+    rig.output.borrow_mut().calls.clear();
+    rig.click("Undo");
+    assert_eq!(rig.heard(), Vec::<usize>::new());
+    rig.click("Redo");
+    assert_eq!(rig.heard(), Vec::<usize>::new());
+    rig.host.borrow_mut().answers.push_back(path);
+    let ctx = rig.harness.ctx.clone();
+    let app = rig.harness.state_mut();
+    app.perform(MenuAction::Open, &ctx, Instant::now());
+    // The change above is not saved.
+    rig.harness.run();
+    rig.click("Discard changes");
+    assert_eq!(rig.harness.state().model, shared_shaker()?);
+    assert_eq!(rig.heard(), Vec::<usize>::new());
+    Ok(())
+}
+
+#[test]
+fn while_the_groove_plays_only_listen_asks_for_a_stroke() -> TestResult {
+    let mut rig = Rig::new(shared_shaker()?);
+    rig.output.borrow_mut().playing = true;
+    rig.harness.step();
+    rig.output.borrow_mut().calls.clear();
+    rig.open_panel(1);
+    rig.click("Track 1 start from");
+    rig.click("Cowbell");
+    rig.click("Track 2 sound");
+    rig.click("Open");
+    rig.click("New instrument");
+    rig.click("Tom");
+    assert_eq!(rig.heard(), Vec::<usize>::new());
+    rig.click("Track 1 listen");
+    assert_eq!(rig.heard(), [0]);
+    Ok(())
+}
+
+#[test]
+fn a_silent_track_cannot_be_listened_to() -> TestResult {
+    let silent = "This track is silent: it is muted, or another one plays solo";
+    for button in ["Track 1 mute", "Track 2 solo"] {
+        let mut rig = Rig::new(shared_shaker()?);
+        rig.open_panel(1);
+        rig.click("Track 1 listen");
+        assert_eq!(rig.heard(), [0]);
+        rig.click(button);
+        let listen = rig.harness.get_by_label("Track 1 listen");
+        assert!(listen.accesskit_node().is_disabled(), "{button}");
+        listen.hover();
+        // The help waits a moment before it shows.
+        rig.harness.run_steps(8);
+        rig.harness.get_by_label(silent);
+        rig.click("Track 1 listen");
+        assert_eq!(rig.heard(), Vec::<usize>::new(), "{button}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_stroke_waits_for_room_in_the_queue_and_comes_after_the_sounds() -> TestResult {
+    let mut rig = Rig::new(shared_shaker()?);
+    rig.open_panel(1);
+    for label in ["Track 1 listen", "Track 1 sound Dry 2"] {
+        rig.output.borrow_mut().queue = Queue::Full(3);
+        rig.click(label);
+        rig.harness.run_steps(8);
+        let sent = calls(&rig.output);
+        let last = sent.last().ok_or("nothing sent")?;
+        assert_eq!(*last, Call::Strike(0, Step::Accent), "{label}");
+        assert_eq!(rig.heard(), [0], "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_stroke_that_cannot_be_sent_is_given_up() {
+    // The device is lost, the audio fails, or the track is gone.
+    let breaks: [fn(&mut Rig); 3] = [
+        |rig| rig.output.borrow_mut().failed = true,
+        |rig| rig.output.borrow_mut().queue = Queue::Broken,
+        |rig| rig.harness.state_mut().model.remove_row(0),
+    ];
+    for break_it in breaks {
+        let mut rig = Rig::new(four_tracks());
+        rig.harness.state_mut().hear_if_stopped(0);
+        rig.harness
+            .state_mut()
+            .model
+            .set_sound(0, syzygy::model::SoundChoice::Builtin(1));
+        break_it(&mut rig);
+        rig.harness.step();
+        assert!(rig.harness.state().hear_next.is_none());
+        rig.output.borrow_mut().queue = Queue::Open;
+        rig.harness.run_steps(3);
+        assert_eq!(rig.heard(), Vec::<usize>::new());
+    }
+}

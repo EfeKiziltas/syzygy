@@ -89,7 +89,10 @@ impl DrumApp {
         let made = self.model.rows.get(row);
         if made.is_none_or(|row| row.instrument.made().is_none()) {
             self.model.set_sound(row, SoundChoice::Custom(path));
-        } else if !self.model.add_sound_file(row, &path) {
+            self.hear_if_stopped(row);
+        } else if self.model.add_sound_file(row, &path) {
+            self.hear_if_stopped(row);
+        } else {
             self.tell(Notice::warning(format!(
                 "Did not load {}: {}",
                 display_name(&path),

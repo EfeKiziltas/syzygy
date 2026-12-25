@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
-use syzygy_engine::Tempo;
+use syzygy_engine::{Step, Tempo};
 use thiserror::Error;
 
 use crate::arrangement::Arrangement;
@@ -94,6 +94,7 @@ enum Command {
     SetTrackStrip(usize, StripSettings),
     SetMaster(StripSettings),
     SetArrangement(Arrangement),
+    Strike(usize, Step),
 }
 
 /// Values the audio thread publishes for the UI to read without locking.
@@ -251,6 +252,7 @@ impl Callback {
                 self.mixer.sequencer_mut().set_track_strip(track, settings);
             }
             Command::SetMaster(settings) => self.mixer.set_master(settings),
+            Command::Strike(track, step) => self.mixer.sequencer_mut().strike(track, step),
             Command::SetArrangement(arrangement) => {
                 return Some(self.mixer.sequencer_mut().set_arrangement(arrangement));
             }
@@ -315,6 +317,16 @@ impl Player {
     /// a Stop is already waiting in that place.
     pub fn stop(&mut self) -> Result<(), AudioError> {
         self.send(Command::Stop)
+    }
+
+    /// Plays the sound of one track once, now, playing or stopped, through its
+    /// strip (see [`Sequencer::strike`](crate::Sequencer::strike)).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    pub fn strike(&mut self, track: usize, step: Step) -> Result<(), AudioError> {
+        self.send(Command::Strike(track, step))
     }
 
     /// Changes the tempo without losing the musical position.
@@ -567,6 +579,17 @@ mod tests {
     }
 
     #[test]
+    fn a_strike_is_heard_without_playing() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(arrangement()?)?;
+        player.strike(0, Step::Accent)?;
+        let out = render(&mut callback, 128);
+        assert!(out.iter().any(|sample| *sample > 0.0));
+        assert!(!published_playing(&callback));
+        Ok(())
+    }
+
+    #[test]
     fn commands_apply_in_order() -> TestResult {
         let (mut callback, mut player) = wired()?;
         player.set_arrangement(arrangement()?)?;
@@ -626,6 +649,10 @@ mod tests {
         ));
         assert!(matches!(
             player.set_track_strip(0, StripSettings::NEUTRAL),
+            Err(AudioError::QueueFull)
+        ));
+        assert!(matches!(
+            player.strike(0, Step::Accent),
             Err(AudioError::QueueFull)
         ));
         assert!(matches!(

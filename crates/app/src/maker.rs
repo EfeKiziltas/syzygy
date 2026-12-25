@@ -13,7 +13,7 @@ use eframe::egui::{
     self, Align, Button, ComboBox, Id, Layout, RichText, Role, Sense, Slider, Stroke, TextEdit,
     WidgetInfo, emath::round_to_decimals, text_edit::TextEditState,
 };
-use syzygy_audio::{Design, Knob, Unit};
+use syzygy_audio::{Design, Knob, Start, Unit};
 use syzygy_engine::PercussionKey;
 
 use crate::files::display_name;
@@ -201,7 +201,6 @@ pub fn instrument_maker(
         };
         name_field(ui, field, &mut draft.name, &mut draft.made.name, &others);
         tint_picker(ui, scope, &mut draft.made.tint);
-        key_picker(ui, id, scope, &mut draft.made.key);
     });
     name_problem(ui, &draft.name, &draft.made.name, &others);
     let chosen = chosen.map(|place| place.min(draft.made.sounds.last()));
@@ -224,6 +223,8 @@ pub fn instrument_maker(
         let note = "This track plays a WAV file of its own. Choose a sound to hear the instrument.";
         ui.label(RichText::new(note).weak());
     }
+    // Last, as it is the only one that is not heard here.
+    ui.horizontal_wrapped(|ui| key_picker(ui, id, scope, &mut draft.made.key));
     let busy = keys_are_busy(ui, turned, &mut draft.keyed);
     // What else was asked for does not wait for the keys to rest.
     let held = sound.is_none() && (dragged || busy);
@@ -277,6 +278,7 @@ fn sound_list(
     let full = format!("An instrument has at most {} sounds", SoundList::MAX);
     if ui
         .add_enabled(sounds.count() < SoundList::MAX, Button::new("Add a sound"))
+        .on_hover_text("Another way to play it, such as a rim click or an open hi-hat")
         .on_disabled_hover_text(full)
         .accessible_name(format!("{scope} add a sound"))
         .clicked()
@@ -326,8 +328,14 @@ fn sound_controls(
         let only = draft.made.sounds.count() == 1;
         let sound = draft.made.sounds.get_mut(place);
         // With a file, nobody would hear what it did.
-        if sound.file.is_none() {
-            start_picker(ui, id, scope, &mut sound.design);
+        if sound.file.is_none()
+            && let Some(start) = start_picker(ui, id, scope, &sound.design)
+        {
+            sound.design = start.design();
+            // With more sounds, the note is that of the instrument, not of this one.
+            if only {
+                draft.made.key = start.key();
+            }
         }
         if !only
             && ui
@@ -531,25 +539,22 @@ fn key_picker(ui: &mut egui::Ui, id: Id, scope: &str, key: &mut PercussionKey) {
     *key = picked.inner.unwrap_or(*key);
 }
 
-/// The known instruments to start a sound again from. The knobs go to where they
-/// stand for that one; the names, the colour and the note stay. The list shows the
-/// one that the sound is like, until a knob is turned.
-fn start_picker(ui: &mut egui::Ui, id: Id, scope: &str, design: &mut Design) {
+/// The known instruments to start a sound again from, and which one was picked.
+/// The list shows the one that the sound is like, until a knob is turned.
+fn start_picker(ui: &mut egui::Ui, id: Id, scope: &str, design: &Design) -> Option<Start> {
     ui.label("Start from");
-    let like = Design::STARTS.iter().find(|(_, start)| start == design);
+    let like = Start::of(design);
     let list = ComboBox::from_id_salt(id.with("start"))
-        .selected_text(like.map_or("Choose…", |(name, _)| *name))
+        .selected_text(like.map_or("Choose…", Start::name))
         .width(98.0);
     let picked = drop_down(ui, list, &format!("{scope} start from"), |ui| {
-        let mut picked = None;
-        for (name, start) in Design::STARTS {
-            if ui.selectable_label(*design == start, name).clicked() {
-                picked = Some(start);
-            }
-        }
-        picked
+        let chosen = |start: &Start| {
+            ui.selectable_label(like == Some(*start), start.name())
+                .clicked()
+        };
+        Start::ALL.into_iter().filter(chosen).last()
     });
-    *design = picked.inner.unwrap_or(*design);
+    picked.inner
 }
 
 /// One knob as a slider, with its label in front. Returns whether it is being dragged.
@@ -664,9 +669,9 @@ mod tests {
     #[test]
     fn showing_an_instrument_does_not_change_it() -> TestResult {
         let mut made = shaker()?;
-        for (_, start) in Design::STARTS {
+        for start in Start::ALL {
             let design = &mut made.sounds.get_mut(0).design;
-            *design = start;
+            *design = start.design();
             // Finer than a slider shows.
             for knob in design.knobs() {
                 *knob.value = knob.range.start() + (knob.range.end() - knob.range.start()) / 3.0;
@@ -862,10 +867,22 @@ mod tests {
         harness.run();
         let made = &harness.state().made;
         assert_eq!(made.sounds.get(0).design, Design::Drum(Drum::TOM));
-        assert_eq!((made.name.as_str(), made.key.number()), ("Shaker", 36));
+        // With its only sound, the note is the one of what it starts from.
+        assert_eq!((made.name.as_str(), made.key.number()), ("Shaker", 45));
         // Its knobs are those of a drum now.
         assert!(harness.query_by_label("Lab snare wires").is_some());
         assert!(harness.query_by_label("Lab wash").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn with_more_sounds_the_note_stays_when_one_starts_again() -> TestResult {
+        let mut harness = bench(two_sounds()?);
+        let key = shaker()?.key;
+        click(&mut harness, "Lab start from");
+        click(&mut harness, "Kick");
+        assert_eq!(design(&harness), Start::Kick.design());
+        assert_eq!(harness.state().made.key, key);
         Ok(())
     }
 
@@ -877,7 +894,7 @@ mod tests {
             list.accesskit_node().value()
         };
         assert_eq!(shown(&harness).as_deref(), Some("Choose…"));
-        for (name, _) in Design::STARTS {
+        for name in Start::ALL.map(Start::name) {
             click(&mut harness, "Lab start from");
             harness
                 .get_by(|node| node.role() == Role::Button && node.label().as_deref() == Some(name))

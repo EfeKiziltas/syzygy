@@ -76,7 +76,7 @@ comes closest is a good start:
 // A dry jazz kick.
 recipe(
     "Jazz",
-    // What "Make an instrument…" starts from for this sound.
+    // What "Make my own…" starts from for this sound.
     Design::Drum(Drum { pitch_hz: 62.0, seconds: 0.33, ..Drum::KICK }),
     Recipe {
         seconds: 0.4,
@@ -113,8 +113,8 @@ all of it is in one folder, `crates/audio/src/synth/design/`:
    is the shortest one to copy. The `knobs` list is the only place that says
    what a knob is called, what it does and how far it goes: the sliders and the
    saved files go by it.
-2. In `design.rs`, a variant of `Design`, a line in `factory` and `factory_mut`,
-   and at least one instrument in `STARTS` that uses it.
+2. In `design.rs`, a variant of `Design` and a line in `factory` and `factory_mut`,
+   and in `start.rs` at least one `Start` that uses it.
 3. The name of the struct in the `pub use` lines of `design.rs` and, one folder
    up, of `synth.rs`, so that the sounds of the kit can use it too.
 

@@ -65,8 +65,6 @@ impl Choices<'_> {
 enum InstrumentPick {
     /// One of the listed instruments was chosen.
     Choose(TrackInstrument),
-    /// The one that the track has is to be changed.
-    Change,
     /// The track is to get one of its own.
     Make,
 }
@@ -88,7 +86,6 @@ pub(super) fn instrument_picker(
     let picked = drop_down(ui, list, &name, |ui| instrument_entries(ui, row, choices));
     match picked.inner {
         Some(InstrumentPick::Choose(chosen)) => row.set_instrument(chosen),
-        Some(InstrumentPick::Change) => Section::Instrument.reveal(ui.ctx(), row.id),
         Some(InstrumentPick::Make) => {
             Section::Instrument.reveal(ui.ctx(), row.id);
             return true;
@@ -113,14 +110,11 @@ fn instrument_entries(
     }
     // Above the lists that grow, so that they are always in sight.
     ui.separator();
-    if let Some(made) = row.instrument.made()
-        && ui
-            .selectable_label(false, format!("Change {}…", made.name))
-            .clicked()
-    {
-        picked = Some(InstrumentPick::Change);
-    }
-    if ui.selectable_label(false, "Make an instrument…").clicked() {
+    let own = row.instrument.made().map_or_else(
+        || format!("Make my own {}…", row.instrument.name()),
+        |made| format!("Make a copy of {}…", made.name),
+    );
+    if ui.selectable_label(false, own).clicked() {
         picked = Some(InstrumentPick::Make);
     }
     for (title, list) in choices.lists() {

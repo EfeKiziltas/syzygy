@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use syzygy::instrument::{OwnSound, Voice};
 use syzygy::model::{Model, Position, StripChoice};
 use syzygy_audio::{Arrangement, AudioError, StripSettings, TrackId};
-use syzygy_engine::{Pattern, Tempo};
+use syzygy_engine::{Pattern, Step, Tempo};
 
 use crate::host::{AudioOutput, Host};
 
@@ -381,6 +381,19 @@ impl AudioLink {
         self.sent = Sent::default();
     }
 
+    /// Has the track at `track` heard once, with a stroke of `step`. Returns
+    /// whether the audio thread's queue refused it, so it is worth another try.
+    /// Without an output that works there is nothing to try.
+    pub fn strike(&mut self, track: usize, step: Step) -> bool {
+        let Some(output) = self.output.as_mut().filter(|output| !output.has_failed()) else {
+            return false;
+        };
+        let result = output.strike(track, step);
+        let refused = matches!(result, Err(AudioError::QueueFull));
+        self.report(result);
+        refused
+    }
+
     /// Keeps `command` to be sent at `next_try`, in place of one that was waiting.
     pub fn hold(&mut self, command: Command, next_try: Instant) {
         self.transport = Some(Transport { command, next_try });
@@ -491,6 +504,7 @@ mod tests {
                 Call::Arrangement(_) => "arrangement",
                 Call::Master(_) => "master",
                 Call::TrackStrip(..) => "strip",
+                Call::Strike(..) => "strike",
             })
             .collect()
     }
@@ -507,6 +521,18 @@ mod tests {
         assert!(!link.pending(&wanted));
         assert_eq!(link.arrangement_needed(&wanted), None);
         assert!(!send(&mut link, &wanted));
+        assert_eq!(heard(&output), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_strike_is_worth_another_try_only_when_the_queue_is_full() {
+        let (mut link, output, _host) = linked();
+        assert!(!link.strike(1, Step::Accent));
+        assert_eq!(heard(&output), ["strike"]);
+        output.borrow_mut().queue = Queue::Full(1);
+        assert!(link.strike(1, Step::Accent));
+        output.borrow_mut().failed = true;
+        assert!(!link.strike(1, Step::Accent));
         assert_eq!(heard(&output), Vec::<&str>::new());
     }
 

@@ -9,11 +9,13 @@ mod bell;
 mod cymbal;
 mod drum;
 mod knob;
+mod start;
 
 pub use bell::Bell;
 pub use cymbal::Cymbal;
 pub use drum::Drum;
 pub use knob::{Knob, Unit};
+pub use start::Start;
 
 use crate::sound::SoundSet;
 
@@ -83,18 +85,6 @@ pub enum DesignError {
 }
 
 impl Design {
-    /// One of each instrument that the factories know well, to start from. Every
-    /// kind has at least one.
-    pub const STARTS: [(&'static str, Self); 7] = [
-        ("Kick", Self::Drum(Drum::KICK)),
-        ("Snare", Self::Drum(Drum::SNARE)),
-        ("Tom", Self::Drum(Drum::TOM)),
-        ("Hi-hat", Self::Cymbal(Cymbal::HI_HAT)),
-        ("Ride", Self::Cymbal(Cymbal::RIDE)),
-        ("Ride bell", Self::Bell(Bell::RIDE_BELL)),
-        ("Cowbell", Self::Bell(Bell::COWBELL)),
-    ];
-
     /// The design of this [`kind`](Self::kind) with its knobs at `values`, by
     /// their [`id`](Knob::id). A knob that is left out stands at its lowest.
     ///
@@ -106,9 +96,10 @@ impl Design {
         kind: &str,
         values: impl IntoIterator<Item = (&'a str, f64)>,
     ) -> Result<Self, DesignError> {
-        let (_, mut design) = Self::STARTS
+        let mut design = Start::ALL
             .into_iter()
-            .find(|(_, start)| start.kind() == kind)
+            .map(Start::design)
+            .find(|design| design.kind() == kind)
             .ok_or_else(|| DesignError::UnknownKind(kind.to_owned()))?;
         let kind = design.kind();
         let mut knobs = design.knobs();
@@ -254,7 +245,7 @@ mod tests {
 
     #[test]
     fn every_start_is_a_good_drum_kit_sound() {
-        for (_, start) in Design::STARTS {
+        for start in Start::ALL.map(Start::design) {
             assert_unbroken(start);
             let sounds = start.sounds(48_000);
             // A harder hit is brighter, and not only louder.
@@ -290,7 +281,8 @@ mod tests {
 
     #[test]
     fn a_design_can_be_told_by_its_kind_and_its_knobs() {
-        for (name, mut design) in Design::STARTS {
+        for start in Start::ALL {
+            let (name, mut design) = (start.name(), start.design());
             let kind = design.kind();
             let values: Vec<_> = design
                 .knobs()
@@ -338,7 +330,8 @@ mod tests {
 
     #[test]
     fn knobs_have_ids_of_their_own_and_starts_stand_inside_the_ranges() {
-        for (name, mut start) in Design::STARTS {
+        for from in Start::ALL {
+            let (name, mut start) = (from.name(), from.design());
             let knobs = start.knobs();
             let ids: std::collections::HashSet<_> = knobs.iter().map(|knob| knob.id).collect();
             assert_eq!(ids.len(), knobs.len(), "{name}");

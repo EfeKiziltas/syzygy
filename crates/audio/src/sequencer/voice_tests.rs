@@ -10,7 +10,7 @@ use super::test_support::{
     render_in_buffers, sample_at, sound, track,
 };
 use super::voice::{Voice, add_fading_voice, start_voice};
-use super::{MAX_FADING, Sequencer};
+use super::{MAX_FADING, MAX_TRACKS, MAX_VOICES, Sequencer};
 use crate::arrangement::Arrangement;
 use crate::eq::EqSettings;
 use crate::sound::{Sound, SoundSet};
@@ -436,4 +436,74 @@ fn a_fading_voice_ends_with_its_sound() {
     let mut out = [0.0; 16];
     add_fading_voice(&mut fading, &[1.0; 4], &mut out, 8);
     assert!(!fading.active);
+}
+
+/// A stopped sequencer with one track per notation, each of which plays `samples`.
+fn loaded(notations: &[&str], samples: &[f32]) -> Result<Sequencer, TestCaseError> {
+    let tracks = notations
+        .iter()
+        .map(|notation| track(notation, StepDuration::QUARTER))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut sequencer = Sequencer::new(48_000, Tempo::new(120)?);
+    let _ = sequencer.set_arrangement(arrangement_of(pattern(tracks), samples)?);
+    Ok(sequencer)
+}
+
+#[test]
+fn a_struck_track_is_heard_once_while_stopped() -> TestResult {
+    let mut sequencer = loaded(&["X"], &[1.0])?;
+    sequencer.strike(0, Step::Accent);
+    let out = render(&mut sequencer, 30_000);
+    assert_eq!(out.first().copied(), Some(gain(Step::Accent)));
+    assert!(out.iter().skip(1).all(|sample| sample.abs() <= 0.0));
+    assert!(!sequencer.is_playing());
+    assert_eq!(sequencer.position_beats_f64().to_bits(), 0.0_f64.to_bits());
+    Ok(())
+}
+
+#[test]
+fn a_stroke_by_hand_leaves_the_playing_music_as_it_was() -> TestResult {
+    let beat = 24_000;
+    let mut plain = loaded(&["X", "."], &[1.0])?;
+    let mut struck = loaded(&["X", "."], &[1.0])?;
+    plain.play();
+    struck.play();
+    render(&mut plain, 100);
+    render(&mut struck, 100);
+    struck.strike(1, Step::Stroke);
+    let expected = render(&mut plain, beat);
+    let heard = render(&mut struck, beat);
+    assert_eq!(heard.first().copied(), Some(gain(Step::Stroke)));
+    assert_eq!(heard.get(1..), expected.get(1..));
+    assert_eq!(struck.position(), plain.position());
+    Ok(())
+}
+
+#[test]
+fn nothing_is_heard_of_a_rest_a_silenced_track_or_one_that_is_not_there() -> TestResult {
+    let mut sequencer = loaded(&["X", "X"], &[1.0])?;
+    sequencer.set_track_strip(1, StripSettings::new(0.0, EqSettings::FLAT));
+    sequencer.strike(0, Step::Rest);
+    sequencer.strike(1, Step::Accent);
+    sequencer.strike(2, Step::Accent);
+    sequencer.strike(MAX_TRACKS, Step::Accent);
+    let out = render(&mut sequencer, 100);
+    assert!(out.iter().all(|sample| sample.abs() <= 0.0));
+    Ok(())
+}
+
+#[test]
+fn a_stroke_by_hand_takes_a_voice_as_any_other_does() -> TestResult {
+    let long = vec![0.001; 10_000];
+    let mut sequencer = loaded(&["X"], &long)?;
+    for _ in 0..MAX_VOICES {
+        sequencer.strike(0, Step::Accent);
+    }
+    render(&mut sequencer, 10);
+    sequencer.strike(0, Step::Accent);
+    assert_eq!(
+        sequencer.fading.iter().filter(|voice| voice.active).count(),
+        1
+    );
+    Ok(())
 }

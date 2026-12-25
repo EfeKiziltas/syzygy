@@ -12,6 +12,7 @@ use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{
     AboutMetadata, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Result, Submenu,
 };
+use syzygy_audio::Start;
 
 use crate::menu::MenuAction;
 
@@ -87,6 +88,9 @@ pub fn install(ctx: &egui::Context) -> Result<Receiver<MenuAction>> {
             &item("Export Overview…", MenuAction::ExportOverview, None),
         ],
     )?;
+    let starts = Start::ALL.map(|start| item(start.name(), MenuAction::NewInstrument(start), None));
+    let starts = starts.each_ref().map(|start| start as &dyn IsMenuItem);
+    let new_instrument = submenu("New Instrument", &starts)?;
     // No Cut, Copy, Paste or Select All: those keys reach the
     // text fields through egui, and a menu item would take them first. Undo and
     // Redo are taken here too; the app hands them to a text field that has the
@@ -97,7 +101,7 @@ pub fn install(ctx: &egui::Context) -> Result<Receiver<MenuAction>> {
             &item("Undo", MenuAction::Undo, Some((command, Code::KeyZ))),
             &item("Redo", MenuAction::Redo, Some((command_shift, Code::KeyZ))),
             &separator(),
-            &item("New Instrument…", MenuAction::NewInstrument, None),
+            &new_instrument,
         ],
     )?;
     // No accelerator: Space is handled by the window, which leaves it to a text

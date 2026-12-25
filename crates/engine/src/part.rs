@@ -52,6 +52,9 @@ impl PercussionKey {
     /// The number of the highest key.
     pub const LAST: u8 = 81;
 
+    /// The key of a low tom, which is no instrument of the kit.
+    pub const LOW_TOM: Self = Self::of_the_kit(45);
+
     /// The key with this number, or `None` if there is no percussion sound on it.
     #[must_use]
     pub const fn new(number: u8) -> Option<Self> {

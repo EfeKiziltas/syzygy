@@ -284,6 +284,7 @@ mod tests {
     use super::*;
     use syzygy::instrument::SoundList;
     use syzygy::maker::SoundEdit;
+    use syzygy_audio::Start;
 
     fn made(name: &str, design: Design) -> Result<Arc<MadeInstrument>, Box<dyn Error>> {
         Ok(Arc::new(MadeInstrument {
@@ -305,15 +306,15 @@ mod tests {
         let path = folder.path().join("instruments.json");
         std::fs::copy(SHIPPED, &path)?;
         let before = list_from_json(&std::fs::read(&path)?)?;
-        let [first, second, ..] = Design::STARTS;
-        add_to_app(&path, made("Lab one", first.1)?)?;
-        add_to_app(&path, made("Lab two", first.1)?)?;
+        let [first, second, ..] = Start::ALL.map(Start::design);
+        add_to_app(&path, made("Lab one", first)?)?;
+        add_to_app(&path, made("Lab two", first)?)?;
         // The same name again is a new version of it.
-        add_to_app(&path, made("Lab one", second.1)?)?;
+        add_to_app(&path, made("Lab one", second)?)?;
         let after = list_from_json(&std::fs::read(&path)?)?;
         let (kept, new) = after.split_at(before.len());
         assert_eq!(kept, before);
-        assert_eq!(new, [made("Lab one", second.1)?, made("Lab two", first.1)?]);
+        assert_eq!(new, [made("Lab one", second)?, made("Lab two", first)?]);
         Ok(())
     }
 

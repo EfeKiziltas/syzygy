@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use clock::{Clock, Lane, replace_lane};
 use num_traits::ToPrimitive as _;
-use syzygy_engine::{Beats, Tempo};
+use syzygy_engine::{Beats, Step, Tempo};
 use tail::Tails;
 use voice::{Voice, add_fading_voice, add_voice, fade_out, sound_of, start_voice};
 
@@ -62,6 +62,22 @@ fn input_of<'a>(
     match buses.get_mut(track) {
         Some(bus) if !is_direct => bus.get_mut(..out.len()).unwrap_or_default(),
         _ => out,
+    }
+}
+
+/// Starts the voice of a stroke of `track`, and returns the sound that had to
+/// make room for it. A rest starts nothing, and neither does a silenced track,
+/// so it takes no voice from the sounds that can be heard.
+fn sound_stroke(
+    voices: &mut [Voice],
+    strip: &ChannelStrip,
+    track: usize,
+    step: Step,
+) -> Option<Voice> {
+    if step.is_sounding() && !strip.is_silent() {
+        start_voice(voices, track, step)
+    } else {
+        None
     }
 }
 
@@ -154,6 +170,23 @@ impl Sequencer {
     /// Stops scheduling new strokes. Sounds already playing ring out.
     pub fn stop(&mut self) {
         self.playing = false;
+    }
+
+    /// Starts the sound of `track` once, now, through its strip, whether playing
+    /// or not. The position and what is scheduled stay as they are.
+    ///
+    /// Nothing is heard of a rest, of a track that does not exist or of one
+    /// that is silenced.
+    pub fn strike(&mut self, track: usize, step: Step) {
+        let tracks = self.arrangement.pattern().tracks.len();
+        if let Some(strip) = self.strips.get(track)
+            && track < tracks
+        {
+            let stolen = sound_stroke(&mut self.voices, strip, track, step);
+            if let Some(stolen) = stolen {
+                fade_out(&mut self.fading, stolen, self.fade_frames);
+            }
+        }
     }
 
     /// Changes the tempo, keeping the current musical position.
@@ -439,20 +472,15 @@ impl Sequencer {
     /// counted since playback began, or was due before it.
     fn schedule(&mut self, now: u64) {
         let tracks = self.arrangement.pattern().tracks.iter();
-        for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
+        let slots = tracks.zip(&mut self.lanes).zip(&self.strips);
+        for (index, ((track, lane), strip)) in slots.enumerate() {
             let now_in_lane = now.saturating_sub(lane.base);
             while lane.next_frame.is_some_and(|frame| frame <= now_in_lane) {
                 let step = track.cell.step_at(lane.next_index);
-                // A silenced track starts nothing, so it takes no voice from
-                // the sounds that can be heard.
-                let silenced = self.strips.get(index).is_some_and(ChannelStrip::is_silent);
-                if step.is_sounding() && !silenced {
-                    let stolen = start_voice(&mut self.voices, index, step);
-                    if let Some(stolen) = stolen {
-                        fade_out(&mut self.fading, stolen, self.fade_frames);
-                        #[cfg(test)]
-                        self.steals.push(now);
-                    }
+                if let Some(stolen) = sound_stroke(&mut self.voices, strip, index, step) {
+                    fade_out(&mut self.fading, stolen, self.fade_frames);
+                    #[cfg(test)]
+                    self.steals.push(now);
                 }
                 lane.point_at(lane.next_index.checked_add(1));
             }

@@ -8,7 +8,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use syzygy_audio::{Arrangement, EqSettings, SoundSet, StripSettings, TrackId, builtin_sound};
-use syzygy_engine::{Instrument, Tempo, Track};
+use syzygy_engine::{Instrument, Step, Tempo, Track};
 
 use super::DrumApp;
 use super::closing::Offer;
@@ -47,8 +47,11 @@ fn choosing_a_builtin_sound_changes_the_model_and_sends_it() -> Result<(), Box<d
     let ride = harness.state().model.rows.first().ok_or("no ride row")?;
     assert_eq!(ride.sound, SoundChoice::Builtin(1));
     assert!(
-        matches!(calls(&output).as_slice(), [Call::Arrangement(_)]),
-        "the new sound is sent"
+        matches!(
+            calls(&output).as_slice(),
+            [Call::Arrangement(_), Call::Strike(0, Step::Accent)]
+        ),
+        "the new sound is sent, and heard once"
     );
     Ok(())
 }

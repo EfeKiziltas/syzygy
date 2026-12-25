@@ -59,10 +59,8 @@ fn with_maker(
     let (menu, events) = mpsc::channel();
     let app = with_model(host.clone(), model).with_menu_events(events);
     let mut harness = shown(app);
-    for label in ["Track 1 instrument", "Change Shaker…"] {
-        harness.get_by_label(label).click();
-        steps(&mut harness, 30);
-    }
+    harness.get_by_label("Track 1 edit the instrument").click();
+    steps(&mut harness, 30);
     Ok((harness, menu, host))
 }
 
@@ -241,7 +239,7 @@ fn an_instrument_is_kept_as_it_was_just_changed() -> TestResult {
     let (mut harness, _menu, _host) = with_maker(Some(folder.path()))?;
     let before = nudge(&mut harness)?;
     harness
-        .get_by_label("Track 1 add to my instruments")
+        .get_by_label("Track 1 save to my instruments")
         .click();
     steps(&mut harness, 60);
     let app = harness.state();
@@ -483,7 +481,7 @@ fn what_a_screen_reader_presses_does_not_wait_for_the_keys() -> TestResult {
     let folder = tempfile::tempdir()?;
     for button in [
         "Track 1 done with the instrument",
-        "Track 1 add to my instruments",
+        "Track 1 save to my instruments",
         "Track 1 add a sound",
         "Track 1 colour forest",
         "Remove track 2",
@@ -657,7 +655,7 @@ fn two_knobs_of_one_sound_turned_on_two_tracks_both_count() -> TestResult {
 fn a_click_on_a_button_for_my_instruments_never_does_what_another_would() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (mut harness, _menu, _host) = with_maker(Some(folder.path()))?;
-    let label = "Track 1 add to my instruments";
+    let label = "Track 1 save to my instruments";
     harness.get_by_label(label).click();
     steps(&mut harness, 60);
     let kept = harness.state().shelf.own().to_vec();
@@ -708,7 +706,7 @@ fn an_undo_in_a_name_field_does_not_bring_back_the_name_of_something_else() -> T
 
     rename(&mut harness, "Track 1 instrument name", "Egg");
     click(&mut harness, "Track 1 instrument");
-    click(&mut harness, "Make an instrument…");
+    click(&mut harness, "Make a copy of Egg…");
     assert_eq!(row(&harness, 0)?.instrument.name(), "Egg 2");
     undo_in(&mut harness, "Track 1 instrument name");
     assert_eq!(row(&harness, 0)?.instrument.name(), "Egg 2");
@@ -727,7 +725,8 @@ fn a_request_for_a_track_that_is_gone_does_nothing() -> TestResult {
     let before = harness.state().model.clone();
     let name = syzygy::instrument::Name::new("Egg")?;
     for request in [Request::Keep(9), Request::KeepAs(9, name)] {
-        harness.state_mut().answer_request(request);
+        let ctx = harness.ctx.clone();
+        harness.state_mut().answer_request(request, &ctx);
     }
     assert_eq!(harness.state().model, before);
     assert_eq!(harness.state().shelf.own(), []);

@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use syzygy_audio::{Arrangement, AudioError, StripSettings};
-use syzygy_engine::Tempo;
+use syzygy_engine::{Step, Tempo};
 
 use crate::host::{AudioOutput, FileRequest, Host, Suggestion};
 
@@ -22,6 +22,7 @@ pub enum Call {
     Arrangement(Arrangement),
     Master(StripSettings),
     TrackStrip(usize, StripSettings),
+    Strike(usize, Step),
 }
 
 impl Call {
@@ -136,6 +137,9 @@ impl AudioOutput for FakeOutput {
     }
     fn set_track_strip(&mut self, track: usize, settings: StripSettings) -> Result<(), AudioError> {
         self.accept(Call::TrackStrip(track, settings))
+    }
+    fn strike(&mut self, track: usize, step: Step) -> Result<(), AudioError> {
+        self.accept(Call::Strike(track, step))
     }
     fn position_beats(&self) -> f64 {
         self.0.borrow().position

@@ -26,7 +26,7 @@ use syzygy::history::{Field, Gesture, History};
 use syzygy::instrument::MadeInstrument;
 use syzygy::instrument::shelf::{self, Shelf};
 use syzygy::model::{
-    Model, OverviewCache, latency_text, realignment_after_play_text, realignment_text,
+    Model, OverviewCache, RowId, latency_text, realignment_after_play_text, realignment_text,
 };
 use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::seen::SeenPlaces;
@@ -65,6 +65,9 @@ pub struct DrumApp {
     shelf: Shelf,
     /// Whether the sounds last built for playback are the ones asked for.
     sounds: Sounds,
+    /// The track that is to be heard once, when the audio thread has the
+    /// arrangement that the model asks for.
+    hear_next: Option<RowId>,
     /// Whether the tracks with their own tempo still line up as from beat 0.
     alignment: Alignment,
     /// What the user is being told.
@@ -137,6 +140,7 @@ impl DrumApp {
             library: SoundLibrary::new(),
             shelf,
             sounds: Sounds::AsChosen,
+            hear_next: None,
             alignment: Alignment::FromStart,
             notices: Notices::default(),
             settle_until: None,
@@ -243,7 +247,7 @@ impl DrumApp {
                 can_redo: self.history.can_redo(),
             },
         );
-        let request = ui::track_list(
+        let tracks = ui::track_list(
             ui,
             &mut self.model,
             &self.shelf,
@@ -269,8 +273,9 @@ impl DrumApp {
         for action in others {
             self.perform(action, &ctx, now);
         }
-        if let Some(request) = request {
-            self.answer_request(request);
+        self.hear_next = tracks.hear.or(self.hear_next);
+        if let Some(request) = tracks.request {
+            self.answer_request(request, &ctx);
         }
         self.handle_close_request(&ctx);
         self.show_questions(&ctx);
@@ -292,7 +297,8 @@ impl DrumApp {
         for action in plays {
             self.perform(action, &ctx, now);
         }
-        self.send_changes();
+        let refused = self.send_changes();
+        self.send_stroke(refused, &ctx);
         // Only now, with everything this frame changed: a close that waited
         // for an export must not miss an edit made in the frame it ended.
         self.close_if_waiting(&ctx);
@@ -396,7 +402,7 @@ impl DrumApp {
             }
             MenuAction::Undo => self.step_back(ctx, now, History::undo),
             MenuAction::Redo => self.step_back(ctx, now, History::redo),
-            MenuAction::NewInstrument => self.new_instrument(ctx),
+            MenuAction::NewInstrument(start) => self.new_instrument(start, ctx),
             MenuAction::OpenWebsite => ctx.open_url(egui::OpenUrl::new_tab(WEBSITE)),
             MenuAction::Open => self.ask_first(Then::Open, ctx),
             MenuAction::Quit => self.ask_first(Then::Quit, ctx),
@@ -412,39 +418,39 @@ impl DrumApp {
         }
     }
 
-    /// Adds a track with an instrument of its own, ready to be changed.
-    fn new_instrument(&mut self, ctx: &egui::Context) {
-        let Some(row) = self.model.add_row() else {
+    /// Adds a track with a new instrument made from `start`, ready to be changed.
+    fn new_instrument(&mut self, start: syzygy_audio::Start, ctx: &egui::Context) {
+        let Some(place) = self.model.add_made(start, &|name| self.shelf.has(name)) else {
             self.tell(Notice::warning(
-                "There is no room for another track; make an instrument in the list of one that is there",
+                "There is no room for another track; use \"Make my own…\" in the instrument list of one that is there",
             ));
             return;
         };
-        self.model
-            .make_instrument(row, &|name| self.shelf.has(name));
         // It is there: it was just added. (Not an `if let`: its else would be a
         // line that no test can reach.)
-        let added = self.model.rows.get(row).into_iter();
+        let added = self.model.rows.get(place).into_iter();
         added.for_each(|row| Section::Instrument.reveal(ctx, row.id));
+        self.hear_if_stopped(place);
         ctx.request_repaint();
     }
 
     /// Does what the user asked for in the track list and that the list cannot do.
-    fn answer_request(&mut self, request: Request) {
+    fn answer_request(&mut self, request: Request, ctx: &egui::Context) {
         let (result, done) = match request {
             Request::LoadSound(row) => return self.run_sound_dialog(row),
+            Request::NewInstrument(start) => return self.new_instrument(start, ctx),
             Request::Keep(row) => {
                 let Some(made) = self.model.made_of(row) else {
                     return;
                 };
-                let done = format!("{} is in my instruments", made.name);
+                let done = format!("{} is saved in my instruments", made.name);
                 (self.shelf.keep(made), done)
             }
             Request::KeepAs(row, name) => {
                 let Some(before) = self.model.made_of(row) else {
                     return;
                 };
-                let done = format!("{name} is in my instruments");
+                let done = format!("{name} is saved in my instruments");
                 let made = Arc::new(MadeInstrument {
                     name,
                     ..(*before).clone()
@@ -680,6 +686,9 @@ mod export_tests;
 
 #[cfg(test)]
 mod hardware_tests;
+
+#[cfg(test)]
+mod hearing_tests;
 
 #[cfg(test)]
 mod input_tests;

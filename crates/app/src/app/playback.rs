@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+use eframe::egui;
 use syzygy_audio::{Arrangement, ArrangementError, Sound, SoundSet};
+use syzygy_engine::Step;
 
 use super::redraw::FRAME_INTERVAL;
 use super::{Alignment, DrumApp};
@@ -269,6 +271,39 @@ impl DrumApp {
             }
         }
         refused
+    }
+}
+
+impl DrumApp {
+    /// Has the track at `row` heard once, unless the groove plays: then it is
+    /// heard anyway.
+    pub(super) fn hear_if_stopped(&mut self, row: usize) {
+        if self.audio.playing() != Some(true) {
+            self.hear_next = self.model.rows.get(row).map(|row| row.id);
+        }
+    }
+
+    /// Sends the stroke of the track that is to be heard once, if the audio
+    /// thread has the arrangement that the model asks for. `refused` says that
+    /// its queue had no room for all of that just now.
+    ///
+    /// With a full queue it is kept for another frame. It is dropped when there
+    /// is no output or no such track any more, or the arrangement did not
+    /// arrive for another reason, so that it never waits for good.
+    pub(super) fn send_stroke(&mut self, refused: bool, ctx: &egui::Context) {
+        let Some(id) = self.hear_next.take() else {
+            return;
+        };
+        let Some(place) = self.model.rows.iter().position(|row| row.id == id) else {
+            return;
+        };
+        let full = refused
+            || (self.audio.has_arrangement(&Snapshot::of(&self.model))
+                && self.audio.strike(place, Step::Accent));
+        if full {
+            self.hear_next = Some(id);
+            ctx.request_repaint_after(RETRY_INTERVAL);
+        }
     }
 }
 

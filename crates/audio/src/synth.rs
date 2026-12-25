@@ -13,7 +13,7 @@ use syzygy_engine::{Instrument, Step};
 use crate::sound::{Sound, SoundSet};
 use bank::{Builtin, MadeOf};
 
-pub use design::{Bell, Cymbal, Design, DesignError, Drum, Knob, Unit};
+pub use design::{Bell, Cymbal, Design, DesignError, Drum, Knob, Start, Unit};
 
 /// The loudest sample of the loudest built-in sounds. Below 1.0 to leave room for
 /// strokes that land together; where they still add up past full scale, the
