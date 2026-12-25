@@ -4,7 +4,7 @@ use std::io::Write;
 
 use syzygy_engine::Step;
 
-use super::{MARGIN, Piece, Role, Shape, Sheet, look};
+use super::{MARGIN, Piece, Rect, Role, Shape, Sheet, look};
 use crate::error::ExportError;
 
 /// A colour in the SVG file.
@@ -129,28 +129,26 @@ fn write_shape<W: Write>(
         )
     };
     match &shape.role {
-        Role::Step { lane, kind, piece } => write_step(w, shape, style, *lane, *kind, *piece),
+        Role::Step { lane, kind, piece } => write_step(w, rect, style, *lane, *kind, *piece),
         Role::BeatLine => vertical(w, text, look::GRID_WIDTH, 0.18),
         Role::CycleEnd => vertical(w, text, look::CYCLE_END_WIDTH, 0.9),
-        Role::Meeting { .. } => writeln!(
-            w,
-            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="{}" fill="{}" fill-opacity="{}"/>"#,
-            number(rect.width),
-            number(rect.height),
-            number(look::BAND_RADIUS),
-            style.highlight.hex(),
-            number(look::BAND_STRENGTH)
-        ),
-        Role::MeetingRing { lane } => writeln!(
-            w,
-            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="{}" fill="none" stroke="{}" stroke-width="{}"{}/>"#,
-            number(rect.width),
-            number(rect.height),
-            number(look::RING_RADIUS),
-            style.highlight.hex(),
-            number(look::RING_WIDTH),
-            dimmed_attribute(style, *lane, "stroke-opacity"),
-        ),
+        Role::Meeting { .. } => {
+            let strength = number(look::BAND_STRENGTH);
+            let paint = format!(
+                r#"fill="{}" fill-opacity="{strength}""#,
+                style.highlight.hex()
+            );
+            write_rect(w, rect, look::BAND_RADIUS, &paint)
+        }
+        Role::MeetingRing { lane } => {
+            let paint = format!(
+                r#"fill="none" stroke="{}" stroke-width="{}"{}"#,
+                style.highlight.hex(),
+                number(look::RING_WIDTH),
+                dimmed_attribute(style, *lane, "stroke-opacity"),
+            );
+            write_rect(w, rect, look::RING_RADIUS, &paint)
+        }
         Role::LineRule => writeln!(
             w,
             r#"<line x1="{x}" y1="{y}" x2="{}" y2="{y}" stroke="{text}" stroke-width="{}" stroke-opacity="0.25"/>"#,
@@ -174,18 +172,30 @@ fn write_shape<W: Write>(
     }
 }
 
+/// Writes a rectangle whose corners have this `radius`. `paint` is the attributes
+/// that say how it is filled and outlined.
+fn write_rect<W: Write>(w: &mut W, rect: Rect, radius: f32, paint: &str) -> std::io::Result<()> {
+    writeln!(
+        w,
+        r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" {paint}/>"#,
+        number(rect.x),
+        number(rect.y),
+        number(rect.width),
+        number(rect.height),
+        number(radius),
+    )
+}
+
 /// Writes one piece of a step: a rounded box, a box that runs on to the next
 /// line (square at the right), or a tail (a plain thin bar).
 fn write_step<W: Write>(
     w: &mut W,
-    shape: &Shape,
+    rect: Rect,
     style: &SheetStyle,
     lane: usize,
     kind: Step,
     piece: Piece,
 ) -> std::io::Result<()> {
-    let rect = shape.rect;
-    let (x, y) = (number(rect.x), number(rect.y));
     let colour = style
         .lanes
         .get(lane % style.lanes.len().max(1))
@@ -198,31 +208,25 @@ fn write_step<W: Write>(
     };
     let heard = look::lane_strength(style.is_audible(lane));
     let opacity = number(look::step_opacity(kind) * tail * heard);
+    let paint = format!(r#"fill="{}" fill-opacity="{opacity}""#, colour.hex());
     if piece == Piece::First {
         // Rounded at the left, square where it runs on to the next line.
         let round = look::STEP_RADIUS.min(rect.width / 2.0);
+        let (x, y) = (number(rect.x), number(rect.y));
         let right = number(rect.right());
         let bottom = number(rect.bottom());
         writeln!(
             w,
-            r#"<path d="M{} {y} H{right} V{bottom} H{} A{r} {r} 0 0 1 {x} {} V{} A{r} {r} 0 0 1 {} {y} Z" fill="{}" fill-opacity="{opacity}"/>"#,
+            r#"<path d="M{} {y} H{right} V{bottom} H{} A{r} {r} 0 0 1 {x} {} V{} A{r} {r} 0 0 1 {} {y} Z" {paint}/>"#,
             number(rect.x + round),
             number(rect.x + round),
             number(rect.bottom() - round),
             number(rect.y + round),
             number(rect.x + round),
-            colour.hex(),
             r = number(round),
         )
     } else {
-        writeln!(
-            w,
-            r#"<rect x="{x}" y="{y}" width="{}" height="{}" rx="{}" fill="{}" fill-opacity="{opacity}"/>"#,
-            number(rect.width),
-            number(rect.height),
-            number(radius),
-            colour.hex(),
-        )
+        write_rect(w, rect, radius, &paint)
     }
 }
 
