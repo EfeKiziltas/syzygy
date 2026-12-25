@@ -174,10 +174,11 @@ to reach the lower tracks and the overview.
   sound the track had; if that was a WAV file, it plays the file. Give it a name
   and a colour, and move the sliders while it plays: you hear a change when you
   let go of the slider, or a moment after the last key press. "Start from"
-  goes to a kick, snare, tom, hi-hat, ride, ride bell or cowbell. "MIDI export
-  note" is what other music programs play for it when you export a MIDI file; it
-  does not change the sound here. A change reaches every track of the pattern that
-  plays the same instrument, and Undo takes it back.
+  goes to a kick, snare, tom, hi-hat, ride, ride bell or cowbell, and shows which
+  one until you move a slider. "MIDI export note" is what other music programs play
+  for it when you export a MIDI file; it does not change the sound here. A change
+  reaches every track of the pattern that plays the same instrument, and Undo takes
+  it back.
   - An instrument has up to 16 named sounds, such as "Deep" and "Punchy". "Add a
     sound" copies the chosen one, ready to be changed and renamed. Click a sound
     to change it, and to hear it while the groove plays: it is the sound of that

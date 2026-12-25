@@ -532,11 +532,13 @@ fn key_picker(ui: &mut egui::Ui, id: Id, scope: &str, key: &mut PercussionKey) {
 }
 
 /// The known instruments to start a sound again from. The knobs go to where they
-/// stand for that one; the names, the colour and the note stay.
+/// stand for that one; the names, the colour and the note stay. The list shows the
+/// one that the sound is like, until a knob is turned.
 fn start_picker(ui: &mut egui::Ui, id: Id, scope: &str, design: &mut Design) {
     ui.label("Start from");
+    let like = Design::STARTS.iter().find(|(_, start)| start == design);
     let list = ComboBox::from_id_salt(id.with("start"))
-        .selected_text("Choose…")
+        .selected_text(like.map_or("Choose…", |(name, _)| *name))
         .width(98.0);
     let picked = drop_down(ui, list, &format!("{scope} start from"), |ui| {
         let mut picked = None;
@@ -864,6 +866,29 @@ mod tests {
         // Its knobs are those of a drum now.
         assert!(harness.query_by_label("Lab snare wires").is_some());
         assert!(harness.query_by_label("Lab wash").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_start_is_shown_until_a_knob_is_turned() -> TestResult {
+        let mut harness = bench(shaker()?);
+        let shown = |harness: &Harness<'static, Bench>| {
+            let list = harness.get_by_label("Lab start from");
+            list.accesskit_node().value()
+        };
+        assert_eq!(shown(&harness).as_deref(), Some("Choose…"));
+        for (name, _) in Design::STARTS {
+            click(&mut harness, "Lab start from");
+            harness
+                .get_by(|node| node.role() == Role::Button && node.label().as_deref() == Some(name))
+                .click();
+            harness.run();
+            assert_eq!(shown(&harness).as_deref(), Some(name));
+        }
+        focus_slider(&mut harness, "Lab length");
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run_steps(60);
+        assert_eq!(shown(&harness).as_deref(), Some("Choose…"));
         Ok(())
     }
 
