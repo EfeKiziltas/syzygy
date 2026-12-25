@@ -287,12 +287,23 @@ fn play_while_the_tracks_play_counts_again_and_they_wait() -> TestResult {
     let mut sequencer = quarters("X")?;
     let _ = sequencer.set_metronome(Some(silent(CountIn::OneBar, 2)?));
     sequencer.play();
-    render(&mut sequencer, 3 * BEAT + BEAT / 2);
+    // The track is half a beat before its next stroke, which nobody hears.
+    render(&mut sequencer, 2 * BEAT + BEAT / 2);
     assert_eq!(sequencer.transport(), Transport::Playing);
     sequencer.play();
     assert_eq!(sequencer.transport(), Transport::CountingIn);
     let out = render(&mut sequencer, 4 * BEAT);
     assert_eq!(frames_of(&out), [2 * BEAT, 3 * BEAT]);
+    // Every Play goes by the metronome there is by then.
+    for (count_in, count) in [(CountIn::OneBar, 1), (CountIn::Off, 0)] {
+        let _ = sequencer.set_metronome(Some(silent(count_in, 1)?));
+        sequencer.play();
+        assert_eq!(sequencer.count, count);
+        assert_eq!(
+            frames_of(&render(&mut sequencer, 2 * BEAT)).len(),
+            2 - usize::try_from(count)?
+        );
+    }
     Ok(())
 }
 
@@ -339,6 +350,43 @@ fn without_a_metronome_there_is_nothing_to_wait_for() -> TestResult {
         (Transport::Playing, 0)
     );
     assert_eq!(frames_of(&render(&mut sequencer, BEAT + 1)), [0, BEAT]);
+    Ok(())
+}
+
+#[test]
+fn switching_it_off_starts_nothing_and_stops_nothing() -> TestResult {
+    let mut sequencer = quarters("X")?;
+    let _ = sequencer.set_metronome(Some(silent(CountIn::OneBar, 4)?));
+    let _ = sequencer.set_metronome(None);
+    assert_eq!(sequencer.transport(), Transport::Stopped);
+    assert_eq!(frames_of(&render(&mut sequencer, 2 * BEAT)), []);
+    let _ = sequencer.set_metronome(Some(silent(CountIn::Off, 4)?));
+    sequencer.play();
+    render(&mut sequencer, BEAT + BEAT / 2);
+    let _ = sequencer.set_metronome(None);
+    assert_eq!(sequencer.transport(), Transport::Playing);
+    assert_eq!(sequencer.position(), Beats::new(3, 2));
+    assert_eq!(frames_of(&render(&mut sequencer, BEAT)), [BEAT / 2]);
+    Ok(())
+}
+
+#[test]
+fn a_beat_that_is_over_and_was_not_rendered_yet_still_clicks() -> TestResult {
+    // At 113 beats a minute beat 1 is at 4247.8 frames, so its click falls on 4248.
+    let clicks = metronome(CountIn::Off, 4)?;
+    let expected = clicks_at(&clicks, &[(0, Step::Stroke)], 500);
+    let changes: [fn(&mut Sequencer); 2] = [
+        |sequencer| sequencer.set_tempo(Tempo::clamped(90)),
+        |sequencer| drop(sequencer.set_arrangement(Arrangement::default())),
+    ];
+    for change in changes {
+        let mut sequencer = sequencer(RATE, 113, quarter_pattern(".")?)?;
+        let _ = sequencer.set_metronome(Some(clicks.clone()));
+        sequencer.play();
+        render(&mut sequencer, 4_248);
+        change(&mut sequencer);
+        assert_eq!(render(&mut sequencer, 500), expected);
+    }
     Ok(())
 }
 

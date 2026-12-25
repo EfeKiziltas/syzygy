@@ -36,7 +36,8 @@ impl DrumApp {
     }
 
     /// Writes the settings of the app if they changed. While the mouse is down it
-    /// waits, so that dragging a slider writes them once.
+    /// waits, so that dragging a slider writes them once. A failure shows in the next
+    /// frame, which comes after every click and every key.
     pub(super) fn keep_settings(&mut self, ctx: &egui::Context) {
         if ctx.input(|input| input.pointer.any_down()) {
             return;
@@ -45,7 +46,6 @@ impl DrumApp {
             let now = self.host.now();
             let notice = Notice::error(format!("Cannot keep the settings: {problem}"));
             self.notices.post(Topic::Storage, notice, now);
-            ctx.request_repaint();
         }
     }
 

@@ -628,7 +628,6 @@ impl Sequencer {
             let end = self.tails.open_loose();
             let samples = metronome.samples(self.click.step);
             add_fading_voice(&mut self.click, samples, end, self.fade_frames);
-            self.click.active = false;
         }
     }
 

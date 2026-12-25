@@ -125,6 +125,30 @@ fn everything_that_can_be_set_reaches_the_output() -> TestResult {
 }
 
 #[test]
+fn a_typed_length_of_a_bar_counts_once_it_is_complete() {
+    let (mut harness, output, _host) = window();
+    click(&mut harness, "Metronome");
+    let beats = |harness: &Harness<'static, DrumApp>| {
+        harness.state().settings.metronome.beats_per_bar.get()
+    };
+    for (typed, counts) in [("12", 12), ("99", 16)] {
+        let before = beats(&harness);
+        harness.get_by_label("Metronome beats in a bar").click();
+        harness.run_steps(5);
+        output.borrow_mut().calls.clear();
+        for digit in typed.chars() {
+            harness.event(egui::Event::Text(digit.to_string()));
+            harness.run_steps(2);
+        }
+        assert_eq!(beats(&harness), before);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(5);
+        assert_eq!(beats(&harness), counts);
+        assert_eq!(calls(&output).len(), 1);
+    }
+}
+
+#[test]
 fn another_sound_is_heard_once_unless_it_is_heard_anyway() {
     let (mut harness, output, _host) = window();
     click(&mut harness, "Metronome");
@@ -203,14 +227,15 @@ fn a_count_in_shows_its_number_and_no_track_moves() {
     let (app, output, _host) = with_sound();
     let mut harness = tall(app);
     click(&mut harness, "Metronome");
+    set(&mut harness, "Metronome beats in a bar", 3.0);
     {
         let mut state = output.borrow_mut();
         state.transport = Transport::CountingIn;
-        state.start = -4.0;
+        state.start = -3.0;
         state.position = -1.5;
     }
     harness.step();
-    assert!(harness.query_by_label("Count-in 3").is_some());
+    assert!(harness.query_by_label("Count-in 2").is_some());
     assert!(harness.query_by_label("Stop").is_some());
     // Neither on a track nor on the overview.
     let ring = theme::playhead_ring(egui::Theme::Dark);
@@ -231,7 +256,7 @@ fn a_count_in_shows_its_number_and_no_track_moves() {
         state.latency = Some(Duration::from_millis(300));
     }
     harness.step();
-    assert!(harness.query_by_label("Count-in 4").is_some());
+    assert!(harness.query_by_label("Count-in 3").is_some());
     assert_eq!(playheads(&harness), (0, 0));
     output.borrow_mut().position = 1.6;
     harness.step();

@@ -590,6 +590,18 @@ mod tests {
     }
 
     #[test]
+    fn a_click_is_worth_another_try_only_when_the_queue_is_full() {
+        let (mut link, output, _host) = linked();
+        assert!(!link.click());
+        assert_eq!(heard(&output), ["click"]);
+        output.borrow_mut().queue = Queue::Full(1);
+        assert!(link.click());
+        output.borrow_mut().failed = true;
+        assert!(!link.click());
+        assert_eq!(heard(&output), Vec::<&str>::new());
+    }
+
+    #[test]
     fn sending_stops_at_a_refusal_and_goes_on_from_there() {
         let (mut link, output, _host) = linked();
         let mut model = four_tracks();

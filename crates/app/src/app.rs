@@ -214,10 +214,6 @@ impl DrumApp {
 
         let (top_bar, tracks) = self.draw(ui, &before, position.filter(|_| running));
         self.hear_metronome(settings_before);
-        if self.settings != settings_before {
-            // The bars in which the pattern lines up were drawn before that.
-            ctx.request_repaint();
-        }
         if let Some(topic) = top_bar.dismissed {
             self.notices.take(topic);
         }

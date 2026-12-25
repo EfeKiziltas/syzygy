@@ -820,6 +820,20 @@ mod tests {
     }
 
     #[test]
+    fn a_click_is_heard_without_playing_if_there_is_a_metronome() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.click()?;
+        let silence = render(&mut callback, 128);
+        assert!(silence.iter().all(|sample| *sample == 0.0));
+        player.set_metronome(Some(metronome(ClickSound::Click, 4)?))?;
+        player.click()?;
+        let out = render(&mut callback, 128);
+        assert!(out.iter().any(|sample| *sample > 0.0));
+        assert_eq!(player.transport(), Transport::Stopped);
+        Ok(())
+    }
+
+    #[test]
     fn commands_apply_in_order() -> TestResult {
         let (mut callback, mut player) = wired()?;
         player.set_arrangement(arrangement()?)?;
