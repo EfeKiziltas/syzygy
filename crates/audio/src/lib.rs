@@ -51,5 +51,5 @@ pub use sound::{Sound, SoundSet};
 pub use strip::{ChannelStrip, StripSettings};
 pub use synth::{
     Bell, Cymbal, Design, DesignError, Drum, Knob, Start, Unit, builtin_name, builtin_names,
-    builtin_sound, design_like, gain, last_builtin,
+    builtin_sound, design_like, last_builtin,
 };

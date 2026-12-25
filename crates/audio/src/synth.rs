@@ -8,7 +8,7 @@ mod strike;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use syzygy_engine::{Instrument, Step};
+use syzygy_engine::Instrument;
 
 use crate::sound::{Sound, SoundSet};
 use bank::{Builtin, MadeOf};
@@ -55,7 +55,7 @@ pub fn builtin_name(instrument: Instrument, variant: usize) -> &'static str {
 /// Each is modelled on how the real instrument makes its sound: a blow sets
 /// the tones of a drum head or a cymbal ringing, and a stick, a beater or snare
 /// wires add noise. A harder blow is brighter. The three strengths have the
-/// same peak level, so how loud a stroke is depends only on its [`gain`].
+/// same peak level, so how loud a stroke is, is up to what plays it.
 ///
 /// A sound is made the first time it is asked for, and always comes out the
 /// same. After that everyone is given the very same buffers. The first time
@@ -69,17 +69,6 @@ pub fn builtin_sound(instrument: Instrument, variant: usize, sample_rate: u32) -
     made.entry((instrument, variant, sample_rate))
         .or_insert_with(|| make(find(instrument, variant), sample_rate))
         .clone()
-}
-
-/// How loud a stroke of the given strength is, from 0.0 (silent) to 1.0.
-#[must_use]
-pub const fn gain(step: Step) -> f32 {
-    match step {
-        Step::Rest => 0.0,
-        Step::Ghost => 0.2,
-        Step::Stroke => 0.55,
-        Step::Accent => 1.0,
-    }
 }
 
 /// What to start from when making an instrument that sounds like this built-in
@@ -121,6 +110,8 @@ impl Noise {
 
 #[cfg(test)]
 mod tests {
+    use syzygy_engine::Step;
+
     use super::*;
 
     const STRENGTHS: [Step; 3] = [Step::Ghost, Step::Stroke, Step::Accent];
@@ -169,13 +160,6 @@ mod tests {
                     MadeOf::Recipe(_) => None,
                 })
         })
-    }
-
-    #[test]
-    fn gains_by_strength() {
-        assert_eq!(gain(Step::Rest).to_bits(), 0.0_f32.to_bits());
-        assert!(gain(Step::Ghost) < gain(Step::Stroke));
-        assert!(gain(Step::Stroke) < gain(Step::Accent));
     }
 
     #[test]

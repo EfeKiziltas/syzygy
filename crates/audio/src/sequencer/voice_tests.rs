@@ -9,13 +9,19 @@ use super::test_support::{
     TestResult, arrangement_of, constant_arrangement, pattern, playing, render, render_fresh,
     render_in_buffers, sample_at, sound, track,
 };
-use super::voice::{Voice, add_fading_voice, start_voice};
+use super::voice::{Voice, add_fading_voice, gain, start_voice};
 use super::{MAX_FADING, MAX_TRACKS, MAX_VOICES, Sequencer};
 use crate::arrangement::Arrangement;
 use crate::eq::EqSettings;
 use crate::sound::{Sound, SoundSet};
 use crate::strip::StripSettings;
-use crate::synth::gain;
+
+#[test]
+fn a_harder_stroke_is_played_louder_and_a_rest_not_at_all() {
+    assert_eq!(gain(Step::Rest).to_bits(), 0.0_f32.to_bits());
+    assert!(gain(Step::Ghost) < gain(Step::Stroke));
+    assert!(gain(Step::Stroke) < gain(Step::Accent));
+}
 
 #[test]
 fn a_new_arrangement_brings_its_strips_without_a_fade_in() -> TestResult {

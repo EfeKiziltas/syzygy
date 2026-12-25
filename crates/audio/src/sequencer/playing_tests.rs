@@ -10,12 +10,12 @@ use super::test_support::{
     TestResult, arrangement_of, assert_all_close, frames_of, impulse_arrangement, impulses,
     pattern, playing, rate, render, sequencer, sound, specs, track,
 };
+use super::voice::gain;
 use super::{MAX_TRACKS, Sequencer};
 use crate::arrangement::{Arrangement, TrackId};
 use crate::eq::EqSettings;
 use crate::sound::SoundSet;
 use crate::strip::StripSettings;
-use crate::synth::gain;
 
 /// The heights of impulses found by [`impulses`].
 fn heights(found: &[(usize, f32)]) -> Vec<f32> {

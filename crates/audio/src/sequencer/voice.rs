@@ -4,7 +4,6 @@ use syzygy_engine::Step;
 
 use super::MAX_TRACKS;
 use crate::arrangement::Arrangement;
-use crate::synth::gain;
 
 /// One sound currently playing.
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +38,16 @@ pub(super) fn sound_of<'a>(arrangement: &'a Arrangement, voice: &Voice) -> &'a [
     arrangement
         .sound(voice.track)
         .map_or(&[][..], |sounds| sounds.of(voice.step))
+}
+
+/// How loud a stroke of the given strength is played, from 0.0 (silent) to 1.0.
+pub(super) const fn gain(step: Step) -> f32 {
+    match step {
+        Step::Rest => 0.0,
+        Step::Ghost => 0.2,
+        Step::Stroke => 0.55,
+        Step::Accent => 1.0,
+    }
 }
 
 /// Adds the rest of `sound` that `voice` has not played to `target`, and moves the voice on.
