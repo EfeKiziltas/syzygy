@@ -13,7 +13,7 @@ use syzygy_engine::Step;
 
 use super::DrumApp;
 use super::test_support::{calls, silent_with_host, with_sound_for};
-use super::ui_tests::window;
+use super::ui_tests::{repaint_delay, window};
 use crate::audio_link::RETRY_INTERVAL;
 use crate::fake::{Call, Queue, SharedHost, SharedOutput, advance};
 use crate::fixtures::{four_tracks, row_mut, shaker};
@@ -205,7 +205,7 @@ fn with_play_in_the_same_moment_the_first_beat_is_struck_once() -> TestResult {
         let ctx = rig.harness.ctx.clone();
         let app = rig.harness.state_mut();
         app.model.set_sound(0, SoundChoice::Builtin(1));
-        app.hear_if_stopped(0);
+        app.hear_change(app.model.rows.first().map(|row| row.id));
         rig.output.borrow_mut().queue = queue;
         let app = rig.harness.state_mut();
         app.perform(MenuAction::TogglePlay, &ctx, Instant::now());
@@ -241,8 +241,10 @@ fn a_press_that_ends_the_typing_and_asks_to_listen_is_one_stroke() -> TestResult
             pressed,
             modifiers: egui::Modifiers::NONE,
         });
-        rig.harness.run();
+        // One frame: a button that is held for long is not clicked.
+        rig.harness.step();
     }
+    rig.harness.run();
     assert_ne!(rig.harness.state().model, before);
     assert_eq!(rig.heard(), [0]);
     Ok(())
@@ -257,7 +259,7 @@ fn a_change_that_is_undone_at_once_is_not_heard() -> TestResult {
     let changed = app.model.clone();
     app.history
         .observe(&changed, syzygy::history::Gesture::Idle, Instant::now());
-    app.hear_if_stopped(0);
+    app.hear_change(app.model.rows.first().map(|row| row.id));
     app.perform(MenuAction::Undo, &ctx, Instant::now());
     rig.harness.run();
     assert_eq!(rig.harness.state().model, shared_shaker()?);
@@ -324,6 +326,29 @@ fn a_stroke_waits_for_room_in_the_queue_and_comes_after_the_sounds() -> TestResu
 }
 
 #[test]
+fn a_stroke_that_waits_wakes_the_window() -> TestResult {
+    let mut rig = Rig::new(shared_shaker()?);
+    rig.open_panel(1);
+    rig.output.borrow_mut().queue = Queue::Full(usize::MAX);
+    rig.click("Track 1 listen");
+    let delay = repaint_delay(&rig.harness).ok_or("the window sleeps")?;
+    assert!(delay <= RETRY_INTERVAL, "{delay:?}");
+    Ok(())
+}
+
+#[test]
+fn a_loaded_file_is_heard_on_a_track_of_either_kind() -> TestResult {
+    for track in [0, 1] {
+        let mut rig = Rig::new(shared_shaker()?);
+        let app = rig.harness.state_mut();
+        app.set_custom_sound(track, "/nowhere/clap.wav".into());
+        rig.harness.run();
+        assert_eq!(rig.heard(), [track]);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_stroke_that_cannot_be_sent_is_given_up() {
     // The device is lost, the audio fails, or the track is gone.
     let breaks: [fn(&mut Rig); 3] = [
@@ -333,7 +358,8 @@ fn a_stroke_that_cannot_be_sent_is_given_up() {
     ];
     for break_it in breaks {
         let mut rig = Rig::new(four_tracks());
-        rig.harness.state_mut().hear_if_stopped(0);
+        let app = rig.harness.state_mut();
+        app.hear_change(app.model.rows.first().map(|row| row.id));
         rig.harness
             .state_mut()
             .model

@@ -339,6 +339,20 @@ fn two_instruments_do_not_become_one_while_a_name_is_typed() -> TestResult {
 }
 
 #[test]
+fn a_panel_that_is_opened_is_scrolled_to() -> TestResult {
+    let mut model = four_tracks();
+    row_mut(&mut model, 3)?.set_instrument(Arc::new(shaker()?));
+    let mut harness = window(quiet_for(model), 1000.0, egui::Theme::Dark);
+    harness.set_size(egui::vec2(1000.0, 736.0));
+    harness.run();
+    click(&mut harness, "Track 4 edit the instrument");
+    let done = harness.get_by_label("Track 4 done with the instrument");
+    let screen = harness.ctx.content_rect();
+    assert!(screen.contains_rect(done.rect()), "{}", done.rect());
+    Ok(())
+}
+
+#[test]
 fn a_new_instrument_is_scrolled_to() {
     let mut harness = window(quiet_for(four_tracks()), 1000.0, egui::Theme::Dark);
     harness.run();

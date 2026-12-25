@@ -1,5 +1,5 @@
-//! The panel that an instrument is made in: its name, its colour, its MIDI note,
-//! its sounds and the knobs of the chosen one.
+//! The panel that an instrument is made in: its name, its colour, its sounds, the
+//! knobs of the chosen one and its MIDI export note.
 //!
 //! The window shows it under a track and the sound lab shows it as its main
 //! part, so what one can do the other can too. It knows nothing of tracks or of
@@ -226,7 +226,7 @@ pub fn instrument_maker(
         let note = "This track plays a WAV file of its own. Choose a sound to hear the instrument.";
         ui.label(RichText::new(note).weak());
     }
-    // Last, as it is the only one that is not heard here.
+    // Last, as only other music programs go by it.
     ui.horizontal_wrapped(|ui| key_picker(ui, id, scope, &mut draft.made.key));
     let busy = keys_are_busy(ui, turned, &mut draft.keyed);
     // What else was asked for does not wait for the keys to rest.
@@ -909,13 +909,23 @@ mod tests {
             list.accesskit_node().value()
         };
         assert_eq!(shown(&harness).as_deref(), Some("Choose…"));
+        let marked = |harness: &Harness<'static, Bench>, name: &str| {
+            let entry = harness.get_by(|node| {
+                node.role() == Role::Button && node.label().as_deref() == Some(name)
+            });
+            entry.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        };
         for name in Start::ALL.map(Start::name) {
             click(&mut harness, "Lab start from");
+            assert!(!marked(&harness, name));
             harness
                 .get_by(|node| node.role() == Role::Button && node.label().as_deref() == Some(name))
                 .click();
             harness.run();
             assert_eq!(shown(&harness).as_deref(), Some(name));
+            click(&mut harness, "Lab start from");
+            assert!(marked(&harness, name));
+            click(&mut harness, "Lab start from");
         }
         focus_slider(&mut harness, "Lab length");
         harness.key_press(egui::Key::ArrowRight);

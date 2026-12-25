@@ -16,7 +16,7 @@ use exports::ExportResult;
 use playback::{OrderChange, Sounds};
 
 use crate::audio_link::{AudioLink, Command, Layout};
-use crate::document::{SavePoint, Start};
+use crate::document::{Opening, SavePoint};
 use crate::host::Host;
 use crate::menu::{MenuAction, WEBSITE};
 use crate::ui::{self, Request, Section, TopBarInfo};
@@ -32,6 +32,7 @@ use syzygy::seen::SeenPlaces;
 use syzygy::sound_library::SoundLibrary;
 use syzygy::theme;
 use syzygy::widgets::by_key;
+use syzygy_audio::Start;
 
 /// After Play or Stop is pressed, the window keeps looking for this long for the audio
 /// thread's answer, because it only picks the command up at its next buffer.
@@ -123,11 +124,11 @@ impl DrumApp {
         let session_warning = session.is_err().then_some(
             "Cannot resume. Move last-session.json aside to let Syzygy keep a new session.",
         );
-        let Start {
+        let Opening {
             model,
             save_point,
             warning: file_warning,
-        } = Start::from_session(session.unwrap_or_default());
+        } = Opening::from_session(session.unwrap_or_default());
         let audio = AudioLink::new(host.as_mut(), model.bpm);
         let recovery = recovery::prepare(own_file(recovery::FILE_NAME));
         let mut app = Self {
@@ -259,7 +260,8 @@ impl DrumApp {
             self.notices.take(topic);
         }
 
-        self.hear_next = tracks.listen.or(tracks.changed).or(self.hear_next);
+        self.hear_change(tracks.changed);
+        self.hear_next = tracks.listen.or(self.hear_next);
         if tracks.listen.is_some() && self.audio.playing().is_none() {
             // Nothing can be heard. The notice says why, unless it was dismissed.
             self.notices.remind(Topic::Output);
@@ -424,18 +426,18 @@ impl DrumApp {
     }
 
     /// Adds a track with a new instrument made from `start`, ready to be changed.
-    fn new_instrument(&mut self, start: syzygy_audio::Start, ctx: &egui::Context) {
+    fn new_instrument(&mut self, start: Start, ctx: &egui::Context) {
         let Some(place) = self.model.add_made(start, &|name| self.shelf.has(name)) else {
             self.tell(Notice::warning(
-                "There is no room for another track; use \"Make my own…\" in the instrument list of one that is there",
+                "There is no room for another track; make the instrument on one that is there, in its instrument list",
             ));
             return;
         };
-        // It is there: it was just added. (Not an `if let`: its else would be a
-        // line that no test can reach.)
-        let added = self.model.rows.get(place).into_iter();
-        added.for_each(|row| Section::Instrument.reveal(ctx, row.id));
-        self.hear_if_stopped(place);
+        let added = self.model.rows.get(place).map(|row| {
+            Section::Instrument.reveal(ctx, row.id);
+            row.id
+        });
+        self.hear_change(added);
         ctx.request_repaint();
     }
 

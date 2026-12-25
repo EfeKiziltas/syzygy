@@ -11,7 +11,7 @@ use syzygy_engine::Tempo;
 use super::handle::{
     Grip, drag_of, focus_handle, grab_of, grip_handle, is_held, paint_drop_line, scroll_towards,
 };
-use super::maker_section::maker_section;
+use super::maker_section::{closes_panel, maker_section};
 use super::overview::overview_panel;
 use super::pickers::{
     Choices, SoundPick, instrument_picker, length_buttons, own_tempo_controls, sound_picker,
@@ -108,7 +108,7 @@ struct RowOutput {
     listen: bool,
 }
 
-/// Which row is drawn.
+/// What a row is told about the whole list.
 #[derive(Clone, Copy)]
 struct RowPlace {
     /// Its place in the list, from the top.
@@ -137,7 +137,7 @@ pub struct TrackListOutput {
     pub request: Option<Request>,
     /// The track that the user asked to hear once.
     pub listen: Option<RowId>,
-    /// The track that the user changed the sound of while the groove is stopped.
+    /// The track that the user changed the sound of.
     pub changed: Option<RowId>,
 }
 
@@ -215,10 +215,7 @@ pub fn track_list(
                             focus_track(ui.ctx(), model, index);
                         }
                     }
-                    let changed = position
-                        .is_none()
-                        .then(|| first_changed(model, &touched))
-                        .flatten();
+                    let changed = first_changed(model, &touched);
                     let new = add_controls(ui, model);
                     request = new.map(Request::NewInstrument).or(request);
                     overview_panel(ui, overview, model, position.map(|position| position.beats));
@@ -316,11 +313,7 @@ fn row_ui(
     master_bpm: Tempo,
     playhead: Option<usize>,
 ) -> RowOutput {
-    let RowPlace {
-        index,
-        count,
-        audible,
-    } = place;
+    let RowPlace { index, audible, .. } = place;
     let mut listen = false;
     let mut toggle_panel = false;
     let mut edits = Vec::new();
@@ -347,7 +340,7 @@ fn row_ui(
                     .allocate_ui_with_layout(
                         egui::vec2(controls_width, 0.0),
                         Layout::left_to_right(Align::Center).with_main_wrap(true),
-                        |ui| row_controls(ui, theme, (index, count), row, choices, master_bpm),
+                        |ui| row_controls(ui, theme, place, row, choices, master_bpm),
                     )
                     .inner;
                 grip = controls.grip;
@@ -451,7 +444,7 @@ struct RowControls {
 fn row_controls(
     ui: &mut egui::Ui,
     theme: Theme,
-    (index, count): (usize, usize),
+    RowPlace { index, count, .. }: RowPlace,
     row: &mut TrackRow,
     choices: &Choices<'_>,
     master_bpm: Tempo,
@@ -490,12 +483,10 @@ fn panel_button(ui: &mut egui::Ui, index: usize, row: RowId) -> bool {
     let button = egui::Button::selectable(open, "Edit instrument")
         .frame_when_inactive(true)
         .wrap_mode(egui::TextWrapMode::Extend);
-    // Not while the mouse holds a knob, whose change would never arrive.
-    let held = ui.ctx().dragged_id().is_some();
-    ui.add(button)
-        .accessible_name(control_name(index, "edit the instrument"))
-        .clicked()
-        && !held
+    let button = ui
+        .add(button)
+        .accessible_name(control_name(index, "edit the instrument"));
+    closes_panel(&button)
 }
 
 /// The notation text field. Says the new text if it was edited.

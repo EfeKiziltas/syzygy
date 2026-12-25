@@ -80,6 +80,11 @@ impl Default for Model {
     }
 }
 
+/// What an instrument is called that somebody makes from the one called `name`.
+fn my(name: &str) -> String {
+    format!("My {name}")
+}
+
 impl Model {
     /// The pattern the engine and the audio player work with.
     ///
@@ -201,14 +206,14 @@ impl Model {
     /// [`make_instrument`](Self::make_instrument) is. Returns the place of the
     /// track, or `None` when there is no room.
     pub fn add_made(&mut self, start: Start, taken: &dyn Fn(&str) -> bool) -> Option<usize> {
-        let like = format!("My {}", start.name());
+        let place = self.add_row()?;
         let sound = MadeSound {
             name: Name::free("Main", |_| false),
             design: start.design(),
             file: None,
         };
+        let like = my(start.name());
         let made = self.newcomer(&like, start.key(), SoundList::from(sound), taken);
-        let place = self.add_row()?;
         // It is there: it was just added. (Not an `if let`: its else would be a
         // line that no test can reach.)
         let added = self.rows.get_mut(place).into_iter();
@@ -254,7 +259,7 @@ impl Model {
             return;
         };
         let like = match &current.instrument {
-            TrackInstrument::Kit(kit) => format!("My {}", kit.name()),
+            TrackInstrument::Kit(kit) => my(kit.name()),
             TrackInstrument::Made(made) => made.name.to_string(),
         };
         let (key, sounds, chosen) = match &current.instrument {

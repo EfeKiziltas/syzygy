@@ -74,14 +74,10 @@ pub(super) fn maker_section(
                 None => focus_handle(ui.ctx(), row.id),
             }
         }
-        // Not while the mouse holds a knob, whose change would never arrive.
-        let held = ui.ctx().dragged_id().is_some();
-        if ui
+        let done = ui
             .button("Done")
-            .accessible_name(format!("{scope} done with the instrument"))
-            .clicked()
-            && !held
-        {
+            .accessible_name(format!("{scope} done with the instrument"));
+        if closes_panel(&done) {
             Section::Instrument.set_open(ui.ctx(), row.id, false);
             if by_key(ui) {
                 focus_handle(ui.ctx(), row.id);
@@ -89,4 +85,10 @@ pub(super) fn maker_section(
         }
     });
     output
+}
+
+/// Whether `button`, which closes the panel, was pressed and may do so: not while
+/// the mouse holds a knob, whose change would never arrive.
+pub(super) fn closes_panel(button: &egui::Response) -> bool {
+    button.clicked() && button.ctx.dragged_id().is_none()
 }

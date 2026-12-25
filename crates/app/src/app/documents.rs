@@ -86,12 +86,14 @@ impl DrumApp {
         // afresh. If it is the same, its sound keeps its buffer, and what is
         // ringing on any track that uses it rings on.
         self.library.reread(&path);
-        let made = self.model.rows.get(row);
-        if made.is_none_or(|row| row.instrument.made().is_none()) {
+        let track = self.model.rows.get(row);
+        let id = track.map(|track| track.id);
+        let made = track.is_some_and(|track| track.instrument.made().is_some());
+        if !made {
             self.model.set_sound(row, SoundChoice::Custom(path));
-            self.hear_if_stopped(row);
+            self.hear_change(id);
         } else if self.model.add_sound_file(row, &path) {
-            self.hear_if_stopped(row);
+            self.hear_change(id);
         } else {
             self.tell(Notice::warning(format!(
                 "Did not load {}: {}",

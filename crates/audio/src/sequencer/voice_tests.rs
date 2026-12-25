@@ -500,10 +500,14 @@ fn a_stroke_by_hand_takes_a_voice_as_any_other_does() -> TestResult {
         sequencer.strike(0, Step::Accent);
     }
     render(&mut sequencer, 10);
+    let fading = |sequencer: &Sequencer| {
+        let voices = sequencer.fading.iter();
+        voices.filter(|voice| voice.active).count()
+    };
+    // A track that is not there takes none.
+    sequencer.strike(1, Step::Accent);
+    assert_eq!(fading(&sequencer), 0);
     sequencer.strike(0, Step::Accent);
-    assert_eq!(
-        sequencer.fading.iter().filter(|voice| voice.active).count(),
-        1
-    );
+    assert_eq!(fading(&sequencer), 1);
     Ok(())
 }

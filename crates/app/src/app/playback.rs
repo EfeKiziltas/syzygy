@@ -12,7 +12,7 @@ use super::{Alignment, DrumApp};
 use crate::audio_link::{Command, Layout, RETRY_INTERVAL, Snapshot};
 use crate::document::SavePoint;
 use syzygy::instrument::Voice;
-use syzygy::model::{Model, Position};
+use syzygy::model::{Model, Position, RowId};
 use syzygy::notice::{Notice, Topic};
 use syzygy::sound_library::Lost;
 
@@ -277,22 +277,22 @@ impl DrumApp {
 }
 
 impl DrumApp {
-    /// Has the track at `row` heard once, unless the groove plays: then it is
-    /// heard anyway.
-    pub(super) fn hear_if_stopped(&mut self, row: usize) {
+    /// Has the track that was `changed`, if any, heard once, unless the groove
+    /// plays: then it is heard anyway.
+    pub(super) fn hear_change(&mut self, changed: Option<RowId>) {
         if self.audio.playing() != Some(true) {
-            self.hear_next = self.model.rows.get(row).map(|row| row.id);
+            self.hear_next = changed.or(self.hear_next);
         }
     }
 
-    /// Sends the stroke of the track that is to be heard once, if the audio
-    /// thread has the arrangement that the model asks for. `refused` says that
-    /// its queue had no room for all of that just now.
+    /// Sends the stroke of the track that is to be heard once. `refused` says
+    /// that the queue of the audio thread had no room for all the changes before
+    /// it.
     ///
     /// While the mouse is down it waits: the press that ended one change may be
-    /// the click on "Listen" or Play. With a full queue it is kept for another frame. It is dropped when there
-    /// is no output or no such track any more, or the arrangement did not
-    /// arrive for another reason, so that it never waits for good.
+    /// the click on "Listen" or Play. With a full queue it is kept for another
+    /// frame. It is dropped when there is no output or no such track any more,
+    /// so that it never waits for good.
     pub(super) fn send_stroke(&mut self, refused: bool, ctx: &egui::Context) {
         if ctx.input(|input| input.pointer.any_down()) {
             return;
@@ -303,10 +303,7 @@ impl DrumApp {
         let Some(place) = self.model.rows.iter().position(|row| row.id == id) else {
             return;
         };
-        let full = refused
-            || (self.audio.has_arrangement(&Snapshot::of(&self.model))
-                && self.audio.strike(place, Step::Accent));
-        if full {
+        if refused || self.audio.strike(place, Step::Accent) {
             self.hear_next = Some(id);
             ctx.request_repaint_after(RETRY_INTERVAL);
         }

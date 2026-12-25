@@ -482,6 +482,7 @@ fn what_a_screen_reader_presses_does_not_wait_for_the_keys() -> TestResult {
     let folder = tempfile::tempdir()?;
     for button in [
         "Track 1 done with the instrument",
+        "Track 1 edit the instrument",
         "Track 1 save to my instruments",
         "Track 1 add a sound",
         "Track 1 colour forest",
@@ -826,23 +827,29 @@ fn a_typed_number_and_the_click_that_ends_it_are_two_steps_to_undo() -> TestResu
 }
 
 #[test]
-fn done_waits_for_a_knob_that_the_mouse_holds() -> TestResult {
-    let (mut harness, _menu, _host) = with_maker(None)?;
-    let done = "Track 1 done with the instrument";
-    harness.get_by_label(done).focus();
-    steps(&mut harness, 30);
-    let place = slider(&harness, "Track 1 stick").rect().center();
-    let before = stick(&harness.state().model)?;
-    pointer(&mut harness, place, true);
-    harness.event(egui::Event::PointerMoved(place + egui::vec2(20.0, 0.0)));
-    steps(&mut harness, 3);
-    harness.get_by_label(done).click_accesskit();
-    steps(&mut harness, 3);
-    pointer(&mut harness, place + egui::vec2(20.0, 0.0), false);
-    assert!((stick(&harness.state().model)? - before).abs() > 0.1);
-    harness.get_by_label(done).click_accesskit();
-    steps(&mut harness, 3);
-    assert!(harness.query_by_label(done).is_none());
+fn the_panel_does_not_close_on_a_knob_that_the_mouse_holds() -> TestResult {
+    for button in [
+        "Track 1 done with the instrument",
+        "Track 1 edit the instrument",
+    ] {
+        let (mut harness, _menu, _host) = with_maker(None)?;
+        harness.get_by_label(button).focus();
+        steps(&mut harness, 30);
+        let place = slider(&harness, "Track 1 stick").rect().center();
+        let before = stick(&harness.state().model)?;
+        pointer(&mut harness, place, true);
+        harness.event(egui::Event::PointerMoved(place + egui::vec2(20.0, 0.0)));
+        steps(&mut harness, 3);
+        harness.get_by_label(button).click_accesskit();
+        steps(&mut harness, 3);
+        pointer(&mut harness, place + egui::vec2(20.0, 0.0), false);
+        let moved = stick(&harness.state().model)? - before;
+        assert!(moved.abs() > 0.1, "{button}");
+        harness.get_by_label(button).click_accesskit();
+        steps(&mut harness, 3);
+        let name = harness.query_by_label("Track 1 instrument name");
+        assert!(name.is_none(), "{button}");
+    }
     Ok(())
 }
 

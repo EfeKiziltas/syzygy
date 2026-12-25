@@ -31,7 +31,7 @@ pub enum SavePoint {
 }
 
 /// What the window starts with.
-pub struct Start {
+pub struct Opening {
     /// The pattern to show.
     pub model: Model,
     /// Where it was last safe.
@@ -40,7 +40,7 @@ pub struct Start {
     pub warning: Option<String>,
 }
 
-impl Start {
+impl Opening {
     /// A named file may have changed since Quit. Prefer its current contents.
     /// If it cannot be loaded, the snapshot stays available as an untitled draft.
     #[must_use]
