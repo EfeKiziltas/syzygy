@@ -1,5 +1,11 @@
 //! Plays a three-limb pattern for three seconds and prints the position.
 
+#![expect(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "a program for the terminal: only the player's own thread must not wait"
+)]
+
 use std::error::Error;
 use std::thread::sleep;
 use std::time::Duration;

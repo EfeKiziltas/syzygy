@@ -6,7 +6,7 @@ mod design;
 mod strike;
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use syzygy_engine::Instrument;
 
@@ -26,7 +26,9 @@ type Key = (Instrument, usize, u32);
 
 /// Every sound made so far. They are few and always come out the same, so
 /// they are kept until the program ends.
-static MADE: LazyLock<Mutex<HashMap<Key, SoundSet>>> = LazyLock::new(Mutex::default);
+#[expect(clippy::disallowed_types, reason = "not for the audio thread")]
+static MADE: std::sync::LazyLock<Mutex<HashMap<Key, SoundSet>>> =
+    std::sync::LazyLock::new(Mutex::default);
 
 /// The names of an instrument's built-in sounds, such as "Deep" for a kick.
 ///
@@ -65,6 +67,7 @@ pub fn builtin_name(instrument: Instrument, variant: usize) -> &'static str {
 pub fn builtin_sound(instrument: Instrument, variant: usize, sample_rate: u32) -> SoundSet {
     let variant = variant.min(last_builtin(instrument));
     // If a thread panicked here, the sounds that were already made are still good.
+    #[expect(clippy::disallowed_methods, reason = "not for the audio thread")]
     let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
     made.entry((instrument, variant, sample_rate))
         .or_insert_with(|| make(find(instrument, variant), sample_rate))

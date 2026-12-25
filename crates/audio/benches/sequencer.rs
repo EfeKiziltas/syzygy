@@ -1,4 +1,9 @@
 //! Benchmarks for the audio path: sequencer, channel strips, equalizer and WAV decoding.
+#![expect(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "a program for the terminal: nothing plays here"
+)]
 
 use std::error::Error;
 use std::hint::black_box;

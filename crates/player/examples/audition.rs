@@ -6,6 +6,12 @@
 //! cargo run -p syzygy-player --example audition -- cowbell
 //! ```
 
+#![expect(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "a program for the terminal: only the player's own thread must not wait"
+)]
+
 use std::error::Error;
 use std::thread::sleep;
 use std::time::Duration;

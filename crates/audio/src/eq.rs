@@ -425,7 +425,6 @@ mod tests {
 
     fn assert_gain(settings: EqSettings, hz: f64, expected: f64, tolerance: f64) -> TestResult {
         let measured = gain_db(settings, hz)?;
-        println!("{hz} Hz with {settings:?}: {measured:+.2} dB");
         assert!(
             (measured - expected).abs() <= tolerance,
             "{hz} Hz: {measured:+.2} dB, expected {expected:+.1} dB (±{tolerance})"

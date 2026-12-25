@@ -23,6 +23,7 @@ tag-message = "Syzygy {{version}}"
 pre-release-commit-message = "chore: release {{version}}"
 
 [workspace.dependencies]
+allocation-counter = "0.8.1"
 thiserror = "2"
 num-rational = { version = "0.4", default-features = false, features = ["std"] }
 num-traits = "0.2"

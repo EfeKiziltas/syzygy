@@ -16,3 +16,6 @@ rtrb.workspace = true
 syzygy-audio.workspace = true
 syzygy-engine.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+allocation-counter.workspace = true
