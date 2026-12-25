@@ -1,7 +1,17 @@
 //! Drawing code: the top bar, the track rows and the step grid.
 //!
-//! These functions only draw and report what the user did. Changes to the
-//! cells go through [`Model`](syzygy::model::Model) methods, which keeps the rules in one place.
+//! What the user changes takes one of three ways:
+//!
+//! - A value that no other one depends on, such as a volume, mute or the step
+//!   duration, is written to its row or to the model as its control is drawn.
+//! - What has a rule to keep, between the parts of a row or between rows, is a
+//!   `RowEdit`. It goes to a method of [`Model`](syzygy::model::Model) once every
+//!   row is drawn, which keeps the rules in one place.
+//! - What is about files, the user's own instruments or a notice is a [`Request`],
+//!   which the app answers after the frame's edits.
+//!
+//! Nobody has to be told of a change. The app compares the model with what it was,
+//! and that is how Undo, the title, the audio thread and the recovery copy know.
 
 mod handle;
 mod maker_section;

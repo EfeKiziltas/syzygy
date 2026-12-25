@@ -228,7 +228,8 @@ impl DrumApp {
         }
         self.hear_tracks(&tracks);
 
-        // The buttons, the keys and the menu bar all end up in `perform`.
+        // The buttons at the top, the keys and the menu bar all end up in `perform`,
+        // and what the track list asks for in `answer_request`.
         let mut requests = std::mem::take(&mut input.requests);
         if top_bar.play_clicked || input.space {
             requests.push(MenuAction::TogglePlay);
