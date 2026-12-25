@@ -124,8 +124,9 @@ when the maintainer says so. No retries, polling or scheduled jobs unasked.
 
 ## Reviews
 
-A review follows every feature and every larger fix, and again after the findings are
-fixed if the fixes changed the design.
+A review follows every feature, every fix and every refactor, and again after the
+findings are fixed if the fixes changed the design. A small change needs a small review:
+one view, and only what it touches.
 
 **Who.** A fresh agent on the strongest model, which gets the code and the goal, not
 the author's opinion of it. It works in a copy and changes, posts and starts nothing
@@ -141,7 +142,8 @@ of the project itself. Pick the views that the change needs:
 **What a finding needs.** The place, what somebody meets, how it was shown ("proved by
 a test" or "follows from the code"), and the smallest fix. A finding on design also
 names what it costs today or for a likely change, its size, its risk, and whether to
-do it now, later or never. "This is fine" is a result.
+do it now, later or never. If a part has no problems, the reviewer says so and does not
+invent a finding.
 
 **Trace a change.** For design, follow two likely additions through the code, such as
 a new setting of a track or a new export. Count the places, and name those that the
