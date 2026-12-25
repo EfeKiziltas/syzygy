@@ -6,7 +6,8 @@ use eframe::egui::{
 };
 
 use crate::focus::by_key;
-use crate::theme::{self, Paint};
+use crate::theme;
+use syzygy_document::colours::Paint;
 
 /// How round a slider and its number are. egui lets the filled part of a slider run
 /// on past the handle by this much, so it must not be more than the handle hides.

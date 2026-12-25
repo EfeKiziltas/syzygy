@@ -1,4 +1,5 @@
-//! The look of the window: every colour, radius and spacing lives here.
+//! The look of the window: every colour, radius and spacing lives here, but for the
+//! colours that the overview file has too (see [`syzygy_document::colours`]).
 //!
 //! The style is "glass" in spirit: a soft gradient backdrop with translucent,
 //! rounded cards on top. egui cannot blur what is behind a surface, so the
@@ -14,11 +15,11 @@ use eframe::egui::{
     self, Color32, Context, CornerRadius, FontId, Frame, Margin, Mesh, Painter, Pos2, Rect, Shape,
     Stroke, Style, TextStyle, Theme, Vec2, epaint::Shadow, vec2,
 };
-use syzygy_engine::{Instrument, Step};
-use syzygy_export::{Colour, SheetStyle, look};
+use syzygy_engine::Step;
+use syzygy_export::{Colour, look};
 
 use crate::notice::Level;
-use syzygy_document::instrument::{Tint, TrackInstrument};
+use syzygy_document::colours::{MEETING, Paint, Shades, TEXT};
 
 /// The unit of the spacing grid, in points. Gaps and paddings are multiples of it.
 pub const GRID: f32 = 8.0;
@@ -109,7 +110,7 @@ pub const fn palette(theme: Theme) -> Palette {
                 Color32::from_rgb(0x13, 0x26, 0x3c),
                 Color32::from_rgb(0x1d, 0x20, 0x47),
             ],
-            text: Color32::from_rgb(0xf1, 0xf3, 0xfb),
+            text: shade(TEXT, theme),
             text_muted: Color32::from_rgb(0xa8, 0xae, 0xc8),
             card_fill: white(20),
             card_edge: white(26),
@@ -140,7 +141,7 @@ pub const fn palette(theme: Theme) -> Palette {
                 Color32::from_rgb(0xe6, 0xf2, 0xfb),
                 Color32::from_rgb(0xea, 0xe4, 0xfb),
             ],
-            text: Color32::from_rgb(0x1a, 0x1d, 0x2e),
+            text: shade(TEXT, theme),
             text_muted: Color32::from_rgb(0x55, 0x5b, 0x74),
             card_fill: white(150),
             card_edge: Color32::from_rgba_unmultiplied_const(0x30, 0x38, 0x70, 30),
@@ -285,59 +286,18 @@ fn grid_fraction(index: usize) -> f32 {
     }
 }
 
-/// What gives a track its colour: the instrument of the kit it plays, or the
-/// tint of one that somebody made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Paint {
-    /// The colour of an instrument of the kit.
-    Kit(Instrument),
-    /// The colour that was picked for a made instrument.
-    Tint(Tint),
-}
-
-impl From<Instrument> for Paint {
-    fn from(instrument: Instrument) -> Self {
-        Self::Kit(instrument)
-    }
-}
-
-impl From<Tint> for Paint {
-    fn from(tint: Tint) -> Self {
-        Self::Tint(tint)
-    }
-}
-
-impl From<&TrackInstrument> for Paint {
-    fn from(instrument: &TrackInstrument) -> Self {
-        match instrument {
-            TrackInstrument::Kit(kit) => Self::Kit(*kit),
-            TrackInstrument::Made(made) => Self::Tint(made.tint),
-        }
-    }
-}
-
 /// The colour of one instrument, so tracks can be told apart at a glance.
 #[must_use]
 pub fn instrument_accent(paint: impl Into<Paint>, theme: Theme) -> Color32 {
-    let (dark, light) = match paint.into() {
-        Paint::Kit(Instrument::Kick) => (0xff_6b_5e, 0xe0_4a_3c),
-        Paint::Kit(Instrument::Snare) => (0xff_b3_40, 0xe8_93_0c),
-        Paint::Kit(Instrument::HiHat) => (0x2e_d3_b7, 0x12_a8_90),
-        Paint::Kit(Instrument::Ride) => (0x4c_b4_ff, 0x1f_86_e0),
-        Paint::Kit(Instrument::RideBell) => (0xc2_80_ff, 0x92_49_dc),
-        Paint::Kit(Instrument::Cowbell) => (0xff_7a_c8, 0xe2_5a_a8),
-        Paint::Tint(Tint::Sand) => (0xff_f0_b0, 0xb0_98_68),
-        Paint::Tint(Tint::Silver) => (0xc8_cf_e0, 0x56_60_78),
-        Paint::Tint(Tint::Indigo) => (0x6a_74_ff, 0x30_38_c0),
-        Paint::Tint(Tint::Brown) => (0xb0_78_50, 0x7e_38_24),
-        Paint::Tint(Tint::Crimson) => (0xd0_30_5a, 0xa4_08_44),
-        Paint::Tint(Tint::Forest) => (0x3f_9a_5a, 0x10_60_38),
+    shade(paint.into().shades(), theme)
+}
+
+/// A colour that the overview file has too, as it is shown in `theme`.
+const fn shade(shades: Shades, theme: Theme) -> Color32 {
+    let Colour { red, green, blue } = match theme {
+        Theme::Dark => shades.dark,
+        Theme::Light => shades.light,
     };
-    let shade: u32 = match theme {
-        Theme::Dark => dark,
-        Theme::Light => light,
-    };
-    let [_, red, green, blue] = shade.to_be_bytes();
     Color32::from_rgb(red, green, blue)
 }
 
@@ -416,41 +376,13 @@ pub fn playhead_glow(theme: Theme, paint: impl Into<Paint>) -> Shadow {
 /// that stands out on the dark cards and on the light ones.
 #[must_use]
 pub const fn meeting_mark(theme: Theme) -> Color32 {
-    match theme {
-        Theme::Dark => Color32::from_rgb(0xb0, 0xff, 0x4a),
-        Theme::Light => Color32::from_rgb(0x5a, 0x8c, 0x00),
-    }
+    shade(MEETING, theme)
 }
 
 /// The soft band behind a meeting: its colour, mostly see-through.
 #[must_use]
 pub fn meeting_band(theme: Theme) -> Color32 {
     meeting_mark(theme).gamma_multiply(look::BAND_STRENGTH)
-}
-
-/// The colours and words of the overview file: a light page, the light
-/// theme's colour for each of `lanes` and its meeting colour.
-#[must_use]
-pub fn overview_file_style(
-    lanes: &[Paint],
-    audible: &[bool],
-    title: String,
-    subtitle: String,
-) -> SheetStyle {
-    let colour = |colour: Color32| Colour::rgb(colour.r(), colour.g(), colour.b());
-    let light = palette(Theme::Light);
-    SheetStyle {
-        lanes: lanes
-            .iter()
-            .map(|paint| colour(instrument_accent(*paint, Theme::Light)))
-            .collect(),
-        background: Colour::rgb(255, 255, 255),
-        text: colour(light.text),
-        highlight: colour(meeting_mark(Theme::Light)),
-        audible: audible.to_vec(),
-        title,
-        subtitle,
-    }
 }
 
 /// The fill of the Play/Stop control.
@@ -639,6 +571,9 @@ pub fn install(ctx: &Context) {
 
 #[cfg(test)]
 mod tests {
+    use syzygy_document::instrument::Tint;
+    use syzygy_engine::Instrument;
+
     use super::*;
 
     const THEMES: [Theme; 2] = [Theme::Dark, Theme::Light];
@@ -704,32 +639,6 @@ mod tests {
             );
             assert!(meeting_band(theme).a() < mark.a());
         }
-    }
-
-    #[test]
-    fn the_overview_file_uses_the_light_colours_of_each_lane() {
-        let style = overview_file_style(
-            &[Instrument::Snare.into(), Instrument::Kick.into()],
-            &[true, false],
-            "Groove".to_owned(),
-            "100 bpm".to_owned(),
-        );
-        let accent = instrument_accent(Instrument::Snare, Theme::Light);
-        assert_eq!(
-            style.lanes.first(),
-            Some(&Colour::rgb(accent.r(), accent.g(), accent.b()))
-        );
-        assert_eq!(style.lanes.len(), 2);
-        assert_eq!(style.audible, vec![true, false]);
-        assert_eq!(
-            (style.title.as_str(), style.subtitle.as_str()),
-            ("Groove", "100 bpm")
-        );
-        let text = palette(Theme::Light).text;
-        assert_eq!(style.text, Colour::rgb(text.r(), text.g(), text.b()));
-        assert_eq!(style.background, Colour::rgb(255, 255, 255));
-        let mark = meeting_mark(Theme::Light);
-        assert_eq!(style.highlight, Colour::rgb(mark.r(), mark.g(), mark.b()));
     }
 
     #[test]
@@ -900,15 +809,5 @@ mod tests {
         let painter = Painter::new(ctx, egui::LayerId::background(), rect);
         paint_backdrop(&painter, Theme::Dark, rect);
         paint_card_highlight(&painter, Theme::Dark, rect);
-    }
-
-    #[test]
-    fn a_track_has_the_colour_of_its_instrument() -> Result<(), Box<dyn std::error::Error>> {
-        let kick = TrackInstrument::from(Instrument::Kick);
-        assert_eq!(Paint::from(&kick), Paint::Kit(Instrument::Kick));
-        let shaker =
-            TrackInstrument::from(std::sync::Arc::new(syzygy_document::fixtures::shaker()?));
-        assert_eq!(Paint::from(&shaker), Paint::Tint(Tint::Sand));
-        Ok(())
     }
 }

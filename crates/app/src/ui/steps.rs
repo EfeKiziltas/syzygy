@@ -4,8 +4,9 @@ use eframe::egui::{self, Align2, FontId, Role, ScrollArea, Sense, StrokeKind, Wi
 use syzygy_engine::{Step, StepDuration, Tempo};
 
 use super::row_edit::RowEdit;
-use syzygy::theme::{self, Paint};
+use syzygy::theme;
 use syzygy::widgets::paint_focus;
+use syzygy_document::colours::Paint;
 use syzygy_document::model::{TrackRow, step_beats};
 
 /// Width of one beat on screen. Step squares are sized from this, so tracks line up in time.

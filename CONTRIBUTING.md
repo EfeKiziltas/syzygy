@@ -144,9 +144,9 @@ places in the code, one for each thing that has to be decided:
    design that comes nearest, for those who pick **Make my own…** on it.
    `cowbell.rs` is a good one to copy, and `hi_hat.rs` for anything that shimmers.
    In `bank.rs` it needs a `mod` line and a line in `sounds`.
-3. **Its colour**, in `instrument_accent` in `crates/app/src/theme.rs`: one for the
-   dark theme and one for the light one. The tests say which colour it is too
-   close to. Bright green is taken: it marks where tracks meet.
+3. **Its colour**, in `shades` in `crates/document/src/colours.rs`: one for the
+   dark theme and one for the light one, which the overview file has too. The tests
+   say which colour it is too close to. Bright green is taken: it marks where tracks meet.
 
 Then add it to the list of instruments under "Using it" in `README.md`.
 

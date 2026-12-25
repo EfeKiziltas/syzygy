@@ -4,14 +4,12 @@
 use std::error::Error;
 
 use syzygy_document::arrangement::{Snapshot, Which, arrange};
+use syzygy_document::exports::{EXPORT_SAMPLE_RATE, MidiFile, OverviewFile, WavFile};
 use syzygy_document::model::{Model, SoundChoice};
 use syzygy_document::sound_library::SoundLibrary;
 use syzygy_document::storage;
-use syzygy_export::{export_span, write_midi, write_wav};
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-const RATE: u32 = 48_000;
 
 #[test]
 fn a_saved_pattern_is_exported() -> TestResult {
@@ -20,24 +18,19 @@ fn a_saved_pattern_is_exported() -> TestResult {
     storage::save(&file, &Model::default())?;
 
     let model = storage::load(&file)?;
-    let span = export_span(&model.pattern());
     let mut midi = Vec::new();
-    write_midi(&mut midi, &model.audible_pattern(), model.bpm, span)?;
+    MidiFile::of(&model)?.write(&mut midi)?;
     assert!(midi.starts_with(b"MThd"));
 
-    let (arrangement, problems) = arrange(
-        &Snapshot::of(&model),
-        &mut SoundLibrary::new(),
-        RATE,
-        Which::HeardTracks,
-    );
-    assert_eq!(problems, []);
+    let mut svg = Vec::new();
+    OverviewFile::of(&model, "Groove".to_owned())?.write(&mut svg)?;
+    assert!(String::from_utf8(svg)?.contains("<title>Groove</title>"));
+
     let wav = folder.path().join("groove.wav");
-    let master = model.master.to_settings();
-    let mut out = std::fs::File::create(&wav)?;
-    write_wav(&mut out, &arrangement, model.bpm, span, RATE, master)?;
+    let sounds = &mut SoundLibrary::new();
+    WavFile::of(&model, sounds)?.write(std::fs::File::create(&wav)?)?;
     let mut written = hound::WavReader::open(&wav)?;
-    assert_eq!(written.spec().sample_rate, RATE);
+    assert_eq!(written.spec().sample_rate, EXPORT_SAMPLE_RATE);
     let mut loudest = 0;
     for sample in written.samples::<i32>() {
         loudest = loudest.max(sample?.unsigned_abs());
@@ -57,7 +50,7 @@ fn a_sound_file_that_is_gone_is_told_once_and_something_else_plays() -> TestResu
     let (arrangement, problems) = arrange(
         &Snapshot::of(&model),
         &mut SoundLibrary::new(),
-        RATE,
+        EXPORT_SAMPLE_RATE,
         Which::EveryTrack,
     );
     assert_eq!(problems.len(), 1);

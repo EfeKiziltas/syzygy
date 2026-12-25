@@ -1,0 +1,228 @@
+//! Tests of what goes into the exported files.
+
+use std::error::Error;
+use std::io::Cursor;
+
+use syzygy_engine::Instrument;
+
+use super::*;
+use crate::fixtures::{four_tracks, row_mut, sixteenths};
+use crate::model::{SoundChoice, StepChoice};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+/// The overview in `file` on a page `width` wide.
+fn page(file: &OverviewFile, width: f32) -> Result<String, Box<dyn Error>> {
+    let mut bytes = Vec::new();
+    file.write_page(&mut bytes, width)?;
+    Ok(String::from_utf8(bytes)?)
+}
+
+/// A snare in "3 over 4" and a kick in quarters: they meet every 4 beats, and
+/// realign after 28.
+fn three_over_four() -> Result<Model, Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Snare, "Xxx"), (Instrument::Kick, "Xxxxxxx")]);
+    let over = StepChoice::Tuplet {
+        strokes: 3,
+        beats: 4,
+    };
+    row_mut(&mut model, 0)?.step = over;
+    row_mut(&mut model, 1)?.step = StepChoice::Quarter;
+    Ok(model)
+}
+
+#[test]
+fn a_track_that_is_not_heard_has_no_notes_and_leaves_the_length_as_it_is() -> TestResult {
+    let mut model = four_tracks();
+    let whole = MidiFile::of(&model)?;
+    // Without it the others would realign sooner.
+    row_mut(&mut model, 0)?.muted = true;
+    let without = MidiFile::of(&model)?;
+    assert_eq!(without.span(), Beats::from_integer(15));
+    assert_eq!(without.span(), whole.span());
+    assert_eq!(
+        WavFile::of(&model, &mut SoundLibrary::new())?.span(),
+        whole.span()
+    );
+    let written = |file: &MidiFile| -> Result<usize, ExportError> {
+        let mut bytes = Vec::new();
+        file.write(&mut bytes)?;
+        Ok(bytes.len())
+    };
+    assert!(written(&without)? < written(&whole)?);
+    Ok(())
+}
+
+#[test]
+fn a_file_that_would_be_silent_is_refused_but_an_empty_pattern_says_so_itself() -> TestResult {
+    let mut model = four_tracks();
+    for row in &mut model.rows {
+        row.muted = true;
+    }
+    let mut library = SoundLibrary::new();
+    assert_eq!(MidiFile::of(&model).err(), Some(Refusal::NothingHeard));
+    let refusal = WavFile::of(&model, &mut library).err().ok_or("a file")?;
+    assert_eq!(refusal, Refusal::NothingHeard);
+    assert_eq!(refusal.to_string(), "every track is muted or not soloed");
+
+    model.rows.clear();
+    let nothing = MidiFile::of(&model)?.write(Vec::new());
+    assert!(matches!(nothing, Err(ExportError::EmptyPattern)));
+    let nothing = WavFile::of(&model, &mut library)?.write(Cursor::new(Vec::new()));
+    assert!(matches!(nothing, Err(ExportError::EmptyPattern)));
+    Ok(())
+}
+
+#[test]
+fn a_wav_file_is_not_made_with_another_sound_than_the_one_chosen() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let gone = folder.path().join("gone.wav");
+    let mut model = four_tracks();
+    model.set_sound(0, SoundChoice::Custom(gone.clone()));
+    let mut library = SoundLibrary::new();
+    let refusal = WavFile::of(&model, &mut library).err().ok_or("a file")?;
+    assert!(refusal.to_string().starts_with("could not read gone.wav"));
+    assert!(matches!(refusal, Refusal::Sound(problem) if problem.file == Some(gone)));
+    // Nobody misses it while the track is not heard.
+    row_mut(&mut model, 0)?.muted = true;
+    assert!(WavFile::of(&model, &mut library)?.ring_out() > Duration::ZERO);
+    Ok(())
+}
+
+#[test]
+fn the_overview_file_is_a_light_page_with_a_title_and_the_colours_of_the_tracks() -> TestResult {
+    let mut model = three_over_four()?;
+    row_mut(&mut model, 1)?.muted = true;
+    let style = OverviewFile::of(&model, "Groove".to_owned())?.style;
+    let light = |instrument: Instrument| Paint::from(instrument).shades().light;
+    assert_eq!(
+        style,
+        SheetStyle {
+            lanes: vec![light(Instrument::Snare), light(Instrument::Kick)],
+            background: Colour::rgb(255, 255, 255),
+            text: TEXT.light,
+            highlight: MEETING.light,
+            audible: vec![true, false],
+            title: "Groove".to_owned(),
+            subtitle: "100 bpm, realigns every 28 beats".to_owned(),
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pattern_without_an_overview_has_no_overview_file() -> TestResult {
+    let mut model = four_tracks();
+    model.set_own_bpm(0, Some(Tempo::new(80)?));
+    let refusal = OverviewFile::of(&model, String::new()).err();
+    assert_eq!(
+        refusal.ok_or("a file")?.to_string(),
+        "a track has its own tempo, so the tracks do not share one beat"
+    );
+    Ok(())
+}
+
+/// The hex colour of `instrument` in the file.
+fn file_colour(instrument: Instrument) -> String {
+    let Colour { red, green, blue } = Paint::from(instrument).shades().light;
+    format!("#{red:02x}{green:02x}{blue:02x}")
+}
+
+/// Where an attack box of the file starts, as (x, y): a rounded box has
+/// them as attributes, and a box that runs on to the next line is a path
+/// that starts one corner in.
+fn attack_start(node: &roxmltree::Node) -> Option<(f32, f32)> {
+    if node.has_tag_name("rect") {
+        return Some((
+            node.attribute("x")?.parse().ok()?,
+            node.attribute("y")?.parse().ok()?,
+        ));
+    }
+    let mut start = node.attribute("d")?.strip_prefix('M')?.split(' ');
+    let corner: f32 = start.next()?.parse().ok()?;
+    let y: f32 = start.next()?.parse().ok()?;
+    Some((corner - syzygy_export::look::STEP_RADIUS, y))
+}
+
+/// The attack boxes of the file drawn in `colour`: boxes as tall as a lane, rounded or run on.
+fn file_attacks<'a>(
+    document: &'a roxmltree::Document<'_>,
+    colour: &str,
+) -> Vec<roxmltree::Node<'a, 'a>> {
+    document
+        .descendants()
+        .filter(|node| node.attribute("fill") == Some(colour))
+        .filter(|node| {
+            let box_of_a_lane =
+                node.attribute("height") == Some("20") && node.attribute("rx") == Some("3");
+            (node.has_tag_name("rect") && box_of_a_lane) || node.has_tag_name("path")
+        })
+        .collect()
+}
+
+#[test]
+fn a_step_cut_at_the_end_of_a_line_is_one_attack_and_a_tail_in_the_file() -> TestResult {
+    let model = three_over_four()?;
+    let (snare, kick) = (
+        file_colour(Instrument::Snare),
+        file_colour(Instrument::Kick),
+    );
+    let file = OverviewFile::of(&model, "T".to_owned())?;
+    for (width, cut) in [(1000.0, 1), (700.0, 1), (1500.0, 0)] {
+        let text = page(&file, width)?;
+        let document = roxmltree::Document::parse(&text)?;
+        // 21 snare strokes and 28 of the kick, however the lines cut them.
+        assert_eq!(file_attacks(&document, &snare).len(), 21, "{width}");
+        assert_eq!(file_attacks(&document, &kick).len(), 28, "{width}");
+        // The part of a cut step in the next line is a bar with no corners, a third as tall.
+        let tails: Vec<_> = document
+            .descendants()
+            .filter(|node| node.has_tag_name("rect") && node.attribute("rx") == Some("0"))
+            .collect();
+        assert_eq!(tails.len(), cut, "{width}");
+        for tail in &tails {
+            assert_eq!(tail.attribute("fill"), Some(snare.as_str()));
+            assert_eq!(tail.attribute("height"), Some("7"));
+        }
+        // Where it is cut the box runs on to the edge of its line.
+        let runs_on = document
+            .descendants()
+            .filter(|node| node.has_tag_name("path"))
+            .count();
+        assert_eq!(runs_on, cut, "{width}");
+        let bands = document
+            .descendants()
+            .filter(|node| node.attribute("rx") == Some("5"))
+            .count();
+        assert_eq!(bands, 7, "{width}");
+        // In the last beat only the kick has an attack box.
+        let beat_lines: Vec<f32> = document
+            .descendants()
+            .filter(|node| {
+                node.has_tag_name("line") && node.attribute("stroke-opacity") == Some("0.18")
+            })
+            .filter_map(|node| node.attribute("x1")?.parse().ok())
+            .collect();
+        let last = *beat_lines.last().ok_or("no beat line")?;
+        let top: f32 = document
+            .descendants()
+            .filter(|node| {
+                node.has_tag_name("line") && node.attribute("stroke-opacity") == Some("0.18")
+            })
+            .filter_map(|node| node.attribute("y1")?.parse().ok())
+            .fold(0.0, f32::max);
+        let late = |colour: &str| {
+            file_attacks(&document, colour)
+                .iter()
+                .filter_map(attack_start)
+                .filter(|(x, y)| *x >= last - 0.5 && *y > top)
+                .count()
+        };
+        assert_eq!((late(&snare), late(&kick)), (0, 1), "{width}");
+    }
+    // The file has the page that is meant for it.
+    let mut bytes = Vec::new();
+    file.write(&mut bytes)?;
+    assert_eq!(String::from_utf8(bytes)?, page(&file, OVERVIEW_FILE_WIDTH)?);
+    Ok(())
+}

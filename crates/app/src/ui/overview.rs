@@ -5,8 +5,9 @@ use syzygy_engine::Instrument;
 use syzygy_export::{Piece, Role as Mark, Sheet, look};
 
 use super::glass_card;
-use syzygy::theme::{self, Paint};
+use syzygy::theme;
 use syzygy::widgets::paint_focus;
+use syzygy_document::colours::Paint;
 use syzygy_document::model::{Model, OverviewCache, OverviewState};
 
 /// Draws the overview below the rows, or says why there is none.

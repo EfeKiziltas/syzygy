@@ -1,5 +1,6 @@
 //! Writing MIDI, WAV and overview files, on a thread of their own.
 
+use std::fmt::Display;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -7,25 +8,17 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use eframe::egui;
 use syzygy_engine::Beats;
-use syzygy_export::{
-    ExportError, HEADER_HEIGHT, export_span, ring_out, write_midi, write_overview_svg, write_wav,
-};
+use syzygy_export::ExportError;
 
 use super::DrumApp;
 use super::closing::Window;
 use crate::host::FileRequest;
 use crate::ui::Exports;
 use syzygy::notice::{Notice, Topic};
-use syzygy::theme::{self, Paint};
-use syzygy_document::arrangement::Which;
+use syzygy_document::exports::{MidiFile, OverviewFile, Refusal, WavFile};
 use syzygy_document::files::{display_name, write_atomically_with};
-use syzygy_document::model::{OverviewState, mixed_number, overview_sheet, unit};
+use syzygy_document::model::{mixed_number, unit};
 use syzygy_document::sound_library::Lost;
-
-/// The sample rate of exported WAV files, in frames per second.
-pub(super) const EXPORT_SAMPLE_RATE: u32 = 48_000;
-/// The width of the page of an exported overview, in SVG units.
-pub(super) const OVERVIEW_FILE_WIDTH: f32 = 1000.0;
 
 /// The outcome of an export that ran on another thread: what to tell the user, or the problem.
 pub(super) type ExportResult = Result<String, String>;
@@ -60,26 +53,20 @@ impl DrumApp {
         let Some(path) = self.pick(ctx, FileRequest::ExportMidi) else {
             return;
         };
-        // The whole pattern sets how long the file is, so the MIDI file is as
-        // long as the WAV file; only the tracks that are heard have notes.
-        let span = export_span(&self.model.pattern());
-        let (pattern, tempo) = (self.model.audible_pattern(), self.model.bpm);
-        if self.refuse_silent_export(&path) {
-            return;
+        match MidiFile::of(&self.model) {
+            Ok(file) => {
+                let length = beats(file.span());
+                self.start_export(ctx, path, Some(length), move |out| file.write(out));
+            }
+            Err(refusal) => self.refuse_export(display_name(&path), &refusal),
         }
-        self.start_export(ctx, path, Some(beats(span)), move |out| {
-            write_midi(out, &pattern, tempo, span)
-        });
     }
 
     /// Asks where to export a WAV file and starts writing it.
     ///
-    /// The sounds are the ones the tracks play, made at the export's own sample rate.
-    /// A sound that cannot be loaded stops the export, so a file is never
-    /// written with a sound the user did not choose. Tracks that are not heard
-    /// need no sound file. A file replaced since it was read is read again, for
-    /// the export and for playback, so that both sound the same. One that is gone
-    /// stops the export, while playback goes on with the sound it has.
+    /// A sound file replaced since it was read is read again, for the export and
+    /// for playback, so that both sound the same. One that is gone stops the
+    /// export, while playback goes on with the sound it has.
     pub(super) fn export_wav(&mut self, ctx: &egui::Context) {
         if self.export.is_some() {
             return;
@@ -87,88 +74,47 @@ impl DrumApp {
         let Some(path) = self.pick(ctx, FileRequest::ExportWav) else {
             return;
         };
-        if self.refuse_silent_export(&path) {
-            return;
-        }
-        let (master, tempo) = (self.model.master.to_settings(), self.model.bpm);
+        // Only the files that a track still uses.
+        self.library.retain_used(&self.model.rows);
         // Only a file that sounds different now, or one that could not be
         // loaded and may be back, is news for playback: the same sound keeps
         // its buffer, and what is ringing rings on.
         if self.library.reread_changed(Lost::Keep) {
             self.audio.forget_arrangement();
         }
-        let (arrangement, problems) =
-            self.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::HeardTracks);
-        if let Some(problem) = problems.first() {
-            let text = format!("Could not export {}: {}", display_name(&path), problem.text);
-            self.tell_about_export(Notice::error(text));
-            return;
+        match WavFile::of(&self.model, &mut self.library) {
+            Ok(file) => {
+                let tail = file.ring_out().as_secs_f64();
+                let length = format!("{}, plus {tail:.1} s to ring out,", beats(file.span()));
+                self.start_export(ctx, path, Some(length), move |out| file.write(out));
+            }
+            Err(refusal) => self.refuse_export(display_name(&path), &refusal),
         }
-        let span = export_span(&self.model.pattern());
-        let tail = ring_out(&arrangement, EXPORT_SAMPLE_RATE).as_secs_f64();
-        let length = format!("{}, plus {tail:.1} s to ring out,", beats(span));
-        self.start_export(ctx, path, Some(length), move |out| {
-            write_wav(out, &arrangement, tempo, span, EXPORT_SAMPLE_RATE, master)
-        });
     }
 
-    /// Refuses to write `path` when there are tracks but none is heard, and
-    /// says so. Returns whether it did.
-    fn refuse_silent_export(&mut self, path: &Path) -> bool {
-        let tracks = self.model.rows.len();
-        let silent = tracks > 0 && !(0..tracks).any(|index| self.model.is_audible(index));
-        if silent {
-            let text = format!(
-                "Could not export {}: every track is muted or not soloed",
-                display_name(path)
-            );
-            self.tell_about_export(Notice::error(text));
-        }
-        silent
+    /// Says why `what` was not exported.
+    fn refuse_export(&mut self, what: impl Display, refusal: &Refusal) {
+        let text = format!("Could not export {what}: {refusal}");
+        self.tell_about_export(Notice::error(text));
     }
 
     /// Asks where to export the overview as an SVG file and starts writing it.
     ///
-    /// The file has a page of a fixed width, the file's name as its title, and
-    /// the tempo and the length of the cycle under it. When the overview is
-    /// not shown, nothing is asked and a notice says why.
+    /// The name of the pattern is its title. When the overview is not shown,
+    /// nothing is asked and a notice says why.
     pub(super) fn export_overview(&mut self, ctx: &egui::Context) {
         if self.export.is_some() {
             return;
         }
-        let state = OverviewState::of(&self.model);
-        let OverviewState::Shown(overview) = state else {
-            let text = format!(
-                "Could not export the overview: {}",
-                state.reason().unwrap_or_default()
-            );
-            self.tell_about_export(Notice::error(text));
-            return;
+        let file = match OverviewFile::of(&self.model, self.file_stem()) {
+            Ok(file) => file,
+            Err(refusal) => return self.refuse_export("the overview", &refusal),
         };
         let Some(path) = self.pick(ctx, FileRequest::ExportOverview) else {
             return;
         };
-        let lanes: Vec<Paint> = self
-            .model
-            .rows
-            .iter()
-            .map(|row| Paint::from(&row.instrument))
-            .collect();
-        let subtitle = format!(
-            "{} bpm, realigns every {} {}",
-            self.model.bpm.bpm(),
-            mixed_number(overview.cycle()),
-            unit(overview.cycle(), "beat"),
-        );
-        let audible: Vec<bool> = (0..lanes.len())
-            .map(|lane| self.model.is_audible(lane))
-            .collect();
-        let style = theme::overview_file_style(&lanes, &audible, self.file_stem(), subtitle);
         // The page is laid out on the export's thread too, like the other files are rendered.
-        self.start_export(ctx, path, None, move |out| {
-            let sheet = overview_sheet(&overview, OVERVIEW_FILE_WIDTH, HEADER_HEIGHT);
-            write_overview_svg(out, &sheet, &style)
-        });
+        self.start_export(ctx, path, None, move |out| file.write(out));
     }
 
     /// Tells the user about the export, beside what else there is to tell.

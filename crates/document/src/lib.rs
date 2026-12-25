@@ -14,6 +14,8 @@
 //! without one.
 
 pub mod arrangement;
+pub mod colours;
+pub mod exports;
 pub mod files;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;

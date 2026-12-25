@@ -12,7 +12,6 @@ use syzygy_engine::{Instrument, Step, Tempo};
 
 use super::DrumApp;
 use super::closing::Offer;
-use super::exports::EXPORT_SAMPLE_RATE;
 use super::playback::Sounds;
 use super::redraw::{Activity, FRAME_INTERVAL, MAX_WAIT};
 use super::test_support::{
@@ -25,6 +24,7 @@ use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
 use crate::menu::MenuAction;
 use syzygy::notice::{Level, Topic};
 use syzygy_document::arrangement::{Snapshot, Which};
+use syzygy_document::exports::EXPORT_SAMPLE_RATE;
 use syzygy_document::fixtures::four_tracks;
 use syzygy_document::model::{Model, SoundChoice, StripChoice};
 
