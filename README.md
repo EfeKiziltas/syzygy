@@ -145,6 +145,8 @@ screens, scroll down to reach the lower tracks and the overview.
     1 bar, 2 bars, or Off. The top bar shows the number, as in "Count-in 3". Stop
     ends the count, and unticking the metronome starts the tracks at once. Another
     length counts from the next Play on.
+  - **Click while playing**: untick it to hear only the count-in, and then the tracks
+    by themselves. Without a count-in it always clicks.
 
   Ticked while the tracks play, it clicks from the next beat on. It follows the
   tempo in the top bar, not a track's own tempo. The metronome is how you practise

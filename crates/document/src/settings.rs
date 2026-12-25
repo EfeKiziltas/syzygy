@@ -9,7 +9,8 @@
 //!     "sound": "wood_block",
 //!     "volume": 80,
 //!     "beats_per_bar": 7,
-//!     "count_in": "one_bar"
+//!     "count_in": "one_bar",
+//!     "while_playing": true
 //!   }
 //! }
 //! ```
@@ -86,6 +87,13 @@ struct MetronomeDto {
     beats_per_bar: u8,
     #[serde(with = "CountInDto")]
     count_in: CountIn,
+    #[serde(default = "yes")]
+    while_playing: bool,
+}
+
+/// What a file means that does not say whether to click while playing.
+const fn yes() -> bool {
+    true
 }
 
 /// What the file calls each click. One that is missing here does not compile.
@@ -118,6 +126,7 @@ impl Settings {
                     volume,
                     beats_per_bar,
                     count_in,
+                    while_playing,
                 },
         } = self;
         let file = FileDto {
@@ -128,6 +137,7 @@ impl Settings {
                 volume: volume.percent(),
                 beats_per_bar: beats_per_bar.get(),
                 count_in,
+                while_playing,
             },
         };
         let mut text = serde_json::to_string_pretty(&file)?;
@@ -154,6 +164,7 @@ impl Settings {
                     volume,
                     beats_per_bar,
                     count_in,
+                    while_playing,
                 },
         } = serde_json::from_slice(text)?;
         let out_of_range = |name, value| SettingsError::OutOfRange { name, value };
@@ -165,6 +176,7 @@ impl Settings {
                 beats_per_bar: BeatsPerBar::new(beats_per_bar)
                     .ok_or_else(|| out_of_range("beats_per_bar", beats_per_bar))?,
                 count_in,
+                while_playing,
             },
         })
     }
@@ -265,6 +277,7 @@ mod tests {
                 volume: Volume::clamped(35),
                 beats_per_bar: BeatsPerBar::new(7).ok_or("no bar of 7")?,
                 count_in: CountIn::TwoBars,
+                while_playing: false,
             },
         })
     }
@@ -276,7 +289,8 @@ mod tests {
     "sound": "wood_block",
     "volume": 35,
     "beats_per_bar": 7,
-    "count_in": "two_bars"
+    "count_in": "two_bars",
+    "while_playing": false
   }
 }
 "#;
@@ -290,7 +304,8 @@ mod tests {
         r#"{
   "version": 1,
   "metronome": {
-    "on": true, "sound": "wood_block", "volume": 35, "beats_per_bar": 7, "count_in": "two_bars"
+    "on": true, "sound": "wood_block", "volume": 35, "beats_per_bar": 7, "count_in": "two_bars",
+    "while_playing": false
   }
 }"#,
         |changed| Settings {
@@ -304,6 +319,16 @@ mod tests {
             assert!(text.contains(&format!("\"version\": {version},")), "{text}");
             assert_eq!(Settings::from_json(text.as_bytes())?, read(changed()?));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_does_not_say_whether_to_click_while_playing_has_it_click() -> TestResult {
+        let text = CHANGED.replace(",\n    \"while_playing\": false", "");
+        assert!(!text.contains("while_playing"));
+        let mut settings = changed()?;
+        settings.metronome.while_playing = true;
+        assert_eq!(Settings::from_json(text.as_bytes())?, settings);
         Ok(())
     }
 

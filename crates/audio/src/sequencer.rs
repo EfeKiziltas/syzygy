@@ -354,9 +354,10 @@ impl Sequencer {
 
     /// Puts another metronome in place of the one there is, or none.
     ///
-    /// One that is new while the tracks play clicks from the next beat on. The length
-    /// of a count-in goes by the metronome that Play found, and without a metronome
-    /// there is nothing to wait for: the tracks start at once.
+    /// One that is new while the tracks play clicks from the next beat on, unless it
+    /// [only counts in](Metronome::count_in_only). The length of a count-in goes by the
+    /// metronome that Play found, and without a metronome there is nothing to wait for:
+    /// the tracks start at once.
     ///
     /// Returns the old one instead of dropping it, like
     /// [`set_arrangement`](Self::set_arrangement).
@@ -586,10 +587,15 @@ impl Sequencer {
         while self.beats.is_due(now) {
             let beat = self.beats.next_index;
             self.beats.point_at(beat.checked_add(1));
-            self.start_click(match self.transport {
-                Transport::CountingIn => self.count.saturating_sub(beat),
-                Transport::Stopped | Transport::Playing => beat,
-            });
+            if self.transport == Transport::CountingIn {
+                self.start_click(self.count.saturating_sub(beat));
+            } else if self
+                .metronome
+                .as_ref()
+                .is_some_and(Metronome::clicks_while_playing)
+            {
+                self.start_click(beat);
+            }
         }
         let tracks = self.arrangement.pattern().tracks.iter();
         let slots = tracks.zip(&mut self.lanes).zip(&self.strips);

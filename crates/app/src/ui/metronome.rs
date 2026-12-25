@@ -1,6 +1,6 @@
 //! The controls of the metronome: a switch, and what can be set while it is on.
 
-use eframe::egui::{self, ComboBox, RichText, Theme};
+use eframe::egui::{self, Checkbox, ComboBox, RichText, Theme};
 use syzygy_audio::{ClickSound, CountIn};
 use syzygy_engine::BeatsPerBar;
 
@@ -41,6 +41,15 @@ pub(super) fn metronome_settings(ui: &mut egui::Ui, theme: Theme, choice: &mut M
             &CountIn::ALL,
             CountIn::name,
         );
+        let mut clicks = choice.clicks_while_playing();
+        let switch = Checkbox::new(&mut clicks, "Click while playing");
+        let switch = ui
+            .add_enabled(!choice.has_to_click(), switch)
+            .on_hover_text("Untick it to hear only the count-in")
+            .on_disabled_hover_text("Without a count-in it always clicks while playing");
+        if switch.changed() {
+            choice.while_playing = clicks;
+        }
     });
 }
 

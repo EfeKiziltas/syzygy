@@ -22,6 +22,9 @@ pub struct MetronomeChoice {
     pub beats_per_bar: BeatsPerBar,
     /// How long it counts before the tracks start.
     pub count_in: CountIn,
+    /// Whether it is to go on clicking once they play. What it does is what
+    /// [`clicks_while_playing`](Self::clicks_while_playing) says.
+    pub while_playing: bool,
 }
 
 impl MetronomeChoice {
@@ -36,8 +39,30 @@ impl MetronomeChoice {
             volume,
             beats_per_bar,
             count_in,
+            while_playing: _,
         } = *self;
-        on.then(|| Metronome::new(sound, sample_rate, volume.gain(), beats_per_bar, count_in))
+        on.then(|| {
+            let gain = volume.gain();
+            let metronome = Metronome::new(sound, sample_rate, gain, beats_per_bar, count_in);
+            if self.clicks_while_playing() {
+                metronome
+            } else {
+                metronome.count_in_only()
+            }
+        })
+    }
+
+    /// Whether it has no choice but to click while the tracks play: without a count-in
+    /// nothing else would be heard of it.
+    #[must_use]
+    pub const fn has_to_click(&self) -> bool {
+        matches!(self.count_in, CountIn::Off)
+    }
+
+    /// Whether it clicks while the tracks play, if it is on.
+    #[must_use]
+    pub const fn clicks_while_playing(&self) -> bool {
+        self.while_playing || self.has_to_click()
     }
 
     /// The bar that the user counts in: 4/4 while it is off.
@@ -60,6 +85,7 @@ impl Default for MetronomeChoice {
             volume: Volume::clamped(80),
             beats_per_bar: BeatsPerBar::default(),
             count_in: CountIn::default(),
+            while_playing: true,
         }
     }
 }
@@ -156,5 +182,34 @@ mod tests {
         let expected = Metronome::new(ClickSound::Click, 8_000, gain, three, CountIn::OneBar);
         assert_eq!(on.to_play(8_000), Some(expected));
         Ok(())
+    }
+
+    #[test]
+    fn it_only_counts_in_if_that_was_chosen_and_there_is_a_count_in() {
+        for (while_playing, count_in, clicks) in [
+            (true, CountIn::Off, true),
+            (true, CountIn::OneBar, true),
+            (false, CountIn::Off, true),
+            (false, CountIn::OneBar, false),
+            (false, CountIn::TwoBars, false),
+        ] {
+            let choice = MetronomeChoice {
+                on: true,
+                count_in,
+                while_playing,
+                ..MetronomeChoice::default()
+            };
+            assert_eq!(choice.clicks_while_playing(), clicks);
+            assert_eq!(choice.has_to_click(), count_in == CountIn::Off);
+            let bar = BeatsPerBar::FOUR;
+            let gain = choice.volume.gain();
+            let expected = Metronome::new(choice.sound, 8_000, gain, bar, count_in);
+            let expected = if clicks {
+                expected
+            } else {
+                expected.count_in_only()
+            };
+            assert_eq!(choice.to_play(8_000), Some(expected));
+        }
     }
 }

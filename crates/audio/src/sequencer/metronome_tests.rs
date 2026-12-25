@@ -237,6 +237,54 @@ fn it_counts_before_the_tracks_start_and_clicks_on() -> TestResult {
 }
 
 #[test]
+fn one_that_only_counts_in_is_silent_once_the_tracks_play() -> TestResult {
+    let clicks = metronome(CountIn::OneBar, 3)?;
+    let mut sequencer = quarters("X")?;
+    let _ = sequencer.set_metronome(Some(clicks.clone().count_in_only()));
+    sequencer.play();
+    let count = [
+        (0, Step::Accent),
+        (BEAT, Step::Stroke),
+        (2 * BEAT, Step::Stroke),
+    ];
+    let mut expected = clicks_at(&clicks, &count, 5 * BEAT);
+    for slot in expected.iter_mut().skip(3 * BEAT).step_by(BEAT) {
+        *slot += 1.0;
+    }
+    assert_all_close(&render(&mut sequencer, 5 * BEAT), &expected, 1e-6);
+    // It can still be heard by itself, to choose its sound.
+    let _ = sequencer.set_arrangement(impulse_arrangement(quarter_pattern(".")?)?);
+    render(&mut sequencer, BEAT / 2);
+    sequencer.click();
+    let one = clicks_at(&clicks, &[(0, Step::Accent)], BEAT);
+    assert_eq!(render(&mut sequencer, BEAT), one);
+    Ok(())
+}
+
+#[test]
+fn whether_it_clicks_while_the_tracks_play_can_change_while_they_do() -> TestResult {
+    let clicks = metronome(CountIn::Off, 4)?;
+    let mut sequencer = quarters(".")?;
+    let _ = sequencer.set_metronome(Some(clicks.clone().count_in_only()));
+    sequencer.play();
+    assert_eq!(frames_of(&render(&mut sequencer, BEAT + BEAT / 2)), []);
+    let _ = sequencer.set_metronome(Some(clicks.clone()));
+    let next = [(BEAT / 2, Step::Stroke)];
+    assert_eq!(
+        render(&mut sequencer, BEAT),
+        clicks_at(&clicks, &next, BEAT)
+    );
+    // The click that rings is left alone, and it is the last one.
+    let _ = sequencer.set_metronome(Some(clicks.clone().count_in_only()));
+    let rest = clicks_at(&clicks, &next, 3 * BEAT);
+    assert_eq!(
+        Some(render(&mut sequencer, 2 * BEAT).as_slice()),
+        rest.get(BEAT..)
+    );
+    Ok(())
+}
+
+#[test]
 fn the_position_of_a_count_is_how_far_the_start_is() -> TestResult {
     let mut sequencer = counted("X", CountIn::TwoBars, 2)?;
     sequencer.play();

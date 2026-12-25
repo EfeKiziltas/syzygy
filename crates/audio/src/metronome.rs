@@ -129,10 +129,13 @@ pub struct Metronome {
     gain: f32,
     beats_per_bar: BeatsPerBar,
     count_in: CountIn,
+    /// Whether it goes on clicking once the tracks play.
+    while_playing: bool,
 }
 
 impl Metronome {
-    /// Makes the clicks at `sample_rate`. They are played at `gain`, from 0.0 to 1.0.
+    /// Makes the clicks at `sample_rate`. They are played at `gain`, from 0.0 to 1.0,
+    /// before the tracks start and while they play.
     ///
     /// This takes memory and some time, so it is not for the audio thread.
     #[must_use]
@@ -153,7 +156,22 @@ impl Metronome {
             gain,
             beats_per_bar,
             count_in,
+            while_playing: true,
         }
+    }
+
+    /// The same metronome, but silent once the tracks play: it only counts in.
+    #[must_use]
+    pub fn count_in_only(self) -> Self {
+        Self {
+            while_playing: false,
+            ..self
+        }
+    }
+
+    /// Whether it clicks while the tracks play.
+    pub(crate) const fn clicks_while_playing(&self) -> bool {
+        self.while_playing
     }
 
     /// How many beats are counted before the tracks start.

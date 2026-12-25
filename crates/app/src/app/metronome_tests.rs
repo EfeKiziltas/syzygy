@@ -5,9 +5,9 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use eframe::egui;
+use eframe::egui::{self, accesskit::Toggled};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy_audio::{ClickSound, CountIn, Transport};
 use syzygy_engine::{BeatsPerBar, Tempo};
 
@@ -70,11 +70,12 @@ fn kept(folder: &Path) -> Settings {
     SettingsFile::open(Some(folder.join(FILE_NAME))).0
 }
 
-const CONTROLS: [&str; 4] = [
+const CONTROLS: [&str; 5] = [
     "Metronome sound",
     "Metronome volume",
     "Metronome beats in a bar",
     "Metronome count-in",
+    "Click while playing",
 ];
 
 #[test]
@@ -120,8 +121,36 @@ fn everything_that_can_be_set_reaches_the_output() -> TestResult {
     click(&mut harness, "2 bars");
     expected.count_in = CountIn::TwoBars;
     assert_eq!(calls(&output).last(), Some(&told(expected)));
+    click(&mut harness, "Click while playing");
+    expected.while_playing = false;
+    assert_eq!(calls(&output).last(), Some(&told(expected)));
     assert_eq!(harness.state().settings.metronome, expected);
     Ok(())
+}
+
+#[test]
+fn without_a_count_in_it_has_to_click_and_the_choice_is_remembered() {
+    let (mut harness, output, _host) = window();
+    let shown = |harness: &Harness<'static, DrumApp>| {
+        let switch = harness.get_by_label("Click while playing");
+        let node = switch.accesskit_node();
+        (node.toggled() == Some(Toggled::True), !node.is_disabled())
+    };
+    click(&mut harness, "Metronome");
+    assert_eq!(shown(&harness), (true, true));
+    click(&mut harness, "Click while playing");
+    assert_eq!(shown(&harness), (false, true));
+    for (count_in, is_shown) in [("Off", (true, false)), ("2 bars", (false, true))] {
+        click(&mut harness, "Metronome count-in");
+        click(&mut harness, count_in);
+        assert_eq!(shown(&harness), is_shown, "{count_in}");
+        output.borrow_mut().calls.clear();
+        if count_in == "Off" {
+            click(&mut harness, "Click while playing");
+            assert_eq!(calls(&output), []);
+        }
+    }
+    assert!(!harness.state().settings.metronome.while_playing);
 }
 
 #[test]
