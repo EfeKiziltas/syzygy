@@ -5,6 +5,7 @@ use eframe::egui::{
     StrokeKind, Theme,
 };
 
+use crate::focus::by_key;
 use crate::theme::{self, Paint};
 
 /// How round a slider and its number are. egui lets the filled part of a slider run
@@ -55,14 +56,6 @@ pub fn paint_focus(ui: &egui::Ui, response: &Response, rect: Rect, radius: f32) 
         ui.painter()
             .rect_stroke(rect.shrink(1.0), radius, stroke, StrokeKind::Inside);
     }
-}
-
-/// Whether what is pressed in this frame is pressed by a key or a screen reader,
-/// and not with the mouse. Only then has the keyboard to go somewhere else when
-/// that control is gone.
-#[must_use]
-pub fn by_key(ctx: &egui::Context) -> bool {
-    !ctx.input(|input| input.pointer.any_click())
 }
 
 /// Whether Space was pressed in this frame. The repeats of a held key do not count.
@@ -134,36 +127,5 @@ pub fn problem_line(ui: &mut egui::Ui, problem: Option<impl Into<egui::RichText>
             ui.colored_label(ui.visuals().error_fg_color, problem);
         }
         None => ui.skip_ahead_auto_ids(1),
-    }
-}
-
-/// Scrolls to the control that the keyboard has just come to, if it is cut off
-/// or out of sight. For the end of a scroll area. A control that had the keyboard
-/// last and has it again is left where it is: Save gives it back like that.
-///
-/// With `is_scrolling`, something is being scrolled to already and this leaves
-/// it at that: egui goes only to the last place it is given.
-pub fn scroll_to_focus(ui: &egui::Ui, is_scrolling: bool) {
-    let Some(focused) = ui.memory(egui::Memory::focused) else {
-        return;
-    };
-    let seen = egui::Id::NULL.with("focus seen");
-    let before = ui.data_mut(|data| {
-        let before = data.get_temp::<egui::Id>(seen);
-        data.insert_temp(seen, focused);
-        before
-    });
-    // While the mouse is down, what it holds must not move away under it.
-    if is_scrolling || Some(focused) == before || ui.input(|input| input.pointer.any_down()) {
-        return;
-    }
-    let control = ui.ctx().read_response(focused);
-    // Only what is in a scroll area is ever cut off; a list that is open is in
-    // a layer of its own and sees to itself.
-    if let Some(control) = control
-        && control.layer_id == ui.layer_id()
-        && !control.interact_rect.contains_rect(control.rect)
-    {
-        ui.scroll_to_rect(control.rect, None);
     }
 }

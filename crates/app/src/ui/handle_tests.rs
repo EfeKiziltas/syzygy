@@ -6,7 +6,7 @@ use eframe::egui::{self};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
-use super::handle::{AUTO_SCROLL_MARGIN, DROP_LINE_WIDTH, grip_id};
+use super::handle::{AUTO_SCROLL_MARGIN, DROP_LINE_WIDTH, grip_id, to_be_shown};
 use super::track_list;
 use crate::reorder::REACH;
 use crate::theme;
@@ -913,12 +913,11 @@ fn a_frame_is_asked_for_while_scrolling_and_not_when_the_handle_is_held_elsewher
     assert_eq!(repaint_delay(&harness), Some(std::time::Duration::ZERO));
 }
 
-/// Where the handle of track `number` notes that it must be shown after a
-/// move by the keys, and what is noted there now.
-fn reveal_noted(harness: &Harness<'static, Panel>, number: usize) -> Option<bool> {
+/// Whether the handle of track `number` was to be shown in the next frame, after a
+/// move by the keys. It is not any more after this.
+fn takes_reveal(harness: &Harness<'static, Panel>, number: usize) -> Option<bool> {
     let row = harness.state().model.rows.get(number - 1)?.id;
-    let id = grip_id(row).with("reveal");
-    harness.ctx.data_mut(|data| data.get_temp::<bool>(id))
+    Some(to_be_shown(row).take(&harness.ctx))
 }
 
 /// Puts the keyboard on the handle of track `number` and presses `key` down
@@ -942,14 +941,14 @@ fn key_down_on_handle(harness: &mut Harness<'static, Panel>, number: usize, key:
 fn arrow_down_on_the_last_handle_asks_for_no_move() {
     let mut harness = panel(900.0);
     harness.run();
-    // The note is seen after a key that does move a row...
+    // A key that does move a row has its handle shown...
     key_down_on_handle(&mut harness, 1, egui::Key::ArrowDown);
-    assert_eq!(reveal_noted(&harness, 2), Some(true));
+    assert_eq!(takes_reveal(&harness, 2), Some(true));
     harness.run();
     // ...and is not made for one that has nowhere to move the row to.
     let before = ids(&harness);
     key_down_on_handle(&mut harness, 4, egui::Key::ArrowDown);
-    assert_eq!(reveal_noted(&harness, 4), None);
+    assert_eq!(takes_reveal(&harness, 4), Some(false));
     assert_eq!(ids(&harness), before);
     // The key was the handle's all the same.
     let left = harness

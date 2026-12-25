@@ -35,7 +35,6 @@ use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::seen::SeenPlaces;
 use syzygy::sound_library::SoundLibrary;
 use syzygy::theme;
-use syzygy::widgets::by_key;
 use syzygy_audio::Start;
 
 /// The Syzygy window.
@@ -362,11 +361,9 @@ impl DrumApp {
             }
             Request::NewInstrument(start) => {
                 self.new_instrument(start, ctx);
-                if by_key(ctx) {
-                    // It is there: the list is grey while there is no room.
-                    let added = self.model.rows.last().into_iter();
-                    added.for_each(|row| ui::focus_handle(ctx, row.id));
-                }
+                // It is there: the list is grey while there is no room.
+                let added = self.model.rows.last().into_iter();
+                added.for_each(|row| ui::pass_to_handle(ctx, row.id));
                 return;
             }
             Request::Shelf(row, choice) => {

@@ -18,11 +18,11 @@ use std::time::Duration;
 use eframe::egui::{self, ComboBox, Id};
 use syzygy::instrument::shelf::Shelf;
 use syzygy::instrument::{MadeInstrument, Name, OwnSound, Voice};
-use syzygy::maker::{focus_chosen_sound, instrument_maker, new_instrument_list};
+use syzygy::maker::{instrument_maker, new_instrument_list, pass_to_chosen_sound};
 use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::model::{Model, StepChoice, TrackRow};
 use syzygy::theme;
-use syzygy::widgets::{by_key, drop_down, space_was_pressed};
+use syzygy::widgets::{drop_down, space_was_pressed};
 use syzygy_audio::{Arrangement, Design, Player, Start, builtin_names};
 use syzygy_engine::{Instrument, Step, Tempo};
 
@@ -283,9 +283,7 @@ impl Lab {
                 });
                 self.said = Some(done.map_err(|error| error.to_string()));
                 // The button that was pressed is another one now.
-                if by_key(ui) {
-                    focus_chosen_sound(ui.ctx(), panel);
-                }
+                pass_to_chosen_sound(ui.ctx(), panel);
             }
             if ui
                 .button("Copy code")

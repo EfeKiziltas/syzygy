@@ -1,6 +1,6 @@
 //! One track of the list: its card, with the controls, the sections and the steps.
 
-use eframe::egui::{self, Align, Color32, Layout, TextEdit, TextStyle, Theme};
+use eframe::egui::{self, Align, Color32, Layout, Rect, TextEdit, TextStyle, Theme};
 use syzygy_engine::Tempo;
 
 use super::handle::{Grip, grab_of, grip_handle, is_held};
@@ -46,6 +46,8 @@ pub(super) struct RowOutput {
     /// How far the hold of the card is below the pointer where the handle
     /// was grabbed; zero when it is not held.
     pub(super) grab: f32,
+    /// What the list is to be scrolled to for this row, if anything.
+    pub(super) shown: Option<Rect>,
     /// What was done in the card.
     pub(super) done: CardOutput,
 }
@@ -62,8 +64,10 @@ pub(super) struct CardOutput {
     pub(super) listen: bool,
     /// The instrument panel is to open or close.
     toggle_panel: bool,
-    /// The card is to be scrolled to.
-    pub(super) reveal: bool,
+    /// Where the handle is, if it is to be shown.
+    handle_shown: Option<Rect>,
+    /// The whole card is to be shown.
+    reveal: bool,
 }
 
 /// Draws one track. Instrument and step-duration choices change the row directly.
@@ -82,13 +86,6 @@ pub(super) fn row_ui(ui: &mut egui::Ui, context: RowContext<'_>, row: &mut Track
         glass_card(ui, theme, |ui| card_contents(ui, theme, context, row))
     });
     let done = card.inner;
-    if done.reveal {
-        // One that does not fit is shown from its top: left to itself, egui
-        // stays where it is when the card is cut off at both ends.
-        let fits = card.response.rect.height() <= ui.clip_rect().height();
-        let align = (!fits).then_some(egui::Align::Min);
-        card.response.scroll_to_me(align);
-    }
     let rect = card.response.rect;
     let card = Extent {
         top: rect.top(),
@@ -97,6 +94,7 @@ pub(super) fn row_ui(ui: &mut egui::Ui, context: RowContext<'_>, row: &mut Track
     RowOutput {
         card,
         grab: grab_of(ui, row.id, done.grip, card),
+        shown: done.reveal.then_some(rect).or(done.handle_shown),
         done,
     }
 }
@@ -189,7 +187,7 @@ fn equalizer_section(
 }
 
 /// The instrument panel of a row, if it has a made instrument and the panel is
-/// open. Also says whether the card is to be scrolled to.
+/// open. Also says whether the card is to be shown.
 fn instrument_section(
     ui: &mut egui::Ui,
     context: RowContext<'_>,
@@ -213,11 +211,11 @@ fn instrument_section(
 fn toggle_instrument_panel(ctx: &egui::Context, row: RowId) {
     if Section::Instrument.is_open(ctx, row) {
         Section::Instrument.set_open(ctx, row, false);
+        // The card was drawn as it was.
+        ctx.request_repaint();
     } else {
         Section::Instrument.reveal(ctx, row);
     }
-    // The card was drawn as it was.
-    ctx.request_repaint();
 }
 
 /// The controls of a row from its handle to its last button, in the order
@@ -236,6 +234,7 @@ fn row_controls(
         request: None,
         listen: false,
         toggle_panel: false,
+        handle_shown: handle.shown,
         reveal: false,
     };
     instrument_dot(ui, theme, &row.instrument);

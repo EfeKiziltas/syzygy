@@ -77,7 +77,9 @@ commit. No comment for what the code already says.
 
 - It draws every frame. A click is seen while drawing, so what it changes shows one
   frame later: ask for a repaint.
-- Only the last scroll request of a frame counts. Decide once per frame where to go.
+- Only the last scroll request of a frame counts. The list decides once per frame, in
+  `focus::scroll_list`; what a card or a handle wants shown, it returns.
+- A control that goes away when it is pressed passes the keyboard on (`focus::pass_to`).
 - Name widgets by `RowId`, never by place, or focus and text move to another track.
 - Everything works with the mouse, with the keys and with a screen reader. The three
   do not take the same path: `by_key` is where they part, so try each.
@@ -88,7 +90,8 @@ commit. No comment for what the code already says.
   before the fix has not found the bug: check its window size, its timing, its data.
 - **Assert what a user or caller gets**, not that code ran.
 - **Use the app's real sizes**, `OPENING_SIZE` and `MIN_SIZE`, for anything that is
-  scrolled to. In a window of any other size a bug can hide.
+  scrolled to. In a window of any other size a bug can hide. So it can when the list
+  jumps, as it does in a test: have it `glide`, as in the app.
 - `harness.run()` goes on until the window rests. Use `step()` for what happens in the
   very next frame, and move the clock with `fake::advance`.
 - **Break it on purpose.** Undo each fix in a copy of the project; a test must fail.

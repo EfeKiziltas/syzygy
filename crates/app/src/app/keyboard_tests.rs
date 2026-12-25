@@ -108,15 +108,42 @@ fn a_new_instrument_that_was_picked_by_key_has_the_keyboard() -> TestResult {
     go_to(&mut harness, Key::Tab, "Track 5 instrument name")
 }
 
+/// Has the list glide for so many `seconds` to where it is scrolled to. In the app
+/// it glides for some frames; in a test it does not, unless told so, and what comes
+/// in between is not seen. A frame of a test is a quarter of a second.
+fn glide(harness: &Harness<'static, DrumApp>, seconds: f32) {
+    let glide = egui::style::ScrollAnimation::duration(seconds);
+    harness
+        .ctx
+        .all_styles_mut(|style| style.scroll_animation = glide);
+}
+
+/// Turns the wheel of the mouse over the list, up if `points` are negative.
+fn scroll_down(harness: &mut Harness<'static, DrumApp>, points: f32) {
+    harness.hover_at(egui::pos2(500.0, 400.0));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -points),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    harness.run_steps(8);
+}
+
 /// The ways to an instrument of one's own: the list, what is picked, and the
-/// track that has it then.
-const MAKERS: [(&str, &str, usize); 2] = [
+/// track that has it then. The third track plays one that somebody made.
+const MAKERS: [(&str, &str, usize); 3] = [
     ("New instrument", "Tom", 5),
     ("Track 4 instrument", "Make my own Kick…", 4),
+    ("Track 3 instrument", "Make a copy of Shaker…", 3),
 ];
 
 #[test]
 fn an_instrument_that_is_made_without_the_mouse_is_shown_as_far_as_it_fits() -> TestResult {
+    let mut model = four_tracks();
+    let third = model.rows.get_mut(2).ok_or("no track")?;
+    third.set_instrument(Arc::new(shaker()?));
     // Whether there is room for the whole card in a window of this size.
     let sizes = [(OPENING_SIZE, true), (MIN_SIZE, false)];
     let ways = MAKERS
@@ -124,7 +151,8 @@ fn an_instrument_that_is_made_without_the_mouse_is_shown_as_far_as_it_fits() -> 
         .flat_map(|maker| sizes.map(|size| (maker, size)));
     for ((list, item, track), (size, fits)) in ways {
         for by_screen_reader in [false, true] {
-            let mut harness = shown(four_tracks());
+            let mut harness = shown(model.clone());
+            glide(&harness, 0.4);
             harness.set_size(size);
             open(&mut harness, list);
             if by_screen_reader {
@@ -156,15 +184,7 @@ fn a_card_that_is_taller_than_the_list_is_shown_from_its_top() {
     harness.get_by_label(list).focus();
     harness.run();
     // Now the list of the track is just out of sight and its steps are not.
-    harness.hover_at(egui::pos2(500.0, 400.0));
-    harness.event(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, -200.0),
-        phase: egui::TouchPhase::Move,
-        modifiers: egui::Modifiers::NONE,
-        source: egui::MouseWheelSource::Wheel,
-    });
-    harness.run_steps(8);
+    scroll_down(&mut harness, 200.0);
     assert!(!in_sight(&harness, list));
     harness.get_by_label(list).click_accesskit();
     harness.run();
@@ -173,6 +193,53 @@ fn a_card_that_is_taller_than_the_list_is_shown_from_its_top() {
     harness.run();
     assert!(in_sight(&harness, list));
     assert_eq!(focused_name(&harness).as_deref(), Some(list));
+}
+
+#[test]
+fn a_copy_that_is_made_below_the_window_is_shown_with_its_whole_card() -> TestResult {
+    let mut model = four_tracks();
+    model.add_row();
+    model.add_row();
+    let sixth = model.rows.last_mut().ok_or("no track")?;
+    sixth.set_instrument(Arc::new(shaker()?));
+    let mut harness = shown(model);
+    glide(&harness, 1.0);
+    harness.set_size(OPENING_SIZE);
+    let list = "Track 6 instrument";
+    harness.get_by_label(list).focus();
+    harness.run_steps(8);
+    scroll_down(&mut harness, -400.0);
+    assert!(!in_sight(&harness, list));
+    press(&mut harness, Key::Space);
+    go_to(&mut harness, Key::Tab, "Make a copy of Shaker…")?;
+    harness.key_press(Key::Enter);
+    harness.run_steps(8);
+    // Not only the list, which the keyboard is on again.
+    assert_eq!(focused_name(&harness).as_deref(), Some(list));
+    assert!(in_sight(&harness, "Track 6 done with the instrument"));
+    Ok(())
+}
+
+#[test]
+fn a_text_field_stays_under_the_mouse_that_is_pressed_on_it() {
+    let mut harness = shown(four_tracks());
+    harness.set_size(MIN_SIZE);
+    harness.run();
+    let notation = "Track 3 notation";
+    let screen = harness.ctx.content_rect();
+    // Its lower half is below the window. The place of a control is what is seen of it.
+    let whole = harness.get_by_label(notation).rect();
+    let below = whole.center().y - screen.bottom();
+    scroll_down(&mut harness, below);
+    let field = harness.get_by_label(notation).rect();
+    assert!(field.height() < whole.height(), "{field}");
+    let start = field.center();
+    harness.hover_at(start);
+    harness.step();
+    harness.drag_at(start);
+    harness.run_steps(3);
+    assert_eq!(focused_name(&harness).as_deref(), Some(notation));
+    assert_eq!(harness.get_by_label(notation).rect(), field);
 }
 
 #[test]

@@ -4,15 +4,14 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::handle::focus_handle;
+use super::handle::pass_to_handle;
 use super::pickers::Choices;
 use super::row_edit::RowEdit;
 use super::{Request, Section, track_name};
 use syzygy::instrument::MadeInstrument;
-use syzygy::maker::{SoundEdit, focus_chosen_sound, instrument_maker};
+use syzygy::maker::{SoundEdit, instrument_maker, pass_to_chosen_sound};
 use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::model::{SoundChoice, TrackRow};
-use syzygy::widgets::by_key;
 
 /// What the user did in the section of a made instrument.
 pub(super) struct MakerOutput {
@@ -68,10 +67,10 @@ pub(super) fn maker_section(
         output.request = shelf_footer(ui, &scope, now, choices.shelf, &taken)
             .map(|choice| Request::Shelf(row.id, choice));
         // The button that was pressed is another one now.
-        if output.request.is_some() && by_key(ui) {
+        if output.request.is_some() {
             match chosen {
-                Some(_) => focus_chosen_sound(ui.ctx(), id),
-                None => focus_handle(ui.ctx(), row.id),
+                Some(_) => pass_to_chosen_sound(ui.ctx(), id),
+                None => pass_to_handle(ui.ctx(), row.id),
             }
         }
         let done = ui
@@ -79,9 +78,7 @@ pub(super) fn maker_section(
             .accessible_name(format!("{scope} done with the instrument"));
         if closes_panel(&done) {
             Section::Instrument.set_open(ui.ctx(), row.id, false);
-            if by_key(ui) {
-                focus_handle(ui.ctx(), row.id);
-            }
+            pass_to_handle(ui.ctx(), row.id);
         }
     });
     output
