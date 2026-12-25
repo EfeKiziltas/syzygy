@@ -107,6 +107,44 @@ fn a_new_instrument_that_was_picked_by_key_has_the_keyboard() -> TestResult {
     go_to(&mut harness, Key::Tab, "Track 5 instrument name")
 }
 
+/// The ways to an instrument of one's own: the list, what is picked, and the
+/// track that has it then.
+const MAKERS: [(&str, &str, usize); 2] = [
+    ("New instrument", "Tom", 5),
+    ("Track 4 instrument", "Make my own Kick…", 4),
+];
+
+/// Whether the whole of what is called `label` is in the window.
+fn in_sight(harness: &Shown, label: &str) -> bool {
+    let screen = harness.ctx.content_rect();
+    let control = harness.query_by_label(label);
+    control.is_some_and(|control| screen.contains_rect(control.rect()))
+}
+
+#[test]
+fn an_instrument_that_is_made_without_the_mouse_is_shown_whole() -> TestResult {
+    for (list, item, track) in MAKERS {
+        for by_screen_reader in [false, true] {
+            let mut harness = shown(four_tracks());
+            harness.set_size(egui::vec2(1000.0, 736.0));
+            harness.run();
+            open(&mut harness, list);
+            if by_screen_reader {
+                harness.get_by_label(item).click_accesskit();
+                harness.run();
+            } else {
+                go_to(&mut harness, Key::Tab, item)?;
+                press(&mut harness, Key::Enter);
+            }
+            for part in ["handle", "done with the instrument"] {
+                let part = format!("Track {track} {part}");
+                assert!(in_sight(&harness, &part), "{part} {by_screen_reader}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_new_instrument_that_was_clicked_leaves_the_keyboard_alone() {
     let mut harness = shown(four_tracks());

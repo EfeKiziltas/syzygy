@@ -83,7 +83,7 @@ fn list_ui(
     let new = add_controls(ui, model);
     overview_panel(ui, overview, model, position.map(|position| position.beats));
     ui.add_space(theme::GRID);
-    scroll_to_focus(ui);
+    scroll_to_focus(ui, rows.is_revealing);
     if let Some(drag) = lifted {
         scroll_towards(ui, drag.pointer, &rows.cards);
     }
@@ -109,6 +109,8 @@ struct Rows {
     request: Option<Request>,
     /// The track that is to be heard once.
     listen: Option<RowId>,
+    /// One of the cards is being scrolled to.
+    is_revealing: bool,
     /// The rows that the user did something to, as they sounded before.
     touched: Vec<(RowId, Voice)>,
 }
@@ -121,6 +123,7 @@ impl Rows {
         self.grips.push(done.grip);
         self.grabs.push(output.grab);
         self.listen = done.listen.then_some(id).or(self.listen);
+        self.is_revealing |= done.reveal;
         self.request = done.request.or(self.request.take());
         self.edits
             .extend(done.edits.into_iter().map(|edit| (index, edit)));

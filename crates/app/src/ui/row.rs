@@ -63,7 +63,7 @@ pub(super) struct CardOutput {
     /// The instrument panel is to open or close.
     toggle_panel: bool,
     /// The card is to be scrolled to.
-    reveal: bool,
+    pub(super) reveal: bool,
 }
 
 /// Draws one track. Instrument and step-duration choices change the row directly.

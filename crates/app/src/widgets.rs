@@ -140,7 +140,10 @@ pub fn problem_line(ui: &mut egui::Ui, problem: Option<impl Into<egui::RichText>
 /// Scrolls to the control that the keyboard has just come to, if it is cut off
 /// or out of sight. For the end of a scroll area. A control that had the keyboard
 /// last and has it again is left where it is: Save gives it back like that.
-pub fn scroll_to_focus(ui: &egui::Ui) {
+///
+/// With `is_scrolling`, something is being scrolled to already and this leaves
+/// it at that: egui goes only to the last place it is given.
+pub fn scroll_to_focus(ui: &egui::Ui, is_scrolling: bool) {
     let Some(focused) = ui.memory(egui::Memory::focused) else {
         return;
     };
@@ -151,7 +154,7 @@ pub fn scroll_to_focus(ui: &egui::Ui) {
         before
     });
     // While the mouse is down, what it holds must not move away under it.
-    if Some(focused) == before || ui.input(|input| input.pointer.any_down()) {
+    if is_scrolling || Some(focused) == before || ui.input(|input| input.pointer.any_down()) {
         return;
     }
     let control = ui.ctx().read_response(focused);

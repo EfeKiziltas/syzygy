@@ -387,6 +387,24 @@ fn a_new_instrument_is_scrolled_to() {
 }
 
 #[test]
+fn a_new_instrument_that_does_not_fit_is_shown_from_its_top() {
+    let mut harness = window(quiet_for(four_tracks()), 1000.0, egui::Theme::Dark);
+    harness.set_size(egui::vec2(1000.0, 480.0));
+    harness.run();
+    let ctx = harness.ctx.clone();
+    let start = MenuAction::NewInstrument(Start::Tom);
+    harness.state_mut().perform(start, &ctx, Instant::now());
+    harness.run();
+    let screen = harness.ctx.content_rect();
+    let in_sight = |label| {
+        let control = harness.query_by_label(label);
+        control.is_some_and(|control| screen.contains_rect(control.rect()))
+    };
+    assert!(in_sight("Track 5 handle"));
+    assert!(!in_sight("Track 5 done with the instrument"));
+}
+
+#[test]
 fn making_one_of_its_own_is_in_sight_however_many_instruments_there_are() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
