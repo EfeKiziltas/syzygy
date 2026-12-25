@@ -10,7 +10,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy::model::{Model, SoundChoice, StepChoice, TrackRow};
 use syzygy_engine::Instrument;
 
-use super::test_support::{quiet_for, with_model};
+use super::test_support::{glide, quiet_for, with_model};
 use super::ui_tests::{in_sight, row, window};
 use super::{DrumApp, Section};
 use crate::fake;
@@ -106,16 +106,6 @@ fn a_new_instrument_that_was_picked_by_key_has_the_keyboard() -> TestResult {
     assert!(harness.ctx.content_rect().contains_rect(handle), "{handle}");
     // Its panel comes on the way down.
     go_to(&mut harness, Key::Tab, "Track 5 instrument name")
-}
-
-/// Has the list glide for so many `seconds` to where it is scrolled to. In the app
-/// it glides for some frames; in a test it does not, unless told so, and what comes
-/// in between is not seen. A frame of a test is a quarter of a second.
-fn glide(harness: &Harness<'static, DrumApp>, seconds: f32) {
-    let glide = egui::style::ScrollAnimation::duration(seconds);
-    harness
-        .ctx
-        .all_styles_mut(|style| style.scroll_animation = glide);
 }
 
 /// Turns the wheel of the mouse over the list, up if `points` are negative.
@@ -466,6 +456,26 @@ fn a_button_that_goes_away_leaves_the_keyboard_near_it() -> TestResult {
         harness.get_by_label(&format!("Track 1 {button}")).click();
         harness.run();
         assert_eq!(focused_name(&harness), None, "{button}");
+    }
+    Ok(())
+}
+
+#[test]
+fn going_through_a_long_list_leaves_the_tracks_where_they_are() -> TestResult {
+    let mut model = four_tracks();
+    let third = model.rows.get_mut(2).ok_or("no track")?;
+    third.set_instrument(Arc::new(shaker()?));
+    let id = third.id;
+    let mut harness = shown(model);
+    harness.set_size(MIN_SIZE);
+    Section::Instrument.set_open(&harness.ctx, id, true);
+    harness.run();
+    open(&mut harness, "Track 3 MIDI export note");
+    let before = harness.get_by_label("Track 3 handle").rect();
+    for _ in 0..40 {
+        press(&mut harness, Key::Tab);
+        assert!(egui::Popup::is_any_open(&harness.ctx));
+        assert_eq!(harness.get_by_label("Track 3 handle").rect(), before);
     }
     Ok(())
 }

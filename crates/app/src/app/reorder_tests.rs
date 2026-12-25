@@ -719,6 +719,8 @@ fn the_extra_draw_waits_until_the_audio_has_taken_the_new_order() -> TestResult 
     harness.run();
     let soon = repaint_delay(&harness).ok_or("no repaint scheduled")?;
     assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
+    // Not sooner than the audio thread publishes the new order.
+    assert!(soon > BUFFER, "waits {soon:?}");
     assert!(looks_again(&harness));
     fake::advance(&host, BUFFER + FRAME_INTERVAL);
     harness.run();

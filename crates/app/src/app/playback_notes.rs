@@ -2,7 +2,8 @@
 //!
 //! The audio thread answers a little later than it is told, so some of what
 //! happens in a frame matters in a later one. Each method is something that
-//! happens; what it means for the notes is decided here and nowhere else.
+//! happens; what it means for the notes is decided here and nowhere else. Whether a
+//! track may be heard now is for `playback.rs`: it takes the audio and the mouse to say.
 
 use std::time::{Duration, Instant};
 
@@ -69,8 +70,17 @@ impl PlaybackNotes {
     /// Another pattern is in place of the one there was. What happened to the
     /// tempo of that one says nothing about this one. If it is playing,
     /// [`changed`](Self::changed) tells whether it lines up.
+    ///
+    /// The rest is about the audio thread, or about a track that is then gone.
     pub(super) fn replaced(&mut self) {
-        self.alignment = Alignment::FromStart;
+        let Self {
+            alignment,
+            order: _,
+            look_again: _,
+            settle_until: _,
+            hear_next: _,
+        } = self;
+        *alignment = Alignment::FromStart;
     }
 
     /// The pattern changed from `before` to `now` while playing.

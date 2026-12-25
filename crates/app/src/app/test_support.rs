@@ -273,3 +273,13 @@ pub(super) fn window_commands(harness: &Harness<'static, DrumApp>) -> Vec<egui::
 pub(super) fn is_off(harness: &Harness<'static, DrumApp>, label: &str) -> bool {
     harness.get_by_label(label).accesskit_node().is_disabled()
 }
+
+/// Has the list glide for so many `seconds` to where it is scrolled to. In the app
+/// it glides for some frames; in a test it does not, unless told so, and what comes
+/// in between is not seen. A frame of a test is a quarter of a second.
+pub(super) fn glide(harness: &Harness<'static, DrumApp>, seconds: f32) {
+    let glide = egui::style::ScrollAnimation::duration(seconds);
+    harness
+        .ctx
+        .all_styles_mut(|style| style.scroll_animation = glide);
+}

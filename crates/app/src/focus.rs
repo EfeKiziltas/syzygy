@@ -2,7 +2,7 @@
 //!
 //! Two rules, which every part of the window has to keep:
 //!
-//! - A control that is gone once it was pressed passes the keyboard on, so that who
+//! - A control of a track that is gone once it was pressed passes the keyboard on, so that who
 //!   works without a mouse is not back at the start of the window. The mouse
 //!   leaves the keyboard alone: see [`pass_to`].
 //! - A list is scrolled to one place in a frame, as egui goes only to the last one
