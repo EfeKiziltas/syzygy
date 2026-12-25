@@ -126,7 +126,7 @@ pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
 /// Writes `bytes` to the file at `path`, replacing it if it exists.
 ///
 /// The bytes go to a temporary file in the same folder, which is then moved
-/// over `path`. A failure, or a program that is stopped half way, never
+/// over `path`. A failure, a power cut, or a program that is stopped half way, never
 /// leaves a broken or half-written file at `path`: it is either the old file
 /// or the whole new one. The temporary file is removed again if anything fails.
 /// A file that is replaced keeps its permissions, and a symbolic link stays a
@@ -179,7 +179,11 @@ pub fn write_atomically_with(
         .map(BufWriter::new)
         .and_then(|mut writer| {
             write(&mut writer)?;
-            writer.flush()
+            writer.flush()?;
+            // Or a power cut soon after the move could leave an empty file. Some
+            // network drives cannot do this, which is no reason not to save there.
+            let _ = writer.get_ref().sync_all();
+            Ok(())
         })
         .and_then(|()| copy_permissions(&path, &temporary))
         .and_then(|()| fs::rename(&temporary, &path));
