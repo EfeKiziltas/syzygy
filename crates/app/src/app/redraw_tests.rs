@@ -13,6 +13,7 @@ use super::redraw::{Activity, FRAME_INTERVAL, MAX_WAIT};
 use super::test_support::{
     activity, harness_for, quiet, quiet_with_host, silent, steady, with_sound,
 };
+use super::ui_tests::repaint_delay;
 use crate::audio_link::RECONNECT_INTERVAL;
 use crate::fake;
 use syzygy_document::arrangement::Layout;
@@ -247,5 +248,7 @@ fn the_buffer_length_reaches_the_schedule_of_the_next_frame() {
         state.buffer = Some(Duration::from_millis(5));
     }
     harness.step();
-    harness.get_by_label("Stop");
+    // A sixteenth at 100 beats a minute, and the buffer.
+    let wait = Some(Duration::from_millis(155));
+    assert_eq!(repaint_delay(&harness), wait);
 }

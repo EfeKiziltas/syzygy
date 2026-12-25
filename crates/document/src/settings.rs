@@ -359,9 +359,12 @@ mod tests {
         let this = format!("\"version\": {VERSION}");
         let later = format!("\"version\": {next}");
         let is_later = format!("is of version {next}");
+        let with_more = format!("{later}, \"nonsense\": 3");
         for (from, to, problem) in [
             (this.as_str(), later.as_str(), is_later.as_str()),
             (&this, "\"version\": 0", "is of version 0"),
+            // With a setting that only the later version knows.
+            (&this, &with_more, &is_later),
             ("35", "101", "volume cannot be 101"),
             ("7", "0", "beats_per_bar cannot be 0"),
             ("7", "17", "beats_per_bar cannot be 17"),
@@ -383,8 +386,9 @@ mod tests {
     #[test]
     fn what_is_kept_is_there_at_the_next_launch() -> TestResult {
         let folder = tempfile::tempdir()?;
-        // The folder is made with the first file in it.
-        let path = folder.path().join("new").join(FILE_NAME);
+        // The folder is made with the first file in it. The name is in the README too.
+        let path = folder.path().join("new").join("settings.json");
+        assert_eq!(path.file_name(), Some(FILE_NAME.as_ref()));
         let (settings, mut file, problem) = SettingsFile::open(Some(path.clone()));
         assert_eq!(settings, Settings::default());
         assert!(problem.is_none());
@@ -445,6 +449,34 @@ mod tests {
         // Now those are in the file, and the first ones are news.
         file.keep(first);
         assert_eq!(SettingsFile::open(Some(path)).0, first);
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_is_there_and_cannot_be_read_is_no_first_launch() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        // A file is where its folder should be, so the system refuses to look.
+        let no_folder = folder.path().join("a file");
+        std::fs::write(&no_folder, "")?;
+        let (settings, _, problem) = SettingsFile::open(Some(no_folder.join(FILE_NAME)));
+        assert_eq!(settings, Settings::default());
+        assert!(
+            matches!(problem, Some(SettingsError::Read(ReadError::Io(_)))),
+            "{problem:?}"
+        );
+        Ok(())
+    }
+
+    /// Whoever has the old file open still has all of it: a full disk or a crash in the
+    /// middle of writing leaves it whole.
+    #[test]
+    fn the_old_file_is_replaced_and_not_written_over() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join(FILE_NAME);
+        std::fs::write(&path, CHANGED)?;
+        let mut old = std::fs::File::open(&path)?;
+        SettingsFile::open(Some(path)).1.keep(Settings::default());
+        assert_eq!(std::io::read_to_string(&mut old)?, CHANGED);
         Ok(())
     }
 

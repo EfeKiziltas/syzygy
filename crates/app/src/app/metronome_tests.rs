@@ -12,11 +12,13 @@ use syzygy_audio::{ClickSound, CountIn, Transport};
 use syzygy_engine::{BeatsPerBar, Tempo};
 
 use super::DrumApp;
+use super::redraw::MAX_WAIT;
 use super::test_support::{calls, harness_for, quiet, quit, with_sound};
-use super::ui_tests::{Painted, painted, tall};
+use super::ui_tests::{Painted, painted, repaint_delay, tall};
+use crate::audio_link::RECONNECT_INTERVAL;
 use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
 use crate::theme;
-use syzygy::notice::Topic;
+use syzygy::notice::{Level, Topic};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::settings::{FILE_NAME, Settings, SettingsFile};
 use syzygy_document::volume::Volume;
@@ -280,17 +282,17 @@ fn a_click_that_was_refused_is_heard_later() {
 
 #[test]
 fn play_goes_after_a_metronome_of_the_same_frame() {
-    for queue in [Queue::Open, Queue::Full(2)] {
-        let (mut harness, output, _host) = window();
+    for queue in [Queue::Open, Queue::Full(1)] {
+        let (mut app, output, _host) = with_sound();
+        app.send_changes();
+        output.borrow_mut().calls.clear();
         output.borrow_mut().queue = queue;
-        harness.get_by_label("Metronome").click();
-        harness.get_by_label("Play").click();
-        harness.run_steps(8);
-        assert_eq!(
-            calls(&output),
-            [told(switched_on()), Call::Play],
-            "{queue:?}"
-        );
+        // Both at once: the test window would draw a frame between two clicks.
+        app.settings.metronome = switched_on();
+        app.toggle_play();
+        harness_for(app).run_steps(3);
+        let wanted = [told(switched_on()), Call::Play];
+        assert_eq!(calls(&output), wanted, "{queue:?}");
     }
 }
 
@@ -497,7 +499,9 @@ fn settings_that_cannot_be_kept_are_said_once_until_they_are() -> TestResult {
     std::fs::create_dir(&path)?;
     click(&mut harness, "Metronome");
     let notice = harness.state_mut().notices.take(Topic::Settings);
-    let text = notice.ok_or("nothing was said")?.text;
+    let notice = notice.ok_or("nothing was said")?;
+    assert_eq!(notice.level, Level::Error);
+    let text = notice.text;
     assert!(text.starts_with("Cannot keep the settings: "), "{text}");
     harness.run_steps(3);
     assert!(harness.state().notices.about(Topic::Settings).is_none());
@@ -551,4 +555,87 @@ fn its_controls_are_in_the_window_at_every_size() {
         click(&mut harness, "Metronome");
         assert!((files(&harness).top() - top).abs() < f32::EPSILON);
     }
+}
+
+#[test]
+fn the_window_wakes_by_itself_while_it_counts() {
+    let (mut harness, output, _host) = window();
+    let mut state = output.borrow_mut();
+    state.transport = Transport::CountingIn;
+    (state.start, state.position) = (-4.0, -4.0);
+    drop(state);
+    harness.run_steps(5);
+    let wait = repaint_delay(&harness).unwrap_or(Duration::MAX);
+    assert!(wait <= MAX_WAIT, "{wait:?}");
+}
+
+#[test]
+fn a_stop_that_was_refused_while_it_counts_is_sent_again() {
+    let (mut harness, output, _host) = window();
+    output.borrow_mut().transport = Transport::CountingIn;
+    harness.step();
+    output.borrow_mut().queue = Queue::Full(1);
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(3);
+    assert_eq!(calls(&output), [Call::Stop]);
+}
+
+/// Nothing plays without a sound output, so there is nothing to put out of line.
+#[test]
+fn a_tempo_change_without_an_output_puts_no_track_out_of_line() -> TestResult {
+    let mut app = quiet();
+    app.model.set_own_bpm(0, Some(Tempo::new(80)?));
+    let mut harness = harness_for(app);
+    harness.step();
+    let tempo = harness.get_by_label("Tempo in beats per minute");
+    tempo.set_value_accesskit(110.0);
+    harness.run_steps(2);
+    assert_eq!(harness.state().model.bpm, Tempo::new(110)?);
+    assert!(!harness.state().playback.has_lost_alignment());
+    // It only looks for an output, once a second.
+    harness.run_steps(5);
+    assert_eq!(repaint_delay(&harness), Some(RECONNECT_INTERVAL));
+    Ok(())
+}
+
+#[test]
+fn a_list_says_what_is_chosen() {
+    let (mut harness, _output, _host) = window();
+    click(&mut harness, "Metronome");
+    for (list, one, other) in [
+        ("Metronome sound", "Wood block", "Beep"),
+        ("Metronome count-in", "2 bars", "Off"),
+    ] {
+        click(&mut harness, list);
+        click(&mut harness, one);
+        assert_eq!(harness.get_by_label(list).value().as_deref(), Some(one));
+        click(&mut harness, list);
+        let chosen = |label| harness.get_by_label(label).accesskit_node().toggled();
+        assert_eq!(chosen(one), Some(Toggled::True));
+        assert_eq!(chosen(other), Some(Toggled::False));
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+    }
+}
+
+#[test]
+fn a_typed_volume_counts_once_it_is_complete() {
+    let (mut harness, _output, _host) = window();
+    click(&mut harness, "Metronome");
+    let volume =
+        |harness: &Harness<'static, DrumApp>| harness.state().settings.metronome.volume.percent();
+    let slider = harness.get_by_label("Metronome volume").rect();
+    // The number is at the right end of the slider.
+    let number = slider.right_center() - egui::vec2(12.0, 0.0);
+    harness.drag_at(number);
+    harness.drop_at(number);
+    harness.run_steps(5);
+    for digit in ["3", "5"] {
+        harness.event(egui::Event::Text(digit.to_owned()));
+        harness.run_steps(2);
+        assert_eq!(volume(&harness), 80);
+    }
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(5);
+    assert_eq!(volume(&harness), 35);
 }

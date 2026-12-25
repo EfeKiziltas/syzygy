@@ -488,7 +488,7 @@ fn another_volume_leaves_the_click_that_rings_and_no_beat_out() -> TestResult {
     let clicks = metronome(CountIn::Off, 4)?;
     let _ = sequencer.set_metronome(Some(clicks.clone()));
     sequencer.play();
-    let half = Metronome::new(ClickSound::Click, RATE, 0.5, bar(4)?, CountIn::Off);
+    let half = Metronome::new(ClickSound::Click, RATE, 0.5, bar(3)?, CountIn::TwoBars);
     let mut out = render(&mut sequencer, 100);
     assert!(sequencer.set_metronome(Some(half.clone())).is_some());
     out.extend(render(&mut sequencer, 4_148));
@@ -616,5 +616,105 @@ fn a_click_goes_through_the_strip_of_no_track() -> TestResult {
     let out = render(&mut sequencer, 2 * BEAT);
     let beats = [(0, Step::Accent), (BEAT, Step::Accent)];
     assert_eq!(out, clicks_at(&clicks, &beats, 2 * BEAT));
+    Ok(())
+}
+
+/// What is heard after a click that rings has to go, with the track at this volume.
+fn end_of_a_click(volume: f32) -> Result<Vec<f32>, TestCaseError> {
+    let strip = StripSettings::new(volume, EqSettings::FLAT);
+    let arrangement = arrangement_of(quarter_pattern(".")?, &[1.0])?;
+    let mut sequencer = counted(".", CountIn::Off, 4)?;
+    let _ = sequencer.set_arrangement(arrangement.with_strips(vec![strip]));
+    sequencer.click();
+    render(&mut sequencer, 40);
+    let _ = sequencer.set_metronome(None);
+    Ok(render(&mut sequencer, 40))
+}
+
+#[test]
+fn the_end_of_a_click_goes_through_the_strip_of_no_track() -> TestResult {
+    let end = end_of_a_click(1.0)?;
+    assert!(end.iter().any(|sample| sample.abs() > 0.01));
+    assert_eq!(end_of_a_click(0.0)?, end);
+    Ok(())
+}
+
+#[test]
+fn a_click_that_had_to_go_is_not_heard_again_at_the_next_beat() -> TestResult {
+    let mut sequencer = counted(".", CountIn::Off, 4)?;
+    sequencer.play();
+    render(&mut sequencer, 40);
+    let beep = Metronome::new(ClickSound::Beep, RATE, 1.0, bar(4)?, CountIn::Off);
+    let _ = sequencer.set_metronome(Some(beep.clone()));
+    render(&mut sequencer, BEAT - 40);
+    let next = clicks_at(&beep, &[(0, Step::Stroke)], BEAT);
+    assert_eq!(render(&mut sequencer, BEAT), next);
+    Ok(())
+}
+
+#[test]
+fn two_clicks_that_have_to_go_fade_side_by_side() -> TestResult {
+    let beep = Metronome::new(ClickSound::Beep, RATE, 1.0, bar(4)?, CountIn::Off);
+    let click = metronome(CountIn::Off, 4)?;
+    // Each of them alone: `played` frames of it, and then its end.
+    let alone = |clicks: &Metronome, played| {
+        let mut sequencer = quarters(".")?;
+        let _ = sequencer.set_metronome(Some(clicks.clone()));
+        sequencer.click();
+        let mut out = render(&mut sequencer, played);
+        let _ = sequencer.set_metronome(None);
+        out.extend(render(&mut sequencer, 40));
+        Ok::<_, TestCaseError>(out)
+    };
+    let (first, second) = (alone(&beep, 40)?, alone(&click, 10)?);
+    let mut sequencer = quarters(".")?;
+    let _ = sequencer.set_metronome(Some(beep));
+    sequencer.click();
+    render(&mut sequencer, 40);
+    let _ = sequencer.set_metronome(Some(click));
+    sequencer.click();
+    let mut out = render(&mut sequencer, 10);
+    let _ = sequencer.set_metronome(None);
+    out.extend(render(&mut sequencer, 30));
+    let rest = first.iter().skip(40);
+    let expected: Vec<f32> = rest.zip(&second).map(|(a, b)| a + b).collect();
+    assert_all_close(&out, &expected, 1e-6);
+    Ok(())
+}
+
+#[test]
+fn a_count_in_that_is_switched_off_while_it_counts_goes_on_to_its_end() -> TestResult {
+    let mut sequencer = quarters("X")?;
+    let _ = sequencer.set_metronome(Some(silent(CountIn::OneBar, 2)?));
+    sequencer.play();
+    render(&mut sequencer, BEAT / 2);
+    let _ = sequencer.set_metronome(Some(silent(CountIn::Off, 2)?));
+    let out = render(&mut sequencer, 2 * BEAT);
+    assert_eq!(frames_of(&out), [BEAT + BEAT / 2]);
+    Ok(())
+}
+
+#[test]
+fn a_track_with_its_own_tempo_starts_with_the_others_after_a_count() -> TestResult {
+    let own = || {
+        let tracks = pattern(vec![
+            track("X", StepDuration::QUARTER)?,
+            track("X", StepDuration::QUARTER)?,
+        ]);
+        let at_90 = vec![None, Some(Tempo::new(90)?)];
+        let arrangement = arrangement_of(tracks, &[0.5])?;
+        Ok::<_, TestCaseError>(arrangement.with_own_tempo_tracks(Tempo::new(120)?, at_90))
+    };
+    let (mut plain, mut counts) = (quarters("X")?, quarters("X")?);
+    let _ = counts.set_metronome(Some(silent(CountIn::OneBar, 2)?));
+    for sequencer in [&mut plain, &mut counts] {
+        let _ = sequencer.set_arrangement(own()?);
+        sequencer.play();
+    }
+    assert_eq!(frames_of(&render(&mut counts, 2 * BEAT)), []);
+    assert_eq!(render(&mut counts, 4 * BEAT), render(&mut plain, 4 * BEAT));
+    let place = plain.track_position_beats_f64(1);
+    assert!((place - 3.0).abs() < 1e-9);
+    assert!((counts.track_position_beats_f64(1) - place).abs() < 1e-9);
     Ok(())
 }
