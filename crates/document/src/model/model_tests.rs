@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use syzygy_audio::{MAX_TRACKS, Start};
-use syzygy_engine::{Beats, Cell, Instrument, Overview, Step, StepDuration, Tempo};
+use syzygy_engine::{Beats, BeatsPerBar, Cell, Instrument, Overview, Step, StepDuration, Tempo};
 
 use super::test_support::{heard, ride_and_hat, tempo};
 use super::{
@@ -69,7 +69,7 @@ fn the_default_pattern_realigns_every_forty_two_beats() {
     let pattern = Model::default().pattern();
     assert_eq!(pattern.cycle(), Some(Beats::from_integer(42)));
     assert_eq!(
-        realignment_text(&pattern),
+        realignment_text(&pattern, BeatsPerBar::FOUR),
         "Realigns every 42 beats (10½ bars of 4/4)"
     );
     // It is short enough to have an overview.
@@ -445,14 +445,14 @@ fn free_tempo_changes_the_realignment() {
         master: StripChoice::default(),
     };
     assert_eq!(
-        realignment_text(&model.pattern()),
+        realignment_text(&model.pattern(), BeatsPerBar::FOUR),
         "Realigns every 1 beat (¼ bar of 4/4)"
     );
     model.set_own_bpm(1, Some(tempo(150)));
     // Steps of 1 and 2/3 beats line up again every 2 beats.
     assert_eq!(model.pattern().cycle(), Some(Beats::from_integer(2)));
     assert_eq!(
-        realignment_text(&model.pattern()),
+        realignment_text(&model.pattern(), BeatsPerBar::FOUR),
         "Realigns every 2 beats (½ bar of 4/4)"
     );
 }
@@ -885,7 +885,7 @@ proptest::proptest! {
             let pattern = model.pattern();
             prop_assert_eq!(pattern.tracks.len(), model.rows.len());
             // These must not panic, whatever the tuplets and tempos are.
-            let _ = realignment_text(&pattern);
+            let _ = realignment_text(&pattern, BeatsPerBar::FOUR);
             let _ = seconds_until_visible_change(
                 Position::steady(beats),
                 &model.rows,

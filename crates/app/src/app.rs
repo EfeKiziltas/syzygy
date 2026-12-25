@@ -37,6 +37,7 @@ use syzygy_document::recovery::{self, RecoveryCopy};
 use syzygy_document::save_point::{Opening, SavePoint};
 use syzygy_document::sound_library::SoundLibrary;
 use syzygy_document::storage;
+use syzygy_engine::BeatsPerBar;
 
 /// The Syzygy window.
 pub struct DrumApp {
@@ -280,7 +281,7 @@ impl DrumApp {
         if self.playback.has_lost_alignment() && layout.has_own_tempo() {
             realignment_after_play_text(&layout.pattern)
         } else {
-            realignment_text(&layout.pattern)
+            realignment_text(&layout.pattern, BeatsPerBar::FOUR)
         }
     }
 

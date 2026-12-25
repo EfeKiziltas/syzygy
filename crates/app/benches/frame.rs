@@ -7,6 +7,7 @@ use syzygy_document::model::{
     Model, Position, SoundChoice, playhead_step, realignment_text, seconds_until_visible_change,
 };
 use syzygy_document::sound_library::SoundLibrary;
+use syzygy_engine::BeatsPerBar;
 
 fn benches(criterion: &mut Criterion) {
     let model = Model::default();
@@ -19,7 +20,7 @@ fn benches(criterion: &mut Criterion) {
     // The top bar's realignment sentence, which needs the pattern's cycle.
     let pattern = model.pattern();
     criterion.bench_function("realignment_text", |bencher| {
-        bencher.iter(|| realignment_text(black_box(&pattern)));
+        bencher.iter(|| realignment_text(black_box(&pattern), BeatsPerBar::FOUR));
     });
     // The sound choices are cloned to notice a changed sound.
     criterion.bench_function("sound_choices_clone", |bencher| {
