@@ -44,6 +44,15 @@ pub(super) fn window(app: DrumApp, width: f32, theme: egui::Theme) -> Harness<'s
     harness
 }
 
+/// Whether the whole of what is called `label` is in the window. For what is
+/// scrolled to, in a window of `OPENING_SIZE` and one of `MIN_SIZE`: how much
+/// of the list there is room for decides what goes wrong.
+pub(super) fn in_sight(harness: &Harness<'static, DrumApp>, label: &str) -> bool {
+    let screen = harness.ctx.content_rect();
+    let control = harness.query_by_label(label);
+    control.is_some_and(|control| screen.contains_rect(control.rect()))
+}
+
 fn dark() -> Harness<'static, DrumApp> {
     window(quiet(), 1000.0, egui::Theme::Dark)
 }

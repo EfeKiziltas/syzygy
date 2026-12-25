@@ -11,10 +11,11 @@ use syzygy::model::{Model, SoundChoice, StepChoice, TrackRow};
 use syzygy_engine::Instrument;
 
 use super::test_support::{quiet_for, with_model};
-use super::ui_tests::{row, window};
+use super::ui_tests::{in_sight, row, window};
 use super::{DrumApp, Section};
 use crate::fake;
 use crate::fixtures::{four_tracks, shaker};
+use crate::{MIN_SIZE, OPENING_SIZE};
 
 type TestResult = Result<(), Box<dyn Error>>;
 type Shown = Harness<'static, DrumApp>;
@@ -96,7 +97,7 @@ fn a_list_closes_when_something_is_picked_and_the_keyboard_is_on_it_again() -> T
 #[test]
 fn a_new_instrument_that_was_picked_by_key_has_the_keyboard() -> TestResult {
     let mut harness = shown(four_tracks());
-    harness.set_size(egui::vec2(820.0, 480.0));
+    harness.set_size(MIN_SIZE);
     open(&mut harness, "New instrument");
     go_to(&mut harness, Key::Tab, "Tom")?;
     press(&mut harness, Key::Enter);
@@ -114,20 +115,17 @@ const MAKERS: [(&str, &str, usize); 2] = [
     ("Track 4 instrument", "Make my own Kick…", 4),
 ];
 
-/// Whether the whole of what is called `label` is in the window.
-fn in_sight(harness: &Shown, label: &str) -> bool {
-    let screen = harness.ctx.content_rect();
-    let control = harness.query_by_label(label);
-    control.is_some_and(|control| screen.contains_rect(control.rect()))
-}
-
 #[test]
-fn an_instrument_that_is_made_without_the_mouse_is_shown_whole() -> TestResult {
-    for (list, item, track) in MAKERS {
+fn an_instrument_that_is_made_without_the_mouse_is_shown_as_far_as_it_fits() -> TestResult {
+    // Whether there is room for the whole card in a window of this size.
+    let sizes = [(OPENING_SIZE, true), (MIN_SIZE, false)];
+    let ways = MAKERS
+        .iter()
+        .flat_map(|maker| sizes.map(|size| (maker, size)));
+    for ((list, item, track), (size, fits)) in ways {
         for by_screen_reader in [false, true] {
             let mut harness = shown(four_tracks());
-            harness.set_size(egui::vec2(1000.0, 736.0));
-            harness.run();
+            harness.set_size(size);
             open(&mut harness, list);
             if by_screen_reader {
                 harness.get_by_label(item).click_accesskit();
@@ -136,9 +134,13 @@ fn an_instrument_that_is_made_without_the_mouse_is_shown_whole() -> TestResult {
                 go_to(&mut harness, Key::Tab, item)?;
                 press(&mut harness, Key::Enter);
             }
-            for part in ["handle", "done with the instrument"] {
+            for (part, seen) in [("handle", true), ("done with the instrument", fits)] {
                 let part = format!("Track {track} {part}");
-                assert!(in_sight(&harness, &part), "{part} {by_screen_reader}");
+                assert_eq!(
+                    in_sight(&harness, &part),
+                    seen,
+                    "{part} {size} {by_screen_reader}"
+                );
             }
         }
     }
@@ -148,8 +150,7 @@ fn an_instrument_that_is_made_without_the_mouse_is_shown_whole() -> TestResult {
 #[test]
 fn a_card_that_is_taller_than_the_list_is_shown_from_its_top() {
     let mut harness = shown(four_tracks());
-    // The smallest window there is.
-    harness.set_size(egui::vec2(820.0, 480.0));
+    harness.set_size(MIN_SIZE);
     harness.run();
     let list = "Track 2 instrument";
     harness.get_by_label(list).focus();
