@@ -38,8 +38,7 @@ pub(super) struct Activity {
 
 impl DrumApp {
     /// Asks egui to draw the window again when it can look different, if ever:
-    /// for playback and the sound output, when a notice goes away by itself, and
-    /// when the recovery copy is to be written.
+    /// for playback and the sound output, and when a notice goes away by itself.
     /// `playing` and `position` are what this frame was drawn from.
     pub(super) fn schedule_repaint(
         &mut self,
@@ -60,11 +59,7 @@ impl DrumApp {
             buffer: self.audio.buffer_duration(),
             look_again: self.look_again.map(|at| at.saturating_duration_since(now)),
         };
-        let waits = [
-            self.repaint_wait(activity),
-            self.notices.next_end(now),
-            self.copy.wait(now),
-        ];
+        let waits = [self.repaint_wait(activity), self.notices.next_end(now)];
         for wait in waits.into_iter().flatten() {
             ctx.request_repaint_after(wait);
         }

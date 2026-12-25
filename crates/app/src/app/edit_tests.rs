@@ -5,7 +5,7 @@ use std::error::Error;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui;
 use egui_kittest::Harness;
@@ -1195,7 +1195,7 @@ fn session_and_a_pending_recovery_survive_quitting_at_the_offer() -> TestResult 
     let (mut next, _) = with_recovery(&recovery);
     assert_eq!(next.recovered, Some(lost));
     next.settle_offer(Offer::Discard);
-    next.keep_copy(Instant::now());
+    next.keep_copy(&ctx);
     assert!(!recovery.exists());
     assert_eq!(next.model, discarded);
     assert!(next.is_edited());
@@ -1410,7 +1410,7 @@ fn a_copy_that_cannot_be_moved_aside_is_never_overwritten() -> TestResult {
         let (mut app, _host) = with_recovery(&path);
         assert_eq!(app.recovered, Some(lost));
         app.settle_offer(offer);
-        app.keep_copy(Instant::now());
+        app.keep_copy(&egui::Context::default());
         assert_eq!(own.exists(), offer == Offer::Restore);
         assert_eq!(std::fs::read_to_string(&path)?, NEWER);
         // A later copy of this session goes to its own file too.

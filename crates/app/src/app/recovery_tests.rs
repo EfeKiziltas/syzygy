@@ -92,6 +92,38 @@ fn an_idle_window_wakes_once_to_write_the_copy() -> TestResult {
 }
 
 #[test]
+fn a_hidden_window_writes_the_copy_as_well() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut harness, host) = launched(folder.path());
+    change(&mut harness);
+    let lost = harness.state().model.clone();
+
+    // Of a hidden window eframe runs only `logic`, and each run uses up the
+    // wake-up that was asked for before.
+    let ctx = egui::Context::default();
+    let (sender, wakes) = std::sync::mpsc::channel();
+    ctx.set_request_repaint_callback(move |info| {
+        // Only the test itself listens.
+        let _ = sender.send(info.delay);
+    });
+    let mut run = || {
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+            eframe::App::logic(harness.state_mut(), ctx, &mut eframe::Frame::_new_kittest());
+        });
+        wakes.try_iter().collect::<Vec<_>>()
+    };
+    // A new context asks for one frame of its own.
+    run();
+    fake::advance(&host, Duration::from_secs(2));
+    assert_eq!(run(), [COPY_DELAY.saturating_sub(Duration::from_secs(2))]);
+    assert_eq!(copy_in(folder.path()), Found::Nothing);
+    fake::advance(&host, COPY_DELAY);
+    assert_eq!(run(), []);
+    assert_eq!(copy_in(folder.path()), Found::Pattern(lost));
+    Ok(())
+}
+
+#[test]
 fn saving_or_undoing_the_changes_removes_the_copy_at_once() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (mut harness, host) = launched(folder.path());

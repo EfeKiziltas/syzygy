@@ -132,7 +132,7 @@ fn edit_menu(actions: &mut Actions) -> Result<Submenu> {
     // No Cut, Copy, Paste or Select All: those keys reach the
     // text fields through egui, and a menu item would take them first. Undo and
     // Redo are taken here too; the app hands them to a text field that has the
-    // keyboard (see `forward_text_undo` in `app.rs`).
+    // keyboard (see `forward_text_undo` in `app/input.rs`).
     submenu(
         "Edit",
         &[

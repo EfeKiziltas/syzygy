@@ -11,6 +11,7 @@ use super::redraw::FRAME_INTERVAL;
 use super::{Alignment, DrumApp};
 use crate::audio_link::{Command, Layout, RETRY_INTERVAL, Snapshot};
 use crate::document::SavePoint;
+use crate::ui::TrackListOutput;
 use syzygy::instrument::Voice;
 use syzygy::model::{Model, Position, RowId};
 use syzygy::notice::{Notice, Topic};
@@ -277,6 +278,16 @@ impl DrumApp {
 }
 
 impl DrumApp {
+    /// Takes note of what is to be heard after a frame of the track list.
+    pub(super) fn hear_tracks(&mut self, tracks: &TrackListOutput) {
+        self.hear_change(tracks.changed);
+        self.hear_next = tracks.listen.or(self.hear_next);
+        if tracks.listen.is_some() && self.audio.playing().is_none() {
+            // Nothing can be heard. The notice says why, unless it was dismissed.
+            self.notices.remind(Topic::Output);
+        }
+    }
+
     /// Has the track that was `changed`, if any, heard once, unless the groove
     /// plays: then it is heard anyway.
     pub(super) fn hear_change(&mut self, changed: Option<RowId>) {

@@ -119,21 +119,16 @@ impl SavePoint {
         }
     }
 
-    /// System recovery only keeps playable changes that are not already on disk.
-    #[must_use]
-    pub fn needs_recovery(&self, model: &Model) -> bool {
-        let playable = model.playable();
-        match self {
-            Self::Resumed(draft) => draft.playable() != playable,
-            _ => self.is_edited(&playable),
-        }
-    }
-
-    /// The pattern that a recovery copy has to hold, if one is needed.
+    /// The pattern that a recovery copy has to hold, if one is needed: only
+    /// playable changes that are not already on disk.
     #[must_use]
     pub fn to_recover<'a>(&self, model: &'a Model) -> Option<Cow<'a, Model>> {
         let playable = model.playable();
-        self.needs_recovery(&playable).then_some(playable)
+        let needed = match self {
+            Self::Resumed(draft) => draft.playable() != playable,
+            _ => self.is_edited(&playable),
+        };
+        needed.then_some(playable)
     }
 }
 
@@ -150,11 +145,11 @@ mod tests {
 
         for point in [&starter, &file] {
             assert!(point.is_edited(&model));
-            assert!(!point.needs_recovery(&model));
+            assert!(point.to_recover(&model).is_none());
         }
 
         model.set_notation(0, "Xxx");
-        assert!(file.needs_recovery(&model));
+        assert!(file.to_recover(&model).is_some());
     }
 
     #[test]
@@ -167,13 +162,13 @@ mod tests {
             assert!(point.is_edited(&model));
             assert!(point.path().is_none());
         }
-        assert!(!resumed.needs_recovery(&model));
-        assert!(recovered.needs_recovery(&model));
+        assert!(resumed.to_recover(&model).is_none());
+        assert!(recovered.to_recover(&model).is_some());
         assert!(!resumed.has_new_edits(&model));
         assert!(recovered.has_new_edits(&model));
 
         model.cycle_step(1, 0);
         assert!(resumed.has_new_edits(&model));
-        assert!(resumed.needs_recovery(&model));
+        assert!(resumed.to_recover(&model).is_some());
     }
 }
