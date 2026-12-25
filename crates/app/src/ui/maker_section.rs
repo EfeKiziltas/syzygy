@@ -6,7 +6,7 @@ use eframe::egui;
 
 use super::handle::focus_handle;
 use super::pickers::Choices;
-use super::tracks::RowEdit;
+use super::row_edit::RowEdit;
 use super::{Request, Section, track_name};
 use syzygy::instrument::MadeInstrument;
 use syzygy::maker::{SoundEdit, focus_chosen_sound, instrument_maker};

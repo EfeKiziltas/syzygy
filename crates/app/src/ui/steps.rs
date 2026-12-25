@@ -3,7 +3,7 @@
 use eframe::egui::{self, Align2, FontId, Role, ScrollArea, Sense, StrokeKind, WidgetInfo};
 use syzygy_engine::{Step, StepDuration, Tempo};
 
-use super::tracks::RowEdit;
+use super::row_edit::RowEdit;
 use syzygy::model::{TrackRow, step_beats};
 use syzygy::theme::{self, Paint};
 use syzygy::widgets::paint_focus;

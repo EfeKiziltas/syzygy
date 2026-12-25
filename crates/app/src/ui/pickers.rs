@@ -5,8 +5,8 @@ use std::sync::Arc;
 use eframe::egui::{self, Atom, Button, ComboBox, DragValue, IdSalt, RichText, TextStyle};
 use syzygy_engine::{Instrument, Tempo};
 
+use super::row_edit::RowEdit;
 use super::top_bar::tempo_control;
-use super::tracks::RowEdit;
 use super::{Section, control_name};
 use syzygy::instrument::shelf::Shelf;
 use syzygy::instrument::{MadeInstrument, TrackInstrument};
