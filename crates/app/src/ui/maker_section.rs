@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::handle::grip_id;
+use super::handle::focus_handle;
 use super::pickers::Choices;
 use super::tracks::RowEdit;
 use super::{Request, Section, track_name};
@@ -71,7 +71,7 @@ pub(super) fn maker_section(
         if output.request.is_some() && by_key(ui) {
             match chosen {
                 Some(_) => focus_chosen_sound(ui.ctx(), id),
-                None => focus_handle(ui, row),
+                None => focus_handle(ui.ctx(), row.id),
             }
         }
         // Not while the mouse holds a knob, whose change would never arrive.
@@ -84,15 +84,9 @@ pub(super) fn maker_section(
         {
             Section::Instrument.set_open(ui.ctx(), row.id, false);
             if by_key(ui) {
-                focus_handle(ui, row);
+                focus_handle(ui.ctx(), row.id);
             }
         }
     });
     output
-}
-
-/// Puts the keyboard on the handle of a track.
-fn focus_handle(ui: &egui::Ui, row: &TrackRow) {
-    let handle = grip_id(row.id);
-    ui.memory_mut(|memory| memory.request_focus(handle));
 }

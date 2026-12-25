@@ -18,6 +18,7 @@ use eframe::egui::{self, Theme};
 
 use syzygy::theme;
 
+pub use handle::focus_handle;
 pub use section::Section;
 pub use top_bar::{Exports, TopBarInfo, top_bar};
 pub use tracks::{Request, track_list};

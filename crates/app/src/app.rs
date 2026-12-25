@@ -31,6 +31,7 @@ use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::seen::SeenPlaces;
 use syzygy::sound_library::SoundLibrary;
 use syzygy::theme;
+use syzygy::widgets::by_key;
 
 /// After Play or Stop is pressed, the window keeps looking for this long for the audio
 /// thread's answer, because it only picks the command up at its next buffer.
@@ -258,6 +259,12 @@ impl DrumApp {
             self.notices.take(topic);
         }
 
+        self.hear_next = tracks.listen.or(tracks.changed).or(self.hear_next);
+        if tracks.listen.is_some() && self.audio.playing().is_none() {
+            // Nothing can be heard. The notice says why, unless it was dismissed.
+            self.notices.remind(Topic::Output);
+        }
+
         // The buttons, the keys and the menu bar all end up in `perform`.
         if top_bar.play_clicked || space_pressed {
             requests.push(MenuAction::TogglePlay);
@@ -272,7 +279,6 @@ impl DrumApp {
         for action in others {
             self.perform(action, &ctx, now);
         }
-        self.hear_next = tracks.hear.or(self.hear_next);
         if let Some(request) = tracks.request {
             self.answer_request(request, &ctx);
         }
@@ -437,7 +443,15 @@ impl DrumApp {
     fn answer_request(&mut self, request: Request, ctx: &egui::Context) {
         let done = match request {
             Request::LoadSound(row) => return self.run_sound_dialog(row),
-            Request::NewInstrument(start) => return self.new_instrument(start, ctx),
+            Request::NewInstrument(start) => {
+                self.new_instrument(start, ctx);
+                if by_key(ctx) {
+                    // It is there: the list is grey while there is no room.
+                    let added = self.model.rows.last().into_iter();
+                    added.for_each(|row| ui::focus_handle(ctx, row.id));
+                }
+                return;
+            }
             Request::Shelf(row, choice) => {
                 let Some(before) = self.model.made_of(row) else {
                     return;
@@ -465,6 +479,8 @@ impl DrumApp {
         step: fn(&mut History, &mut Model, Instant) -> bool,
     ) {
         if step(&mut self.history, &mut self.model, now) {
+            // What was changed just now sounds as it did, so there is nothing new to hear.
+            self.hear_next = None;
             ctx.request_repaint();
         }
     }

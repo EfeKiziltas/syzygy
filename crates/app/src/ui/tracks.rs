@@ -9,7 +9,7 @@ use syzygy_audio::{MAX_TRACKS, Start};
 use syzygy_engine::Tempo;
 
 use super::handle::{
-    Grip, drag_of, grab_of, grip_handle, grip_id, is_held, paint_drop_line, scroll_towards,
+    Grip, drag_of, focus_handle, grab_of, grip_handle, is_held, paint_drop_line, scroll_towards,
 };
 use super::maker_section::maker_section;
 use super::overview::overview_panel;
@@ -27,7 +27,7 @@ use syzygy::maker::new_instrument_list;
 use syzygy::maker_footer::Choice;
 use syzygy::model::{Model, OverviewCache, Position, RowId, SoundChoice, TrackRow, playhead_step};
 use syzygy::theme;
-use syzygy::widgets::{by_key, instrument_dot, problem_line, scroll_to_focus};
+use syzygy::widgets::{by_key, instrument_dot, leave_list, problem_line, scroll_to_focus};
 
 /// The width a track row keeps free at its right edge for its tools: the
 /// volume slider, the Mute, Solo, equalizer and remove buttons, and the four
@@ -135,9 +135,10 @@ pub enum Request {
 pub struct TrackListOutput {
     /// What the app has to do, if anything.
     pub request: Option<Request>,
-    /// The track that is to be heard once: the user asked for it, or changed
-    /// what it sounds like while the groove is stopped.
-    pub hear: Option<RowId>,
+    /// The track that the user asked to hear once.
+    pub listen: Option<RowId>,
+    /// The track that the user changed the sound of while the groove is stopped.
+    pub changed: Option<RowId>,
 }
 
 /// Draws one row per track, the ways to add one and the overview.
@@ -228,7 +229,8 @@ pub fn track_list(
                     }
                     TrackListOutput {
                         request,
-                        hear: listen.or(changed),
+                        listen,
+                        changed,
                     }
                 })
                 .inner
@@ -264,6 +266,10 @@ fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Start> {
             model.add_row();
         }
         let list = ui.add_enabled_ui(has_room, new_instrument_list).inner;
+        // The track that it adds gets the keyboard.
+        if list.inner.is_some() {
+            leave_list(ui, &list.response);
+        }
         list.response.on_disabled_hover_text(no_room());
         list.inner
     })
@@ -274,7 +280,7 @@ fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Start> {
 /// (Not on its remove button: a key that is held would remove one after another.)
 fn focus_track(ctx: &egui::Context, model: &Model, place: usize) {
     if let Some(row) = model.rows.get(place).or(model.rows.last()) {
-        ctx.memory_mut(|memory| memory.request_focus(grip_id(row.id)));
+        focus_handle(ctx, row.id);
     }
 }
 

@@ -61,8 +61,8 @@ pub fn paint_focus(ui: &egui::Ui, response: &Response, rect: Rect, radius: f32) 
 /// and not with the mouse. Only then has the keyboard to go somewhere else when
 /// that control is gone.
 #[must_use]
-pub fn by_key(ui: &egui::Ui) -> bool {
-    !ui.input(|input| input.pointer.any_click())
+pub fn by_key(ctx: &egui::Context) -> bool {
+    !ctx.input(|input| input.pointer.any_click())
 }
 
 /// Shows `list`, a drop-down list that screen readers call `name`. `items` draws
@@ -86,7 +86,7 @@ pub fn drop_down<T>(
     });
     let by_key = by_key(ui);
     // Kept while the list is open: whether the mouse has not been clicked since.
-    let was_open = shown.response.id.with("open without a click");
+    let was_open = open_by_key(shown.response.id);
     if shown.inner.is_some() {
         ui.data_mut(|data| {
             let never_clicked = data.get_temp_mut_or(was_open, true);
@@ -96,6 +96,17 @@ pub fn drop_down<T>(
         shown.response.request_focus();
     }
     InnerResponse::new(shown.inner.flatten(), shown.response.accessible_name(name))
+}
+
+/// Where it is kept that a list was opened without the mouse.
+fn open_by_key(list: egui::Id) -> egui::Id {
+    list.with("open without a click")
+}
+
+/// Leaves the keyboard to somebody else after something was picked from the
+/// [`drop_down`] list with this `response`.
+pub fn leave_list(ui: &egui::Ui, response: &egui::Response) {
+    ui.data_mut(|data| data.remove::<bool>(open_by_key(response.id)));
 }
 
 /// Shows `problem` in red, if there is one. What is drawn after it is the same

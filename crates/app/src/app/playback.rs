@@ -95,6 +95,8 @@ impl DrumApp {
             Command::Stop
         } else {
             self.alignment = Alignment::FromStart;
+            // The groove itself is heard, and its first beat needs no second stroke.
+            self.hear_next = None;
             if matches!(self.sounds, Sounds::StandIn(_)) {
                 self.ask_for_sounds();
             }
@@ -287,10 +289,14 @@ impl DrumApp {
     /// thread has the arrangement that the model asks for. `refused` says that
     /// its queue had no room for all of that just now.
     ///
-    /// With a full queue it is kept for another frame. It is dropped when there
+    /// While the mouse is down it waits: the press that ended one change may be
+    /// the click on "Listen" or Play. With a full queue it is kept for another frame. It is dropped when there
     /// is no output or no such track any more, or the arrangement did not
     /// arrive for another reason, so that it never waits for good.
     pub(super) fn send_stroke(&mut self, refused: bool, ctx: &egui::Context) {
+        if ctx.input(|input| input.pointer.any_down()) {
+            return;
+        }
         let Some(id) = self.hear_next.take() else {
             return;
         };

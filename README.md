@@ -170,7 +170,7 @@ to reach the lower tracks and the overview.
   Step squares are drawn as wide as they last, so tracks line up in time.
 - **Instruments**: kick, snare, hi-hat, ride, ride bell and cowbell, and any
   that you make yourself. While the groove is stopped, you hear a track once
-  when you change how it sounds.
+  when you choose or change its instrument or its sound.
 - **Making an instrument**: choose "New instrument" beside "Add track" and pick
   what to start from: kick, snare, tom, hi-hat, ride, ride bell or cowbell. You
   get a track that plays it, with its panel open. To change the sound a track
@@ -200,8 +200,8 @@ to reach the lower tracks and the overview.
     the list of instruments shows the colour of each.
   - **Save to my instruments** lets you use it in other patterns too. Changing or
     removing it there never changes a pattern that uses it. If the list has a
-    different one of the same name, you choose: "Replace it", or save this one
-    under a new name. On macOS the list is
+    different one of the same name, you choose: "Replace the saved one", or save
+    this one under a new name. On macOS the list is
     `~/Library/Application Support/Syzygy/instruments.json`.
 - **Sound**: every instrument of the kit has several built-in sounds, modelled on
   an acoustic kit. A ghost stroke, a stroke and an accent each have a sound of

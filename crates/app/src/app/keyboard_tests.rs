@@ -63,8 +63,7 @@ fn open(harness: &mut Shown, list: &str) {
     assert!(egui::Popup::is_any_open(&harness.ctx), "{list}");
 }
 
-const LISTS: [(&str, &str); 7] = [
-    ("New instrument", "Snare"),
+const LISTS: [(&str, &str); 6] = [
     ("Track 1 instrument", "Cowbell"),
     ("Track 1 instrument", "Make my own Ride…"),
     ("Track 1 sound", "Dark"),
@@ -92,6 +91,33 @@ fn a_list_closes_when_something_is_picked_and_the_keyboard_is_on_it_again() -> T
         assert!(!egui::Popup::is_any_open(&harness.ctx), "{item}");
     }
     Ok(())
+}
+
+#[test]
+fn a_new_instrument_that_was_picked_by_key_has_the_keyboard() -> TestResult {
+    let mut harness = shown(four_tracks());
+    harness.set_size(egui::vec2(820.0, 480.0));
+    open(&mut harness, "New instrument");
+    go_to(&mut harness, Key::Tab, "Tom")?;
+    press(&mut harness, Key::Enter);
+    let (name, handle) = focused(&harness).ok_or("nowhere")?;
+    assert_eq!(name, "Track 5 handle");
+    assert!(harness.ctx.content_rect().contains_rect(handle), "{handle}");
+    // Its panel comes on the way down.
+    go_to(&mut harness, Key::Tab, "Track 5 instrument name")
+}
+
+#[test]
+fn a_new_instrument_that_was_clicked_leaves_the_keyboard_alone() {
+    let mut harness = shown(four_tracks());
+    harness.set_size(egui::vec2(1000.0, 1200.0));
+    harness.run();
+    for label in ["New instrument", "Tom"] {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+    assert!(harness.query_by_label("Track 5 instrument name").is_some());
+    assert_eq!(focused_name(&harness), None);
 }
 
 #[test]

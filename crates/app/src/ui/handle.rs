@@ -157,6 +157,11 @@ pub(super) fn grip_id(row: RowId) -> egui::Id {
     egui::Id::NULL.with(("track handle", row))
 }
 
+/// Puts the keyboard on the handle of `row`.
+pub fn focus_handle(ctx: &egui::Context, row: RowId) {
+    ctx.memory_mut(|memory| memory.request_focus(grip_id(row)));
+}
+
 /// Whether the handle of `row` is being dragged.
 pub(super) fn is_held(ctx: &egui::Context, row: RowId) -> bool {
     ctx.is_being_dragged(grip_id(row))

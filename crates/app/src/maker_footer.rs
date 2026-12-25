@@ -17,8 +17,6 @@ use crate::instrument::{MadeInstrument, Name};
 pub struct List {
     /// The name within a sentence.
     name: &'static str,
-    /// The name at the start of one.
-    title: &'static str,
     /// Where an instrument is that is not on the list.
     elsewhere: &'static str,
     /// What saving to it does.
@@ -30,7 +28,6 @@ pub struct List {
 /// The list that the user keeps.
 pub const MINE: List = List {
     name: "my instruments",
-    title: "My instruments",
     elsewhere: "Only in this pattern so far",
     save_help: "Use it in other patterns too. This pattern has it either way",
     unusable: "The list of your instruments cannot be read or written, so nothing can be kept in it",
@@ -39,7 +36,6 @@ pub const MINE: List = List {
 /// The list that comes with the app.
 pub const APP: List = List {
     name: "the app",
-    title: "The app",
     elsewhere: "Only in the lab so far",
     save_help: "Writes it into crates/app/assets/instruments.json",
     unusable: "The app's list of instruments cannot be read or written, so nothing can be kept in it",
@@ -89,16 +85,17 @@ impl Choice {
     }
 }
 
-/// Why something cannot be listened to.
-const SILENT: &str = "This track is silent: it is muted, or another one plays solo";
-
 /// The button that has it heard once; `audible` says whether it can be heard at
-/// all. Returns whether it was clicked. `scope` names it for screen readers.
+/// all, and if not, the reason stands beside it. Returns whether it was clicked.
+/// `scope` names it for screen readers.
 pub fn listen_button(ui: &mut egui::Ui, scope: &str, audible: bool) -> bool {
-    ui.add_enabled(audible, egui::Button::new("Listen"))
-        .on_disabled_hover_text(SILENT)
-        .accessible_name(format!("{scope} listen"))
-        .clicked()
+    let button = ui
+        .add_enabled(audible, egui::Button::new("Listen"))
+        .accessible_name(format!("{scope} listen"));
+    if !audible {
+        ui.label(RichText::new("Silent: muted, or another track plays solo.").weak());
+    }
+    button.clicked()
 }
 
 /// Where the instrument stands with `list`, and the buttons that put it there or
@@ -149,13 +146,10 @@ pub fn shelf_footer(
         }
         Some(_) => {
             let name = &made.name;
-            status(ui, format!("{} has a different {name}", list.title));
-            let help = format!(
-                "{} has another {name}. This one takes its place, and Undo does not bring that one back",
-                list.title
-            );
+            status(ui, format!("A different {name} is saved in {}", list.name));
+            let help = "This one takes its place, and Undo does not bring that one back";
             let said = format!("Replace {name} in {}", list.name);
-            if button(ui, "Replace it", &said, &help) {
+            if button(ui, "Replace the saved one", &said, help) {
                 choice = Some(Choice::Keep);
             }
             let free = Name::free(name.as_str(), |name| shelf.has(name) || taken(name));
@@ -228,14 +222,9 @@ mod tests {
 
     #[test]
     fn it_is_saved_replaced_saved_beside_and_removed_in_the_words_of_the_list() -> TestResult {
-        for (list, name, elsewhere, title) in [
-            (
-                MINE,
-                "my instruments",
-                "Only in this pattern so far",
-                "My instruments",
-            ),
-            (APP, "the app", "Only in the lab so far", "The app"),
+        for (list, name, elsewhere) in [
+            (MINE, "my instruments", "Only in this pattern so far"),
+            (APP, "the app", "Only in the lab so far"),
         ] {
             let folder = tempfile::tempdir()?;
             let file = folder.path().join("instruments.json");
@@ -247,7 +236,7 @@ mod tests {
 
             Arc::make_mut(&mut harness.state_mut().made).tint = Tint::Brown;
             harness.run();
-            let different = format!("{title} has a different Shaker");
+            let different = format!("A different Shaker is saved in {name}");
             assert!(harness.query_by_label(&different).is_some());
             click(&mut harness, &format!("Lab replace shaker in {name}"));
             assert_eq!(
@@ -325,9 +314,7 @@ mod tests {
         harness.run();
         let listen = harness.get_by_label("Lab listen");
         assert!(listen.accesskit_node().is_disabled());
-        listen.hover();
-        harness.run_steps(8);
-        harness.get_by_label_contains("This track is silent");
+        harness.get_by_label("Silent: muted, or another track plays solo.");
         Ok(())
     }
 }

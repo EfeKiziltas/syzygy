@@ -864,8 +864,10 @@ fn the_panel_says_where_the_instrument_is_saved() -> TestResult {
         Some(("Shaker is saved in my instruments", false))
     );
     click(&mut harness, "Track 1 colour brown");
-    assert!(says(&harness, "My instruments has a different Shaker"));
-    assert!(harness.query_by_label("Replace it").is_none());
+    assert!(says(
+        &harness,
+        "A different Shaker is saved in my instruments"
+    ));
     click(&mut harness, "Track 1 replace shaker in my instruments");
     click(&mut harness, "Track 1 remove from my instruments");
     assert_eq!(

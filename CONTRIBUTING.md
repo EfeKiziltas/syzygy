@@ -22,7 +22,7 @@ compare it with the sounds of the kit. Then:
 
 - **Save to the app** makes it an instrument that every user has, by writing it
   into `crates/app/assets/instruments.json`. A sound there cannot play a WAV
-  file. Start the app again to see it. **Replace it**, **Save as X 2** and
+  file. Start the app again to see it. **Replace the saved one**, **Save as X 2** and
   **Remove from the app** work as they do in the app.
 - **Copy code** gives you the chosen sound as one more sound of a kit
   instrument, for the next section.

@@ -8,13 +8,14 @@ use std::time::Instant;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use syzygy::model::Model;
+use syzygy::model::{Model, SoundChoice};
 use syzygy_engine::Step;
 
 use super::DrumApp;
-use super::test_support::{calls, with_sound_for};
+use super::test_support::{calls, silent_with_host, with_sound_for};
 use super::ui_tests::window;
-use crate::fake::{Call, Queue, SharedHost, SharedOutput};
+use crate::audio_link::RETRY_INTERVAL;
+use crate::fake::{Call, Queue, SharedHost, SharedOutput, advance};
 use crate::fixtures::{four_tracks, row_mut, shaker};
 use crate::menu::MenuAction;
 
@@ -197,8 +198,100 @@ fn while_the_groove_plays_only_listen_asks_for_a_stroke() -> TestResult {
 }
 
 #[test]
+fn with_play_in_the_same_moment_the_first_beat_is_struck_once() -> TestResult {
+    // With room for Play, and with a Play that has to wait for it.
+    for queue in [Queue::Open, Queue::Full(2)] {
+        let mut rig = Rig::new(shared_shaker()?);
+        let ctx = rig.harness.ctx.clone();
+        let app = rig.harness.state_mut();
+        app.model.set_sound(0, SoundChoice::Builtin(1));
+        app.hear_if_stopped(0);
+        rig.output.borrow_mut().queue = queue;
+        let app = rig.harness.state_mut();
+        app.perform(MenuAction::TogglePlay, &ctx, Instant::now());
+        for _ in 0..4 {
+            advance(&rig.host, RETRY_INTERVAL);
+            rig.harness.step();
+        }
+        assert!(calls(&rig.output).contains(&Call::Play));
+        assert_eq!(rig.heard(), Vec::<usize>::new());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_press_that_ends_the_typing_and_asks_to_listen_is_one_stroke() -> TestResult {
+    let mut rig = Rig::new(shared_shaker()?);
+    rig.open_panel(1);
+    let number = rig.harness.get_by(|node| {
+        node.role() == egui::Role::SpinButton && node.label().as_deref() == Some("Track 1 stick")
+    });
+    number.click();
+    rig.harness.run();
+    rig.harness.event(egui::Event::Text("12".to_owned()));
+    rig.harness.run();
+    assert_eq!(rig.heard(), Vec::<usize>::new());
+    let before = rig.harness.state().model.clone();
+    let place = rig.harness.get_by_label("Track 1 listen").rect().center();
+    for pressed in [true, false] {
+        rig.harness.event(egui::Event::PointerMoved(place));
+        rig.harness.event(egui::Event::PointerButton {
+            pos: place,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        rig.harness.run();
+    }
+    assert_ne!(rig.harness.state().model, before);
+    assert_eq!(rig.heard(), [0]);
+    Ok(())
+}
+
+#[test]
+fn a_change_that_is_undone_at_once_is_not_heard() -> TestResult {
+    let mut rig = Rig::new(shared_shaker()?);
+    let ctx = rig.harness.ctx.clone();
+    let app = rig.harness.state_mut();
+    app.model.set_sound(0, SoundChoice::Builtin(1));
+    let changed = app.model.clone();
+    app.history
+        .observe(&changed, syzygy::history::Gesture::Idle, Instant::now());
+    app.hear_if_stopped(0);
+    app.perform(MenuAction::Undo, &ctx, Instant::now());
+    rig.harness.run();
+    assert_eq!(rig.harness.state().model, shared_shaker()?);
+    assert_eq!(rig.heard(), Vec::<usize>::new());
+    Ok(())
+}
+
+#[test]
+fn listen_says_again_why_nothing_can_be_heard() -> TestResult {
+    let (mut app, _host) = silent_with_host();
+    app.model = shared_shaker()?;
+    let mut harness = window(app, 1100.0, egui::Theme::Dark);
+    harness.set_size(egui::vec2(1100.0, 1200.0));
+    harness.run();
+    harness.get_by_label("Track 1 edit the instrument").click();
+    harness.run();
+    harness
+        .get_by_label("Dismiss the notice about the sound output")
+        .click();
+    harness.run();
+    assert!(harness.query_by_label_contains("No sound").is_none());
+    // A change of the sound is no question about it.
+    harness.get_by_label("Track 1 sound Dry 2").click();
+    harness.run();
+    assert!(harness.query_by_label_contains("No sound").is_none());
+    harness.get_by_label("Track 1 listen").click();
+    harness.run();
+    assert!(harness.query_by_label_contains("No sound").is_some());
+    Ok(())
+}
+
+#[test]
 fn a_silent_track_cannot_be_listened_to() -> TestResult {
-    let silent = "This track is silent: it is muted, or another one plays solo";
+    let silent = "Silent: muted, or another track plays solo.";
     for button in ["Track 1 mute", "Track 2 solo"] {
         let mut rig = Rig::new(shared_shaker()?);
         rig.open_panel(1);
@@ -207,9 +300,6 @@ fn a_silent_track_cannot_be_listened_to() -> TestResult {
         rig.click(button);
         let listen = rig.harness.get_by_label("Track 1 listen");
         assert!(listen.accesskit_node().is_disabled(), "{button}");
-        listen.hover();
-        // The help waits a moment before it shows.
-        rig.harness.run_steps(8);
         rig.harness.get_by_label(silent);
         rig.click("Track 1 listen");
         assert_eq!(rig.heard(), Vec::<usize>::new(), "{button}");
