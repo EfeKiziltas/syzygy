@@ -128,27 +128,30 @@ confirmed with Return.
 ## Using it
 
 The window opens at 1000 × 736 points when space allows. All four starter
-tracks and **Add track** fit at that size. On smaller screens, scroll down
-to reach the lower tracks and the overview.
+tracks and **Add track** fit at that size while the metronome is off. On smaller
+screens, scroll down to reach the lower tracks and the overview.
 
 - **Play / Stop**: the button or the space bar. While you type in a text field,
   or the keyboard is on a control that you went to with Tab, the space bar belongs
   to that; Escape takes the keyboard off it.
-- **Metronome**: tick "Metronome" beside the tempo for a click on every beat. It
-  is off until you do. While it is on, a line below has its settings:
+- **Metronome**: tick "Metronome" beside the tempo for a click on every beat, which
+  is a quarter note. It is off until you do. While it is on, a line below has its
+  settings:
   - **Sound**: Click, Wood block or Beep. While stopped, you hear the one you pick.
   - The slider is how loud it clicks. The master volume and equalizer act on it too.
   - **Beats in a bar**, from 1 to 16. The first beat of a bar clicks higher, and
     the top bar counts in such bars when it says where the tracks realign.
   - **Count-in**: how much it counts before the tracks start when you press Play:
     1 bar, 2 bars, or Off. The top bar shows the number, as in "Count-in 3". Stop
-    ends the count, and unticking the metronome starts the tracks at once.
+    ends the count, and unticking the metronome starts the tracks at once. Another
+    length counts from the next Play on.
 
   Ticked while the tracks play, it clicks from the next beat on. It follows the
   tempo in the top bar, not a track's own tempo. The metronome is how you practise
   and not part of a pattern: no file you save or export has it, Undo leaves it
   alone, and it is as you left it at the next launch. On macOS that is kept in
-  `~/Library/Application Support/Syzygy/settings.json`.
+  `~/Library/Application Support/Syzygy/settings.json`. A file there that cannot be
+  read is left alone, and nothing new is kept until you move it aside; a notice says so.
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
   Export MIDI (⌘E), Export WAV (⇧⌘E), Export Overview and Quit (⌘Q); Edit has
   Undo (⌘Z), Redo (⇧⌘Z) and New Instrument, with its list of what to start

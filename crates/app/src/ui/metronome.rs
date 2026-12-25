@@ -1,11 +1,11 @@
 //! The controls of the metronome: a switch, and what can be set while it is on.
 
-use eframe::egui::{self, ComboBox, DragValue, RichText, Theme};
+use eframe::egui::{self, ComboBox, RichText, Theme};
 use syzygy_audio::{ClickSound, CountIn};
 use syzygy_engine::BeatsPerBar;
 
 use super::strip::volume_slider;
-use syzygy::widgets::{drop_down, style_sliders};
+use syzygy::widgets::{drop_down, style_sliders, whole_number};
 use syzygy_document::metronome::MetronomeChoice;
 
 /// The switch. What can be set is drawn by [`metronome_settings`], on a line of its own.
@@ -29,14 +29,9 @@ pub(super) fn metronome_settings(ui: &mut egui::Ui, theme: Theme, choice: &mut M
         volume_slider(ui, &mut choice.volume, "Metronome volume");
         ui.label(RichText::new("Beats in a bar").weak());
         let mut beats = choice.beats_per_bar.get();
-        ui.add(
-            DragValue::new(&mut beats)
-                .range(BeatsPerBar::RANGE)
-                .speed(0.1)
-                .update_while_editing(false),
-        )
-        .on_hover_text("The first beat of a bar has a higher click")
-        .accessible_name("Metronome beats in a bar");
+        whole_number(ui, &mut beats, BeatsPerBar::RANGE)
+            .on_hover_text("Beats are quarter notes. The first one of a bar has a higher click")
+            .accessible_name("Metronome beats in a bar");
         choice.beats_per_bar = BeatsPerBar::new(beats).unwrap_or(choice.beats_per_bar);
         ui.label(RichText::new("Count-in").weak());
         pick(

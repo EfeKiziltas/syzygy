@@ -125,6 +125,24 @@ fn everything_that_can_be_set_reaches_the_output() -> TestResult {
 }
 
 #[test]
+fn the_arrow_keys_change_the_length_of_a_bar_by_one_beat() {
+    let (mut harness, _output, _host) = window();
+    click(&mut harness, "Metronome");
+    harness.get_by_label("Metronome beats in a bar").focus();
+    harness.run();
+    for (key, counts) in [
+        (egui::Key::ArrowUp, 5),
+        (egui::Key::ArrowUp, 6),
+        (egui::Key::ArrowDown, 5),
+    ] {
+        harness.key_press(key);
+        harness.run();
+        let beats = harness.state().settings.metronome.beats_per_bar;
+        assert_eq!(beats.get(), counts);
+    }
+}
+
+#[test]
 fn a_typed_length_of_a_bar_counts_once_it_is_complete() {
     let (mut harness, output, _host) = window();
     click(&mut harness, "Metronome");
@@ -395,7 +413,10 @@ fn settings_that_cannot_be_read_are_said_and_left_alone() -> TestResult {
     };
     let text = told(&harness);
     assert!(text.starts_with("Settings: the file is broken"), "{text}");
-    assert!(text.contains("Move settings.json aside"), "{text}");
+    assert!(
+        text.contains("Move settings.json aside, or the metronome"),
+        "{text}"
+    );
     click(&mut harness, "Metronome");
     assert_eq!(std::fs::read_to_string(&path)?, "nonsense");
     assert_eq!(told(&harness), text);
@@ -403,18 +424,47 @@ fn settings_that_cannot_be_read_are_said_and_left_alone() -> TestResult {
 }
 
 #[test]
-fn settings_that_cannot_be_kept_are_said_once() -> TestResult {
+fn settings_that_cannot_be_kept_are_said_once_until_they_are() -> TestResult {
     let folder = tempfile::tempdir()?;
+    let path = folder.path().join(FILE_NAME);
     let mut harness = harness_for(launch(&host_in(folder.path())));
     harness.run();
     // A folder is where the file is to go.
-    std::fs::create_dir(folder.path().join(FILE_NAME))?;
+    std::fs::create_dir(&path)?;
     click(&mut harness, "Metronome");
-    let notice = harness.state_mut().notices.take(Topic::Storage);
+    let notice = harness.state_mut().notices.take(Topic::Settings);
     let text = notice.ok_or("nothing was said")?.text;
     assert!(text.starts_with("Cannot keep the settings: "), "{text}");
     harness.run_steps(3);
-    assert!(harness.state().notices.about(Topic::Storage).is_none());
+    assert!(harness.state().notices.about(Topic::Settings).is_none());
+    // The next change is refused as well, for the same reason. It is not news.
+    set(&mut harness, "Metronome volume", 30.0);
+    assert!(harness.state().notices.about(Topic::Settings).is_none());
+    std::fs::remove_dir(&path)?;
+    set(&mut harness, "Metronome volume", 40.0);
+    std::fs::remove_file(&path)?;
+    std::fs::create_dir(&path)?;
+    set(&mut harness, "Metronome volume", 50.0);
+    assert!(harness.state().notices.about(Topic::Settings).is_some());
+    std::fs::remove_dir(&path)?;
+    set(&mut harness, "Metronome volume", 60.0);
+    assert!(harness.state().notices.about(Topic::Settings).is_none());
+    Ok(())
+}
+
+#[test]
+fn settings_that_could_not_be_kept_are_tried_again_when_the_app_ends() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join(FILE_NAME);
+    let mut harness = harness_for(launch(&host_in(folder.path())));
+    harness.run();
+    std::fs::create_dir(&path)?;
+    click(&mut harness, "Metronome");
+    std::fs::remove_dir(&path)?;
+    harness.run_steps(3);
+    assert!(!path.exists());
+    quit(harness.state_mut());
+    assert_eq!(kept(folder.path()).metronome, switched_on());
     Ok(())
 }
 

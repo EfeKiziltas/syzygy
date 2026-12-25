@@ -1,8 +1,11 @@
 //! Small pieces of the window that more than one part of it draws.
 
+use std::ops::RangeInclusive;
+
+use eframe::egui::emath::Numeric;
 use eframe::egui::{
-    self, Color32, ComboBox, CornerRadius, InnerResponse, Painter, Pos2, Rect, Response, Sense,
-    StrokeKind, Theme,
+    self, Color32, ComboBox, CornerRadius, DragValue, InnerResponse, Painter, Pos2, Rect, Response,
+    Sense, StrokeKind, Theme,
 };
 
 use crate::focus::by_key;
@@ -47,6 +50,22 @@ pub fn style_sliders(ui: &mut egui::Ui, theme: Theme, accent: Option<Color32>) {
     if let Some(accent) = accent {
         visuals.selection.bg_fill = accent;
     }
+}
+
+/// A whole number that can be dragged, typed, or changed with the arrow keys, kept in
+/// `range`. A typed one counts when it is complete, so that 140 is not 1 and 14 on the way.
+pub fn whole_number<N: Numeric>(
+    ui: &mut egui::Ui,
+    number: &mut N,
+    range: RangeInclusive<N>,
+) -> Response {
+    ui.add(
+        DragValue::new(number)
+            .range(range)
+            // Also what an arrow key does: less than 1 would be rounded away.
+            .speed(1.0)
+            .update_while_editing(false),
+    )
 }
 
 /// Rings `rect`, whose corners have this `radius`, while the keyboard is on what

@@ -107,7 +107,9 @@ impl DrumApp {
         let (settings, settings_file, settings_problem) =
             SettingsFile::open(own_file(settings::FILE_NAME));
         let settings_warning = settings_problem.map(|problem| {
-            format!("Settings: {problem}. Move settings.json aside to keep new ones.")
+            format!(
+                "Settings: {problem}. Move settings.json aside, or the metronome will not stay as you set it."
+            )
         });
         let session = session_path
             .as_deref()
@@ -441,6 +443,7 @@ impl DrumApp {
             Topic::Action,
             Topic::Export,
             Topic::Copy,
+            Topic::Settings,
             Topic::Storage,
             Topic::Sounds,
         ];

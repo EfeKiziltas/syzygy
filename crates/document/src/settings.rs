@@ -178,8 +178,10 @@ impl Settings {
 pub struct SettingsFile {
     /// Where it is; `None` when nothing can be kept.
     path: Option<PathBuf>,
-    /// What was read from it, or written to it last, or was to be written.
-    last: Settings,
+    /// What was read from it, or written to it last.
+    kept: Settings,
+    /// What could not be written, and why.
+    refused: Option<(Settings, SettingsError)>,
 }
 
 impl SettingsFile {
@@ -189,28 +191,51 @@ impl SettingsFile {
     /// would lose what is in it. The last value says why.
     #[must_use]
     pub fn open(path: Option<PathBuf>) -> (Settings, Self, Option<SettingsError>) {
-        let (last, path, problem) = match path.as_deref().map(read).transpose() {
+        let (kept, path, problem) = match path.as_deref().map(read).transpose() {
             Ok(settings) => (settings.unwrap_or_default(), path, None),
             Err(problem) => (Settings::default(), None, Some(problem)),
         };
-        (last, Self { path, last }, problem)
+        let file = Self {
+            path,
+            kept,
+            refused: None,
+        };
+        (kept, file, problem)
     }
 
-    /// Writes `settings`, if they are not what was kept last.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`SettingsError`] if they cannot be written. That is said once, and
-    /// they are tried again when they change.
-    pub fn keep(&mut self, settings: Settings) -> Result<(), SettingsError> {
-        let Some(path) = self.path.as_deref().filter(|_| self.last != settings) else {
-            return Ok(());
-        };
-        self.last = settings;
-        std::fs::create_dir_all(path.parent().unwrap_or(Path::new("")))?;
-        write_atomically(path, settings.to_json()?.as_bytes())?;
-        Ok(())
+    /// Writes `settings`, unless they are in the file already or were
+    /// [refused](Self::problem): those are tried again when they change.
+    pub fn keep(&mut self, settings: Settings) {
+        let refused = self.refused.as_ref().map(|(refused, _)| *refused);
+        if refused != Some(settings) {
+            self.keep_now(settings);
+        }
     }
+
+    /// Writes `settings`, unless they are in the file already.
+    pub fn keep_now(&mut self, settings: Settings) {
+        self.refused = None;
+        if let Some(path) = self.path.as_deref().filter(|_| self.kept != settings) {
+            match write(path, settings) {
+                Ok(()) => self.kept = settings,
+                Err(problem) => self.refused = Some((settings, problem)),
+            }
+        }
+    }
+
+    /// Why the settings of the last [`keep`](Self::keep) are not in the file, if they
+    /// could not be written.
+    #[must_use]
+    pub fn problem(&self) -> Option<&SettingsError> {
+        self.refused.as_ref().map(|(_, problem)| problem)
+    }
+}
+
+/// Writes `settings` to the file at `path`, and makes its folder if there is none.
+fn write(path: &Path, settings: Settings) -> Result<(), SettingsError> {
+    std::fs::create_dir_all(path.parent().unwrap_or(Path::new("")))?;
+    write_atomically(path, settings.to_json()?.as_bytes())?;
+    Ok(())
 }
 
 /// The settings in the file at `path`; those of a first launch if there is none yet.
@@ -326,18 +351,18 @@ mod tests {
         assert_eq!(settings, Settings::default());
         assert!(problem.is_none());
         // Nothing was changed, so there is nothing to keep.
-        file.keep(settings)?;
+        file.keep(settings);
         assert!(!path.exists());
-        file.keep(changed()?)?;
+        file.keep(changed()?);
         let (settings, mut file, problem) = SettingsFile::open(Some(path.clone()));
         assert_eq!(settings, changed()?);
         assert!(problem.is_none());
         // What another window wrote stays as long as nothing is changed here.
         std::fs::write(&path, "of another window")?;
-        file.keep(settings)?;
+        file.keep(settings);
         assert_eq!(std::fs::read_to_string(&path)?, "of another window");
         // Back to those of a first launch is a change like any other.
-        file.keep(Settings::default())?;
+        file.keep(Settings::default());
         assert_eq!(SettingsFile::open(Some(path)).0, Settings::default());
         Ok(())
     }
@@ -353,29 +378,32 @@ mod tests {
             assert_eq!(settings, Settings::default());
             let problem = problem.ok_or("no problem")?.to_string();
             assert!(problem.contains(expected), "{problem}");
-            file.keep(changed()?)?;
+            file.keep(changed()?);
             assert_eq!(std::fs::read_to_string(&path)?, text);
         }
         Ok(())
     }
 
     #[test]
-    fn a_failure_is_said_once_and_tried_again_with_the_next_change() -> TestResult {
+    fn what_was_refused_is_tried_again_when_it_changes_or_has_to_be_kept_now() -> TestResult {
         let folder = tempfile::tempdir()?;
         let path = folder.path().join(FILE_NAME);
-        let (_, mut file, _) = SettingsFile::open(Some(path.clone()));
+        let (first, mut file, _) = SettingsFile::open(Some(path.clone()));
         // A folder is where the file is to go.
         std::fs::create_dir(&path)?;
-        assert!(matches!(
-            file.keep(changed()?),
-            Err(SettingsError::Write(_))
-        ));
-        file.keep(changed()?)?;
+        file.keep(changed()?);
+        assert!(matches!(file.problem(), Some(SettingsError::Write(_))));
+        // Back at what is kept there is nothing to write, so nothing is wrong.
+        file.keep(first);
+        assert!(file.problem().is_none());
+        file.keep(changed()?);
         std::fs::remove_dir(&path)?;
-        file.keep(changed()?)?;
+        file.keep(changed()?);
         assert!(!path.exists());
-        file.keep(Settings::default())?;
-        assert!(path.exists());
+        assert!(file.problem().is_some());
+        file.keep_now(changed()?);
+        assert!(file.problem().is_none());
+        assert_eq!(SettingsFile::open(Some(path)).0, changed()?);
         Ok(())
     }
 
@@ -384,7 +412,7 @@ mod tests {
         let (settings, mut file, problem) = SettingsFile::open(None);
         assert_eq!(settings, Settings::default());
         assert!(problem.is_none());
-        file.keep(changed()?)?;
+        file.keep(changed()?);
         Ok(())
     }
 }

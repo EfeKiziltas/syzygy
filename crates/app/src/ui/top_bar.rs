@@ -1,8 +1,8 @@
 //! The cards above the tracks: transport, files and the master strip.
 
 use eframe::egui::{
-    self, Align2, DragValue, FontId, Pos2, Rect, RichText, Role, Sense, Shape, Stroke, StrokeKind,
-    Theme, WidgetInfo,
+    self, Align2, FontId, Pos2, Rect, RichText, Role, Sense, Shape, Stroke, StrokeKind, Theme,
+    WidgetInfo,
 };
 use syzygy_engine::Tempo;
 
@@ -13,7 +13,7 @@ use super::strip::{StripPart, channel_strip};
 use crate::menu::MenuAction;
 use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
-use syzygy::widgets::paint_focus;
+use syzygy::widgets::{paint_focus, whole_number};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{BPM_RANGE, StripChoice};
 
@@ -135,17 +135,10 @@ fn transport_card(
     })
 }
 
-/// A tempo control: a number that can be dragged or typed, kept in the engine's range.
-/// A typed one counts when it is complete, so that 140 is not 1 and 14 on the way.
+/// A tempo control, kept in the engine's range.
 pub(super) fn tempo_control(ui: &mut egui::Ui, tempo: &mut Tempo) -> egui::Response {
     let mut bpm = tempo.bpm();
-    let response = ui.add(
-        DragValue::new(&mut bpm)
-            .range(BPM_RANGE)
-            // Also what an arrow key does: less than 1 would be rounded away.
-            .speed(1.0)
-            .update_while_editing(false),
-    );
+    let response = whole_number(ui, &mut bpm, BPM_RANGE);
     *tempo = Tempo::clamped(bpm);
     response
 }
