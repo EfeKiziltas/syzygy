@@ -18,13 +18,14 @@ use syzygy::theme;
 use syzygy::widgets::{leave_list, scroll_to_focus};
 
 /// What the user asked for that the app has to do: it is about files, or there is
-/// something to tell the user about it.
+/// something to tell the user about it. It is answered after the edits of the same
+/// frame, so it names a track by its id: its place may be another one by then.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
-    /// Load a WAV file for the track in this place.
-    LoadSound(usize),
-    /// Do this with the instrument of the track in this place and the user's own list.
-    Shelf(usize, Choice),
+    /// Load a WAV file for this track.
+    LoadSound(RowId),
+    /// Do this with the instrument of this track and the user's own list.
+    Shelf(RowId, Choice),
     /// Add a track with a new instrument made from this start.
     NewInstrument(Start),
 }

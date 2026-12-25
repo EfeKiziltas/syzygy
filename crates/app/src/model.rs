@@ -360,6 +360,12 @@ impl Model {
         }
     }
 
+    /// The place of the track that is `id`, if it is still there.
+    #[must_use]
+    pub fn place_of(&self, id: RowId) -> Option<usize> {
+        self.rows.iter().position(|row| row.id == id)
+    }
+
     /// The made instrument that the track at `row` plays, if it does.
     #[must_use]
     pub fn made_of(&self, row: usize) -> Option<Arc<MadeInstrument>> {

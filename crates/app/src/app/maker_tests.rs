@@ -398,6 +398,40 @@ fn a_new_instrument_that_does_not_fit_is_shown_from_its_top() {
 }
 
 #[test]
+fn saving_an_instrument_is_about_its_track_when_one_above_it_goes_in_the_same_frame() -> TestResult
+{
+    let folder = tempfile::tempdir()?;
+    let mut model = four_tracks();
+    for (index, name) in [(1, "Egg"), (2, "Pod")] {
+        let made = MadeInstrument {
+            name: Name::new(name)?,
+            ..shaker()?
+        };
+        row_mut(&mut model, index)?.set_instrument(Arc::new(made));
+    }
+    let mut harness = shown(app_in(folder.path(), model));
+    click(&mut harness, "Track 2 edit the instrument");
+    // As a screen reader can do it: both are there when the next frame begins.
+    for button in ["Track 2 save to my instruments", "Remove track 1"] {
+        let node = harness.get_by_label(button).accesskit_node();
+        let request = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: node.locate().1,
+            target_node: node.locate().0,
+            data: None,
+        };
+        let press = egui::Event::AccessKitActionRequest(request);
+        harness.input_mut().events.push(press);
+    }
+    harness.run();
+    assert_eq!(harness.state().model.rows.len(), 3);
+    let kept = harness.state().shelf.own();
+    let kept: Vec<_> = kept.iter().map(|made| made.name.as_str()).collect();
+    assert_eq!(kept, ["Egg"]);
+    Ok(())
+}
+
+#[test]
 fn making_one_of_its_own_is_in_sight_however_many_instruments_there_are() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));

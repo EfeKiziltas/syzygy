@@ -393,7 +393,12 @@ impl DrumApp {
     /// Does what the user asked for in the track list and that the list cannot do.
     fn answer_request(&mut self, request: Request, ctx: &egui::Context) {
         let done = match request {
-            Request::LoadSound(row) => return self.run_sound_dialog(row),
+            Request::LoadSound(row) => {
+                if let Some(place) = self.model.place_of(row) {
+                    self.run_sound_dialog(place);
+                }
+                return;
+            }
             Request::NewInstrument(start) => {
                 self.new_instrument(start, ctx);
                 if by_key(ctx) {
@@ -404,14 +409,16 @@ impl DrumApp {
                 return;
             }
             Request::Shelf(row, choice) => {
-                let Some(before) = self.model.made_of(row) else {
+                let place = self.model.place_of(row);
+                let made = place.and_then(|place| self.model.made_of(place));
+                let Some((place, before)) = place.zip(made) else {
                     return;
                 };
                 choice
                     .carry_out(&mut self.shelf, &before)
                     .map(|(now, done)| {
                         // Only now: when it is not kept, there is no reason for a new name.
-                        self.model.edit_instrument(row, &before, &now);
+                        self.model.edit_instrument(place, &before, &now);
                         done
                     })
             }

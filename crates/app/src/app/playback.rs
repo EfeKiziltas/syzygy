@@ -314,7 +314,7 @@ impl DrumApp {
         let Some(id) = self.hear_next.take() else {
             return;
         };
-        let Some(place) = self.model.rows.iter().position(|row| row.id == id) else {
+        let Some(place) = self.model.place_of(id) else {
             return;
         };
         if refused || self.audio.strike(place, Step::Accent) {

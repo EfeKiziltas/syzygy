@@ -723,14 +723,18 @@ fn an_undo_in_a_name_field_does_not_bring_back_the_name_of_something_else() -> T
 #[test]
 fn a_request_for_a_track_that_is_gone_does_nothing() -> TestResult {
     let folder = tempfile::tempdir()?;
-    let (mut harness, _menu, _host) = with_maker(Some(folder.path()))?;
+    let (mut harness, _menu, host) = with_maker(Some(folder.path()))?;
     let before = harness.state().model.clone();
     let name = syzygy::instrument::Name::new("Egg")?;
-    for choice in [Choice::Keep, Choice::KeepAs(name), Choice::Forget] {
+    // No two tracks have the same id, so this one is not in the pattern.
+    let gone = four_tracks().rows.first().ok_or("no track")?.id;
+    let choices = [Choice::Keep, Choice::KeepAs(name), Choice::Forget];
+    let requests = choices.map(|choice| Request::Shelf(gone, choice));
+    for request in requests.into_iter().chain([Request::LoadSound(gone)]) {
         let ctx = harness.ctx.clone();
-        let request = Request::Shelf(9, choice);
         harness.state_mut().answer_request(request, &ctx);
     }
+    assert_eq!(host.borrow().asked, []);
     assert_eq!(harness.state().model, before);
     assert_eq!(harness.state().shelf.own(), []);
     assert!(harness.state().shown().is_none());

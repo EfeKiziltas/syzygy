@@ -244,7 +244,7 @@ fn row_controls(
     }
     match sound_picker(ui, index, row) {
         Some(SoundPick::Choose(sound)) => done.edits.push(RowEdit::SetSound(sound)),
-        Some(SoundPick::LoadFile) => done.request = Some(Request::LoadSound(index)),
+        Some(SoundPick::LoadFile) => done.request = Some(Request::LoadSound(row.id)),
         None => {}
     }
     step_picker(ui, index, row);

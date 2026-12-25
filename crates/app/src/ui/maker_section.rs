@@ -66,7 +66,7 @@ pub(super) fn maker_section(
     ui.horizontal_wrapped(|ui| {
         output.listen = listen_button(ui, &scope, audible);
         output.request = shelf_footer(ui, &scope, now, choices.shelf, &taken)
-            .map(|choice| Request::Shelf(index, choice));
+            .map(|choice| Request::Shelf(row.id, choice));
         // The button that was pressed is another one now.
         if output.request.is_some() && by_key(ui) {
             match chosen {
