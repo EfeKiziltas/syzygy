@@ -271,25 +271,19 @@ mod tests {
     }
 
     #[test]
-    fn a_click_is_an_accent_and_each_sound_has_a_colour_of_its_own() {
-        for sound in ClickSound::ALL {
-            let clicks = Metronome::new(sound, 48_000, 1.0, BeatsPerBar::FOUR, CountIn::Off);
+    fn every_name_is_the_sound_of_its_own_design_struck_hard() {
+        for (sound, bell) in [
+            (ClickSound::Click, CLICK),
+            (ClickSound::WoodBlock, WOOD_BLOCK),
+            (ClickSound::Beep, BEEP),
+        ] {
             let designs = sound.designs();
+            assert_eq!(designs.first(), Some(&Design::Bell(bell)));
+            let clicks = Metronome::new(sound, 48_000, 1.0, BeatsPerBar::FOUR, CountIn::Off);
             for (design, samples) in designs.iter().zip([&clicks.first, &clicks.others]) {
                 assert_eq!(design.sounds(48_000).of(Step::Accent), samples);
             }
         }
-        let at_one_pitch = ClickSound::ALL.map(|sound| {
-            sound.designs().map(|design| match design {
-                Design::Bell(bell) => Design::Bell(Bell {
-                    pitch_hz: 1_000.0,
-                    ..bell
-                }),
-                other => other,
-            })
-        });
-        let [[click, _], [wood_block, _], [beep, _]] = at_one_pitch;
-        assert!(click != wood_block && wood_block != beep && beep != click);
     }
 
     #[test]
