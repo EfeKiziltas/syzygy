@@ -43,13 +43,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     for _ in 0..6 {
         sleep(Duration::from_millis(500));
         println!(
-            "playing: {}, position: {:.3} beats",
-            player.is_playing(),
+            "{:?}, position: {:.3} beats",
+            player.transport(),
             player.position_beats()
         );
     }
     player.stop()?;
     sleep(Duration::from_millis(300));
-    println!("stopped, playing: {}", player.is_playing());
+    println!("after Stop: {:?}", player.transport());
     Ok(())
 }

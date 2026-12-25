@@ -20,7 +20,7 @@ use syzygy::maker::{Parts, instrument_maker, new_instrument_list, pass_to_chosen
 use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::theme;
 use syzygy::widgets::{drop_down, space_was_pressed};
-use syzygy_audio::{Arrangement, Design, Start};
+use syzygy_audio::{Arrangement, Design, Start, Transport};
 use syzygy_document::instrument::kit::{KIT_FILE, Kit};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
 use syzygy_document::instrument::{MadeInstrument, Name, Tint, TrackInstrument};
@@ -228,10 +228,9 @@ impl Lab {
     }
 
     fn toggle(&mut self) {
-        let done = if self.player.is_playing() {
-            self.player.stop()
-        } else {
-            self.player.play()
+        let done = match self.player.transport() {
+            Transport::Stopped => self.player.play(),
+            Transport::Playing => self.player.stop(),
         };
         self.problem = done.err().map(|error| error.to_string());
     }
@@ -283,10 +282,9 @@ impl Lab {
         let before = (self.in_groove, self.rival, self.instead);
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
-            let label = if self.player.is_playing() {
-                "Stop"
-            } else {
-                "Play"
+            let label = match self.player.transport() {
+                Transport::Stopped => "Play",
+                Transport::Playing => "Stop",
             };
             if ui.button(label).on_hover_text("Space").clicked() {
                 self.toggle();
@@ -440,7 +438,8 @@ impl eframe::App for Lab {
             // As in the app: another instrument, or a change of how it sounds, is
             // heard once while stopped.
             let new = is_other || self.heard() != before;
-            self.hear_next |= new && self.problem.is_none() && !self.player.is_playing();
+            let stopped = self.player.transport() == Transport::Stopped;
+            self.hear_next |= new && self.problem.is_none() && stopped;
         }
         // The press that ends the typing of a number may be on Listen: one stroke.
         if self.hear_next && !ui.input(|input| input.pointer.any_down()) {

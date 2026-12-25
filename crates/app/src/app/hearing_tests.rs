@@ -8,6 +8,7 @@ use std::time::Instant;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use syzygy_audio::Transport;
 use syzygy_document::model::{Model, SoundChoice};
 use syzygy_engine::Step;
 
@@ -182,7 +183,7 @@ fn neither_undo_nor_an_opened_pattern_is_heard() -> TestResult {
 #[test]
 fn while_the_groove_plays_only_listen_asks_for_a_stroke() -> TestResult {
     let mut rig = Rig::new(shared_shaker()?);
-    rig.output.borrow_mut().playing = true;
+    rig.output.borrow_mut().transport = Transport::Playing;
     rig.harness.step();
     rig.output.borrow_mut().calls.clear();
     rig.open_panel(1);

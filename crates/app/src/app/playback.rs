@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use eframe::egui;
-use syzygy_audio::Arrangement;
+use syzygy_audio::{Arrangement, Transport};
 use syzygy_engine::Step;
 
 use super::DrumApp;
@@ -56,23 +56,24 @@ impl DrumApp {
     /// of a change the audio thread has no room for yet (see
     /// [`ready_to_play`](Self::ready_to_play)).
     pub(super) fn toggle_play(&mut self) {
-        let Some(playing) = self.audio.playing() else {
+        let Some(transport) = self.audio.transport() else {
             // Nothing can play. The notice says why, unless it was dismissed.
             self.notices.remind(Topic::Output);
             return;
         };
-        let command = if playing {
-            Command::Stop
-        } else {
-            self.playback.starts();
-            if matches!(self.sounds, Sounds::StandIn(_)) {
-                self.ask_for_sounds();
+        let command = match transport {
+            Transport::Playing => Command::Stop,
+            Transport::Stopped => {
+                self.playback.starts();
+                if matches!(self.sounds, Sounds::StandIn(_)) {
+                    self.ask_for_sounds();
+                }
+                if !self.ready_to_play() {
+                    self.audio.hold(Command::Play, self.host.now());
+                    return;
+                }
+                Command::Play
             }
-            if !self.ready_to_play() {
-                self.audio.hold(Command::Play, self.host.now());
-                return;
-            }
-            Command::Play
         };
         self.audio.send_transport(command, false, self.host.now());
     }
@@ -191,7 +192,7 @@ impl DrumApp {
             // The audio thread publishes the positions in the new order from its
             // next buffer on.
             let seen_by = self.host.now() + self.audio.buffer_duration() + FRAME_INTERVAL;
-            let playing = self.audio.playing() == Some(true);
+            let playing = self.audio.transport() == Some(Transport::Playing);
             self.playback.accepted(playing, seen_by);
         }
         refused
@@ -206,7 +207,7 @@ impl DrumApp {
             return;
         };
         self.playback.hear(track);
-        if self.audio.playing().is_none() {
+        if self.audio.transport().is_none() {
             // Nothing can be heard. The notice says why, unless it was dismissed.
             self.notices.remind(Topic::Output);
         }
@@ -216,7 +217,7 @@ impl DrumApp {
     /// plays: then it is heard anyway.
     pub(super) fn hear_change(&mut self, changed: Option<RowId>) {
         if let Some(track) = changed
-            && self.audio.playing() != Some(true)
+            && self.audio.transport().unwrap_or_default() == Transport::Stopped
         {
             self.playback.hear(track);
         }

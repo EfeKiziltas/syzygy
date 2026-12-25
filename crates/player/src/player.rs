@@ -1,11 +1,11 @@
 use std::any::Any;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
-use syzygy_audio::{Arrangement, MAX_TRACKS, Mixer, StripSettings};
+use syzygy_audio::{Arrangement, MAX_TRACKS, Mixer, StripSettings, Transport};
 use syzygy_engine::{Step, Tempo};
 use thiserror::Error;
 
@@ -102,7 +102,8 @@ pub(crate) struct Shared {
     track_position_bits: [AtomicU64; MAX_TRACKS],
     /// How many frames the last buffer held.
     buffer_frames: AtomicU32,
-    playing: AtomicBool,
+    /// The [`Transport`], as [`Shared::transport`] reads it.
+    transport: AtomicU8,
     /// The audio system reported that the stream can no longer be used.
     failed: AtomicBool,
     /// The output latency in microseconds, or [`LATENCY_UNKNOWN`].
@@ -119,11 +120,28 @@ impl Shared {
             position_bits: AtomicU64::new(0.0_f64.to_bits()),
             track_position_bits: std::array::from_fn(|_| AtomicU64::new(0.0_f64.to_bits())),
             buffer_frames: AtomicU32::new(0),
-            playing: AtomicBool::new(false),
+            transport: AtomicU8::new(0),
             failed: AtomicBool::new(false),
             latency_micros: AtomicU64::new(LATENCY_UNKNOWN),
             overruns: AtomicU64::new(0),
             notifier,
+        }
+    }
+
+    /// Publishes what the sequencer is doing.
+    fn record_transport(&self, transport: Transport) {
+        let code = match transport {
+            Transport::Stopped => 0,
+            Transport::Playing => 1,
+        };
+        self.transport.store(code, Ordering::Relaxed);
+    }
+
+    /// What was published last.
+    fn transport(&self) -> Transport {
+        match self.transport.load(Ordering::Relaxed) {
+            1 => Transport::Playing,
+            _ => Transport::Stopped,
         }
     }
 
@@ -216,8 +234,7 @@ impl Callback {
             }
         }
         self.shared
-            .playing
-            .store(self.mixer.sequencer().is_playing(), Ordering::Relaxed);
+            .record_transport(self.mixer.sequencer().transport());
     }
 
     fn handle_commands(&mut self) {
@@ -407,10 +424,10 @@ impl Player {
         })
     }
 
-    /// Whether the audio thread is scheduling strokes.
+    /// What the audio thread is doing, as of the end of the last buffer.
     #[must_use]
-    pub fn is_playing(&self) -> bool {
-        self.shared.playing.load(Ordering::Relaxed)
+    pub fn transport(&self) -> Transport {
+        self.shared.transport()
     }
 
     /// Whether the audio system has reported that the output can no longer be
@@ -580,7 +597,7 @@ mod tests {
     }
 
     fn published_playing(callback: &Callback) -> bool {
-        callback.shared.playing.load(Ordering::Relaxed)
+        callback.shared.transport() == Transport::Playing
     }
 
     /// The UI drains the returned arrangements only when it sends a new one. If
@@ -817,14 +834,14 @@ mod tests {
     fn the_position_readouts_follow_the_audio() -> TestResult {
         let (mut callback, mut player) = wired()?;
         assert_eq!(player.sample_rate(), RATE);
-        assert!(!player.is_playing());
+        assert_eq!(player.transport(), Transport::Stopped);
         assert!(player.position_beats().abs() < f64::EPSILON);
         player.set_arrangement(arrangement()?)?;
         player.play()?;
         // Half a second at 120 bpm is exactly one beat. Each buffer publishes
         // the position it begins at.
         render(&mut callback, 24_000);
-        assert!(player.is_playing());
+        assert_eq!(player.transport(), Transport::Playing);
         assert!(player.position_beats().abs() < 1e-9);
         render(&mut callback, 24_000);
         assert!((player.position_beats() - 1.0).abs() < 1e-9);
@@ -840,7 +857,7 @@ mod tests {
 
         player.stop()?;
         render(&mut callback, 64);
-        assert!(!player.is_playing());
+        assert_eq!(player.transport(), Transport::Stopped);
         Ok(())
     }
 

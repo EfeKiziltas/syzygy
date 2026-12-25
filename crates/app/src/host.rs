@@ -15,7 +15,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use syzygy_audio::{Arrangement, StripSettings};
+use syzygy_audio::{Arrangement, StripSettings, Transport};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
 
@@ -82,8 +82,8 @@ pub trait AudioOutput {
     /// How often the positions are published, once known.
     fn buffer_duration(&self) -> Option<Duration>;
 
-    /// Whether the audio thread is scheduling strokes.
-    fn is_playing(&self) -> bool;
+    /// What the audio thread is doing.
+    fn transport(&self) -> Transport;
 
     /// Whether the output was lost (the device went away) and is of no further use.
     fn has_failed(&self) -> bool;

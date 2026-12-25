@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use syzygy_audio::{Arrangement, EqSettings, SoundSet, StripSettings};
+use syzygy_audio::{Arrangement, EqSettings, SoundSet, StripSettings, Transport};
 use syzygy_engine::{Instrument, Step, Tempo};
 
 use super::DrumApp;
@@ -245,7 +245,7 @@ fn play_tries_a_sound_file_that_failed_again() -> Result<(), Box<dyn Error>> {
 
     // With every sound in order, Play sends nothing but itself.
     output.borrow_mut().calls.clear();
-    output.borrow_mut().playing = false;
+    output.borrow_mut().transport = Transport::Stopped;
     app.toggle_play();
     assert_eq!(calls(&output), vec![Call::Play]);
     Ok(())
@@ -400,7 +400,7 @@ fn play_waits_for_sounds_that_the_audio_thread_did_not_take() -> Result<(), Box<
     // A Stop that was not taken never waits for the sounds.
     app.audio.forget_arrangement();
     app.audio.hold(Command::Stop, now);
-    output.borrow_mut().playing = true;
+    output.borrow_mut().transport = Transport::Playing;
     output.borrow_mut().calls.clear();
     retry_any(&mut app, now);
     assert_eq!(calls(&output), vec![Call::Stop]);
@@ -507,7 +507,7 @@ fn a_change_made_while_play_waits_is_sent_before_it() {
 fn a_refused_stop_does_not_wait_for_pending_changes() {
     let (mut app, output, host) = with_sound();
     app.send_changes();
-    output.borrow_mut().playing = true;
+    output.borrow_mut().transport = Transport::Playing;
     output.borrow_mut().calls.clear();
     output.borrow_mut().queue = Queue::Full(1);
     app.toggle_play();
@@ -901,7 +901,7 @@ fn the_play_button_toggles_playback() {
     assert_eq!(calls(&output), vec![Call::Play]);
 
     // The audio thread started: the button now stops.
-    output.borrow_mut().playing = true;
+    output.borrow_mut().transport = Transport::Playing;
     harness.step();
     harness.get_by_label("Stop").click();
     harness.step();
@@ -913,7 +913,7 @@ fn a_menu_choice_plays_and_stops_like_the_button() -> Result<(), Box<dyn Error>>
     let (mut harness, menu, output, _host) = with_menu();
     menu.send(MenuAction::TogglePlay)?;
     harness.step();
-    output.borrow_mut().playing = true;
+    output.borrow_mut().transport = Transport::Playing;
     menu.send(MenuAction::TogglePlay)?;
     harness.step();
     assert_eq!(calls(&output), vec![Call::Play, Call::Stop]);
@@ -946,12 +946,14 @@ fn play_button(harness: &Harness<'static, DrumApp>) -> Option<&'static str> {
         .find(|label| harness.query_by_label(label).is_some())
 }
 
-/// A window whose output is playing (or not), with the first frame done and the calls cleared.
-fn transport_harness(playing: bool) -> (Harness<'static, DrumApp>, SharedOutput, SharedHost) {
+/// A window whose output does what `transport` says, with the first frame done and the calls cleared.
+fn transport_harness(
+    transport: Transport,
+) -> (Harness<'static, DrumApp>, SharedOutput, SharedHost) {
     let (app, output, host) = with_sound();
     let mut harness = harness_for(app);
     harness.step();
-    output.borrow_mut().playing = playing;
+    output.borrow_mut().transport = transport;
     harness.step();
     output.borrow_mut().calls.clear();
     (harness, output, host)
@@ -959,7 +961,7 @@ fn transport_harness(playing: bool) -> (Harness<'static, DrumApp>, SharedOutput,
 
 #[test]
 fn a_stop_dropped_by_a_full_queue_is_delivered_on_the_next_frame() {
-    let (mut harness, output, _host) = transport_harness(true);
+    let (mut harness, output, _host) = transport_harness(Transport::Playing);
     output.borrow_mut().queue = Queue::Full(1);
     harness.get_by_label("Stop").click();
     harness.step();
@@ -977,7 +979,7 @@ fn a_stop_dropped_by_a_full_queue_is_delivered_on_the_next_frame() {
         "until the audio has stopped"
     );
     // Once the audio has stopped there is nothing left to send.
-    output.borrow_mut().playing = false;
+    output.borrow_mut().transport = Transport::Stopped;
     harness.step();
     harness.step();
     assert_eq!(calls(&output), vec![Call::Stop]);
@@ -987,7 +989,7 @@ fn a_stop_dropped_by_a_full_queue_is_delivered_on_the_next_frame() {
 
 #[test]
 fn a_play_dropped_by_a_full_queue_is_delivered_on_the_next_frame() {
-    let (mut harness, output, _host) = transport_harness(false);
+    let (mut harness, output, _host) = transport_harness(Transport::Stopped);
     output.borrow_mut().queue = Queue::Full(1);
     harness.get_by_label("Play").click();
     harness.step();
@@ -996,7 +998,7 @@ fn a_play_dropped_by_a_full_queue_is_delivered_on_the_next_frame() {
     harness.step();
     assert_eq!(calls(&output), vec![Call::Play]);
     // Delivered once: it is not sent again while the audio thread picks it up.
-    output.borrow_mut().playing = true;
+    output.borrow_mut().transport = Transport::Playing;
     harness.step();
     harness.step();
     assert_eq!(calls(&output), vec![Call::Play]);
@@ -1005,7 +1007,7 @@ fn a_play_dropped_by_a_full_queue_is_delivered_on_the_next_frame() {
 
 #[test]
 fn a_command_that_keeps_being_dropped_is_sent_again_only_every_fifty_milliseconds() {
-    let (mut harness, output, host) = transport_harness(true);
+    let (mut harness, output, host) = transport_harness(Transport::Playing);
     output.borrow_mut().queue = Queue::Full(3);
     harness.get_by_label("Stop").click();
     harness.step();
@@ -1063,7 +1065,7 @@ fn a_waiting_command_asks_for_a_frame_without_busy_looping() {
 
 #[test]
 fn a_dropped_command_is_forgotten_when_the_output_is_lost() {
-    let (mut harness, output, _host) = transport_harness(true);
+    let (mut harness, output, _host) = transport_harness(Transport::Playing);
     output.borrow_mut().queue = Queue::Full(5);
     harness.get_by_label("Stop").click();
     harness.step();
@@ -1123,14 +1125,14 @@ fn while_playing_the_window_shows_the_beat() {
     harness.step();
     {
         let mut state = output.borrow_mut();
-        state.playing = true;
+        state.transport = Transport::Playing;
         state.position = 5.3;
     }
     harness.step();
     harness.get_by_label("Stop");
     harness.get_by_label_contains("Beat 6");
     // Stopped again: the readout goes away.
-    output.borrow_mut().playing = false;
+    output.borrow_mut().transport = Transport::Stopped;
     harness.step();
     harness.get_by_label("Play");
     assert!(harness.query_by_label_contains("Beat 6").is_none());
@@ -1143,7 +1145,7 @@ fn the_beat_shown_is_the_one_heard_one_latency_ago() {
     harness.step();
     {
         let mut state = output.borrow_mut();
-        state.playing = true;
+        state.transport = Transport::Playing;
         state.position = 5.3;
     }
     harness.step();
@@ -1187,7 +1189,7 @@ fn lost_device(
     harness.step();
     {
         let mut state = output.borrow_mut();
-        state.playing = true;
+        state.transport = Transport::Playing;
         state.failed = true;
     }
     host.borrow_mut().outputs.extend(spares);
@@ -1281,7 +1283,7 @@ fn a_held_space_bar_toggles_only_once() {
     harness.key_down(egui::Key::Space);
     harness.step();
     assert_eq!(calls(&output), vec![Call::Play]);
-    output.borrow_mut().playing = true;
+    output.borrow_mut().transport = Transport::Playing;
     harness.key_down(egui::Key::Space);
     harness.step();
     assert_eq!(calls(&output), vec![Call::Play]);

@@ -21,6 +21,7 @@ use voice::{Voice, add_fading_voice, add_voice, fade_out, sound_of, start_voice}
 
 use crate::arrangement::Arrangement;
 use crate::strip::{ChannelStrip, StripSettings};
+use crate::transport::Transport;
 
 /// How many tracks play at once; further tracks are ignored.
 pub const MAX_TRACKS: usize = 16;
@@ -89,7 +90,7 @@ fn sound_stroke(
 pub struct Sequencer {
     arrangement: Arrangement,
     clock: Clock,
-    playing: bool,
+    transport: Transport,
     /// Frames rendered since the anchor.
     frames: u64,
     /// Frames rendered since playback started. Unlike `frames` it is never
@@ -129,7 +130,7 @@ impl Sequencer {
         Self {
             arrangement: Arrangement::default(),
             clock,
-            playing: false,
+            transport: Transport::Stopped,
             frames: 0,
             elapsed: 0,
             lanes: [Lane::idle(clock); MAX_TRACKS],
@@ -149,7 +150,7 @@ impl Sequencer {
         self.clock.anchor = Beats::from_integer(0);
         self.frames = 0;
         self.elapsed = 0;
-        self.playing = true;
+        self.transport = Transport::Playing;
         let master = self.clock;
         let tracks = self.arrangement.pattern().tracks.iter();
         for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
@@ -169,7 +170,7 @@ impl Sequencer {
 
     /// Stops scheduling new strokes. Sounds already playing ring out.
     pub fn stop(&mut self) {
-        self.playing = false;
+        self.transport = Transport::Stopped;
     }
 
     /// Starts the sound of `track` once, now, through its strip, whether playing
@@ -195,7 +196,7 @@ impl Sequencer {
     pub fn set_tempo(&mut self, tempo: Tempo) {
         self.rebase();
         self.clock.tempo = tempo;
-        if !self.playing {
+        if self.transport == Transport::Stopped {
             return;
         }
         let (master, now) = (self.clock, self.elapsed);
@@ -239,7 +240,7 @@ impl Sequencer {
         // The sounds first: those of a removed track need its old strip.
         self.carry_voices(&old, &sources);
         self.carry_strips(&sources);
-        if self.playing {
+        if self.transport == Transport::Playing {
             self.place_lanes(&old, &sources);
         }
         old
@@ -341,10 +342,10 @@ impl Sequencer {
         )
     }
 
-    /// Whether strokes are currently being scheduled.
+    /// What it is doing.
     #[must_use]
-    pub const fn is_playing(&self) -> bool {
-        self.playing
+    pub const fn transport(&self) -> Transport {
+        self.transport
     }
 
     /// Fills `out` with mono audio, replacing what was in it, and advances time by its length.
@@ -366,7 +367,7 @@ impl Sequencer {
     fn render_chunk(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         let mut rest = out;
-        while self.playing && !rest.is_empty() {
+        while self.transport != Transport::Stopped && !rest.is_empty() {
             self.schedule(self.elapsed);
             // At least one frame, so that every turn moves on.
             let run = self.frames_until_step(rest.len()).max(1);
@@ -376,7 +377,7 @@ impl Sequencer {
                 self.elapsed.checked_add(frames),
             );
             let (Some(block_end), Some(played_end)) = ends else {
-                self.playing = false;
+                self.transport = Transport::Stopped;
                 break;
             };
             self.frames = block_end;
@@ -417,7 +418,7 @@ impl Sequencer {
             self.clock.anchor = position;
             self.frames = 0;
         } else {
-            self.playing = false;
+            self.transport = Transport::Stopped;
         }
     }
 
@@ -464,7 +465,7 @@ impl Sequencer {
             }
         }
         if !fits {
-            self.playing = false;
+            self.transport = Transport::Stopped;
         }
     }
 

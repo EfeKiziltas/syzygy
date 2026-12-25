@@ -26,7 +26,7 @@ use crate::ui::{self, Request, Section, TopBarInfo, TopBarOutput, TrackListOutpu
 use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::seen::SeenPlaces;
 use syzygy::theme;
-use syzygy_audio::Start;
+use syzygy_audio::{Start, Transport};
 use syzygy_document::arrangement::Layout;
 use syzygy_document::history::History;
 use syzygy_document::instrument::shelf::{self, Shelf};
@@ -190,13 +190,14 @@ impl DrumApp {
         let before = Layout::of(&self.model);
         self.overview
             .refresh(&before.pattern, before.has_own_tempo());
-        let playing = self.audio.playing() == Some(true);
+        let transport = self.audio.transport().unwrap_or_default();
+        let running = transport != Transport::Stopped;
         let position = self.heard_position();
         let problem = self.audio.notice().map(Notice::error);
         self.notices.follow(Topic::Output, problem, now);
         self.notices.expire(now);
 
-        let (top_bar, tracks) = self.draw(ui, &before, position.filter(|_| playing));
+        let (top_bar, tracks) = self.draw(ui, &before, position.filter(|_| running));
         if let Some(topic) = top_bar.dismissed {
             self.notices.take(topic);
         }
@@ -214,7 +215,7 @@ impl DrumApp {
         // keeps its place, ahead of a file dialog that was asked for after it.
         let (plays, others): (Vec<_>, Vec<_>) = requests
             .into_iter()
-            .partition(|action| !playing && *action == MenuAction::TogglePlay);
+            .partition(|action| !running && *action == MenuAction::TogglePlay);
         for action in others {
             self.perform(action, &ctx, now);
         }
@@ -225,7 +226,7 @@ impl DrumApp {
         self.handle_close_request(&ctx);
         self.show_questions(&ctx);
         self.give_keyboard_back(&ctx);
-        self.note_changes(&before, playing, &ctx);
+        self.note_changes(&before, transport, &ctx);
         self.history
             .observe(&self.model, input.gesture(&ctx), self.host.now());
         // A Play that is tried again waits for them as well.
@@ -240,7 +241,7 @@ impl DrumApp {
         self.close_if_waiting(&ctx);
         self.update_title(&ctx);
         self.keep_copy(&ctx);
-        self.schedule_repaint(&ctx, now, playing, position);
+        self.schedule_repaint(&ctx, now, running, position);
     }
 
     /// Draws the window. `before` is the pattern as this frame found it, and
@@ -284,8 +285,8 @@ impl DrumApp {
     }
 
     /// Takes note of what a change of the model means beyond sending it, after
-    /// the frame changed the model from `before`; `playing` says whether it
-    /// was playing. What has to be sent needs no note: [`AudioLink`] compares
+    /// the frame changed the model from `before`, and `transport` is what the
+    /// audio thread was doing. What has to be sent needs no note: [`AudioLink`] compares
     /// the model with what it last gave the audio thread.
     ///
     /// When the layout changed (the pattern, the ids of the rows, their own
@@ -293,9 +294,9 @@ impl DrumApp {
     /// and what the overview is drawn from), the window is drawn once more,
     /// because the overview in this frame was drawn from the layout as it was.
     /// While playing, a later frame may have to know of it as well.
-    fn note_changes(&mut self, before: &Layout, playing: bool, ctx: &egui::Context) {
+    fn note_changes(&mut self, before: &Layout, transport: Transport, ctx: &egui::Context) {
         let now = Layout::of(&self.model);
-        if playing {
+        if transport == Transport::Playing {
             self.playback.changed(before, &now);
         }
         if now != *before {

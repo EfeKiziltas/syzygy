@@ -10,6 +10,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use syzygy::notice::{Notice, Topic};
+use syzygy_audio::Transport;
 use syzygy_document::model::{EqChoice, StepChoice, StripChoice};
 use syzygy_engine::{Instrument, Tempo};
 
@@ -77,7 +78,7 @@ fn plays_through_the_real_output() {
     harness.get_by_label_contains("Beat 2");
     let app = harness.state();
     assert!(app.audio.error().is_none());
-    assert_eq!(app.audio.playing(), Some(true));
+    assert_eq!(app.audio.transport(), Some(Transport::Playing));
 }
 
 /// The most output latency accepted from the real output, for a built-in or

@@ -31,6 +31,7 @@ mod sequencer;
 mod sound;
 mod strip;
 mod synth;
+mod transport;
 
 pub use arrangement::{Arrangement, ArrangementError, MIN_STEP, TrackId};
 pub use decode::{MAX_SOUND_SECONDS, MAX_SOURCE_SAMPLE_RATE, SoundError, decode_wav};
@@ -41,3 +42,4 @@ pub use sequencer::{MAX_TRACKS, Sequencer};
 pub use sound::{Sound, SoundSet};
 pub use strip::{ChannelStrip, StripSettings};
 pub use synth::{Bell, Cymbal, Design, DesignError, Drum, Flaw, Knob, Start, Unit};
+pub use transport::Transport;

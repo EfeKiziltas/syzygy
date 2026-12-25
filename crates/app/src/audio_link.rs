@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use syzygy_audio::{Arrangement, StripSettings};
+use syzygy_audio::{Arrangement, StripSettings, Transport};
 use syzygy_document::arrangement::{Snapshot, Tracks};
 use syzygy_document::model::{Position, StripChoice};
 use syzygy_engine::{Step, Tempo};
@@ -112,7 +112,7 @@ pub enum Command {
 
 /// A Play or Stop the audio thread did not take, which is sent again until it is heard.
 #[derive(Debug, Clone, Copy)]
-struct Transport {
+struct Waiting {
     /// Which of the two it is.
     command: Command,
     /// The earliest moment to send it again.
@@ -128,7 +128,7 @@ pub struct AudioLink {
     /// When a sound output was last tried while there was none.
     last_reconnect: Option<Instant>,
     /// The last Play or Stop the audio thread did not take, to be sent again.
-    transport: Option<Transport>,
+    waiting: Option<Waiting>,
     /// What the output was last given.
     sent: Sent,
 }
@@ -147,7 +147,7 @@ impl AudioLink {
             output,
             error,
             last_reconnect,
-            transport: None,
+            waiting: None,
             sent: Sent::default(),
         }
     }
@@ -208,16 +208,16 @@ impl AudioLink {
         if let Ok(output) = host.open_audio(tempo) {
             self.output = Some(output);
             self.error = None;
-            self.transport = None;
+            self.waiting = None;
             self.sent = Sent::default();
         }
     }
 
-    /// Whether the output is playing; `None` without an output that works. A
+    /// What the output is doing; `None` without an output that works. A
     /// lost output still says "playing", so it is not asked.
     #[must_use]
-    pub fn playing(&self) -> Option<bool> {
-        self.usable().map(AudioOutput::is_playing)
+    pub fn transport(&self) -> Option<Transport> {
+        self.usable().map(AudioOutput::transport)
     }
 
     /// The position the audio thread published for the master and for every
@@ -314,7 +314,7 @@ impl AudioLink {
 
     /// Keeps `command` to be sent at `next_try`, in place of one that was waiting.
     pub fn hold(&mut self, command: Command, next_try: Instant) {
-        self.transport = Some(Transport { command, next_try });
+        self.waiting = Some(Waiting { command, next_try });
     }
 
     /// Sends Play or Stop. If the audio thread's queue is full the command is
@@ -330,8 +330,8 @@ impl AudioLink {
         };
         // The first retry is on the next frame; after that, every `RETRY_INTERVAL`.
         let next_try = if retry { now + RETRY_INTERVAL } else { now };
-        self.transport =
-            matches!(result, Err(AudioError::QueueFull)).then_some(Transport { command, next_try });
+        self.waiting =
+            matches!(result, Err(AudioError::QueueFull)).then_some(Waiting { command, next_try });
         self.report(result);
     }
 
@@ -340,23 +340,23 @@ impl AudioLink {
     /// It waits until it is heard: that is, until the output says what it asked
     /// for. It is given up when the output is gone.
     pub fn due(&mut self, command: Command, now: Instant) -> bool {
-        let Some(transport) = self.transport.filter(|waiting| waiting.command == command) else {
+        let Some(waiting) = self.waiting.filter(|waiting| waiting.command == command) else {
             return false;
         };
         let heard = self
-            .playing()
-            .is_none_or(|playing| playing == (command == Command::Play));
+            .transport()
+            .is_none_or(|now| (now == Transport::Stopped) == (command == Command::Stop));
         if heard {
-            self.transport = None;
+            self.waiting = None;
         }
-        !heard && now >= transport.next_try
+        !heard && now >= waiting.next_try
     }
 
     /// How long from `now` until the waiting command is sent again, if one waits.
     #[must_use]
     pub fn retry_wait(&self, now: Instant) -> Option<Duration> {
-        self.transport
-            .map(|transport| transport.next_try.saturating_duration_since(now))
+        self.waiting
+            .map(|waiting| waiting.next_try.saturating_duration_since(now))
     }
 
     /// Keeps a real audio problem for the notice. A full queue is not one: it clears itself.
@@ -623,7 +623,7 @@ mod tests {
         let (mut link, output, host) = linked();
         let now = host.borrow().clock;
         link.hold(Command::Play, now);
-        output.borrow_mut().playing = true;
+        output.borrow_mut().transport = Transport::Playing;
         assert!(!link.due(Command::Play, now));
         assert_eq!(link.retry_wait(now), None);
 

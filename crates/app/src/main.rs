@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use app::DrumApp;
 use eframe::egui;
 use host::{AudioOutput, FileRequest, Host, Suggestion};
-use syzygy_audio::{Arrangement, StripSettings};
+use syzygy_audio::{Arrangement, StripSettings, Transport};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::{AudioError, Notifier, Player};
 
@@ -61,8 +61,8 @@ impl AudioOutput for Player {
     fn buffer_duration(&self) -> Option<Duration> {
         Self::buffer_duration(self)
     }
-    fn is_playing(&self) -> bool {
-        Self::is_playing(self)
+    fn transport(&self) -> Transport {
+        Self::transport(self)
     }
     fn has_failed(&self) -> bool {
         Self::has_failed(self)

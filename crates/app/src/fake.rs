@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use syzygy_audio::{Arrangement, StripSettings};
+use syzygy_audio::{Arrangement, StripSettings, Transport};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
 
@@ -55,7 +55,7 @@ pub enum Queue {
 pub struct OutputState {
     /// The commands that were accepted, in order.
     pub calls: Vec<Call>,
-    pub playing: bool,
+    pub transport: Transport,
     pub position: f64,
     /// The position of each track on its own clock; a track without an entry is at `position`.
     pub track_positions: Vec<f64>,
@@ -76,7 +76,7 @@ pub type SharedOutput = Rc<RefCell<OutputState>>;
 pub fn output() -> SharedOutput {
     Rc::new(RefCell::new(OutputState {
         calls: Vec::new(),
-        playing: false,
+        transport: Transport::Stopped,
         position: 0.0,
         track_positions: Vec::new(),
         buffer: None,
@@ -156,8 +156,8 @@ impl AudioOutput for FakeOutput {
     fn buffer_duration(&self) -> Option<Duration> {
         self.0.borrow().buffer
     }
-    fn is_playing(&self) -> bool {
-        self.0.borrow().playing
+    fn transport(&self) -> Transport {
+        self.0.borrow().transport
     }
     fn has_failed(&self) -> bool {
         self.0.borrow().failed

@@ -9,7 +9,7 @@ use std::rc::Rc;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use syzygy_audio::Sequencer;
+use syzygy_audio::{Sequencer, Transport};
 use syzygy_document::model::{StepChoice, TrackRow};
 use syzygy_engine::{Instrument, Tempo};
 
@@ -73,11 +73,11 @@ impl Rig {
             Call::Play => {
                 self.sequencer.play();
                 // The real output publishes this a buffer later; the fake is told now.
-                self.output.borrow_mut().playing = true;
+                self.output.borrow_mut().transport = Transport::Playing;
             }
             Call::Stop => {
                 self.sequencer.stop();
-                self.output.borrow_mut().playing = false;
+                self.output.borrow_mut().transport = Transport::Stopped;
             }
             Call::Tempo(bpm) => self.sequencer.set_tempo(Tempo::clamped(*bpm)),
             Call::Arrangement(arrangement) => {

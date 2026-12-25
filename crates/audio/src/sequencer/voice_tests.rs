@@ -15,6 +15,7 @@ use crate::arrangement::Arrangement;
 use crate::eq::EqSettings;
 use crate::sound::{Sound, SoundSet};
 use crate::strip::StripSettings;
+use crate::transport::Transport;
 
 #[test]
 fn a_harder_stroke_is_played_louder_and_a_rest_not_at_all() {
@@ -462,7 +463,7 @@ fn a_struck_track_is_heard_once_while_stopped() -> TestResult {
     let out = render(&mut sequencer, 30_000);
     assert_eq!(out.first().copied(), Some(gain(Step::Accent)));
     assert!(out.iter().skip(1).all(|sample| sample.abs() <= 0.0));
-    assert!(!sequencer.is_playing());
+    assert_eq!(sequencer.transport(), Transport::Stopped);
     assert_eq!(sequencer.position_beats_f64().to_bits(), 0.0_f64.to_bits());
     Ok(())
 }

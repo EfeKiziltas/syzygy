@@ -7,7 +7,7 @@ use std::rc::Rc;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use syzygy_audio::MAX_TRACKS;
+use syzygy_audio::{MAX_TRACKS, Transport};
 use syzygy_document::model::{MAX_CELL_LEN, OverviewState, SoundChoice, StepChoice};
 use syzygy_engine::{Instrument, Tempo};
 
@@ -450,7 +450,7 @@ fn the_playhead_is_drawn_for_every_kind_of_row() {
         );
         {
             let mut state = output.borrow_mut();
-            state.playing = true;
+            state.transport = Transport::Playing;
             state.position = 1.3;
         }
         harness.step();
@@ -875,7 +875,7 @@ fn the_playhead_moves_across_the_overview_and_is_not_there_when_stopped() -> Tes
     assert!(head(&harness).is_empty());
     {
         let mut state = output.borrow_mut();
-        state.playing = true;
+        state.transport = Transport::Playing;
         state.position = 2.5;
     }
     harness.step();
@@ -900,7 +900,7 @@ fn the_playhead_moves_across_the_overview_and_is_not_there_when_stopped() -> Tes
     let later = head(&harness);
     assert_eq!(later.len(), 1);
     assert!(later.first().ok_or("no playhead")?.from.y > first.to.y);
-    output.borrow_mut().playing = false;
+    output.borrow_mut().transport = Transport::Stopped;
     harness.step();
     assert!(head(&harness).is_empty());
     Ok(())

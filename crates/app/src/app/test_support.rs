@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use syzygy_audio::SoundSet;
+use syzygy_audio::{SoundSet, Transport};
 use syzygy_engine::Tempo;
 
 use super::redraw::Activity;
@@ -35,7 +35,7 @@ pub(super) fn starter_at(beat: Option<f64>) -> DrumApp {
     let output = fake::output();
     if let Some(position) = beat {
         let mut state = output.borrow_mut();
-        state.playing = true;
+        state.transport = Transport::Playing;
         state.position = position;
     }
     DrumApp::new(Box::new(FakeHost(fake::host([Ok(output)]))))
@@ -227,9 +227,9 @@ pub(super) fn fresh_sound(path: &Path, rate: u32) -> Result<SoundSet, Box<dyn Er
     Ok(arrangement.sound(0).ok_or("no sound")?.clone())
 }
 
-pub(super) fn activity(playing: bool, position: Option<Position>) -> Activity {
+pub(super) fn activity(running: bool, position: Option<Position>) -> Activity {
     Activity {
-        playing,
+        running,
         settling: false,
         searching: false,
         retrying: None,
