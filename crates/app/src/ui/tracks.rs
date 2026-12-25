@@ -10,13 +10,13 @@ use super::row::{RowContext, RowOutput, row_ui};
 use super::row_edit::{RowEdit, apply_edits};
 use crate::reorder::{self, Extent};
 use syzygy::focus::scroll_list;
-use syzygy::instrument::Voice;
-use syzygy::instrument::shelf::Shelf;
 use syzygy::maker::new_instrument_list;
 use syzygy::maker_footer::Choice;
-use syzygy::model::{Model, OverviewCache, Position, RowId, playhead_step};
 use syzygy::theme;
 use syzygy::widgets::leave_list;
+use syzygy_document::instrument::Voice;
+use syzygy_document::instrument::shelf::Shelf;
+use syzygy_document::model::{Model, OverviewCache, Position, RowId, playhead_step};
 
 /// What the user asked for that the app has to do: it is about files, or there is
 /// something to tell the user about it. It is answered after the edits of the same

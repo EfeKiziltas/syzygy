@@ -7,8 +7,8 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use syzygy::files::display_name;
-use syzygy::model::Model;
+use crate::files::display_name;
+use crate::model::Model;
 
 use crate::storage;
 

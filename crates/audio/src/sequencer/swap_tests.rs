@@ -8,12 +8,13 @@ use syzygy_engine::{Instrument, Step, StepDuration, Tempo};
 use super::test_support::{
     TestResult, assert_all_close, playing, render, render_in_buffers, sample_at, sound, track,
 };
+use super::voice::gain;
 use super::{MAX_TRACKS, Sequencer};
 use crate::arrangement::{Arrangement, TrackId};
 use crate::eq::{EqSettings, Equalizer};
 use crate::sound::{Sound, SoundSet};
 use crate::strip::{ChannelStrip, StripSettings};
-use crate::synth::{builtin_sound, gain};
+use crate::synth::builtin_sound;
 
 const RATE: u32 = 48_000;
 /// How long a cut sound fades out: 3 ms at 48 kHz.

@@ -5,9 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::files::{can_write_beside, read_limited, write_atomically};
+use crate::model::Model;
 use serde::{Deserialize, Serialize};
-use syzygy::files::{can_write_beside, read_limited, write_atomically};
-use syzygy::model::Model;
 
 use super::{
     FileDto, MAX_PATTERN_BYTES, StorageError, check_version, checked_pattern, pattern_file,
@@ -41,6 +41,10 @@ pub struct Snapshot {
 /// Read and validate the local copy without opening the file it refers to.
 /// A missing copy is normal on first launch. Anything else that cannot be
 /// read must be left in place and reported on startup.
+///
+/// # Errors
+///
+/// When there is something at `path` that is not a session this version can read.
 pub fn read(path: &Path) -> Result<Option<Snapshot>, StorageError> {
     // Regular pattern saves follow symlinks. Session writes must never do so.
     if path.is_symlink() {
@@ -75,6 +79,10 @@ pub fn can_be_written(path: &Path) -> bool {
 }
 
 /// Keeps the final state in one atomic write. Discard passes no file name.
+///
+/// # Errors
+///
+/// When what is at `path` is not a session, or it cannot be written.
 pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), StorageError> {
     // A user may have saved a pattern here and since opened another file,
     // or opened this one under a different name. Recheck before replacing it.
@@ -99,6 +107,7 @@ pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), Stor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::row;
     use crate::storage::FIRST_VERSION;
     use std::error::Error;
     use syzygy_engine::Instrument;
@@ -112,6 +121,81 @@ mod tests {
         row.set_instrument(Instrument::Cowbell);
         write(&path, &model, None)?;
         assert_eq!(read(&path)?.ok_or("no session")?.model, model);
+        Ok(())
+    }
+
+    #[test]
+    fn unfinished_text_comes_back_as_it_was_typed() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("last-session.json");
+        let mut model = Model::default();
+        model.set_notation(1, "Xx?");
+        assert!(row(&model, 1)?.notation_error.is_some());
+        write(&path, &model, None)?;
+        let snapshot = read(&path)?.ok_or("no session")?;
+        assert_eq!(snapshot.model, model);
+        assert_eq!(row(&snapshot.model, 1)?.notation, "Xx?");
+        Ok(())
+    }
+
+    /// Reopening the file would lose the text, and Save would then write over the file.
+    #[test]
+    fn a_file_is_only_reopened_when_it_is_whole_and_said_where() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("last-session.json");
+        let file = directory.path().join("groove.json");
+        let mut model = Model::default();
+        let reopened = |model: &Model, file: &Path| -> Result<_, StorageError> {
+            write(&path, model, Some(file))?;
+            Ok(read(&path)?.and_then(|snapshot| snapshot.file))
+        };
+        assert_eq!(reopened(&model, &file)?, Some(file.clone()));
+        // Nobody knows from which folder.
+        assert_eq!(reopened(&model, Path::new("groove.json"))?, None);
+        model.set_notation(1, "Xx?");
+        assert_eq!(reopened(&model, &file)?, None);
+        Ok(())
+    }
+
+    /// Saving would go through the link, into a file that is somebody else's.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_session_is_neither_read_nor_written_through() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let elsewhere = directory.path().join("elsewhere.json");
+        write(&elsewhere, &Model::default(), None)?;
+        let before = std::fs::read(&elsewhere)?;
+        let path = directory.path().join("last-session.json");
+        std::os::unix::fs::symlink(&elsewhere, &path)?;
+
+        let mut other = Model::default();
+        other.remove_row(0);
+        for refused in [read(&path).err(), write(&path, &other, None).err()] {
+            assert!(matches!(refused, Some(StorageError::Invalid(_))));
+        }
+        assert_eq!(std::fs::read(&elsewhere)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_of_a_newer_syzygy_is_refused_and_kept() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("last-session.json");
+        write(&path, &Model::default(), None)?;
+        let mut data: Session = serde_json::from_slice(&std::fs::read(&path)?)?;
+        data.version = SESSION_VERSION + 1;
+        let bytes = serde_json::to_vec(&data)?;
+        std::fs::write(&path, &bytes)?;
+        for refused in [
+            read(&path).err(),
+            write(&path, &Model::default(), None).err(),
+        ] {
+            assert!(matches!(
+                refused,
+                Some(StorageError::UnsupportedVersion(version)) if version == SESSION_VERSION + 1
+            ));
+        }
+        assert_eq!(std::fs::read(&path)?, bytes);
         Ok(())
     }
 
@@ -165,19 +249,6 @@ mod tests {
         assert!(read(&path).is_err());
         assert!(write(&path, &Model::default(), None).is_err());
         assert_eq!(std::fs::read(&path)?, bytes);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn session_write_leaves_links_to_user_files_alone() -> Result<(), Box<dyn Error>> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("last-session.json");
-        let file = directory.path().join("practice.json");
-        std::fs::write(&file, "original")?;
-        std::os::unix::fs::symlink(&file, &path)?;
-        assert!(write(&path, &Model::default(), None).is_err());
-        assert_eq!(std::fs::read_to_string(&file)?, "original");
         Ok(())
     }
 }

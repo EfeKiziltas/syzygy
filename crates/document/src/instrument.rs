@@ -4,7 +4,7 @@
 //! part for the engine, the sounds to choose from) and does not look at which
 //! of the two it is.
 
-pub mod file;
+pub(crate) mod file;
 pub mod shelf;
 pub mod sounds;
 
@@ -57,8 +57,7 @@ impl TrackInstrument {
     }
 
     /// The place of the last of its own sounds, counted from 0.
-    #[must_use]
-    pub fn last_sound(&self) -> usize {
+    pub(crate) fn last_sound(&self) -> usize {
         match self {
             Self::Kit(instrument) => last_builtin(*instrument),
             Self::Made(made) => made.sounds.last(),
@@ -172,7 +171,10 @@ impl MadeInstrument {
     /// # Errors
     ///
     /// Returns the first error of `map`.
-    pub fn map_files<E>(&self, map: impl Fn(&Path) -> Result<PathBuf, E>) -> Result<Self, E> {
+    pub(crate) fn map_files<E>(
+        &self,
+        map: impl Fn(&Path) -> Result<PathBuf, E>,
+    ) -> Result<Self, E> {
         let mut made = self.clone();
         for file in made.sounds.files_mut() {
             *file = map(file)?;
@@ -382,7 +384,7 @@ impl Tint {
 
     /// The tint with this [`id`](Self::id), if there is one.
     #[must_use]
-    pub fn from_id(id: &str) -> Option<Self> {
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|tint| tint.id() == id)
     }
 

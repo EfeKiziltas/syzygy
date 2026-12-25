@@ -7,9 +7,9 @@ use eframe::egui::{
 use super::control_name;
 use crate::reorder::{self, Extent};
 use syzygy::focus::{Reminder, pass_to};
-use syzygy::model::RowId;
 use syzygy::theme;
 use syzygy::widgets::paint_focus;
+use syzygy_document::model::RowId;
 
 /// The width of the handle that a track is dragged by.
 const GRIP_WIDTH: f32 = 16.0;

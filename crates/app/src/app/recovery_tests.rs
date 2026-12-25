@@ -14,9 +14,9 @@ use super::test_support::quit;
 use super::ui_tests::{repaint_delay, window};
 use super::{DrumApp, Then};
 use crate::fake::{self, FakeHost, SharedHost};
-use crate::recovery::{self, COPY_DELAY, Found};
-use syzygy::model::Model;
 use syzygy::notice::Level;
+use syzygy_document::model::Model;
+use syzygy_document::recovery::{self, COPY_DELAY, Found};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -250,7 +250,7 @@ fn after_a_crash_the_file_that_was_saved_or_opened_last_comes_back() -> TestResu
         folder.path().join("saved.json"),
         folder.path().join("opened.json"),
     );
-    crate::storage::save(&opened, &crate::fixtures::four_tracks())?;
+    syzygy_document::storage::save(&opened, &syzygy_document::fixtures::four_tracks())?;
     let (mut harness, _) = launched(folder.path());
     assert!(harness.state_mut().save_to(&saved));
     drop(harness);

@@ -5,9 +5,9 @@ use eframe::egui;
 
 use super::DrumApp;
 use super::closing::Window;
-use crate::document::SavePoint;
-use crate::storage;
 use syzygy::notice::{Notice, Topic};
+use syzygy_document::save_point::SavePoint;
+use syzygy_document::storage;
 
 impl DrumApp {
     /// Keeps the recovery copy in step with what would be lost, and asks to be

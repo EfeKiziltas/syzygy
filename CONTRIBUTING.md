@@ -3,7 +3,7 @@
 ## Listen to a sound
 
 ```bash
-cargo run -p syzygy-audio --example audition -- cowbell
+cargo run -p syzygy-player --example audition -- cowbell
 ```
 
 This plays every built-in sound of an instrument: ghost strokes, strokes,
@@ -22,7 +22,7 @@ under **New instrument**, or an instrument that comes with the app under
 compare it with the sounds of the kit. Then:
 
 - **Save to the app** makes it an instrument that every user has, by writing it
-  into `crates/app/assets/instruments.json`. A sound there cannot play a WAV
+  into `crates/document/assets/instruments.json`. A sound there cannot play a WAV
   file. Start the app again to see it. **Replace the saved one**, **Save as X 2** and
   **Remove from the app** work as they do in the app.
 - **Copy code** gives you the chosen sound as one more sound of a kit
@@ -101,7 +101,7 @@ Ghost strokes, strokes and accents are all made from the same entry.
 
 **Do not reorder or remove sounds.** A saved pattern refers to a sound by its
 place in the list. Renaming one is safe, but a test in
-`crates/app/src/storage.rs` lists the released names and has to follow.
+`crates/document/src/storage.rs` lists the released names and has to follow.
 
 ## Add a kind of instrument
 
@@ -125,9 +125,9 @@ ones.
 After a release, a new knob, kind or colour also needs a new file version, and so
 does a new step unit or anything else new in a track, so that older releases say
 that a file is from a later one instead of calling it broken. Let `version_for` in
-`crates/app/src/storage.rs` choose a new version for the patterns that have it, and
+`crates/document/src/storage.rs` choose a new version for the patterns that have it, and
 for a knob, kind or colour raise `LIST_VERSION` in
-`crates/app/src/instrument/shelf.rs` as well. Both must still read the older ones.
+`crates/document/src/instrument/shelf.rs` as well. Both must still read the older ones.
 
 ## Add an instrument to the kit
 
@@ -144,16 +144,16 @@ places in the code, one for each thing that has to be decided:
    design that comes nearest, for those who pick **Make my own…** on it.
    `cowbell.rs` is a good one to copy, and `hi_hat.rs` for anything that shimmers.
    In `bank.rs` it needs a `mod` line and a line in `sounds`.
-3. **Its colour**, in `instrument_accent` in `crates/app/src/theme.rs`: one for the
-   dark theme and one for the light one. The tests say which colour it is too
-   close to. Bright green is taken: it marks where tracks meet.
+3. **Its colour**, in `shades` in `crates/document/src/colours.rs`: one for the
+   dark theme and one for the light one, which the overview file has too. The tests
+   say which colour it is too close to. Bright green is taken: it marks where tracks meet.
 
 Then add it to the list of instruments under "Using it" in `README.md`.
 
 The compiler points out what is missing in the code, with one exception: an
 instrument that is not in `ALL` does not show up in the app.
 
-Leave the list in `version_for` in `crates/app/src/storage.rs` as it is. It has what
+Leave the list in `version_for` in `crates/document/src/storage.rs` as it is. It has what
 Syzygy 0.5.5 and older know, so that a pattern with anything newer tells them so.
 Later versions say by themselves which instrument or sound they do not know.
 

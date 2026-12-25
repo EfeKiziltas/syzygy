@@ -10,8 +10,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use syzygy::files::can_write_beside;
-use syzygy::model::Model;
+use crate::files::can_write_beside;
+use crate::model::Model;
 
 use crate::storage::{self, StorageError};
 
@@ -49,7 +49,11 @@ fn free_name(path: &Path) -> Option<String> {
 }
 
 /// Takes all of those names, so that a copy cannot be moved.
-#[cfg(test)]
+///
+/// # Errors
+///
+/// When one of the files cannot be written.
+#[cfg(any(test, feature = "test-support"))]
 pub fn take_all_names(path: &Path) -> std::io::Result<()> {
     (1..=MAX_KEPT).try_for_each(|number| std::fs::write(path.with_file_name(kept_name(number)), ""))
 }
@@ -129,11 +133,13 @@ impl RecoveryCopy {
     }
 
     /// How long until the copy is to be written, if it is to be.
+    #[must_use]
     pub fn wait(&self, now: Instant) -> Option<Duration> {
         self.due.map(|due| due.saturating_duration_since(now))
     }
 
     /// Whether the copy is not on disk because it could not be written.
+    #[must_use]
     pub fn is_failing(&self) -> bool {
         self.failing
     }
@@ -145,6 +151,7 @@ impl RecoveryCopy {
 
     /// Whether `path` is a file that the app keeps for the copy, also when it is
     /// spelt with other capitals: on most Macs that is the same file.
+    #[must_use]
     pub fn owns(&self, path: &Path) -> bool {
         self.own.iter().any(|own| {
             own.parent() == path.parent()
@@ -188,6 +195,7 @@ fn claim(path: &Path) -> Result<Option<File>, Taken> {
 
 /// Takes the lock next to `primary`, if there is a folder for it, and resolves
 /// the primary and fallback copies before the window opens.
+#[must_use]
 pub fn prepare(primary: Option<PathBuf>) -> Startup {
     let Some(primary) = primary else {
         return Startup {
@@ -287,6 +295,7 @@ pub fn write(path: &Path, model: &Model) -> Result<(), StorageError> {
 /// its own, so that neither the copy of this session nor a later one can overwrite
 /// it. If it cannot be moved it stays where it is, and the caller must not write
 /// or remove it.
+#[must_use]
 pub fn read(path: &Path) -> Found {
     if !path.exists() {
         return Found::Nothing;
@@ -309,7 +318,7 @@ pub fn read(path: &Path) -> Found {
 /// Only when there is nothing: while another copy is still at `path`, or was
 /// just moved aside, the session's copy waits for a later launch, so that no
 /// copy is ever put in the place of another.
-pub fn read_or_adopt(path: &Path) -> Found {
+fn read_or_adopt(path: &Path) -> Found {
     match read(path) {
         Found::Nothing if std::fs::rename(fallback_path(path), path).is_ok() => read(path),
         found => found,

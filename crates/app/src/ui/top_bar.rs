@@ -10,10 +10,10 @@ use super::glass_card;
 use super::notices::notice_chips;
 use super::strip::{StripPart, channel_strip};
 use crate::menu::MenuAction;
-use syzygy::model::{BPM_RANGE, StripChoice};
 use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
 use syzygy::widgets::paint_focus;
+use syzygy_document::model::{BPM_RANGE, StripChoice};
 
 /// The master card puts everything on one line when it is at least this wide.
 const WIDE_MASTER_CARD: f32 = 910.0;

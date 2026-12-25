@@ -7,23 +7,15 @@
 mod app;
 mod audio_link;
 mod dialogs;
-mod document;
 mod host;
 mod menu;
 #[cfg(target_os = "macos")]
 mod native_menu;
-mod recovery;
 mod reorder;
-mod storage;
 mod ui;
 
 #[cfg(test)]
 mod fake;
-#[cfg(test)]
-mod fixtures;
-// Shared test fixtures use these as `crate::` in both the library and the binary.
-#[cfg(test)]
-use syzygy::{instrument, model};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,8 +24,9 @@ use std::time::{Duration, Instant};
 use app::DrumApp;
 use eframe::egui;
 use host::{AudioOutput, FileRequest, Host, Suggestion};
-use syzygy_audio::{Arrangement, AudioError, Notifier, Player, StripSettings};
+use syzygy_audio::{Arrangement, StripSettings};
 use syzygy_engine::{Step, Tempo};
+use syzygy_player::{AudioError, Notifier, Player};
 
 use syzygy::theme;
 

@@ -11,25 +11,26 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy_audio::{Cymbal, Design};
-use syzygy_engine::{Instrument, Tempo};
-use syzygy_export::{ExportError, HEADER_HEIGHT, write_overview_svg};
+use syzygy_engine::Tempo;
+use syzygy_export::{ExportError, HEADER_HEIGHT};
 
-use super::exports::{EXPORT_SAMPLE_RATE, OVERVIEW_FILE_WIDTH, export_file};
-use super::playback::{Sounds, Which};
+use super::exports::export_file;
+use super::playback::Sounds;
 use super::test_support::{
     Change, age, answer, calls, export, fresh_sound, harness_for, has_arrangement, quiet,
     quiet_with_host, refused_export, replace_wav, sound_text, status_text, with_sound, write_wav,
 };
 use super::{DrumApp, ui_tests};
 use crate::audio_link::RECONNECT_INTERVAL;
-use crate::document::SavePoint;
 use crate::fake::{self, Call, FakeHost, Queue};
-use crate::fixtures::{row, row_mut, shaker};
 use crate::host::FileRequest;
 use crate::menu::MenuAction;
-use syzygy::model::{Model, OverviewState, SoundChoice, overview_sheet};
 use syzygy::notice::Level;
-use syzygy::theme::{self, Paint};
+use syzygy_document::arrangement::{Snapshot, Which, arrange};
+use syzygy_document::exports::{EXPORT_SAMPLE_RATE, OVERVIEW_FILE_WIDTH};
+use syzygy_document::fixtures::{row, row_mut, shaker};
+use syzygy_document::model::{Model, OverviewState, SoundChoice, overview_sheet};
+use syzygy_document::save_point::SavePoint;
 
 #[test]
 fn exporting_midi_writes_a_midi_file() -> Result<(), Box<dyn Error>> {
@@ -161,138 +162,6 @@ fn the_overview_file_leaves_room_for_its_title_above_the_first_line() -> Result<
         .and_then(|y| y.parse().ok())
         .ok_or("no y")?;
     assert!(y > 54.0, "{y}");
-    Ok(())
-}
-
-/// The SVG of `model` as the export writes it, on a page `width` wide.
-fn overview_svg(model: &Model, width: f32, words: (&str, &str)) -> Result<String, Box<dyn Error>> {
-    let state = OverviewState::of(model);
-    let overview = state.overview().ok_or("no overview")?;
-    let sheet = overview_sheet(overview, width, HEADER_HEIGHT);
-    let lanes: Vec<Paint> = model
-        .rows
-        .iter()
-        .map(|row| (&row.instrument).into())
-        .collect();
-    let audible: Vec<bool> = (0..lanes.len())
-        .map(|lane| model.is_audible(lane))
-        .collect();
-    let style =
-        theme::overview_file_style(&lanes, &audible, words.0.to_owned(), words.1.to_owned());
-    let mut bytes = Vec::new();
-    write_overview_svg(&mut bytes, &sheet, &style)?;
-    Ok(String::from_utf8(bytes)?)
-}
-
-/// The hex colour of `instrument` in the file.
-fn file_colour(instrument: Instrument) -> String {
-    let colour = theme::instrument_accent(instrument, egui::Theme::Light);
-    format!("#{:02x}{:02x}{:02x}", colour.r(), colour.g(), colour.b())
-}
-
-/// Where an attack box of the file starts, as (x, y): a rounded box has
-/// them as attributes, and a box that runs on to the next line is a path
-/// that starts one corner in.
-fn attack_start(node: &roxmltree::Node) -> Option<(f32, f32)> {
-    if node.has_tag_name("rect") {
-        return Some((
-            node.attribute("x")?.parse().ok()?,
-            node.attribute("y")?.parse().ok()?,
-        ));
-    }
-    let mut start = node.attribute("d")?.strip_prefix('M')?.split(' ');
-    let corner: f32 = start.next()?.parse().ok()?;
-    let y: f32 = start.next()?.parse().ok()?;
-    Some((corner - syzygy_export::look::STEP_RADIUS, y))
-}
-
-/// The attack boxes of the file drawn in `colour`: boxes as tall as a lane, rounded or run on.
-fn file_attacks<'a>(
-    document: &'a roxmltree::Document<'_>,
-    colour: &str,
-) -> Vec<roxmltree::Node<'a, 'a>> {
-    document
-        .descendants()
-        .filter(|node| node.attribute("fill") == Some(colour))
-        .filter(|node| {
-            let box_of_a_lane =
-                node.attribute("height") == Some("20") && node.attribute("rx") == Some("3");
-            (node.has_tag_name("rect") && box_of_a_lane) || node.has_tag_name("path")
-        })
-        .collect()
-}
-
-#[test]
-fn a_step_cut_at_the_end_of_a_line_is_one_attack_and_a_tail_in_the_file()
--> Result<(), Box<dyn Error>> {
-    let model = ui_tests::model_from(ui_tests::THREE_OVER_FOUR)?;
-    let (snare, kick) = (
-        file_colour(Instrument::Snare),
-        file_colour(Instrument::Kick),
-    );
-    for (width, cut) in [(1000.0, 1), (700.0, 1), (1500.0, 0)] {
-        let text = overview_svg(&model, width, ("T", "S"))?;
-        let document = roxmltree::Document::parse(&text)?;
-        // 21 snare strokes and 28 of the kick, however the lines cut them.
-        assert_eq!(file_attacks(&document, &snare).len(), 21, "{width}");
-        assert_eq!(file_attacks(&document, &kick).len(), 28, "{width}");
-        // The part of a cut step in the next line is a bar with no corners, a third as tall.
-        let tails: Vec<_> = document
-            .descendants()
-            .filter(|node| node.has_tag_name("rect") && node.attribute("rx") == Some("0"))
-            .collect();
-        assert_eq!(tails.len(), cut, "{width}");
-        for tail in &tails {
-            assert_eq!(tail.attribute("fill"), Some(snare.as_str()));
-            assert_eq!(tail.attribute("height"), Some("7"));
-        }
-        // Where it is cut the box runs on to the edge of its line.
-        let runs_on = document
-            .descendants()
-            .filter(|node| node.has_tag_name("path"))
-            .count();
-        assert_eq!(runs_on, cut, "{width}");
-        let bands = document
-            .descendants()
-            .filter(|node| node.attribute("rx") == Some("5"))
-            .count();
-        assert_eq!(bands, 7, "{width}");
-        // In the last beat only the kick has an attack box.
-        let beat_lines: Vec<f32> = document
-            .descendants()
-            .filter(|node| {
-                node.has_tag_name("line") && node.attribute("stroke-opacity") == Some("0.18")
-            })
-            .filter_map(|node| node.attribute("x1")?.parse().ok())
-            .collect();
-        let last = *beat_lines.last().ok_or("no beat line")?;
-        let top: f32 = document
-            .descendants()
-            .filter(|node| {
-                node.has_tag_name("line") && node.attribute("stroke-opacity") == Some("0.18")
-            })
-            .filter_map(|node| node.attribute("y1")?.parse().ok())
-            .fold(0.0, f32::max);
-        let late = |colour: &str| {
-            file_attacks(&document, colour)
-                .iter()
-                .filter_map(attack_start)
-                .filter(|(x, y)| *x >= last - 0.5 && *y > top)
-                .count()
-        };
-        assert_eq!((late(&snare), late(&kick)), (0, 1), "{width}");
-    }
-    // The file the export writes is this one.
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("overview.svg");
-    let (mut app, host) = quiet_with_host();
-    app.model = model.clone();
-    export(&mut app, &host, MenuAction::ExportOverview, &path);
-    let written = std::fs::read_to_string(&path)?;
-    let words = ("Untitled", "100 bpm, realigns every 28 beats");
-    let expected = overview_svg(&model, OVERVIEW_FILE_WIDTH, words)?;
-    assert_eq!(written, expected);
-    assert!(written.contains("<path "));
     Ok(())
 }
 
@@ -720,7 +589,7 @@ fn a_wav_export_needs_no_file_for_a_track_that_is_not_heard() -> Result<(), Box<
         export(&mut app, &host, MenuAction::ExportWav, &exported);
         assert_eq!(std::fs::read(&exported)?, std::fs::read(&control)?);
         // Playback still needs the file, and says that it is not there.
-        let (_, problems) = app.resolve_arrangement(44_100, Which::EveryTrack);
+        let (_, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), 44_100);
         assert_eq!(problems.len(), 1);
 
         // A file that is there is not read for a track that is not heard.
@@ -759,9 +628,14 @@ fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), B
             ..Cymbal::RIDE
         });
         muted.set_instrument(Arc::new(made));
-        let (heard, _) = app.resolve_arrangement(8_000, Which::HeardTracks);
+        let (heard, _) = arrange(
+            &Snapshot::of(&app.model),
+            &mut app.library,
+            8_000,
+            Which::HeardTracks,
+        );
         assert_eq!(heard.sound(0).ok_or("no sound")?.frames(), 0);
-        let (all, _) = app.resolve_arrangement(8_000, Which::EveryTrack);
+        let (all, _) = app.resolve_arrangement(&Snapshot::of(&app.model), 8_000);
         assert!(all.sound(0).ok_or("no sound")?.frames() > 0);
         export(&mut app, &host, MenuAction::ExportWav, &path);
         Ok(std::fs::metadata(&path)?.len())
@@ -783,6 +657,21 @@ fn exporting_wav_with_a_custom_sound_works() -> Result<(), Box<dyn Error>> {
         status_text(&app)?,
         "Exported 15 beats, plus 1.0 s to ring out, to groove.wav"
     );
+    Ok(())
+}
+
+/// Without a sound card nothing is built for playback, so only an export can let go.
+#[test]
+fn an_export_lets_go_of_a_sound_file_that_no_track_uses_any_more() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("groove.wav");
+    let (mut app, host) = quiet_with_host();
+    app.set_custom_sound(0, write_wav(directory.path(), "hit.wav")?);
+    export(&mut app, &host, MenuAction::ExportWav, &path);
+    assert_eq!(app.library.cached_files(), 1);
+    app.model.set_sound(0, SoundChoice::Builtin(0));
+    export(&mut app, &host, MenuAction::ExportWav, &path);
+    assert_eq!(app.library.cached_files(), 0);
     Ok(())
 }
 

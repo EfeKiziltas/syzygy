@@ -7,25 +7,26 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use syzygy_audio::{Arrangement, EqSettings, SoundSet, StripSettings, TrackId, builtin_sound};
-use syzygy_engine::{Instrument, Step, Tempo, Track};
+use syzygy_audio::{Arrangement, EqSettings, SoundSet, StripSettings, builtin_sound};
+use syzygy_engine::{Instrument, Step, Tempo};
 
 use super::DrumApp;
 use super::closing::Offer;
-use super::exports::EXPORT_SAMPLE_RATE;
-use super::playback::{Problem, Sounds, Which, arrange};
+use super::playback::Sounds;
 use super::redraw::{Activity, FRAME_INTERVAL, MAX_WAIT};
 use super::test_support::{
     Change, activity, age, calls, export, fresh_sound, harness, harness_for, has_arrangement,
     quiet, quiet_with_host, refused_export, replace_wav, silent, silent_with_host, sound_text,
     status_text, tempo, with_menu, with_quieter_ride, with_sound, write_wav,
 };
-use crate::audio_link::{Command, Layout, RETRY_INTERVAL, Snapshot};
+use crate::audio_link::{Command, RETRY_INTERVAL};
 use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
-use crate::fixtures::four_tracks;
 use crate::menu::MenuAction;
-use syzygy::model::{Model, SoundChoice, StripChoice};
 use syzygy::notice::{Level, Topic};
+use syzygy_document::arrangement::Snapshot;
+use syzygy_document::exports::EXPORT_SAMPLE_RATE;
+use syzygy_document::fixtures::four_tracks;
+use syzygy_document::model::{Model, SoundChoice, StripChoice};
 
 #[test]
 fn every_track_has_a_sound_drop_down() {
@@ -98,7 +99,7 @@ fn a_custom_wav_replaces_the_builtin_sound_of_its_track() -> Result<(), Box<dyn 
     let path = write_wav(directory.path(), "hit.wav")?;
     let (mut app, _output, _host) = with_sound();
     app.send_changes();
-    let (before, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+    let (before, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     assert_eq!(problems, Vec::new());
 
     app.set_custom_sound(0, path.clone());
@@ -107,7 +108,7 @@ fn a_custom_wav_replaces_the_builtin_sound_of_its_track() -> Result<(), Box<dyn 
         app.model.rows.first().map(|row| row.sound.clone()),
         Some(SoundChoice::Custom(path))
     );
-    let (after, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+    let (after, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     assert_eq!(problems, Vec::new());
     assert_eq!(after.sounds().len(), 4);
     let first = after.sound(0).ok_or("no sound")?;
@@ -131,21 +132,22 @@ fn sounds_that_no_track_uses_any_more_are_dropped_from_the_cache() -> Result<(),
     let mut app = quiet();
     app.set_custom_sound(0, first);
     app.set_custom_sound(1, second.clone());
-    let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+    let _ = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     assert_eq!(app.library.cached_files(), 2);
 
     // Track 1 goes back to a built-in sound: its file is not needed.
     app.model.set_sound(1, SoundChoice::Builtin(0));
-    let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+    let _ = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     assert_eq!(app.library.cached_files(), 1);
 
     // Replacing the whole model (as opening a file does) frees the rest.
     app.model = four_tracks();
-    let _ = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+    let _ = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     assert_eq!(app.library.cached_files(), 0);
     // A file that is used again is simply read again.
     app.set_custom_sound(0, second);
-    let (arrangement, problems) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
+    let (arrangement, problems) =
+        app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     assert_eq!(problems, Vec::new());
     assert_eq!(arrangement.sound(0).map(SoundSet::frames), Some(5));
     Ok(())
@@ -168,7 +170,8 @@ fn changing_the_master_tempo_does_not_disturb_a_track_with_its_own_tempo()
         app.model.bpm = tempo(100);
         app.model.set_own_bpm(0, Some(tempo(120)));
         let mut sequencer = Sequencer::new(RATE, Tempo::new(100)?);
-        let _ = sequencer.set_arrangement(app.resolve_arrangement(RATE, Which::EveryTrack).0);
+        let _ =
+            sequencer.set_arrangement(app.resolve_arrangement(&Snapshot::of(&app.model), RATE).0);
         sequencer.play();
         let mut out = Vec::new();
         let mut done = 0;
@@ -179,7 +182,8 @@ fn changing_the_master_tempo_does_not_disturb_a_track_with_its_own_tempo()
             done = frame;
             // What `send_changes` does when the tempo box changes.
             app.model.bpm = tempo(bpm);
-            let _ = sequencer.set_arrangement(app.resolve_arrangement(RATE, Which::EveryTrack).0);
+            let _ = sequencer
+                .set_arrangement(app.resolve_arrangement(&Snapshot::of(&app.model), RATE).0);
             sequencer.set_tempo(Tempo::new(bpm)?);
         }
         Ok(out)
@@ -197,7 +201,7 @@ fn a_missing_custom_sound_falls_back_and_says_so() -> Result<(), Box<dyn Error>>
     let directory = tempfile::tempdir()?;
     let mut app = quiet();
     app.set_custom_sound(0, directory.path().join("gone.wav"));
-    let arrangement = app.build_arrangement(EXPORT_SAMPLE_RATE);
+    let arrangement = app.build_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     // Playback still works, with the instrument's first built-in sound.
     let expected = builtin_sound(Instrument::Ride, 0, EXPORT_SAMPLE_RATE);
     assert!(arrangement.sound(0).ok_or("no sound")?.is_same(&expected));
@@ -564,7 +568,7 @@ fn a_missing_file_on_two_tracks_is_one_problem() -> Result<(), Box<dyn Error>> {
     let mut app = quiet();
     app.set_custom_sound(0, directory.path().join("gone.wav"));
     app.set_custom_sound(2, directory.path().join("gone.wav"));
-    let _ = app.build_arrangement(EXPORT_SAMPLE_RATE);
+    let _ = app.build_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     let one = status_text(&app)?.to_owned();
     assert!(one.starts_with("could not read gone.wav"), "{one}");
     assert!(one.ends_with("; using the default sound instead"), "{one}");
@@ -574,7 +578,7 @@ fn a_missing_file_on_two_tracks_is_one_problem() -> Result<(), Box<dyn Error>> {
     let elsewhere = directory.path().join("other");
     std::fs::create_dir(&elsewhere)?;
     app.set_custom_sound(1, elsewhere.join("gone.wav"));
-    let _ = app.build_arrangement(EXPORT_SAMPLE_RATE);
+    let _ = app.build_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     assert!(
         sound_text(&app)?.starts_with("2 sound files could not be loaded"),
         "{}",
@@ -726,7 +730,7 @@ fn a_new_arrangement_carries_every_strip_and_clears_the_pending_ones() -> Result
     app.send_changes();
     // A strip on its own that the audio thread has no room for waits.
     app.model.rows.get_mut(2).ok_or("no row")?.strip =
-        StripChoice::new(60, syzygy::model::EqChoice::new(1, 2, 3));
+        StripChoice::new(60, syzygy_document::model::EqChoice::new(1, 2, 3));
     let expected = StripSettings::new(0.36, EqSettings::new(1.0, 2.0, 3.0));
     output.borrow_mut().queue = Queue::Full(1);
     assert!(app.send_changes());
@@ -1376,7 +1380,9 @@ fn a_sound_file_restored_after_failing_is_used_at_every_rate() -> Result<(), Box
     let (mut app, host) = quiet_with_host();
     app.set_custom_sound(0, directory.path().join("hit.wav"));
     assert_eq!(
-        app.resolve_arrangement(44_100, Which::EveryTrack).1.len(),
+        app.resolve_arrangement(&Snapshot::of(&app.model), 44_100)
+            .1
+            .len(),
         1
     );
     write_wav(directory.path(), "hit.wav")?;
@@ -1384,7 +1390,7 @@ fn a_sound_file_restored_after_failing_is_used_at_every_rate() -> Result<(), Box
     export(&mut app, &host, MenuAction::ExportWav, &exported);
     assert!(exported.exists());
     for rate in [44_100, EXPORT_SAMPLE_RATE] {
-        let (arrangement, problems) = app.resolve_arrangement(rate, Which::EveryTrack);
+        let (arrangement, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), rate);
         assert_eq!(problems, Vec::new());
         let fallback = builtin_sound(Instrument::Ride, 0, rate);
         let ride = arrangement.sound(0).ok_or("no sound")?;
@@ -1444,52 +1450,6 @@ fn every_track_is_heard_at_its_own_published_position() -> Result<(), Box<dyn Er
     assert!((heard.beats - 3.5).abs() < 1e-9);
     assert!((heard.of_track(1) - 3.5).abs() < 1e-9);
     assert!((heard.of_track(2) - 5.5).abs() < 1e-9);
-    Ok(())
-}
-
-#[test]
-fn the_arrangement_names_tracks_by_their_row_and_not_their_place() {
-    let mut app = quiet();
-    let (before, _) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
-    let names: Vec<_> = (0..4).map(|track| before.track_id(track)).collect();
-    assert_eq!(
-        names,
-        app.model
-            .rows
-            .iter()
-            .map(|row| TrackId(row.id.get()))
-            .collect::<Vec<_>>()
-    );
-    app.model.remove_row(1);
-    let (after, _) = app.resolve_arrangement(EXPORT_SAMPLE_RATE, Which::EveryTrack);
-    // The third track is the second now, and still has its name.
-    assert_eq!(after.track_id(1), before.track_id(2));
-    assert_eq!(after.track_id(2), before.track_id(3));
-}
-
-#[test]
-fn a_pattern_the_audio_cannot_play_is_reported_not_hidden() -> Result<(), Box<dyn Error>> {
-    let model = four_tracks();
-    let sound = syzygy_audio::Sound::from(vec![0.0_f32]);
-    let (arrangement, problem) = arrange(Layout::of(&model), &model, Vec::new());
-    assert_eq!(arrangement.pattern().tracks.len(), 0);
-    assert!(problem.is_none());
-
-    let short = Track {
-        part: Instrument::Kick.into(),
-        cell: "X".parse()?,
-        step: syzygy_engine::StepDuration::new(1, 2_000_000)?,
-    };
-    let mut layout = Layout::of(&model);
-    layout.pattern.tracks = vec![short];
-    let (arrangement, problem) = arrange(layout, &model, vec![sound.into()]);
-    assert_eq!(arrangement, Arrangement::default());
-    let expected = Problem {
-        file: None,
-        text: "the pattern cannot be played: track 0 has a step shorter than 1/1024 of a beat"
-            .to_owned(),
-    };
-    assert_eq!(problem, Some(expected));
     Ok(())
 }
 

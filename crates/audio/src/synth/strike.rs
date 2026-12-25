@@ -14,7 +14,7 @@ use crate::sound::{Sound, SoundSet};
 
 /// How hard a ghost stroke, a stroke and an accent hit, and where the noise of
 /// each starts. This shapes their tone; how loud they are played is up to
-/// [`gain`](super::gain).
+/// the sequencer.
 const HITS: [(f64, u32); 3] = [(0.4, 0x9E37_79B9), (0.7, 0x85EB_CA6B), (1.0, 0x27D4_EB2F)];
 
 /// Where the random numbers that place the tones of a cymbal start. The same

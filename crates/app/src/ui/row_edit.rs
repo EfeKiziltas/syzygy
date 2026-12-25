@@ -7,9 +7,9 @@ use syzygy_engine::Tempo;
 
 use super::Section;
 use super::handle::pass_to_handle;
-use syzygy::instrument::MadeInstrument;
-use syzygy::instrument::shelf::Shelf;
-use syzygy::model::{Model, SoundChoice};
+use syzygy_document::instrument::MadeInstrument;
+use syzygy_document::instrument::shelf::Shelf;
+use syzygy_document::model::{Model, SoundChoice};
 
 /// Something the user did to a row that needs the [`Model`] to act on it.
 pub(super) enum RowEdit {

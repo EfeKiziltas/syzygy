@@ -12,9 +12,10 @@ use super::redraw::{Activity, FRAME_INTERVAL, MAX_WAIT};
 use super::test_support::{
     activity, harness_for, quiet, quiet_with_host, silent, steady, with_sound,
 };
-use crate::audio_link::{Layout, RECONNECT_INTERVAL};
+use crate::audio_link::RECONNECT_INTERVAL;
 use crate::fake;
-use syzygy::model::{Model, Position};
+use syzygy_document::arrangement::Layout;
+use syzygy_document::model::{Model, Position};
 
 #[test]
 fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
@@ -160,7 +161,7 @@ fn play_for(
         frames += 1;
         let rendered = Position::steady(published(now));
         let heard = rendered.delayed(latency, app.model.bpm, &app.model.rows);
-        let step = syzygy::model::playhead_step(heard.of_track(0), ride);
+        let step = syzygy_document::model::playhead_step(heard.of_track(0), ride);
         if shown != Some(step) {
             moves += u32::from(shown.is_some());
             shown = Some(step);

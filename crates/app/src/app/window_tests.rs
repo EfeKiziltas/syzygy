@@ -12,11 +12,11 @@ use super::test_support::{
     calls, harness, harness_for, quiet, starter_at, tempo, with_menu, with_sound,
 };
 use crate::fake::{self, Call, FakeHost};
-use crate::fixtures::{row, row_mut};
 use crate::host::FileRequest;
 use crate::menu::{MenuAction, WEBSITE};
-use syzygy::model::Model;
 use syzygy::theme;
+use syzygy_document::fixtures::{row, row_mut};
+use syzygy_document::model::Model;
 
 #[test]
 fn a_first_launch_shows_the_starter_groove_with_nothing_to_save() {

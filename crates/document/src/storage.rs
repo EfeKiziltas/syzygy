@@ -25,7 +25,7 @@
 //! ```
 //!
 //! A track's `"instrument"` is one of the kit, or one that somebody made,
-//! written out in full (see [`syzygy::instrument::file`]).
+//! written out in full (see `instrument/file.rs`).
 //!
 //! A track's `"sound"` is `{ "builtin": 1 }` (its place in the instrument's
 //! list of sounds, counted from 0) or
@@ -33,7 +33,7 @@
 //! or below it, is written as a path from that folder (with `/` between the
 //! parts), so a folder with its sounds can be moved or shared; any other file
 //! is written as an absolute path. A path from the folder may not leave it
-//! (`..`); see [`syzygy::sound_path`]. The files of the sounds of a made
+//! (`..`); see `sound_path.rs`. The files of the sounds of a made
 //! instrument are written by the same rules. Files from before sounds existed
 //! have no `"sound"` and get `{ "builtin": 0 }`, and files with absolute paths
 //! from before this still load.
@@ -59,14 +59,14 @@ use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::{Cell, Instrument, Tempo};
 use thiserror::Error;
 
-use syzygy::files::{ReadError, read_limited, real_path, write_atomically};
-use syzygy::instrument::TrackInstrument;
-use syzygy::instrument::file::InstrumentDto;
-use syzygy::model::{
+use crate::files::{ReadError, read_limited, real_path, write_atomically};
+use crate::instrument::TrackInstrument;
+use crate::instrument::file::InstrumentDto;
+use crate::model::{
     BPM_RANGE, EqChoice, MAX_CELL_LEN, Model, SoundChoice, StepChoice, StripChoice, TUPLET_RANGE,
     TrackRow,
 };
-use syzygy::sound_path::{self, SoundPathError};
+use crate::sound_path::{self, SoundPathError};
 
 /// The newest file format version, which this app reads and writes.
 ///
@@ -84,7 +84,7 @@ const FIRST_VERSION: u32 = 1;
 /// The biggest pattern file that is read, in bytes. A full pattern,
 /// with 16 tracks of 16 made sounds each, is about 90 KB, so 1 MiB is far more than
 /// any real file needs.
-pub const MAX_PATTERN_BYTES: u64 = 1024 * 1024;
+const MAX_PATTERN_BYTES: u64 = 1024 * 1024;
 
 /// Reasons a pattern cannot be saved or loaded.
 #[derive(Debug, Error)]
@@ -443,7 +443,7 @@ fn check_version(version: u32) -> Result<(), StorageError> {
 /// Returns [`StorageError::SoundPath`] for a sound file whose path is not
 /// valid UTF-8, and [`StorageError::Json`] if serialisation fails, which plain
 /// data like this does not do in practice.
-pub fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
+fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
     let mut text = serde_json::to_string_pretty(&pattern_file(model, dir)?)?;
     text.push('\n');
     Ok(text)
@@ -505,7 +505,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
 /// [`StorageError::UnsupportedVersion`] for a version other than 1 and 2, and
 /// [`StorageError::Invalid`] (naming the track, counted from 1) for a tempo,
 /// equalizer band outside -12 to 12 dB, volume outside 0 to 100, track count, cell, tuplet or built-in sound number that is out of range.
-pub fn from_json(text: &str, dir: &Path) -> Result<Model, StorageError> {
+fn from_json(text: &str, dir: &Path) -> Result<Model, StorageError> {
     /// Just the version, so a newer file is reported as such instead of as unknown fields.
     #[derive(Deserialize)]
     struct Probe {
@@ -548,7 +548,8 @@ fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
 ///
 /// # Errors
 ///
-/// Returns [`StorageError::Io`] if the file cannot be written, or any error of [`to_json`].
+/// Returns [`StorageError::Io`] if the file cannot be written, or an error that says
+/// why the pattern cannot be written as text.
 pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
     let real = real_path(path)?;
     let dir = real.parent().unwrap_or(Path::new(""));
@@ -563,8 +564,8 @@ pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
 ///
 /// Returns [`StorageError::Io`] if the file cannot be opened,
 /// [`StorageError::Unreadable`] if it is not a regular file or is bigger than
-/// [`MAX_PATTERN_BYTES`], [`StorageError::NotText`] if it is not UTF-8, or any
-/// error of [`from_json`].
+/// `MAX_PATTERN_BYTES`, [`StorageError::NotText`] if it is not UTF-8, or any
+/// error that says what in the text is not a pattern.
 pub fn load(path: &Path) -> Result<Model, StorageError> {
     // Not `read_to_string`: a pattern is a few kilobytes, so anything bigger,
     // endless (`/dev/zero`) or blocking (a pipe) is refused before it is read.
@@ -600,9 +601,9 @@ pub fn holds_something_else(path: &Path, expected: &Model) -> std::io::Result<bo
 mod tests {
     use super::*;
     use crate::fixtures::four_tracks;
+    use crate::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint};
     use std::error::Error;
     use std::io::ErrorKind;
-    use syzygy::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint};
     use syzygy_audio::Start;
     use syzygy_engine::Instrument;
     use syzygy_engine::PercussionKey;

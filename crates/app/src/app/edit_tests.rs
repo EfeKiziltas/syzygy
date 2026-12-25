@@ -10,9 +10,9 @@ use std::time::Duration;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use syzygy::model::Model;
 use syzygy::notice::Level;
 use syzygy_audio::{EqSettings, StripSettings};
+use syzygy_document::model::Model;
 use syzygy_engine::Tempo;
 use syzygy_export::{export_span, midi_bytes};
 
@@ -21,7 +21,7 @@ use super::test_support::{is_off, quiet, quiet_with_host, quit, with_quieter_rid
 use super::ui_tests::{row, window};
 use super::{DrumApp, MenuAction, Window};
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
-use crate::fixtures::{four_tracks, row as model_row, row_mut};
+use syzygy_document::fixtures::{four_tracks, row as model_row, row_mut};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -679,7 +679,7 @@ fn session_save_reopens_the_file_and_another_save_updates_it() -> TestResult {
     first.model = four_tracks();
     first.model.bpm = Tempo::clamped(73);
     first.model.set_notation(1, "Xxx");
-    row_mut(&mut first.model, 1)?.step = syzygy::model::StepChoice::Tuplet {
+    row_mut(&mut first.model, 1)?.step = syzygy_document::model::StepChoice::Tuplet {
         strokes: 3,
         beats: 4,
     };
@@ -687,7 +687,7 @@ fn session_save_reopens_the_file_and_another_save_updates_it() -> TestResult {
     snare.own_bpm = Some(Tempo::clamped(95));
     snare.muted = true;
     row_mut(&mut first.model, 0)?.sound =
-        syzygy::model::SoundChoice::Custom(directory.path().join("kit/kick.wav"));
+        syzygy_document::model::SoundChoice::Custom(directory.path().join("kit/kick.wav"));
     first.model.master.set_eq(1, -3, 5);
     first.model.move_row(0, 3);
     first.ask_first(super::Then::Quit, &ctx);
@@ -706,7 +706,7 @@ fn session_save_reopens_the_file_and_another_save_updates_it() -> TestResult {
     next.model.bpm = Tempo::clamped(81);
     assert!(next.save(&ctx));
     assert_eq!(host.borrow().asked, []);
-    assert_eq!(crate::storage::load(&file)?, next.model);
+    assert_eq!(syzygy_document::storage::load(&file)?, next.model);
     // A clean window can close without going through the Quit dialog.
     quit(&mut next);
     let (again, _) = with_recovery(&recovery);
@@ -824,7 +824,10 @@ fn session_invalid_save_then_discard_keeps_the_two_versions_separate() -> TestRe
     first.answer(Answer::Save, &ctx);
     assert_eq!(first.window, super::Window::Open);
     assert!(first.is_edited());
-    assert_eq!(model_row(&crate::storage::load(&file)?, 0)?.notation, "Xxx");
+    assert_eq!(
+        model_row(&syzygy_document::storage::load(&file)?, 0)?.notation,
+        "Xxx"
+    );
     first.ask_first(super::Then::Quit, &ctx);
     first.answer(Answer::Discard, &ctx);
     quit(&mut first);
@@ -833,7 +836,7 @@ fn session_invalid_save_then_discard_keeps_the_two_versions_separate() -> TestRe
     assert_eq!(next.model, first.model);
     assert_eq!(next.save_point.path(), None);
     assert_eq!(
-        crate::storage::load(&file)?,
+        syzygy_document::storage::load(&file)?,
         first.model.playable().into_owned()
     );
     Ok(())
@@ -852,7 +855,7 @@ fn session_reopens_the_latest_saved_file_under_its_name() -> TestResult {
     let mut changed = four_tracks();
     changed.bpm = Tempo::clamped(141);
     changed.set_own_bpm(1, Some(Tempo::clamped(95)));
-    crate::storage::save(&file, &changed)?;
+    syzygy_document::storage::save(&file, &changed)?;
     let (mut next, host) = with_recovery(&recovery);
     assert_eq!(next.model, changed);
     assert_eq!(next.save_point.path(), Some(file.as_path()));
@@ -862,7 +865,7 @@ fn session_reopens_the_latest_saved_file_under_its_name() -> TestResult {
     next.model.bpm = Tempo::clamped(73);
     assert!(next.save(&egui::Context::default()));
     assert_eq!(host.borrow().asked, []);
-    assert_eq!(crate::storage::load(&file)?, next.model);
+    assert_eq!(syzygy_document::storage::load(&file)?, next.model);
     Ok(())
 }
 
@@ -902,7 +905,7 @@ fn quitting_with_the_session_path_as_the_current_file_keeps_the_pattern() -> Tes
     app.model.bpm = Tempo::clamped(67);
     assert!(app.save_to(&session));
     app.on_exit();
-    assert_eq!(crate::storage::load(&session)?, app.model);
+    assert_eq!(syzygy_document::storage::load(&session)?, app.model);
     Ok(())
 }
 
@@ -919,14 +922,14 @@ fn session_destination_keeps_a_pattern_after_opening_another_file() -> TestResul
     assert!(app.save_to(&session));
     let bytes = std::fs::read(&session)?;
 
-    crate::storage::save(&other, &Model::default())?;
+    syzygy_document::storage::save(&other, &Model::default())?;
     app.open_from(&other);
     assert_eq!(app.save_point.path(), Some(other.as_path()));
     app.ask_first(super::Then::Quit, &egui::Context::default());
     app.on_exit();
 
     assert_eq!(std::fs::read(&session)?, bytes);
-    assert_eq!(crate::storage::load(&session)?, original);
+    assert_eq!(syzygy_document::storage::load(&session)?, original);
     Ok(())
 }
 
@@ -939,7 +942,7 @@ fn session_destination_keeps_a_pattern_opened_through_a_link_on_discard() -> Tes
     let session = directory.path().join("last-session.json");
     let alias = directory.path().join("practice.json");
     let original = Model::default();
-    crate::storage::save(&session, &original)?;
+    syzygy_document::storage::save(&session, &original)?;
     let bytes = std::fs::read(&session)?;
     std::os::unix::fs::symlink(&session, &alias)?;
 
@@ -954,7 +957,7 @@ fn session_destination_keeps_a_pattern_opened_through_a_link_on_discard() -> Tes
     app.on_exit();
 
     assert_eq!(std::fs::read(&alias)?, bytes);
-    assert_eq!(crate::storage::load(&alias)?, original);
+    assert_eq!(syzygy_document::storage::load(&alias)?, original);
     Ok(())
 }
 
@@ -1134,7 +1137,7 @@ fn session_after_system_quit_returns_to_the_last_file_if_recovery_is_declined() 
 
     let (mut interrupted, _) = with_recovery(&recovery);
     let saved = Model::default();
-    crate::storage::save(&file, &saved)?;
+    syzygy_document::storage::save(&file, &saved)?;
     interrupted.open_from(&file);
     interrupted.model.bpm = Tempo::clamped(141);
     interrupted.on_exit();
@@ -1147,7 +1150,7 @@ fn session_after_system_quit_returns_to_the_last_file_if_recovery_is_declined() 
     assert_eq!(next.save_point.path(), Some(file.as_path()));
     assert_eq!(next.model, saved);
     assert!(!next.is_edited());
-    assert_eq!(crate::storage::load(&file)?, saved);
+    assert_eq!(syzygy_document::storage::load(&file)?, saved);
 
     // Even if A disappears, the fallback must be its saved contents, not
     // the interrupted edits or an unrelated earlier session.
@@ -1166,7 +1169,7 @@ fn session_warns_when_a_corrupt_or_newer_copy_blocks_resume() -> TestResult {
     let recovery = directory.path().join("recovery.json");
     let session = directory.path().join("last-session.json");
     let file = directory.path().join("groove.json");
-    crate::storage::session::write(&session, &Model::default(), None)?;
+    syzygy_document::storage::session::write(&session, &Model::default(), None)?;
     let mut newer: serde_json::Value = serde_json::from_slice(&std::fs::read(&session)?)?;
     *newer
         .get_mut("session_version")
@@ -1182,7 +1185,7 @@ fn session_warns_when_a_corrupt_or_newer_copy_blocks_resume() -> TestResult {
             assert!(app.save_to(&file));
             quit(&mut app);
             assert_eq!(std::fs::read(&session)?, bytes);
-            assert_eq!(crate::storage::load(&file)?, app.model);
+            assert_eq!(syzygy_document::storage::load(&file)?, app.model);
         }
     }
     std::fs::remove_file(&session)?;
@@ -1247,8 +1250,8 @@ fn ending_the_app_with_unsaved_changes_keeps_a_copy() -> TestResult {
     app.model.cycle_step(0, 0);
     app.on_exit();
     assert_eq!(
-        crate::recovery::read(&path),
-        crate::recovery::Found::Pattern(app.model.clone())
+        syzygy_document::recovery::read(&path),
+        syzygy_document::recovery::Found::Pattern(app.model.clone())
     );
     Ok(())
 }
@@ -1296,7 +1299,7 @@ fn the_next_launch_offers_the_copy_and_restoring_it_brings_the_pattern_back() ->
     let path = directory.path().join("recovery.json");
     let mut lost = four_tracks();
     lost.set_notation(0, "Xx.x");
-    crate::recovery::write(&path, &lost)?;
+    syzygy_document::recovery::write(&path, &lost)?;
 
     let (app, _host) = with_recovery(&path);
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
@@ -1343,7 +1346,7 @@ fn discarding_the_copy_keeps_the_default_pattern_and_removes_the_file() -> TestR
     let path = directory.path().join("recovery.json");
     let mut lost = four_tracks();
     lost.set_notation(0, "Xx.x");
-    crate::recovery::write(&path, &lost)?;
+    syzygy_document::recovery::write(&path, &lost)?;
     let (app, _host) = with_recovery(&path);
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
@@ -1392,8 +1395,8 @@ fn a_copy_from_a_newer_version_survives_the_copy_of_this_session() -> TestResult
     app.on_exit();
     assert_eq!(std::fs::read_to_string(&kept)?, newer);
     assert_eq!(
-        crate::recovery::read(&path),
-        crate::recovery::Found::Pattern(app.model.clone())
+        syzygy_document::recovery::read(&path),
+        syzygy_document::recovery::Found::Pattern(app.model.clone())
     );
     Ok(())
 }
@@ -1403,7 +1406,7 @@ const NEWER: &str = r#"{"version":99,"tracks":[]}"#;
 
 /// Puts a [`NEWER`] copy at `path` that cannot be moved aside: no name is free for it.
 fn block(path: &Path) -> TestResult {
-    crate::recovery::take_all_names(path)?;
+    syzygy_document::recovery::take_all_names(path)?;
     std::fs::write(path, NEWER)?;
     Ok(())
 }
@@ -1432,8 +1435,8 @@ fn a_copy_that_cannot_be_moved_aside_is_never_overwritten() -> TestResult {
         assert_eq!(std::fs::read_to_string(&path)?, NEWER);
         let lost = app.model.clone();
         assert_eq!(
-            crate::recovery::read(&own),
-            crate::recovery::Found::Pattern(lost.clone())
+            syzygy_document::recovery::read(&own),
+            syzygy_document::recovery::Found::Pattern(lost.clone())
         );
 
         drop(app);
@@ -1486,7 +1489,7 @@ fn a_tempo_of_the_restored_pattern_reaches_the_audio() -> TestResult {
         bpm: Tempo::clamped(133),
         ..Model::default()
     };
-    crate::recovery::write(&path, &lost)?;
+    syzygy_document::recovery::write(&path, &lost)?;
     let output = fake::output();
     let host = fake::host([Ok(Rc::clone(&output))]);
     host.borrow_mut().data_folder = path.parent().map(Path::to_owned);
@@ -1510,7 +1513,7 @@ fn a_restored_pattern_that_is_discarded_lives_on_in_the_session() -> TestResult 
     let path = directory.path().join("recovery.json");
     let mut lost = four_tracks();
     lost.set_notation(0, "Xx.x");
-    crate::recovery::write(&path, &lost)?;
+    syzygy_document::recovery::write(&path, &lost)?;
     let (mut app, _host) = with_recovery(&path);
     app.settle_offer(Offer::Restore);
     app.window = Window::Closing;

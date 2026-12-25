@@ -9,10 +9,10 @@ use std::sync::mpsc::{self, Sender};
 use eframe::egui;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
-use syzygy::instrument::Tint;
 use syzygy::maker_footer::Choice;
-use syzygy::model::{Model, SoundChoice, StepChoice};
 use syzygy_audio::Design;
+use syzygy_document::instrument::Tint;
+use syzygy_document::model::{Model, SoundChoice, StepChoice};
 
 use super::closing::Then;
 use super::closing_tests::press_close;
@@ -20,9 +20,9 @@ use super::test_support::{answer, quiet_for, with_model, with_sound};
 use super::ui_tests::row;
 use super::{DrumApp, Window};
 use crate::fake::{self, Call, SharedHost};
-use crate::fixtures::{four_tracks, row_mut, shaker};
 use crate::menu::MenuAction;
 use crate::ui::Request;
+use syzygy_document::fixtures::{four_tracks, row_mut, shaker};
 
 type TestResult = Result<(), Box<dyn Error>>;
 type Shown = Harness<'static, DrumApp>;
@@ -149,7 +149,7 @@ fn a_number_that_is_being_typed_is_saved_and_can_be_typed_on() -> TestResult {
     answer(&host, path.clone());
     menu.send(MenuAction::SaveAs)?;
     harness.step();
-    assert_eq!(crate::storage::load(&path)?.bpm.bpm(), 93);
+    assert_eq!(syzygy_document::storage::load(&path)?.bpm.bpm(), 93);
     assert!(!harness.state().is_edited());
     steps(&mut harness, 2);
     assert!(field.is_some());
@@ -166,7 +166,7 @@ fn a_knob_moved_by_a_key_counts_for_save_and_quit() -> TestResult {
     let before = nudge(&mut harness)?;
     menu.send(MenuAction::Save)?;
     harness.step();
-    assert_ne!(design(&crate::storage::load(&path)?)?, before);
+    assert_ne!(design(&syzygy_document::storage::load(&path)?)?, before);
     assert!(!harness.state().is_edited());
 
     nudge(&mut harness)?;
@@ -332,7 +332,7 @@ fn a_number_typed_into_a_knob_counts_for_save_and_quit() -> TestResult {
     type_stick(&mut harness, "40");
     menu.send(MenuAction::Save)?;
     harness.step();
-    assert!((stick(&crate::storage::load(&path)?)? - 0.4).abs() < 1e-9);
+    assert!((stick(&syzygy_document::storage::load(&path)?)? - 0.4).abs() < 1e-9);
     assert!(!harness.state().is_edited());
 
     // With Enter it counts at once, and need not wait like a key that is held.
@@ -414,7 +414,7 @@ fn a_typed_number_counts_for_the_save_that_a_screen_reader_presses() -> TestResu
     type_text(&mut harness, "93");
     harness.get_by_label("Save").click_accesskit();
     steps(&mut harness, 5);
-    assert_eq!(crate::storage::load(&file)?.bpm.bpm(), 93);
+    assert_eq!(syzygy_document::storage::load(&file)?.bpm.bpm(), 93);
     assert!(!harness.state().is_edited());
     Ok(())
 }
@@ -725,7 +725,7 @@ fn a_request_for_a_track_that_is_gone_does_nothing() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (mut harness, _menu, host) = with_maker(Some(folder.path()))?;
     let before = harness.state().model.clone();
-    let name = syzygy::instrument::Name::new("Egg")?;
+    let name = syzygy_document::instrument::Name::new("Egg")?;
     // No two tracks have the same id, so this one is not in the pattern.
     let gone = four_tracks().rows.first().ok_or("no track")?.id;
     let choices = [Choice::Keep, Choice::KeepAs(name), Choice::Forget];
@@ -906,7 +906,7 @@ fn a_letter_typed_in_the_frame_of_a_menu_item_counts_first() -> TestResult {
     menu.send(MenuAction::Save)?;
     type_text(&mut harness, "3");
     steps(&mut harness, 5);
-    assert_eq!(crate::storage::load(&file)?.bpm.bpm(), 93);
+    assert_eq!(syzygy_document::storage::load(&file)?.bpm.bpm(), 93);
     Ok(())
 }
 

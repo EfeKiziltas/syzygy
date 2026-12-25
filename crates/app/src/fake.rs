@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use syzygy_audio::{Arrangement, AudioError, StripSettings};
+use syzygy_audio::{Arrangement, StripSettings};
 use syzygy_engine::{Step, Tempo};
+use syzygy_player::AudioError;
 
 use crate::host::{AudioOutput, FileRequest, Host, Suggestion};
 

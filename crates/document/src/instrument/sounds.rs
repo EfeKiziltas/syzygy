@@ -39,7 +39,7 @@ impl MadeSound {
 
     /// One that plays the WAV file at `path`, named after it.
     #[must_use]
-    pub fn of_file(path: PathBuf, design: Design, taken: impl Fn(&str) -> bool) -> Self {
+    pub(crate) fn of_file(path: PathBuf, design: Design, taken: impl Fn(&str) -> bool) -> Self {
         Self {
             name: Name::free(&display_stem(&path), taken),
             design,

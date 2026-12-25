@@ -333,13 +333,15 @@ The window follows the system's light or dark theme.
 
 ## Architecture
 
-A Cargo workspace of four crates. Dependencies point one way only.
+A Cargo workspace of six crates. Dependencies point one way only.
 
 | Crate | Path | Role |
 |---|---|---|
 | `syzygy` | `crates/app` | Desktop GUI |
+| `syzygy-document` | `crates/document` | The pattern being edited, undo, instruments and files, no window |
+| `syzygy-player` | `crates/player` | Real-time playback on the sound card |
 | `syzygy-export` | `crates/export` | MIDI and WAV file contents, and the overview as a picture (SVG) |
-| `syzygy-audio` | `crates/audio` | Real-time playback |
+| `syzygy-audio` | `crates/audio` | The sounds and the mixer, no sound card |
 | `syzygy-engine` | `crates/engine` | Pattern logic, no audio and no UI |
 
 Two rules shape the code:

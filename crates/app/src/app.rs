@@ -19,23 +19,24 @@ use exports::ExportResult;
 use playback::Sounds;
 use playback_notes::PlaybackNotes;
 
-use crate::audio_link::{AudioLink, Command, Layout};
-use crate::document::{Opening, SavePoint};
+use crate::audio_link::{AudioLink, Command};
 use crate::host::Host;
 use crate::menu::{MenuAction, WEBSITE};
-use crate::recovery::{self, RecoveryCopy};
-use crate::storage;
 use crate::ui::{self, Request, Section, TopBarInfo, TopBarOutput, TrackListOutput};
-use syzygy::history::History;
-use syzygy::instrument::shelf::{self, Shelf};
-use syzygy::model::{
-    Model, OverviewCache, Position, latency_text, realignment_after_play_text, realignment_text,
-};
 use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::seen::SeenPlaces;
-use syzygy::sound_library::SoundLibrary;
 use syzygy::theme;
 use syzygy_audio::Start;
+use syzygy_document::arrangement::Layout;
+use syzygy_document::history::History;
+use syzygy_document::instrument::shelf::{self, Shelf};
+use syzygy_document::model::{
+    Model, OverviewCache, Position, latency_text, realignment_after_play_text, realignment_text,
+};
+use syzygy_document::recovery::{self, RecoveryCopy};
+use syzygy_document::save_point::{Opening, SavePoint};
+use syzygy_document::sound_library::SoundLibrary;
+use syzygy_document::storage;
 
 /// The Syzygy window.
 pub struct DrumApp {

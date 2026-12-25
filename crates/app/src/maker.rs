@@ -16,11 +16,11 @@ use eframe::egui::{
 use syzygy_audio::{Design, Knob, Start, Unit};
 use syzygy_engine::PercussionKey;
 
-use crate::files::display_name;
 use crate::focus::{Reminder, by_key};
-use crate::instrument::{MadeInstrument, Name, SoundList, Tint};
 use crate::theme;
 use crate::widgets::{drop_down, paint_dot, paint_focus, problem_line, style_sliders};
+use syzygy_document::files::display_name;
+use syzygy_document::instrument::{MadeInstrument, Name, SoundList, Tint};
 
 /// The room for one knob, with its label in front. All the same, so that the
 /// knobs stand in columns.
@@ -626,11 +626,11 @@ fn percent(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::shaker;
-    use crate::instrument::{MadeSound, NameError};
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use egui_kittest::{Harness, HarnessBuilder};
     use syzygy_audio::Drum;
+    use syzygy_document::fixtures::shaker;
+    use syzygy_document::instrument::{MadeSound, NameError};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

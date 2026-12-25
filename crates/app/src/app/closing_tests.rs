@@ -13,14 +13,14 @@ use super::closing::{Answer, Then, Window};
 use super::test_support::{
     answer, harness, harness_for, quiet, quiet_with_host, status_text, window_commands, with_sound,
 };
-use crate::document::SavePoint;
 use crate::fake::{self, SharedHost};
-use crate::fixtures::{four_tracks, row};
 use crate::host::FileRequest;
 use crate::menu::MenuAction;
-use crate::storage;
-use syzygy::model::Model;
 use syzygy::notice::Topic;
+use syzygy_document::fixtures::{four_tracks, row};
+use syzygy_document::model::Model;
+use syzygy_document::save_point::SavePoint;
+use syzygy_document::storage;
 
 fn save_invalid_draft_before(then: Then, status: &str) -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
@@ -160,7 +160,7 @@ fn a_change_made_while_waiting_to_close_is_asked_about() -> Result<(), Box<dyn E
     let directory = tempfile::tempdir()?;
     let recovery = directory.path().join("recovery.json");
     let (mut harness, host) = exporting(directory.path(), "late.mid");
-    harness.state_mut().copy = crate::recovery::prepare(Some(recovery.clone())).copy;
+    harness.state_mut().copy = syzygy_document::recovery::prepare(Some(recovery.clone())).copy;
     // Changes are asked about first; only then is the export waited for.
     harness.state_mut().model.cycle_step(0, 1);
     press_close(&mut harness);

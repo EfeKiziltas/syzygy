@@ -5,13 +5,9 @@ use std::time::Duration;
 
 use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
+use syzygy_audio::{Arrangement, MAX_TRACKS, Mixer, StripSettings};
 use syzygy_engine::{Step, Tempo};
 use thiserror::Error;
-
-use crate::arrangement::Arrangement;
-use crate::mixer::Mixer;
-use crate::sequencer::MAX_TRACKS;
-use crate::strip::StripSettings;
 
 /// How many commands can wait for the audio thread, a Stop aside.
 const COMMAND_CAPACITY: usize = 64;
@@ -320,7 +316,7 @@ impl Player {
     }
 
     /// Plays the sound of one track once, now, playing or stopped, through its
-    /// strip (see [`Sequencer::strike`](crate::Sequencer::strike)).
+    /// strip (see [`Sequencer::strike`](syzygy_audio::Sequencer::strike)).
     ///
     /// # Errors
     ///
@@ -506,12 +502,10 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
+    use syzygy_audio::{EqSettings, Sound};
     use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Track};
 
     use super::*;
-    use crate::eq::EqSettings;
-    use crate::sequencer::MAX_TRACKS;
-    use crate::sound::Sound;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -1049,7 +1043,7 @@ mod tests {
     /// The timing is only asserted on a quiet machine: neither `CI` (shared
     /// runners) nor `LLVM_PROFILE_FILE` (a coverage run, which slows
     /// everything down) may be set. The buffers are rendered either way. To
-    /// run it with the check on: `env -u CI cargo test -p syzygy-audio
+    /// run it with the check on: `env -u CI cargo test -p syzygy-player
     /// a_busy_buffer_renders_well_inside_its_deadline -- --nocapture`.
     #[test]
     fn a_busy_buffer_renders_well_inside_its_deadline() -> TestResult {

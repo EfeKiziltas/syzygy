@@ -5,7 +5,7 @@
 //! - A value that no other one depends on, such as a volume, mute or the step
 //!   duration, is written to its row or to the model as its control is drawn.
 //! - What has a rule to keep, between the parts of a row or between rows, is a
-//!   `RowEdit`. It goes to a method of [`Model`](syzygy::model::Model) once every
+//!   `RowEdit`. It goes to a method of [`Model`](syzygy_document::model::Model) once every
 //!   row is drawn, which keeps the rules in one place.
 //! - What is about files, the user's own instruments or a notice is a [`Request`],
 //!   which the app answers after the frame's edits.

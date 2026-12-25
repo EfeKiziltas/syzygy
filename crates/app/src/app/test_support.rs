@@ -12,22 +12,21 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy_audio::SoundSet;
 use syzygy_engine::Tempo;
 
-use super::playback::Which;
 use super::redraw::Activity;
 use super::{DrumApp, Model, OverviewCache, SavePoint};
-use crate::audio_link::Snapshot;
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
-use crate::fixtures::{four_tracks, row_mut};
 use crate::menu::MenuAction;
-use syzygy::model::{Position, SoundChoice};
 use syzygy::notice::Topic;
 use syzygy::theme;
+use syzygy_document::arrangement::Snapshot;
+use syzygy_document::fixtures::{four_tracks, row_mut};
+use syzygy_document::model::{Position, SoundChoice};
 
 /// Quits `app` as the system does at the end: its process is gone, so the lock
 /// on the recovery copy is free for the next launch.
 pub(super) fn quit(app: &mut DrumApp) {
     eframe::App::on_exit(app);
-    app.copy = crate::recovery::RecoveryCopy::default();
+    app.copy = syzygy_document::recovery::RecoveryCopy::default();
 }
 
 /// A first launch with a working output, stopped or playing at a fixed beat.
@@ -222,7 +221,7 @@ pub(super) fn age(path: &Path) -> Result<(), Box<dyn Error>> {
 pub(super) fn fresh_sound(path: &Path, rate: u32) -> Result<SoundSet, Box<dyn Error>> {
     let mut app = quiet();
     app.set_custom_sound(0, path.to_owned());
-    let (arrangement, problems) = app.resolve_arrangement(rate, Which::EveryTrack);
+    let (arrangement, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), rate);
     assert_eq!(problems, Vec::new());
     Ok(arrangement.sound(0).ok_or("no sound")?.clone())
 }

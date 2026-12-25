@@ -9,16 +9,16 @@ use std::rc::Rc;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use syzygy::model::{StepChoice, TrackRow};
 use syzygy_audio::Sequencer;
+use syzygy_document::model::{StepChoice, TrackRow};
 use syzygy_engine::{Instrument, Tempo};
 
+use super::DrumApp;
 use super::test_support::with_model;
 use super::ui_tests::{row, window};
-use super::{DrumApp, Layout};
 use crate::fake::{self, Call, SharedOutput};
-use crate::fixtures::{four_tracks, sixteenths};
-use syzygy::model::{Model, SoundChoice};
+use syzygy_document::fixtures::{four_tracks, sixteenths};
+use syzygy_document::model::{Model, SoundChoice};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -369,39 +369,6 @@ fn with_own_tempos(base: &Model, own: &[Option<u16>]) -> Result<Model, Box<dyn E
     Ok(model)
 }
 
-#[test]
-fn what_moves_a_track_against_the_others() -> TestResult {
-    let base = four_tracks();
-    let plain = Layout::of(&base);
-    let own_model = with_own_tempos(&base, &[Some(80)])?;
-    let own = Layout::of(&own_model);
-
-    // The master tempo, with no own-tempo track: nothing to be out of step with.
-    let mut faster = base.clone();
-    faster.bpm = Tempo::new(120)?;
-    assert!(!plain.shifts_alignment(&Layout::of(&faster)));
-    // With one, it moves it.
-    let mut faster = own_model.clone();
-    faster.bpm = Tempo::new(120)?;
-    assert!(own.shifts_alignment(&Layout::of(&faster)));
-    // An own tempo that appears, changes or goes away, on a track that stays.
-    assert!(plain.shifts_alignment(&own));
-    assert!(own.shifts_alignment(&Layout::of(&with_own_tempos(&base, &[Some(90)])?)));
-    assert!(own.shifts_alignment(&plain));
-    // Nothing changed.
-    assert!(!own.shifts_alignment(&own));
-    // A new track with an own tempo moves; one without does not; a track that leaves does not.
-    let mut added = own_model.clone();
-    added.add_row();
-    assert!(!own.shifts_alignment(&Layout::of(&added)));
-    added.set_own_bpm(4, Some(Tempo::new(70)?));
-    assert!(own.shifts_alignment(&Layout::of(&added)));
-    let mut removed = own_model;
-    removed.remove_row(2);
-    assert!(!own.shifts_alignment(&Layout::of(&removed)));
-    Ok(())
-}
-
 // ---- moving a track while playing ---------------------------------------------
 
 #[test]
@@ -409,7 +376,7 @@ fn moving_a_track_while_playing_changes_nothing_that_is_heard_and_keeps_every_cl
 {
     // Three speeds: the master, and two tracks on clocks of their own.
     let model = with_own_tempos(&four_tracks(), &[Some(80), None, Some(130)])?;
-    let second = crate::fixtures::row(&model, 1)?.id;
+    let second = syzygy_document::fixtures::row(&model, 1)?.id;
     let mut moved = Rig::new(model.clone())?;
     let mut steady = Rig::new(model)?;
     for rig in [&mut moved, &mut steady] {

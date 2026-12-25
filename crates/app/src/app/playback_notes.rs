@@ -7,8 +7,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::audio_link::Layout;
-use syzygy::model::RowId;
+use syzygy_document::arrangement::Layout;
+use syzygy_document::model::RowId;
 
 /// After Play or Stop is pressed, the window keeps looking for this long for the audio
 /// thread's answer, because it only picks the command up at its next buffer.
@@ -155,8 +155,8 @@ mod tests {
     use std::error::Error;
 
     use super::*;
-    use crate::fixtures::four_tracks;
-    use syzygy::model::Model;
+    use syzygy_document::fixtures::four_tracks;
+    use syzygy_document::model::Model;
     use syzygy_engine::Tempo;
 
     type TestResult = Result<(), Box<dyn Error>>;

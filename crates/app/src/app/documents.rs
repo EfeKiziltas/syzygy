@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use super::DrumApp;
-use crate::document::SavePoint;
 use crate::host::{FileRequest, suggestion};
-use crate::storage;
-use syzygy::files::{display_name, display_stem};
-use syzygy::instrument::SoundListError;
-use syzygy::model::SoundChoice;
 use syzygy::notice::Notice;
+use syzygy_document::files::{display_name, display_stem};
+use syzygy_document::instrument::SoundListError;
+use syzygy_document::model::SoundChoice;
+use syzygy_document::save_point::SavePoint;
+use syzygy_document::storage;
 
 impl DrumApp {
     /// A draft needs a file even if it matches the starter groove. A named

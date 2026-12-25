@@ -240,7 +240,7 @@ impl Model {
 
     /// Has tracks whose made instruments are equal share one, as when a pattern was
     /// read from a file: that is how the tracks that play the same one are known.
-    pub fn share_instruments(&mut self) {
+    pub(crate) fn share_instruments(&mut self) {
         let known = self.made_instruments();
         for row in &mut self.rows {
             let same = row

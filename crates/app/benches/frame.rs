@@ -3,10 +3,10 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use syzygy::model::{
+use syzygy_document::model::{
     Model, Position, SoundChoice, playhead_step, realignment_text, seconds_until_visible_change,
 };
-use syzygy::sound_library::SoundLibrary;
+use syzygy_document::sound_library::SoundLibrary;
 
 fn benches(criterion: &mut Criterion) {
     let model = Model::default();
@@ -55,14 +55,14 @@ fn benches(criterion: &mut Criterion) {
     // Looking up the sounds of every row, once they have been made.
     let mut library = SoundLibrary::new();
     for row in &model.rows {
-        let _ = library.sound_for(row, 48_000);
+        let _ = library.sound_for(&row.voice(), 48_000);
     }
     criterion.bench_function("sound_library_lookup_all_rows", |bencher| {
         bencher.iter(|| {
             model
                 .rows
                 .iter()
-                .filter_map(|row| library.sound_for(row, 48_000).ok())
+                .filter_map(|row| library.sound_for(&row.voice(), 48_000).ok())
                 .count()
         });
     });

@@ -16,20 +16,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, ComboBox, Id};
-use syzygy::instrument::shelf::Shelf;
-use syzygy::instrument::{MadeInstrument, Name, OwnSound, Voice};
 use syzygy::maker::{instrument_maker, new_instrument_list, pass_to_chosen_sound};
 use syzygy::maker_footer::{listen_button, shelf_footer};
-use syzygy::model::{Model, StepChoice, TrackRow};
 use syzygy::theme;
 use syzygy::widgets::{drop_down, space_was_pressed};
-use syzygy_audio::{Arrangement, Design, Player, Start, builtin_names};
+use syzygy_audio::{Arrangement, Design, Start, builtin_names};
+use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
+use syzygy_document::instrument::{MadeInstrument, Name, OwnSound, Voice};
+use syzygy_document::model::{Model, StepChoice, TrackRow};
 use syzygy_engine::{Instrument, Step, Tempo};
+use syzygy_player::Player;
 
 /// What the instrument plays when it is alone: every strength is in it.
 const ALONE: &str = "X.x.x.g.X.xgx.g.";
-/// The instruments that come with the app.
-const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/instruments.json");
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -110,7 +109,7 @@ struct Lab {
 impl Lab {
     fn new() -> Result<Self, Box<dyn Error + Send + Sync>> {
         let rival = Instrument::Ride;
-        let (shelf, problem) = Shelf::open_app(SHIPPED.into());
+        let (shelf, problem) = Shelf::open_app(SHIPPED_FILE.into());
         let made = fresh(Start::Ride, &shelf).ok_or("there is no room for a track")?;
         let mut lab = Self {
             player: Player::new(Tempo::new(100)?)?,

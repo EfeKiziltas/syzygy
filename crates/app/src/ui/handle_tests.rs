@@ -11,8 +11,8 @@ use super::track_list;
 use crate::reorder::REACH;
 use crate::theme;
 use eframe::egui::Rect;
-use syzygy::instrument::shelf::Shelf;
-use syzygy::model::{Model, OverviewCache};
+use syzygy_document::instrument::shelf::Shelf;
+use syzygy_document::model::{Model, OverviewCache};
 
 /// What the track list is given.
 struct Panel {
@@ -22,7 +22,7 @@ struct Panel {
 
 /// A harness of `height` points that draws a list of four tracks.
 fn panel(height: f32) -> Harness<'static, Panel> {
-    let model = crate::fixtures::four_tracks();
+    let model = syzygy_document::fixtures::four_tracks();
     let overview = OverviewCache::of(&model);
     let panel = Panel { model, overview };
     let harness = Harness::builder()
@@ -631,7 +631,7 @@ fn a_track_whose_instrument_is_open_is_moved_by_a_short_drag() -> Result<(), Box
 // ---- the keyboard and the text fields ---------------------------------------
 
 /// The id the notation field of the track with this name is kept under.
-fn notation_id(row: syzygy::model::RowId) -> egui::Id {
+fn notation_id(row: syzygy_document::model::RowId) -> egui::Id {
     egui::Id::NULL.with(("notation", row))
 }
 

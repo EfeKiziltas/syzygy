@@ -7,8 +7,13 @@ use syzygy_audio::{Cymbal, Design};
 use syzygy_engine::{Instrument, PercussionKey, Tempo};
 
 /// Each call creates fresh row IDs, even for two identical tracks.
+///
+/// # Panics
+///
+/// Fails the test that calls it when a cell cannot be read.
+#[must_use]
 #[track_caller]
-pub(crate) fn sixteenths(tracks: &[(Instrument, &str)]) -> Model {
+pub fn sixteenths(tracks: &[(Instrument, &str)]) -> Model {
     let rows: Vec<_> = tracks
         .iter()
         .filter_map(|&(instrument, cell)| {
@@ -28,17 +33,27 @@ pub(crate) fn sixteenths(tracks: &[(Instrument, &str)]) -> Model {
 }
 
 /// A required row. A missing track fails the test instead of skipping its checks.
-pub(crate) fn row(model: &Model, index: usize) -> Result<&TrackRow, &'static str> {
+///
+/// # Errors
+///
+/// When there is no track at `index`.
+pub fn row(model: &Model, index: usize) -> Result<&TrackRow, &'static str> {
     model.rows.get(index).ok_or("row missing")
 }
 
-pub(crate) fn row_mut(model: &mut Model, index: usize) -> Result<&mut TrackRow, &'static str> {
+/// A required row, to change.
+///
+/// # Errors
+///
+/// When there is no track at `index`.
+pub fn row_mut(model: &mut Model, index: usize) -> Result<&mut TrackRow, &'static str> {
     model.rows.get_mut(index).ok_or("row missing")
 }
 
 /// Four distinct rows with neutral strips. The 5, 4, 4 and 3 steps span
 /// 60 sixteenths (15 beats), short enough for repeated WAV exports.
-pub(crate) fn four_tracks() -> Model {
+#[must_use]
+pub fn four_tracks() -> Model {
     sixteenths(&[
         (Instrument::Ride, "X..x."),
         (Instrument::HiHat, "X..."),
@@ -49,7 +64,8 @@ pub(crate) fn four_tracks() -> Model {
 
 /// Same notes and sound, separate identities. Swapping the first two
 /// rows should be undoable even though the pattern sounds unchanged.
-pub(crate) fn twins() -> Model {
+#[must_use]
+pub fn twins() -> Model {
     sixteenths(&[
         (Instrument::Kick, "X..."),
         (Instrument::Kick, "X..."),
@@ -59,7 +75,11 @@ pub(crate) fn twins() -> Model {
 }
 
 /// An instrument that is not in the kit, short enough to be made quickly.
-pub(crate) fn shaker() -> Result<MadeInstrument, NameError> {
+///
+/// # Errors
+///
+/// When its name is not a [`Name`], which it is.
+pub fn shaker() -> Result<MadeInstrument, NameError> {
     Ok(MadeInstrument {
         name: Name::new("Shaker")?,
         tint: Tint::Sand,

@@ -1,32 +1,20 @@
 //! What the audio thread is given and told: Play and Stop, and the arrangement with its sounds.
 
-use std::path::PathBuf;
 use std::time::Instant;
 
 use eframe::egui;
-use syzygy_audio::{Arrangement, ArrangementError, Sound, SoundSet};
+use syzygy_audio::Arrangement;
 use syzygy_engine::Step;
 
 use super::DrumApp;
 use super::redraw::FRAME_INTERVAL;
-use crate::audio_link::{Command, Layout, RETRY_INTERVAL, Snapshot};
-use crate::document::SavePoint;
+use crate::audio_link::{Command, RETRY_INTERVAL};
 use crate::ui::TrackListOutput;
-use syzygy::instrument::Voice;
-use syzygy::model::{Model, Position, RowId};
 use syzygy::notice::{Notice, Topic};
-use syzygy::sound_library::Lost;
-
-/// Why an arrangement does not sound as the pattern asks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Problem {
-    /// The sound file that could not be loaded; `None` when the pattern
-    /// itself could not be played. Two files of the same name read the same
-    /// in `text`, and this tells them apart.
-    pub(super) file: Option<PathBuf>,
-    /// What is wrong, as part of a sentence.
-    pub(super) text: String,
-}
+use syzygy_document::arrangement::{Problem, Snapshot, Which, arrange};
+use syzygy_document::model::{Model, Position, RowId};
+use syzygy_document::save_point::SavePoint;
+use syzygy_document::sound_library::Lost;
 
 /// Whether the sounds last built for playback are the ones the tracks ask for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,15 +34,6 @@ impl Sounds {
             problems.clear();
         }
     }
-}
-
-/// Which tracks need the sound they ask for when an arrangement is made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Which {
-    /// Every track, as playback does: a mute can be taken off at any moment.
-    EveryTrack,
-    /// Only the tracks that are heard, as a WAV export does.
-    HeardTracks,
 }
 
 impl DrumApp {
@@ -124,61 +103,17 @@ impl DrumApp {
         !self.audio.pending(&Snapshot::of(&self.model)) || !self.send_changes()
     }
 
-    /// The pattern with the sound of every track at `sample_rate`.
-    ///
-    /// A sound file that cannot be loaded is replaced by the synthesised sound
-    /// of the row (see [`TrackRow::stand_in`](syzygy::model::TrackRow::stand_in)),
-    /// so playback always works. Each such problem is also returned as a sentence.
-    ///
-    /// With [`Which::HeardTracks`], a track that is not heard gets an empty
-    /// sound: nothing is read or made for it, and it does not count for how long
-    /// a WAV export lets the last sounds ring out. It stays in the arrangement,
-    /// so the length of the pattern does not change.
+    /// What is `wanted` of the model, with the sound of every track at `sample_rate`,
+    /// and what is wrong with it (see [`arrange`]).
     pub(super) fn resolve_arrangement(
         &mut self,
+        wanted: &Snapshot,
         sample_rate: u32,
-        which: Which,
     ) -> (Arrangement, Vec<Problem>) {
-        // Two tracks with the same file have one problem; two files of the
-        // same name in different folders have two, although the sentences
-        // read the same.
-        let mut problems: Vec<Problem> = Vec::new();
-        let sounds: Vec<SoundSet> = self
-            .model
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                if which == Which::HeardTracks && !self.model.is_audible(index) {
-                    return SoundSet::from(Sound::from([]));
-                }
-                // A file is for what one hears now, even if the sound that
-                // was read from it before is still playing.
-                let failure = (which == Which::HeardTracks)
-                    .then(|| self.library.failure_of(row, sample_rate))
-                    .flatten()
-                    .map(str::to_owned);
-                failure
-                    .map_or_else(|| self.library.sound_for(row, sample_rate), Err)
-                    .unwrap_or_else(|text| {
-                        // Only a sound from a file can fail.
-                        if let Voice::File(path) = row.voice()
-                            && problems
-                                .iter()
-                                .all(|known| known.file.as_ref() != Some(&path))
-                        {
-                            let file = Some(path);
-                            problems.push(Problem { file, text });
-                        }
-                        self.library.stand_in(row, sample_rate)
-                    })
-            })
-            .collect();
+        let arranged = arrange(wanted, &mut self.library, sample_rate, Which::EveryTrack);
         // Sounds of tracks that were removed or changed are no longer needed.
         self.library.retain_used(&self.model.rows);
-        let (arrangement, problem) = arrange(Layout::of(&self.model), &self.model, sounds);
-        problems.extend(problem);
-        (arrangement, problems)
+        arranged
     }
 
     /// Has the sounds given to the audio thread again, and what is wrong with them
@@ -214,8 +149,8 @@ impl DrumApp {
     /// by picking a file or by opening a pattern, is told again
     /// ([`ask_for_sounds`](Self::ask_for_sounds),
     /// [`replace_pattern`](Self::replace_pattern)).
-    pub(super) fn build_arrangement(&mut self, sample_rate: u32) -> Arrangement {
-        let (arrangement, problems) = self.resolve_arrangement(sample_rate, Which::EveryTrack);
+    pub(super) fn build_arrangement(&mut self, wanted: &Snapshot, sample_rate: u32) -> Arrangement {
+        let (arrangement, problems) = self.resolve_arrangement(wanted, sample_rate);
         let warning = match problems.as_slice() {
             [] => None,
             [one] => Some(format!("{}; using the default sound instead", one.text)),
@@ -250,7 +185,7 @@ impl DrumApp {
         let arrangement = self
             .audio
             .arrangement_needed(&wanted)
-            .map(|sample_rate| self.build_arrangement(sample_rate));
+            .map(|sample_rate| self.build_arrangement(&wanted, sample_rate));
         let refused = self.audio.send(&wanted, arrangement);
         if self.audio.has_arrangement(&wanted) {
             // The audio thread publishes the positions in the new order from its
@@ -310,42 +245,4 @@ impl DrumApp {
             ctx.request_repaint_after(RETRY_INTERVAL);
         }
     }
-}
-
-/// Pairs the tracks with their sounds and with what the model says about each
-/// row: its strip, its name and its own tempo.
-///
-/// The model cannot make a step the audio refuses, so this does not fail
-/// there; if it ever did, the problem is returned as a sentence next to a
-/// silent arrangement, for a notice, instead of being hidden.
-pub(super) fn arrange(
-    layout: Layout,
-    model: &Model,
-    sounds: Vec<SoundSet>,
-) -> (Arrangement, Option<Problem>) {
-    let tracks: Vec<_> = layout.pattern.tracks.into_iter().zip(sounds).collect();
-    let built = Arrangement::from_tracks(tracks).map(|arrangement| {
-        let arrangement = arrangement
-            .with_strips(model.strips())
-            .with_track_ids(layout.ids);
-        // Tells the audio which tracks keep their own tempo, so a change of
-        // the master tempo does not move them (the pattern holds their steps
-        // converted for the current master tempo).
-        match layout.converted_for {
-            Some(master) => arrangement.with_own_tempo_tracks(master, layout.own_tempos),
-            None => arrangement,
-        }
-    });
-    match built {
-        Ok(arrangement) => (arrangement, None),
-        Err(error) => {
-            let text = describe(&error);
-            (Arrangement::default(), Some(Problem { file: None, text }))
-        }
-    }
-}
-
-/// The sentence for a pattern the audio cannot play.
-fn describe(error: &ArrangementError) -> String {
-    format!("the pattern cannot be played: {error}")
 }

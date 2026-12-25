@@ -4131,26 +4131,40 @@ dependencies = [
  "proptest",
  "rfd",
  "roxmltree",
- "serde",
  "serde_json",
  "syzygy-audio",
+ "syzygy-document",
  "syzygy-engine",
  "syzygy-export",
+ "syzygy-player",
  "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "syzygy-audio"
 version = "1.1.2"
 dependencies = [
- "cpal",
  "criterion",
  "hound",
  "num-traits",
  "proptest",
- "rtrb",
  "syzygy-engine",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "syzygy-document"
+version = "1.1.2"
+dependencies = [
+ "hound",
+ "proptest",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "syzygy-audio",
+ "syzygy-engine",
+ "syzygy-export",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -4174,6 +4188,17 @@ dependencies = [
  "num-traits",
  "proptest",
  "roxmltree",
+ "syzygy-audio",
+ "syzygy-engine",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "syzygy-player"
+version = "1.1.2"
+dependencies = [
+ "cpal",
+ "rtrb",
  "syzygy-audio",
  "syzygy-engine",
  "thiserror 2.0.21",
