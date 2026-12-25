@@ -138,6 +138,45 @@ mod tests {
         Ok(())
     }
 
+    /// Reopening the file would lose the text, and Save would then write over the file.
+    #[test]
+    fn a_file_is_only_reopened_when_it_is_whole_and_said_where() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("last-session.json");
+        let file = directory.path().join("groove.json");
+        let mut model = Model::default();
+        let reopened = |model: &Model, file: &Path| -> Result<_, StorageError> {
+            write(&path, model, Some(file))?;
+            Ok(read(&path)?.and_then(|snapshot| snapshot.file))
+        };
+        assert_eq!(reopened(&model, &file)?, Some(file.clone()));
+        // Nobody knows from which folder.
+        assert_eq!(reopened(&model, Path::new("groove.json"))?, None);
+        model.set_notation(1, "Xx?");
+        assert_eq!(reopened(&model, &file)?, None);
+        Ok(())
+    }
+
+    /// Saving would go through the link, into a file that is somebody else's.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_session_is_neither_read_nor_written_through() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let elsewhere = directory.path().join("elsewhere.json");
+        write(&elsewhere, &Model::default(), None)?;
+        let before = std::fs::read(&elsewhere)?;
+        let path = directory.path().join("last-session.json");
+        std::os::unix::fs::symlink(&elsewhere, &path)?;
+
+        let mut other = Model::default();
+        other.remove_row(0);
+        for refused in [read(&path).err(), write(&path, &other, None).err()] {
+            assert!(matches!(refused, Some(StorageError::Invalid(_))));
+        }
+        assert_eq!(std::fs::read(&elsewhere)?, before);
+        Ok(())
+    }
+
     #[test]
     fn a_session_of_a_newer_syzygy_is_refused_and_kept() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
@@ -210,19 +249,6 @@ mod tests {
         assert!(read(&path).is_err());
         assert!(write(&path, &Model::default(), None).is_err());
         assert_eq!(std::fs::read(&path)?, bytes);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn session_write_leaves_links_to_user_files_alone() -> Result<(), Box<dyn Error>> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("last-session.json");
-        let file = directory.path().join("practice.json");
-        std::fs::write(&file, "original")?;
-        std::os::unix::fs::symlink(&file, &path)?;
-        assert!(write(&path, &Model::default(), None).is_err());
-        assert_eq!(std::fs::read_to_string(&file)?, "original");
         Ok(())
     }
 }
