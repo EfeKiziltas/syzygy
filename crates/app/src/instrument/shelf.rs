@@ -70,12 +70,7 @@ struct ListDto {
 }
 
 /// Reads a list of instruments from text.
-///
-/// # Errors
-///
-/// Returns [`ShelfError::Json`], [`ShelfError::UnknownVersion`], or
-/// [`ShelfError::SoundPath`] for a sound file with a relative path.
-pub fn list_from_json(text: &[u8]) -> Result<Vec<Arc<MadeInstrument>>, ShelfError> {
+fn list_from_json(text: &[u8]) -> Result<Vec<Arc<MadeInstrument>>, ShelfError> {
     /// Just the version, so a later file is reported as such.
     #[derive(Deserialize)]
     struct Probe {
@@ -95,14 +90,9 @@ pub fn list_from_json(text: &[u8]) -> Result<Vec<Arc<MadeInstrument>>, ShelfErro
         .collect()
 }
 
-/// Writes a list of instruments as text that a person can read.
-///
-/// # Errors
-///
-/// Returns [`ShelfError::SoundPath`] for a sound file whose path is not
-/// absolute or not text, and [`ShelfError::Json`], which plain data like this
-/// does not do in practice.
-pub fn list_to_json(instruments: &[Arc<MadeInstrument>]) -> Result<String, ShelfError> {
+/// Writes a list of instruments as text that a person can read. The path of a
+/// sound file must be absolute.
+fn list_to_json(instruments: &[Arc<MadeInstrument>]) -> Result<String, ShelfError> {
     let written = |made: &Arc<MadeInstrument>| {
         let made = made.map_files(|path| sound_path::to_text(path, None).map(PathBuf::from))?;
         Ok::<_, SoundPathError>(MadeInstrumentDto(Arc::new(made)))
@@ -117,7 +107,7 @@ pub fn list_to_json(instruments: &[Arc<MadeInstrument>]) -> Result<String, Shelf
 }
 
 /// Puts `made` into `list`: in the place of the one with the same name, or at the end.
-pub fn put(list: &mut Vec<Arc<MadeInstrument>>, made: Arc<MadeInstrument>) {
+fn put(list: &mut Vec<Arc<MadeInstrument>>, made: Arc<MadeInstrument>) {
     match list.iter_mut().find(|known| known.name == made.name) {
         Some(known) => *known = made,
         None => list.push(made),
@@ -270,7 +260,7 @@ mod tests {
             // A file of this machine would be nowhere on the next.
             assert_eq!(sound.file, None, "{}", sound.name);
         }
-        // Written as the sound lab writes it, so that adding one changes nothing else.
+        // Written as the shelf writes it, so that adding one changes nothing else.
         assert_eq!(list_to_json(&shipped)?, SHIPPED);
         assert_eq!(Shelf::open(None).0.shipped(), shipped);
         Ok(())

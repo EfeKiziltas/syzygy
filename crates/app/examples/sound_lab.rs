@@ -1,10 +1,10 @@
 //! The panel that instruments are made in, on its own, for those who work on
 //! the app.
 //!
-//! It is the panel of the app, with three things that only make sense here: the
-//! instrument plays alone or in the starter groove, it can be compared with the
-//! sounds of the kit, and it can be added to the instruments that come with the
-//! app.
+//! It works like the panel of the app, and keeps to the list of instruments that
+//! come with the app. Only here: the instrument plays alone or in the starter
+//! groove, it can be compared with the sounds of the kit, and its sound can be
+//! copied as code.
 //!
 //! ```sh
 //! cargo run -p syzygy --example sound_lab
@@ -12,19 +12,19 @@
 
 use std::error::Error;
 use std::fmt::Write as _;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{self, ComboBox, Id, Key, RichText};
-use syzygy::files::write_atomically;
-use syzygy::instrument::shelf::{list_from_json, list_to_json, put};
-use syzygy::instrument::{MadeInstrument, MadeSound, Name, OwnSound, Tint, Voice};
-use syzygy::maker::instrument_maker;
+use eframe::egui::{self, ComboBox, Id, Key};
+use syzygy::instrument::shelf::Shelf;
+use syzygy::instrument::{MadeInstrument, Name, OwnSound, Voice};
+use syzygy::maker::{focus_chosen_sound, instrument_maker, new_instrument_list};
+use syzygy::maker_footer::{APP, listen_button, shelf_footer};
 use syzygy::model::{Model, StepChoice, TrackRow};
 use syzygy::theme;
-use syzygy_audio::{Arrangement, Design, Player, builtin_names};
-use syzygy_engine::{Instrument, Tempo};
+use syzygy::widgets::by_key;
+use syzygy_audio::{Arrangement, Design, Player, Start, builtin_names};
+use syzygy_engine::{Instrument, Step, Tempo};
 
 /// What the instrument plays when it is alone: every strength is in it.
 const ALONE: &str = "X.x.x.g.X.xgx.g.";
@@ -68,21 +68,24 @@ fn code(name: &Name, mut design: Design) -> String {
     code
 }
 
-/// Adds `made` to the list in the file at `path`, in the place of one with the same name.
-fn add_to_app(path: &Path, made: Arc<MadeInstrument>) -> Result<String, Box<dyn Error>> {
-    let mut list = list_from_json(&std::fs::read(path)?)?;
-    let done = format!(
-        "{} comes with the app now. Start the app again to find it in the list of instruments.",
-        made.name
-    );
-    put(&mut list, made);
-    write_atomically(path, list_to_json(&list)?.as_bytes())?;
-    Ok(done)
+/// A new instrument made from `start`, as the app makes one, under a name that
+/// `shelf` does not have.
+fn fresh(start: Start, shelf: &Shelf) -> Option<Arc<MadeInstrument>> {
+    let mut model = Model {
+        rows: Vec::new(),
+        ..Model::default()
+    };
+    let place = model.add_made(start, &|name| shelf.has(name))?;
+    model.made_of(place)
 }
 
 struct Lab {
     player: Player,
-    made: MadeInstrument,
+    /// The instruments of the app, with its own list as the one to change.
+    shelf: Shelf,
+    /// Why that list cannot be read, if it cannot.
+    unreadable: Option<String>,
+    made: Arc<MadeInstrument>,
     /// The sound of it that is changed and heard.
     chosen: usize,
     in_groove: bool,
@@ -90,32 +93,48 @@ struct Lab {
     rival: Instrument,
     /// A sound of the rival to hear in its place.
     instead: Option<usize>,
+    /// The track that the instrument is heard on.
+    place: usize,
     /// What went wrong with the sound output last, if anything.
     problem: Option<String>,
-    /// How adding it to the app went.
-    added: Option<Result<String, String>>,
+    /// How the last change of the list went.
+    said: Option<Result<String, String>>,
 }
 
 impl Lab {
     fn new() -> Result<Self, Box<dyn Error + Send + Sync>> {
         let rival = Instrument::Ride;
+        let (shelf, problem) = Shelf::open(Some(SHIPPED.into()));
+        let made = fresh(Start::Ride, &shelf).ok_or("there is no room for a track")?;
         let mut lab = Self {
             player: Player::new(Tempo::new(100)?)?,
-            made: MadeInstrument {
-                name: Name::new("My instrument")?,
-                tint: Tint::Sand,
-                key: rival.key(),
-                sounds: MadeSound::like(rival, 0).into(),
-            },
+            shelf,
+            unreadable: problem.map(|problem| problem.to_string()),
+            made,
             chosen: 0,
             in_groove: false,
             rival,
             instead: None,
+            place: 0,
             problem: None,
-            added: None,
+            said: None,
         };
         lab.refresh();
         Ok(lab)
+    }
+
+    /// The synthesised sound that is heard in the place of the instrument.
+    fn heard(&self) -> OwnSound {
+        match self.instead {
+            Some(variant) => OwnSound::Builtin(self.rival, variant),
+            None => OwnSound::Made(self.made.sounds.get(self.chosen).design),
+        }
+    }
+
+    /// Has the instrument heard once.
+    fn listen(&mut self) {
+        let done = self.player.strike(self.place, Step::Accent);
+        self.problem = done.err().map(|error| error.to_string());
     }
 
     /// Makes the sound again and hands it to the player.
@@ -125,12 +144,7 @@ impl Lab {
 
     fn arrange(&mut self) -> Result<(), Box<dyn Error>> {
         let rate = self.player.sample_rate();
-        let sound = match self.instead {
-            Some(variant) => OwnSound::Builtin(self.rival, variant),
-            None => OwnSound::Made(self.made.sounds.get(self.chosen).design),
-        }
-        .sounds(rate);
-        let made = Arc::new(self.made.clone());
+        let sound = self.heard().sounds(rate);
         // Alone, or in the place of its rival in the groove that the app starts with.
         let groove = Model::default();
         let mut rows = if self.in_groove {
@@ -149,7 +163,8 @@ impl Lab {
         let mut strips = Vec::new();
         for mut row in rows {
             let sounds = if row.instrument == self.rival {
-                row.set_instrument(Arc::clone(&made));
+                self.place = tracks.len();
+                row.set_instrument(Arc::clone(&self.made));
                 sound.clone()
             } else if let Voice::Own(own) = row.voice() {
                 own.sounds(rate)
@@ -173,9 +188,19 @@ impl Lab {
         self.problem = done.err().map(|error| error.to_string());
     }
 
-    /// Draws Play and what is heard. Returns whether that changed.
-    fn listening(&mut self, ui: &mut egui::Ui) -> bool {
+    /// Begins again with a new instrument made from `start`.
+    fn begin(&mut self, start: Start) {
+        // It is there: an empty pattern has room for a track.
+        if let Some(made) = fresh(start, &self.shelf) {
+            (self.made, self.chosen, self.instead, self.said) = (made, 0, None, None);
+        }
+    }
+
+    /// Draws Play, what is heard and the list for a new instrument. Returns
+    /// whether the first two changed, and what was picked from the list.
+    fn listening(&mut self, ui: &mut egui::Ui) -> (bool, Option<Start>) {
         let before = (self.in_groove, self.rival, self.instead);
+        let mut start = None;
         ui.horizontal_wrapped(|ui| {
             let label = if self.player.is_playing() {
                 "Stop"
@@ -188,6 +213,9 @@ impl Lab {
             ui.selectable_value(&mut self.in_groove, false, "Alone");
             ui.selectable_value(&mut self.in_groove, true, "In the groove");
             ui.separator();
+            start = new_instrument_list(ui).inner;
+        });
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.instead, None, "This instrument");
             ui.label("or");
             ComboBox::from_id_salt("rival")
@@ -206,19 +234,28 @@ impl Lab {
         if self.rival != before.1 {
             self.instead = None;
         }
-        (self.in_groove, self.rival, self.instead) != before
+        let changed = (self.in_groove, self.rival, self.instead) != before;
+        (changed, start)
     }
 
     /// Draws what can be done with the instrument when it is good.
-    fn finished(&mut self, ui: &mut egui::Ui) {
+    fn finished(&mut self, ui: &mut egui::Ui, panel: Id) {
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .button("Add to the app")
-                .on_hover_text("Writes it into crates/app/assets/instruments.json")
-                .clicked()
-            {
-                let added = add_to_app(Path::new(SHIPPED), Arc::new(self.made.clone()));
-                self.added = Some(added.map_err(|error| error.to_string()));
+            if listen_button(ui, "Lab", true) {
+                self.listen();
+            }
+            let choice = shelf_footer(ui, "Lab", &self.made, &self.shelf, APP, &|_| false);
+            if let Some(choice) = choice {
+                let done = choice.carry_out(&mut self.shelf, &self.made, APP);
+                let done = done.map(|(made, said)| {
+                    self.made = made;
+                    format!("{said}. Start Syzygy again to see the change.")
+                });
+                self.said = Some(done.map_err(|error| error.to_string()));
+                // The button that was pressed is another one now.
+                if by_key(ui) {
+                    focus_chosen_sound(ui.ctx(), panel);
+                }
             }
             if ui
                 .button("Copy code")
@@ -231,11 +268,18 @@ impl Lab {
                 ui.ctx().copy_text(code(&sound.name, sound.design));
             }
         });
-        match &self.added {
-            Some(Ok(done)) => ui.label(done),
-            Some(Err(problem)) => ui.colored_label(ui.visuals().error_fg_color, problem),
-            None => ui.label(RichText::new("Adding it changes a file of this project.").weak()),
-        };
+        match &self.said {
+            Some(Ok(done)) => {
+                ui.label(done);
+            }
+            Some(Err(problem)) => {
+                ui.colored_label(ui.visuals().error_fg_color, problem);
+            }
+            None => {}
+        }
+        for problem in [&self.unreadable, &self.problem].into_iter().flatten() {
+            ui.colored_label(ui.visuals().error_fg_color, problem);
+        }
     }
 }
 
@@ -246,33 +290,42 @@ impl eframe::App for Lab {
             self.toggle();
         }
         let mut changed = false;
+        let mut start = None;
+        let before = self.heard();
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill()))
             .show(ui, |ui| {
-                changed |= self.listening(ui);
+                (changed, start) = self.listening(ui);
                 ui.separator();
                 let id = Id::NULL.with("sound lab");
                 let chosen = Some(self.chosen);
                 let panel = instrument_maker(ui, id, "Lab", &self.made, chosen, &|_| false);
-                // Whoever changes something wants to hear it.
                 if panel.made.is_some() || panel.sound.is_some() {
                     self.instead = None;
                     changed = true;
                 }
                 if let Some(made) = panel.made {
-                    self.made = made;
+                    self.made = Arc::new(made);
                 }
                 if let Some(edit) = panel.sound {
-                    self.chosen = edit.apply(&mut self.made.sounds, self.chosen);
+                    let sounds = &mut Arc::make_mut(&mut self.made).sounds;
+                    self.chosen = edit.apply(sounds, self.chosen);
                 }
                 ui.separator();
-                self.finished(ui);
-                if let Some(problem) = &self.problem {
-                    ui.colored_label(ui.visuals().error_fg_color, problem);
-                }
+                self.finished(ui, id);
             });
-        if changed {
+        if let Some(start) = start {
+            self.begin(start);
+            ui.ctx().request_repaint();
+        }
+        if changed || start.is_some() {
             self.refresh();
+            // As in the app: a new instrument, or a change of how it sounds, is
+            // heard once while stopped.
+            let new = start.is_some() || self.heard() != before;
+            if new && self.problem.is_none() && !self.player.is_playing() {
+                self.listen();
+            }
         }
         // The player answers Play and Stop a moment later.
         ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -282,50 +335,6 @@ impl eframe::App for Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syzygy::instrument::SoundList;
-    use syzygy::maker::SoundEdit;
-    use syzygy_audio::Start;
-
-    fn made(name: &str, design: Design) -> Result<Arc<MadeInstrument>, Box<dyn Error>> {
-        Ok(Arc::new(MadeInstrument {
-            name: Name::new(name)?,
-            tint: Tint::Brown,
-            key: Instrument::Snare.key(),
-            sounds: MadeSound {
-                name: Name::new("Dry")?,
-                design,
-                file: None,
-            }
-            .into(),
-        }))
-    }
-
-    #[test]
-    fn an_instrument_can_be_added_to_the_app() -> Result<(), Box<dyn Error>> {
-        let folder = tempfile::tempdir()?;
-        let path = folder.path().join("instruments.json");
-        std::fs::copy(SHIPPED, &path)?;
-        let before = list_from_json(&std::fs::read(&path)?)?;
-        let [first, second, ..] = Start::ALL.map(Start::design);
-        add_to_app(&path, made("Lab one", first)?)?;
-        add_to_app(&path, made("Lab two", first)?)?;
-        // The same name again is a new version of it.
-        add_to_app(&path, made("Lab one", second)?)?;
-        let after = list_from_json(&std::fs::read(&path)?)?;
-        let (kept, new) = after.split_at(before.len());
-        assert_eq!(kept, before);
-        assert_eq!(new, [made("Lab one", second)?, made("Lab two", first)?]);
-        Ok(())
-    }
-
-    #[test]
-    fn sounds_are_added_chosen_and_removed() {
-        let mut sounds = SoundList::from(MadeSound::like(Instrument::Ride, 0));
-        assert_eq!(SoundEdit::Add.apply(&mut sounds, 0), 1);
-        assert_eq!(SoundEdit::Choose(0).apply(&mut sounds, 1), 0);
-        assert_eq!(SoundEdit::Remove(1).apply(&mut sounds, 1), 0);
-        assert_eq!(sounds.count(), 1);
-    }
 
     #[test]
     fn the_code_is_an_entry_for_the_sound_bank() -> Result<(), Box<dyn Error>> {

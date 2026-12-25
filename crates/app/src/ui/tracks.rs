@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align, Color32, ComboBox, Layout, Pos2, Rect, RichText, ScrollArea, TextEdit, TextStyle,
-    Theme,
+    self, Align, Color32, Layout, Pos2, Rect, RichText, ScrollArea, TextEdit, TextStyle, Theme,
 };
 use syzygy_audio::{MAX_TRACKS, Start};
 use syzygy_engine::Tempo;
@@ -23,10 +22,12 @@ use super::strip::{StripPart, channel_strip};
 use super::{Section, control_name, glass_card, track_name};
 use crate::reorder::{self, Extent};
 use syzygy::instrument::shelf::Shelf;
-use syzygy::instrument::{MadeInstrument, Name, Voice};
+use syzygy::instrument::{MadeInstrument, Voice};
+use syzygy::maker::new_instrument_list;
+use syzygy::maker_footer::Choice;
 use syzygy::model::{Model, OverviewCache, Position, RowId, SoundChoice, TrackRow, playhead_step};
 use syzygy::theme;
-use syzygy::widgets::{by_key, drop_down, instrument_dot, problem_line, scroll_to_focus};
+use syzygy::widgets::{by_key, instrument_dot, problem_line, scroll_to_focus};
 
 /// The width a track row keeps free at its right edge for its tools: the
 /// volume slider, the Mute, Solo, equalizer and remove buttons, and the four
@@ -41,8 +42,6 @@ const ROW_VOLUME_SLOT: f32 = 128.0;
 const ROW_EQ_BUTTON_WIDTH: f32 = 44.0;
 /// The width of a track's compact volume slider.
 const ROW_VOLUME_WIDTH: f32 = 56.0;
-/// How tall the list of a new instrument gets before it scrolls: all of it shows.
-const NEW_LIST_HEIGHT: f32 = 420.0;
 /// How strongly the card of a track that is being dragged is drawn.
 const DRAGGED_OPACITY: f32 = 0.45;
 
@@ -126,12 +125,8 @@ struct RowPlace {
 pub enum Request {
     /// Load a WAV file for the track in this place.
     LoadSound(usize),
-    /// Keep the instrument of the track in this place with the user's own.
-    Keep(usize),
-    /// Keep the instrument of the track in this place under this new name.
-    KeepAs(usize, Name),
-    /// Take this one off the user's own.
-    Forget(Arc<MadeInstrument>),
+    /// Do this with the instrument of the track in this place and the user's own list.
+    Shelf(usize, Choice),
     /// Add a track with a new instrument made from this start.
     NewInstrument(Start),
 }
@@ -268,23 +263,11 @@ fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Start> {
         {
             model.add_row();
         }
-        ui.add_enabled_ui(has_room, new_instrument_list).inner
+        let list = ui.add_enabled_ui(has_room, new_instrument_list).inner;
+        list.response.on_disabled_hover_text(no_room());
+        list.inner
     })
     .inner
-}
-
-/// The list of what a new instrument can start from.
-fn new_instrument_list(ui: &mut egui::Ui) -> Option<Start> {
-    let list = ComboBox::from_id_salt("new instrument")
-        .selected_text("New instrument")
-        .height(NEW_LIST_HEIGHT);
-    let picked = drop_down(ui, list, "New instrument", |ui| {
-        ui.label(RichText::new("Start from a").small().weak());
-        let clicked = |start: &Start| ui.selectable_label(false, start.name()).clicked();
-        Start::ALL.into_iter().filter(clicked).last()
-    });
-    picked.response.on_disabled_hover_text(no_room());
-    picked.inner
 }
 
 /// Puts the keyboard on the handle of the track at `place`, or of the last one.

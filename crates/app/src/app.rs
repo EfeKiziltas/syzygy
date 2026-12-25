@@ -7,7 +7,6 @@ mod playback;
 mod redraw;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -23,8 +22,8 @@ use crate::menu::{MenuAction, WEBSITE};
 use crate::ui::{self, Request, Section, TopBarInfo};
 use crate::{recovery, storage};
 use syzygy::history::{Field, Gesture, History};
-use syzygy::instrument::MadeInstrument;
 use syzygy::instrument::shelf::{self, Shelf};
+use syzygy::maker_footer::MINE;
 use syzygy::model::{
     Model, OverviewCache, RowId, latency_text, realignment_after_play_text, realignment_text,
 };
@@ -436,38 +435,23 @@ impl DrumApp {
 
     /// Does what the user asked for in the track list and that the list cannot do.
     fn answer_request(&mut self, request: Request, ctx: &egui::Context) {
-        let (result, done) = match request {
+        let done = match request {
             Request::LoadSound(row) => return self.run_sound_dialog(row),
             Request::NewInstrument(start) => return self.new_instrument(start, ctx),
-            Request::Keep(row) => {
-                let Some(made) = self.model.made_of(row) else {
-                    return;
-                };
-                let done = format!("{} is saved in my instruments", made.name);
-                (self.shelf.keep(made), done)
-            }
-            Request::KeepAs(row, name) => {
+            Request::Shelf(row, choice) => {
                 let Some(before) = self.model.made_of(row) else {
                     return;
                 };
-                let done = format!("{name} is saved in my instruments");
-                let made = Arc::new(MadeInstrument {
-                    name,
-                    ..(*before).clone()
-                });
-                let kept = self.shelf.keep(Arc::clone(&made));
-                // Only now: when it is not kept, there is no reason for a new name.
-                if kept.is_ok() {
-                    self.model.edit_instrument(row, &before, &made);
-                }
-                (kept, done)
-            }
-            Request::Forget(made) => {
-                let done = format!("{} is no longer in my instruments", made.name);
-                (self.shelf.forget(&made), done)
+                choice
+                    .carry_out(&mut self.shelf, &before, MINE)
+                    .map(|(now, done)| {
+                        // Only now: when it is not kept, there is no reason for a new name.
+                        self.model.edit_instrument(row, &before, &now);
+                        done
+                    })
             }
         };
-        self.tell(result.map(|()| done).map_err(|error| error.to_string()));
+        self.tell(done.map_err(|error| error.to_string()));
     }
 
     /// Undoes or redoes one step of the pattern, using `step` of the history.

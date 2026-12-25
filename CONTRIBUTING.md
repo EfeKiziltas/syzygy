@@ -15,19 +15,17 @@ accents, then a mix. Without a name it lists the instruments.
 cargo run -p syzygy --example sound_lab
 ```
 
-The sound lab is the panel that users make instruments in, on its own. Give the
-instrument a name, choose what to start from, press Play, and move the sliders
-while it plays, alone or in the starter groove. An instrument can have several
-named sounds: add them, and click one to hear and change it. You can switch to
-the sounds of the kit to compare. When you like it, there are two ways to put it in the app:
+The sound lab is the instrument panel of the app, on its own. Pick a start
+under **New instrument** or keep the one that is there, move the sliders, and
+**Listen**, or press **Play** to hear it alone or in the starter groove. You can
+compare it with the sounds of the kit. Then:
 
-- **Add to the app** makes it an instrument of its own, with all its sounds,
-  which every user finds in the instrument list. It writes it into
-  `crates/app/assets/instruments.json`. A sound there cannot play a WAV file.
-  There is no code to change. Start the app again to see it. An instrument with
-  the same name is replaced.
-- **Copy code** is for one more sound of an instrument of the kit. It copies the
-  chosen sound, under its name, as the entry that the next section is about.
+- **Save to the app** makes it an instrument that every user has, by writing it
+  into `crates/app/assets/instruments.json`. A sound there cannot play a WAV
+  file. Start the app again to see it. **Replace it**, **Save as X 2** and
+  **Remove from the app** work as they do in the app.
+- **Copy code** gives you the chosen sound as one more sound of a kit
+  instrument, for the next section.
 
 There are three kinds of instrument, each with its own knobs. They are in
 `crates/audio/src/synth/design/`:
@@ -142,7 +140,7 @@ places in the code, one for each thing that has to be decided:
    percussion map. The id can never change after a release.
 2. **How it sounds**, in `crates/audio/src/synth/bank/`: a new file, named
    after the id, with its `SOUNDS`, one or more. Beside its recipe, each has the
-   design that comes nearest, for those who make an instrument like it.
+   design that comes nearest, for those who pick **Make my own…** on it.
    `cowbell.rs` is a good one to copy, and `hi_hat.rs` for anything that shimmers.
    In `bank.rs` it needs a `mod` line and a line in `sounds`.
 3. **Its colour**, in `instrument_accent` in `crates/app/src/theme.rs`: one for the

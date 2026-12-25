@@ -10,6 +10,7 @@ use eframe::egui;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
 use syzygy::instrument::Tint;
+use syzygy::maker_footer::Choice;
 use syzygy::model::{Model, SoundChoice, StepChoice};
 use syzygy_audio::Design;
 
@@ -724,8 +725,9 @@ fn a_request_for_a_track_that_is_gone_does_nothing() -> TestResult {
     let (mut harness, _menu, _host) = with_maker(Some(folder.path()))?;
     let before = harness.state().model.clone();
     let name = syzygy::instrument::Name::new("Egg")?;
-    for request in [Request::Keep(9), Request::KeepAs(9, name)] {
+    for choice in [Choice::Keep, Choice::KeepAs(name), Choice::Forget] {
         let ctx = harness.ctx.clone();
+        let request = Request::Shelf(9, choice);
         harness.state_mut().answer_request(request, &ctx);
     }
     assert_eq!(harness.state().model, before);

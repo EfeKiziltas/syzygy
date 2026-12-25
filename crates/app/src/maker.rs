@@ -10,8 +10,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Button, ComboBox, Id, Layout, RichText, Role, Sense, Slider, Stroke, TextEdit,
-    WidgetInfo, emath::round_to_decimals, text_edit::TextEditState,
+    self, Align, Button, ComboBox, Id, InnerResponse, Layout, RichText, Role, Sense, Slider,
+    Stroke, TextEdit, WidgetInfo, emath::round_to_decimals, text_edit::TextEditState,
 };
 use syzygy_audio::{Design, Knob, Start, Unit};
 use syzygy_engine::PercussionKey;
@@ -33,6 +33,9 @@ const SWATCH: f32 = 24.0;
 /// How long the keys have to rest before what they did to a knob counts, in
 /// seconds. A held key repeats much faster than this.
 const KEY_REST: f64 = 0.3;
+
+/// How tall the list of a new instrument gets before it scrolls: all of it shows.
+const NEW_LIST_HEIGHT: f32 = 420.0;
 
 /// What the panel says after one frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -537,6 +540,18 @@ fn key_picker(ui: &mut egui::Ui, id: Id, scope: &str, key: &mut PercussionKey) {
         .response
         .on_hover_text("What other music programs play when you export a MIDI file");
     *key = picked.inner.unwrap_or(*key);
+}
+
+/// The list of what a new instrument can start from, and which one was picked.
+pub fn new_instrument_list(ui: &mut egui::Ui) -> InnerResponse<Option<Start>> {
+    let list = ComboBox::from_id_salt("new instrument")
+        .selected_text("New instrument")
+        .height(NEW_LIST_HEIGHT);
+    drop_down(ui, list, "New instrument", |ui| {
+        ui.label(RichText::new("Start from a").small().weak());
+        let clicked = |start: &Start| ui.selectable_label(false, start.name()).clicked();
+        Start::ALL.into_iter().filter(clicked).last()
+    })
 }
 
 /// The known instruments to start a sound again from, and which one was picked.

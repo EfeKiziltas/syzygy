@@ -9,6 +9,7 @@ pub mod files;
 pub mod history;
 pub mod instrument;
 pub mod maker;
+pub mod maker_footer;
 pub mod model;
 pub mod notice;
 pub mod seen;
