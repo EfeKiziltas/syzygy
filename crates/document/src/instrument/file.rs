@@ -42,6 +42,11 @@ pub struct InstrumentDto(pub TrackInstrument);
 #[serde(try_from = "MadeDto", into = "MadeDto")]
 pub struct MadeInstrumentDto(pub Arc<MadeInstrument>);
 
+/// The sounds of an instrument, as a file has them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<SoundDto>", into = "Vec<SoundDto>")]
+pub struct SoundsDto(pub SoundList);
+
 /// What is written for an [`InstrumentDto`].
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -57,7 +62,7 @@ struct MadeDto {
     name: String,
     colour: String,
     midi_key: u8,
-    sounds: Vec<SoundDto>,
+    sounds: SoundsDto,
 }
 
 /// One sound: its name, the kind of instrument, where its knobs stand and the
@@ -103,6 +108,26 @@ impl TryFrom<SoundDto> for MadeSound {
     }
 }
 
+impl From<SoundsDto> for Vec<SoundDto> {
+    fn from(SoundsDto(sounds): SoundsDto) -> Self {
+        sounds.iter().map(SoundDto::from).collect()
+    }
+}
+
+impl TryFrom<Vec<SoundDto>> for SoundsDto {
+    type Error = String;
+
+    fn try_from(dtos: Vec<SoundDto>) -> Result<Self, String> {
+        let sounds = dtos
+            .into_iter()
+            .map(MadeSound::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        SoundList::new(sounds)
+            .map(Self)
+            .map_err(|error| error.to_string())
+    }
+}
+
 impl From<InstrumentDto> for Written {
     fn from(InstrumentDto(instrument): InstrumentDto) -> Self {
         match instrument {
@@ -136,7 +161,7 @@ impl From<MadeInstrumentDto> for MadeDto {
             name: made.name.to_string(),
             colour: made.tint.id().to_owned(),
             midi_key: made.key.number(),
-            sounds: made.sounds.iter().map(SoundDto::from).collect(),
+            sounds: SoundsDto(made.sounds.clone()),
         }
     }
 }
@@ -161,12 +186,7 @@ impl TryFrom<MadeDto> for MadeInstrumentDto {
                 PercussionKey::LAST
             )
         })?;
-        let sounds = dto
-            .sounds
-            .into_iter()
-            .map(MadeSound::try_from)
-            .collect::<Result<Vec<_>, _>>()?;
-        let sounds = SoundList::new(sounds).map_err(|error| error.to_string())?;
+        let SoundsDto(sounds) = dto.sounds;
         Ok(Self(Arc::new(MadeInstrument {
             name,
             tint,

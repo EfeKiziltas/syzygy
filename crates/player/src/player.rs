@@ -538,6 +538,40 @@ mod tests {
         Ok(Arrangement::new(pattern, vec![Arc::from(vec![1.0_f32])])?)
     }
 
+    /// Sixteen tracks of dense sixteenths, each with a one second tail, a volume and
+    /// a tone setting, and every other one with a tempo of its own.
+    fn busy_arrangement() -> Result<Arrangement, Box<dyn Error>> {
+        let cell = "XxXxXxXx".parse::<Cell>()?;
+        let tracks = (0..16)
+            .map(|_| Track {
+                part: Instrument::Snare.into(),
+                cell: cell.clone(),
+                step: StepDuration::SIXTEENTH,
+            })
+            .collect();
+        let sounds = (0..16)
+            .map(|index| {
+                let tail: Vec<f32> = (0..RATE)
+                    .map(|i| {
+                        f32::from(u16::try_from((i + index * 7) % 100).unwrap_or(0)) / 100.0 - 0.5
+                    })
+                    .collect();
+                Arc::from(tail)
+            })
+            .collect();
+        let strips = (0..16_u8)
+            .map(|index| {
+                StripSettings::new(0.9, EqSettings::new(3.0, f32::from(index) - 8.0, -4.0))
+            })
+            .collect();
+        let own = (0..16)
+            .map(|index| (index % 2 == 0).then(|| Tempo::clamped(290)))
+            .collect();
+        Ok(Arrangement::new(Pattern { tracks }, sounds)?
+            .with_strips(strips)
+            .with_own_tempo_tracks(Tempo::clamped(300), own))
+    }
+
     /// Runs the callback for `frames` stereo frames and returns what it wrote.
     fn render(callback: &mut Callback, frames: usize) -> Vec<f32> {
         let mut out = vec![0.0_f32; frames * 2];
@@ -569,6 +603,66 @@ mod tests {
             returned += 1;
         }
         assert_eq!(returned, burst);
+        Ok(())
+    }
+
+    /// What `command` is called. A new one does not compile until it has a line here,
+    /// and the coverage check wants every line to run: the test below has to try it.
+    const fn name_of(command: &Command) -> &'static str {
+        match command {
+            Command::Play => "Play",
+            Command::Stop => "Stop",
+            Command::SetTempo(_) => "SetTempo",
+            Command::SetTrackStrip(..) => "SetTrackStrip",
+            Command::SetMaster(_) => "SetMaster",
+            Command::SetArrangement(_) => "SetArrangement",
+            Command::Strike(..) => "Strike",
+        }
+    }
+
+    /// The system may take a lock to give memory or to take it back, and the audio
+    /// thread would wait for it. What else makes it wait is in `clippy.toml`.
+    #[test]
+    fn the_audio_thread_allocates_and_frees_nothing() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        // More than is rendered at a time.
+        let mut out = vec![0.0_f32; (SCRATCH_FRAMES + BUFFER_FRAMES) * 2];
+        let overload = cpal::Error::new(ErrorKind::Xrun);
+        let mut run = |what: &str| {
+            let used = allocation_counter::measure(|| {
+                for _ in 0..20 {
+                    callback.process_with_latency(&mut out, Some(Duration::from_millis(5)));
+                }
+                // The audio system reports this one from the same thread.
+                callback.shared.record_error(&overload);
+            });
+            // `count_current` goes below 0 when something older is freed.
+            assert_eq!((used.count_total, used.count_current), (0, 0), "{what}");
+        };
+        player.set_arrangement(busy_arrangement()?)?;
+        run("the first arrangement");
+        let settings = StripSettings::new(0.5, EqSettings::new(6.0, 0.0, -6.0));
+        for command in [
+            Command::Play,
+            Command::Strike(0, Step::Accent),
+            Command::SetTempo(Tempo::new(280)?),
+            Command::SetTrackStrip(0, settings),
+            Command::SetMaster(settings),
+            // Tracks that keep their place while they play, and then all but one go.
+            Command::SetArrangement(busy_arrangement()?),
+            Command::SetArrangement(arrangement()?),
+            Command::Stop,
+        ] {
+            let name = name_of(&command);
+            player.send(command)?;
+            run(name);
+        }
+        // Nobody takes back what was replaced, until there is no more room for it.
+        for _ in 0..=RETIRED_CAPACITY {
+            player.send(Command::SetArrangement(arrangement()?))?;
+            run("a replaced arrangement");
+        }
+        assert_eq!(player.retired.slots(), RETIRED_CAPACITY);
         Ok(())
     }
 
@@ -1046,35 +1140,10 @@ mod tests {
     /// run it with the check on: `env -u CI cargo test -p syzygy-player
     /// a_busy_buffer_renders_well_inside_its_deadline -- --nocapture`.
     #[test]
+    #[expect(clippy::disallowed_macros, reason = "says what it measured")]
     fn a_busy_buffer_renders_well_inside_its_deadline() -> TestResult {
         let (mut callback, mut player) = wired()?;
-        // Sixteen tracks of dense sixteenths at 300 bpm, each with a one second tail.
-        let cell = "XxXxXxXx".parse::<Cell>()?;
-        let tracks = (0..16)
-            .map(|_| Track {
-                part: Instrument::Snare.into(),
-                cell: cell.clone(),
-                step: StepDuration::SIXTEENTH,
-            })
-            .collect();
-        let sounds = (0..16)
-            .map(|index| {
-                let tail: Vec<f32> = (0..RATE)
-                    .map(|i| {
-                        f32::from(u16::try_from((i + index * 7) % 100).unwrap_or(0)) / 100.0 - 0.5
-                    })
-                    .collect();
-                Arc::from(tail)
-            })
-            .collect();
-        // Every track and the master have a volume and a tone setting.
-        let strips = (0..16_u8)
-            .map(|index| {
-                StripSettings::new(0.9, EqSettings::new(3.0, f32::from(index) - 8.0, -4.0))
-            })
-            .collect();
-        let arrangement = Arrangement::new(Pattern { tracks }, sounds)?.with_strips(strips);
-        player.set_arrangement(arrangement)?;
+        player.set_arrangement(busy_arrangement()?)?;
         player.set_tempo(Tempo::new(300)?)?;
         player.set_master(StripSettings::new(0.8, EqSettings::new(6.0, -4.0, 8.0)))?;
         player.play()?;

@@ -1,10 +1,16 @@
 //! Plays a three-limb pattern for three seconds and prints the position.
 
+#![expect(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "a program for the terminal: only the player's own thread must not wait"
+)]
+
 use std::error::Error;
 use std::thread::sleep;
 use std::time::Duration;
 
-use syzygy_audio::{Arrangement, SoundSet, builtin_name, builtin_sound};
+use syzygy_audio::{Arrangement, SoundSet, Start};
 use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
 use syzygy_player::Player;
 
@@ -21,17 +27,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let rate = player.sample_rate();
     println!("sample rate: {rate} Hz");
     let parts = [
-        (Instrument::Kick, "X..."),
-        (Instrument::HiHat, "X.."),
-        (Instrument::RideBell, "X.xx."),
+        (Instrument::Kick, Start::Kick, "X..."),
+        (Instrument::HiHat, Start::HiHat, "X.."),
+        (Instrument::RideBell, Start::RideBell, "X.xx."),
     ];
     let mut tracks = Vec::new();
     let mut sounds: Vec<SoundSet> = Vec::new();
-    for (instrument, cell) in parts {
-        // Each track picks one of its instrument's built-in sounds (the second one here).
-        println!("{instrument}: {}", builtin_name(instrument, 1));
+    for (instrument, start, cell) in parts {
         tracks.push(track(instrument, cell)?);
-        sounds.push(builtin_sound(instrument, 1, rate));
+        sounds.push(start.design().sounds(rate));
     }
     let pattern = Pattern { tracks };
     player.set_arrangement(Arrangement::new(pattern, sounds)?)?;

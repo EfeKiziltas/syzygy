@@ -170,12 +170,12 @@ to reach the lower tracks and the overview.
   Step squares are drawn as wide as they last, so tracks line up in time.
 - **Instruments**: kick, snare, hi-hat, ride, ride bell and cowbell, and any
   that you make yourself. While the groove is stopped, you hear a track once
-  when you choose or change its instrument or its sound.
+  when it gets another sound or its sound is changed.
 - **Making an instrument**: choose "New instrument" beside "Add track" and pick
   what to start from: kick, snare, tom, hi-hat, ride, ride bell or cowbell. You
   get a track that plays it, with its panel open. To change the sound a track
-  has already, choose "Make my own…" in its instrument list, or "Make a copy
-  of…" for one that somebody made. "Edit instrument" on such a track opens and
+  has already, choose "Make my own…" in its instrument list, which starts with that
+  very sound, or "Make a copy of…" for one that somebody made. "Edit instrument" on such a track opens and
   closes the panel.
   - Give it a name and a colour, and move the sliders. You hear a change when
     you let go of the slider, or a moment after the last key press. "Listen"

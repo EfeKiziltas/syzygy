@@ -114,7 +114,12 @@ fn a_changed_instrument_is_heard() -> TestResult {
     let calls = output.borrow().calls.clone();
     let last = calls.iter().rev().find_map(fake::Call::arrangement);
     let arrangement = last.ok_or("no arrangement was sent")?;
-    let expected = row(&harness, 0)?.instrument.own_sound(0).sounds(44_100);
+    let expected = row(&harness, 0)?
+        .instrument
+        .sounds()
+        .get(0)
+        .design
+        .sounds(44_100);
     assert_eq!(arrangement.sound(0), Some(&expected));
     Ok(())
 }
@@ -652,7 +657,7 @@ fn sound_names(
     harness: &Harness<'static, DrumApp>,
     index: usize,
 ) -> Result<Vec<String>, Box<dyn Error>> {
-    let names = row(harness, index)?.instrument.sound_names();
+    let names = row(harness, index)?.instrument.sounds().names();
     Ok(names.into_iter().map(str::to_owned).collect())
 }
 
@@ -725,7 +730,7 @@ fn a_loaded_wav_file_is_a_named_sound_and_is_stood_in_for_when_it_is_gone() -> T
     let (mut app, _, _) = with_sound_for(model);
     app.set_custom_sound(0, path.clone());
     let row = app.model.rows.first().ok_or("no track")?;
-    assert_eq!(row.instrument.sound_names(), ["Dry", "clap"]);
+    assert_eq!(row.instrument.sounds().names(), ["Dry", "clap"]);
     assert_eq!(row.sound, SoundChoice::Builtin(1));
     let (heard, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), 44_100);
     assert_eq!(problems, Vec::new());
@@ -736,7 +741,7 @@ fn a_loaded_wav_file_is_a_named_sound_and_is_stood_in_for_when_it_is_gone() -> T
     // The same file again is the same sound.
     app.set_custom_sound(0, path.clone());
     let row = app.model.rows.first().ok_or("no track")?;
-    assert_eq!(row.instrument.sound_names(), ["Dry", "clap"]);
+    assert_eq!(row.instrument.sounds().names(), ["Dry", "clap"]);
 
     // A kit track keeps it as a file of its own.
     app.set_custom_sound(1, path.clone());
@@ -843,7 +848,7 @@ fn the_new_instrument_list_adds_a_track_and_opens_its_panel() -> TestResult {
     click(&mut harness, "Snare");
     let added = row(&harness, 4)?;
     assert_eq!(added.instrument.name(), "My Snare");
-    assert_eq!(added.instrument.sound_names(), ["Main"]);
+    assert_eq!(added.instrument.sounds().names(), ["Main"]);
     assert!(harness.query_by_label("Track 5 instrument name").is_some());
     click(&mut harness, "Undo");
     assert_eq!(harness.state().model, four_tracks());

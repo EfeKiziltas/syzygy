@@ -165,19 +165,19 @@ mod tests {
     use hound::WavReader;
     use std::error::Error;
     use std::sync::Arc;
-    use syzygy_audio::{EqSettings, Sequencer, Sound, SoundSet, builtin_sound, limit};
+    use syzygy_audio::{Design, Drum, EqSettings, Sequencer, Sound, SoundSet, limit};
     use syzygy_engine::{Instrument, Pattern, StepDuration, Track};
 
     type TestResult = Result<(), Box<dyn Error>>;
 
     const RATE: u32 = 44_100;
 
-    /// One kick track playing the built-in kick.
+    /// One kick track that sounds like a kick.
     fn kick(text: &str) -> Result<Arrangement, Box<dyn Error>> {
-        with_sound(text, builtin_sound(Instrument::Kick, 0, RATE))
+        with_sound(text, Design::Drum(Drum::KICK).sounds(RATE))
     }
 
-    /// One kick track that plays `sound` instead of the built-in kick.
+    /// One kick track that plays `sound`.
     fn with_sound(text: &str, sound: impl Into<SoundSet>) -> Result<Arrangement, Box<dyn Error>> {
         let pattern = Pattern {
             tracks: vec![Track {

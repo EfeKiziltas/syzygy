@@ -1,0 +1,374 @@
+//! The sounds of the kit, which are made in the sound lab like those of any other
+//! instrument.
+//!
+//! They are in `assets/kit.json` in the source code, by the id of their instrument.
+//! What else there is to say of an instrument of the kit (its name, its MIDI key and
+//! its colour) is in the code, as saved patterns and the starter groove go by it.
+
+use std::path::Path;
+use std::sync::LazyLock;
+
+use serde::{Deserialize, Serialize};
+use syzygy_audio::{Flaw, Start};
+use syzygy_engine::Instrument;
+use thiserror::Error;
+
+use super::file::SoundsDto;
+use super::{MadeSound, Name, SoundList};
+use crate::files::{ReadError, read_limited, write_atomically};
+
+/// The biggest file that is read, in bytes. A sound takes about 300.
+const MAX_BYTES: u64 = 1024 * 1024;
+/// The kit that this app is built with.
+const SHIPPED: &str = include_str!("../../assets/kit.json");
+/// Where it is in the source code, for the sound lab, which writes it.
+pub const KIT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/kit.json");
+
+/// The sounds of each instrument of the kit.
+///
+/// A saved pattern has a sound by its place in the list. So a new one goes at the
+/// end, and none is ever taken out: [`Kit::keep`] sees to that.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kit {
+    kick: SoundsDto,
+    snare: SoundsDto,
+    hi_hat: SoundsDto,
+    ride: SoundsDto,
+    ride_bell: SoundsDto,
+    cowbell: SoundsDto,
+}
+
+/// Why a kit cannot be read or written.
+#[derive(Debug, Error)]
+pub enum KitError {
+    /// The file could not be read.
+    #[error("could not read the kit: {0}")]
+    Read(#[from] ReadError),
+    /// The file could not be written.
+    #[error("could not write the kit: {0}")]
+    Write(#[from] std::io::Error),
+    /// The file is not a kit.
+    #[error("not a kit: {0}")]
+    Json(#[from] serde_json::Error),
+    /// Every user would get a sound that is not good enough.
+    #[error("not saved: {0} {1}")]
+    Flawed(Name, Flaw),
+    /// The file has other sounds of this instrument than were shown here.
+    #[error(
+        "not saved: the {0} was changed elsewhere: compare the two, and save again if this one is to stay"
+    )]
+    Changed(Instrument),
+    /// Saved patterns would play another sound, or none.
+    #[error(
+        "not saved: {0} is not in its place any more, and saved patterns go by that. A new sound goes at the end"
+    )]
+    Moved(String),
+}
+
+impl Default for SoundsDto {
+    /// One plain sound, as a list is never empty.
+    fn default() -> Self {
+        Self(SoundList::from(MadeSound {
+            name: Name::free("Main", |_| false),
+            design: Start::Tom.design(),
+            file: None,
+        }))
+    }
+}
+
+impl Kit {
+    /// The kit that this app is built with.
+    #[must_use]
+    pub fn shipped() -> &'static Self {
+        // A test sees to it that it can be read.
+        static KIT: LazyLock<Kit> =
+            LazyLock::new(|| Kit::from_json(SHIPPED.as_bytes()).unwrap_or_default());
+        &KIT
+    }
+
+    /// The kit in `file`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`KitError`] if the file cannot be read or is not a kit.
+    pub fn open(file: &Path) -> Result<Self, KitError> {
+        Self::from_json(&read_limited(file, MAX_BYTES)?)
+    }
+
+    fn from_json(text: &[u8]) -> Result<Self, KitError> {
+        Ok(serde_json::from_slice(text)?)
+    }
+
+    fn to_json(&self) -> Result<String, KitError> {
+        let mut text = serde_json::to_string_pretty(self)?;
+        text.push('\n');
+        Ok(text)
+    }
+
+    /// The sounds of `instrument`.
+    #[must_use]
+    pub const fn sounds(&self, instrument: Instrument) -> &SoundList {
+        let SoundsDto(sounds) = match instrument {
+            Instrument::Kick => &self.kick,
+            Instrument::Snare => &self.snare,
+            Instrument::HiHat => &self.hi_hat,
+            Instrument::Ride => &self.ride,
+            Instrument::RideBell => &self.ride_bell,
+            Instrument::Cowbell => &self.cowbell,
+        };
+        sounds
+    }
+
+    const fn sounds_mut(&mut self, instrument: Instrument) -> &mut SoundList {
+        let SoundsDto(sounds) = match instrument {
+            Instrument::Kick => &mut self.kick,
+            Instrument::Snare => &mut self.snare,
+            Instrument::HiHat => &mut self.hi_hat,
+            Instrument::Ride => &mut self.ride,
+            Instrument::RideBell => &mut self.ride_bell,
+            Instrument::Cowbell => &mut self.cowbell,
+        };
+        sounds
+    }
+
+    /// Makes `sounds` those of `instrument`, in `file` first. The other instruments
+    /// become what they are in there by now.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`KitError`] if a sound has a [`Flaw`], if one that is in the file is
+    /// not in its place any more, or if the file cannot be read or written. It stays
+    /// as it was then. So does the file if another window changed the same instrument
+    /// there; this kit then becomes what the file has, to decide by.
+    pub fn keep(
+        &mut self,
+        file: &Path,
+        instrument: Instrument,
+        sounds: &SoundList,
+    ) -> Result<(), KitError> {
+        if let Some((name, flaw)) = sounds.flaw() {
+            return Err(KitError::Flawed(name.clone(), flaw));
+        }
+        let mut kit = Self::open(file)?;
+        let there = kit.sounds(instrument);
+        if there != sounds && there != self.sounds(instrument) {
+            *self = kit;
+            return Err(KitError::Changed(instrument));
+        }
+        let names = sounds.names();
+        let known = kit.sounds(instrument).names().into_iter().enumerate();
+        for (place, name) in known {
+            if names.get(place) != Some(&name) {
+                return Err(KitError::Moved(name.to_owned()));
+            }
+        }
+        kit.sounds_mut(instrument).clone_from(sounds);
+        write_atomically(file, kit.to_json()?.as_bytes())?;
+        *self = kit;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use syzygy_audio::{Design, Drum};
+    use syzygy_engine::Step;
+
+    use super::*;
+
+    #[test]
+    fn the_kit_that_comes_with_the_app_can_be_read_and_is_good() -> Result<(), Box<dyn Error>> {
+        let kit = Kit::from_json(SHIPPED.as_bytes())?;
+        assert_eq!(*Kit::shipped(), kit);
+        assert_eq!(Kit::open(Path::new(KIT_FILE))?, kit);
+        for instrument in Instrument::ALL {
+            let sounds = kit.sounds(instrument);
+            assert_eq!(sounds.flaw(), None, "{instrument}");
+            // A file of this machine would be nowhere on the next.
+            assert!(sounds.iter().all(|sound| sound.file.is_none()));
+            // Two that sound the same would be one too many.
+            let heard: Vec<_> = sounds.iter().map(|sound| sound.design).collect();
+            for (place, design) in heard.iter().enumerate() {
+                assert!(!heard.iter().skip(place + 1).any(|other| other == design));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_file_has_each_instrument_by_the_id_that_patterns_use() -> Result<(), Box<dyn Error>> {
+        let file: serde_json::Value = serde_json::from_str(SHIPPED)?;
+        for instrument in Instrument::ALL {
+            let first = file.get(instrument.id()).and_then(|sounds| sounds.get(0));
+            let name = first.and_then(|sound| sound.get("name"));
+            let sound = Kit::shipped().sounds(instrument).get(0);
+            assert_eq!(name, Some(&sound.name.as_str().into()), "{instrument}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn what_a_sound_is_called_is_how_it_sounds() {
+        let accents = |instrument| {
+            [0, 1, 2].map(|place| {
+                let design = Kit::shipped().sounds(instrument).get(place).design;
+                design.sounds(48_000).of(Step::Accent).clone()
+            })
+        };
+        let [closed, half_open, open] = accents(Instrument::HiHat).map(|sound| sound.len());
+        assert!(closed * 2 < half_open && half_open * 2 < open);
+        assert!(open > closed * 4, "{open} and {closed}");
+        // The more often a sound goes through zero, the higher it is.
+        let high = |instrument| {
+            accents(instrument).map(|sound| {
+                let pairs = sound.iter().zip(sound.iter().skip(1));
+                let turns = pairs.filter(|(a, b)| (**a < 0.0) != (**b < 0.0));
+                turns.count() * 48_000 / sound.len()
+            })
+        };
+        let [clear, low, ping] = high(Instrument::RideBell);
+        assert!(low < clear && clear < ping, "{low} {clear} {ping}");
+        let [deep, punchy, tight] = high(Instrument::Kick);
+        assert!(deep < punchy && deep < tight, "{deep} {punchy} {tight}");
+        let [medium, low, high] = high(Instrument::Cowbell);
+        assert!(low < medium && medium < high, "{low} {medium} {high}");
+    }
+
+    #[test]
+    fn there_is_a_sound_for_each_instrument_even_without_a_file() {
+        let kit = Kit::default();
+        for instrument in Instrument::ALL {
+            assert_eq!(kit.sounds(instrument).flaw(), None, "{instrument}");
+        }
+    }
+
+    /// A copy of the kit in a folder of its own.
+    fn copy() -> Result<(tempfile::TempDir, std::path::PathBuf), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("kit.json");
+        std::fs::write(&file, SHIPPED)?;
+        Ok((folder, file))
+    }
+
+    #[test]
+    fn each_instrument_is_saved_in_its_own_place() -> Result<(), Box<dyn Error>> {
+        for instrument in Instrument::ALL {
+            let (_folder, file) = copy()?;
+            let mut kit = Kit::open(&file)?;
+            let mut sounds = kit.sounds(instrument).clone();
+            let added = sounds.add_like(0).ok_or("no room")?;
+            sounds.get_mut(added).design = Design::Drum(Drum::TOM);
+            kit.keep(&file, instrument, &sounds)?;
+            assert_eq!(Kit::open(&file)?, kit);
+            assert!(std::fs::read_to_string(&file)?.ends_with("}\n"));
+            for other in Instrument::ALL {
+                let expected = if other == instrument {
+                    &sounds
+                } else {
+                    Kit::shipped().sounds(other)
+                };
+                assert_eq!(kit.sounds(other), expected, "{other} after {instrument}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn what_was_saved_elsewhere_meanwhile_stays() -> Result<(), Box<dyn Error>> {
+        let (_folder, file) = copy()?;
+        let [mut one, mut other] = [Kit::open(&file)?, Kit::open(&file)?];
+        let tom = SoundList::from(MadeSound {
+            name: Name::new("Tom")?,
+            design: Design::Drum(Drum::TOM),
+            file: None,
+        });
+        let mut kicks = one.sounds(Instrument::Kick).clone();
+        kicks.get_mut(0).design = tom.get(0).design;
+        one.keep(&file, Instrument::Kick, &kicks)?;
+        let mut snares = other.sounds(Instrument::Snare).clone();
+        snares.get_mut(0).design = tom.get(0).design;
+        other.keep(&file, Instrument::Snare, &snares)?;
+        assert_eq!(other.sounds(Instrument::Kick), &kicks);
+        assert_eq!(Kit::open(&file)?, other);
+        Ok(())
+    }
+
+    #[test]
+    fn two_windows_do_not_undo_what_the_other_saved_to_an_instrument() -> Result<(), Box<dyn Error>>
+    {
+        let (_folder, file) = copy()?;
+        let [mut one, mut other] = [Kit::open(&file)?, Kit::open(&file)?];
+        let changed = |place| {
+            let mut snares = Kit::shipped().sounds(Instrument::Snare).clone();
+            snares.get_mut(place).design = Design::Drum(Drum::TOM);
+            snares
+        };
+        one.keep(&file, Instrument::Snare, &changed(0))?;
+        let refused = other.keep(&file, Instrument::Snare, &changed(1));
+        assert!(matches!(refused, Err(KitError::Changed(Instrument::Snare))));
+        assert_eq!(Kit::open(&file)?, one);
+        // It shows what is there now, and who saves again means it.
+        assert_eq!(other, one);
+        other.keep(&file, Instrument::Snare, &changed(1))?;
+        assert_eq!(Kit::open(&file)?.sounds(Instrument::Snare), &changed(1));
+        // What is there already does no harm.
+        one.keep(&file, Instrument::Snare, &changed(1))?;
+        assert_eq!(one, other);
+        Ok(())
+    }
+
+    #[test]
+    fn what_would_harm_the_kit_is_refused() -> Result<(), Box<dyn Error>> {
+        let (_folder, file) = copy()?;
+        let mut kit = Kit::open(&file)?;
+        let said = |done: Result<(), KitError>| {
+            done.err()
+                .map_or_else(String::new, |error| error.to_string())
+        };
+        for (gone, name) in [(1, "Punchy"), (2, "Tight")] {
+            let mut sounds = kit.sounds(Instrument::Kick).clone();
+            sounds.remove(gone);
+            let expected = format!(
+                "not saved: {name} is not in its place any more, and saved patterns go by that. \
+                 A new sound goes at the end"
+            );
+            let kept = kit.keep(&file, Instrument::Kick, &sounds);
+            assert_eq!(said(kept), expected);
+            // As many as before are not the same ones.
+            sounds.add_like(0);
+            let kept = kit.keep(&file, Instrument::Kick, &sounds);
+            assert_eq!(said(kept), expected);
+        }
+        let mut sounds = kit.sounds(Instrument::Kick).clone();
+        sounds.get_mut(1).design = Design::Drum(Drum {
+            level: 0.1,
+            ..Drum::KICK
+        });
+        assert_eq!(
+            said(kit.keep(&file, Instrument::Kick, &sounds)),
+            "not saved: Punchy is too quiet next to the kit: turn up its level"
+        );
+        assert_eq!(kit, *Kit::shipped());
+        assert_eq!(std::fs::read_to_string(&file)?, SHIPPED);
+
+        // Nothing is written over a file that is no kit.
+        std::fs::write(&file, "{}")?;
+        let sounds = kit.sounds(Instrument::Kick).clone();
+        let problem = said(kit.keep(&file, Instrument::Kick, &sounds));
+        assert!(problem.starts_with("not a kit: missing field"), "{problem}");
+        assert_eq!(std::fs::read_to_string(&file)?, "{}");
+        // Nor over one with more in it than this app knows, which would be lost.
+        let newer = SHIPPED.replacen('{', r#"{ "gong": [],"#, 1);
+        std::fs::write(&file, &newer)?;
+        let problem = said(kit.keep(&file, Instrument::Kick, &sounds));
+        assert!(problem.contains("unknown field `gong`"), "{problem}");
+        assert_eq!(std::fs::read_to_string(&file)?, newer);
+        std::fs::remove_file(&file)?;
+        let problem = said(kit.keep(&file, Instrument::Kick, &sounds));
+        assert!(problem.starts_with("could not read the kit: "), "{problem}");
+        Ok(())
+    }
+}

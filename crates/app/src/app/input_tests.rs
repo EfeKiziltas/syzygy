@@ -199,7 +199,10 @@ fn a_knob_moved_by_a_key_and_the_click_that_follows_both_count() -> TestResult {
     harness.get_by_label("Track 1 add a sound").click();
     steps(&mut harness, 60);
     assert_ne!(design(&harness.state().model)?, before);
-    assert_eq!(row(&harness, 0)?.instrument.sound_names(), ["Dry", "Dry 2"]);
+    assert_eq!(
+        row(&harness, 0)?.instrument.sounds().names(),
+        ["Dry", "Dry 2"]
+    );
     assert_eq!(row(&harness, 0)?.sound_label(), "Dry 2");
     harness.get_by_label("Track 1 sound Dry").click();
     steps(&mut harness, 60);
@@ -571,7 +574,7 @@ fn a_knob_on_one_track_and_a_click_on_another_of_the_same_instrument_both_count(
                 steps(&mut harness, 60);
                 let case = format!("{knob}, {button}, by mouse: {by_mouse}");
                 assert!(stick_of(&harness, turned)? > before, "{case}");
-                let names = row(&harness, 0)?.instrument.sound_names();
+                let names = row(&harness, 0)?.instrument.sounds().names();
                 match button {
                     "add a sound" => assert_eq!(names.len(), 5, "{case}"),
                     "remove the sound" => {
@@ -701,10 +704,13 @@ fn an_undo_in_a_name_field_does_not_bring_back_the_name_of_something_else() -> T
     click(&mut harness, "Track 1 add a sound");
     click(&mut harness, "Track 1 sound Dry");
     rename(&mut harness, "Track 1 sound name", "Wet");
-    assert_eq!(row(&harness, 0)?.instrument.sound_names(), ["Wet", "Dry 2"]);
+    assert_eq!(
+        row(&harness, 0)?.instrument.sounds().names(),
+        ["Wet", "Dry 2"]
+    );
     click(&mut harness, "Track 1 remove the sound");
     undo_in(&mut harness, "Track 1 sound name");
-    assert_eq!(row(&harness, 0)?.instrument.sound_names(), ["Dry 2"]);
+    assert_eq!(row(&harness, 0)?.instrument.sounds().names(), ["Dry 2"]);
 
     rename(&mut harness, "Track 1 instrument name", "Egg");
     click(&mut harness, "Track 1 instrument");
@@ -752,7 +758,7 @@ fn the_press_that_ends_a_wrong_text_reaches_what_was_pressed() -> TestResult {
     }
     assert!(harness.query_by_label("a name is needed").is_some());
     click_at(&mut harness, "Track 1 add a sound");
-    assert_eq!(row(&harness, 0)?.instrument.sound_names().len(), 2);
+    assert_eq!(row(&harness, 0)?.instrument.sounds().names().len(), 2);
 
     // The steps are below the notation and what is wrong with it.
     harness.get_by_label("Track 1 notation").focus();

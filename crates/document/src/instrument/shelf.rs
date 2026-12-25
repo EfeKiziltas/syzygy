@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use syzygy_audio::Flaw;
 use thiserror::Error;
 
 use super::file::MadeInstrumentDto;
@@ -79,6 +80,9 @@ pub enum ShelfError {
     /// The list would be too big to be read again.
     #[error("there is no room for {0} in {list}: remove another one first", list = .1.name())]
     Full(Name, List),
+    /// Every user would get a sound that is not good enough.
+    #[error("not saved: {0} {1}")]
+    Flawed(Name, Flaw),
     /// There is no place to keep one.
     #[error("there is no folder to keep instruments in")]
     NoPlace,
@@ -228,9 +232,15 @@ impl Shelf {
     /// # Errors
     ///
     /// Returns a [`ShelfError`] if the list cannot be written or would be too
-    /// big, or if another window put a different one of that name there. It
+    /// big, or if another window put a different one of that name there. The list
+    /// that comes with the app takes no instrument with a [`Flaw`] either. It
     /// stays as it was then.
     pub fn keep(&mut self, made: Arc<MadeInstrument>) -> Result<(), ShelfError> {
+        if self.list == List::App
+            && let Some((sound, flaw)) = made.sounds.flaw()
+        {
+            return Err(ShelfError::Flawed(sound.clone(), flaw));
+        }
         self.change(&Arc::clone(&made), |own| put(own, made))
     }
 
@@ -288,9 +298,10 @@ fn read_list(path: &Path) -> Result<Vec<Arc<MadeInstrument>>, ShelfError> {
 mod tests {
     use super::*;
     use crate::fixtures::shaker;
-    use crate::instrument::{Name, Tint};
+    use crate::instrument::{MadeSound, Name, SoundList, Tint};
     use std::collections::HashSet;
     use std::error::Error;
+    use syzygy_audio::{Cymbal, Design};
 
     fn named(name: &str) -> Result<Arc<MadeInstrument>, Box<dyn Error>> {
         Ok(Arc::new(MadeInstrument {
@@ -308,8 +319,10 @@ mod tests {
         let all: Vec<_> = shipped.iter().chain([&one]).collect();
         let names: HashSet<_> = all.iter().map(|made| made.name.as_str()).collect();
         assert_eq!(names.len(), all.len());
+        for made in &all {
+            assert_eq!(made.sounds.flaw(), None, "{}", made.name);
+        }
         for sound in all.iter().flat_map(|made| made.sounds.iter()) {
-            assert!(sound.design.sounds(8_000).frames() > 0, "{}", sound.name);
             // A file of this machine would be nowhere on the next.
             assert_eq!(sound.file, None, "{}", sound.name);
         }
@@ -317,6 +330,38 @@ mod tests {
         assert_eq!(list_to_json(&shipped)?, SHIPPED);
         assert_eq!(std::fs::read_to_string(SHIPPED_FILE)?, SHIPPED);
         assert_eq!(Shelf::open(None).0.shipped(), shipped);
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_list_of_the_app_refuses_a_sound_that_is_not_good_enough()
+    -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        // The first of its two sounds is good.
+        let good = shaker()?.sounds.get(0).clone();
+        let quiet = MadeSound {
+            name: Name::new("Hushed")?,
+            design: Design::Cymbal(Cymbal {
+                level: 0.1,
+                ..Cymbal::RIDE
+            }),
+            file: None,
+        };
+        let made = Arc::new(MadeInstrument {
+            sounds: SoundList::new(vec![good, quiet])?,
+            ..shaker()?
+        });
+
+        let (mut app, _) = Shelf::open_app(file.clone());
+        let refused = app.keep(Arc::clone(&made)).err().ok_or("it was kept")?;
+        assert_eq!(
+            refused.to_string(),
+            "not saved: Hushed is too quiet next to the kit: turn up its level"
+        );
+        assert!(app.own().is_empty() && !file.exists());
+        // What somebody makes for themself may be as quiet as they like.
+        Shelf::open(Some(file)).0.keep(made)?;
         Ok(())
     }
 

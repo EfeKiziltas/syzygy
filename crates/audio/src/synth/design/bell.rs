@@ -1,6 +1,6 @@
 use super::{Factory, Knob};
 use crate::sound::SoundSet;
-use crate::synth::bank::{PLAIN, Recipe, burst, mode};
+use crate::synth::recipe::{Recipe, STILL, burst, mode};
 use crate::synth::strike::strike;
 
 /// How much higher than the lowest tone the others are: for the round cup of
@@ -111,10 +111,11 @@ impl Factory for Bell {
                 seconds,
                 level: self.level,
                 modes: &modes,
+                glide: STILL,
+                shimmer: &[],
                 bursts: &[burst(self.stick, (2_000.0 * up, 9_000.0 * up), 0.01, 0.9)],
                 edge_hz: 1_500.0 * (3.0 * bright).exp2(),
                 drive: 1.0,
-                ..PLAIN
             },
             sample_rate,
         )
@@ -148,6 +149,22 @@ mod tests {
         assert!(brightness(&with(|b| b.brightness = 1.0)) > brightness(&plain));
         let energy_of = |sounds: &SoundSet| energy(sounds.of(Step::Accent));
         assert!(energy_of(&with(|b| b.level = 0.4)) < energy_of(&plain));
+    }
+
+    #[test]
+    fn a_bell_keeps_its_pitch() {
+        let pure = Design::Bell(Bell {
+            pitch_hz: 1_000.0,
+            seconds: 0.5,
+            overtones: 0.0,
+            stick: 0.0,
+            ..Bell::RIDE_BELL
+        });
+        let sounds = pure.sounds(48_000);
+        // Half a turn is 24 samples, and it is no shorter right after the hit.
+        let below = |sample: &f32| *sample < 0.0;
+        let half = sounds.of(Step::Accent).iter().position(below);
+        assert!(half.is_some_and(|half| half.abs_diff(24) <= 1), "{half:?}");
     }
 
     #[test]

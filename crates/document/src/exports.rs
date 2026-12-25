@@ -17,7 +17,7 @@ use syzygy_export::{
 };
 use thiserror::Error;
 
-use crate::arrangement::{Problem, Snapshot, Which, arrange};
+use crate::arrangement::{Problem, Snapshot, Tracks, Which, arrange};
 use crate::colours::{MEETING, Paint, TEXT};
 use crate::model::{Model, OverviewState, mixed_number, overview_sheet, unit};
 use crate::sound_library::SoundLibrary;
@@ -133,11 +133,20 @@ impl WavFile {
         if let Some(problem) = problems.into_iter().next() {
             return Err(Refusal::Sound(problem));
         }
+        // By its name, so that a new part of it cannot be missing from the file. The
+        // sounds of the tracks and their strips are in the arrangement.
+        let Snapshot {
+            tracks: Tracks { layout, voices: _ },
+            heard: _,
+            bpm,
+            master,
+            strips: _,
+        } = wanted;
         Ok(Self {
             arrangement,
-            tempo: model.bpm,
-            span: export_span(&model.pattern()),
-            master: model.master.to_settings(),
+            tempo: bpm,
+            span: export_span(&layout.pattern),
+            master: master.to_settings(),
         })
     }
 

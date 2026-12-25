@@ -23,6 +23,7 @@ tag-message = "Syzygy {{version}}"
 pre-release-commit-message = "chore: release {{version}}"
 
 [workspace.dependencies]
+allocation-counter = "0.8.1"
 thiserror = "2"
 num-rational = { version = "0.4", default-features = false, features = ["std"] }
 num-traits = "0.2"
@@ -57,6 +58,10 @@ pedantic = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 expect_used = "warn"
 indexing_slicing = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
 
 # Release builds trade compile time for a smaller, faster program: whole-program
 # optimisation across crates, one code-generation unit, and no symbols.

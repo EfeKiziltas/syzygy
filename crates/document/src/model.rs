@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
-use syzygy_audio::{MAX_TRACKS, Start, StripSettings, design_like};
+use syzygy_audio::{MAX_TRACKS, Start, StripSettings};
 use syzygy_engine::{Cell, Instrument, Pattern, PercussionKey, Step, Tempo};
 
 use crate::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint, TrackInstrument};
@@ -253,8 +253,8 @@ impl Model {
         }
     }
 
-    /// Gives a track an instrument of its own to change, which starts out as
-    /// near as it can to the one it played.
+    /// Gives a track an instrument of its own to change, which starts out with the
+    /// sound that it played.
     ///
     /// It has a name that no instrument of the pattern has and that `taken` says
     /// no to, and a colour that is not used yet, while there is one.
@@ -268,10 +268,11 @@ impl Model {
         };
         let (key, sounds, chosen) = match &current.instrument {
             TrackInstrument::Kit(kit) => {
+                let sounds = current.instrument.sounds();
                 let sound = match &current.sound {
-                    SoundChoice::Builtin(variant) => MadeSound::like(*kit, *variant),
+                    SoundChoice::Builtin(variant) => sounds.get(*variant).clone(),
                     SoundChoice::Custom(path) => {
-                        MadeSound::of_file(path.clone(), design_like(*kit, 0), |_| false)
+                        MadeSound::of_file(path.clone(), sounds.get(0).design, |_| false)
                     }
                 };
                 (kit.key(), SoundList::from(sound), SoundChoice::default())

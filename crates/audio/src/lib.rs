@@ -5,10 +5,9 @@
 //! to a file. What renders them, from the [`Mixer`] down, runs in the audio
 //! callback and must stay real-time safe: no allocation, no locks and no I/O.
 //!
-//! - [`builtin_sound`] gives a built-in sound, which is a [`SoundSet`]: one
-//!   [`Sound`] for each strength of stroke. [`builtin_names`] lists them.
-//! - A [`Design`] makes a new instrument from a few knobs: a [`Drum`], a
-//!   [`Bell`] or a [`Cymbal`]. A [`Start`] is one of them that is known well.
+//! - A [`Design`] makes the sound of an instrument from a few knobs: a [`Drum`], a
+//!   [`Bell`] or a [`Cymbal`]. It is a [`SoundSet`]: one [`Sound`] for each strength
+//!   of stroke. A [`Start`] is one of them that is known well.
 //! - [`decode_wav`] turns a WAV file into a user's own [`Sound`], which all
 //!   strengths then share.
 //! - An [`Arrangement`] is a pattern plus one [`SoundSet`] per track.
@@ -41,7 +40,4 @@ pub use mixer::Mixer;
 pub use sequencer::{MAX_TRACKS, Sequencer};
 pub use sound::{Sound, SoundSet};
 pub use strip::{ChannelStrip, StripSettings};
-pub use synth::{
-    Bell, Cymbal, Design, DesignError, Drum, Knob, Start, Unit, builtin_name, builtin_names,
-    builtin_sound, design_like, last_builtin,
-};
+pub use synth::{Bell, Cymbal, Design, DesignError, Drum, Flaw, Knob, Start, Unit};

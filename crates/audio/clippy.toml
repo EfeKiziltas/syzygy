@@ -1,0 +1,43 @@
+# The audio thread runs the code of this crate, of `syzygy-player` and of
+# `syzygy-engine`, and it may wait for nobody. This list is for all three: the other
+# two have a link to it. That the thread allocates and frees nothing is a test in the
+# player.
+#
+# It has what somebody is likely to write, not all that waits.
+
+disallowed-methods = [
+    { path = "std::sync::Mutex::lock", reason = "the audio thread never waits" },
+    { path = "std::sync::RwLock::read", reason = "the audio thread never waits" },
+    { path = "std::sync::RwLock::write", reason = "the audio thread never waits" },
+    { path = "std::sync::Condvar::wait", reason = "the audio thread never waits" },
+    { path = "std::sync::Barrier::wait", reason = "the audio thread never waits" },
+    { path = "std::sync::mpsc::Receiver::recv", reason = "the audio thread never waits" },
+    { path = "std::sync::mpsc::Receiver::recv_timeout", reason = "the audio thread never waits" },
+    { path = "std::sync::mpsc::SyncSender::send", reason = "the audio thread never waits" },
+    { path = "std::thread::sleep", reason = "the audio thread never waits" },
+    { path = "std::thread::JoinHandle::join", reason = "the audio thread never waits" },
+    { path = "std::fs::File::open", reason = "the audio thread never touches a file" },
+    { path = "std::fs::File::create", reason = "the audio thread never touches a file" },
+    { path = "std::fs::OpenOptions::open", reason = "the audio thread never touches a file" },
+    { path = "std::fs::read", reason = "the audio thread never touches a file" },
+    { path = "std::fs::read_to_string", reason = "the audio thread never touches a file" },
+    { path = "std::fs::write", reason = "the audio thread never touches a file" },
+    { path = "std::io::stdout", reason = "the audio thread never logs" },
+    { path = "std::io::stderr", reason = "the audio thread never logs" },
+    # It is not found from inside `syzygy-audio`, nor from `syzygy-engine`, which does
+    # not know it. That is allowed here, so nobody says when it is renamed.
+    { path = "syzygy_audio::Design::sounds", reason = "it makes a sound: have it made before, elsewhere", allow-invalid = true },
+]
+
+disallowed-types = [
+    { path = "std::sync::LazyLock", reason = "the audio thread never waits, and it would while another makes the value" },
+    { path = "std::sync::OnceLock", reason = "the audio thread never waits, and it would while another makes the value" },
+]
+
+disallowed-macros = [
+    { path = "std::print", reason = "the audio thread never logs" },
+    { path = "std::println", reason = "the audio thread never logs" },
+    { path = "std::eprint", reason = "the audio thread never logs" },
+    { path = "std::eprintln", reason = "the audio thread never logs" },
+    { path = "std::dbg", reason = "the audio thread never logs" },
+]

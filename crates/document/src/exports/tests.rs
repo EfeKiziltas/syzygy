@@ -92,6 +92,27 @@ fn a_wav_file_lasts_as_long_as_the_pattern_at_its_tempo_and_rings_out() -> TestR
 }
 
 #[test]
+fn a_wav_file_is_as_loud_as_the_master_is_set() -> TestResult {
+    let mut model = four_tracks();
+    let mut loudest = |volume| -> Result<i32, Box<dyn Error>> {
+        model.master.volume = volume;
+        let mut bytes = Cursor::new(Vec::new());
+        WavFile::of(&model, &mut SoundLibrary::new())?.write(&mut bytes)?;
+        bytes.set_position(0);
+        let samples = hound::WavReader::new(bytes)?.into_samples::<i32>();
+        let samples: Vec<i32> = samples.collect::<Result<_, _>>()?;
+        Ok(samples.iter().map(|sample| sample.abs()).max().unwrap_or(0))
+    };
+    let (full, turned_down) = (loudest(100)?, loudest(50)?);
+    assert!(
+        0 < turned_down && turned_down < full,
+        "{turned_down} {full}"
+    );
+    assert_eq!(loudest(0)?, 0);
+    Ok(())
+}
+
+#[test]
 fn a_wav_file_is_not_made_with_another_sound_than_the_one_chosen() -> TestResult {
     let folder = tempfile::tempdir()?;
     let gone = folder.path().join("gone.wav");

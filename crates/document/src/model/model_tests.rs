@@ -6,7 +6,7 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use syzygy_audio::{MAX_TRACKS, Start, design_like, last_builtin};
+use syzygy_audio::{MAX_TRACKS, Start};
 use syzygy_engine::{Beats, Cell, Instrument, Overview, Step, StepDuration, Tempo};
 
 use super::test_support::{heard, ride_and_hat, tempo};
@@ -16,7 +16,8 @@ use super::{
     seconds_until_visible_change,
 };
 use crate::fixtures::{four_tracks, row, row_mut, shaker, sixteenths};
-use crate::instrument::{MadeInstrument, Name, OwnSound, SoundList, Tint, Voice};
+use crate::instrument::kit::Kit;
+use crate::instrument::{MadeInstrument, Name, SoundList, Tint, Voice};
 
 fn notations(model: &Model) -> Vec<String> {
     model.rows.iter().map(|row| row.notation.clone()).collect()
@@ -105,7 +106,7 @@ fn set_sound_changes_one_row() -> Result<(), Box<dyn Error>> {
     model.set_sound(2, SoundChoice::Builtin(99));
     assert_eq!(
         row(&model, 2)?.sound,
-        SoundChoice::Builtin(last_builtin(Instrument::Snare))
+        SoundChoice::Builtin(Kit::shipped().sounds(Instrument::Snare).last())
     );
     let before = model.clone();
     model.set_sound(99, SoundChoice::Builtin(1));
@@ -152,7 +153,7 @@ fn an_instrument_with_fewer_sounds_gets_its_last_one() -> Result<(), Box<dyn Err
     // As if the kick had a hundred sounds.
     row.sound = SoundChoice::Builtin(99);
     row.set_instrument(Instrument::Cowbell);
-    let last = last_builtin(Instrument::Cowbell);
+    let last = Kit::shipped().sounds(Instrument::Cowbell).last();
     assert_eq!(row.sound, SoundChoice::Builtin(last));
     Ok(())
 }
@@ -872,7 +873,7 @@ proptest::proptest! {
                     prop_assert!(row.notation.chars().count() <= MAX_CELL_LEN);
                 }
                                     if let SoundChoice::Builtin(variant) = row.sound {
-                    prop_assert!(variant <= row.instrument.last_sound());
+                    prop_assert!(variant <= row.instrument.sounds().last());
                 }
                 let step = row.effective_step(model.bpm);
                 prop_assert!(step.beats() > Beats::from_integer(0));
@@ -912,7 +913,8 @@ fn a_track_gets_an_instrument_of_its_own_that_starts_like_the_one_it_had()
     assert_eq!(kick.sounds.count(), 1);
     let sound = kick.sounds.get(0);
     assert_eq!(sound.name.as_str(), "kick");
-    assert_eq!(sound.design, design_like(Instrument::Kick, 0));
+    let kicks = Kit::shipped().sounds(Instrument::Kick);
+    assert_eq!(sound.design, kicks.get(0).design);
     assert_eq!(row(&model, 3)?.voice(), Voice::File("/kick.wav".into()));
     assert_eq!(row(&model, 3)?.sound, SoundChoice::Builtin(0));
     Ok(())
@@ -922,19 +924,14 @@ fn a_track_gets_an_instrument_of_its_own_that_starts_like_the_one_it_had()
 fn a_new_instrument_starts_with_the_sound_the_track_played() -> Result<(), Box<dyn Error>> {
     let mut model = four_tracks();
     model.set_sound(3, SoundChoice::Builtin(1));
+    let before = row(&model, 3)?.voice();
     model.make_instrument(3, &|_| false);
     let made = row(&model, 3)?.instrument.made().ok_or("not made")?;
-    let names =
-        TrackRow::from_notation(Instrument::Kick, "X", StepChoice::Quarter).ok_or("no row")?;
-    assert_eq!(
-        made.sounds.get(0).name.as_str(),
-        *names.instrument.sound_names().get(1).ok_or("no sound")?
-    );
-    assert_eq!(made.sounds.get(0).design, design_like(Instrument::Kick, 1));
-    assert_eq!(
-        row(&model, 3)?.voice(),
-        Voice::Own(OwnSound::Made(design_like(Instrument::Kick, 1)))
-    );
+    let punchy = Kit::shipped().sounds(Instrument::Kick).get(1);
+    assert_eq!(made.sounds, SoundList::from(punchy.clone()));
+    // Nothing is heard of it yet.
+    assert_eq!(row(&model, 3)?.voice(), before);
+    assert_eq!(before, Voice::Own(punchy.design));
     Ok(())
 }
 
@@ -991,8 +988,8 @@ fn shared_sounds() -> Result<Model, Box<dyn Error>> {
     made.sounds.add_like(0);
     made.sounds.add_like(0);
     // Each sounds different.
-    made.sounds.get_mut(1).design = design_like(Instrument::Ride, 0);
-    made.sounds.get_mut(2).design = design_like(Instrument::Kick, 0);
+    made.sounds.get_mut(1).design = Start::Ride.design();
+    made.sounds.get_mut(2).design = Start::Kick.design();
     let made = Arc::new(made);
     let mut model = four_tracks();
     for index in [0, 2] {

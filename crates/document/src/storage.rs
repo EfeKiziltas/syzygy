@@ -56,7 +56,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use syzygy_audio::MAX_TRACKS;
-use syzygy_engine::{Cell, Instrument, Tempo};
+use syzygy_engine::{Cell, Instrument, Step, Tempo};
 use thiserror::Error;
 
 use crate::files::{ReadError, read_limited, real_path, write_atomically};
@@ -147,10 +147,11 @@ struct EqDto {
 
 impl From<EqChoice> for EqDto {
     fn from(eq: EqChoice) -> Self {
+        let EqChoice { low, mid, high } = eq;
         Self {
-            low: i64::from(eq.low),
-            mid: i64::from(eq.mid),
-            high: i64::from(eq.high),
+            low: i64::from(low),
+            mid: i64::from(mid),
+            high: i64::from(high),
         }
     }
 }
@@ -264,7 +265,7 @@ fn sound_choice(
     instrument: &TrackInstrument,
     dir: &Path,
 ) -> Result<SoundChoice, String> {
-    let last = instrument.last_sound();
+    let last = instrument.sounds().last();
     match sound {
         SoundDto::Builtin(variant) if *variant <= last => Ok(SoundChoice::Builtin(*variant)),
         SoundDto::Builtin(variant) => Err(format!(
@@ -385,29 +386,59 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
 /// copy. One that meets an instrument it does not know calls the file broken, and
 /// Syzygy 0.5.5 and older then delete a recovery copy.
 fn version_for(model: &Model) -> u32 {
+    // Here and below, each setting, unit, stroke and kind of sound by its name, so
+    // that a new one cannot be added without a decision here. What no release knows
+    // yet is not `FORMAT_VERSION` as it was released, but one more.
+    let Model {
+        rows,
+        bpm: _,
+        master:
+            StripChoice {
+                volume: _,
+                eq:
+                    EqChoice {
+                        low: _,
+                        mid: _,
+                        high: _,
+                    },
+            },
+    } = model;
     // What version 1 knows, now and for ever: anything newer is not in here.
     let known = |row: &TrackRow| {
-        // Each field and unit by its name, so that a new one cannot be added
-        // without a decision here.
         let TrackRow {
             id: _,
             instrument,
-            cell: _,
+            cell,
             step,
             notation: _,
             notation_error: _,
             own_bpm: _,
             sound,
-            strip: _,
+            strip:
+                StripChoice {
+                    volume: _,
+                    eq:
+                        EqChoice {
+                            low: _,
+                            mid: _,
+                            high: _,
+                        },
+                },
             muted: _,
             solo: _,
         } = row;
+        let strokes = cell.steps().iter().all(|stroke| match stroke {
+            Step::Rest | Step::Ghost | Step::Stroke | Step::Accent => true,
+        });
         let step = match step {
             StepChoice::Quarter
             | StepChoice::Eighth
             | StepChoice::EighthTriplet
             | StepChoice::Sixteenth
-            | StepChoice::Tuplet { .. } => true,
+            | StepChoice::Tuplet {
+                strokes: _,
+                beats: _,
+            } => true,
         };
         let instruments = [
             Instrument::Kick,
@@ -416,10 +447,13 @@ fn version_for(model: &Model) -> u32 {
             Instrument::Ride,
             Instrument::RideBell,
         ];
-        step && instruments.iter().any(|one| *instrument == *one)
-            && !matches!(sound, SoundChoice::Builtin(3..))
+        let sound = match sound {
+            SoundChoice::Builtin(variant) => *variant < 3,
+            SoundChoice::Custom(_) => true,
+        };
+        strokes && step && sound && instruments.iter().any(|one| *instrument == *one)
     };
-    if model.rows.iter().all(known) {
+    if rows.iter().all(known) {
         FIRST_VERSION
     } else {
         FORMAT_VERSION
@@ -453,7 +487,11 @@ fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
 fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
     // Every field by its name, here and below, so that a new one is written or
     // left out on purpose.
-    let Model { rows, bpm, master } = model;
+    let Model {
+        rows,
+        bpm,
+        master: StripChoice { volume, eq },
+    } = model;
     let tracks = rows
         .iter()
         .map(|row| {
@@ -490,8 +528,8 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
     Ok(FileDto {
         version: version_for(model),
         bpm: bpm.bpm(),
-        eq: master.eq.into(),
-        volume: i64::from(master.volume),
+        eq: (*eq).into(),
+        volume: i64::from(*volume),
         tracks,
     })
 }
@@ -601,6 +639,7 @@ pub fn holds_something_else(path: &Path, expected: &Model) -> std::io::Result<bo
 mod tests {
     use super::*;
     use crate::fixtures::four_tracks;
+    use crate::instrument::kit::Kit;
     use crate::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint};
     use std::error::Error;
     use std::io::ErrorKind;
@@ -702,6 +741,9 @@ mod tests {
         Ok(())
     }
 
+    /// A new setting must not show up in here: it is written only where it is used.
+    /// Every release has to go on reading version 1, and none reads a field that it
+    /// does not know.
     #[test]
     fn the_file_format_is_pinned() -> Result<(), Box<dyn Error>> {
         let expected = r#"{
@@ -846,10 +888,11 @@ mod tests {
             (Instrument::HiHat, ["Closed", "Half-open", "Open"]),
             (Instrument::Ride, ["Bright", "Dark", "Wash"]),
             (Instrument::RideBell, ["Clear", "Low", "Ping"]),
+            (Instrument::Cowbell, ["Medium", "Low", "High"]),
         ];
         for (instrument, names) in released {
-            let first = syzygy_audio::builtin_names(instrument).take(names.len());
-            assert!(first.eq(names), "{instrument}");
+            let sounds = Kit::shipped().sounds(instrument).names();
+            assert!(sounds.starts_with(&names), "{instrument}");
         }
     }
 
@@ -895,7 +938,7 @@ mod tests {
     #[test]
     fn a_builtin_sound_number_out_of_range_names_the_track() -> Result<(), Box<dyn Error>> {
         // `with_sound` makes a kick.
-        let last = syzygy_audio::last_builtin(Instrument::Kick);
+        let last = Kit::shipped().sounds(Instrument::Kick).last();
         let file =
             |sound: usize| file_with(100, &with_sound(&format!(r#"{{ "builtin": {sound} }}"#)));
         from_json(&file(last), Path::new(""))?;
@@ -972,6 +1015,10 @@ mod tests {
             Instrument::RideBell,
         ];
         let mut model = four_tracks();
+        model.rows.push(
+            TrackRow::from_notation(Instrument::Kick, "X.xg", StepChoice::DEFAULT_TUPLET)
+                .ok_or("no row")?,
+        );
         for instrument in old {
             for sound in 0..3 {
                 let row = model.rows.first_mut().ok_or("no row")?;
@@ -984,7 +1031,7 @@ mod tests {
             name: Name::new("Tom")?,
             tint: Tint::Sand,
             key: Instrument::Kick.key(),
-            sounds: MadeSound::like(Instrument::Kick, 0).into(),
+            sounds: Kit::shipped().sounds(Instrument::Kick).clone(),
         };
         for new in [
             TrackInstrument::from(Instrument::Cowbell),
@@ -1273,7 +1320,7 @@ mod tests {
             prop_assert!(StripChoice::VOLUME_RANGE.contains(&row.strip.volume));
             prop_assert!(row.cell.len().get() <= MAX_CELL_LEN);
             if let SoundChoice::Builtin(variant) = row.sound {
-                prop_assert!(variant <= row.instrument.last_sound());
+                prop_assert!(variant <= row.instrument.sounds().last());
             }
         }
         Ok(())
