@@ -120,6 +120,12 @@ keep what **Copy code** gives as a `const` beside the code that plays it.
 allocates, so it is not for the audio thread. Nothing checks how such a sound turns
 out: test it with `Flaw::of`, as the sounds of the kit are.
 
+For another click of the metronome, add it to `ClickSound` in
+`crates/audio/src/metronome.rs` and follow the compiler. Two things it does not say: the
+click is in the menu, and tested, once it is in `ClickSound::ALL`, and the file of
+settings needs a new version, as [below](#add-a-setting). The same goes for another
+length of the count-in.
+
 ## Add a setting
 
 First decide whose it is. That is hard to change once it has been released:
@@ -154,9 +160,10 @@ The compiler does not say what else has to know of the setting:
 For the app, add the field to `Settings` and follow the compiler. It stops where the
 file is written and where it is read. Again, two things are up to you:
 
-- Raise `VERSION` in `settings.rs`, unless that was done since the last release. Its
-  tests then want a file of the new version.
-- Give the field a `#[serde(default)]`, since older files do not have it.
+- Raise `VERSION` in `settings.rs`, unless that was done since the last release. This
+  goes for a new value of a setting too. The tests then want a file of the new version.
+- Give a new field of the file a `#[serde(default)]`, since older files do not have it.
+  The test of the older files fails without it.
 
 The window draws the setting and changes `self.settings`. Nothing has to be told to
 keep it. If the audio thread needs it, put it into `Wanted` in

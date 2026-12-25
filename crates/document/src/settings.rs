@@ -281,19 +281,28 @@ mod tests {
 }
 "#;
 
-    /// The same settings as each version of the file had them, the first one first.
-    const OF_EVERY_VERSION: [&str; VERSION as usize] = [r#"{
+    /// A file, and what is read from it when the [`changed`] settings were kept there:
+    /// a setting that came later has its default.
+    type Example = (&'static str, fn(Settings) -> Settings);
+
+    /// One of each version, the first one first.
+    const OF_EVERY_VERSION: [Example; VERSION as usize] = [(
+        r#"{
   "version": 1,
   "metronome": {
     "on": true, "sound": "wood_block", "volume": 35, "beats_per_bar": 7, "count_in": "two_bars"
   }
-}"#];
+}"#,
+        |changed| Settings {
+            metronome: changed.metronome,
+        },
+    )];
 
     #[test]
     fn a_file_of_every_version_is_read() -> TestResult {
-        for (version, text) in (1..).zip(OF_EVERY_VERSION) {
+        for (version, (text, read)) in (1..).zip(OF_EVERY_VERSION) {
             assert!(text.contains(&format!("\"version\": {version},")), "{text}");
-            assert_eq!(Settings::from_json(text.as_bytes())?, changed()?);
+            assert_eq!(Settings::from_json(text.as_bytes())?, read(changed()?));
         }
         Ok(())
     }
@@ -321,16 +330,20 @@ mod tests {
 
     #[test]
     fn a_file_with_something_wrong_says_what() {
+        let next = VERSION + 1;
+        let this = format!("\"version\": {VERSION}");
+        let later = format!("\"version\": {next}");
+        let is_later = format!("is of version {next}");
         for (from, to, problem) in [
-            ("\"version\": 1", "\"version\": 2", "is of version 2"),
-            ("\"version\": 1", "\"version\": 0", "is of version 0"),
+            (this.as_str(), later.as_str(), is_later.as_str()),
+            (&this, "\"version\": 0", "is of version 0"),
             ("35", "101", "volume cannot be 101"),
             ("7", "0", "beats_per_bar cannot be 0"),
             ("7", "17", "beats_per_bar cannot be 17"),
             ("wood_block", "gong", "unknown variant `gong`"),
             ("two_bars", "ages", "unknown variant `ages`"),
             ("\"on\"", "\"off\"", "unknown field `off`"),
-            ("\"metronome\"", "\"theme\"", "unknown field `theme`"),
+            ("\"metronome\"", "\"nonsense\"", "unknown field `nonsense`"),
             ("{", "", "is broken"),
         ] {
             let text = CHANGED.replacen(from, to, 1);
