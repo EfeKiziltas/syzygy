@@ -1,0 +1,159 @@
+# Working on Syzygy
+
+A drum machine for practising polymetry and polyrhythm: Rust, egui, macOS first.
+This file is how to change the code and how to review it. Read next, as needed:
+
+- [README.md](README.md): what the app does, its architecture, how to release.
+- [CONTRIBUTING.md](CONTRIBUTING.md): sounds, instruments and file versions.
+- [COVERAGE.md](COVERAGE.md): the coverage command and what it leaves out.
+
+Its users are drummers, not programmers. Judge what they see and read by that:
+the shortest way to the result, plain words, British spelling.
+
+## Before every change
+
+Ask these again at each step, not only at the end:
+
+1. **Whose job is it?** One type owns a rule and the state it is about.
+   `RecoveryCopy` alone knows when a copy is due, failing or in the way; the app
+   asks it. If two fields have to be kept in step by hand, they want a type.
+2. **Is it already said somewhere?** The `knobs` list of a design is the only
+   place with a knob's name and range; sliders and files both go by it.
+3. **What happens when somebody adds one more?** Prefer a design in which the
+   compiler lists the places to change.
+4. **Which way does it depend?** engine ← audio ← export ← app, never back. The
+   engine knows nothing of sound and the model nothing of widgets. The clock, the
+   file dialogs and the sound output are behind the `Host` and `AudioOutput`
+   traits, which tests fake.
+5. **Is it simpler afterwards?** No abstraction for a case that does not exist.
+   A large file with one job is fine; a small one with three is not.
+
+Fix the cause, in the place that owns it. When the same kind of bug comes a second
+time, the structure is the bug: say so and propose the smallest change to it.
+
+## Rust, as it is done here
+
+**No panics**, in tests either: no `unwrap`, `expect`, `panic!` or `list[i]`.
+Return a typed error (`thiserror`), use `get`, or make the case impossible. Tests
+return `Result<(), Box<dyn Error>>` and use `?` and `ok_or("what is missing")`.
+
+**Make a forgotten field a compile error.** Take a struct apart by name wherever
+all of it matters, and never end the pattern with `..`:
+
+```rust
+// storage.rs: a new track setting does not compile until it is written or left out.
+let TrackRow { id: _, instrument, cell, step, /* … every field … */ solo } = row;
+```
+
+**Name things by what they are, not where they are.** A place changes as soon as a
+row is moved or removed:
+
+```rust
+LoadSound(usize)  // wrong: another track may be there when this is answered
+LoadSound(RowId)  // right: `Model::place_of` finds it, or it is gone
+```
+
+**Let the type hold the rule.** `Tempo::new` refuses what is out of range, so nobody
+who has a `Tempo` checks it again. Prefer an enum to two flags, and an enum to a
+`bool` once a third case is near.
+
+**Musical time is exact.** Beats and steps are fractions (`Beats`, `StepDuration`).
+Floats are for drawing and for sample positions, at the very end.
+
+**The audio callback never allocates, frees, locks, logs, panics or touches a file.**
+What it is done with goes back through the `retired` queue and is freed elsewhere.
+
+**Compare, do not notify.** The app compares the model with what it was. Undo, the
+title, the audio thread and the recovery copy all follow from that, so no edit has
+to tell anybody. `ui.rs` says which of the three ways a change takes.
+
+**Lints are not silenced** to get on. If one is wrong, use `#[expect(…)]` on the
+smallest item, with a `reason` unless the line above it already says why.
+
+**Comments say what is and why**, never what was or what was changed; that is for the
+commit. No comment for what the code already says.
+
+### egui
+
+- It draws every frame. A click is seen while drawing, so what it changes shows one
+  frame later: ask for a repaint.
+- Only the last scroll request of a frame counts. Decide once per frame where to go.
+- Name widgets by `RowId`, never by place, or focus and text move to another track.
+- Everything works with the mouse, with the keys and with a screen reader. The three
+  do not take the same path: `by_key` is where they part, so try each.
+
+## Tests
+
+- **Start with a test that fails** for the reason you expect. A test that passes
+  before the fix has not found the bug: check its window size, its timing, its data.
+- **Assert what a user or caller gets**, not that code ran.
+- **Use the app's real sizes**, `OPENING_SIZE` and `MIN_SIZE`, for anything that is
+  scrolled to. In a window of any other size a bug can hide.
+- `harness.run()` goes on until the window rests. Use `step()` for what happens in the
+  very next frame, and move the clock with `fake::advance`.
+- **Break it on purpose.** Undo each fix in a copy of the project; a test must fail.
+- A line that no test can reach often means that two checks are one. Join them before
+  thinking of an exception.
+- Tests touch no real file, device or folder of the user. They use `tempfile` and the
+  fakes.
+
+## Done means
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --locked
+cargo test --workspace --locked --no-fail-fast
+```
+
+and the coverage command in COVERAGE.md. CI is Linux: code that only a Mac compiles
+hides unused code from a check on a Mac. So before a push, also run clippy and the
+tests on a copy in which `target_os = "macos"` is replaced by `target_os = "none"`.
+
+What the user sees is also tried in the real window. Start the app with another home
+folder, `HOME=<empty folder> <binary>`, so that nobody's patterns are touched. Nobody
+but a person can judge a sound: say that it was not listened to.
+
+Report what was checked, what failed and what was not tried. One commit for each
+concern, as `fix(app): …`, `feat(audio): …` or `refactor(engine): …`, each of which
+compiles. Commit locally; push, open or merge a pull request, tag and release only
+when the maintainer says so. No retries, polling or scheduled jobs unasked.
+
+## Reviews
+
+A review follows every feature and every larger fix, and again after the findings are
+fixed if the fixes changed the design.
+
+**Who.** A fresh agent on the strongest model, which gets the code and the goal, not
+the author's opinion of it. It works in a copy and changes, posts and starts nothing
+of the project itself. Pick the views that the change needs:
+
+| View | Asks |
+|---|---|
+| Drummer without software experience | Can I do it without being told? What do the words mean? |
+| QA engineer | Keys, screen reader, smallest window, Undo, crash, full disk, two windows |
+| Senior Rust developer | Errors, ownership, threads, invalid states, tests that prove nothing |
+| Maintainer in five years | Borders, duplicated rules, what one more of each kind costs |
+
+**What a finding needs.** The place, what somebody meets, how it was shown ("proved by
+a test" or "follows from the code"), and the smallest fix. A finding on design also
+names what it costs today or for a likely change, its size, its risk, and whether to
+do it now, later or never. "This is fine" is a result.
+
+**Trace a change.** For design, follow two likely additions through the code, such as
+a new setting of a track or a new export. Count the places, and name those that the
+compiler does not.
+
+**What the author does with it.** Check every finding against the code first; reviewers
+are wrong too. A flaw in the change itself is fixed at once, with a failing test
+first. Anything else is reported with a recommendation. "Later" needs a reason that
+is about the code, such as a feature that will change it anyway, and never only that it is
+work. If a bug has already come from it, it is not for later.
+
+**Looks odd, but is right.** Do not "fix" these without a new reason:
+
+- Comparing the model instead of sending events, although it looks indirect.
+- `AudioOutput` is a wide trait: the compiler drives every change to it.
+- `sequencer.rs` and `maker.rs` are large, but each does one thing.
+- Playback and the WAV export share one mixer, so that they sound the same.
+- One layout for the overview on the screen and the one in the SVG file.
