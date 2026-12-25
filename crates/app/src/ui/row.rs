@@ -83,7 +83,11 @@ pub(super) fn row_ui(ui: &mut egui::Ui, context: RowContext<'_>, row: &mut Track
     });
     let done = card.inner;
     if done.reveal {
-        card.response.scroll_to_me(None);
+        // One that does not fit is shown from its top: left to itself, egui
+        // stays where it is when the card is cut off at both ends.
+        let fits = card.response.rect.height() <= ui.clip_rect().height();
+        let align = (!fits).then_some(egui::Align::Min);
+        card.response.scroll_to_me(align);
     }
     let rect = card.response.rect;
     let card = Extent {

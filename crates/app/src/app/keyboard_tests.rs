@@ -146,6 +146,35 @@ fn an_instrument_that_is_made_without_the_mouse_is_shown_whole() -> TestResult {
 }
 
 #[test]
+fn a_card_that_is_taller_than_the_list_is_shown_from_its_top() {
+    let mut harness = shown(four_tracks());
+    // The smallest window there is.
+    harness.set_size(egui::vec2(820.0, 480.0));
+    harness.run();
+    let list = "Track 2 instrument";
+    harness.get_by_label(list).focus();
+    harness.run();
+    // Now the list of the track is just out of sight and its steps are not.
+    harness.hover_at(egui::pos2(500.0, 400.0));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -200.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    harness.run_steps(8);
+    assert!(!in_sight(&harness, list));
+    harness.get_by_label(list).click_accesskit();
+    harness.run();
+    let item = "Make my own Hi-hat…";
+    harness.get_by_label(item).click_accesskit();
+    harness.run();
+    assert!(in_sight(&harness, list));
+    assert_eq!(focused_name(&harness).as_deref(), Some(list));
+}
+
+#[test]
 fn a_new_instrument_that_was_clicked_leaves_the_keyboard_alone() {
     let mut harness = shown(four_tracks());
     harness.set_size(egui::vec2(1000.0, 1200.0));
