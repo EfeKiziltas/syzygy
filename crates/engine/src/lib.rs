@@ -26,6 +26,7 @@
 //! ```
 
 mod arith;
+mod bar;
 mod cell;
 mod instrument;
 mod overview;
@@ -36,6 +37,7 @@ mod time;
 mod track;
 
 pub use arith::lcm;
+pub use bar::BeatsPerBar;
 pub use cell::{Cell, CellError};
 pub use instrument::Instrument;
 pub use overview::{

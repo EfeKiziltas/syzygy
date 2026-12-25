@@ -15,6 +15,7 @@
 
 mod handle;
 mod maker_section;
+mod metronome;
 mod notices;
 mod overview;
 mod pickers;

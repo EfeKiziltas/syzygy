@@ -10,6 +10,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use syzygy::notice::{Notice, Topic};
+use syzygy_audio::Transport;
 use syzygy_document::model::{EqChoice, StepChoice, StripChoice};
 use syzygy_engine::{Instrument, Tempo};
 
@@ -77,7 +78,7 @@ fn plays_through_the_real_output() {
     harness.get_by_label_contains("Beat 2");
     let app = harness.state();
     assert!(app.audio.error().is_none());
-    assert_eq!(app.audio.playing(), Some(true));
+    assert_eq!(app.audio.transport(), Some(Transport::Playing));
 }
 
 /// The most output latency accepted from the real output, for a built-in or
@@ -195,6 +196,26 @@ fn snapshot_while_playing() {
 #[ignore = "needs a GPU and its pixels differ between machines"]
 fn snapshot_while_playing_light() {
     snapshot_playing(egui::Theme::Light, OPENING_SIZE, "playing_ui_light");
+}
+
+/// The narrowest window while the metronome counts in; see
+/// [`snapshot_of_the_default_ui`].
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_while_counting_in() {
+    let output = fake::output();
+    let mut state = output.borrow_mut();
+    state.transport = Transport::CountingIn;
+    (state.start, state.position) = (-4.0, -1.5);
+    drop(state);
+    let mut app = DrumApp::new(Box::new(FakeHost(fake::host([Ok(output)]))));
+    app.settings.metronome.on = true;
+    snapshot_of(
+        app,
+        egui::Theme::Dark,
+        egui::vec2(820.0, 640.0),
+        "counting_in_ui",
+    );
 }
 
 /// The whole window while playing, tall enough to show every track and the

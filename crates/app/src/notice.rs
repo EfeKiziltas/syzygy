@@ -103,6 +103,8 @@ pub enum Topic {
     Storage,
     /// The copy of unsaved changes that is kept while the app runs.
     Copy,
+    /// The settings of the app, when they cannot be kept.
+    Settings,
     /// The last thing the user asked for, such as saving or opening.
     Action,
     /// The export: it ends while the user is busy with something else, and must
@@ -119,6 +121,7 @@ impl Topic {
             Self::Sounds => "Dismiss the notice about the sound files",
             Self::Storage => "Dismiss the notice about the files the app keeps",
             Self::Copy => "Dismiss the notice about the copy of unsaved changes",
+            Self::Settings => "Dismiss the notice about the settings",
             Self::Action => "Dismiss the notice about the last action",
             Self::Export => "Dismiss the notice about the export",
         }

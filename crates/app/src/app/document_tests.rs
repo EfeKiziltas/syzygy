@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use eframe::egui;
 use egui_kittest::kittest::Queryable as _;
+use syzygy_audio::Transport;
 
 use super::DrumApp;
 use super::closing::{Offer, Then};
@@ -111,18 +112,20 @@ fn opening_a_pattern_reads_a_replaced_sound_file_again() -> Result<(), Box<dyn E
 
 #[test]
 fn a_stop_asked_for_before_a_file_dialog_is_sent_before_it_opens() -> Result<(), Box<dyn Error>> {
-    let (mut harness, menu, output, host) = with_menu();
-    host.borrow_mut().watched = Some(Rc::clone(&output));
-    output.borrow_mut().playing = true;
-    harness.step();
-    output.borrow_mut().calls.clear();
+    for transport in [Transport::CountingIn, Transport::Playing] {
+        let (mut harness, menu, output, host) = with_menu();
+        host.borrow_mut().watched = Some(Rc::clone(&output));
+        output.borrow_mut().transport = transport;
+        harness.step();
+        output.borrow_mut().calls.clear();
 
-    // Both in one frame, Stop first.
-    menu.send(MenuAction::TogglePlay)?;
-    menu.send(MenuAction::SaveAs)?;
-    harness.step();
-    assert_eq!(host.borrow().asked.len(), 1);
-    assert_eq!(host.borrow().heard_when_asked, vec![vec![Call::Stop]]);
+        // Both in one frame, Stop first.
+        menu.send(MenuAction::TogglePlay)?;
+        menu.send(MenuAction::SaveAs)?;
+        harness.step();
+        assert_eq!(host.borrow().asked.len(), 1);
+        assert_eq!(host.borrow().heard_when_asked, vec![vec![Call::Stop]]);
+    }
     Ok(())
 }
 
@@ -136,7 +139,7 @@ fn a_stop_that_is_tried_again_does_not_wait_for_a_file_dialog() -> Result<(), Bo
     harness.step();
 
     // Stop is asked for while playing, and the audio thread does not take it.
-    output.borrow_mut().playing = true;
+    output.borrow_mut().transport = Transport::Playing;
     output.borrow_mut().queue = Queue::Full(1);
     menu.send(MenuAction::TogglePlay)?;
     harness.step();

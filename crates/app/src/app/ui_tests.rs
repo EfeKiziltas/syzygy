@@ -7,7 +7,7 @@ use std::rc::Rc;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use syzygy_audio::MAX_TRACKS;
+use syzygy_audio::{MAX_TRACKS, Transport};
 use syzygy_document::model::{MAX_CELL_LEN, OverviewState, SoundChoice, StepChoice};
 use syzygy_engine::{Instrument, Tempo};
 
@@ -17,6 +17,7 @@ use crate::fake::{self, Call, SharedOutput};
 use crate::menu::MenuAction;
 use crate::theme;
 use syzygy_document::fixtures::{four_tracks, sixteenths};
+use syzygy_document::volume::Volume;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -167,7 +168,7 @@ fn the_master_volume_slider_changes_the_volume() {
         .get_by_label("Master volume")
         .set_value_accesskit(40.0);
     harness.run();
-    assert_eq!(harness.state().model.master.volume, 40);
+    assert_eq!(harness.state().model.master.volume.percent(), 40);
     let master = harness.state().model.master.to_settings();
     assert_eq!(output.borrow().calls, vec![Call::Master(master)]);
     // The slider does not go past its ends.
@@ -175,7 +176,7 @@ fn the_master_volume_slider_changes_the_volume() {
         .get_by_label("Master volume")
         .set_value_accesskit(400.0);
     harness.run();
-    assert_eq!(harness.state().model.master.volume, 100);
+    assert_eq!(harness.state().model.master.volume.percent(), 100);
 }
 
 #[test]
@@ -189,7 +190,7 @@ fn every_track_has_a_volume_slider() -> TestResult {
         .get_by_label("Track 2 volume")
         .set_value_accesskit(35.0);
     harness.run();
-    assert_eq!(row(&harness, 1)?.strip.volume, 35);
+    assert_eq!(row(&harness, 1)?.strip.volume.percent(), 35);
     // Only that track, and only its strip, is sent.
     let strip = harness.state().model.strip_settings(1).ok_or("no strip")?;
     assert_eq!(output.borrow().calls, vec![Call::TrackStrip(1, strip)]);
@@ -449,7 +450,7 @@ fn the_playhead_is_drawn_for_every_kind_of_row() {
         );
         {
             let mut state = output.borrow_mut();
-            state.playing = true;
+            state.transport = Transport::Playing;
             state.position = 1.3;
         }
         harness.step();
@@ -631,7 +632,7 @@ fn the_tools_of_every_row_line_up_however_the_controls_wrap() {
         // Shorter numbers beside the volume sliders must not move what is after them.
         for (index, volume) in [(2, 60), (3, 5)] {
             if let Some(row) = app.model.rows.get_mut(index) {
-                row.strip.volume = volume;
+                row.strip.volume = Volume::clamped(volume);
             }
         }
         let mut harness = window(app, width, egui::Theme::Dark);
@@ -673,19 +674,19 @@ fn the_tools_of_every_row_line_up_however_the_controls_wrap() {
 // ---- the overview ----------------------------------------------------------
 
 /// A straight line the window painted.
-struct Painted {
+pub(super) struct Painted {
     from: egui::Pos2,
     to: egui::Pos2,
-    width: f32,
-    colour: egui::Color32,
+    pub(super) width: f32,
+    pub(super) colour: egui::Color32,
 }
 
 /// A rectangle the window painted, filled and outlined as it was asked to be.
-struct Boxed {
+pub(super) struct Boxed {
     rect: egui::Rect,
     corners: egui::CornerRadius,
     fill: egui::Color32,
-    stroke: egui::Stroke,
+    pub(super) stroke: egui::Stroke,
 }
 
 fn collect(shape: &egui::Shape, lines: &mut Vec<Painted>, boxes: &mut Vec<Boxed>) {
@@ -711,7 +712,7 @@ fn collect(shape: &egui::Shape, lines: &mut Vec<Painted>, boxes: &mut Vec<Boxed>
 }
 
 /// Every straight line and every rectangle of the last frame.
-fn painted(harness: &Harness<'static, DrumApp>) -> (Vec<Painted>, Vec<Boxed>) {
+pub(super) fn painted(harness: &Harness<'static, DrumApp>) -> (Vec<Painted>, Vec<Boxed>) {
     let (mut lines, mut boxes) = (Vec::new(), Vec::new());
     for clipped in &harness.output().shapes {
         collect(&clipped.shape, &mut lines, &mut boxes);
@@ -874,7 +875,7 @@ fn the_playhead_moves_across_the_overview_and_is_not_there_when_stopped() -> Tes
     assert!(head(&harness).is_empty());
     {
         let mut state = output.borrow_mut();
-        state.playing = true;
+        state.transport = Transport::Playing;
         state.position = 2.5;
     }
     harness.step();
@@ -899,7 +900,7 @@ fn the_playhead_moves_across_the_overview_and_is_not_there_when_stopped() -> Tes
     let later = head(&harness);
     assert_eq!(later.len(), 1);
     assert!(later.first().ok_or("no playhead")?.from.y > first.to.y);
-    output.borrow_mut().playing = false;
+    output.borrow_mut().transport = Transport::Stopped;
     harness.step();
     assert!(head(&harness).is_empty());
     Ok(())

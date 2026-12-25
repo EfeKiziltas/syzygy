@@ -36,6 +36,15 @@ enum OrderChange {
     Unsent,
 }
 
+/// What can be heard once, playing or not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Heard {
+    /// A stroke of this track.
+    Track(RowId),
+    /// A click of the metronome.
+    Click,
+}
+
 /// What is remembered of the playback.
 #[derive(Debug, Default)]
 pub(super) struct PlaybackNotes {
@@ -49,9 +58,8 @@ pub(super) struct PlaybackNotes {
     look_again: Option<Instant>,
     /// Until when the window keeps redrawing to see Play or Stop take effect.
     settle_until: Option<Instant>,
-    /// The track that is to be heard once, when the audio thread has the
-    /// arrangement that the model asks for.
-    hear_next: Option<RowId>,
+    /// What is to be heard once, when the audio thread has all that it is to have.
+    hear_next: Option<Heard>,
 }
 
 impl PlaybackNotes {
@@ -134,9 +142,9 @@ impl PlaybackNotes {
         self.alignment == Alignment::LostUntilPlay
     }
 
-    /// `track` is to be heard once, in place of one that still waits for it.
-    pub(super) fn hear(&mut self, track: RowId) {
-        self.hear_next = Some(track);
+    /// `what` is to be heard once, in place of what still waits for it.
+    pub(super) fn hear(&mut self, what: Heard) {
+        self.hear_next = Some(what);
     }
 
     /// Nothing is to be heard any more.
@@ -144,8 +152,8 @@ impl PlaybackNotes {
         self.hear_next = None;
     }
 
-    /// The track that is to be heard once, which is said once.
-    pub(super) fn take_heard(&mut self) -> Option<RowId> {
+    /// What is to be heard once, which is said once.
+    pub(super) fn take_heard(&mut self) -> Option<Heard> {
         self.hear_next.take()
     }
 }
@@ -231,12 +239,12 @@ mod tests {
         let first = model.rows.first().ok_or("no track")?.id;
         let second = model.rows.last().ok_or("no track")?.id;
         let mut notes = PlaybackNotes::default();
-        notes.hear(first);
-        notes.hear(second);
-        assert_eq!(notes.take_heard(), Some(second));
+        notes.hear(Heard::Track(first));
+        notes.hear(Heard::Track(second));
+        assert_eq!(notes.take_heard(), Some(Heard::Track(second)));
         assert_eq!(notes.take_heard(), None);
         for silences in [PlaybackNotes::starts, PlaybackNotes::hush] {
-            notes.hear(first);
+            notes.hear(Heard::Track(first));
             silences(&mut notes);
             assert_eq!(notes.take_heard(), None);
         }

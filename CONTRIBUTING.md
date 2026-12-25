@@ -120,6 +120,12 @@ keep what **Copy code** gives as a `const` beside the code that plays it.
 allocates, so it is not for the audio thread. Nothing checks how such a sound turns
 out: test it with `Flaw::of`, as the sounds of the kit are.
 
+For another click of the metronome, add it to `ClickSound` in
+`crates/audio/src/metronome.rs` and follow the compiler. Two things it does not say: the
+click is in the menu, and tested, once it is in `ClickSound::ALL`, and the file of
+settings needs a new version, as [below](#add-a-setting). The same goes for another
+length of the count-in.
+
 ## Add a setting
 
 First decide whose it is. That is hard to change once it has been released:
@@ -127,7 +133,7 @@ First decide whose it is. That is hard to change once it has been released:
 | If you pass the pattern on to a friend, … | It belongs to | Where |
 |---|---|---|
 | they should hear or see it as you do | the track or the pattern | `TrackRow` or `Model` in `crates/document/src/model` |
-| it is no business of theirs: it is how *you* practise | the app | a file of its own in the app's folder, next to `instruments.json` |
+| it is no business of theirs: it is how *you* practise | the app | `Settings` in `crates/document/src/settings.rs` |
 | there is nothing to pass on: it is how the window looks just now | the window | a field in `crates/app`, saved nowhere |
 
 Undo, the "edited" mark and the recovery copy come by themselves with the first
@@ -150,6 +156,18 @@ The compiler does not say what else has to know of the setting:
   its own there. The compiler then asks for it in `crates/app/src/audio_link.rs`, which
   sends it, and in `crates/document/src/exports.rs`, which writes the WAV file.
 - **MIDI and the overview**: they read the `Model` itself.
+
+For the app, add the field to `Settings` and follow the compiler. It stops where the
+file is written and where it is read. Again, two things are up to you:
+
+- Raise `VERSION` in `settings.rs`, unless that was done since the last release. This
+  goes for a new value of a setting too. The tests then want a file of the new version.
+- Give a new field of the file a `#[serde(default)]`, since older files do not have it.
+  The test of the older files fails without it.
+
+The window draws the setting and changes `self.settings`. Nothing has to be told to
+keep it. If the audio thread needs it, put it into `Wanted` in
+`crates/app/src/audio_link.rs`, and the compiler asks for the rest.
 
 ## Before you commit
 

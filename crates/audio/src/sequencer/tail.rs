@@ -55,7 +55,7 @@ impl Tail {
     }
 }
 
-/// One tail for each track, and one for all the tracks that were removed.
+/// One tail for each track, and one for all that belongs to no track any more.
 ///
 /// The memory is set aside once, when the sequencer is made. A track never
 /// needs a second tail: when its sound is replaced again before the first
@@ -65,8 +65,9 @@ pub(super) struct Tails {
     /// Not in track order. These still have to go through the strip of their
     /// track, so its volume, mute and equalizer act on them as on any sound.
     tracks: [Tail; MAX_TRACKS],
-    /// The strip of a removed track is gone too, so this has been through it.
-    removed: Tail,
+    /// This goes through no strip: that of a removed track is gone, so what was left
+    /// of its sounds has been through it already. A click of the metronome never has one.
+    loose: Tail,
 }
 
 impl Tails {
@@ -74,7 +75,7 @@ impl Tails {
     pub(super) fn new(frames: u16) -> Self {
         Self {
             tracks: std::array::from_fn(|_| Tail::silent(frames)),
-            removed: Tail::silent(frames),
+            loose: Tail::silent(frames),
         }
     }
 
@@ -111,7 +112,7 @@ impl Tails {
             }
             let tails = self.tracks.iter_mut();
             for tail in tails.filter(|tail| tail.is_active() && tail.track == track) {
-                tail.add_to(self.removed.open());
+                tail.add_to(self.loose.open());
             }
         }
         for tail in self.active() {
@@ -135,9 +136,14 @@ impl Tails {
         self.tracks.iter_mut().filter(|tail| tail.is_active())
     }
 
-    /// Adds the next samples of what removed tracks left behind to `out`.
-    pub(super) fn add_removed_to(&mut self, out: &mut [f32]) {
-        self.removed.add_to(out);
+    /// The tail that goes through no strip, to add the end of a sound to.
+    pub(super) fn open_loose(&mut self) -> &mut [f32] {
+        self.loose.open()
+    }
+
+    /// Adds the next samples of the tail that goes through no strip to `out`.
+    pub(super) fn add_loose_to(&mut self, out: &mut [f32]) {
+        self.loose.add_to(out);
     }
 }
 

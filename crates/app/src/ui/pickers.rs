@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Atom, Button, ComboBox, DragValue, IdSalt, RichText, TextStyle};
+use eframe::egui::{self, Atom, Button, ComboBox, IdSalt, RichText, TextStyle};
 use syzygy_engine::{Instrument, Tempo};
 
 use super::control_name;
 use super::row_edit::RowEdit;
 use super::top_bar::tempo_control;
 use syzygy::theme;
-use syzygy::widgets::{drop_down, paint_dot};
+use syzygy::widgets::{drop_down, paint_dot, whole_number};
 use syzygy_document::instrument::shelf::Shelf;
 use syzygy_document::instrument::{MadeInstrument, TrackInstrument};
 use syzygy_document::model::{MAX_CELL_LEN, SoundChoice, StepChoice, TUPLET_RANGE, TrackRow};
@@ -204,21 +204,10 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
         if ui.available_size_before_wrap().x < TUPLET_WIDTH {
             ui.end_row();
         }
-        ui.add(
-            DragValue::new(strokes)
-                .range(TUPLET_RANGE)
-                .speed(1.0)
-                .update_while_editing(false),
-        )
-        .accessible_name(control_name(index, "tuplet strokes"));
+        whole_number(ui, strokes, TUPLET_RANGE)
+            .accessible_name(control_name(index, "tuplet strokes"));
         ui.label("strokes over");
-        ui.add(
-            DragValue::new(beats)
-                .range(TUPLET_RANGE)
-                .speed(1.0)
-                .update_while_editing(false),
-        )
-        .accessible_name(control_name(index, "tuplet beats"));
+        whole_number(ui, beats, TUPLET_RANGE).accessible_name(control_name(index, "tuplet beats"));
         ui.label("beats");
     }
 }

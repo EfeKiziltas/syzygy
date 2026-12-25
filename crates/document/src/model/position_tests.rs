@@ -170,10 +170,47 @@ fn the_next_visible_change_waits_for_a_readout_without_tracks() -> Result<(), Bo
 #[test]
 fn the_next_visible_change_survives_nonsense() {
     let model = four_tracks();
-    for position in [f64::NAN, f64::INFINITY, -1.0] {
+    for position in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(
             seconds_until_visible_change(Position::steady(position), &model.rows, tempo(100)),
             None
         );
     }
+}
+
+/// A count-in of four beats, `left` beats before the tracks start.
+fn counting(left: f64) -> Position {
+    Position {
+        start: -4.0,
+        ..Position::steady(-left)
+    }
+}
+
+#[test]
+fn a_count_in_is_heard_to_its_end_and_nothing_before_it() {
+    // At 120 beats a minute half a second is one beat.
+    let heard = |left| counting(left).delayed(Duration::from_millis(500), tempo(120), &[]);
+    assert_eq!(heard(1.5), counting(2.5));
+    assert_eq!(heard(4.0), counting(4.0));
+    assert_eq!(heard(3.5), counting(4.0));
+    // The tracks were rendered already, and the last beat of the count is heard.
+    let end = heard(-0.25);
+    assert_eq!(end, counting(0.75));
+    assert!(end.is_counting_in());
+    assert!(!heard(-1.0).is_counting_in());
+    // Without a count nothing is heard of a beat before the first one.
+    let start = Position::steady(0.25).delayed(Duration::from_millis(500), tempo(120), &[]);
+    assert_eq!(start, Position::steady(0.0));
+    assert!(!start.is_counting_in());
+}
+
+#[test]
+fn while_it_counts_only_the_number_changes_and_the_tracks_wait() -> Result<(), Box<dyn Error>> {
+    let rows = four_tracks().rows;
+    // A beat takes 0.6 seconds, and the tracks have steps that are shorter.
+    for (left, wait) in [(4.0, 0.6), (3.25, 0.15), (0.5, 0.3)] {
+        let next = seconds_until_visible_change(counting(left), &rows, tempo(100));
+        assert_seconds(next, wait)?;
+    }
+    Ok(())
 }

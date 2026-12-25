@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use syzygy_audio::{Arrangement, StripSettings};
+use syzygy_audio::{Arrangement, Metronome, StripSettings, Transport};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
 
@@ -24,6 +24,8 @@ pub enum Call {
     Master(StripSettings),
     TrackStrip(usize, StripSettings),
     Strike(usize, Step),
+    Metronome(Option<Metronome>),
+    Click,
 }
 
 impl Call {
@@ -55,8 +57,10 @@ pub enum Queue {
 pub struct OutputState {
     /// The commands that were accepted, in order.
     pub calls: Vec<Call>,
-    pub playing: bool,
+    pub transport: Transport,
     pub position: f64,
+    /// Where the last Play began: 0, or before that by the count-in.
+    pub start: f64,
     /// The position of each track on its own clock; a track without an entry is at `position`.
     pub track_positions: Vec<f64>,
     /// How often the positions are published; `None` is not known yet.
@@ -76,8 +80,9 @@ pub type SharedOutput = Rc<RefCell<OutputState>>;
 pub fn output() -> SharedOutput {
     Rc::new(RefCell::new(OutputState {
         calls: Vec::new(),
-        playing: false,
+        transport: Transport::Stopped,
         position: 0.0,
+        start: 0.0,
         track_positions: Vec::new(),
         buffer: None,
         failed: false,
@@ -142,8 +147,17 @@ impl AudioOutput for FakeOutput {
     fn strike(&mut self, track: usize, step: Step) -> Result<(), AudioError> {
         self.accept(Call::Strike(track, step))
     }
+    fn set_metronome(&mut self, metronome: Option<Metronome>) -> Result<(), AudioError> {
+        self.accept(Call::Metronome(metronome))
+    }
+    fn click(&mut self) -> Result<(), AudioError> {
+        self.accept(Call::Click)
+    }
     fn position_beats(&self) -> f64 {
         self.0.borrow().position
+    }
+    fn start_beats(&self) -> f64 {
+        self.0.borrow().start
     }
     fn track_position_beats(&self, track: usize) -> f64 {
         let state = self.0.borrow();
@@ -156,8 +170,8 @@ impl AudioOutput for FakeOutput {
     fn buffer_duration(&self) -> Option<Duration> {
         self.0.borrow().buffer
     }
-    fn is_playing(&self) -> bool {
-        self.0.borrow().playing
+    fn transport(&self) -> Transport {
+        self.0.borrow().transport
     }
     fn has_failed(&self) -> bool {
         self.0.borrow().failed

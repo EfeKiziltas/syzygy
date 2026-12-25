@@ -9,6 +9,7 @@ use super::*;
 use crate::fixtures::{four_tracks, row_mut, sixteenths};
 use crate::model::{SoundChoice, StepChoice};
 use crate::sound_library::Lost;
+use crate::volume::Volume;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -95,7 +96,7 @@ fn a_wav_file_lasts_as_long_as_the_pattern_at_its_tempo_and_rings_out() -> TestR
 fn a_wav_file_is_as_loud_as_the_master_is_set() -> TestResult {
     let mut model = four_tracks();
     let mut loudest = |volume| -> Result<i32, Box<dyn Error>> {
-        model.master.volume = volume;
+        model.master.volume = Volume::clamped(volume);
         let mut bytes = Cursor::new(Vec::new());
         WavFile::of(&model, &mut SoundLibrary::new())?.write(&mut bytes)?;
         bytes.set_position(0);

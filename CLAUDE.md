@@ -87,7 +87,8 @@ commit. No comment for what the code already says.
 - A control that goes away when it is pressed passes the keyboard on (`focus::pass_to`).
 - Name widgets by `RowId`, never by place, or focus and text move to another track.
 - Everything works with the mouse, with the keys and with a screen reader. The three
-  do not take the same path: `by_key` is where they part, so try each.
+  do not take the same path: `by_key` is where they part, so try each, and all of them
+  again after a fix to one. A number is also dragged and typed.
 
 ## Tests
 
@@ -98,7 +99,8 @@ commit. No comment for what the code already says.
   scrolled to. In a window of any other size a bug can hide. So it can when the list
   jumps, as it does in a test: have it `glide`, as in the app.
 - `harness.run()` goes on until the window rests. Use `step()` for what happens in the
-  very next frame, and move the clock with `fake::advance`.
+  very next frame, and move the clock with `fake::advance`. Each event gets a frame of
+  its own there: what has to happen within one, do to the app itself.
 - **Break it on purpose.** Each condition, each value that is handed on, each line that
   could be left out: change them one at a time in a copy of the project; a test must
   fail. This goes for all code that is new, changed *or moved*, not only for the fix.

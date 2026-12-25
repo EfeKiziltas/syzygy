@@ -9,6 +9,7 @@
 //! - [`storage`] reads and writes patterns, and what the next launch starts with.
 //! - A [`SavePoint`](save_point::SavePoint) says what is saved and where, and a
 //!   [`RecoveryCopy`](recovery::RecoveryCopy) keeps what is not.
+//! - The [`settings`] are about the user and not about a pattern.
 //!
 //! Nothing here draws, plays or asks: a window does that, and so could a program
 //! without one.
@@ -21,9 +22,12 @@ pub mod files;
 pub mod fixtures;
 pub mod history;
 pub mod instrument;
+pub mod metronome;
 pub mod model;
 pub mod recovery;
 pub mod save_point;
+pub mod settings;
 pub mod sound_library;
 mod sound_path;
 pub mod storage;
+pub mod volume;

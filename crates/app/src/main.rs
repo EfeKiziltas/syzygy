@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use app::DrumApp;
 use eframe::egui;
 use host::{AudioOutput, FileRequest, Host, Suggestion};
-use syzygy_audio::{Arrangement, StripSettings};
+use syzygy_audio::{Arrangement, Metronome, StripSettings, Transport};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::{AudioError, Notifier, Player};
 
@@ -52,8 +52,17 @@ impl AudioOutput for Player {
     fn strike(&mut self, track: usize, step: Step) -> Result<(), AudioError> {
         Self::strike(self, track, step)
     }
+    fn set_metronome(&mut self, metronome: Option<Metronome>) -> Result<(), AudioError> {
+        Self::set_metronome(self, metronome)
+    }
+    fn click(&mut self) -> Result<(), AudioError> {
+        Self::click(self)
+    }
     fn position_beats(&self) -> f64 {
         Self::position_beats(self)
+    }
+    fn start_beats(&self) -> f64 {
+        Self::start_beats(self)
     }
     fn track_position_beats(&self, track: usize) -> f64 {
         Self::track_position_beats(self, track)
@@ -61,8 +70,8 @@ impl AudioOutput for Player {
     fn buffer_duration(&self) -> Option<Duration> {
         Self::buffer_duration(self)
     }
-    fn is_playing(&self) -> bool {
-        Self::is_playing(self)
+    fn transport(&self) -> Transport {
+        Self::transport(self)
     }
     fn has_failed(&self) -> bool {
         Self::has_failed(self)

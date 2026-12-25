@@ -2,16 +2,19 @@
 
 use std::time::Duration;
 
-use syzygy_engine::{Beats, Pattern};
+use syzygy_engine::{Beats, BeatsPerBar, Pattern};
 
-/// How the pattern lines up again, in words, for the top bar.
+use super::Position;
+
+/// How the pattern lines up again, in words, for the top bar. The time is given
+/// in beats, and in bars of the length that somebody counts.
 ///
 /// This describes a pattern that started at beat 0 and was not changed in
 /// its timing since. After a tempo change while playing, use
 /// [`realignment_after_play_text`].
 #[must_use]
-pub fn realignment_text(pattern: &Pattern) -> String {
-    realignment(pattern, false)
+pub fn realignment_text(pattern: &Pattern, bar: BeatsPerBar) -> String {
+    realignment(pattern, Some(bar))
 }
 
 /// How the pattern lines up again when it is not lined up now: a tempo changed
@@ -20,10 +23,11 @@ pub fn realignment_text(pattern: &Pattern) -> String {
 /// the next Play, which starts every track from beat 0 again.
 #[must_use]
 pub fn realignment_after_play_text(pattern: &Pattern) -> String {
-    realignment(pattern, true)
+    realignment(pattern, None)
 }
 
-fn realignment(pattern: &Pattern, after_play: bool) -> String {
+/// With a `bar` the pattern is lined up now, else from the next Play.
+fn realignment(pattern: &Pattern, bar: Option<BeatsPerBar>) -> String {
     if pattern.tracks.is_empty() {
         return "Add a track to begin".to_owned();
     }
@@ -31,18 +35,33 @@ fn realignment(pattern: &Pattern, after_play: bool) -> String {
         return "Never realigns in a reasonable time".to_owned();
     };
     let beats = mixed_number(cycle);
-    let bars = mixed_number(cycle / Beats::from_integer(4));
-    if after_play {
-        return format!(
-            "Realigns every {beats} {} after the next Play (tempo changed while playing)",
-            unit(cycle, "beat"),
-        );
+    let when = bar.map_or_else(
+        || "after the next Play (tempo changed while playing)".to_owned(),
+        |bar| {
+            let bars = cycle / bar.length();
+            format!("({} {} of {bar})", mixed_number(bars), unit(bars, "bar"))
+        },
+    );
+    format!("Realigns every {beats} {} {when}", unit(cycle, "beat"))
+}
+
+/// Where playback is, in words: `Beat 5`, or `Count-in 3` while the metronome counts
+/// the last bars, of this length, before the tracks start.
+///
+/// Musicians count from beat 1. Whole beats only: what changed every tenth would
+/// force ten redraws per beat.
+#[must_use]
+pub fn place_text(position: Position, bar: BeatsPerBar) -> String {
+    let beat = position.beats.floor();
+    if position.is_counting_in() {
+        // As the metronome stresses it: the tracks start with the first beat of a bar.
+        format!(
+            "Count-in {:.0}",
+            beat.rem_euclid(f64::from(bar.get())) + 1.0
+        )
+    } else {
+        format!("Beat {:.0}", beat + 1.0)
     }
-    format!(
-        "Realigns every {beats} {} ({bars} {} of 4/4)",
-        unit(cycle, "beat"),
-        unit(cycle / Beats::from_integer(4), "bar"),
-    )
 }
 
 /// `noun`, pluralised unless `amount` is one or less.

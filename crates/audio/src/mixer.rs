@@ -73,6 +73,7 @@ mod tests {
     use crate::arrangement::Arrangement;
     use crate::eq::EqSettings;
     use crate::sound::Sound;
+    use crate::transport::Transport;
 
     /// Two tracks at 0.8 each, so the mix is 1.6: past full scale.
     fn loud(master: f32) -> Result<Vec<f32>, Box<dyn Error>> {
@@ -91,7 +92,7 @@ mod tests {
         mixer.sequencer_mut().play();
         let mut out = vec![0.0; 500];
         mixer.render(&mut out);
-        assert!(mixer.sequencer().is_playing());
+        assert_eq!(mixer.sequencer().transport(), Transport::Playing);
         Ok(out)
     }
 

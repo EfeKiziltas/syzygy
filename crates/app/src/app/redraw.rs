@@ -19,8 +19,8 @@ pub(super) const MAX_WAIT: Duration = Duration::from_millis(250);
 /// How the window is being used right now, which says when it must be drawn again.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Activity {
-    /// The sound output is playing.
-    pub(super) playing: bool,
+    /// The sound output is not stopped.
+    pub(super) running: bool,
     /// Play or Stop was pressed a moment ago and the audio thread has not answered yet.
     pub(super) settling: bool,
     /// There is no sound output and a new one is being looked for.
@@ -39,17 +39,17 @@ pub(super) struct Activity {
 impl DrumApp {
     /// Asks egui to draw the window again when it can look different, if ever:
     /// for playback and the sound output, and when a notice goes away by itself.
-    /// `playing` and `position` are what this frame was drawn from.
+    /// `running` and `position` are what this frame was drawn from.
     pub(super) fn schedule_repaint(
         &mut self,
         ctx: &egui::Context,
         now: Instant,
-        playing: bool,
+        running: bool,
         position: Option<Position>,
     ) {
         self.playback.expire(now);
         let activity = Activity {
-            playing,
+            running,
             settling: self.playback.is_settling(),
             searching: self.audio.searching(),
             retrying: self.audio.retry_wait(now),
@@ -81,7 +81,7 @@ impl DrumApp {
     /// new one. Standing still, nothing is scheduled: input and file actions
     /// wake the window by themselves.
     pub(super) fn repaint_wait(&self, activity: Activity) -> Option<Duration> {
-        if activity.playing {
+        if activity.running {
             let wait = activity
                 .position
                 .and_then(|position| {

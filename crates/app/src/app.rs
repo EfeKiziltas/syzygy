@@ -26,15 +26,17 @@ use crate::ui::{self, Request, Section, TopBarInfo, TopBarOutput, TrackListOutpu
 use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::seen::SeenPlaces;
 use syzygy::theme;
-use syzygy_audio::Start;
+use syzygy_audio::{Start, Transport};
 use syzygy_document::arrangement::Layout;
 use syzygy_document::history::History;
 use syzygy_document::instrument::shelf::{self, Shelf};
 use syzygy_document::model::{
-    Model, OverviewCache, Position, latency_text, realignment_after_play_text, realignment_text,
+    Model, OverviewCache, Position, latency_text, place_text, realignment_after_play_text,
+    realignment_text,
 };
 use syzygy_document::recovery::{self, RecoveryCopy};
 use syzygy_document::save_point::{Opening, SavePoint};
+use syzygy_document::settings::{self, Settings, SettingsFile};
 use syzygy_document::sound_library::SoundLibrary;
 use syzygy_document::storage;
 
@@ -58,6 +60,10 @@ pub struct DrumApp {
     sounds: Sounds,
     /// What a later frame has to know of the playback.
     playback: PlaybackNotes,
+    /// How the user has set the app, whatever the pattern.
+    settings: Settings,
+    /// Where that is kept.
+    settings_file: SettingsFile,
     /// What the user is being told.
     notices: Notices,
     /// Where the native menu bar sends what was chosen, if there is one.
@@ -96,7 +102,14 @@ impl DrumApp {
         let session_path = own_file(storage::session::FILE_NAME);
         let (shelf, shelf_problem) = Shelf::open(own_file(shelf::FILE_NAME));
         let shelf_warning = shelf_problem.map(|problem| {
-            format!("My instruments: {problem}. Move instruments.json aside to keep new ones.")
+            format!("My instruments: {problem}. Move instruments.json aside and start Syzygy again to keep new ones.")
+        });
+        let (settings, settings_file, settings_problem) =
+            SettingsFile::open(own_file(settings::FILE_NAME));
+        let settings_warning = settings_problem.map(|problem| {
+            format!(
+                "Settings: {problem}. Move settings.json aside and start Syzygy again, or the metronome will not stay as you set it."
+            )
         });
         let session = session_path
             .as_deref()
@@ -122,6 +135,8 @@ impl DrumApp {
             shelf,
             sounds: Sounds::AsChosen,
             playback: PlaybackNotes::default(),
+            settings,
+            settings_file,
             notices: Notices::default(),
             menu_events: None,
             confirm: None,
@@ -139,6 +154,7 @@ impl DrumApp {
             session_warning,
             file_warning.as_deref(),
             shelf_warning.as_deref(),
+            settings_warning.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -188,15 +204,18 @@ impl DrumApp {
         // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
         let mut input = self.read_input(&ctx);
         let before = Layout::of(&self.model);
+        let settings_before = self.settings;
         self.overview
             .refresh(&before.pattern, before.has_own_tempo());
-        let playing = self.audio.playing() == Some(true);
+        let transport = self.audio.transport().unwrap_or_default();
+        let running = transport != Transport::Stopped;
         let position = self.heard_position();
         let problem = self.audio.notice().map(Notice::error);
         self.notices.follow(Topic::Output, problem, now);
         self.notices.expire(now);
 
-        let (top_bar, tracks) = self.draw(ui, &before, position.filter(|_| playing));
+        let (top_bar, tracks) = self.draw(ui, &before, position.filter(|_| running));
+        self.hear_metronome(settings_before);
         if let Some(topic) = top_bar.dismissed {
             self.notices.take(topic);
         }
@@ -214,7 +233,7 @@ impl DrumApp {
         // keeps its place, ahead of a file dialog that was asked for after it.
         let (plays, others): (Vec<_>, Vec<_>) = requests
             .into_iter()
-            .partition(|action| !playing && *action == MenuAction::TogglePlay);
+            .partition(|action| !running && *action == MenuAction::TogglePlay);
         for action in others {
             self.perform(action, &ctx, now);
         }
@@ -225,7 +244,7 @@ impl DrumApp {
         self.handle_close_request(&ctx);
         self.show_questions(&ctx);
         self.give_keyboard_back(&ctx);
-        self.note_changes(&before, playing, &ctx);
+        self.note_changes(&before, transport, &ctx);
         self.history
             .observe(&self.model, input.gesture(&ctx), self.host.now());
         // A Play that is tried again waits for them as well.
@@ -240,11 +259,12 @@ impl DrumApp {
         self.close_if_waiting(&ctx);
         self.update_title(&ctx);
         self.keep_copy(&ctx);
-        self.schedule_repaint(&ctx, now, playing, position);
+        self.keep_settings(&ctx);
+        self.schedule_repaint(&ctx, now, running, position);
     }
 
     /// Draws the window. `before` is the pattern as this frame found it, and
-    /// `position` where it is heard, while it plays.
+    /// `position` where it is heard, while it plays or counts in.
     fn draw(
         &mut self,
         ui: &mut egui::Ui,
@@ -254,7 +274,9 @@ impl DrumApp {
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
         let realignment = self.realignment(before);
         let latency = latency_text(self.audio.latency());
+        let place = position.map(|position| place_text(position, self.settings.metronome.bar()));
         let info = TopBarInfo {
+            place: place.as_deref(),
             realignment: &realignment,
             latency: latency.as_deref(),
             exports: self.exports(),
@@ -262,13 +284,18 @@ impl DrumApp {
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
         };
-        let beat = position.map(|position| position.beats);
-        let top_bar = ui::top_bar(ui, &mut self.model.bpm, &mut self.model.master, beat, info);
+        let top_bar = ui::top_bar(
+            ui,
+            &mut self.model.bpm,
+            &mut self.model.master,
+            &mut self.settings.metronome,
+            info,
+        );
         let tracks = ui::track_list(
             ui,
             &mut self.model,
             &self.shelf,
-            position,
+            position.filter(|position| !position.is_counting_in()),
             &mut self.overview,
         );
         (top_bar, tracks)
@@ -279,13 +306,13 @@ impl DrumApp {
         if self.playback.has_lost_alignment() && layout.has_own_tempo() {
             realignment_after_play_text(&layout.pattern)
         } else {
-            realignment_text(&layout.pattern)
+            realignment_text(&layout.pattern, self.settings.metronome.bar())
         }
     }
 
     /// Takes note of what a change of the model means beyond sending it, after
-    /// the frame changed the model from `before`; `playing` says whether it
-    /// was playing. What has to be sent needs no note: [`AudioLink`] compares
+    /// the frame changed the model from `before`, and `transport` is what the
+    /// audio thread was doing. What has to be sent needs no note: [`AudioLink`] compares
     /// the model with what it last gave the audio thread.
     ///
     /// When the layout changed (the pattern, the ids of the rows, their own
@@ -293,9 +320,9 @@ impl DrumApp {
     /// and what the overview is drawn from), the window is drawn once more,
     /// because the overview in this frame was drawn from the layout as it was.
     /// While playing, a later frame may have to know of it as well.
-    fn note_changes(&mut self, before: &Layout, playing: bool, ctx: &egui::Context) {
+    fn note_changes(&mut self, before: &Layout, transport: Transport, ctx: &egui::Context) {
         let now = Layout::of(&self.model);
-        if playing {
+        if transport == Transport::Playing {
             self.playback.changed(before, &now);
         }
         if now != *before {
@@ -416,6 +443,7 @@ impl DrumApp {
             Topic::Action,
             Topic::Export,
             Topic::Copy,
+            Topic::Settings,
             Topic::Storage,
             Topic::Sounds,
         ];
@@ -466,6 +494,9 @@ mod keyboard_tests;
 
 #[cfg(test)]
 mod maker_tests;
+
+#[cfg(test)]
+mod metronome_tests;
 
 #[cfg(test)]
 mod notice_tests;

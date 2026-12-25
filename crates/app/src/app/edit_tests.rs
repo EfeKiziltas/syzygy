@@ -22,6 +22,7 @@ use super::ui_tests::{row, window};
 use super::{DrumApp, MenuAction, Window};
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
 use syzygy_document::fixtures::{four_tracks, row as model_row, row_mut};
+use syzygy_document::volume::Volume;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -150,16 +151,16 @@ fn a_drag_is_one_step() -> TestResult {
     // The press reaches the window in this frame, before anything changes.
     harness.step();
     for volume in [90, 70, 40] {
-        harness.state_mut().model.master.volume = volume;
+        harness.state_mut().model.master.volume = Volume::clamped(volume);
         harness.step();
     }
     press(&harness, false);
     harness.step();
     harness.run();
-    assert_eq!(harness.state().model.master.volume, 40);
+    assert_eq!(harness.state().model.master.volume.percent(), 40);
     menu.send(MenuAction::Undo)?;
     harness.run();
-    assert_eq!(harness.state().model.master.volume, 100);
+    assert_eq!(harness.state().model.master.volume.percent(), 100);
     assert!(!harness.state().history.can_undo());
     Ok(())
 }
@@ -169,7 +170,7 @@ fn only_the_last_hundred_steps_are_kept() {
     let mut harness = window(quiet(), 1000.0, egui::Theme::Dark);
     harness.run();
     for volume in 0..120 {
-        harness.state_mut().model.master.volume = volume;
+        harness.state_mut().model.master.volume = Volume::clamped(volume);
         harness.run();
     }
     assert!(harness.state().history.can_undo());
@@ -398,7 +399,7 @@ fn every_track_has_a_mute_and_a_solo_button_that_toggle_the_row() -> TestResult 
     assert!(row(&harness, 1)?.muted && !row(&harness, 1)?.solo);
     assert!(row(&harness, 2)?.solo && !row(&harness, 2)?.muted);
     // The volume is not touched.
-    assert_eq!(row(&harness, 1)?.strip.volume, 100);
+    assert_eq!(row(&harness, 1)?.strip.volume.percent(), 100);
     harness.get_by_label("Track 2 mute").click();
     harness.run();
     assert!(!row(&harness, 1)?.muted);
@@ -452,7 +453,7 @@ fn a_solo_silences_the_other_tracks_and_keeps_the_volume_of_the_soloed_one() -> 
             (3, StripSettings::NEUTRAL)
         ]
     );
-    assert_eq!(row(&harness, 2)?.strip.volume, 50);
+    assert_eq!(row(&harness, 2)?.strip.volume.percent(), 50);
     Ok(())
 }
 
@@ -551,14 +552,14 @@ fn a_muted_track_is_left_out_of_the_midi_file_and_silent_in_the_wav_file() -> Te
     // Muting is the same as turning the volume to nothing.
     let kick = row_mut(&mut app.model, KICK)?;
     kick.muted = false;
-    kick.strip.volume = 0;
+    kick.strip.volume = Volume::clamped(0);
     assert_eq!(
         export(&mut app, MenuAction::ExportWav, "quiet.wav")?,
         muted_wav
     );
 
     // With a solo, only the soloed track has notes.
-    row_mut(&mut app.model, KICK)?.strip.volume = 100;
+    row_mut(&mut app.model, KICK)?.strip.volume = Volume::clamped(100);
     row_mut(&mut app.model, 0)?.solo = true;
     let solo_midi = export(&mut app, MenuAction::ExportMidi, "solo.mid")?;
     assert_eq!(app.model.audible_pattern().tracks.len(), 1);

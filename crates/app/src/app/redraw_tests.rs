@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use eframe::egui;
 use egui_kittest::kittest::Queryable as _;
+use syzygy_audio::Transport;
 use syzygy_engine::Tempo;
 
 use super::DrumApp;
@@ -12,10 +13,12 @@ use super::redraw::{Activity, FRAME_INTERVAL, MAX_WAIT};
 use super::test_support::{
     activity, harness_for, quiet, quiet_with_host, silent, steady, with_sound,
 };
+use super::ui_tests::repaint_delay;
 use crate::audio_link::RECONNECT_INTERVAL;
 use crate::fake;
 use syzygy_document::arrangement::Layout;
 use syzygy_document::model::{Model, Position};
+use syzygy_document::volume::Volume;
 
 #[test]
 fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
@@ -26,7 +29,7 @@ fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
         let before = Layout::of(&app.model);
         change(&mut app.model);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.note_changes(&before, false, ui.ctx());
+            app.note_changes(&before, Transport::Stopped, ui.ctx());
         });
         output.textures_delta.clear();
         output
@@ -41,7 +44,7 @@ fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
     assert_eq!(delay_after(&|_| {}), Some(Duration::MAX));
     // The master volume is not part of the layout: nothing to draw again.
     assert_eq!(
-        delay_after(&|model| model.master.volume = 50),
+        delay_after(&|model| model.master.volume = Volume::clamped(50)),
         Some(Duration::MAX)
     );
     // The pattern, and also what is not the pattern but is drawn from the layout.
@@ -241,9 +244,11 @@ fn the_buffer_length_reaches_the_schedule_of_the_next_frame() {
     let mut harness = harness_for(app);
     {
         let mut state = output.borrow_mut();
-        state.playing = true;
+        state.transport = Transport::Playing;
         state.buffer = Some(Duration::from_millis(5));
     }
     harness.step();
-    harness.get_by_label("Stop");
+    // A sixteenth at 100 beats a minute, and the buffer.
+    let wait = Some(Duration::from_millis(155));
+    assert_eq!(repaint_delay(&harness), wait);
 }

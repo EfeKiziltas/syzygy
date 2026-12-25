@@ -8,7 +8,7 @@ use std::time::Duration;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use syzygy_audio::{Arrangement, TrackId};
+use syzygy_audio::{Arrangement, TrackId, Transport};
 use syzygy_document::model::{Model, RowId, SoundChoice};
 use syzygy_engine::{Instrument, Pattern, Tempo};
 use syzygy_export::{export_span, midi_bytes};
@@ -20,6 +20,7 @@ use super::{DrumApp, MenuAction};
 use crate::fake::{self, Call, Queue, SharedHost, SharedOutput};
 use syzygy_document::fixtures::{four_tracks, twins};
 use syzygy_document::storage;
+use syzygy_document::volume::Volume;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -400,7 +401,7 @@ fn varied() -> Result<Model, Box<dyn Error>> {
     rows.first_mut().ok_or("row")?.own_bpm = Some(Tempo::new(90)?);
     rows.get_mut(1).ok_or("row")?.sound = SoundChoice::Builtin(1);
     let third = rows.get_mut(2).ok_or("row")?;
-    third.strip.volume = 30;
+    third.strip.volume = Volume::clamped(30);
     third.strip.set_eq(3, -2, 6);
     rows.get_mut(3).ok_or("row")?.muted = true;
     Ok(model)
@@ -500,7 +501,7 @@ fn a_move_changes_what_is_sent_even_between_two_rows_that_say_the_same() -> Test
 
 /// Plays `output`, as if Play was pressed and the audio thread answered.
 fn start_playing(output: &SharedOutput) {
-    output.borrow_mut().playing = true;
+    output.borrow_mut().transport = Transport::Playing;
 }
 
 #[test]
@@ -553,7 +554,7 @@ fn another_pattern_does_not_take_over_what_was_said_of_the_tempo() -> TestResult
     harness.run();
     assert!(says_so(&harness));
     // Stop alone does not line the tracks up; the next Play does.
-    output.borrow_mut().playing = false;
+    output.borrow_mut().transport = Transport::Stopped;
     harness.run();
     assert!(says_so(&harness));
     for button in ["Open…", "Discard changes"] {
@@ -718,7 +719,7 @@ fn a_move_that_reaches_the_audio_after_it_stopped_draws_nothing_more() -> TestRe
     let (mut harness, host, output) = playing_with_output()?;
     output.borrow_mut().queue = Queue::Full(1000);
     press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
-    output.borrow_mut().playing = false;
+    output.borrow_mut().transport = Transport::Stopped;
     harness.run();
     fake::advance(&host, Duration::from_secs(1));
     output.borrow_mut().queue = Queue::Open;

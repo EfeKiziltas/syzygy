@@ -17,13 +17,14 @@ use syzygy_audio::{MAX_TRACKS, Start, StripSettings};
 use syzygy_engine::{Cell, Instrument, Pattern, PercussionKey, Step, Tempo};
 
 use crate::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint, TrackInstrument};
+use crate::volume::Volume;
 
 pub use overview::{OverviewCache, OverviewState, overview_sheet};
 pub use position::{Position, playhead_step, seconds_until_visible_change, step_beats};
 pub use row::{RowId, SoundChoice, StepChoice, TrackRow};
 pub use strip::{EqChoice, StripChoice};
 pub use wording::{
-    latency_text, mixed_number, realignment_after_play_text, realignment_text, unit,
+    latency_text, mixed_number, place_text, realignment_after_play_text, realignment_text, unit,
 };
 
 /// The longest cell a track can have when it is resized with the buttons.
@@ -60,16 +61,16 @@ impl Default for Model {
     /// and the kick at the bottom. The ride is a little quieter than the rest.
     fn default() -> Self {
         let rows = [
-            (Instrument::Ride, "X.x.x..", 0, 80),
-            (Instrument::HiHat, "X...", 2, StripChoice::MAX_VOLUME),
-            (Instrument::Snare, "....X...", 0, StripChoice::MAX_VOLUME),
-            (Instrument::Kick, "X..", 0, StripChoice::MAX_VOLUME),
+            (Instrument::Ride, "X.x.x..", 0, Volume::clamped(80)),
+            (Instrument::HiHat, "X...", 2, Volume::FULL),
+            (Instrument::Snare, "....X...", 0, Volume::FULL),
+            (Instrument::Kick, "X..", 0, Volume::FULL),
         ]
         .into_iter()
         .filter_map(|(instrument, notation, sound, volume)| {
             let mut row = TrackRow::from_notation(instrument, notation, StepChoice::Sixteenth)?;
             row.sound = SoundChoice::Builtin(sound);
-            row.strip = StripChoice::new(volume, EqChoice::default());
+            row.strip.volume = volume;
             Some(row)
         })
         .collect();

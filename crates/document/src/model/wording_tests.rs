@@ -3,11 +3,11 @@
 use std::error::Error;
 use std::time::Duration;
 
-use syzygy_engine::{Beats, Instrument, Pattern, StepDuration, Track};
+use syzygy_engine::{Beats, BeatsPerBar, Instrument, Pattern, StepDuration, Track};
 
 use super::{
-    DEFAULT_TEMPO, Model, StepChoice, StripChoice, TrackRow, latency_text, mixed_number,
-    realignment_after_play_text, realignment_text,
+    DEFAULT_TEMPO, Model, Position, StepChoice, StripChoice, TrackRow, latency_text, mixed_number,
+    place_text, realignment_after_play_text, realignment_text,
 };
 use crate::fixtures::four_tracks;
 
@@ -70,7 +70,7 @@ fn a_pattern_that_never_realigns_says_so() -> Result<(), Box<dyn Error>> {
         tracks: vec![slow(u64::MAX)?, slow(u64::MAX - 1)?],
     };
     assert_eq!(
-        realignment_text(&pattern),
+        realignment_text(&pattern, BeatsPerBar::FOUR),
         "Never realigns in a reasonable time"
     );
     Ok(())
@@ -88,7 +88,7 @@ fn after_a_tempo_change_the_realignment_waits_for_the_next_play() {
     // The cases that are not about alignment read as before.
     assert_eq!(
         realignment_after_play_text(&Pattern::default()),
-        realignment_text(&Pattern::default())
+        realignment_text(&Pattern::default(), BeatsPerBar::FOUR)
     );
 }
 
@@ -102,7 +102,7 @@ fn text_for(tracks: &[(&str, StepChoice)]) -> String {
         bpm: DEFAULT_TEMPO,
         master: StripChoice::default(),
     };
-    realignment_text(&model.pattern())
+    realignment_text(&model.pattern(), BeatsPerBar::FOUR)
 }
 
 #[test]
@@ -160,7 +160,50 @@ fn realignment_fractions() {
 #[test]
 fn realignment_without_tracks() {
     assert_eq!(
-        realignment_text(&Pattern::default()),
+        realignment_text(&Pattern::default(), BeatsPerBar::FOUR),
         "Add a track to begin"
     );
+}
+
+#[test]
+fn realignment_in_the_bars_that_are_counted() -> Result<(), Box<dyn Error>> {
+    let cell = TrackRow::from_notation(Instrument::Kick, "X.....", StepChoice::Quarter);
+    let model = Model {
+        rows: cell.into_iter().collect(),
+        bpm: DEFAULT_TEMPO,
+        master: StripChoice::default(),
+    };
+    let three = BeatsPerBar::new(3).ok_or("no bar of 3")?;
+    assert_eq!(
+        realignment_text(&model.pattern(), three),
+        "Realigns every 6 beats (2 bars of 3/4)"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_place_is_a_beat_or_what_the_metronome_counts() -> Result<(), Box<dyn Error>> {
+    let bar = |beats| BeatsPerBar::new(beats).ok_or("no such bar");
+    for (beats, bar, text) in [
+        (0.0, bar(4)?, "Beat 1"),
+        (0.99, bar(4)?, "Beat 1"),
+        (41.5, bar(3)?, "Beat 42"),
+        (-4.0, bar(4)?, "Count-in 1"),
+        (-3.01, bar(4)?, "Count-in 1"),
+        (-0.01, bar(4)?, "Count-in 4"),
+        // Two bars, so it counts twice to the end of one.
+        (-6.0, bar(3)?, "Count-in 1"),
+        (-3.5, bar(3)?, "Count-in 3"),
+        (-3.0, bar(3)?, "Count-in 1"),
+        (-1.0, bar(1)?, "Count-in 1"),
+    ] {
+        assert_eq!(place_text(Position::steady(beats), bar), text, "{beats}");
+    }
+    // The bar was changed while a bar of 4 was counted: the click of -3 is the accent.
+    let start = Position {
+        start: -4.0,
+        ..Position::steady(-3.0)
+    };
+    assert_eq!(place_text(start, bar(3)?), "Count-in 1");
+    Ok(())
 }

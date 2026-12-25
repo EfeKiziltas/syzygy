@@ -10,6 +10,7 @@ use super::test_support::tempo;
 use super::{Model, OverviewCache, OverviewState, overview_sheet};
 use crate::fixtures::{four_tracks, row_mut, shaker, sixteenths};
 use crate::instrument::{MadeInstrument, Name};
+use crate::volume::Volume;
 
 #[test]
 fn the_default_pattern_has_an_overview_with_a_summary() {
@@ -92,7 +93,7 @@ fn the_overview_is_built_again_only_when_the_pattern_changes() {
     // The same pattern: nothing is built.
     assert!(!cache.refresh(&model.pattern(), false));
     // Something that is not in the pattern, like the master volume, changes nothing.
-    model.master.volume = 50;
+    model.master.volume = Volume::clamped(50);
     assert!(!cache.refresh(&model.pattern(), false));
     model.set_notation(0, "X.x.");
     assert!(cache.refresh(&model.pattern(), false));

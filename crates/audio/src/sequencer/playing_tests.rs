@@ -16,6 +16,7 @@ use crate::arrangement::{Arrangement, TrackId};
 use crate::eq::EqSettings;
 use crate::sound::SoundSet;
 use crate::strip::StripSettings;
+use crate::transport::Transport;
 
 /// The heights of impulses found by [`impulses`].
 fn heights(found: &[(usize, f32)]) -> Vec<f32> {
@@ -48,18 +49,18 @@ fn dynamics_set_the_height() -> TestResult {
 fn silent_until_played_and_after_stop() -> TestResult {
     let quarters = pattern(vec![track("X", StepDuration::QUARTER)?]);
     let mut sequencer = sequencer(48_000, 120, quarters)?;
-    assert!(!sequencer.is_playing());
+    assert_eq!(sequencer.transport(), Transport::Stopped);
     assert_eq!(
         frames_of(&render(&mut sequencer, 50_000)),
         Vec::<usize>::new()
     );
 
     sequencer.play();
-    assert!(sequencer.is_playing());
+    assert_eq!(sequencer.transport(), Transport::Playing);
     assert_eq!(frames_of(&render(&mut sequencer, 30_000)), [0, 24_000]);
 
     sequencer.stop();
-    assert!(!sequencer.is_playing());
+    assert_eq!(sequencer.transport(), Transport::Stopped);
     assert_eq!(
         frames_of(&render(&mut sequencer, 100_000)),
         Vec::<usize>::new()

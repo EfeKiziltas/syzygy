@@ -14,13 +14,15 @@ use std::mem;
 use std::sync::Arc;
 
 use clock::{Clock, Lane, replace_lane};
-use num_traits::ToPrimitive as _;
-use syzygy_engine::{Beats, Step, Tempo};
+use num_traits::{CheckedSub as _, ToPrimitive as _};
+use syzygy_engine::{Beats, Step, StepDuration, Tempo};
 use tail::Tails;
-use voice::{Voice, add_fading_voice, add_voice, fade_out, sound_of, start_voice};
+use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, sound_of, start_voice};
 
 use crate::arrangement::Arrangement;
+use crate::metronome::Metronome;
 use crate::strip::{ChannelStrip, StripSettings};
+use crate::transport::Transport;
 
 /// How many tracks play at once; further tracks are ignored.
 pub const MAX_TRACKS: usize = 16;
@@ -89,7 +91,7 @@ fn sound_stroke(
 pub struct Sequencer {
     arrangement: Arrangement,
     clock: Clock,
-    playing: bool,
+    transport: Transport,
     /// Frames rendered since the anchor.
     frames: u64,
     /// Frames rendered since playback started. Unlike `frames` it is never
@@ -98,6 +100,13 @@ pub struct Sequencer {
     elapsed: u64,
     /// The timing of each track slot.
     lanes: [Lane; MAX_TRACKS],
+    /// The timing of the beats that a metronome clicks on, whether there is one or not.
+    beats: Lane,
+    metronome: Option<Metronome>,
+    /// How many beats were counted, or still are, before beat 0 of the pattern.
+    count: u64,
+    /// The click that is ringing. It belongs to no track.
+    click: Voice,
     voices: [Voice; MAX_VOICES],
     /// Sounds that were cut off to make room, fading out. Mixed after `voices`.
     fading: [Voice; MAX_FADING],
@@ -129,10 +138,14 @@ impl Sequencer {
         Self {
             arrangement: Arrangement::default(),
             clock,
-            playing: false,
+            transport: Transport::Stopped,
             frames: 0,
             elapsed: 0,
             lanes: [Lane::idle(clock); MAX_TRACKS],
+            beats: Lane::idle(clock),
+            metronome: None,
+            count: 0,
+            click: Voice::IDLE,
             voices: [Voice::IDLE; MAX_VOICES],
             fading: [Voice::IDLE; MAX_FADING],
             tails: Tails::new(fade_frames),
@@ -144,12 +157,35 @@ impl Sequencer {
         }
     }
 
-    /// Starts playing from beat 0.
+    /// Starts playing from beat 0, after the count-in of the metronome if there is one.
     pub fn play(&mut self) {
+        self.count = self.metronome.as_ref().map_or(0, Metronome::beats_before);
+        if self.count == 0 {
+            self.start_tracks();
+        } else {
+            self.rewind();
+            self.lanes = [Lane::idle(self.clock); MAX_TRACKS];
+            self.transport = Transport::CountingIn;
+        }
+    }
+
+    /// Puts the clock back to its start.
+    fn rewind(&mut self) {
         self.clock.anchor = Beats::from_integer(0);
         self.frames = 0;
         self.elapsed = 0;
-        self.playing = true;
+        self.beats = Lane::start(
+            self.clock,
+            0,
+            Some(StepDuration::QUARTER),
+            self.clock.anchor,
+        );
+    }
+
+    /// Starts every track at beat 0, now.
+    fn start_tracks(&mut self) {
+        self.rewind();
+        self.transport = Transport::Playing;
         let master = self.clock;
         let tracks = self.arrangement.pattern().tracks.iter();
         for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
@@ -168,8 +204,14 @@ impl Sequencer {
     }
 
     /// Stops scheduling new strokes. Sounds already playing ring out.
+    ///
+    /// While it counts in the pattern has not begun, so the position is its start.
     pub fn stop(&mut self) {
-        self.playing = false;
+        if self.transport == Transport::CountingIn {
+            self.count = 0;
+            self.rewind();
+        }
+        self.transport = Transport::Stopped;
     }
 
     /// Starts the sound of `track` once, now, through its strip, whether playing
@@ -193,9 +235,8 @@ impl Sequencer {
     ///
     /// Tracks with their own tempo do not notice: they keep their clocks.
     pub fn set_tempo(&mut self, tempo: Tempo) {
-        self.rebase();
-        self.clock.tempo = tempo;
-        if !self.playing {
+        self.rebase(tempo);
+        if self.transport != Transport::Playing {
             return;
         }
         let (master, now) = (self.clock, self.elapsed);
@@ -233,13 +274,13 @@ impl Sequencer {
     /// memory is not allowed on the audio thread. The caller should drop it elsewhere.
     #[must_use = "drop the old arrangement off the audio thread"]
     pub fn set_arrangement(&mut self, arrangement: Arrangement) -> Arrangement {
-        self.rebase();
+        self.rebase(self.clock.tempo);
         let old = mem::replace(&mut self.arrangement, arrangement);
         let sources = sources(&old, &self.arrangement);
         // The sounds first: those of a removed track need its old strip.
         self.carry_voices(&old, &sources);
         self.carry_strips(&sources);
-        if self.playing {
+        if self.transport == Transport::Playing {
             self.place_lanes(&old, &sources);
         }
         old
@@ -305,20 +346,78 @@ impl Sequencer {
         }
     }
 
-    /// The exact musical position, in beats from the start.
+    /// Has the click of the first beat of a bar heard once, now, whether playing or
+    /// not. Without a metronome there is none.
+    pub fn click(&mut self) {
+        self.start_click(0);
+    }
+
+    /// Puts another metronome in place of the one there is, or none.
+    ///
+    /// One that is new while the tracks play clicks from the next beat on, unless it
+    /// [only counts in](Metronome::count_in_only). The length of a count-in goes by the
+    /// metronome that Play found, and without a metronome there is nothing to wait for:
+    /// the tracks start at once.
+    ///
+    /// Returns the old one instead of dropping it, like
+    /// [`set_arrangement`](Self::set_arrangement).
+    #[must_use = "drop the old metronome off the audio thread"]
+    pub fn set_metronome(&mut self, metronome: Option<Metronome>) -> Option<Metronome> {
+        // A click that is ringing goes on in the new one only if it has the same.
+        let same = self
+            .metronome
+            .as_ref()
+            .zip(metronome.as_ref())
+            .is_some_and(|(old, new)| old.sounds_like(new));
+        if !same {
+            self.end_click();
+        }
+        let old = mem::replace(&mut self.metronome, metronome);
+        if self.metronome.is_none() && self.transport == Transport::CountingIn {
+            self.count = 0;
+            self.start_tracks();
+        }
+        old
+    }
+
+    /// The [position in beats](Self::position_beats_f64) at which the last Play began:
+    /// 0, or before that by the length of the count-in.
+    ///
+    /// It stays when the count is over, because the end of it is still on its way to
+    /// the listener by then.
+    #[must_use]
+    pub fn start_beats_f64(&self) -> f64 {
+        0.0 - Beats::from_integer(self.count).to_f64().unwrap_or(0.0)
+    }
+
+    /// The exact musical position in the pattern, in beats from its start. It is 0
+    /// for as long as the metronome counts in.
     #[must_use]
     pub fn position(&self) -> Beats {
+        match self.transport {
+            Transport::CountingIn => Beats::from_integer(0),
+            Transport::Stopped | Transport::Playing => self.on_clock(),
+        }
+    }
+
+    /// How far the clock is, which starts again when the count is over.
+    fn on_clock(&self) -> Beats {
         self.clock
             .position_after(self.frames)
             .unwrap_or(self.clock.anchor)
     }
 
-    /// The position in beats as a float.
+    /// The position in beats as a float. While the metronome counts in it is negative:
+    /// how far away beat 0 is.
     ///
     /// For display only. Floats are never used for scheduling, because their
     /// rounding errors would pile up; see [`position`](Self::position).
     #[must_use]
     pub fn position_beats_f64(&self) -> f64 {
+        if self.transport == Transport::CountingIn {
+            let left = Beats::from_integer(self.count).checked_sub(&self.on_clock());
+            return -left.and_then(|left| left.to_f64()).unwrap_or(0.0);
+        }
         self.position().to_f64().unwrap_or(0.0)
     }
 
@@ -327,10 +426,12 @@ impl Sequencer {
     /// For a track that follows the master tempo this is the master
     /// position. A track with its own tempo keeps its place across a change of
     /// its tempo, and so does this. For display only. Past [`MAX_TRACKS`] there
-    /// is no such track and the master position is given.
+    /// is no such track and the master position is given, as it is while the
+    /// metronome counts in.
     #[must_use]
     pub fn track_position_beats_f64(&self, track: usize) -> f64 {
-        self.lanes.get(track).map_or_else(
+        let counting = self.transport == Transport::CountingIn;
+        self.lanes.get(track).filter(|_| !counting).map_or_else(
             || self.position_beats_f64(),
             |lane| {
                 lane.clock
@@ -341,10 +442,10 @@ impl Sequencer {
         )
     }
 
-    /// Whether strokes are currently being scheduled.
+    /// What it is doing.
     #[must_use]
-    pub const fn is_playing(&self) -> bool {
-        self.playing
+    pub const fn transport(&self) -> Transport {
+        self.transport
     }
 
     /// Fills `out` with mono audio, replacing what was in it, and advances time by its length.
@@ -366,7 +467,10 @@ impl Sequencer {
     fn render_chunk(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         let mut rest = out;
-        while self.playing && !rest.is_empty() {
+        while self.transport != Transport::Stopped && !rest.is_empty() {
+            if self.count_is_over() {
+                self.start_tracks();
+            }
             self.schedule(self.elapsed);
             // At least one frame, so that every turn moves on.
             let run = self.frames_until_step(rest.len()).max(1);
@@ -376,7 +480,7 @@ impl Sequencer {
                 self.elapsed.checked_add(frames),
             );
             let (Some(block_end), Some(played_end)) = ends else {
-                self.playing = false;
+                self.stop();
                 break;
             };
             self.frames = block_end;
@@ -395,30 +499,39 @@ impl Sequencer {
         }
     }
 
-    /// How many of the next `frames` frames pass before the next step of any
-    /// track is due: `frames` if none is due that soon.
+    /// Whether the metronome counts and beat 0 of the pattern is due.
+    fn count_is_over(&self) -> bool {
+        self.transport == Transport::CountingIn
+            && self.beats.next_index >= self.count
+            && self.beats.is_due(self.elapsed)
+    }
+
+    /// How many of the next `frames` frames pass before the next beat or the next
+    /// step of any track is due: `frames` if none is due that soon.
     fn frames_until_step(&self, frames: usize) -> usize {
         let tracks = self.arrangement.pattern().tracks.iter();
+        let tracks = tracks.zip(&self.lanes).map(|(_, lane)| lane);
         tracks
-            .zip(&self.lanes)
-            .filter_map(|(_, lane)| {
-                let due = lane.base.saturating_add(lane.next_frame?);
-                usize::try_from(due.saturating_sub(self.elapsed)).ok()
-            })
+            .chain([&self.beats])
+            .filter_map(|lane| usize::try_from(lane.frames_until_step(self.elapsed)?).ok())
             .min()
             .map_or(frames, |wait| wait.min(frames))
     }
 
-    /// Makes the current position the new anchor, so the tempo or pattern can change.
+    /// Makes the current position the new anchor, from which the clock and the beats
+    /// go on at `tempo`. The tracks are left to the caller.
     ///
     /// If the position cannot be worked out exactly, playback stops rather than guessing.
-    fn rebase(&mut self) {
+    fn rebase(&mut self, tempo: Tempo) {
         if let Some(position) = self.clock.position_after(self.frames) {
             self.clock.anchor = position;
             self.frames = 0;
         } else {
-            self.playing = false;
+            self.stop();
         }
+        self.clock.tempo = tempo;
+        let step = Some(self.beats.step);
+        replace_lane(&mut self.beats, step, self.clock, self.elapsed, true);
     }
 
     /// Places every lane on its new clock after a swap of arrangement.
@@ -464,18 +577,30 @@ impl Sequencer {
             }
         }
         if !fits {
-            self.playing = false;
+            self.stop();
         }
     }
 
-    /// Starts a voice for every stroke that is due at the frame `now`,
-    /// counted since playback began, or was due before it.
+    /// Starts a voice for every beat and every stroke that is due at the frame
+    /// `now`, counted since playback began, or was due before it.
     fn schedule(&mut self, now: u64) {
+        while self.beats.is_due(now) {
+            let beat = self.beats.next_index;
+            self.beats.point_at(beat.checked_add(1));
+            if self.transport == Transport::CountingIn {
+                self.start_click(self.count.saturating_sub(beat));
+            } else if self
+                .metronome
+                .as_ref()
+                .is_some_and(Metronome::clicks_while_playing)
+            {
+                self.start_click(beat);
+            }
+        }
         let tracks = self.arrangement.pattern().tracks.iter();
         let slots = tracks.zip(&mut self.lanes).zip(&self.strips);
         for (index, ((track, lane), strip)) in slots.enumerate() {
-            let now_in_lane = now.saturating_sub(lane.base);
-            while lane.next_frame.is_some_and(|frame| frame <= now_in_lane) {
+            while lane.is_due(now) {
                 let step = track.cell.step_at(lane.next_index);
                 if let Some(stolen) = sound_stroke(&mut self.voices, strip, index, step) {
                     fade_out(&mut self.fading, stolen, self.fade_frames);
@@ -484,6 +609,32 @@ impl Sequencer {
                 }
                 lane.point_at(lane.next_index.checked_add(1));
             }
+        }
+    }
+
+    /// Starts the click of the beat that is `beat` beats from beat 0 of the pattern.
+    fn start_click(&mut self, beat: u64) {
+        self.end_click();
+        if let Some(metronome) = &self.metronome {
+            let step = metronome.step(beat);
+            self.click = Voice {
+                active: true,
+                step,
+                gain: gain(step) * metronome.gain(),
+                ..Voice::IDLE
+            };
+        }
+    }
+
+    /// Fades out the click that is ringing, so that another can take its place or its
+    /// samples can go. One of which nobody has heard anything yet has nothing to fade.
+    fn end_click(&mut self) {
+        self.click.active &= self.click.position > 0;
+        if let Some(metronome) = self.metronome.as_ref().filter(|_| self.click.active) {
+            self.click.fade_left = self.fade_frames;
+            let end = self.tails.open_loose();
+            let samples = metronome.samples(self.click.step);
+            add_fading_voice(&mut self.click, samples, end, self.fade_frames);
         }
     }
 
@@ -515,7 +666,11 @@ impl Sequencer {
         } else {
             self.mix_through_strips(out);
         }
-        self.tails.add_removed_to(out);
+        if let Some(metronome) = self.metronome.as_ref().filter(|_| self.click.active) {
+            let samples = metronome.samples(self.click.step);
+            add_voice(&mut self.click, samples, out);
+        }
+        self.tails.add_loose_to(out);
     }
 
     /// [`mix`](Self::mix) when at least one strip has something to do.
@@ -574,6 +729,9 @@ impl Sequencer {
         }
     }
 }
+
+#[cfg(test)]
+mod metronome_tests;
 
 #[cfg(test)]
 mod playing_tests;

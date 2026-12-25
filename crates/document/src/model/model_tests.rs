@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use syzygy_audio::{MAX_TRACKS, Start};
-use syzygy_engine::{Beats, Cell, Instrument, Overview, Step, StepDuration, Tempo};
+use syzygy_engine::{Beats, BeatsPerBar, Cell, Instrument, Overview, Step, StepDuration, Tempo};
 
 use super::test_support::{heard, ride_and_hat, tempo};
 use super::{
@@ -49,7 +49,11 @@ fn the_default_is_the_starter_groove_in_the_order_of_drum_notation() {
     let sounds: Vec<_> = model.rows.iter().map(TrackRow::sound_label).collect();
     assert_eq!(sounds, ["Bright", "Open", "Crack", "Deep"]);
     // The ride is a little quieter than the rest, and no equalizer is set.
-    let volumes: Vec<_> = model.rows.iter().map(|row| row.strip.volume).collect();
+    let volumes: Vec<_> = model
+        .rows
+        .iter()
+        .map(|row| row.strip.volume.percent())
+        .collect();
     assert_eq!(volumes, [80, 100, 100, 100]);
     assert!(model.rows.iter().skip(1).all(|row| row.strip.is_neutral()));
     assert!(model.rows.iter().all(|r| r.strip.eq == EqChoice::default()));
@@ -65,7 +69,7 @@ fn the_default_pattern_realigns_every_forty_two_beats() {
     let pattern = Model::default().pattern();
     assert_eq!(pattern.cycle(), Some(Beats::from_integer(42)));
     assert_eq!(
-        realignment_text(&pattern),
+        realignment_text(&pattern, BeatsPerBar::FOUR),
         "Realigns every 42 beats (10½ bars of 4/4)"
     );
     // It is short enough to have an overview.
@@ -441,14 +445,14 @@ fn free_tempo_changes_the_realignment() {
         master: StripChoice::default(),
     };
     assert_eq!(
-        realignment_text(&model.pattern()),
+        realignment_text(&model.pattern(), BeatsPerBar::FOUR),
         "Realigns every 1 beat (¼ bar of 4/4)"
     );
     model.set_own_bpm(1, Some(tempo(150)));
     // Steps of 1 and 2/3 beats line up again every 2 beats.
     assert_eq!(model.pattern().cycle(), Some(Beats::from_integer(2)));
     assert_eq!(
-        realignment_text(&model.pattern()),
+        realignment_text(&model.pattern(), BeatsPerBar::FOUR),
         "Realigns every 2 beats (½ bar of 4/4)"
     );
 }
@@ -860,7 +864,6 @@ proptest::proptest! {
             prop_assert!(model.rows.len() <= MAX_TRACKS);
             let strips = model.rows.iter().map(|row| row.strip).chain([model.master]);
             for strip in strips {
-                prop_assert!(StripChoice::VOLUME_RANGE.contains(&strip.volume));
                 prop_assert!(EqChoice::RANGE.contains(&strip.eq.low));
                 prop_assert!(EqChoice::RANGE.contains(&strip.eq.mid));
                 prop_assert!(EqChoice::RANGE.contains(&strip.eq.high));
@@ -882,7 +885,7 @@ proptest::proptest! {
             let pattern = model.pattern();
             prop_assert_eq!(pattern.tracks.len(), model.rows.len());
             // These must not panic, whatever the tuplets and tempos are.
-            let _ = realignment_text(&pattern);
+            let _ = realignment_text(&pattern, BeatsPerBar::FOUR);
             let _ = seconds_until_visible_change(
                 Position::steady(beats),
                 &model.rows,

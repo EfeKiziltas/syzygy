@@ -1,18 +1,20 @@
 //! The cards above the tracks: transport, files and the master strip.
 
 use eframe::egui::{
-    self, Align2, DragValue, FontId, Pos2, Rect, RichText, Role, Sense, Shape, Stroke, StrokeKind,
-    Theme, WidgetInfo,
+    self, Align2, FontId, Pos2, Rect, RichText, Role, Sense, Shape, Stroke, StrokeKind, Theme,
+    WidgetInfo,
 };
 use syzygy_engine::Tempo;
 
 use super::glass_card;
+use super::metronome::{metronome_settings, metronome_switch};
 use super::notices::notice_chips;
 use super::strip::{StripPart, channel_strip};
 use crate::menu::MenuAction;
 use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
-use syzygy::widgets::paint_focus;
+use syzygy::widgets::{paint_focus, whole_number};
+use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{BPM_RANGE, StripChoice};
 
 /// The master card puts everything on one line when it is at least this wide.
@@ -33,6 +35,8 @@ pub enum Exports {
 /// What the top bar shows besides the controls.
 #[derive(Debug, Clone, Copy)]
 pub struct TopBarInfo<'a> {
+    /// Where playback is, in words; `None` while it is stopped.
+    pub place: Option<&'a str>,
     /// How the pattern lines up again, in words.
     pub realignment: &'a str,
     /// The output latency, in words, once known.
@@ -60,13 +64,12 @@ pub struct TopBarOutput {
 
 /// Draws the top bar and reports what was clicked.
 ///
-/// `beat` is the playback position while playing, `None` otherwise. `info`
-/// is everything else it shows.
+/// `info` is everything it shows besides what it changes.
 pub fn top_bar(
     ui: &mut egui::Ui,
     bpm: &mut Tempo,
     master: &mut StripChoice,
-    beat: Option<f64>,
+    metronome: &mut MetronomeChoice,
     info: TopBarInfo<'_>,
 ) -> TopBarOutput {
     let theme = theme::theme_of(ui);
@@ -80,7 +83,7 @@ pub fn top_bar(
         }))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = theme::GRID;
-            let (play_clicked, file_action) = transport_card(ui, theme, bpm, beat, info);
+            let (play_clicked, file_action) = transport_card(ui, theme, bpm, metronome, info);
             master_card(ui, theme, master);
             let dismissed = notice_chips(ui, theme, info.notices);
             // Room below the last card for its shadow, which the panel would clip.
@@ -94,8 +97,9 @@ pub fn top_bar(
         .inner
 }
 
-/// The first card: Play, tempo, the beat readout and how long the pattern takes
-/// to realign on the first row, and the file buttons on a row of their own.
+/// The first card: Play, tempo, metronome, the beat readout and how long the
+/// pattern takes to realign on the first row, and the file buttons on a row of their
+/// own. What the metronome is set to comes between them while it is on.
 ///
 /// The first row wraps, so a long text moves down instead of running over
 /// anything at any window width.
@@ -103,19 +107,18 @@ fn transport_card(
     ui: &mut egui::Ui,
     theme: Theme,
     bpm: &mut Tempo,
-    beat: Option<f64>,
+    metronome: &mut MetronomeChoice,
     info: TopBarInfo<'_>,
 ) -> (bool, Option<MenuAction>) {
     glass_card(ui, theme, |ui| {
         let play_clicked = ui
             .horizontal_wrapped(|ui| {
-                let clicked = play_button(ui, theme, beat.is_some());
+                let clicked = play_button(ui, theme, info.place.is_some());
                 ui.label(RichText::new("BPM").weak());
                 tempo_control(ui, bpm).accessible_name("Tempo in beats per minute");
-                if let Some(position) = beat {
-                    // Musicians count from beat 1. Whole beats only: a readout that
-                    // changed every tenth would force ten redraws per beat.
-                    ui.label(RichText::new(format!("Beat {:.0}", position.floor() + 1.0)).strong());
+                metronome_switch(ui, metronome);
+                if let Some(place) = info.place {
+                    ui.label(RichText::new(place).strong());
                 }
                 ui.label(RichText::new(info.realignment).small().weak());
                 if let Some(latency) = info.latency {
@@ -124,22 +127,18 @@ fn transport_card(
                 clicked
             })
             .inner;
+        if metronome.on {
+            metronome_settings(ui, theme, metronome);
+        }
         let file_action = ui.horizontal(|ui| file_buttons(ui, info)).inner;
         (play_clicked, file_action)
     })
 }
 
-/// A tempo control: a number that can be dragged or typed, kept in the engine's range.
-/// A typed one counts when it is complete, so that 140 is not 1 and 14 on the way.
+/// A tempo control, kept in the engine's range.
 pub(super) fn tempo_control(ui: &mut egui::Ui, tempo: &mut Tempo) -> egui::Response {
     let mut bpm = tempo.bpm();
-    let response = ui.add(
-        DragValue::new(&mut bpm)
-            .range(BPM_RANGE)
-            // Also what an arrow key does: less than 1 would be rounded away.
-            .speed(1.0)
-            .update_while_editing(false),
-    );
+    let response = whole_number(ui, &mut bpm, BPM_RANGE);
     *tempo = Tempo::clamped(bpm);
     response
 }

@@ -31,6 +31,7 @@ use syzygy_document::exports::{EXPORT_SAMPLE_RATE, OVERVIEW_FILE_WIDTH};
 use syzygy_document::fixtures::{row, row_mut, shaker};
 use syzygy_document::model::{Model, OverviewState, SoundChoice, overview_sheet};
 use syzygy_document::save_point::SavePoint;
+use syzygy_document::volume::Volume;
 
 #[test]
 fn exporting_midi_writes_a_midi_file() -> Result<(), Box<dyn Error>> {
@@ -76,11 +77,11 @@ fn exporting_wav_applies_the_master_and_track_strips() -> Result<(), Box<dyn Err
     wav(&mut app, &boosted);
     assert_eq!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
     // So do a master volume and a track's volume.
-    app.model.master.volume = 50;
+    app.model.master.volume = Volume::clamped(50);
     wav(&mut app, &boosted);
     assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
-    app.model.master.volume = 100;
-    row_mut(&mut app.model, 0)?.strip.volume = 50;
+    app.model.master.volume = Volume::clamped(100);
+    row_mut(&mut app.model, 0)?.strip.volume = Volume::clamped(50);
     wav(&mut app, &boosted);
     assert_ne!(std::fs::read(&flat)?, std::fs::read(&boosted)?);
     // Restore the whole strip so only the equalizer differs.

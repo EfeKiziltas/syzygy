@@ -128,12 +128,34 @@ confirmed with Return.
 ## Using it
 
 The window opens at 1000 × 736 points when space allows. All four starter
-tracks and **Add track** fit at that size. On smaller screens, scroll down
-to reach the lower tracks and the overview.
+tracks and **Add track** fit at that size while the metronome is off. On smaller
+screens, scroll down to reach the lower tracks and the overview.
 
 - **Play / Stop**: the button or the space bar. While you type in a text field,
   or the keyboard is on a control that you went to with Tab, the space bar belongs
   to that; Escape takes the keyboard off it.
+- **Metronome**: tick "Metronome" beside the tempo for a click on every beat, which
+  is a quarter note. It is off until you do. While it is on, a line below has its
+  settings:
+  - **Sound**: Click, Wood block or Beep. While stopped, you hear the one you pick.
+  - The slider is how loud it clicks. The master volume and equalizer act on it too.
+  - **Beats in a bar**, from 1 to 16. The first beat of a bar clicks higher, and
+    the top bar counts in such bars when it says where the tracks realign.
+  - **Count-in**: how much it counts before the tracks start when you press Play:
+    1 bar, 2 bars, or Off. The top bar shows the number, as in "Count-in 3". Stop
+    ends the count, and unticking the metronome starts the tracks at once. Another
+    length counts from the next Play on.
+  - **Click while playing**: untick it to hear only the count-in, and then the tracks
+    by themselves. Without a count-in it always clicks. This changes from the next
+    beat on, also in the middle of a groove.
+
+  If you tick "Metronome" while the tracks play, it does not count in. It follows the
+  tempo in the top bar, not a track's own tempo. The metronome is how you practise
+  and not part of a pattern: no file you save or export has it, Undo leaves it
+  alone, and it is as you left it at the next launch. On macOS that is kept in
+  `~/Library/Application Support/Syzygy/settings.json`. A file there that cannot be
+  read is left alone, and nothing new is kept until you move it aside and start Syzygy
+  again; a notice says so.
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
   Export MIDI (⌘E), Export WAV (⇧⌘E), Export Overview and Quit (⌘Q); Edit has
   Undo (⌘Z), Redo (⇧⌘Z) and New Instrument, with its list of what to start
@@ -233,7 +255,8 @@ to reach the lower tracks and the overview.
   ringing when its track gets another sound, or is removed, fades out over
   three milliseconds, so it does not click.
 - **Realignment**: the top bar shows after how many beats every track is back
-  at its first step together.
+  at its first step together, and how many bars that is: bars of the metronome while
+  it is on, and of 4/4 while it is off.
 - **Overview**: the panel below the tracks lays the pattern out over one whole
   cycle, until every track is back at its first step. Each track is a lane of
   boxes as wide as its steps last, so a triplet step is wider than a sixteenth.
@@ -338,7 +361,7 @@ A Cargo workspace of six crates. Dependencies point one way only.
 | Crate | Path | Role |
 |---|---|---|
 | `syzygy` | `crates/app` | Desktop GUI |
-| `syzygy-document` | `crates/document` | The pattern being edited, undo, instruments and files, no window |
+| `syzygy-document` | `crates/document` | The pattern being edited, undo, instruments, settings and files, no window |
 | `syzygy-player` | `crates/player` | Real-time playback on the sound card |
 | `syzygy-export` | `crates/export` | MIDI and WAV file contents, and the overview as a picture (SVG) |
 | `syzygy-audio` | `crates/audio` | The sounds and the mixer, no sound card |

@@ -13,6 +13,7 @@ use super::{MAX_TRACKS, Sequencer};
 use crate::arrangement::{Arrangement, TrackId};
 use crate::eq::EqSettings;
 use crate::strip::StripSettings;
+use crate::transport::Transport;
 
 #[test]
 fn polyrhythm_lands_on_the_exact_frames() -> TestResult {
@@ -105,7 +106,7 @@ fn playback_stops_rather_than_wrapping_at_the_end_of_time() -> TestResult {
     // The frame counter is about to run out: the next block does not fit.
     sequencer.frames = u64::MAX - 2;
     let _ = render(&mut sequencer, 8);
-    assert!(!sequencer.is_playing());
+    assert_eq!(sequencer.transport(), Transport::Stopped);
     Ok(())
 }
 
@@ -116,7 +117,7 @@ fn a_tempo_change_that_cannot_be_placed_exactly_stops_playback() -> TestResult {
     sequencer.play();
     sequencer.frames = u64::MAX;
     sequencer.set_tempo(Tempo::new(60)?);
-    assert!(!sequencer.is_playing());
+    assert_eq!(sequencer.transport(), Transport::Stopped);
     Ok(())
 }
 
@@ -289,7 +290,7 @@ fn a_thousand_own_tempo_changes_do_not_drift() -> TestResult {
         }
         (beat, frame) = (end, frame + SEGMENT);
     }
-    assert!(sequencer.is_playing());
+    assert_eq!(sequencer.transport(), Transport::Playing);
     assert!(expected.len() > 150);
     assert_eq!(frames_of(&out), expected);
     Ok(())
@@ -364,7 +365,7 @@ fn an_own_tempo_position_that_cannot_be_placed_exactly_stops_playback() -> TestR
     // The own clock has run for longer than its position can be worked out.
     sequencer.elapsed = u64::MAX - 10;
     let _ = sequencer.set_arrangement(own_quarters(121)?);
-    assert!(!sequencer.is_playing());
+    assert_eq!(sequencer.transport(), Transport::Stopped);
     Ok(())
 }
 

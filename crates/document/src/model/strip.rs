@@ -2,6 +2,8 @@
 
 use syzygy_audio::{EqSettings, StripSettings};
 
+use crate::volume::Volume;
+
 /// The equalizer as the user sets it: whole decibels per band, `-12..=12`.
 ///
 /// Whole numbers keep comparisons exact and the file format simple. The audio
@@ -53,29 +55,22 @@ impl EqChoice {
 
 /// One channel strip as the user sets it: a volume and an equalizer.
 ///
-/// Every track has one and so does the master output. The volume is a whole
-/// number from 0 to 100 on a slider; [`StripChoice::to_settings`] turns it
-/// into the audio side's linear gain.
+/// Every track has one and so does the master output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StripChoice {
-    /// The volume in percent of the slider, `0..=100`.
-    pub volume: u8,
+    /// The volume.
+    pub volume: Volume,
     /// The three-band equalizer.
     pub eq: EqChoice,
 }
 
 impl StripChoice {
-    /// The slider's full volume, which leaves the level as it is.
-    pub const MAX_VOLUME: u8 = 100;
-
-    /// The allowed volumes, for sliders and for checking files.
-    pub const VOLUME_RANGE: std::ops::RangeInclusive<u8> = 0..=Self::MAX_VOLUME;
-
-    /// A strip with its volume clamped into [`StripChoice::VOLUME_RANGE`].
+    /// A strip with its volume at `percent` of the slider, or at the top if that
+    /// is past it.
     #[must_use]
-    pub fn new(volume: u8, eq: EqChoice) -> Self {
+    pub fn new(percent: u8, eq: EqChoice) -> Self {
         Self {
-            volume: volume.min(Self::MAX_VOLUME),
+            volume: Volume::clamped(percent),
             eq,
         }
     }
@@ -92,19 +87,14 @@ impl StripChoice {
 
     /// Whether the strip leaves the sound alone: full volume and a flat equalizer.
     #[must_use]
-    pub const fn is_neutral(self) -> bool {
-        self.volume == Self::MAX_VOLUME && self.eq.is_flat()
+    pub fn is_neutral(self) -> bool {
+        self.volume == Volume::FULL && self.eq.is_flat()
     }
 
     /// The settings the audio side understands.
-    ///
-    /// The gain is the square of the slider position, so the lower half of the
-    /// slider is gentler than a straight line would be. Full volume is
-    /// exactly 1, which keeps the sound bit for bit as it was.
     #[must_use]
     pub fn to_settings(self) -> StripSettings {
-        let position = f32::from(self.volume.min(Self::MAX_VOLUME)) / f32::from(Self::MAX_VOLUME);
-        StripSettings::new(position * position, self.eq.to_settings())
+        StripSettings::new(self.volume.gain(), self.eq.to_settings())
     }
 }
 
@@ -112,7 +102,7 @@ impl Default for StripChoice {
     /// Full volume and a flat equalizer.
     fn default() -> Self {
         Self {
-            volume: Self::MAX_VOLUME,
+            volume: Volume::FULL,
             eq: EqChoice::default(),
         }
     }
