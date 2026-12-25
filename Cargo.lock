@@ -4119,7 +4119,7 @@ dependencies = [
 
 [[package]]
 name = "syzygy"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "criterion",
  "eframe",
@@ -4142,7 +4142,7 @@ dependencies = [
 
 [[package]]
 name = "syzygy-audio"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "cpal",
  "criterion",
@@ -4156,7 +4156,7 @@ dependencies = [
 
 [[package]]
 name = "syzygy-engine"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "criterion",
  "num-rational",
@@ -4167,7 +4167,7 @@ dependencies = [
 
 [[package]]
 name = "syzygy-export"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "hound",
  "midly",
