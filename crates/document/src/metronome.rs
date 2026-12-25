@@ -67,6 +67,77 @@ impl Default for MetronomeChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arrangement::{Snapshot, Which, arrange};
+    use crate::model::Model;
+    use crate::sound_library::SoundLibrary;
+    use std::f64::consts::TAU;
+    use syzygy_audio::Mixer;
+
+    const RATE: u32 = 44_100;
+    /// The starter groove is at 100 beats a minute.
+    const BEAT: usize = 26_460;
+    /// How much of a beat a click is looked for in: 40 ms.
+    const START: usize = 1_764;
+
+    /// The first two bars with this metronome, and with or without the starter groove.
+    fn two_bars(metronome: Option<Metronome>, model: &Model) -> Vec<f32> {
+        let mut mixer = Mixer::new(RATE, model.bpm);
+        let library = &mut SoundLibrary::new();
+        let arrangement = arrange(&Snapshot::of(model), library, RATE, Which::EveryTrack).0;
+        let _ = mixer.sequencer_mut().set_arrangement(arrangement);
+        let _ = mixer.sequencer_mut().set_metronome(metronome);
+        mixer.sequencer_mut().play();
+        let mut out = vec![0.0; 8 * BEAT];
+        mixer.render(&mut out);
+        out
+    }
+
+    /// How much there is of `samples` in the third of an octave that starts at `hz`.
+    fn in_band(samples: &[f32], hz: f64) -> f64 {
+        (0_u8..=u8::MAX)
+            .map(|bin| hz + 25.0 * f64::from(bin))
+            .take_while(|bin| *bin < hz * 1.26)
+            .map(|bin| {
+                let (mut sine, mut cosine) = (0.0, 0.0);
+                for (frame, sample) in (0_u32..).zip(samples) {
+                    let turn = TAU * bin * f64::from(frame) / f64::from(RATE);
+                    sine += f64::from(*sample) * turn.sin();
+                    cosine += f64::from(*sample) * turn.cos();
+                }
+                sine.powi(2) + cosine.powi(2)
+            })
+            .sum()
+    }
+
+    #[test]
+    fn every_click_is_heard_through_the_starter_groove() -> Result<(), Box<dyn std::error::Error>> {
+        let groove = two_bars(None, &Model::default());
+        let mut empty = Model::default();
+        empty.rows.clear();
+        for sound in ClickSound::ALL {
+            let choice = MetronomeChoice {
+                on: true,
+                sound,
+                count_in: CountIn::Off,
+                ..MetronomeChoice::default()
+            };
+            let clicks = two_bars(choice.to_play(RATE), &empty);
+            for (beat, (click, drums)) in clicks.chunks(BEAT).zip(groove.chunks(BEAT)).enumerate() {
+                let click = click.get(..START).ok_or("no beat")?;
+                let drums = drums.get(..START).ok_or("no beat")?;
+                // The ear goes by where the click has the most.
+                let bands = (0_u8..12).map(|third| 400.0 * 2.0_f64.powf(f64::from(third) / 3.0));
+                let louder = bands
+                    .map(|hz| (in_band(click, hz), hz))
+                    .max_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(power, hz)| power / in_band(drums, hz))
+                    .ok_or("no band")?;
+                // Four times the power is 6 dB.
+                assert!(louder > 4.0, "{sound:?}, beat {beat}: {louder:.1}");
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn while_it_is_off_nothing_is_played_and_a_bar_is_four_beats()
@@ -79,8 +150,11 @@ mod tests {
         assert!(!off.on && off.to_play(8_000).is_none());
         assert_eq!(off.bar(), BeatsPerBar::FOUR);
         let on = MetronomeChoice { on: true, ..off };
-        assert!(on.to_play(8_000).is_some());
         assert_eq!(on.bar(), three);
+        // The slider is at 80, and as loud as the one of a track there.
+        let gain = Volume::clamped(80).gain();
+        let expected = Metronome::new(ClickSound::Click, 8_000, gain, three, CountIn::OneBar);
+        assert_eq!(on.to_play(8_000), Some(expected));
         Ok(())
     }
 }

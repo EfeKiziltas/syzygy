@@ -40,7 +40,7 @@ impl ClickSound {
     /// How it is made: for the first beat of a bar, and for the others, which are lower.
     const fn designs(self) -> [Design; 2] {
         let (first, others, bell) = match self {
-            Self::Click => (2_600.0, 1_950.0, CLICK),
+            Self::Click => (2_000.0, 1_500.0, CLICK),
             Self::WoodBlock => (1_150.0, 860.0, WOOD_BLOCK),
             Self::Beep => (1_500.0, 1_000.0, BEEP),
         };
@@ -59,12 +59,12 @@ impl ClickSound {
 
 /// The tick, at the pitch of the first beat.
 const CLICK: Bell = Bell {
-    pitch_hz: 2_600.0,
-    seconds: 0.05,
-    clank: 1.0,
-    overtones: 0.3,
-    stick: 0.6,
-    brightness: 0.8,
+    pitch_hz: 2_000.0,
+    seconds: 0.07,
+    clank: 0.3,
+    overtones: 0.2,
+    stick: 0.4,
+    brightness: 0.7,
     level: 1.0,
 };
 /// The knock.
@@ -200,6 +200,21 @@ mod tests {
     use super::*;
     use crate::synth::Flaw;
     use syzygy_engine::{Beats, Tempo, frame_at};
+
+    #[test]
+    fn the_first_beat_of_a_bar_is_higher_than_the_others() {
+        for sound in ClickSound::ALL {
+            let metronome = Metronome::new(sound, 48_000, 1.0, BeatsPerBar::FOUR, CountIn::OneBar);
+            // How often the wave goes up through the middle in its first 20 ms.
+            let waves = |beat| {
+                let samples = metronome.samples(metronome.step(beat));
+                let next = samples.iter().skip(1);
+                let pairs = samples.iter().zip(next).take(960);
+                pairs.filter(|(a, b)| **a <= 0.0 && **b > 0.0).count()
+            };
+            assert!(waves(0) > waves(1), "{sound:?}");
+        }
+    }
 
     #[test]
     fn every_click_is_a_sound_that_is_fit_for_the_app() {
