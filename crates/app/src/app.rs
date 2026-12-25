@@ -63,6 +63,9 @@ pub struct DrumApp {
     menu_events: Option<Receiver<MenuAction>>,
     /// What waits for the user's answer about unsaved changes, if the question is on screen.
     confirm: Option<Confirmation>,
+    /// The control that lost the keyboard to a shortcut, the menu bar or a
+    /// question, and gets it back when no question is open.
+    interrupted: Option<egui::Id>,
     /// The pattern the last session was ended with, without the user having
     /// been asked about it, while the offer to restore it is on screen.
     recovered: Option<Model>,
@@ -121,6 +124,7 @@ impl DrumApp {
             notices: Notices::default(),
             menu_events: None,
             confirm: None,
+            interrupted: None,
             recovered: recovery.offer,
             copy: recovery.copy,
             // The first Syzygy decides what the next launch starts with.
@@ -216,13 +220,10 @@ impl DrumApp {
         if let Some(request) = tracks.request {
             self.answer_request(request, &ctx);
         }
+        self.interrupted = input.interrupted.or(self.interrupted);
         self.handle_close_request(&ctx);
         self.show_questions(&ctx);
-        if self.confirm.is_none()
-            && let Some(control) = input.interrupted
-        {
-            ctx.memory_mut(|memory| memory.request_focus(control));
-        }
+        self.give_keyboard_back(&ctx);
         self.note_changes(&before, playing, &ctx);
         self.history
             .observe(&self.model, input.gesture(&ctx), self.host.now());
@@ -307,8 +308,7 @@ impl DrumApp {
     /// restore a pattern) only Quit and the project page work: anything else
     /// would change what is being asked about, or act behind the question.
     pub fn perform(&mut self, action: MenuAction, ctx: &egui::Context, now: Instant) {
-        let asking = self.confirm.is_some() || self.recovered.is_some();
-        if asking && !matches!(action, MenuAction::Quit | MenuAction::OpenWebsite) {
+        if self.is_asking() && !matches!(action, MenuAction::Quit | MenuAction::OpenWebsite) {
             return;
         }
         match action {

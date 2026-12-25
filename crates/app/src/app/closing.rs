@@ -60,6 +60,11 @@ pub(super) enum Window {
 }
 
 impl DrumApp {
+    /// Whether a question is on the screen, or is about to be.
+    pub(super) fn is_asking(&self) -> bool {
+        self.confirm.is_some() || self.recovered.is_some()
+    }
+
     /// Shows the question that is open, if any, and acts on an answer to it:
     /// what to do with changes that are not saved, or with a recovered pattern.
     pub(super) fn show_questions(&mut self, ctx: &egui::Context) {
@@ -115,7 +120,11 @@ impl DrumApp {
         // A new request replaces a close that was waiting for an export.
         self.window = Window::Open;
         if let Some(question) = self.confirmation_for(then) {
-            self.confirm = Some(question);
+            // A button that was pressed still has the keyboard. With a question open
+            // already, that is one of its own.
+            if self.confirm.replace(question).is_none() {
+                self.interrupted = ctx.memory(egui::Memory::focused);
+            }
             ctx.request_repaint();
         } else {
             self.carry_on(then, ctx);

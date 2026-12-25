@@ -10,9 +10,9 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy::model::{Model, SoundChoice, StepChoice, TrackRow};
 use syzygy_engine::Instrument;
 
-use super::test_support::{glide, quiet_for, with_model};
+use super::test_support::{glide, quiet_for, with_menu, with_model};
 use super::ui_tests::{in_sight, row, window};
-use super::{DrumApp, Section};
+use super::{DrumApp, MenuAction, Section};
 use crate::fake;
 use crate::fixtures::{four_tracks, shaker};
 use crate::{MIN_SIZE, OPENING_SIZE};
@@ -477,5 +477,69 @@ fn going_through_a_long_list_leaves_the_tracks_where_they_are() -> TestResult {
         assert!(egui::Popup::is_any_open(&harness.ctx));
         assert_eq!(harness.get_by_label("Track 3 handle").rect(), before);
     }
+    Ok(())
+}
+
+#[test]
+fn a_question_that_is_cancelled_gives_the_keyboard_back() -> TestResult {
+    for (control, by_menu) in [("Open…", false), ("Track 2 handle", true)] {
+        for by_escape in [false, true] {
+            let (mut harness, menu, _output, _host) = with_menu();
+            harness.state_mut().model.cycle_step(0, 0);
+            harness.run();
+            harness.get_by_label(control).focus();
+            harness.run();
+            if by_menu {
+                menu.send(MenuAction::Open)?;
+                harness.run();
+            } else {
+                press(&mut harness, Key::Space);
+            }
+            harness.get_by_label("Cancel").focus();
+            harness.run();
+            let key = if by_escape { Key::Escape } else { Key::Enter };
+            press(&mut harness, key);
+            assert!(harness.query_by_label("Cancel").is_none());
+            assert_eq!(focused_name(&harness).as_deref(), Some(control));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_request_from_the_menu_leaves_the_keyboard_on_an_open_question() -> TestResult {
+    for second in [MenuAction::Quit, MenuAction::Save, MenuAction::OpenWebsite] {
+        let (mut harness, menu, _output, _host) = with_menu();
+        harness.state_mut().model.cycle_step(0, 0);
+        harness.run();
+        harness.get_by_label("Track 2 handle").focus();
+        harness.run();
+        menu.send(MenuAction::Open)?;
+        harness.run();
+        // Before the keyboard is on the question, and after.
+        menu.send(second)?;
+        harness.run();
+        harness.get_by_label("Cancel").focus();
+        harness.run();
+        menu.send(second)?;
+        harness.run();
+        assert_eq!(focused_name(&harness).as_deref(), Some("Cancel"));
+        press(&mut harness, Key::Enter);
+        assert!(harness.query_by_label("Cancel").is_none());
+        assert_eq!(focused_name(&harness).as_deref(), Some("Track 2 handle"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_request_from_the_menu_leaves_the_keyboard_on_the_offer_to_restore() -> TestResult {
+    let (mut harness, menu, _output, _host) = with_menu();
+    harness.state_mut().recovered = Some(four_tracks());
+    harness.run();
+    harness.get_by_label("Restore it").focus();
+    harness.run();
+    menu.send(MenuAction::Save)?;
+    harness.run();
+    assert_eq!(focused_name(&harness).as_deref(), Some("Restore it"));
     Ok(())
 }
