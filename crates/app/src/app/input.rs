@@ -4,8 +4,8 @@ use eframe::egui;
 
 use super::DrumApp;
 use crate::menu::MenuAction;
-use syzygy::history::{Field, Gesture};
 use syzygy::widgets::space_was_pressed;
+use syzygy_document::history::{Field, Gesture};
 
 /// What was asked for before a frame is drawn, and what that did to the
 /// control that had the keyboard.

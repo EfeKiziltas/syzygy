@@ -7,16 +7,16 @@ use std::rc::Rc;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use syzygy::model::{MAX_CELL_LEN, OverviewState, SoundChoice, StepChoice};
 use syzygy_audio::MAX_TRACKS;
+use syzygy_document::model::{MAX_CELL_LEN, OverviewState, SoundChoice, StepChoice};
 use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
 use super::test_support::{quiet, quiet_for, with_model, with_sound, with_sound_for};
 use crate::fake::{self, Call, SharedOutput};
-use crate::fixtures::{four_tracks, sixteenths};
 use crate::menu::MenuAction;
 use crate::theme;
+use syzygy_document::fixtures::{four_tracks, sixteenths};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -28,11 +28,11 @@ pub(super) const THREE_OVER_FOUR: &str = r#"{"version":1,"bpm":100,"eq":{"low":0
 pub(super) const COMBINED: &str = r#"{"version":1,"bpm":72,"eq":{"low":0,"mid":0,"high":0},"volume":100,"tracks":[{"instrument":"snare","cell":"Xxx","step":{"tuplet":{"strokes":3,"beats":4}},"own_bpm":null,"sound":{"builtin":0},"volume":100,"eq":{"low":0,"mid":0,"high":0}},{"instrument":"kick","cell":"Xxxx","step":"quarter","own_bpm":null,"sound":{"builtin":0},"volume":100,"eq":{"low":0,"mid":0,"high":0}},{"instrument":"hi_hat","cell":"Xxx","step":"eighth","own_bpm":null,"sound":{"builtin":0},"volume":100,"eq":{"low":0,"mid":0,"high":0}}]}"#;
 
 /// The model of the pattern file whose content is `json`, loaded as a file is.
-pub(super) fn model_from(json: &str) -> Result<syzygy::model::Model, Box<dyn Error>> {
+pub(super) fn model_from(json: &str) -> Result<syzygy_document::model::Model, Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("pattern.json");
     std::fs::write(&path, json)?;
-    Ok(crate::storage::load(&path)?)
+    Ok(syzygy_document::storage::load(&path)?)
 }
 
 pub(super) fn window(app: DrumApp, width: f32, theme: egui::Theme) -> Harness<'static, DrumApp> {
@@ -70,8 +70,8 @@ fn dark_with_sound() -> (Harness<'static, DrumApp>, SharedOutput) {
 pub(super) fn row<'a>(
     harness: &'a Harness<'static, DrumApp>,
     index: usize,
-) -> Result<&'a syzygy::model::TrackRow, &'static str> {
-    crate::fixtures::row(&harness.state().model, index)
+) -> Result<&'a syzygy_document::model::TrackRow, &'static str> {
+    syzygy_document::fixtures::row(&harness.state().model, index)
 }
 
 #[test]
@@ -525,7 +525,7 @@ fn the_tuplet_wraps_as_one_phrase_clear_of_the_volume_slider() -> TestResult {
         (928.0, widest),
     ] {
         let mut app = quiet();
-        crate::fixtures::row_mut(&mut app.model, 1)?.step = step;
+        syzygy_document::fixtures::row_mut(&mut app.model, 1)?.step = step;
         let mut harness = Harness::builder()
             .with_size(egui::vec2(width, crate::MIN_SIZE.y))
             .with_context_setup(theme::install)
@@ -564,7 +564,7 @@ fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult
     // Every kind of step twice: with the master tempo, and with its own.
     let mut model = sixteenths(&[(Instrument::Kick, "X..."); 8]);
     for (index, step) in steps.into_iter().chain(steps).enumerate() {
-        crate::fixtures::row_mut(&mut model, index)?.step = step;
+        syzygy_document::fixtures::row_mut(&mut model, index)?.step = step;
         if index >= steps.len() {
             model.set_own_bpm(index, Some(Tempo::clamped(133)));
         }
@@ -796,7 +796,7 @@ fn beat_xs(harness: &Harness<'static, DrumApp>) -> Vec<f32> {
 }
 
 /// Seven, four, eight and three steps give 42 beats across three lines.
-fn three_lines() -> syzygy::model::Model {
+fn three_lines() -> syzygy_document::model::Model {
     sixteenths(&[
         (Instrument::Ride, "X......"),
         (Instrument::HiHat, "X..."),
@@ -1238,7 +1238,10 @@ fn the_panel_dims_the_lanes_that_are_not_heard_and_their_rings_too() -> TestResu
 }
 
 /// A window of `size` with a sound output, showing `model`, after its first frames.
-fn small_window(model: syzygy::model::Model, size: egui::Vec2) -> Harness<'static, DrumApp> {
+fn small_window(
+    model: syzygy_document::model::Model,
+    size: egui::Vec2,
+) -> Harness<'static, DrumApp> {
     let (app, _, _) = with_sound_for(model);
     let mut harness = Harness::builder()
         .with_size(size)

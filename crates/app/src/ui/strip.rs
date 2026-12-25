@@ -2,8 +2,8 @@
 
 use eframe::egui::{self, Color32, RichText, Theme};
 
-use syzygy::model::{EqChoice, StripChoice};
 use syzygy::widgets::style_sliders;
+use syzygy_document::model::{EqChoice, StripChoice};
 
 /// Which controls of a channel strip [`channel_strip`] draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

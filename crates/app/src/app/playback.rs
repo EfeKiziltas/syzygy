@@ -10,12 +10,12 @@ use syzygy_engine::Step;
 use super::DrumApp;
 use super::redraw::FRAME_INTERVAL;
 use crate::audio_link::{Command, Layout, RETRY_INTERVAL, Snapshot};
-use crate::document::SavePoint;
 use crate::ui::TrackListOutput;
-use syzygy::instrument::Voice;
-use syzygy::model::{Model, Position, RowId};
 use syzygy::notice::{Notice, Topic};
-use syzygy::sound_library::Lost;
+use syzygy_document::instrument::Voice;
+use syzygy_document::model::{Model, Position, RowId};
+use syzygy_document::save_point::SavePoint;
+use syzygy_document::sound_library::Lost;
 
 /// Why an arrangement does not sound as the pattern asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,7 +127,7 @@ impl DrumApp {
     /// The pattern with the sound of every track at `sample_rate`.
     ///
     /// A sound file that cannot be loaded is replaced by the synthesised sound
-    /// of the row (see [`TrackRow::stand_in`](syzygy::model::TrackRow::stand_in)),
+    /// of the row (see [`TrackRow::stand_in`](syzygy_document::model::TrackRow::stand_in)),
     /// so playback always works. Each such problem is also returned as a sentence.
     ///
     /// With [`Which::HeardTracks`], a track that is not heard gets an empty

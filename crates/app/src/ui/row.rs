@@ -15,9 +15,9 @@ use super::steps::step_grid;
 use super::strip::{StripPart, channel_strip};
 use super::{Request, Section, control_name, glass_card, track_name};
 use crate::reorder::Extent;
-use syzygy::model::{RowId, TrackRow};
 use syzygy::theme;
 use syzygy::widgets::{instrument_dot, problem_line};
+use syzygy_document::model::{RowId, TrackRow};
 
 /// How strongly the card of a track that is being dragged is drawn.
 const DRAGGED_OPACITY: f32 = 0.45;

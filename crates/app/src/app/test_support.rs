@@ -17,17 +17,17 @@ use super::redraw::Activity;
 use super::{DrumApp, Model, OverviewCache, SavePoint};
 use crate::audio_link::Snapshot;
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
-use crate::fixtures::{four_tracks, row_mut};
 use crate::menu::MenuAction;
-use syzygy::model::{Position, SoundChoice};
 use syzygy::notice::Topic;
 use syzygy::theme;
+use syzygy_document::fixtures::{four_tracks, row_mut};
+use syzygy_document::model::{Position, SoundChoice};
 
 /// Quits `app` as the system does at the end: its process is gone, so the lock
 /// on the recovery copy is free for the next launch.
 pub(super) fn quit(app: &mut DrumApp) {
     eframe::App::on_exit(app);
-    app.copy = crate::recovery::RecoveryCopy::default();
+    app.copy = syzygy_document::recovery::RecoveryCopy::default();
 }
 
 /// A first launch with a working output, stopped or playing at a fixed beat.

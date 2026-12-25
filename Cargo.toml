@@ -30,6 +30,7 @@ proptest = "1"
 roxmltree = "0.21"
 cpal = "0.18.2"
 rtrb = "0.4.1"
+syzygy-document = { path = "crates/document" }
 syzygy-engine = { path = "crates/engine" }
 syzygy-audio = { path = "crates/audio" }
 syzygy-export = { path = "crates/export" }

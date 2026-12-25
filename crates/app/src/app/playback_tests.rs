@@ -22,10 +22,10 @@ use super::test_support::{
 };
 use crate::audio_link::{Command, Layout, RETRY_INTERVAL, Snapshot};
 use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
-use crate::fixtures::four_tracks;
 use crate::menu::MenuAction;
-use syzygy::model::{Model, SoundChoice, StripChoice};
 use syzygy::notice::{Level, Topic};
+use syzygy_document::fixtures::four_tracks;
+use syzygy_document::model::{Model, SoundChoice, StripChoice};
 
 #[test]
 fn every_track_has_a_sound_drop_down() {
@@ -726,7 +726,7 @@ fn a_new_arrangement_carries_every_strip_and_clears_the_pending_ones() -> Result
     app.send_changes();
     // A strip on its own that the audio thread has no room for waits.
     app.model.rows.get_mut(2).ok_or("no row")?.strip =
-        StripChoice::new(60, syzygy::model::EqChoice::new(1, 2, 3));
+        StripChoice::new(60, syzygy_document::model::EqChoice::new(1, 2, 3));
     let expected = StripSettings::new(0.36, EqSettings::new(1.0, 2.0, 3.0));
     output.borrow_mut().queue = Queue::Full(1);
     assert!(app.send_changes());

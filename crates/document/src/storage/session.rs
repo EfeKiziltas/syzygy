@@ -5,9 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::files::{can_write_beside, read_limited, write_atomically};
+use crate::model::Model;
 use serde::{Deserialize, Serialize};
-use syzygy::files::{can_write_beside, read_limited, write_atomically};
-use syzygy::model::Model;
 
 use super::{
     FileDto, MAX_PATTERN_BYTES, StorageError, check_version, checked_pattern, pattern_file,
@@ -41,6 +41,10 @@ pub struct Snapshot {
 /// Read and validate the local copy without opening the file it refers to.
 /// A missing copy is normal on first launch. Anything else that cannot be
 /// read must be left in place and reported on startup.
+///
+/// # Errors
+///
+/// When there is something at `path` that is not a session this version can read.
 pub fn read(path: &Path) -> Result<Option<Snapshot>, StorageError> {
     // Regular pattern saves follow symlinks. Session writes must never do so.
     if path.is_symlink() {
@@ -75,6 +79,10 @@ pub fn can_be_written(path: &Path) -> bool {
 }
 
 /// Keeps the final state in one atomic write. Discard passes no file name.
+///
+/// # Errors
+///
+/// When what is at `path` is not a session, or it cannot be written.
 pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), StorageError> {
     // A user may have saved a pattern here and since opened another file,
     // or opened this one under a different name. Recheck before replacing it.
@@ -99,6 +107,7 @@ pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), Stor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::row;
     use crate::storage::FIRST_VERSION;
     use std::error::Error;
     use syzygy_engine::Instrument;
@@ -112,6 +121,42 @@ mod tests {
         row.set_instrument(Instrument::Cowbell);
         write(&path, &model, None)?;
         assert_eq!(read(&path)?.ok_or("no session")?.model, model);
+        Ok(())
+    }
+
+    #[test]
+    fn unfinished_text_comes_back_as_it_was_typed() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("last-session.json");
+        let mut model = Model::default();
+        model.set_notation(1, "Xx?");
+        assert!(row(&model, 1)?.notation_error.is_some());
+        write(&path, &model, None)?;
+        let snapshot = read(&path)?.ok_or("no session")?;
+        assert_eq!(snapshot.model, model);
+        assert_eq!(row(&snapshot.model, 1)?.notation, "Xx?");
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_of_a_newer_syzygy_is_refused_and_kept() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("last-session.json");
+        write(&path, &Model::default(), None)?;
+        let mut data: Session = serde_json::from_slice(&std::fs::read(&path)?)?;
+        data.version = SESSION_VERSION + 1;
+        let bytes = serde_json::to_vec(&data)?;
+        std::fs::write(&path, &bytes)?;
+        for refused in [
+            read(&path).err(),
+            write(&path, &Model::default(), None).err(),
+        ] {
+            assert!(matches!(
+                refused,
+                Some(StorageError::UnsupportedVersion(version)) if version == SESSION_VERSION + 1
+            ));
+        }
+        assert_eq!(std::fs::read(&path)?, bytes);
         Ok(())
     }
 

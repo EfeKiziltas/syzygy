@@ -17,8 +17,8 @@ use eframe::egui::{
 use syzygy_engine::{Instrument, Step};
 use syzygy_export::{Colour, SheetStyle, look};
 
-use crate::instrument::{Tint, TrackInstrument};
 use crate::notice::Level;
+use syzygy_document::instrument::{Tint, TrackInstrument};
 
 /// The unit of the spacing grid, in points. Gaps and paddings are multiples of it.
 pub const GRID: f32 = 8.0;
@@ -906,7 +906,8 @@ mod tests {
     fn a_track_has_the_colour_of_its_instrument() -> Result<(), Box<dyn std::error::Error>> {
         let kick = TrackInstrument::from(Instrument::Kick);
         assert_eq!(Paint::from(&kick), Paint::Kit(Instrument::Kick));
-        let shaker = TrackInstrument::from(std::sync::Arc::new(crate::fixtures::shaker()?));
+        let shaker =
+            TrackInstrument::from(std::sync::Arc::new(syzygy_document::fixtures::shaker()?));
         assert_eq!(Paint::from(&shaker), Paint::Tint(Tint::Sand));
         Ok(())
     }

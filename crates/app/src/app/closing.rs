@@ -3,11 +3,11 @@
 use eframe::egui;
 
 use super::DrumApp;
-use crate::document::SavePoint;
 use crate::host::FileRequest;
-use crate::storage;
-use syzygy::model::Model;
 use syzygy::notice::{Notice, Topic};
+use syzygy_document::model::Model;
+use syzygy_document::save_point::SavePoint;
+use syzygy_document::storage;
 
 /// What the user asked for that waits for an answer about unsaved changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

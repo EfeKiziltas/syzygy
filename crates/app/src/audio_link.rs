@@ -7,9 +7,9 @@
 
 use std::time::{Duration, Instant};
 
-use syzygy::instrument::{OwnSound, Voice};
-use syzygy::model::{Model, Position, StripChoice};
 use syzygy_audio::{Arrangement, StripSettings, TrackId};
+use syzygy_document::instrument::{OwnSound, Voice};
+use syzygy_document::model::{Model, Position, StripChoice};
 use syzygy_engine::{Pattern, Step, Tempo};
 use syzygy_player::AudioError;
 
@@ -476,7 +476,7 @@ mod tests {
 
     use super::*;
     use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
-    use crate::fixtures::four_tracks;
+    use syzygy_document::fixtures::four_tracks;
 
     /// A link to a fake output that accepts everything.
     fn linked() -> (AudioLink, SharedOutput, SharedHost) {

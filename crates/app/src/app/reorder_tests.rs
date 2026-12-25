@@ -8,8 +8,8 @@ use std::time::Duration;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use syzygy::model::{Model, RowId, SoundChoice};
 use syzygy_audio::{Arrangement, TrackId};
+use syzygy_document::model::{Model, RowId, SoundChoice};
 use syzygy_engine::{Instrument, Pattern, Tempo};
 use syzygy_export::{export_span, midi_bytes};
 
@@ -18,8 +18,8 @@ use super::test_support::{is_off, quiet, quiet_for, quiet_with_host, with_sound,
 use super::ui_tests::{repaint_delay, row, tall, texts, window};
 use super::{DrumApp, Layout, MenuAction};
 use crate::fake::{self, Call, Queue, SharedHost, SharedOutput};
-use crate::fixtures::{four_tracks, twins};
-use crate::storage;
+use syzygy_document::fixtures::{four_tracks, twins};
+use syzygy_document::storage;
 
 type TestResult = Result<(), Box<dyn Error>>;
 

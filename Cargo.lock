@@ -4131,14 +4131,13 @@ dependencies = [
  "proptest",
  "rfd",
  "roxmltree",
- "serde",
  "serde_json",
  "syzygy-audio",
+ "syzygy-document",
  "syzygy-engine",
  "syzygy-export",
  "syzygy-player",
  "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4150,6 +4149,21 @@ dependencies = [
  "num-traits",
  "proptest",
  "syzygy-engine",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "syzygy-document"
+version = "1.1.2"
+dependencies = [
+ "hound",
+ "proptest",
+ "serde",
+ "serde_json",
+ "syzygy-audio",
+ "syzygy-engine",
+ "syzygy-export",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

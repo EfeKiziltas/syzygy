@@ -22,7 +22,7 @@ under **New instrument**, or an instrument that comes with the app under
 compare it with the sounds of the kit. Then:
 
 - **Save to the app** makes it an instrument that every user has, by writing it
-  into `crates/app/assets/instruments.json`. A sound there cannot play a WAV
+  into `crates/document/assets/instruments.json`. A sound there cannot play a WAV
   file. Start the app again to see it. **Replace the saved one**, **Save as X 2** and
   **Remove from the app** work as they do in the app.
 - **Copy code** gives you the chosen sound as one more sound of a kit
@@ -101,7 +101,7 @@ Ghost strokes, strokes and accents are all made from the same entry.
 
 **Do not reorder or remove sounds.** A saved pattern refers to a sound by its
 place in the list. Renaming one is safe, but a test in
-`crates/app/src/storage.rs` lists the released names and has to follow.
+`crates/document/src/storage.rs` lists the released names and has to follow.
 
 ## Add a kind of instrument
 
@@ -125,9 +125,9 @@ ones.
 After a release, a new knob, kind or colour also needs a new file version, and so
 does a new step unit or anything else new in a track, so that older releases say
 that a file is from a later one instead of calling it broken. Let `version_for` in
-`crates/app/src/storage.rs` choose a new version for the patterns that have it, and
+`crates/document/src/storage.rs` choose a new version for the patterns that have it, and
 for a knob, kind or colour raise `LIST_VERSION` in
-`crates/app/src/instrument/shelf.rs` as well. Both must still read the older ones.
+`crates/document/src/instrument/shelf.rs` as well. Both must still read the older ones.
 
 ## Add an instrument to the kit
 
@@ -153,7 +153,7 @@ Then add it to the list of instruments under "Using it" in `README.md`.
 The compiler points out what is missing in the code, with one exception: an
 instrument that is not in `ALL` does not show up in the app.
 
-Leave the list in `version_for` in `crates/app/src/storage.rs` as it is. It has what
+Leave the list in `version_for` in `crates/document/src/storage.rs` as it is. It has what
 Syzygy 0.5.5 and older know, so that a pattern with anything newer tells them so.
 Later versions say by themselves which instrument or sound they do not know.
 

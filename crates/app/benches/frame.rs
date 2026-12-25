@@ -3,10 +3,10 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use syzygy::model::{
+use syzygy_document::model::{
     Model, Position, SoundChoice, playhead_step, realignment_text, seconds_until_visible_change,
 };
-use syzygy::sound_library::SoundLibrary;
+use syzygy_document::sound_library::SoundLibrary;
 
 fn benches(criterion: &mut Criterion) {
     let model = Model::default();

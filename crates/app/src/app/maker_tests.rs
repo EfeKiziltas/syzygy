@@ -8,12 +8,12 @@ use std::time::Instant;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
-use syzygy::instrument::shelf::Shelf;
-use syzygy::instrument::{MadeInstrument, Name, Tint};
-use syzygy::model::{Model, SoundChoice};
 use syzygy::notice::Level;
 use syzygy::theme::instrument_accent;
 use syzygy_audio::{MAX_TRACKS, Start};
+use syzygy_document::instrument::shelf::Shelf;
+use syzygy_document::instrument::{MadeInstrument, Name, Tint};
+use syzygy_document::model::{Model, SoundChoice};
 use syzygy_engine::Instrument;
 
 use super::DrumApp;
@@ -21,9 +21,9 @@ use super::playback::Which;
 use super::test_support::{quiet_for, sound_text, with_model, with_sound_for, write_wav};
 use super::ui_tests::{in_sight, row, window};
 use crate::fake;
-use crate::fixtures::{four_tracks, row_mut, shaker};
 use crate::menu::MenuAction;
 use crate::{MIN_SIZE, OPENING_SIZE};
+use syzygy_document::fixtures::{four_tracks, row_mut, shaker};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -619,8 +619,8 @@ fn tracks_that_shared_an_instrument_share_it_after_the_file_is_opened() -> TestR
     for index in [0, 2] {
         row_mut(&mut model, index)?.set_instrument(Arc::clone(&made));
     }
-    crate::storage::save(&path, &model)?;
-    let mut opened = crate::storage::load(&path)?;
+    syzygy_document::storage::save(&path, &model)?;
+    let mut opened = syzygy_document::storage::load(&path)?;
     let brown = MadeInstrument {
         tint: Tint::Brown,
         ..shaker()?

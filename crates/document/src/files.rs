@@ -1,12 +1,12 @@
 //! Reading and writing the files the user (or a pattern file) points at.
 //!
-//! Writing is done in one piece: [`write_atomically`] and
+//! Writing is done in one piece: `write_atomically` and
 //! [`write_atomically_with`] never leave a half-written file behind.
 //!
 //! A path can name anything: a huge file, a device such as `/dev/zero` that
 //! never ends, or a named pipe that blocks the reader forever. Reading such a
 //! path with `std::fs::read` would freeze the window or eat all the memory, so
-//! every read in the app goes through [`read_limited`].
+//! every read in the app goes through `read_limited`.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -95,7 +95,7 @@ pub(crate) const fn is_direction_control(character: char) -> bool {
 /// [`ReadError::NotAFile`] for anything but a regular file (symbolic links are
 /// followed), [`ReadError::TooBig`] above `limit`, and [`ReadError::Io`] when
 /// the system cannot open or read it.
-pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
+pub(crate) fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
     check(&fs::metadata(path)?, limit)?;
     let mut file = File::open(path)?;
     check(&file.metadata()?, limit)?;
@@ -111,7 +111,7 @@ pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
 /// # Errors
 ///
 /// When `path` is a link whose target cannot be found.
-pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn real_path(path: &Path) -> std::io::Result<PathBuf> {
     if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) {
         return Ok(path.to_owned());
     }
@@ -136,25 +136,25 @@ pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
 /// # Errors
 ///
 /// The error of the system when the temporary file cannot be written or moved,
-/// the error of [`real_path`], `PermissionDenied` when the file at `path` is
+/// the error of `real_path`, `PermissionDenied` when the file at `path` is
 /// read-only, or `InvalidInput` when `path` has no file name.
-pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_atomically_with(path, |writer| writer.write_all(bytes))
 }
 
-/// Like [`write_atomically`], for contents that are made as they are written.
+/// Like `write_atomically`, for contents that are made as they are written.
 ///
 /// `write` gets a buffered writer on the temporary file and writes the whole
 /// of the new contents to it, a little at a time, so a long file never has to
 /// be in memory. When it returns `Ok`, the buffer is flushed (a failure here
 /// is reported like any other) and the file is moved over `path`; when it
 /// returns an error, nothing is moved and the temporary file is removed.
-/// Permissions and symbolic links are kept as in [`write_atomically`].
+/// Permissions and symbolic links are kept as in `write_atomically`.
 ///
 /// # Errors
 ///
 /// What `write` returns, or the error of the system when the temporary file
-/// cannot be made, flushed or moved, the error of [`real_path`], `PermissionDenied`
+/// cannot be made, flushed or moved, the error of `real_path`, `PermissionDenied`
 /// when the file at `path` is read-only, or `InvalidInput` when `path` has no file name.
 pub fn write_atomically_with(
     path: &Path,
@@ -210,7 +210,7 @@ fn forgive_no_sync(synced: std::io::Result<()>) -> std::io::Result<()> {
 
 /// Whether a file can be written beside `path`, whose folder is made if need be.
 #[must_use]
-pub fn can_write_beside(path: &Path) -> bool {
+pub(crate) fn can_write_beside(path: &Path) -> bool {
     let probe = path.with_file_name(temporary_name(OsStr::new("probe")));
     fs::create_dir_all(path.parent().unwrap_or(Path::new("")))
         .and_then(|()| File::create(&probe))

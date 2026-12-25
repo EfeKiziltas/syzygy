@@ -21,10 +21,12 @@ Ask these again at each step, not only at the end:
    place with a knob's name and range; sliders and files both go by it.
 3. **What happens when somebody adds one more?** Prefer a design in which the
    compiler lists the places to change.
-4. **Which way does it depend?** engine ← audio ← export ← app, never back. The
-   engine knows nothing of sound and the model nothing of widgets. The clock, the
-   file dialogs and the sound output are behind the `Host` and `AudioOutput`
-   traits, which tests fake.
+4. **Which way does it depend?** engine ← audio ← export ← document ← app, never
+   back. Beside them, audio ← player ← app: only the player knows the sound card.
+   The engine knows nothing of sound and the document nothing of the window. A
+   crate that needs a new dependency for a change may be the wrong place for it.
+   The clock, the file dialogs and the sound output are behind the `Host` and
+   `AudioOutput` traits, which tests fake.
 5. **Is it simpler afterwards?** No abstraction for a case that does not exist.
    A large file with one job is fine; a small one with three is not.
 

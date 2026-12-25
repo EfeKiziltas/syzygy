@@ -8,7 +8,7 @@ use std::time::Instant;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use syzygy::model::{Model, SoundChoice};
+use syzygy_document::model::{Model, SoundChoice};
 use syzygy_engine::Step;
 
 use super::DrumApp;
@@ -16,8 +16,8 @@ use super::test_support::{calls, silent_with_host, with_sound_for};
 use super::ui_tests::{repaint_delay, window};
 use crate::audio_link::RETRY_INTERVAL;
 use crate::fake::{Call, Queue, SharedHost, SharedOutput, advance};
-use crate::fixtures::{four_tracks, row_mut, shaker};
 use crate::menu::MenuAction;
+use syzygy_document::fixtures::{four_tracks, row_mut, shaker};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -157,7 +157,7 @@ fn what_does_not_change_the_sound_of_a_track_is_not_heard() -> TestResult {
 fn neither_undo_nor_an_opened_pattern_is_heard() -> TestResult {
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("other.json");
-    crate::storage::save(&path, &shared_shaker()?)?;
+    syzygy_document::storage::save(&path, &shared_shaker()?)?;
     let mut rig = Rig::new(four_tracks());
     rig.click("Track 1 sound");
     rig.click("Dark");
@@ -257,8 +257,11 @@ fn a_change_that_is_undone_at_once_is_not_heard() -> TestResult {
     let app = rig.harness.state_mut();
     app.model.set_sound(0, SoundChoice::Builtin(1));
     let changed = app.model.clone();
-    app.history
-        .observe(&changed, syzygy::history::Gesture::Idle, Instant::now());
+    app.history.observe(
+        &changed,
+        syzygy_document::history::Gesture::Idle,
+        Instant::now(),
+    );
     app.hear_change(app.model.rows.first().map(|row| row.id));
     app.perform(MenuAction::Undo, &ctx, Instant::now());
     rig.harness.run();
@@ -363,7 +366,7 @@ fn a_stroke_that_cannot_be_sent_is_given_up() {
         rig.harness
             .state_mut()
             .model
-            .set_sound(0, syzygy::model::SoundChoice::Builtin(1));
+            .set_sound(0, syzygy_document::model::SoundChoice::Builtin(1));
         break_it(&mut rig);
         rig.harness.step();
         assert_eq!(rig.harness.state_mut().playback.take_heard(), None);

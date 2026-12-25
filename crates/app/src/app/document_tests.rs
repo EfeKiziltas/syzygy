@@ -16,12 +16,12 @@ use super::test_support::{
     silent, status_text, tempo, window_commands, with_menu, with_sound, write_wav,
 };
 use crate::fake::{self, Call, Queue};
-use crate::fixtures::row;
 use crate::host::FileRequest;
 use crate::menu::MenuAction;
-use crate::storage;
-use syzygy::model::SoundChoice;
 use syzygy::notice::Level;
+use syzygy_document::fixtures::row;
+use syzygy_document::model::SoundChoice;
+use syzygy_document::storage;
 use syzygy_engine::Step;
 
 #[test]

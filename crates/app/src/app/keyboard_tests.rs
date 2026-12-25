@@ -7,15 +7,15 @@ use std::sync::Arc;
 use eframe::egui::{self, Key};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use syzygy::model::{Model, SoundChoice, StepChoice, TrackRow};
+use syzygy_document::model::{Model, SoundChoice, StepChoice, TrackRow};
 use syzygy_engine::Instrument;
 
 use super::test_support::{glide, quiet_for, with_menu, with_model};
 use super::ui_tests::{in_sight, row, window};
 use super::{DrumApp, MenuAction, Section};
 use crate::fake;
-use crate::fixtures::{four_tracks, shaker};
 use crate::{MIN_SIZE, OPENING_SIZE};
+use syzygy_document::fixtures::{four_tracks, shaker};
 
 type TestResult = Result<(), Box<dyn Error>>;
 type Shown = Harness<'static, DrumApp>;
@@ -258,7 +258,7 @@ fn what_has_no_room_left_cannot_be_pressed() -> TestResult {
     assert!(!disabled(&model, more));
     while model.add_row().is_some() {}
     let first = model.rows.first_mut().ok_or("no track")?;
-    let cell = "X".repeat(syzygy::model::MAX_CELL_LEN).parse()?;
+    let cell = "X".repeat(syzygy_document::model::MAX_CELL_LEN).parse()?;
     *first = TrackRow::from_cell(Instrument::Kick, cell, StepChoice::Eighth);
     assert!(disabled(&model, "Add track"));
     assert!(disabled(&model, "New instrument"));

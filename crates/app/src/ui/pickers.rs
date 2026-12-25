@@ -8,11 +8,11 @@ use syzygy_engine::{Instrument, Tempo};
 use super::control_name;
 use super::row_edit::RowEdit;
 use super::top_bar::tempo_control;
-use syzygy::instrument::shelf::Shelf;
-use syzygy::instrument::{MadeInstrument, TrackInstrument};
-use syzygy::model::{MAX_CELL_LEN, SoundChoice, StepChoice, TUPLET_RANGE, TrackRow};
 use syzygy::theme;
 use syzygy::widgets::{drop_down, paint_dot};
+use syzygy_document::instrument::shelf::Shelf;
+use syzygy_document::instrument::{MadeInstrument, TrackInstrument};
+use syzygy_document::model::{MAX_CELL_LEN, SoundChoice, StepChoice, TUPLET_RANGE, TrackRow};
 
 /// How tall the instrument drop-down gets before it scrolls.
 const MENU_HEIGHT: f32 = 420.0;

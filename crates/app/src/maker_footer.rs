@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
 
-use crate::instrument::shelf::{List, Shelf, ShelfError};
-use crate::instrument::{MadeInstrument, Name};
+use syzygy_document::instrument::shelf::{List, Shelf, ShelfError};
+use syzygy_document::instrument::{MadeInstrument, Name};
 
 /// What the footer says about a list, besides its name.
 struct Words {
@@ -31,7 +31,7 @@ const fn words(list: List) -> Words {
         },
         List::App => Words {
             elsewhere: "Only in the lab so far",
-            save_help: "Writes it into crates/app/assets/instruments.json",
+            save_help: "Writes it into crates/document/assets/instruments.json",
             unusable: "The app's list of instruments cannot be read or written, so nothing can be kept in it",
         },
     }
@@ -162,10 +162,10 @@ pub fn shelf_footer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::shaker;
-    use crate::instrument::Tint;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use syzygy_document::fixtures::shaker;
+    use syzygy_document::instrument::Tint;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

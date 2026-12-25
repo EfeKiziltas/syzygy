@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use crate::files::safe_to_show;
+use syzygy_document::files::safe_to_show;
 
 /// How long a notice stays that goes away by itself.
 pub const SHOWN_FOR: Duration = Duration::from_secs(30);

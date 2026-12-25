@@ -40,7 +40,7 @@ impl Extent {
 }
 
 /// The place the track at `from` takes if it is dropped with its card held at
-/// `held`, as [`Model::move_row`](syzygy::model::Model::move_row) reads it.
+/// `held`, as [`Model::move_row`](syzygy_document::model::Model::move_row) reads it.
 ///
 /// `cards` are the cards of all the tracks, from the top down. `held` is where
 /// the [`hold`](Extent::hold) of the dragged card would be, which is the pointer

@@ -3,7 +3,7 @@
 use eframe::egui;
 
 use syzygy::focus::Reminder;
-use syzygy::model::RowId;
+use syzygy_document::model::RowId;
 
 /// A part of a track's card that is closed until the user opens it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -31,6 +31,8 @@ const LIST_VERSION: u32 = 1;
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
 /// The instruments that come with the app.
 const SHIPPED: &str = include_str!("../../assets/instruments.json");
+/// Where that list is in the source code, for the sound lab, which writes it.
+pub const SHIPPED_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/instruments.json");
 
 /// Which list a [`Shelf`] changes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -313,6 +315,7 @@ mod tests {
         }
         // Written as the shelf writes it, so that adding one changes nothing else.
         assert_eq!(list_to_json(&shipped)?, SHIPPED);
+        assert_eq!(std::fs::read_to_string(SHIPPED_FILE)?, SHIPPED);
         assert_eq!(Shelf::open(None).0.shipped(), shipped);
         Ok(())
     }

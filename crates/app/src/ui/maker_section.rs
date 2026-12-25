@@ -8,10 +8,10 @@ use super::handle::pass_to_handle;
 use super::pickers::Choices;
 use super::row_edit::RowEdit;
 use super::{Request, Section, track_name};
-use syzygy::instrument::MadeInstrument;
 use syzygy::maker::{SoundEdit, instrument_maker, pass_to_chosen_sound};
 use syzygy::maker_footer::{listen_button, shelf_footer};
-use syzygy::model::{SoundChoice, TrackRow};
+use syzygy_document::instrument::MadeInstrument;
+use syzygy_document::model::{SoundChoice, TrackRow};
 
 /// What the user did in the section of a made instrument.
 pub(super) struct MakerOutput {

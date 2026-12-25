@@ -4,8 +4,8 @@ use eframe::egui::{self, Align, Color32, Layout, Pos2, Rect, RichText};
 
 use super::strip::{StripPart, channel_strip};
 use super::{Section, control_name, track_name};
-use syzygy::model::TrackRow;
 use syzygy::theme;
+use syzygy_document::model::TrackRow;
 
 /// The width a track row keeps free at its right edge for its tools: the
 /// volume slider, the Mute, Solo, equalizer and remove buttons, and the four

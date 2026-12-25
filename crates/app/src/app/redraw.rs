@@ -6,7 +6,7 @@ use eframe::egui;
 
 use super::DrumApp;
 use crate::audio_link::RECONNECT_INTERVAL;
-use syzygy::model::{Position, seconds_until_visible_change};
+use syzygy_document::model::{Position, seconds_until_visible_change};
 
 /// The window is never drawn more often than this while playing: 60 frames a second.
 ///

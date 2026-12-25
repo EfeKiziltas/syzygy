@@ -9,16 +9,16 @@ use std::rc::Rc;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use syzygy::model::{StepChoice, TrackRow};
 use syzygy_audio::Sequencer;
+use syzygy_document::model::{StepChoice, TrackRow};
 use syzygy_engine::{Instrument, Tempo};
 
 use super::test_support::with_model;
 use super::ui_tests::{row, window};
 use super::{DrumApp, Layout};
 use crate::fake::{self, Call, SharedOutput};
-use crate::fixtures::{four_tracks, sixteenths};
-use syzygy::model::{Model, SoundChoice};
+use syzygy_document::fixtures::{four_tracks, sixteenths};
+use syzygy_document::model::{Model, SoundChoice};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -409,7 +409,7 @@ fn moving_a_track_while_playing_changes_nothing_that_is_heard_and_keeps_every_cl
 {
     // Three speeds: the master, and two tracks on clocks of their own.
     let model = with_own_tempos(&four_tracks(), &[Some(80), None, Some(130)])?;
-    let second = crate::fixtures::row(&model, 1)?.id;
+    let second = syzygy_document::fixtures::row(&model, 1)?.id;
     let mut moved = Rig::new(model.clone())?;
     let mut steady = Rig::new(model)?;
     for rig in [&mut moved, &mut steady] {

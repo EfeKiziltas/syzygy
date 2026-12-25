@@ -11,9 +11,9 @@ use super::DrumApp;
 use super::test_support::{answer, quiet_with_host, silent_with_host, with_sound};
 use super::ui_tests::window;
 use crate::fake::{self, FakeHost, SharedHost};
-use crate::fixtures::four_tracks;
 use crate::menu::MenuAction;
 use syzygy::notice::{Notice, SHOWN_FOR, Topic};
+use syzygy_document::fixtures::four_tracks;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -113,7 +113,7 @@ fn an_export_says_that_it_runs_for_as_long_as_it_does() -> TestResult {
 fn a_problem_found_at_the_start_stays_when_the_recovery_offer_is_answered() -> TestResult {
     let folder = tempfile::tempdir()?;
     std::fs::write(folder.path().join("instruments.json"), "broken")?;
-    crate::storage::save(&folder.path().join("recovery.json"), &four_tracks())?;
+    syzygy_document::storage::save(&folder.path().join("recovery.json"), &four_tracks())?;
     let host = fake::host([]);
     host.borrow_mut().data_folder = Some(folder.path().to_owned());
     let app = DrumApp::new(Box::new(FakeHost(host.clone())));

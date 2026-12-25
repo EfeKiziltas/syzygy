@@ -9,16 +9,16 @@ use std::time::Instant;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use syzygy::model::{EqChoice, StepChoice, StripChoice};
 use syzygy::notice::{Notice, Topic};
+use syzygy_document::model::{EqChoice, StepChoice, StripChoice};
 use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
 use super::test_support::starter_at;
 use crate::fake::{self, FakeHost};
-use crate::fixtures::{row_mut, sixteenths};
 use crate::host::{AudioOutput, FileRequest, Host, Suggestion};
 use crate::{NativeHost, OPENING_SIZE, theme};
+use syzygy_document::fixtures::{row_mut, sixteenths};
 
 /// The real machine, as far as these tests need it: its sound output, but
 /// not the copy of an unsaved pattern the user of this machine may have, which
@@ -310,7 +310,7 @@ fn three_limbs(hat: &str, snare: &str, kick: &str) -> DrumApp {
         (Instrument::Kick, kick),
     ]);
     app.model
-        .set_sound(0, syzygy::model::SoundChoice::Builtin(2));
+        .set_sound(0, syzygy_document::model::SoundChoice::Builtin(2));
     app
 }
 

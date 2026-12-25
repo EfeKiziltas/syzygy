@@ -22,14 +22,14 @@ use super::test_support::{
 };
 use super::{DrumApp, ui_tests};
 use crate::audio_link::RECONNECT_INTERVAL;
-use crate::document::SavePoint;
 use crate::fake::{self, Call, FakeHost, Queue};
-use crate::fixtures::{row, row_mut, shaker};
 use crate::host::FileRequest;
 use crate::menu::MenuAction;
-use syzygy::model::{Model, OverviewState, SoundChoice, overview_sheet};
 use syzygy::notice::Level;
 use syzygy::theme::{self, Paint};
+use syzygy_document::fixtures::{row, row_mut, shaker};
+use syzygy_document::model::{Model, OverviewState, SoundChoice, overview_sheet};
+use syzygy_document::save_point::SavePoint;
 
 #[test]
 fn exporting_midi_writes_a_midi_file() -> Result<(), Box<dyn Error>> {
