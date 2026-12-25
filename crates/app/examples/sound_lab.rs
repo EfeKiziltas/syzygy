@@ -230,7 +230,7 @@ impl Lab {
     fn toggle(&mut self) {
         let done = match self.player.transport() {
             Transport::Stopped => self.player.play(),
-            Transport::Playing => self.player.stop(),
+            Transport::CountingIn | Transport::Playing => self.player.stop(),
         };
         self.problem = done.err().map(|error| error.to_string());
     }
@@ -284,7 +284,7 @@ impl Lab {
         ui.horizontal_wrapped(|ui| {
             let label = match self.player.transport() {
                 Transport::Stopped => "Play",
-                Transport::Playing => "Stop",
+                Transport::CountingIn | Transport::Playing => "Stop",
             };
             if ui.button(label).on_hover_text("Space").clicked() {
                 self.toggle();

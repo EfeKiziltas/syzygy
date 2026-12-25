@@ -107,6 +107,20 @@ impl Lane {
         lane
     }
 
+    /// Whether the next step falls on the frame `now`, counted since playback
+    /// began, or before it.
+    pub(super) fn is_due(&self, now: u64) -> bool {
+        self.next_frame
+            .is_some_and(|frame| frame <= now.saturating_sub(self.base))
+    }
+
+    /// How many frames after `now`, counted since playback began, the next step
+    /// falls; `None` if there is none.
+    pub(super) fn frames_until_step(&self, now: u64) -> Option<u64> {
+        let due = self.base.saturating_add(self.next_frame?);
+        Some(due.saturating_sub(now))
+    }
+
     /// Points at step `index`, or at nothing.
     pub(super) fn point_at(&mut self, index: Option<u64>) {
         self.next_index = index.unwrap_or(0);

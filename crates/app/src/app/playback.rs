@@ -62,7 +62,7 @@ impl DrumApp {
             return;
         };
         let command = match transport {
-            Transport::Playing => Command::Stop,
+            Transport::CountingIn | Transport::Playing => Command::Stop,
             Transport::Stopped => {
                 self.playback.starts();
                 if matches!(self.sounds, Sounds::StandIn(_)) {

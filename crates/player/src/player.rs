@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
-use syzygy_audio::{Arrangement, MAX_TRACKS, Mixer, StripSettings, Transport};
+use syzygy_audio::{Arrangement, MAX_TRACKS, Metronome, Mixer, StripSettings, Transport};
 use syzygy_engine::{Step, Tempo};
 use thiserror::Error;
 
@@ -17,19 +17,19 @@ const COMMAND_CAPACITY: usize = 64;
 /// dialog keeps the window waiting, and the pattern would play on behind the
 /// dialog. So other commands cannot fill the queue against a Stop.
 const STOP_RESERVE: usize = 1;
-/// How many replaced arrangements can wait to be dropped on the UI thread.
+/// How many [`Retired`] things can wait to be dropped on the UI thread.
 ///
-/// The UI empties this queue right before it sends each arrangement. Between
-/// two of those clear-outs the audio thread can hand back, at most: one
-/// arrangement it had taken off the command queue before the first clear-out
-/// and not handed back yet, one for every arrangement that was waiting then
-/// (`COMMAND_CAPACITY`), and one for the arrangement the UI sent after it.
+/// The UI empties this queue right before it sends each command that replaces
+/// something. Between two of those clear-outs the audio thread can hand back, at
+/// most: one thing for a command it had taken off the command queue before the first
+/// clear-out and not handed back yet, one for every command that was waiting then
+/// (`COMMAND_CAPACITY`), and one for the command the UI sent after it.
 /// That is two more than the commands, and with room for them the queue can
 /// never be full.
 ///
-/// In a full one the audio thread would have to keep the arrangement that does
+/// In a full one the audio thread would have to keep the thing that does
 /// not fit, and leave every later command waiting until the UI sends another
-/// arrangement: a Stop would do nothing until the next edit.
+/// that replaces something: a Stop would do nothing until the next edit.
 const RETIRED_CAPACITY: usize = COMMAND_CAPACITY + 2;
 /// Frames rendered at a time; bigger device buffers are processed in chunks.
 const SCRATCH_FRAMES: usize = 4096;
@@ -90,7 +90,16 @@ enum Command {
     SetTrackStrip(usize, StripSettings),
     SetMaster(StripSettings),
     SetArrangement(Arrangement),
+    SetMetronome(Option<Metronome>),
     Strike(usize, Step),
+}
+
+/// What the audio thread is done with. It goes back to the UI thread to be dropped,
+/// because the audio thread must not free memory.
+#[expect(dead_code, reason = "nobody reads it, it is only to be dropped")]
+enum Retired {
+    Arrangement(Arrangement),
+    Metronome(Metronome),
 }
 
 /// Values the audio thread publishes for the UI to read without locking.
@@ -100,6 +109,8 @@ pub(crate) struct Shared {
     /// The `f64` position of each track on its own clock, in its own beats,
     /// stored as bits.
     track_position_bits: [AtomicU64; MAX_TRACKS],
+    /// How many beats were counted before beat 0.
+    count: AtomicU64,
     /// How many frames the last buffer held.
     buffer_frames: AtomicU32,
     /// The [`Transport`], as [`Shared::transport`] reads it.
@@ -119,6 +130,7 @@ impl Shared {
         Self {
             position_bits: AtomicU64::new(0.0_f64.to_bits()),
             track_position_bits: std::array::from_fn(|_| AtomicU64::new(0.0_f64.to_bits())),
+            count: AtomicU64::new(0),
             buffer_frames: AtomicU32::new(0),
             transport: AtomicU8::new(0),
             failed: AtomicBool::new(false),
@@ -132,7 +144,8 @@ impl Shared {
     fn record_transport(&self, transport: Transport) {
         let code = match transport {
             Transport::Stopped => 0,
-            Transport::Playing => 1,
+            Transport::CountingIn => 1,
+            Transport::Playing => 2,
         };
         self.transport.store(code, Ordering::Relaxed);
     }
@@ -140,7 +153,8 @@ impl Shared {
     /// What was published last.
     fn transport(&self) -> Transport {
         match self.transport.load(Ordering::Relaxed) {
-            1 => Transport::Playing,
+            1 => Transport::CountingIn,
+            2 => Transport::Playing,
             _ => Transport::Stopped,
         }
     }
@@ -184,10 +198,10 @@ impl Shared {
 pub(crate) struct Callback {
     mixer: Mixer,
     commands: Consumer<Command>,
-    retired: Producer<Arrangement>,
-    /// A replaced arrangement that did not fit in `retired`. Keeping it here
-    /// means it is never dropped on the audio thread.
-    spare: Option<Arrangement>,
+    retired: Producer<Retired>,
+    /// Something that did not fit in `retired`. Keeping it here means it is never
+    /// dropped on the audio thread.
+    spare: Option<Retired>,
     pub(crate) shared: Arc<Shared>,
     scratch: Vec<f32>,
     channels: usize,
@@ -218,6 +232,9 @@ impl Callback {
             let position = self.mixer.sequencer().track_position_beats_f64(track);
             bits.store(position.to_bits(), Ordering::Relaxed);
         }
+        self.shared
+            .count
+            .store(self.mixer.sequencer().count(), Ordering::Relaxed);
         let frames = data.len() / self.channels;
         self.shared
             .buffer_frames
@@ -240,8 +257,8 @@ impl Callback {
     fn handle_commands(&mut self) {
         loop {
             self.flush_spare();
-            // While a retired arrangement is stuck, leave further commands queued
-            // (a new arrangement would retire yet another one).
+            // While something retired is stuck, leave further commands queued
+            // (the next one could retire yet another thing).
             if self.spare.is_some() {
                 break;
             }
@@ -254,9 +271,9 @@ impl Callback {
         }
     }
 
-    /// Carries out one command, and returns the arrangement it replaced, if
-    /// any, which must go back to the UI thread to be dropped there.
-    fn apply(&mut self, command: Command) -> Option<Arrangement> {
+    /// Carries out one command, and returns what it replaced, if anything, which
+    /// must go back to the UI thread to be dropped there.
+    fn apply(&mut self, command: Command) -> Option<Retired> {
         match command {
             Command::Play => self.mixer.sequencer_mut().play(),
             Command::Stop => self.mixer.sequencer_mut().stop(),
@@ -267,22 +284,27 @@ impl Callback {
             Command::SetMaster(settings) => self.mixer.set_master(settings),
             Command::Strike(track, step) => self.mixer.sequencer_mut().strike(track, step),
             Command::SetArrangement(arrangement) => {
-                return Some(self.mixer.sequencer_mut().set_arrangement(arrangement));
+                let replaced = self.mixer.sequencer_mut().set_arrangement(arrangement);
+                return Some(Retired::Arrangement(replaced));
+            }
+            Command::SetMetronome(metronome) => {
+                let replaced = self.mixer.sequencer_mut().set_metronome(metronome);
+                return replaced.map(Retired::Metronome);
             }
         }
         None
     }
 
-    /// Hands a replaced arrangement back to the UI thread, or parks it in `spare`.
-    fn retire(&mut self, arrangement: Arrangement) {
-        if let Err(PushError::Full(arrangement)) = self.retired.push(arrangement) {
-            self.spare = Some(arrangement);
+    /// Hands what was replaced back to the UI thread, or parks it in `spare`.
+    fn retire(&mut self, replaced: Retired) {
+        if let Err(PushError::Full(replaced)) = self.retired.push(replaced) {
+            self.spare = Some(replaced);
         }
     }
 
     fn flush_spare(&mut self) {
-        if let Some(arrangement) = self.spare.take() {
-            self.retire(arrangement);
+        if let Some(replaced) = self.spare.take() {
+            self.retire(replaced);
         }
     }
 }
@@ -296,7 +318,7 @@ pub struct Player {
     /// Type-erased so the tests can build a player that has no device.
     _stream: Box<dyn Any>,
     commands: Producer<Command>,
-    retired: Consumer<Arrangement>,
+    retired: Consumer<Retired>,
     shared: Arc<Shared>,
     sample_rate: u32,
 }
@@ -310,7 +332,8 @@ impl Player {
         }
     }
 
-    /// Restarts playback from beat 0.
+    /// Restarts playback from beat 0, after the count-in of the metronome if there
+    /// is one.
     ///
     /// # Errors
     ///
@@ -388,12 +411,31 @@ impl Player {
     ///
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
     pub fn set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), AudioError> {
-        // Old arrangements come back from the audio thread so they are freed here.
-        while self.retired.pop().is_ok() {}
-        self.send(Command::SetArrangement(arrangement))
+        self.replace(Command::SetArrangement(arrangement))
     }
 
-    /// The current position in beats, for display.
+    /// Switches the metronome on, changes it, or with `None` switches it off, while
+    /// playing or not (see
+    /// [`Sequencer::set_metronome`](syzygy_audio::Sequencer::set_metronome)).
+    ///
+    /// Its clicks must be at [`sample_rate`](Self::sample_rate).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    pub fn set_metronome(&mut self, metronome: Option<Metronome>) -> Result<(), AudioError> {
+        self.replace(Command::SetMetronome(metronome))
+    }
+
+    /// Sends a command that replaces something, and drops what earlier ones replaced:
+    /// it comes back from the audio thread to be freed here.
+    fn replace(&mut self, command: Command) -> Result<(), AudioError> {
+        while self.retired.pop().is_ok() {}
+        self.send(command)
+    }
+
+    /// The current position in beats, for display. While the metronome counts in it
+    /// is negative: how far away beat 0 is.
     #[must_use]
     pub fn position_beats(&self) -> f64 {
         f64::from_bits(self.shared.position_bits.load(Ordering::Relaxed))
@@ -412,6 +454,16 @@ impl Player {
             || self.position_beats(),
             |bits| f64::from_bits(bits.load(Ordering::Relaxed)),
         )
+    }
+
+    /// How many beats the metronome counted before beat 0 since the last Play, or
+    /// still counts: 0 without a count-in.
+    ///
+    /// It stays when the count is over, because the end of it is still on its way to
+    /// the listener by then.
+    #[must_use]
+    pub fn count(&self) -> u64 {
+        self.shared.count.load(Ordering::Relaxed)
     }
 
     /// How long the last buffer was, which is how often the positions are
@@ -519,8 +571,8 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
-    use syzygy_audio::{EqSettings, Sound};
-    use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Track};
+    use syzygy_audio::{ClickSound, CountIn, EqSettings, Sound};
+    use syzygy_engine::{BeatsPerBar, Cell, Instrument, Pattern, StepDuration, Track};
 
     use super::*;
 
@@ -600,6 +652,12 @@ mod tests {
         callback.shared.transport() == Transport::Playing
     }
 
+    /// A metronome that counts in for a bar of `beats` beats.
+    fn metronome(sound: ClickSound, beats: u8) -> Result<Metronome, Box<dyn Error>> {
+        let bar = BeatsPerBar::new(beats).ok_or("no such bar")?;
+        Ok(Metronome::new(sound, RATE, 1.0, bar, CountIn::OneBar))
+    }
+
     /// The UI drains the returned arrangements only when it sends a new one. If
     /// the audio thread is busy while it sends many, the returned ones must not
     /// overflow their queue: that would block every later command, Stop included.
@@ -633,6 +691,7 @@ mod tests {
             Command::SetTrackStrip(..) => "SetTrackStrip",
             Command::SetMaster(_) => "SetMaster",
             Command::SetArrangement(_) => "SetArrangement",
+            Command::SetMetronome(_) => "SetMetronome",
             Command::Strike(..) => "Strike",
         }
     }
@@ -668,6 +727,11 @@ mod tests {
             // Tracks that keep their place while they play, and then all but one go.
             Command::SetArrangement(busy_arrangement()?),
             Command::SetArrangement(arrangement()?),
+            // Clicks beside the tracks, another sound while one rings, and then the count.
+            Command::SetMetronome(Some(metronome(ClickSound::Beep, 1)?)),
+            Command::SetMetronome(Some(metronome(ClickSound::Click, 4)?)),
+            Command::Play,
+            Command::SetMetronome(None),
             Command::Stop,
         ] {
             let name = name_of(&command);
@@ -680,6 +744,58 @@ mod tests {
             run("a replaced arrangement");
         }
         assert_eq!(player.retired.slots(), RETIRED_CAPACITY);
+        Ok(())
+    }
+
+    #[test]
+    fn a_count_is_published_until_the_tracks_play_and_its_length_for_longer() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(arrangement()?)?;
+        player.set_metronome(Some(metronome(ClickSound::Click, 1)?))?;
+        player.play()?;
+        // A beat is half a second. The position is that of the start of the buffer.
+        render(&mut callback, RATE as usize / 4);
+        assert_eq!(
+            (player.transport(), player.count()),
+            (Transport::CountingIn, 1)
+        );
+        assert!((player.position_beats() + 1.0).abs() < 1e-9);
+        assert!((player.track_position_beats(0) + 1.0).abs() < 1e-9);
+        render(&mut callback, RATE as usize / 2);
+        assert_eq!(
+            (player.transport(), player.count()),
+            (Transport::Playing, 1)
+        );
+        assert!((player.position_beats() + 0.5).abs() < 1e-9);
+        render(&mut callback, 64);
+        assert!((player.position_beats() - 0.5).abs() < 1e-9);
+        // Without a metronome the next Play has nothing to count.
+        player.set_metronome(None)?;
+        player.play()?;
+        render(&mut callback, 64);
+        assert_eq!(
+            (player.transport(), player.count()),
+            (Transport::Playing, 0)
+        );
+        player.stop()?;
+        render(&mut callback, 64);
+        assert_eq!(player.transport(), Transport::Stopped);
+        Ok(())
+    }
+
+    /// Dragging the volume of the metronome sends one after another.
+    #[test]
+    fn a_burst_of_new_metronomes_does_not_block_later_commands() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        for _ in 0..3 {
+            for _ in 0..COMMAND_CAPACITY - 1 {
+                player.set_metronome(Some(metronome(ClickSound::Click, 4)?))?;
+            }
+            player.play()?;
+            render(&mut callback, 128);
+            assert!(callback.spare.is_none());
+            assert_eq!(player.transport(), Transport::CountingIn);
+        }
         Ok(())
     }
 

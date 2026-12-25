@@ -11,7 +11,8 @@
 //! - [`decode_wav`] turns a WAV file into a user's own [`Sound`], which all
 //!   strengths then share.
 //! - An [`Arrangement`] is a pattern plus one [`SoundSet`] per track.
-//! - [`Sequencer`] renders an arrangement into mono samples.
+//! - [`Sequencer`] renders an arrangement into mono samples. For practising it also
+//!   plays a [`Metronome`], which an export never has.
 //! - [`Equalizer`] is a three-band tone control. Flat settings leave the sound
 //!   bit-for-bit untouched.
 //! - A [`ChannelStrip`] is an equalizer plus a volume control. Every track has
@@ -26,6 +27,7 @@ mod arrangement;
 mod decode;
 mod eq;
 mod limiter;
+mod metronome;
 mod mixer;
 mod sequencer;
 mod sound;
@@ -37,6 +39,7 @@ pub use arrangement::{Arrangement, ArrangementError, MIN_STEP, TrackId};
 pub use decode::{MAX_SOUND_SECONDS, MAX_SOURCE_SAMPLE_RATE, SoundError, decode_wav};
 pub use eq::{EqSettings, Equalizer, MAX_GAIN_DB};
 pub use limiter::{LIMITER_THRESHOLD, limit};
+pub use metronome::{ClickSound, CountIn, Metronome};
 pub use mixer::Mixer;
 pub use sequencer::{MAX_TRACKS, Sequencer};
 pub use sound::{Sound, SoundSet};
