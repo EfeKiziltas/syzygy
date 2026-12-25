@@ -9,8 +9,8 @@ use super::test_support::{
     TestResult, options, pattern, sheet_of, showcase, style, svg, three_over_four,
 };
 use super::{
-    Colour, DEFAULT_PAGE_WIDTH, LANE_HEIGHT, LayoutOptions, MARGIN, MAX_PAGE_WIDTH, Piece, Role,
-    Shape, layout, look, write_overview_svg,
+    Colour, DEFAULT_PAGE_WIDTH, LANE_HEIGHT, LayoutOptions, MARGIN, MAX_PAGE_WIDTH, Piece, Rect,
+    Role, STEP_GAP, Shape, layout, look, write_overview_svg,
 };
 
 #[test]
@@ -25,8 +25,8 @@ fn a_tiny_pattern_is_written_exactly() -> TestResult {
 <text x="16" y="54" font-size="12" fill="#000000" fill-opacity="0.7">S</text>
 <line x1="56" y1="32" x2="56" y2="56" stroke="#000000" stroke-width="1" stroke-opacity="0.18"/>
 <line x1="120" y1="32" x2="120" y2="56" stroke="#000000" stroke-width="1" stroke-opacity="0.18"/>
-<rect x="56" y="32" width="62.5" height="20" rx="3" fill="#ff0000" fill-opacity="1"/>
-<rect x="120" y="32" width="62.5" height="20" rx="3" fill="#ff0000" fill-opacity="0.1"/>
+<rect x="56" y="32" width="63" height="20" rx="3" fill="#ff0000" fill-opacity="1"/>
+<rect x="120" y="32" width="63" height="20" rx="3" fill="#ff0000" fill-opacity="0.1"/>
 <line x1="184" y1="32" x2="184" y2="56" stroke="#000000" stroke-width="2" stroke-opacity="0.9"/>
 <text x="16" y="46" font-size="11" fill="#000000">Lane 1</text>
 <text x="59" y="28" font-size="10" fill="#000000" fill-opacity="0.7">1</text>
@@ -49,7 +49,7 @@ fn a_meeting_is_a_soft_band_and_rings_in_the_file_and_a_restart_is_not_marked() 
         2
     );
     assert_eq!(
-        text.matches(r##"rx="4" fill="none" stroke="#ffff00" stroke-width="1.5"/>"##)
+        text.matches(r##"rx="3.25" fill="none" stroke="#ffff00" stroke-width="1.5"/>"##)
             .count(),
         4
     );
@@ -256,7 +256,8 @@ fn the_file_draws_each_shape_the_way_the_constants_say() -> TestResult {
         band.attribute("fill-opacity"),
         Some(number(look::BAND_STRENGTH).as_str())
     );
-    let ring = rect_with(look::RING_RADIUS).ok_or("no ring")?;
+    // The corner in the middle of a stroke that is inside of the rectangle.
+    let ring = rect_with(look::RING_RADIUS - look::RING_WIDTH / 2.0).ok_or("no ring")?;
     assert_eq!(
         ring.attribute("stroke-width"),
         Some(number(look::RING_WIDTH).as_str())
@@ -377,7 +378,8 @@ fn the_file_draws_a_tail_as_a_plain_bar_and_a_run_on_as_a_square_ended_shape() -
         .iter()
         .find(first)
         .ok_or("none runs on")?
-        .rect;
+        .rect
+        .on_whole_units();
     let r = look::STEP_RADIUS.min(rect.width / 2.0);
     let [left, inner, right] = [rect.x, rect.x + r, rect.right()].map(number);
     let [top, high, low, bottom] =
@@ -403,9 +405,108 @@ fn the_file_draws_a_tail_as_a_plain_bar_and_a_run_on_as_a_square_ended_shape() -
     let bar = bars.first().ok_or("no tail")?;
     assert_eq!(
         bar.attribute("height"),
-        Some(number(LANE_HEIGHT * look::TAIL_HEIGHT_SHARE).as_str())
+        Some(number((LANE_HEIGHT * look::TAIL_HEIGHT_SHARE).round()).as_str())
     );
     let opacity: f32 = bar.attribute("fill-opacity").ok_or("no opacity")?.parse()?;
     assert!((opacity - 0.6 * look::step_opacity(Step::Stroke)).abs() < 0.01);
     Ok(())
+}
+
+/// The number that `node` has as its attribute `name`.
+fn size(node: &roxmltree::Node, name: &str) -> Result<f32, Box<dyn std::error::Error>> {
+    let value = node.attribute(name).ok_or_else(|| name.to_owned())?;
+    Ok(value.parse()?)
+}
+
+#[test]
+fn every_side_of_a_box_and_of_a_ring_is_on_a_whole_unit() -> TestResult {
+    // On these pages a step is 10.6 and 14.3 units wide, and 4/3 of a beat.
+    for (tracks, width) in [
+        (showcase().to_vec(), 1000.0),
+        (showcase().to_vec(), 960.0),
+        (three_over_four()?.to_vec(), 940.0),
+    ] {
+        let sheet = sheet_of(&tracks, width)?;
+        let crooked = |shape: &&Shape| shape.rect.x.fract() != 0.0;
+        assert!(sheet.shapes().iter().any(|shape| crooked(&shape)));
+        let text = svg(&sheet, &style())?;
+        let document = roxmltree::Document::parse(&text)?;
+        let mut rings = 0;
+        for node in document
+            .descendants()
+            .filter(|node| node.has_tag_name("rect"))
+        {
+            // Half of a stroke is outside of the rectangle that it is on.
+            let stroke = if node.attribute("stroke").is_some() {
+                rings += 1;
+                size(&node, "stroke-width")?
+            } else {
+                0.0
+            };
+            for (from, length) in [("x", "width"), ("y", "height")] {
+                let start = size(&node, from)? - stroke / 2.0;
+                let end = start + size(&node, length)? + stroke;
+                assert_eq!((start.fract(), end.fract()), (0.0, 0.0), "{node:?}");
+            }
+        }
+        assert!(rings > 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_ring_is_as_far_from_its_box_on_every_side() -> TestResult {
+    let sheet = sheet_of(&showcase(), 1000.0)?;
+    let text = svg(&sheet, &style())?;
+    let document = roxmltree::Document::parse(&text)?;
+    let edges =
+        |node: &roxmltree::Node, out: f32| -> Result<[f32; 4], Box<dyn std::error::Error>> {
+            let (x, y) = (size(node, "x")?, size(node, "y")?);
+            let (right, bottom) = (x + size(node, "width")?, y + size(node, "height")?);
+            Ok([x - out, y - out, right + out, bottom + out])
+        };
+    let (mut boxes, mut rings) = (Vec::new(), Vec::new());
+    for node in document.descendants() {
+        match (node.attribute("rx"), node.attribute("stroke-width")) {
+            (Some("3"), None) => boxes.push(edges(&node, 1.0)?),
+            (Some(_), Some(width)) => rings.push(edges(&node, width.parse::<f32>()? / 2.0)?),
+            _ => {}
+        }
+    }
+    assert!(rings.len() > 1);
+    for ring in rings {
+        assert!(boxes.contains(&ring), "{ring:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_box_keeps_its_place_and_does_not_touch_the_next_one() {
+    for (x, width) in [(91.0, 9.12), (133.48, 9.12), (133.5, 9.5), (10.49, 0.3)] {
+        let exact = Rect {
+            x,
+            y: 7.3,
+            width,
+            height: 20.0,
+        };
+        let drawn = exact.on_whole_units();
+        assert!((drawn.x - x).abs() <= 0.5 && (drawn.width - width).abs() <= 0.7);
+        // It is never too thin to be seen.
+        assert!(drawn.width >= 1.0);
+        let next = Rect {
+            x: exact.right() + STEP_GAP,
+            ..exact
+        }
+        .on_whole_units();
+        assert!(drawn.right() <= next.x, "{drawn:?} {next:?}");
+    }
+    // A line has no width, and gets none.
+    let line = Rect {
+        x: 4.6,
+        y: 0.0,
+        width: 0.0,
+        height: 24.0,
+    };
+    let drawn = Rect { x: 5.0, ..line };
+    assert_eq!(line.on_whole_units(), drawn);
 }

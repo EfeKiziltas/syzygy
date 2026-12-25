@@ -111,13 +111,16 @@ fn write_svg<W: Write>(w: &mut W, sheet: &Sheet, style: &SheetStyle) -> std::io:
     writeln!(w, "</svg>")
 }
 
+/// Writes one shape, on whole units: at its full size a unit is a pixel, and a side
+/// between two pixels is drawn paler and wider than one that is on a pixel. (The
+/// window does this by itself, for the pixels of its screen.)
 fn write_shape<W: Write>(
     w: &mut W,
     shape: &Shape,
     style: &SheetStyle,
     text: &str,
 ) -> std::io::Result<()> {
-    let rect = shape.rect;
+    let rect = shape.rect.on_whole_units();
     let (x, y) = (number(rect.x), number(rect.y));
     let vertical = |w: &mut W, colour: &str, stroke: f32, opacity: f32| {
         writeln!(
@@ -141,13 +144,16 @@ fn write_shape<W: Write>(
             write_rect(w, rect, look::BAND_RADIUS, &paint)
         }
         Role::MeetingRing { lane } => {
+            // The ring is inside of its rectangle, and SVG draws half of a stroke
+            // on either side of an edge.
+            let half = look::RING_WIDTH / 2.0;
             let paint = format!(
                 r#"fill="none" stroke="{}" stroke-width="{}"{}"#,
                 style.highlight.hex(),
                 number(look::RING_WIDTH),
                 dimmed_attribute(style, *lane, "stroke-opacity"),
             );
-            write_rect(w, rect, look::RING_RADIUS, &paint)
+            write_rect(w, rect.grown(-half), look::RING_RADIUS - half, &paint)
         }
         Role::LineRule => writeln!(
             w,
