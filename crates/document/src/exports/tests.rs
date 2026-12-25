@@ -54,22 +54,39 @@ fn a_track_that_is_not_heard_has_no_notes_and_leaves_the_length_as_it_is() -> Te
 }
 
 #[test]
-fn a_file_that_would_be_silent_is_refused_but_an_empty_pattern_says_so_itself() -> TestResult {
+fn a_file_that_would_be_silent_is_refused_and_so_is_one_of_no_tracks() {
     let mut model = four_tracks();
     for row in &mut model.rows {
         row.muted = true;
     }
     let mut library = SoundLibrary::new();
-    assert_eq!(MidiFile::of(&model).err(), Some(Refusal::NothingHeard));
-    let refusal = WavFile::of(&model, &mut library).err().ok_or("a file")?;
-    assert_eq!(refusal, Refusal::NothingHeard);
-    assert_eq!(refusal.to_string(), "every track is muted or not soloed");
-
+    let mut refused = |model: &Model, refusal: &Refusal| {
+        assert_eq!(MidiFile::of(model).err().as_ref(), Some(refusal));
+        let wav = WavFile::of(model, &mut library).err();
+        assert_eq!(wav.as_ref(), Some(refusal));
+    };
+    refused(&model, &Refusal::NothingHeard);
     model.rows.clear();
-    let nothing = MidiFile::of(&model)?.write(Vec::new());
-    assert!(matches!(nothing, Err(ExportError::EmptyPattern)));
-    let nothing = WavFile::of(&model, &mut library)?.write(Cursor::new(Vec::new()));
-    assert!(matches!(nothing, Err(ExportError::EmptyPattern)));
+    refused(&model, &Refusal::NoTracks);
+    assert_eq!(
+        Refusal::NothingHeard.to_string(),
+        "every track is muted or not soloed"
+    );
+}
+
+#[test]
+fn a_wav_file_lasts_as_long_as_the_pattern_at_its_tempo_and_rings_out() -> TestResult {
+    let mut model = four_tracks();
+    // 15 beats of two thirds of a second.
+    model.bpm = Tempo::new(90)?;
+    let file = WavFile::of(&model, &mut SoundLibrary::new())?;
+    let mut bytes = Cursor::new(Vec::new());
+    file.write(&mut bytes)?;
+    bytes.set_position(0);
+    let frames = hound::WavReader::new(bytes)?.duration();
+    let seconds = f64::from(frames) / f64::from(EXPORT_SAMPLE_RATE);
+    let expected = 10.0 + file.ring_out().as_secs_f64();
+    assert!((seconds - expected).abs() < 0.001, "{seconds} {expected}");
     Ok(())
 }
 

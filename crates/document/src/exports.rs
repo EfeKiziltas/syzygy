@@ -2,6 +2,9 @@
 //!
 //! Each is made ready first, which takes all that is needed of the model, and is
 //! written afterwards. Writing is the slow part, and can be done on another thread.
+//! It is done in many small pieces, so it wants a buffered writer. The one of
+//! [`write_atomically_with`](crate::files::write_atomically_with) also leaves the
+//! file that was there as it is when something goes wrong.
 
 use std::io::{Seek, Write};
 use std::time::Duration;
@@ -27,6 +30,9 @@ pub const OVERVIEW_FILE_WIDTH: f32 = 1000.0;
 /// Why there is no file of a pattern, as part of a sentence.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum Refusal {
+    /// There are no tracks.
+    #[error("{}", ExportError::EmptyPattern)]
+    NoTracks,
     /// There are tracks, but the file would be silent.
     #[error("every track is muted or not soloed")]
     NothingHeard,
@@ -38,10 +44,12 @@ pub enum Refusal {
     NoOverview(&'static str),
 }
 
-/// Refuses a pattern that has tracks of which none is heard.
+/// Refuses a pattern of which nothing is heard.
 fn needs_a_heard_track(model: &Model) -> Result<(), Refusal> {
     let tracks = model.rows.len();
-    if tracks == 0 || (0..tracks).any(|track| model.is_audible(track)) {
+    if tracks == 0 {
+        Err(Refusal::NoTracks)
+    } else if (0..tracks).any(|track| model.is_audible(track)) {
         Ok(())
     } else {
         Err(Refusal::NothingHeard)
@@ -64,7 +72,7 @@ impl MidiFile {
     ///
     /// # Errors
     ///
-    /// [`Refusal::NothingHeard`] when no track is heard.
+    /// [`Refusal::NoTracks`] or [`Refusal::NothingHeard`] when there would be no notes.
     pub fn of(model: &Model) -> Result<Self, Refusal> {
         needs_a_heard_track(model)?;
         Ok(Self {
@@ -107,13 +115,16 @@ impl WavFile {
     /// written with a sound the user did not choose. Tracks that are not heard
     /// need no sound file.
     ///
-    /// A library that has read a sound file before does not look at it again by
-    /// itself: see [`SoundLibrary::reread_changed`].
+    /// A library that is kept for more than one export does not look by itself
+    /// whether a file it has read is still the same
+    /// ([`SoundLibrary::reread_changed`]), nor let go of the sounds of another
+    /// pattern ([`SoundLibrary::retain_used`]).
     ///
     /// # Errors
     ///
-    /// [`Refusal::NothingHeard`] when no track is heard, and [`Refusal::Sound`] when
-    /// one that is heard would not sound as it should.
+    /// [`Refusal::NoTracks`] or [`Refusal::NothingHeard`] when the file would be
+    /// silent, and [`Refusal::Sound`] when a track that is heard would not sound as
+    /// it should.
     pub fn of(model: &Model, library: &mut SoundLibrary) -> Result<Self, Refusal> {
         needs_a_heard_track(model)?;
         let wanted = Snapshot::of(model);

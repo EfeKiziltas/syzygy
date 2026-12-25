@@ -5,6 +5,7 @@ use std::error::Error;
 
 use syzygy_document::arrangement::{Snapshot, Which, arrange};
 use syzygy_document::exports::{EXPORT_SAMPLE_RATE, MidiFile, OverviewFile, WavFile};
+use syzygy_document::files::write_atomically_with;
 use syzygy_document::model::{Model, SoundChoice};
 use syzygy_document::sound_library::SoundLibrary;
 use syzygy_document::storage;
@@ -28,7 +29,8 @@ fn a_saved_pattern_is_exported() -> TestResult {
 
     let wav = folder.path().join("groove.wav");
     let sounds = &mut SoundLibrary::new();
-    WavFile::of(&model, sounds)?.write(std::fs::File::create(&wav)?)?;
+    let file = WavFile::of(&model, sounds)?;
+    write_atomically_with(&wav, |out| file.write(out).map_err(std::io::Error::other))?;
     let mut written = hound::WavReader::open(&wav)?;
     assert_eq!(written.spec().sample_rate, EXPORT_SAMPLE_RATE);
     let mut loudest = 0;
