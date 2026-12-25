@@ -67,7 +67,8 @@ What it is done with goes back through the `retired` queue and is freed elsewher
 
 **Compare, do not notify.** The app compares the model with what it was. Undo, the
 title, the audio thread and the recovery copy all follow from that, so no edit has
-to tell anybody. `ui.rs` says which of the three ways a change takes.
+to tell anybody. `ui.rs` says which of the three ways a change takes. What is compared
+is one value, compared whole (`Tracks`), and the result is made from that value alone.
 
 **Lints are not silenced** to get on. If one is wrong, use `#[expect(…)]` on the
 smallest item, with a `reason` unless the line above it already says why.
@@ -96,7 +97,12 @@ commit. No comment for what the code already says.
   jumps, as it does in a test: have it `glide`, as in the app.
 - `harness.run()` goes on until the window rests. Use `step()` for what happens in the
   very next frame, and move the clock with `fake::advance`.
-- **Break it on purpose.** Undo each fix in a copy of the project; a test must fail.
+- **Break it on purpose.** Each condition, each value that is handed on, each line that
+  could be left out: change them one at a time in a copy of the project; a test must
+  fail. This goes for all code that is new, changed *or moved*, not only for the fix.
+  100% coverage says that a line ran, not that anybody checks what it does.
+- **Only one thing may be wrong in the data of a test.** Else it passes for another
+  reason: a link to a broken file is refused, whether links are looked at or not.
 - A line that no test can reach often means that two checks are one. Join them before
   thinking of an exception.
 - Tests touch no real file, device or folder of the user. They use `tempfile` and the
@@ -124,11 +130,29 @@ concern, as `fix(app): …`, `feat(audio): …` or `refactor(engine): …`, each
 compiles. Commit locally; push, open or merge a pull request, tag and release only
 when the maintainer says so. No retries, polling or scheduled jobs unasked.
 
+## Before a review
+
+A review is for what the author cannot see. These the author can, and does first. The
+code of a fix is as new as any other: it goes through this list again.
+
+1. **Try to make each promise untrue.** Look for "cannot", "never", "always" and "only"
+   in the comments, the commits and the description. "No setting can be left out of the
+   comparison" takes one throwaway setting to test.
+2. **Do all of what it is for, once.** If another program is to export a pattern, write
+   that program as a test, and let it export all three kinds of file, not two.
+3. **Use what is public as a stranger would.** With an empty pattern, twice, with a plain
+   `File`, after an error. What must be known for that is in its documentation.
+4. **After a move, look for what went by the old place** and says nothing when it finds
+   nothing: a `cargo test -p …` in a comment that runs 0 tests, a file in
+   `proptest-regressions`, a `pub` that only its own crate still needs.
+5. **Break every rule** of the code that is new, changed or moved, as under Tests.
+
 ## Reviews
 
 A review follows every feature, every fix and every refactor, and again after the
 findings are fixed if the fixes changed the design. A small change needs a small review:
-one view, and only what it touches.
+one view, and only what it touches. A large one, or a move, gets the Tests view already
+in the first review.
 
 **Who.** A fresh agent on the strongest model, which gets the code and the goal, not
 the author's opinion of it. It works in a copy and changes, posts and starts nothing
@@ -140,6 +164,7 @@ of the project itself. Pick the views that the change needs:
 | QA engineer | Keys, screen reader, smallest window, Undo, crash, full disk, two windows |
 | Senior Rust developer | Errors, ownership, threads, invalid states, tests that prove nothing |
 | Maintainer in five years | Borders, duplicated rules, what one more of each kind costs |
+| Tests | Break each rule, one at a time, old ones that moved too. Which does no test notice? |
 
 **What a finding needs.** The place, what somebody meets, how it was shown ("proved by
 a test" or "follows from the code"), and the smallest fix. A finding on design also
@@ -156,6 +181,10 @@ are wrong too. A flaw in the change itself is fixed at once, with a failing test
 first. Anything else is reported with a recommendation. "Later" needs a reason that
 is about the code, such as a feature that will change it anyway, and never only that it is
 work. If a bug has already come from it, it is not for later.
+
+**What is learnt from it.** Ask of each finding whether it was already there at the review
+before. If so, a question was missing: put it into this file, for the kind of problem
+and not for the one case, and in place of a weaker one where there is one.
 
 **Looks odd, but is right.** Do not "fix" these without a new reason:
 
