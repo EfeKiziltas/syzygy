@@ -346,6 +346,12 @@ impl Sequencer {
         }
     }
 
+    /// Has the click of the first beat of a bar heard once, now, whether playing or
+    /// not. Without a metronome there is none.
+    pub fn click(&mut self) {
+        self.start_click(0);
+    }
+
     /// Puts another metronome in place of the one there is, or none.
     ///
     /// One that is new while the tracks play clicks from the next beat on. The length
@@ -373,14 +379,14 @@ impl Sequencer {
         old
     }
 
-    /// How many beats were counted before beat 0 since the last Play, or still are:
-    /// 0 without a count-in.
+    /// The [position in beats](Self::position_beats_f64) at which the last Play began:
+    /// 0, or before that by the length of the count-in.
     ///
-    /// It stays when the count is over, because the last beats of it are still on their
-    /// way to the listener by then.
+    /// It stays when the count is over, because the end of it is still on its way to
+    /// the listener by then.
     #[must_use]
-    pub const fn count(&self) -> u64 {
-        self.count
+    pub fn start_beats_f64(&self) -> f64 {
+        0.0 - Beats::from_integer(self.count).to_f64().unwrap_or(0.0)
     }
 
     /// The exact musical position in the pattern, in beats from its start. It is 0

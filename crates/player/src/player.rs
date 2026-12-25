@@ -92,6 +92,7 @@ enum Command {
     SetArrangement(Arrangement),
     SetMetronome(Option<Metronome>),
     Strike(usize, Step),
+    Click,
 }
 
 /// What the audio thread is done with. It goes back to the UI thread to be dropped,
@@ -109,8 +110,8 @@ pub(crate) struct Shared {
     /// The `f64` position of each track on its own clock, in its own beats,
     /// stored as bits.
     track_position_bits: [AtomicU64; MAX_TRACKS],
-    /// How many beats were counted before beat 0.
-    count: AtomicU64,
+    /// The `f64` position at which the last Play began, stored as its bits.
+    start_bits: AtomicU64,
     /// How many frames the last buffer held.
     buffer_frames: AtomicU32,
     /// The [`Transport`], as [`Shared::transport`] reads it.
@@ -130,7 +131,7 @@ impl Shared {
         Self {
             position_bits: AtomicU64::new(0.0_f64.to_bits()),
             track_position_bits: std::array::from_fn(|_| AtomicU64::new(0.0_f64.to_bits())),
-            count: AtomicU64::new(0),
+            start_bits: AtomicU64::new(0.0_f64.to_bits()),
             buffer_frames: AtomicU32::new(0),
             transport: AtomicU8::new(0),
             failed: AtomicBool::new(false),
@@ -232,9 +233,10 @@ impl Callback {
             let position = self.mixer.sequencer().track_position_beats_f64(track);
             bits.store(position.to_bits(), Ordering::Relaxed);
         }
-        self.shared
-            .count
-            .store(self.mixer.sequencer().count(), Ordering::Relaxed);
+        self.shared.start_bits.store(
+            self.mixer.sequencer().start_beats_f64().to_bits(),
+            Ordering::Relaxed,
+        );
         let frames = data.len() / self.channels;
         self.shared
             .buffer_frames
@@ -283,6 +285,7 @@ impl Callback {
             }
             Command::SetMaster(settings) => self.mixer.set_master(settings),
             Command::Strike(track, step) => self.mixer.sequencer_mut().strike(track, step),
+            Command::Click => self.mixer.sequencer_mut().click(),
             Command::SetArrangement(arrangement) => {
                 let replaced = self.mixer.sequencer_mut().set_arrangement(arrangement);
                 return Some(Retired::Arrangement(replaced));
@@ -363,6 +366,16 @@ impl Player {
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
     pub fn strike(&mut self, track: usize, step: Step) -> Result<(), AudioError> {
         self.send(Command::Strike(track, step))
+    }
+
+    /// Has the click of the metronome heard once, now, playing or stopped; nothing
+    /// while there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    pub fn click(&mut self) -> Result<(), AudioError> {
+        self.send(Command::Click)
     }
 
     /// Changes the tempo without losing the musical position.
@@ -456,14 +469,14 @@ impl Player {
         )
     }
 
-    /// How many beats the metronome counted before beat 0 since the last Play, or
-    /// still counts: 0 without a count-in.
+    /// The [position](Self::position_beats) at which the last Play began: 0, or before
+    /// that by the length of the count-in.
     ///
     /// It stays when the count is over, because the end of it is still on its way to
     /// the listener by then.
     #[must_use]
-    pub fn count(&self) -> u64 {
-        self.shared.count.load(Ordering::Relaxed)
+    pub fn start_beats(&self) -> f64 {
+        f64::from_bits(self.shared.start_bits.load(Ordering::Relaxed))
     }
 
     /// How long the last buffer was, which is how often the positions are
@@ -693,6 +706,7 @@ mod tests {
             Command::SetArrangement(_) => "SetArrangement",
             Command::SetMetronome(_) => "SetMetronome",
             Command::Strike(..) => "Strike",
+            Command::Click => "Click",
         }
     }
 
@@ -730,6 +744,7 @@ mod tests {
             // Clicks beside the tracks, another sound while one rings, and then the count.
             Command::SetMetronome(Some(metronome(ClickSound::Beep, 1)?)),
             Command::SetMetronome(Some(metronome(ClickSound::Click, 4)?)),
+            Command::Click,
             Command::Play,
             Command::SetMetronome(None),
             Command::Stop,
@@ -755,17 +770,13 @@ mod tests {
         player.play()?;
         // A beat is half a second. The position is that of the start of the buffer.
         render(&mut callback, RATE as usize / 4);
-        assert_eq!(
-            (player.transport(), player.count()),
-            (Transport::CountingIn, 1)
-        );
+        assert_eq!(player.transport(), Transport::CountingIn);
+        assert!((player.start_beats() + 1.0).abs() < 1e-9);
         assert!((player.position_beats() + 1.0).abs() < 1e-9);
         assert!((player.track_position_beats(0) + 1.0).abs() < 1e-9);
         render(&mut callback, RATE as usize / 2);
-        assert_eq!(
-            (player.transport(), player.count()),
-            (Transport::Playing, 1)
-        );
+        assert_eq!(player.transport(), Transport::Playing);
+        assert!((player.start_beats() + 1.0).abs() < 1e-9);
         assert!((player.position_beats() + 0.5).abs() < 1e-9);
         render(&mut callback, 64);
         assert!((player.position_beats() - 0.5).abs() < 1e-9);
@@ -773,10 +784,8 @@ mod tests {
         player.set_metronome(None)?;
         player.play()?;
         render(&mut callback, 64);
-        assert_eq!(
-            (player.transport(), player.count()),
-            (Transport::Playing, 0)
-        );
+        assert_eq!(player.transport(), Transport::Playing);
+        assert!((player.start_beats() + 0.0).abs() < 1e-9);
         player.stop()?;
         render(&mut callback, 64);
         assert_eq!(player.transport(), Transport::Stopped);

@@ -107,7 +107,7 @@ proptest! {
         }
         prop_assert_eq!(render(&mut plain, late), render(&mut with, late));
         prop_assert_eq!(plain.position(), with.position());
-        prop_assert_eq!(with.count(), 0);
+        prop_assert_eq!(with.count, 0);
     }
 
     /// The groove after a count is the very same as without one, only later, and it
@@ -212,7 +212,7 @@ fn it_counts_before_the_tracks_start_and_clicks_on() -> TestResult {
         sequencer.play();
         assert_eq!(sequencer.transport(), Transport::CountingIn);
         let count = 3 * bars;
-        assert_eq!(sequencer.count(), count as u64);
+        assert_eq!(sequencer.count, count as u64);
         let frames = (count + 4) * BEAT;
         let clicks: Vec<_> = (0..count + 4)
             .map(|beat| {
@@ -232,8 +232,6 @@ fn it_counts_before_the_tracks_start_and_clicks_on() -> TestResult {
         }
         assert_all_close(&render(&mut sequencer, frames), &expected, 1e-6);
         assert_eq!(sequencer.position(), Beats::from_integer(4));
-        // Until the last click of the count was heard, the window has to know of it.
-        assert_eq!(sequencer.count(), count as u64);
     }
     Ok(())
 }
@@ -243,6 +241,7 @@ fn the_position_of_a_count_is_how_far_the_start_is() -> TestResult {
     let mut sequencer = counted("X", CountIn::TwoBars, 2)?;
     sequencer.play();
     for left in [4.0, 3.5, 3.0, 2.5, 2.0, 1.5, 1.0, 0.5] {
+        assert!((sequencer.start_beats_f64() + 4.0).abs() < 1e-9);
         assert!(
             (sequencer.position_beats_f64() + left).abs() < 1e-9,
             "{left}"
@@ -255,6 +254,8 @@ fn the_position_of_a_count_is_how_far_the_start_is() -> TestResult {
     }
     render(&mut sequencer, BEAT / 2);
     assert_eq!(sequencer.position(), Beats::new(1, 2));
+    // Until the end of the count was heard, the window has to know of it.
+    assert!((sequencer.start_beats_f64() + 4.0).abs() < 1e-9);
     assert!((sequencer.position_beats_f64() - 0.5).abs() < 1e-9);
     assert!((sequencer.track_position_beats_f64(0) - 0.5).abs() < 1e-9);
     Ok(())
@@ -268,7 +269,7 @@ fn stop_ends_a_count_and_the_next_play_counts_from_the_start() -> TestResult {
     sequencer.stop();
     assert_eq!(sequencer.transport(), Transport::Stopped);
     assert_eq!(
-        (sequencer.count(), sequencer.position()),
+        (sequencer.count, sequencer.position()),
         (0, Beats::from_integer(0))
     );
     assert!(sequencer.position_beats_f64().abs() < 1e-9);
@@ -334,7 +335,7 @@ fn without_a_metronome_there_is_nothing_to_wait_for() -> TestResult {
     render(&mut sequencer, BEAT + 7);
     assert!(sequencer.set_metronome(None).is_some());
     assert_eq!(
-        (sequencer.transport(), sequencer.count()),
+        (sequencer.transport(), sequencer.count),
         (Transport::Playing, 0)
     );
     assert_eq!(frames_of(&render(&mut sequencer, BEAT + 1)), [0, BEAT]);
@@ -349,7 +350,7 @@ fn one_that_is_new_while_the_tracks_play_clicks_from_the_next_beat() -> TestResu
     let clicks = metronome(CountIn::TwoBars, 3)?;
     assert!(sequencer.set_metronome(Some(clicks.clone())).is_none());
     assert_eq!(
-        (sequencer.transport(), sequencer.count()),
+        (sequencer.transport(), sequencer.count),
         (Transport::Playing, 0)
     );
     // Beat 2 is the last of its bar, and beat 3 the first of the next.
@@ -366,7 +367,7 @@ fn other_settings_while_it_counts_leave_its_length() -> TestResult {
     render(&mut sequencer, BEAT / 2);
     let clicks = metronome(CountIn::TwoBars, 3)?;
     let _ = sequencer.set_metronome(Some(clicks.clone()));
-    assert_eq!(sequencer.count(), 4);
+    assert_eq!(sequencer.count, 4);
     // Three beats before the start a bar of three begins.
     let next = [
         (BEAT / 2, Step::Accent),
@@ -469,6 +470,20 @@ fn a_click_that_rings_when_it_stops_rings_out() -> TestResult {
     out.extend(render(&mut sequencer, 2 * BEAT));
     let clicks = metronome(CountIn::Off, 4)?;
     assert_eq!(out, clicks_at(&clicks, &[(0, Step::Accent)], out.len()));
+    Ok(())
+}
+
+#[test]
+fn a_click_can_be_heard_without_playing() -> TestResult {
+    let mut sequencer = quarters("X")?;
+    sequencer.click();
+    assert_eq!(frames_of(&render(&mut sequencer, BEAT)), []);
+    let clicks = metronome(CountIn::OneBar, 4)?;
+    let _ = sequencer.set_metronome(Some(clicks.clone()));
+    sequencer.click();
+    let out = render(&mut sequencer, 2 * BEAT);
+    assert_eq!(out, clicks_at(&clicks, &[(0, Step::Accent)], 2 * BEAT));
+    assert_eq!(sequencer.transport(), Transport::Stopped);
     Ok(())
 }
 

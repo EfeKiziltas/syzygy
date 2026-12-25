@@ -124,7 +124,7 @@ impl CountIn {
 }
 
 /// A metronome that is switched on, with its clicks made.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Metronome {
     sound: ClickSound,
     /// The click of the first beat of a bar.
