@@ -233,9 +233,10 @@ mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::assert_unbroken;
+    use super::testing::{assert_unbroken, energy};
     use super::*;
-    use crate::synth::Flaw;
+    use crate::synth::{Flaw, flaw};
+    use syzygy_engine::Step;
 
     #[test]
     fn every_start_is_a_good_drum_kit_sound() {
@@ -356,6 +357,80 @@ mod tests {
             let pitched = Design::from_knobs(kind, [("pitch_hz", 200.0)]).is_ok();
             assert_eq!(pitched, ids.contains("pitch_hz"), "{kind}");
         }
+    }
+
+    /// The kit and every instrument that somebody made are knob settings, so what
+    /// becomes of those is what they hear. Whoever changes one of these numbers
+    /// changes that, also in patterns that are saved already.
+    #[test]
+    fn what_was_made_before_a_release_sounds_the_same_after_it() -> Result<(), DesignError> {
+        // Without a knob that was added later, as in the files from before it.
+        let drum = [
+            ("pitch_hz", 110.0),
+            ("seconds", 0.4),
+            ("drop", 0.4),
+            ("overtones", 0.6),
+            ("click", 0.5),
+            ("wires", 0.3),
+            ("brightness", 0.4),
+            ("punch", 0.5),
+            ("level", 0.8),
+        ];
+        let bell = [
+            ("pitch_hz", 600.0),
+            ("seconds", 0.4),
+            ("clank", 0.4),
+            ("overtones", 0.6),
+            ("stick", 0.5),
+            ("brightness", 0.4),
+            ("level", 0.8),
+        ];
+        let cymbal = [
+            ("seconds", 0.8),
+            ("brightness", 0.4),
+            ("stick", 0.5),
+            ("ping", 0.4),
+            ("wash", 0.3),
+            ("ring", 0.6),
+            ("level", 0.8),
+        ];
+        // How loud and how bright a ghost stroke, a stroke and an accent are.
+        let drum = (
+            Design::from_knobs("drum", drum)?,
+            [
+                [39.2117, 0.016_753],
+                [39.7895, 0.040_240],
+                [58.3736, 0.084_811],
+            ],
+        );
+        let bell = (
+            Design::from_knobs("bell", bell)?,
+            [
+                [46.3437, 0.009_354],
+                [44.8000, 0.015_801],
+                [31.7811, 0.030_761],
+            ],
+        );
+        let cymbal = (
+            Design::from_knobs("cymbal", cymbal)?,
+            [
+                [47.9966, 0.391_43],
+                [65.0769, 0.506_45],
+                [74.4908, 0.619_07],
+            ],
+        );
+        for (design, expected) in [drum, bell, cymbal] {
+            let sounds = design.sounds(48_000);
+            let heard = [Step::Ghost, Step::Stroke, Step::Accent].map(|step| {
+                let sound = sounds.of(step);
+                [energy(sound), flaw::brightness(sound)]
+            });
+            // Other machines round the last digits differently.
+            let near = |(now, before): (&f32, &f32)| (now / before - 1.0).abs() < 1e-3;
+            let same = heard.as_flattened().iter().zip(expected.as_flattened());
+            assert!(same.into_iter().all(near), "{design:?}: {heard:?}");
+        }
+        Ok(())
     }
 
     #[test]

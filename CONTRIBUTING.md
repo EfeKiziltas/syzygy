@@ -73,6 +73,10 @@ release. A new knob of an old kind must change nothing at its lowest, since that
 is where it stands in older files and in `kit.json`. Add it to the test that lists the
 released ones.
 
+What a kind makes of its knobs is what the kit sounds like, and every instrument that
+somebody made. A test in `design.rs` holds it to what it was. If you change it on
+purpose, change the numbers there and say so in the release notes.
+
 After a release, a new knob, kind or colour also needs a new file version, and so
 does a new step unit or anything else new in a track, so that older releases say
 that a file is from a later one instead of calling it broken. Let `version_for` in
