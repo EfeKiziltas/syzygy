@@ -159,9 +159,9 @@ impl DrumApp {
     /// Returns whether it worked, in which case this is now the current file.
     ///
     /// It cannot be the recovery copy, which the app removes when it has done
-    /// its duty.
+    /// its duty, or the lock that goes with it.
     pub(super) fn save_to(&mut self, path: &Path) -> bool {
-        if self.recovery_path.as_deref() == Some(path) {
+        if self.copy.owns(path) {
             self.tell(Notice::error(format!(
                 "Did not save {}: Syzygy keeps a file of its own there. Choose another name",
                 display_name(path)
@@ -171,7 +171,7 @@ impl DrumApp {
         let result = storage::save(path, &self.model);
         let saved = result.is_ok();
         if saved {
-            self.set_save_point(SavePoint::in_file(path.to_owned(), &self.model));
+            self.save_point = SavePoint::in_file(path.to_owned(), &self.model);
         }
         self.tell(match result {
             Ok(()) => saved_notice(path, &self.model.invalid_notation_rows()),

@@ -19,8 +19,9 @@ use crate::audio_link::{AudioLink, Command, Layout};
 use crate::document::{Opening, SavePoint};
 use crate::host::Host;
 use crate::menu::{MenuAction, WEBSITE};
+use crate::recovery::{self, RecoveryCopy};
+use crate::storage;
 use crate::ui::{self, Request, Section, TopBarInfo};
-use crate::{recovery, storage};
 use syzygy::history::{Field, Gesture, History};
 use syzygy::instrument::shelf::{self, Shelf};
 use syzygy::maker_footer::MINE;
@@ -90,9 +91,8 @@ pub struct DrumApp {
     /// The pattern the last session was ended with, without the user having
     /// been asked about it, while the offer to restore it is on screen.
     recovered: Option<Model>,
-    /// Where this session reads, removes and writes its recovery copy, chosen
-    /// at startup; `None` when there is nowhere it may write one.
-    recovery_path: Option<PathBuf>,
+    /// The copy of unsaved changes that is kept while the app runs.
+    copy: RecoveryCopy,
     /// The local snapshot for an ordinary quit, independent of system recovery.
     session_path: Option<PathBuf>,
     /// Whether the window is on its way out, in which case a close request is not asked about again.
@@ -150,7 +150,7 @@ impl DrumApp {
             menu_events: None,
             confirm: None,
             recovered: recovery.offer,
-            recovery_path: recovery.path,
+            copy: recovery.copy,
             session_path,
             window: Window::Open,
             title: String::new(),
@@ -310,8 +310,39 @@ impl DrumApp {
         // for an export must not miss an edit made in the frame it ended.
         self.close_if_waiting(&ctx);
         self.update_title(&ctx);
+        self.keep_copy(now);
 
         self.schedule_repaint(&ctx, now, playing, position);
+    }
+
+    /// Keeps the recovery copy in step with what would be lost. While the offer
+    /// to restore is on screen, it is the offer's.
+    fn keep_copy(&mut self, now: Instant) {
+        if self.recovered.is_none() {
+            let wanted = self.save_point.to_recover(&self.model);
+            self.copy.keep(wanted.as_deref(), now);
+        }
+    }
+
+    /// Writes what the next launch starts with. Returns whether a draft that
+    /// the user `discarded` the changes of could not be written.
+    fn write_session(&self, discarded: bool) -> bool {
+        let Some(path) = &self.session_path else {
+            return false;
+        };
+        if self.save_point.path() == Some(path) {
+            return false;
+        }
+        if discarded {
+            // Discard leaves the original file alone and detaches the draft.
+            return storage::session::write(path, &self.model, None).is_err();
+        }
+        if let SavePoint::File { path: file, holds } = &self.save_point {
+            // Even if recovery is declined, return to this file. Only its
+            // saved contents may be used as a fallback if it goes missing.
+            let _ = storage::session::write(path, holds, Some(file));
+        }
+        false
     }
 
     /// How the pattern of `layout` lines up again, in words, for the top bar.
@@ -639,37 +670,20 @@ impl eframe::App for DrumApp {
         if self.recovered.is_some() {
             return;
         }
-        let unanswered = match &self.window {
+        let by_system = match &self.window {
             Window::Open => true,
             Window::ClosingAfterExport(agreed) => **agreed != self.model,
             Window::Closing => false,
         };
-        let changed = self.save_point.has_new_edits(&self.model);
-        if unanswered
-            && changed
-            && let Some(path) = &self.recovery_path
-            && self.save_point.needs_recovery(&self.model)
-        {
-            let _ = recovery::write(path, &self.model);
+        // First: there may be little time left.
+        if by_system {
+            let wanted = self.save_point.to_recover(&self.model);
+            self.copy.write_now(wanted.as_deref());
         }
-
-        let Some(path) = &self.session_path else {
-            return;
-        };
-        if self.save_point.path() == Some(path) {
-            return;
-        }
-        if !unanswered && changed {
-            // Discard leaves the original file alone and detaches the draft.
-            // It is what a restored pattern is in from now on.
-            let kept = storage::session::write(path, &self.model, None).is_ok();
-            if kept && matches!(self.save_point, SavePoint::Recovered) {
-                self.remove_recovery_copy();
-            }
-        } else if let SavePoint::File { path: file, holds } = &self.save_point {
-            // Even if recovery is declined, return to this file. Only its
-            // saved contents may be used as a fallback if it goes missing.
-            let _ = storage::session::write(path, holds, Some(file));
+        let discarded = !by_system && self.save_point.has_new_edits(&self.model);
+        let only_copy = self.write_session(discarded);
+        if !by_system && !only_copy {
+            self.copy.write_now(None);
         }
     }
 }
@@ -706,6 +720,9 @@ mod notice_tests;
 
 #[cfg(test)]
 mod playback_tests;
+
+#[cfg(test)]
+mod recovery_tests;
 
 #[cfg(test)]
 mod redraw_tests;

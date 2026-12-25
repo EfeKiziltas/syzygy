@@ -283,12 +283,14 @@ to reach the lower tracks and the overview.
   dialog warns that discarding will lose your changes. Move the file aside
   to let Syzygy keep a new session.
   Use Save to keep a permanent copy.
-- **System recovery**. If the system ends the app before it can ask, as
-  with Quit in the Dock menu, Syzygy keeps a separate copy of unsaved
-  playable changes and offers to restore them at the next launch. If you
-  were editing a named pattern and decline recovery, you return to that
-  file. Restoring opens the edits as Untitled and Quit asks before closing.
-  The copy stays until the restored pattern is saved, or another one is opened.
+- **System recovery**. While there are unsaved playable changes, Syzygy keeps
+  a separate copy of them, at most about 5 seconds behind. If the app ends
+  without asking, as after a crash, an empty battery or Quit in the Dock menu,
+  the next launch offers to restore them. If you were editing a named pattern
+  and decline, you return to that file. Restoring opens the edits as Untitled
+  and Quit asks before closing. The copy goes once the changes are saved, undone
+  or replaced by another pattern. A second Syzygy opened at the same time keeps
+  no copy and says so.
   A copy that this version cannot read, such as one from a newer version, is
   moved to `recovery-kept.json` next to it (or `recovery-kept-2.json` and so on,
   so that none is replaced) and is not offered by itself.

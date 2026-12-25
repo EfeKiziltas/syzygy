@@ -202,7 +202,7 @@ impl DrumApp {
     /// Puts another pattern, opened or restored, in place of the model. There is
     /// no Undo back to the one before.
     pub(super) fn replace_pattern(&mut self, model: Model, save_point: SavePoint) {
-        self.set_save_point(save_point);
+        self.save_point = save_point;
         self.history.reset(&model);
         self.model = model;
         // A sound file of this pattern replaced since it was read is read again.

@@ -354,6 +354,15 @@ fn as_saved_drops_invalid_text_and_keeps_the_rows() -> Result<(), Box<dyn Error>
 }
 
 #[test]
+fn only_a_model_with_invalid_text_is_copied_to_be_played() {
+    let mut model = ride_and_hat();
+    assert!(matches!(model.playable(), std::borrow::Cow::Borrowed(_)));
+    model.set_notation(0, "X.q");
+    assert_eq!(*model.playable(), model.as_saved());
+    assert_ne!(*model.playable(), model);
+}
+
+#[test]
 fn add_row_picks_unused_instruments_then_stops() -> Result<(), Box<dyn Error>> {
     let mut model = four_tracks();
     model.add_row();

@@ -9,6 +9,8 @@ mod row;
 mod strip;
 mod wording;
 
+use std::borrow::Cow;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -152,6 +154,17 @@ impl Model {
             }
         }
         saved
+    }
+
+    /// What [`as_saved`](Self::as_saved) returns, without a copy when the model
+    /// is that already.
+    #[must_use]
+    pub fn playable(&self) -> Cow<'_, Model> {
+        if self.rows.iter().all(|row| row.notation_error.is_none()) {
+            Cow::Borrowed(self)
+        } else {
+            Cow::Owned(self.as_saved())
+        }
     }
 
     /// The numbers of the tracks (from 0) whose notation text cannot be

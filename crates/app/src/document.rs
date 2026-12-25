@@ -4,6 +4,7 @@
 //! are already in the last session. Keep the decision to prompt on Quit
 //! separate from the decision to write a system recovery copy.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use syzygy::files::display_name;
@@ -121,11 +122,18 @@ impl SavePoint {
     /// System recovery only keeps playable changes that are not already on disk.
     #[must_use]
     pub fn needs_recovery(&self, model: &Model) -> bool {
-        let playable = model.as_saved();
+        let playable = model.playable();
         match self {
-            Self::Resumed(draft) => draft.as_saved() != playable,
+            Self::Resumed(draft) => draft.playable() != playable,
             _ => self.is_edited(&playable),
         }
+    }
+
+    /// The pattern that a recovery copy has to hold, if one is needed.
+    #[must_use]
+    pub fn to_recover<'a>(&self, model: &'a Model) -> Option<Cow<'a, Model>> {
+        let playable = model.playable();
+        self.needs_recovery(&playable).then_some(playable)
     }
 }
 
