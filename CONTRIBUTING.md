@@ -39,9 +39,10 @@ There are three kinds of instrument, each with its own knobs. They are in
 
 All of them also have a `level`: how loud the sound is next to the rest of the kit.
 
-An accent has to sound brighter than a stroke, and a stroke brighter than a
-ghost stroke. If the tests say that a sound of yours does not, give it a little
-more `stick` or `click`.
+Every user gets what is saved to the app, so it has to be good enough: heard next
+to the kit, at once, and brighter the harder it is hit. The lab says what is wrong
+when you save, and the tests check it again, for the kit too. The rules are in
+`crates/audio/src/synth/flaw.rs`. Only your ears can tell whether it sounds good.
 
 ## Add a sound to an instrument
 
@@ -131,9 +132,13 @@ for a knob, kind or colour raise `LIST_VERSION` in
 
 ## Add an instrument to the kit
 
-Making one in the sound lab is enough for most instruments. The kit is for those
-with several sounds, and those that the starter groove needs. There are three
-places in the code, one for each thing that has to be decided:
+Make it in the sound lab if you can: an instrument there can have several sounds
+too, and it needs no code. The kit is for the two cases in which that is not enough:
+
+- the code has to name the instrument, as the starter groove does, or
+- the knobs cannot make its sound, so it needs a whole recipe.
+
+There are three places in the code, one for each thing that has to be decided:
 
 1. **What it is**, in `crates/engine/src/instrument.rs`: a variant of the enum, a
    place in `ALL` (and one more in its length), and a line in `facts` with its
@@ -156,6 +161,45 @@ instrument that is not in `ALL` does not show up in the app.
 Leave the list in `version_for` in `crates/document/src/storage.rs` as it is. It has what
 Syzygy 0.5.5 and older know, so that a pattern with anything newer tells them so.
 Later versions say by themselves which instrument or sound they do not know.
+
+## Make a sound that is not an instrument
+
+A click or a signal is made of a `Design` as well. Find it by ear in the sound lab,
+take the `Design::…` out of what **Copy code** gives, which is an entry for the sound
+bank, and keep it as a `const` beside the code that plays it.
+`design.sounds(sample_rate)` gives its samples. That takes some milliseconds and
+allocates, so it is not for the audio thread. Nothing checks how such a sound turns
+out: test it with `Flaw::of`, as the sounds of the kit are.
+
+## Add a setting
+
+First decide whose it is. That is hard to change once it has been released:
+
+| If you pass the pattern on to a friend, … | It belongs to | Where |
+|---|---|---|
+| they should hear or see it as you do | the track or the pattern | `TrackRow` or `Model` in `crates/document/src/model` |
+| it is no business of theirs: it is how *you* practise | the app | a file of its own in the app's folder, next to `instruments.json` |
+| there is nothing to pass on: it is how the window looks just now | the window | a field in `crates/app`, saved nowhere |
+
+Undo, the "edited" mark and the recovery copy come by themselves with the first
+kind, and must not know of the others.
+
+For a track or a pattern, add the field and follow the compiler. It stops where the
+setting is written to the file, where it is read, and at `version_for`. Two things
+there are up to you, and older releases call the file broken if they are wrong:
+
+- A pattern that uses the setting needs a version that no release knows yet: raise
+  `FORMAT_VERSION` in `crates/document/src/storage.rs`, unless that was done since the
+  last release. Every other pattern keeps the version it has now.
+- Write the field only when it is used, as `muted` is.
+
+The compiler does not say what else has to know of the setting:
+
+- **Playback and WAV**, if it changes the sound: they are given a `Snapshot`, in
+  `crates/document/src/arrangement.rs`. What takes a new arrangement goes into its
+  `Tracks`, and nothing more is needed. What can change while it plays has a place of
+  its own there, and is sent in `Sent::send` in `crates/app/src/audio_link.rs`.
+- **MIDI and the overview**: they read the `Model` itself.
 
 ## Before you commit
 

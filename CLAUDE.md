@@ -4,7 +4,7 @@ A drum machine for practising polymetry and polyrhythm: Rust, egui, macOS first.
 This file is how to change the code and how to review it. Read next, as needed:
 
 - [README.md](README.md): what the app does, its architecture, how to release.
-- [CONTRIBUTING.md](CONTRIBUTING.md): sounds, instruments and file versions.
+- [CONTRIBUTING.md](CONTRIBUTING.md): sounds, instruments, settings and file versions.
 - [COVERAGE.md](COVERAGE.md): the coverage command and what it leaves out.
 
 Its users are drummers, not programmers. Judge what they see and read by that:
@@ -63,7 +63,9 @@ who has a `Tempo` checks it again. Prefer an enum to two flags, and an enum to a
 Floats are for drawing and for sample positions, at the very end.
 
 **The audio callback never allocates, frees, locks, logs, panics or touches a file.**
-What it is done with goes back through the `retired` queue and is freed elsewhere.
+What it is done with goes back through the `retired` queue and is freed elsewhere. A
+test counts what is allocated, and the `clippy.toml` of `audio`, `player` and `engine`
+forbids by name what waits, logs or opens a file. A new command needs its place in that test.
 
 **Compare, do not notify.** The app compares the model with what it was. Undo, the
 title, the audio thread and the recovery copy all follow from that, so no edit has
@@ -136,8 +138,9 @@ A review is for what the author cannot see. These the author can, and does first
 code of a fix is as new as any other: it goes through this list again.
 
 1. **Try to make each promise untrue.** Look for "cannot", "never", "always" and "only"
-   in the comments, the commits and the description. "No setting can be left out of the
-   comparison" takes one throwaway setting to test.
+   in the comments, the commits, the description *and in this file*. "No setting can be
+   left out of the comparison" takes one throwaway setting to test. A rule that nothing
+   guards is a wish: give it a test or a lint, or say that it has none.
 2. **Do all of what it is for, once.** If another program is to export a pattern, write
    that program as a test, and let it export all three kinds of file, not two.
 3. **Use what is public as a stranger would.** With an empty pattern, twice, with a plain
