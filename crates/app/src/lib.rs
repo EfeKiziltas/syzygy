@@ -6,6 +6,7 @@
 //! made in.
 
 pub mod files;
+pub mod focus;
 pub mod history;
 pub mod instrument;
 pub mod maker;

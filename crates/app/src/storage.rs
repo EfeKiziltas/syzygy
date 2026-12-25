@@ -347,22 +347,34 @@ fn tempo(bpm: u16, what: &str) -> Result<Tempo, String> {
 
 /// Checks one track from the file and builds the model row for it.
 fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
-    let cell: Cell = dto.cell.parse().map_err(|error| format!("{error}"))?;
+    // Every field by its name, so that one that is written cannot be forgotten here.
+    let TrackDto {
+        instrument,
+        cell,
+        step,
+        own_bpm,
+        sound,
+        volume,
+        eq,
+        muted,
+        solo,
+    } = dto;
+    let cell: Cell = cell.parse().map_err(|error| format!("{error}"))?;
     if cell.len().get() > MAX_CELL_LEN {
         return Err(format!("the cell has more than {MAX_CELL_LEN} steps"));
     }
-    let own_bpm = dto.own_bpm.map(|bpm| tempo(bpm, "own tempo")).transpose()?;
-    let step = step_choice(dto.step)?;
-    let instrument = with_files(&dto.instrument.0, |written| {
+    let own_bpm = own_bpm.map(|bpm| tempo(bpm, "own tempo")).transpose()?;
+    let step = step_choice(*step)?;
+    let instrument = with_files(&instrument.0, |written| {
         sound_path::from_written(written, Some(dir))
     })
     .map_err(|error| error.to_string())?;
     let mut row = TrackRow::from_cell(instrument, cell, step);
     row.own_bpm = own_bpm;
-    row.sound = sound_choice(&dto.sound, &row.instrument, dir)?;
-    row.strip = strip_choice("track", dto.volume, dto.eq)?;
-    row.muted = dto.muted;
-    row.solo = dto.solo;
+    row.sound = sound_choice(sound, &row.instrument, dir)?;
+    row.strip = strip_choice("track", *volume, *eq)?;
+    row.muted = *muted;
+    row.solo = *solo;
     Ok(row)
 }
 
@@ -375,8 +387,22 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
 fn version_for(model: &Model) -> u32 {
     // What version 1 knows, now and for ever: anything newer is not in here.
     let known = |row: &TrackRow| {
-        // Each by its name, so that a new unit cannot be added without a decision here.
-        let step = match row.step {
+        // Each field and unit by its name, so that a new one cannot be added
+        // without a decision here.
+        let TrackRow {
+            id: _,
+            instrument,
+            cell: _,
+            step,
+            notation: _,
+            notation_error: _,
+            own_bpm: _,
+            sound,
+            strip: _,
+            muted: _,
+            solo: _,
+        } = row;
+        let step = match step {
             StepChoice::Quarter
             | StepChoice::Eighth
             | StepChoice::EighthTriplet
@@ -390,8 +416,8 @@ fn version_for(model: &Model) -> u32 {
             Instrument::Ride,
             Instrument::RideBell,
         ];
-        step && instruments.iter().any(|one| row.instrument == *one)
-            && !matches!(row.sound, SoundChoice::Builtin(3..))
+        step && instruments.iter().any(|one| *instrument == *one)
+            && !matches!(sound, SoundChoice::Builtin(3..))
     };
     if model.rows.iter().all(known) {
         FIRST_VERSION
@@ -425,32 +451,47 @@ pub fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
 
 /// Both a saved file and a local session keep the last playable cell of each track.
 fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
-    let tracks = model
-        .rows
+    // Every field by its name, here and below, so that a new one is written or
+    // left out on purpose.
+    let Model { rows, bpm, master } = model;
+    let tracks = rows
         .iter()
         .map(|row| {
-            let instrument = with_files(&row.instrument, |path| {
+            let TrackRow {
+                id: _,
+                instrument,
+                // The cell is written, not the text field, which may hold unfinished typing.
+                cell,
+                step,
+                notation: _,
+                notation_error: _,
+                own_bpm,
+                sound,
+                strip: StripChoice { volume, eq },
+                muted,
+                solo,
+            } = row;
+            let instrument = with_files(instrument, |path| {
                 sound_path::to_text(path, Some(dir)).map(PathBuf::from)
             })?;
             Ok(TrackDto {
                 instrument: InstrumentDto(instrument),
-                // The cell, not the text field, which may hold unfinished typing.
-                cell: row.cell.to_string(),
-                step: row.step.into(),
-                own_bpm: row.own_bpm.map(Tempo::bpm),
-                sound: SoundDto::new(&row.sound, dir)?,
-                volume: i64::from(row.strip.volume),
-                eq: row.strip.eq.into(),
-                muted: row.muted,
-                solo: row.solo,
+                cell: cell.to_string(),
+                step: (*step).into(),
+                own_bpm: own_bpm.map(Tempo::bpm),
+                sound: SoundDto::new(sound, dir)?,
+                volume: i64::from(*volume),
+                eq: (*eq).into(),
+                muted: *muted,
+                solo: *solo,
             })
         })
         .collect::<Result<_, StorageError>>()?;
     Ok(FileDto {
         version: version_for(model),
-        bpm: model.bpm.bpm(),
-        eq: model.master.eq.into(),
-        volume: i64::from(model.master.volume),
+        bpm: bpm.bpm(),
+        eq: master.eq.into(),
+        volume: i64::from(master.volume),
         tracks,
     })
 }

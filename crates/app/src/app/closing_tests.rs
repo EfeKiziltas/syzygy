@@ -91,7 +91,7 @@ fn a_menu_choice_is_ignored_while_the_recovery_offer_is_up() {
         app.perform(action, &ctx, Instant::now());
     }
     assert_eq!(host.borrow().asked, []);
-    assert!(app.settle_until.is_none());
+    assert!(!app.playback.is_settling());
 }
 
 /// A window with an export of `name` in `directory` started and not yet run.

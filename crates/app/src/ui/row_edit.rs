@@ -5,11 +5,11 @@ use std::sync::Arc;
 use eframe::egui;
 use syzygy_engine::Tempo;
 
-use super::handle::focus_handle;
+use super::Section;
+use super::handle::pass_to_handle;
 use syzygy::instrument::MadeInstrument;
 use syzygy::instrument::shelf::Shelf;
 use syzygy::model::{Model, SoundChoice};
-use syzygy::widgets::by_key;
 
 /// Something the user did to a row that needs the [`Model`] to act on it.
 pub(super) enum RowEdit {
@@ -67,38 +67,36 @@ pub(super) fn apply_edits(
     // There can be several: a click on one control ends the typing
     // in another, maybe of another track with the same instrument.
     edits.sort_by_key(|(_, edit)| edit.turn());
-    let by_key = by_key(ui);
     for (index, edit) in edits {
-        let removed_by_key = matches!(edit, RowEdit::Remove) && by_key;
-        apply(model, shelf, index, edit);
-        if removed_by_key {
-            focus_track(ui.ctx(), model, index);
+        apply(model, shelf, index, &edit);
+        // The track that is in that place now, or the last one.
+        let Some(row) = model.rows.get(index).or(model.rows.last()) else {
+            continue;
+        };
+        match edit {
+            // Not to its remove button: a key that is held would remove one after another.
+            RowEdit::Remove => pass_to_handle(ui.ctx(), row.id),
+            // Only now does the track have an instrument that can be changed.
+            RowEdit::MakeInstrument => Section::Instrument.reveal(ui.ctx(), row.id),
+            _ => {}
         }
     }
 }
 
-/// Puts the keyboard on the handle of the track at `place`, or of the last one.
-/// (Not on its remove button: a key that is held would remove one after another.)
-fn focus_track(ctx: &egui::Context, model: &Model, place: usize) {
-    if let Some(row) = model.rows.get(place).or(model.rows.last()) {
-        focus_handle(ctx, row.id);
-    }
-}
-
 /// Hands a row edit to the model. A new instrument is not called like one of `shelf`.
-fn apply(model: &mut Model, shelf: &Shelf, row: usize, edit: RowEdit) {
+fn apply(model: &mut Model, shelf: &Shelf, row: usize, edit: &RowEdit) {
     match edit {
         RowEdit::MakeInstrument => model.make_instrument(row, &|name| shelf.has(name)),
-        RowEdit::EditInstrument { before, now } => model.edit_instrument(row, &before, &now),
+        RowEdit::EditInstrument { before, now } => model.edit_instrument(row, before, now),
         RowEdit::AddSound => model.add_sound(row),
-        RowEdit::RemoveSound(place) => model.remove_sound(row, place),
-        RowEdit::CycleStep(step) => model.cycle_step(row, step),
-        RowEdit::ClearStep(step) => model.clear_step(row, step),
-        RowEdit::SetLength(length) => model.set_length(row, length),
-        RowEdit::SetNotation(text) => model.set_notation(row, &text),
-        RowEdit::SetOwnBpm(own_bpm) => model.set_own_bpm(row, own_bpm),
-        RowEdit::SetSound(sound) => model.set_sound(row, sound),
+        RowEdit::RemoveSound(place) => model.remove_sound(row, *place),
+        RowEdit::CycleStep(step) => model.cycle_step(row, *step),
+        RowEdit::ClearStep(step) => model.clear_step(row, *step),
+        RowEdit::SetLength(length) => model.set_length(row, *length),
+        RowEdit::SetNotation(text) => model.set_notation(row, text),
+        RowEdit::SetOwnBpm(own_bpm) => model.set_own_bpm(row, *own_bpm),
+        RowEdit::SetSound(sound) => model.set_sound(row, sound.clone()),
         RowEdit::Remove => model.remove_row(row),
-        RowEdit::MoveTo(place) => model.move_row(row, place),
+        RowEdit::MoveTo(place) => model.move_row(row, *place),
     }
 }

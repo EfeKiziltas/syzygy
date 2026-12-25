@@ -1,6 +1,6 @@
 //! The list of tracks: its rows, moving them by drag, and adding more.
 
-use eframe::egui::{self, ScrollArea};
+use eframe::egui::{self, Rect, ScrollArea};
 use syzygy_audio::{MAX_TRACKS, Start};
 
 use super::handle::{Drag, Grip, drag_of, paint_drop_line, scroll_towards};
@@ -9,22 +9,24 @@ use super::pickers::Choices;
 use super::row::{RowContext, RowOutput, row_ui};
 use super::row_edit::{RowEdit, apply_edits};
 use crate::reorder::{self, Extent};
+use syzygy::focus::scroll_list;
 use syzygy::instrument::Voice;
 use syzygy::instrument::shelf::Shelf;
 use syzygy::maker::new_instrument_list;
 use syzygy::maker_footer::Choice;
 use syzygy::model::{Model, OverviewCache, Position, RowId, playhead_step};
 use syzygy::theme;
-use syzygy::widgets::{leave_list, scroll_to_focus};
+use syzygy::widgets::leave_list;
 
 /// What the user asked for that the app has to do: it is about files, or there is
-/// something to tell the user about it.
+/// something to tell the user about it. It is answered after the edits of the same
+/// frame, so it names a track by its id: its place may be another one by then.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
-    /// Load a WAV file for the track in this place.
-    LoadSound(usize),
-    /// Do this with the instrument of the track in this place and the user's own list.
-    Shelf(usize, Choice),
+    /// Load a WAV file for this track.
+    LoadSound(RowId),
+    /// Do this with the instrument of this track and the user's own list.
+    Shelf(RowId, Choice),
     /// Add a track with a new instrument made from this start.
     NewInstrument(Start),
 }
@@ -83,7 +85,7 @@ fn list_ui(
     let new = add_controls(ui, model);
     overview_panel(ui, overview, model, position.map(|position| position.beats));
     ui.add_space(theme::GRID);
-    scroll_to_focus(ui);
+    scroll_list(ui, rows.shown);
     if let Some(drag) = lifted {
         scroll_towards(ui, drag.pointer, &rows.cards);
     }
@@ -109,6 +111,8 @@ struct Rows {
     request: Option<Request>,
     /// The track that is to be heard once.
     listen: Option<RowId>,
+    /// What the list is to be scrolled to, if anything asked for it.
+    shown: Option<Rect>,
     /// The rows that the user did something to, as they sounded before.
     touched: Vec<(RowId, Voice)>,
 }
@@ -121,6 +125,7 @@ impl Rows {
         self.grips.push(done.grip);
         self.grabs.push(output.grab);
         self.listen = done.listen.then_some(id).or(self.listen);
+        self.shown = output.shown.or(self.shown);
         self.request = done.request.or(self.request.take());
         self.edits
             .extend(done.edits.into_iter().map(|edit| (index, edit)));

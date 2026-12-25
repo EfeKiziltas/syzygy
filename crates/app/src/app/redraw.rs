@@ -47,17 +47,15 @@ impl DrumApp {
         playing: bool,
         position: Option<Position>,
     ) {
-        // What is over is forgotten.
-        self.settle_until = self.settle_until.filter(|until| now < *until);
-        self.look_again = self.look_again.filter(|at| now < *at);
+        self.playback.expire(now);
         let activity = Activity {
             playing,
-            settling: self.settle_until.is_some(),
+            settling: self.playback.is_settling(),
             searching: self.audio.searching(),
             retrying: self.audio.retry_wait(now),
             position,
             buffer: self.audio.buffer_duration(),
-            look_again: self.look_again.map(|at| at.saturating_duration_since(now)),
+            look_again: self.playback.look_again(now),
         };
         let waits = [self.repaint_wait(activity), self.notices.next_end(now)];
         for wait in waits.into_iter().flatten() {

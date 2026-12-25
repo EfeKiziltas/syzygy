@@ -2,6 +2,7 @@
 
 use eframe::egui;
 
+use syzygy::focus::Reminder;
 use syzygy::model::RowId;
 
 /// A part of a track's card that is closed until the user opens it.
@@ -25,17 +26,21 @@ impl Section {
             .unwrap_or(false)
     }
 
-    /// Opens this section of `row` and has the track scrolled to, as it may be
-    /// outside of the window.
+    /// Opens this section of `row` and has the whole card shown, as it may be
+    /// outside of the window. For when the card has been drawn as it was.
     pub fn reveal(self, ctx: &egui::Context, row: RowId) {
         self.set_open(ctx, row, true);
-        ctx.data_mut(|data| data.insert_temp(self.id(row).with("reveal"), true));
+        self.to_be_shown(row).leave(ctx);
     }
 
-    /// Whether the track has to be scrolled to now, which is said once.
+    /// Whether the card has to be shown now, which is said once.
     pub(super) fn take_reveal(self, ctx: &egui::Context, row: RowId) -> bool {
-        ctx.data_mut(|data| data.remove_temp(self.id(row).with("reveal")))
-            .unwrap_or(false)
+        self.to_be_shown(row).take(ctx)
+    }
+
+    /// That the card is to be shown.
+    fn to_be_shown(self, row: RowId) -> Reminder {
+        Reminder::new(self.id(row), "show the card")
     }
 
     /// Opens or closes this section of `row`.

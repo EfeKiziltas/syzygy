@@ -1,0 +1,114 @@
+//! Where the keyboard goes, and what a list is scrolled to.
+//!
+//! Two rules, which every part of the window has to keep:
+//!
+//! - A control of a track that is gone once it was pressed passes the keyboard on, so that who
+//!   works without a mouse is not back at the start of the window. The mouse
+//!   leaves the keyboard alone: see [`pass_to`].
+//! - A list is scrolled to one place in a frame, as egui goes only to the last one
+//!   it is given. What is to be shown comes before the control that the keyboard
+//!   came to, since that is a part of it: see [`scroll_list`].
+
+use eframe::egui::{Align, Context, Id, Memory, Rect, Ui};
+
+/// Whether what is pressed in this frame is pressed by a key or a screen reader,
+/// and not with the mouse.
+pub(crate) fn by_key(ctx: &Context) -> bool {
+    !ctx.input(|input| input.pointer.any_click())
+}
+
+/// Puts the keyboard on the control `id`, as the one that was pressed in this frame
+/// goes away; but not if that was pressed with the mouse.
+pub fn pass_to(ctx: &Context, id: Id) {
+    if by_key(ctx) {
+        ctx.memory_mut(|memory| memory.request_focus(id));
+    }
+}
+
+/// Something that is to happen when a part of the window is drawn the next time,
+/// because it cannot be done before: the part is not there yet, or not in its place.
+#[derive(Debug, Clone, Copy)]
+pub struct Reminder(Id);
+
+impl Reminder {
+    /// The reminder of `what` for the part of the window that is `id`.
+    #[must_use]
+    pub fn new(id: Id, what: &str) -> Self {
+        Self(id.with(("reminder", what)))
+    }
+
+    /// Leaves it for the next frame, and asks for one.
+    pub fn leave(self, ctx: &Context) {
+        ctx.data_mut(|data| data.insert_temp(self.0, true));
+        ctx.request_repaint();
+    }
+
+    /// Whether it was left. That is said once.
+    #[must_use]
+    pub fn take(self, ctx: &Context) -> bool {
+        ctx.data_mut(|data| data.remove_temp::<bool>(self.0))
+            .is_some()
+    }
+}
+
+/// Scrolls the list that `ui` is the inside of, once everything in it is drawn: to
+/// `shown`, which something asked to have in sight, or else to the control that
+/// the keyboard has just come to.
+///
+/// What does not fit is shown from its top: left to itself, egui stays where it is
+/// when something is cut off at both ends.
+pub fn scroll_list(ui: &Ui, shown: Option<Rect>) {
+    // Always looked at, so that this control does not count as a new one later.
+    let arrived = arrived(ui);
+    if let Some(rect) = shown.or(arrived) {
+        let fits = rect.height() <= ui.clip_rect().height();
+        ui.scroll_to_rect(rect, (!fits).then_some(Align::Min));
+    }
+}
+
+/// The place of the control that the keyboard has just come to, if that is cut off
+/// or out of sight. A control that had the keyboard last and has it again is not a
+/// new one: Save gives it back like that.
+fn arrived(ui: &Ui) -> Option<Rect> {
+    let focused = ui.memory(Memory::focused)?;
+    let seen = Id::NULL.with("focus seen");
+    let before = ui.data_mut(|data| {
+        let before = data.get_temp::<Id>(seen);
+        data.insert_temp(seen, focused);
+        before
+    });
+    // While the mouse is down, what it holds must not move away under it.
+    if Some(focused) == before || ui.input(|input| input.pointer.any_down()) {
+        return None;
+    }
+    // Only what is in a scroll area is ever cut off; a list that is open is in
+    // a layer of its own and sees to itself.
+    ui.ctx()
+        .read_response(focused)
+        .filter(|control| control.layer_id == ui.layer_id())
+        .filter(|control| !control.interact_rect.contains_rect(control.rect))
+        .map(|control| control.rect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reminder_asks_for_a_frame_and_is_there_once() {
+        let mut harness = egui_kittest::Harness::new_ui(|_| {});
+        // The first frames of a window ask for more by themselves.
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let part = Id::unique("a part");
+        let reminder = Reminder::new(part, "to do something");
+        let other = Reminder::new(part, "to do something else");
+        assert!(!reminder.take(&ctx));
+        assert!(!ctx.has_requested_repaint());
+        reminder.leave(&ctx);
+        assert!(ctx.has_requested_repaint());
+        assert!(!other.take(&ctx));
+        assert!(reminder.take(&ctx));
+        assert!(!reminder.take(&ctx));
+    }
+}

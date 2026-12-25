@@ -17,9 +17,10 @@ use syzygy_audio::{Design, Knob, Start, Unit};
 use syzygy_engine::PercussionKey;
 
 use crate::files::display_name;
+use crate::focus::{Reminder, by_key};
 use crate::instrument::{MadeInstrument, Name, SoundList, Tint};
 use crate::theme;
-use crate::widgets::{by_key, drop_down, paint_dot, paint_focus, problem_line, style_sliders};
+use crate::widgets::{drop_down, paint_dot, paint_focus, problem_line, style_sliders};
 
 /// The room for one knob, with its label in front. All the same, so that the
 /// knobs stand in columns.
@@ -218,8 +219,8 @@ pub fn instrument_maker(
         (dragged, turned) = sound_body(ui, scope, &mut draft.made, place);
         let after = draft.made.sounds.get(place).file.is_some();
         // The buttons that go away when they are pressed.
-        if (remove.is_some() || before != after) && by_key(ui) {
-            focus_chosen_sound(ui.ctx(), id);
+        if remove.is_some() || before != after {
+            pass_to_chosen_sound(ui.ctx(), id);
         }
         sound = sound.or(remove);
     } else {
@@ -242,16 +243,18 @@ pub fn instrument_maker(
     }
 }
 
-/// Where it is kept that the keyboard is to go to the chosen sound of a panel.
-fn comes_here(panel: Id) -> Id {
-    panel.with("keyboard to the chosen sound")
+/// That the keyboard is to go to the chosen sound of the panel `id`.
+fn keyboard_to_sound(id: Id) -> Reminder {
+    Reminder::new(id, "keyboard to the chosen sound")
 }
 
 /// Puts the keyboard on the chosen sound of the panel `id` when that is drawn
-/// next: for when the button that was pressed is not there any more.
-pub fn focus_chosen_sound(ctx: &egui::Context, id: Id) {
-    ctx.data_mut(|data| data.insert_temp(comes_here(id), true));
-    ctx.request_repaint();
+/// next, as the button that was pressed goes away; but not if that was pressed
+/// with the mouse.
+pub fn pass_to_chosen_sound(ctx: &egui::Context, id: Id) {
+    if by_key(ctx) {
+        keyboard_to_sound(id).leave(ctx);
+    }
 }
 
 /// The sounds, side by side, with the chosen one marked, and the button that
@@ -274,7 +277,7 @@ fn sound_list(
         if response.clicked() && !selected {
             edit = Some(SoundEdit::Choose(place));
         }
-        if selected && ui.data_mut(|data| data.remove_temp(comes_here(id))) == Some(true) {
+        if selected && keyboard_to_sound(id).take(ui.ctx()) {
             response.request_focus();
         }
     }

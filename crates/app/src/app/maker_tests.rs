@@ -19,10 +19,11 @@ use syzygy_engine::Instrument;
 use super::DrumApp;
 use super::playback::Which;
 use super::test_support::{quiet_for, sound_text, with_model, with_sound_for, write_wav};
-use super::ui_tests::{row, window};
+use super::ui_tests::{in_sight, row, window};
 use crate::fake;
 use crate::fixtures::{four_tracks, row_mut, shaker};
 use crate::menu::MenuAction;
+use crate::{MIN_SIZE, OPENING_SIZE};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -338,36 +339,38 @@ fn two_instruments_do_not_become_one_while_a_name_is_typed() -> TestResult {
     Ok(())
 }
 
+/// A window of the size that the app opens with, or of the smallest one.
+fn sized(model: Model, size: egui::Vec2) -> Harness<'static, DrumApp> {
+    let mut harness = window(quiet_for(model), size.x, egui::Theme::Dark);
+    harness.set_size(size);
+    harness.run();
+    harness
+}
+
 #[test]
 fn a_panel_that_is_opened_is_scrolled_to() -> TestResult {
     let mut model = four_tracks();
     row_mut(&mut model, 3)?.set_instrument(Arc::new(shaker()?));
-    let mut harness = window(quiet_for(model), 1000.0, egui::Theme::Dark);
-    harness.set_size(egui::vec2(1000.0, 736.0));
-    harness.run();
+    let mut harness = sized(model, OPENING_SIZE);
     click(&mut harness, "Track 4 edit the instrument");
-    let done = harness.get_by_label("Track 4 done with the instrument");
-    let screen = harness.ctx.content_rect();
-    assert!(screen.contains_rect(done.rect()), "{}", done.rect());
+    assert!(in_sight(&harness, "Track 4 handle"));
+    assert!(in_sight(&harness, "Track 4 done with the instrument"));
     Ok(())
+}
+
+/// Adds an instrument as the menu bar does.
+fn add_instrument(harness: &mut Harness<'static, DrumApp>, start: Start) {
+    let ctx = harness.ctx.clone();
+    let action = MenuAction::NewInstrument(start);
+    harness.state_mut().perform(action, &ctx, Instant::now());
+    harness.run();
 }
 
 #[test]
 fn a_new_instrument_is_scrolled_to() {
-    let mut harness = window(quiet_for(four_tracks()), 1000.0, egui::Theme::Dark);
-    harness.run();
-    let ctx = harness.ctx.clone();
-    let app = harness.state_mut();
-    app.perform(
-        MenuAction::NewInstrument(Start::Snare),
-        &ctx,
-        Instant::now(),
-    );
-    harness.run();
+    let mut harness = sized(four_tracks(), OPENING_SIZE);
+    add_instrument(&mut harness, Start::Snare);
     let screen = harness.ctx.content_rect();
-    let in_sight = |harness: &Harness<'_, DrumApp>, label| {
-        screen.contains_rect(harness.get_by_label(label).rect())
-    };
     assert!(in_sight(&harness, "Track 5 instrument name"));
     assert!(in_sight(&harness, "Track 5 done with the instrument"));
     // Only once: the user can scroll away from it.
@@ -384,6 +387,48 @@ fn a_new_instrument_is_scrolled_to() {
     harness.run_steps(8);
     let after = harness.get_by_label("Track 5 instrument name").rect();
     assert!(after.top() > before.top() + 100.0, "{before} {after}");
+}
+
+#[test]
+fn a_new_instrument_that_does_not_fit_is_shown_from_its_top() {
+    let mut harness = sized(four_tracks(), MIN_SIZE);
+    add_instrument(&mut harness, Start::Tom);
+    assert!(in_sight(&harness, "Track 5 handle"));
+    assert!(!in_sight(&harness, "Track 5 done with the instrument"));
+}
+
+#[test]
+fn saving_an_instrument_is_about_its_track_when_one_above_it_goes_in_the_same_frame() -> TestResult
+{
+    let folder = tempfile::tempdir()?;
+    let mut model = four_tracks();
+    for (index, name) in [(1, "Egg"), (2, "Pod")] {
+        let made = MadeInstrument {
+            name: Name::new(name)?,
+            ..shaker()?
+        };
+        row_mut(&mut model, index)?.set_instrument(Arc::new(made));
+    }
+    let mut harness = shown(app_in(folder.path(), model));
+    click(&mut harness, "Track 2 edit the instrument");
+    // As a screen reader can do it: both are there when the next frame begins.
+    for button in ["Track 2 save to my instruments", "Remove track 1"] {
+        let node = harness.get_by_label(button).accesskit_node();
+        let request = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: node.locate().1,
+            target_node: node.locate().0,
+            data: None,
+        };
+        let press = egui::Event::AccessKitActionRequest(request);
+        harness.input_mut().events.push(press);
+    }
+    harness.run();
+    assert_eq!(harness.state().model.rows.len(), 3);
+    let kept = harness.state().shelf.own();
+    let kept: Vec<_> = kept.iter().map(|made| made.name.as_str()).collect();
+    assert_eq!(kept, ["Egg"]);
+    Ok(())
 }
 
 #[test]

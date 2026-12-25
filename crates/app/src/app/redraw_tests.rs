@@ -208,19 +208,19 @@ fn pressing_play_keeps_the_window_looking_for_a_quarter_second() {
     let (app, _output, host) = with_sound();
     let mut harness = harness_for(app);
     harness.step();
-    assert!(harness.state().settle_until.is_none());
+    assert!(!harness.state().playback.is_settling());
 
     harness.get_by_label("Play").click();
     harness.step();
-    assert!(harness.state().settle_until.is_some());
+    assert!(harness.state().playback.is_settling());
 
     // Still settling after 100 ms, over after 300 ms.
     fake::advance(&host, Duration::from_millis(100));
     harness.step();
-    assert!(harness.state().settle_until.is_some());
+    assert!(harness.state().playback.is_settling());
     fake::advance(&host, Duration::from_millis(200));
     harness.step();
-    assert!(harness.state().settle_until.is_none());
+    assert!(!harness.state().playback.is_settling());
 }
 
 #[test]

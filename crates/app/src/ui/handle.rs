@@ -6,6 +6,7 @@ use eframe::egui::{
 
 use super::control_name;
 use crate::reorder::{self, Extent};
+use syzygy::focus::{Reminder, pass_to};
 use syzygy::model::RowId;
 use syzygy::theme;
 use syzygy::widgets::paint_focus;
@@ -37,6 +38,8 @@ pub(super) struct GripOutput {
     pub(super) grip: Grip,
     /// The place that an arrow key asked for, if one did.
     pub(super) key_move: Option<usize>,
+    /// Where it is, if it is to be shown.
+    pub(super) shown: Option<Rect>,
 }
 
 /// A track being dragged, and where it would land.
@@ -157,9 +160,15 @@ pub(super) fn grip_id(row: RowId) -> egui::Id {
     egui::Id::NULL.with(("track handle", row))
 }
 
-/// Puts the keyboard on the handle of `row`.
-pub fn focus_handle(ctx: &egui::Context, row: RowId) {
-    ctx.memory_mut(|memory| memory.request_focus(grip_id(row)));
+/// Puts the keyboard on the handle of `row`, as the control that was pressed goes
+/// away or the track is new; but not if that was pressed with the mouse.
+pub fn pass_to_handle(ctx: &egui::Context, row: RowId) {
+    pass_to(ctx, grip_id(row));
+}
+
+/// That the handle of `row` is to be shown, where the arrow keys moved the row.
+pub(super) fn to_be_shown(row: RowId) -> Reminder {
+    Reminder::new(grip_id(row), "show the handle")
 }
 
 /// Whether the handle of `row` is being dragged.
@@ -215,14 +224,7 @@ pub(super) fn grip_handle(
     if response.drag_stopped() {
         response.surrender_focus();
     }
-    // After a move by the keys, the handle is where the row went: show it.
-    let reveal = id.with("reveal");
-    if ui
-        .data_mut(|data| data.remove_temp::<bool>(reveal))
-        .unwrap_or(false)
-    {
-        response.scroll_to_me(None);
-    }
+    let shown = to_be_shown(row).take(ui.ctx()).then_some(rect);
     if response.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     }
@@ -256,12 +258,12 @@ pub(super) fn grip_handle(
         index
     };
     if place != index {
-        ui.data_mut(|data| data.insert_temp(reveal, true));
-        ui.ctx().request_repaint();
+        to_be_shown(row).leave(ui.ctx());
     }
     GripOutput {
         grip: grip_of(ui, &response),
         key_move: (place != index).then_some(place),
+        shown,
     }
 }
 

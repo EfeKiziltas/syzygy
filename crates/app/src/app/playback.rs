@@ -7,8 +7,8 @@ use eframe::egui;
 use syzygy_audio::{Arrangement, ArrangementError, Sound, SoundSet};
 use syzygy_engine::Step;
 
+use super::DrumApp;
 use super::redraw::FRAME_INTERVAL;
-use super::{Alignment, DrumApp};
 use crate::audio_link::{Command, Layout, RETRY_INTERVAL, Snapshot};
 use crate::document::SavePoint;
 use crate::ui::TrackListOutput;
@@ -16,16 +16,6 @@ use syzygy::instrument::Voice;
 use syzygy::model::{Model, Position, RowId};
 use syzygy::notice::{Notice, Topic};
 use syzygy::sound_library::Lost;
-
-/// Whether a change of the order of the tracks is still on its way to the audio thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum OrderChange {
-    /// Nothing is waiting for the audio thread.
-    Settled,
-    /// The order of the tracks changed while playing, and the audio thread has
-    /// not accepted the arrangement with it yet.
-    Unsent,
-}
 
 /// Why an arrangement does not sound as the pattern asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,9 +85,7 @@ impl DrumApp {
         let command = if playing {
             Command::Stop
         } else {
-            self.alignment = Alignment::FromStart;
-            // The groove itself is heard, and its first beat needs no second stroke.
-            self.hear_next = None;
+            self.playback.starts();
             if matches!(self.sounds, Sounds::StandIn(_)) {
                 self.ask_for_sounds();
             }
@@ -206,6 +194,7 @@ impl DrumApp {
         self.save_point = save_point;
         self.history.reset(&model);
         self.model = model;
+        self.playback.replaced();
         // A sound file of this pattern replaced since it was read is read again.
         self.library.retain_used(&self.model.rows);
         self.library.reread_changed(Lost::Drop);
@@ -264,14 +253,11 @@ impl DrumApp {
             .map(|sample_rate| self.build_arrangement(sample_rate));
         let refused = self.audio.send(&wanted, arrangement);
         if self.audio.has_arrangement(&wanted) {
-            let unsent =
-                std::mem::replace(&mut self.order_changed_while_playing, OrderChange::Settled);
-            if unsent == OrderChange::Unsent && self.audio.playing() == Some(true) {
-                // The audio thread publishes the positions in the new
-                // order from its next buffer on: draw again after that.
-                let buffer = self.audio.buffer_duration();
-                self.look_again = Some(self.host.now() + buffer + FRAME_INTERVAL);
-            }
+            // The audio thread publishes the positions in the new order from its
+            // next buffer on.
+            let seen_by = self.host.now() + self.audio.buffer_duration() + FRAME_INTERVAL;
+            let playing = self.audio.playing() == Some(true);
+            self.playback.accepted(playing, seen_by);
         }
         refused
     }
@@ -281,8 +267,11 @@ impl DrumApp {
     /// Takes note of what is to be heard after a frame of the track list.
     pub(super) fn hear_tracks(&mut self, tracks: &TrackListOutput) {
         self.hear_change(tracks.changed);
-        self.hear_next = tracks.listen.or(self.hear_next);
-        if tracks.listen.is_some() && self.audio.playing().is_none() {
+        let Some(track) = tracks.listen else {
+            return;
+        };
+        self.playback.hear(track);
+        if self.audio.playing().is_none() {
             // Nothing can be heard. The notice says why, unless it was dismissed.
             self.notices.remind(Topic::Output);
         }
@@ -291,8 +280,10 @@ impl DrumApp {
     /// Has the track that was `changed`, if any, heard once, unless the groove
     /// plays: then it is heard anyway.
     pub(super) fn hear_change(&mut self, changed: Option<RowId>) {
-        if self.audio.playing() != Some(true) {
-            self.hear_next = changed.or(self.hear_next);
+        if let Some(track) = changed
+            && self.audio.playing() != Some(true)
+        {
+            self.playback.hear(track);
         }
     }
 
@@ -308,14 +299,14 @@ impl DrumApp {
         if ctx.input(|input| input.pointer.any_down()) {
             return;
         }
-        let Some(id) = self.hear_next.take() else {
+        let Some(id) = self.playback.take_heard() else {
             return;
         };
-        let Some(place) = self.model.rows.iter().position(|row| row.id == id) else {
+        let Some(place) = self.model.place_of(id) else {
             return;
         };
         if refused || self.audio.strike(place, Step::Accent) {
-            self.hear_next = Some(id);
+            self.playback.hear(id);
             ctx.request_repaint_after(RETRY_INTERVAL);
         }
     }

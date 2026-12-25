@@ -5,9 +5,9 @@ use std::sync::Arc;
 use eframe::egui::{self, Atom, Button, ComboBox, DragValue, IdSalt, RichText, TextStyle};
 use syzygy_engine::{Instrument, Tempo};
 
+use super::control_name;
 use super::row_edit::RowEdit;
 use super::top_bar::tempo_control;
-use super::{Section, control_name};
 use syzygy::instrument::shelf::Shelf;
 use syzygy::instrument::{MadeInstrument, TrackInstrument};
 use syzygy::model::{MAX_CELL_LEN, SoundChoice, StepChoice, TUPLET_RANGE, TrackRow};
@@ -86,10 +86,7 @@ pub(super) fn instrument_picker(
     let picked = drop_down(ui, list, &name, |ui| instrument_entries(ui, row, choices));
     match picked.inner {
         Some(InstrumentPick::Choose(chosen)) => row.set_instrument(chosen),
-        Some(InstrumentPick::Make) => {
-            Section::Instrument.reveal(ui.ctx(), row.id);
-            return true;
-        }
+        Some(InstrumentPick::Make) => return true,
         None => {}
     }
     false

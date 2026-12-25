@@ -41,7 +41,8 @@ impl DrumApp {
         // What was typed or turned just now counts first: it belongs in the file
         // that is about to be saved, and in the question about unsaved changes.
         let closing = ctx.input(|input| input.viewport().close_requested());
-        let interrupted = (closing || !requests.is_empty())
+        // With a question open, nothing is typed: its buttons have the keyboard.
+        let interrupted = (!self.is_asking() && (closing || !requests.is_empty()))
             .then(|| finish_typing(ctx))
             .flatten();
         let space = ctx.input(space_was_pressed) && !ctx.egui_wants_keyboard_input();
@@ -51,6 +52,22 @@ impl DrumApp {
             interrupted,
             left_field,
         }
+    }
+
+    /// Gives the keyboard back to the control that was interrupted, once no question
+    /// is open. For egui, a question is still in front of it for a frame after that.
+    pub(super) fn give_keyboard_back(&mut self, ctx: &egui::Context) {
+        if self.interrupted.is_none() || self.is_asking() {
+            return;
+        }
+        ctx.memory_mut(|memory| {
+            if memory.top_modal_layer().is_none()
+                && let Some(control) = self.interrupted.take()
+            {
+                memory.request_focus(control);
+            }
+        });
+        ctx.request_repaint();
     }
 
     /// What the keyboard and the menu bar asked for since the last frame.

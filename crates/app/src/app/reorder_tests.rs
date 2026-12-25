@@ -13,13 +13,13 @@ use syzygy_audio::{Arrangement, TrackId};
 use syzygy_engine::{Instrument, Pattern, Tempo};
 use syzygy_export::{export_span, midi_bytes};
 
-use super::playback::OrderChange;
 use super::redraw::{FRAME_INTERVAL, MAX_WAIT};
 use super::test_support::{is_off, quiet, quiet_for, quiet_with_host, with_sound, with_sound_for};
 use super::ui_tests::{repaint_delay, row, tall, texts, window};
-use super::{Alignment, DrumApp, Layout, MenuAction};
+use super::{DrumApp, Layout, MenuAction};
 use crate::fake::{self, Call, Queue, SharedHost, SharedOutput};
 use crate::fixtures::{four_tracks, twins};
+use crate::storage;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -516,7 +516,7 @@ fn a_move_while_playing_does_not_lose_the_alignment() -> TestResult {
     harness.get_by_label("Stop");
     press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
     press_on_handle(&mut harness, 4, egui::Key::ArrowUp);
-    assert_eq!(harness.state().alignment, Alignment::FromStart);
+    assert!(!harness.state().playback.has_lost_alignment());
     assert!(
         harness
             .query_by_label_contains("after the next Play")
@@ -527,7 +527,48 @@ fn a_move_while_playing_does_not_lose_the_alignment() -> TestResult {
         .get_by_label("Track 4 own tempo BPM")
         .set_value_accesskit(100.0);
     harness.run();
-    assert_eq!(harness.state().alignment, Alignment::LostUntilPlay);
+    assert!(harness.state().playback.has_lost_alignment());
+    Ok(())
+}
+
+#[test]
+fn another_pattern_does_not_take_over_what_was_said_of_the_tempo() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("own tempo.json");
+    let mut model = four_tracks();
+    model.set_own_bpm(0, Some(Tempo::new(80)?));
+    storage::save(&path, &model)?;
+    let (app, output, host) = with_sound_for(model);
+    host.borrow_mut().answers = [path.clone(), path].into();
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    let says_so = |harness: &Harness<'static, DrumApp>| {
+        let text = harness.query_by_label_contains("after the next Play");
+        text.is_some()
+    };
+    start_playing(&output);
+    harness.run();
+    harness
+        .get_by_label("Track 1 own tempo BPM")
+        .set_value_accesskit(100.0);
+    harness.run();
+    assert!(says_so(&harness));
+    // Stop alone does not line the tracks up; the next Play does.
+    output.borrow_mut().playing = false;
+    harness.run();
+    assert!(says_so(&harness));
+    for button in ["Open…", "Discard changes"] {
+        harness.get_by_label(button).click();
+        harness.run();
+    }
+    assert_eq!(row(&harness, 0)?.own_bpm, Some(Tempo::new(80)?));
+    assert!(!says_so(&harness));
+    // A pattern that takes over while another one plays does not start at beat 0.
+    start_playing(&output);
+    harness.run();
+    harness.get_by_label("Open…").click();
+    harness.run();
+    assert!(host.borrow().answers.is_empty());
+    assert!(says_so(&harness));
     Ok(())
 }
 
@@ -551,6 +592,12 @@ fn a_reorder_is_not_a_shift_of_the_alignment_but_is_a_new_layout() -> TestResult
 
 /// The buffer of the fake output in the tests below.
 const BUFFER: Duration = Duration::from_millis(46);
+
+/// Whether one more draw is to come for the positions in a new order.
+fn looks_again(harness: &Harness<'static, DrumApp>) -> bool {
+    let notes = &harness.state().playback;
+    notes.look_again(std::time::Instant::now()).is_some()
+}
 
 /// A window playing at 60 bpm with the hi-hat on its own 30 bpm, every position
 /// at a step, so that the next visible change is a quarter second away.
@@ -581,7 +628,7 @@ fn a_move_while_playing_draws_once_more_when_the_audio_has_published_the_new_ord
     fake::advance(&host, BUFFER + FRAME_INTERVAL);
     harness.run();
     assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
-    assert!(harness.state().look_again.is_none());
+    assert!(!looks_again(&harness));
     Ok(())
 }
 
@@ -636,11 +683,7 @@ fn a_step_edit_while_playing_does_not_cut_the_wait_short() -> TestResult {
     harness.get_by_label("Track 3 step 2: rest").click();
     harness.run();
     assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
-    assert!(harness.state().look_again.is_none());
-    assert_eq!(
-        harness.state().order_changed_while_playing,
-        OrderChange::Settled
-    );
+    assert!(!looks_again(&harness));
     Ok(())
 }
 
@@ -653,7 +696,7 @@ fn adding_a_track_while_playing_draws_once_more() -> TestResult {
     // what is asserted below is the addition's.
     fake::advance(&host, BUFFER + FRAME_INTERVAL);
     harness.run();
-    assert!(harness.state().look_again.is_none());
+    assert!(!looks_again(&harness));
     assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
     harness.get_by_label("Add track").click();
     harness.run();
@@ -668,7 +711,7 @@ fn the_extra_draw_waits_until_the_audio_has_taken_the_new_order() -> TestResult 
     output.borrow_mut().queue = Queue::Full(1000);
     press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
     // Refused: the audio does not have the new order, so there is nothing to wait for yet.
-    assert!(harness.state().look_again.is_none());
+    assert!(!looks_again(&harness));
     assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
     // Much later than one buffer, the queue takes it: the wait counts from now.
     fake::advance(&host, Duration::from_secs(1));
@@ -676,15 +719,13 @@ fn the_extra_draw_waits_until_the_audio_has_taken_the_new_order() -> TestResult 
     harness.run();
     let soon = repaint_delay(&harness).ok_or("no repaint scheduled")?;
     assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
-    assert!(harness.state().look_again.is_some());
+    // Not sooner than the audio thread publishes the new order.
+    assert!(soon > BUFFER, "waits {soon:?}");
+    assert!(looks_again(&harness));
     fake::advance(&host, BUFFER + FRAME_INTERVAL);
     harness.run();
     assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
-    assert!(harness.state().look_again.is_none());
-    assert_eq!(
-        harness.state().order_changed_while_playing,
-        OrderChange::Settled
-    );
+    assert!(!looks_again(&harness));
     Ok(())
 }
 
@@ -698,11 +739,7 @@ fn a_move_that_reaches_the_audio_after_it_stopped_draws_nothing_more() -> TestRe
     fake::advance(&host, Duration::from_secs(1));
     output.borrow_mut().queue = Queue::Open;
     harness.run();
-    assert!(harness.state().look_again.is_none());
-    assert_eq!(
-        harness.state().order_changed_while_playing,
-        OrderChange::Settled
-    );
+    assert!(!looks_again(&harness));
     assert_eq!(repaint_delay(&harness), Some(Duration::MAX));
     Ok(())
 }
@@ -715,7 +752,7 @@ fn a_move_while_stopped_schedules_nothing() {
     press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
     harness.run();
     assert_eq!(repaint_delay(&harness), Some(Duration::MAX));
-    assert!(harness.state().look_again.is_none());
+    assert!(!looks_again(&harness));
 }
 
 // ---- the files --------------------------------------------------------------------

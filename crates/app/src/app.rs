@@ -6,16 +6,18 @@ mod exports;
 mod input;
 mod keeping;
 mod playback;
+mod playback_notes;
 mod redraw;
 
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use closing::{Confirmation, Then, Window};
 use eframe::egui;
 use exports::ExportResult;
-use playback::{OrderChange, Sounds};
+use playback::Sounds;
+use playback_notes::PlaybackNotes;
 
 use crate::audio_link::{AudioLink, Command, Layout};
 use crate::document::{Opening, SavePoint};
@@ -27,29 +29,13 @@ use crate::ui::{self, Request, Section, TopBarInfo, TopBarOutput, TrackListOutpu
 use syzygy::history::History;
 use syzygy::instrument::shelf::{self, Shelf};
 use syzygy::model::{
-    Model, OverviewCache, Position, RowId, latency_text, realignment_after_play_text,
-    realignment_text,
+    Model, OverviewCache, Position, latency_text, realignment_after_play_text, realignment_text,
 };
 use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::seen::SeenPlaces;
 use syzygy::sound_library::SoundLibrary;
 use syzygy::theme;
-use syzygy::widgets::by_key;
 use syzygy_audio::Start;
-
-/// After Play or Stop is pressed, the window keeps looking for this long for the audio
-/// thread's answer, because it only picks the command up at its next buffer.
-const SETTLE_TIME: Duration = Duration::from_millis(250);
-
-/// Whether the tracks line up as they would have from beat 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Alignment {
-    /// Playing from beat 0 (or stopped): the pattern realigns at its cycle.
-    FromStart,
-    /// A tempo changed while playing, so a track with its own tempo no longer
-    /// sits where it would have from beat 0. The next Play starts over.
-    LostUntilPlay,
-}
 
 /// The Syzygy window.
 pub struct DrumApp {
@@ -69,27 +55,17 @@ pub struct DrumApp {
     shelf: Shelf,
     /// Whether the sounds last built for playback are the ones asked for.
     sounds: Sounds,
-    /// The track that is to be heard once, when the audio thread has the
-    /// arrangement that the model asks for.
-    hear_next: Option<RowId>,
-    /// Whether the tracks with their own tempo still line up as from beat 0.
-    alignment: Alignment,
+    /// What a later frame has to know of the playback.
+    playback: PlaybackNotes,
     /// What the user is being told.
     notices: Notices,
-    /// Until when the window keeps redrawing to see Play or Stop take effect.
-    settle_until: Option<Instant>,
-    /// When the window is drawn once more after the order of the tracks changed while
-    /// playing: by then the audio thread has published its positions in the
-    /// new order, which the frame of the change still read in the old one.
-    look_again: Option<Instant>,
-    /// The order of the tracks changed while playing, and the audio thread has
-    /// not accepted the arrangement with it yet. The wait for `look_again`
-    /// starts when it does, not before.
-    order_changed_while_playing: OrderChange,
     /// Where the native menu bar sends what was chosen, if there is one.
     menu_events: Option<Receiver<MenuAction>>,
     /// What waits for the user's answer about unsaved changes, if the question is on screen.
     confirm: Option<Confirmation>,
+    /// The control that lost the keyboard to a shortcut, the menu bar or a
+    /// question, and gets it back when no question is open.
+    interrupted: Option<egui::Id>,
     /// The pattern the last session was ended with, without the user having
     /// been asked about it, while the offer to restore it is on screen.
     recovered: Option<Model>,
@@ -144,14 +120,11 @@ impl DrumApp {
             library: SoundLibrary::new(),
             shelf,
             sounds: Sounds::AsChosen,
-            hear_next: None,
-            alignment: Alignment::FromStart,
+            playback: PlaybackNotes::default(),
             notices: Notices::default(),
-            settle_until: None,
-            look_again: None,
-            order_changed_while_playing: OrderChange::Settled,
             menu_events: None,
             confirm: None,
+            interrupted: None,
             recovered: recovery.offer,
             copy: recovery.copy,
             // The first Syzygy decides what the next launch starts with.
@@ -228,7 +201,8 @@ impl DrumApp {
         }
         self.hear_tracks(&tracks);
 
-        // The buttons, the keys and the menu bar all end up in `perform`.
+        // The buttons at the top, the keys and the menu bar all end up in `perform`,
+        // and what the track list asks for in `answer_request`.
         let mut requests = std::mem::take(&mut input.requests);
         if top_bar.play_clicked || input.space {
             requests.push(MenuAction::TogglePlay);
@@ -246,13 +220,10 @@ impl DrumApp {
         if let Some(request) = tracks.request {
             self.answer_request(request, &ctx);
         }
+        self.interrupted = input.interrupted.or(self.interrupted);
         self.handle_close_request(&ctx);
         self.show_questions(&ctx);
-        if self.confirm.is_none()
-            && let Some(control) = input.interrupted
-        {
-            ctx.memory_mut(|memory| memory.request_focus(control));
-        }
+        self.give_keyboard_back(&ctx);
         self.note_changes(&before, playing, &ctx);
         self.history
             .observe(&self.model, input.gesture(&ctx), self.host.now());
@@ -304,7 +275,7 @@ impl DrumApp {
 
     /// How the pattern of `layout` lines up again, in words, for the top bar.
     fn realignment(&self, layout: &Layout) -> String {
-        if self.alignment == Alignment::LostUntilPlay && layout.has_own_tempo() {
+        if self.playback.has_lost_alignment() && layout.has_own_tempo() {
             realignment_after_play_text(&layout.pattern)
         } else {
             realignment_text(&layout.pattern)
@@ -320,24 +291,14 @@ impl DrumApp {
     /// tempos or the tempo those were converted for: more than the pattern,
     /// and what the overview is drawn from), the window is drawn once more,
     /// because the overview in this frame was drawn from the layout as it was.
-    /// When the ids of the rows changed while playing (a move, a removal, an
-    /// addition), that is not enough: the audio thread only takes the new
-    /// arrangement at its next buffer, and until then publishes the positions
-    /// in the old order. This only remembers it
-    /// (`order_changed_while_playing`); [`Self::send_changes`] starts the wait
-    /// for the one more draw (`look_again`) once the arrangement is accepted.
+    /// While playing, a later frame may have to know of it as well.
     fn note_changes(&mut self, before: &Layout, playing: bool, ctx: &egui::Context) {
         let now = Layout::of(&self.model);
-        if playing && before.shifts_alignment(&now) {
-            self.alignment = Alignment::LostUntilPlay;
+        if playing {
+            self.playback.changed(before, &now);
         }
         if now != *before {
             ctx.request_repaint();
-        }
-        // Only a change of which track sits in which slot matters to the
-        // positions: an edit of a step leaves every slot as it was.
-        if playing && now.ids != before.ids {
-            self.order_changed_while_playing = OrderChange::Unsent;
         }
     }
 
@@ -347,14 +308,13 @@ impl DrumApp {
     /// restore a pattern) only Quit and the project page work: anything else
     /// would change what is being asked about, or act behind the question.
     pub fn perform(&mut self, action: MenuAction, ctx: &egui::Context, now: Instant) {
-        let asking = self.confirm.is_some() || self.recovered.is_some();
-        if asking && !matches!(action, MenuAction::Quit | MenuAction::OpenWebsite) {
+        if self.is_asking() && !matches!(action, MenuAction::Quit | MenuAction::OpenWebsite) {
             return;
         }
         match action {
             MenuAction::TogglePlay => {
                 self.toggle_play();
-                self.settle_until = Some(now + SETTLE_TIME);
+                self.playback.pressed(now);
             }
             MenuAction::Undo => self.step_back(ctx, now, History::undo),
             MenuAction::Redo => self.step_back(ctx, now, History::redo),
@@ -393,25 +353,30 @@ impl DrumApp {
     /// Does what the user asked for in the track list and that the list cannot do.
     fn answer_request(&mut self, request: Request, ctx: &egui::Context) {
         let done = match request {
-            Request::LoadSound(row) => return self.run_sound_dialog(row),
-            Request::NewInstrument(start) => {
-                self.new_instrument(start, ctx);
-                if by_key(ctx) {
-                    // It is there: the list is grey while there is no room.
-                    let added = self.model.rows.last().into_iter();
-                    added.for_each(|row| ui::focus_handle(ctx, row.id));
+            Request::LoadSound(row) => {
+                if let Some(place) = self.model.place_of(row) {
+                    self.run_sound_dialog(place);
                 }
                 return;
             }
+            Request::NewInstrument(start) => {
+                self.new_instrument(start, ctx);
+                // It is there: the list is grey while there is no room.
+                let added = self.model.rows.last().into_iter();
+                added.for_each(|row| ui::pass_to_handle(ctx, row.id));
+                return;
+            }
             Request::Shelf(row, choice) => {
-                let Some(before) = self.model.made_of(row) else {
+                let place = self.model.place_of(row);
+                let made = place.and_then(|place| self.model.made_of(place));
+                let Some((place, before)) = place.zip(made) else {
                     return;
                 };
                 choice
                     .carry_out(&mut self.shelf, &before)
                     .map(|(now, done)| {
                         // Only now: when it is not kept, there is no reason for a new name.
-                        self.model.edit_instrument(row, &before, &now);
+                        self.model.edit_instrument(place, &before, &now);
                         done
                     })
             }
@@ -431,7 +396,7 @@ impl DrumApp {
     ) {
         if step(&mut self.history, &mut self.model, now) {
             // What was changed just now sounds as it did, so there is nothing new to hear.
-            self.hear_next = None;
+            self.playback.hush();
             ctx.request_repaint();
         }
     }
