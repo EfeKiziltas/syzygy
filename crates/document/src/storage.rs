@@ -56,7 +56,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use syzygy_audio::MAX_TRACKS;
-use syzygy_engine::{Cell, Instrument, Tempo};
+use syzygy_engine::{Cell, Instrument, Step, Tempo};
 use thiserror::Error;
 
 use crate::files::{ReadError, read_limited, real_path, write_atomically};
@@ -147,10 +147,11 @@ struct EqDto {
 
 impl From<EqChoice> for EqDto {
     fn from(eq: EqChoice) -> Self {
+        let EqChoice { low, mid, high } = eq;
         Self {
-            low: i64::from(eq.low),
-            mid: i64::from(eq.mid),
-            high: i64::from(eq.high),
+            low: i64::from(low),
+            mid: i64::from(mid),
+            high: i64::from(high),
         }
     }
 }
@@ -385,23 +386,50 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
 /// copy. One that meets an instrument it does not know calls the file broken, and
 /// Syzygy 0.5.5 and older then delete a recovery copy.
 fn version_for(model: &Model) -> u32 {
+    // Here and below, each setting, unit, stroke and kind of sound by its name, so
+    // that a new one cannot be added without a decision here. What no release knows
+    // yet is not `FORMAT_VERSION` as it was released, but one more.
+    let Model {
+        rows,
+        bpm: _,
+        master:
+            StripChoice {
+                volume: _,
+                eq:
+                    EqChoice {
+                        low: _,
+                        mid: _,
+                        high: _,
+                    },
+            },
+    } = model;
     // What version 1 knows, now and for ever: anything newer is not in here.
     let known = |row: &TrackRow| {
-        // Each field and unit by its name, so that a new one cannot be added
-        // without a decision here.
         let TrackRow {
             id: _,
             instrument,
-            cell: _,
+            cell,
             step,
             notation: _,
             notation_error: _,
             own_bpm: _,
             sound,
-            strip: _,
+            strip:
+                StripChoice {
+                    volume: _,
+                    eq:
+                        EqChoice {
+                            low: _,
+                            mid: _,
+                            high: _,
+                        },
+                },
             muted: _,
             solo: _,
         } = row;
+        let strokes = cell.steps().iter().all(|stroke| match stroke {
+            Step::Rest | Step::Ghost | Step::Stroke | Step::Accent => true,
+        });
         let step = match step {
             StepChoice::Quarter
             | StepChoice::Eighth
@@ -416,10 +444,13 @@ fn version_for(model: &Model) -> u32 {
             Instrument::Ride,
             Instrument::RideBell,
         ];
-        step && instruments.iter().any(|one| *instrument == *one)
-            && !matches!(sound, SoundChoice::Builtin(3..))
+        let sound = match sound {
+            SoundChoice::Builtin(variant) => *variant < 3,
+            SoundChoice::Custom(_) => true,
+        };
+        strokes && step && sound && instruments.iter().any(|one| *instrument == *one)
     };
-    if model.rows.iter().all(known) {
+    if rows.iter().all(known) {
         FIRST_VERSION
     } else {
         FORMAT_VERSION
@@ -453,7 +484,11 @@ fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
 fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
     // Every field by its name, here and below, so that a new one is written or
     // left out on purpose.
-    let Model { rows, bpm, master } = model;
+    let Model {
+        rows,
+        bpm,
+        master: StripChoice { volume, eq },
+    } = model;
     let tracks = rows
         .iter()
         .map(|row| {
@@ -490,8 +525,8 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
     Ok(FileDto {
         version: version_for(model),
         bpm: bpm.bpm(),
-        eq: master.eq.into(),
-        volume: i64::from(master.volume),
+        eq: (*eq).into(),
+        volume: i64::from(*volume),
         tracks,
     })
 }
@@ -702,6 +737,9 @@ mod tests {
         Ok(())
     }
 
+    /// A new setting must not show up in here: it is written only where it is used.
+    /// Every release has to go on reading version 1, and none reads a field that it
+    /// does not know.
     #[test]
     fn the_file_format_is_pinned() -> Result<(), Box<dyn Error>> {
         let expected = r#"{
