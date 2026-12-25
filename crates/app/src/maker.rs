@@ -517,11 +517,11 @@ fn tint_picker(ui: &mut egui::Ui, scope: &str, tint: &mut Tint) {
 /// The key that MIDI files play it on, with the sound that General MIDI has there.
 fn key_picker(ui: &mut egui::Ui, id: Id, scope: &str, key: &mut PercussionKey) {
     let text = |key: PercussionKey| format!("{} {}", key.number(), key.name());
-    ui.label("MIDI note");
+    ui.label("MIDI export note");
     let list = ComboBox::from_id_salt(id.with("key"))
         .selected_text(text(*key))
         .width(160.0);
-    let picked = drop_down(ui, list, &format!("{scope} MIDI note"), |ui| {
+    let picked = drop_down(ui, list, &format!("{scope} MIDI export note"), |ui| {
         let clicked = |one: &PercussionKey| ui.selectable_label(one == key, text(*one)).clicked();
         PercussionKey::all().filter(clicked).last()
     });
@@ -849,7 +849,7 @@ mod tests {
     #[test]
     fn the_note_and_the_start_come_from_lists() -> TestResult {
         let mut harness = bench(shaker()?);
-        harness.get_by_label("Lab MIDI note").click();
+        harness.get_by_label("Lab MIDI export note").click();
         harness.run();
         harness.get_by_label("36 Bass Drum 1").click();
         harness.run();

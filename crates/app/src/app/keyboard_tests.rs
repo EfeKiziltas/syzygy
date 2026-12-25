@@ -122,7 +122,7 @@ fn the_lists_of_an_instrument_close_too() -> TestResult {
     harness.run();
     for (list, item) in [
         ("Track 1 start from", "Tom"),
-        ("Track 1 MIDI note", "56 Cowbell"),
+        ("Track 1 MIDI export note", "56 Cowbell"),
     ] {
         open(&mut harness, list);
         harness.get_by_label(item).click_accesskit();
