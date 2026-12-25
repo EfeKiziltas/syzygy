@@ -648,6 +648,8 @@ mod tests {
             Command::SetTempo(Tempo::new(280)?),
             Command::SetTrackStrip(0, settings),
             Command::SetMaster(settings),
+            // Tracks that keep their place while they play, and then all but one go.
+            Command::SetArrangement(busy_arrangement()?),
             Command::SetArrangement(arrangement()?),
             Command::Stop,
         ] {

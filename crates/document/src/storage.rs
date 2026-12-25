@@ -435,7 +435,10 @@ fn version_for(model: &Model) -> u32 {
             | StepChoice::Eighth
             | StepChoice::EighthTriplet
             | StepChoice::Sixteenth
-            | StepChoice::Tuplet { .. } => true,
+            | StepChoice::Tuplet {
+                strokes: _,
+                beats: _,
+            } => true,
         };
         let instruments = [
             Instrument::Kick,
@@ -1010,6 +1013,10 @@ mod tests {
             Instrument::RideBell,
         ];
         let mut model = four_tracks();
+        model.rows.push(
+            TrackRow::from_notation(Instrument::Kick, "X.xg", StepChoice::DEFAULT_TUPLET)
+                .ok_or("no row")?,
+        );
         for instrument in old {
             for sound in 0..3 {
                 let row = model.rows.first_mut().ok_or("no row")?;
