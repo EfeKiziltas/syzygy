@@ -23,8 +23,8 @@ fn a_tiny_pattern_is_written_exactly() -> TestResult {
 <rect x="0" y="0" width="200" height="72" fill="#ffffff"/>
 <text x="16" y="34" font-size="18" font-weight="bold" fill="#000000">T</text>
 <text x="16" y="54" font-size="12" fill="#000000" fill-opacity="0.7">S</text>
-<line x1="56" y1="32" x2="56" y2="56" stroke="#000000" stroke-width="1" stroke-opacity="0.18"/>
-<line x1="120" y1="32" x2="120" y2="56" stroke="#000000" stroke-width="1" stroke-opacity="0.18"/>
+<line x1="56.5" y1="32" x2="56.5" y2="56" stroke="#000000" stroke-width="1" stroke-opacity="0.18"/>
+<line x1="120.5" y1="32" x2="120.5" y2="56" stroke="#000000" stroke-width="1" stroke-opacity="0.18"/>
 <rect x="56" y="32" width="63" height="20" rx="3" fill="#ff0000" fill-opacity="1"/>
 <rect x="120" y="32" width="63" height="20" rx="3" fill="#ff0000" fill-opacity="0.1"/>
 <line x1="184" y1="32" x2="184" y2="56" stroke="#000000" stroke-width="2" stroke-opacity="0.9"/>
@@ -419,8 +419,9 @@ fn size(node: &roxmltree::Node, name: &str) -> Result<f32, Box<dyn std::error::E
 }
 
 #[test]
-fn every_side_of_a_box_and_of_a_ring_is_on_a_whole_unit() -> TestResult {
-    // On these pages a step is 10.6 and 14.3 units wide, and 4/3 of a beat.
+fn every_side_of_a_box_a_ring_and_a_line_is_on_a_whole_unit() -> TestResult {
+    // On these pages a step does not have a whole number of units.
+    let (mut across, mut down) = (0, 0);
     for (tracks, width) in [
         (showcase().to_vec(), 1000.0),
         (showcase().to_vec(), 960.0),
@@ -450,7 +451,30 @@ fn every_side_of_a_box_and_of_a_ring_is_on_a_whole_unit() -> TestResult {
             }
         }
         assert!(rings > 0);
+        for line in document
+            .descendants()
+            .filter(|node| node.has_tag_name("line"))
+        {
+            let [x1, y1, x2, y2] = [
+                size(&line, "x1")?,
+                size(&line, "y1")?,
+                size(&line, "x2")?,
+                size(&line, "y2")?,
+            ];
+            // A stroke is as wide on either side of its line, and ends where the line does.
+            let half = size(&line, "stroke-width")? / 2.0;
+            let sides = if line.attribute("y1") == line.attribute("y2") {
+                across += 1;
+                [x1, x2, y1 - half, y1 + half]
+            } else {
+                assert_eq!(line.attribute("x1"), line.attribute("x2"));
+                down += 1;
+                [y1, y2, x1 - half, x1 + half]
+            };
+            assert_eq!(sides.map(f32::fract), [0.0; 4], "{line:?}");
+        }
     }
+    assert!(across > 0 && down > 0);
     Ok(())
 }
 

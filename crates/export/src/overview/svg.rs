@@ -121,20 +121,11 @@ fn write_shape<W: Write>(
     text: &str,
 ) -> std::io::Result<()> {
     let rect = shape.rect.on_whole_units();
-    let (x, y) = (number(rect.x), number(rect.y));
-    let vertical = |w: &mut W, colour: &str, stroke: f32, opacity: f32| {
-        writeln!(
-            w,
-            r#"<line x1="{x}" y1="{y}" x2="{x}" y2="{}" stroke="{colour}" stroke-width="{}" stroke-opacity="{}"/>"#,
-            number(rect.bottom()),
-            number(stroke),
-            number(opacity)
-        )
-    };
+    let x = number(rect.x);
     match &shape.role {
         Role::Step { lane, kind, piece } => write_step(w, rect, style, *lane, *kind, *piece),
-        Role::BeatLine => vertical(w, text, look::GRID_WIDTH, 0.18),
-        Role::CycleEnd => vertical(w, text, look::CYCLE_END_WIDTH, 0.9),
+        Role::BeatLine => write_line(w, rect, text, look::GRID_WIDTH, 0.18),
+        Role::CycleEnd => write_line(w, rect, text, look::CYCLE_END_WIDTH, 0.9),
         Role::Meeting { .. } => {
             let strength = number(look::BAND_STRENGTH);
             let paint = format!(
@@ -155,12 +146,7 @@ fn write_shape<W: Write>(
             );
             write_rect(w, rect.grown(-half), look::RING_RADIUS - half, &paint)
         }
-        Role::LineRule => writeln!(
-            w,
-            r#"<line x1="{x}" y1="{y}" x2="{}" y2="{y}" stroke="{text}" stroke-width="{}" stroke-opacity="0.25"/>"#,
-            number(rect.right()),
-            number(look::GRID_WIDTH)
-        ),
+        Role::LineRule => write_line(w, rect, text, look::GRID_WIDTH, 0.25),
         Role::LaneLabel { lane, text: label } => writeln!(
             w,
             r#"<text x="{x}" y="{}" font-size="{}" fill="{text}"{}>{}</text>"#,
@@ -189,6 +175,34 @@ fn write_rect<W: Write>(w: &mut W, rect: Rect, radius: f32, paint: &str) -> std:
         number(rect.width),
         number(rect.height),
         number(radius),
+    )
+}
+
+/// Writes the line along `rect`, which has no width or no height. SVG draws half of
+/// a stroke on either side, so a line that is an odd number of units wide goes along
+/// the middle of a unit: then its sides are on whole ones.
+fn write_line<W: Write>(
+    w: &mut W,
+    rect: Rect,
+    colour: &str,
+    stroke: f32,
+    opacity: f32,
+) -> std::io::Result<()> {
+    let middle = (stroke / 2.0).fract();
+    let (right, down) = if rect.width > 0.0 {
+        (0.0, middle)
+    } else {
+        (middle, 0.0)
+    };
+    writeln!(
+        w,
+        r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{colour}" stroke-width="{}" stroke-opacity="{}"/>"#,
+        number(rect.x + right),
+        number(rect.y + down),
+        number(rect.right() + right),
+        number(rect.bottom() + down),
+        number(stroke),
+        number(opacity),
     )
 }
 

@@ -5,7 +5,8 @@
 //! It makes a [`Sheet`]: a page size and a flat list of [`Shape`]s, each with a
 //! [`Role`] and a rectangle but no colour. [`write_overview_svg`] and the
 //! window both draw that one sheet, each in its own colours, so the file and
-//! the window cannot disagree about where anything is.
+//! the window cannot disagree about where anything is, except that each moves it
+//! to its own whole pixels.
 
 mod svg;
 
