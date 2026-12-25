@@ -562,7 +562,7 @@ mod tests {
     use std::error::Error;
     use std::io::ErrorKind;
     use syzygy::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint};
-    use syzygy_audio::Design;
+    use syzygy_audio::Start;
     use syzygy_engine::Instrument;
     use syzygy_engine::PercussionKey;
 
@@ -1281,7 +1281,7 @@ mod tests {
             .prop_filter_map(
                 "a sound",
                 |(name, start, share, file): (String, usize, f64, Option<String>)| {
-                    let (_, mut design) = *Design::STARTS.get(start)?;
+                    let mut design = Start::ALL.get(start)?.design();
                     for knob in design.knobs() {
                         let (low, high) = (*knob.range.start(), *knob.range.end());
                         *knob.value = (low + (high - low) * share).min(high);

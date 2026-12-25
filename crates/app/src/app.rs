@@ -3,11 +3,12 @@
 mod closing;
 mod documents;
 mod exports;
+mod input;
+mod keeping;
 mod playback;
 mod redraw;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -17,21 +18,24 @@ use exports::ExportResult;
 use playback::{OrderChange, Sounds};
 
 use crate::audio_link::{AudioLink, Command, Layout};
-use crate::document::{SavePoint, Start};
+use crate::document::{Opening, SavePoint};
 use crate::host::Host;
 use crate::menu::{MenuAction, WEBSITE};
-use crate::ui::{self, Request, Section, TopBarInfo};
-use crate::{recovery, storage};
-use syzygy::history::{Field, Gesture, History};
-use syzygy::instrument::MadeInstrument;
+use crate::recovery::{self, RecoveryCopy};
+use crate::storage;
+use crate::ui::{self, Request, Section, TopBarInfo, TopBarOutput, TrackListOutput};
+use syzygy::history::History;
 use syzygy::instrument::shelf::{self, Shelf};
 use syzygy::model::{
-    Model, OverviewCache, latency_text, realignment_after_play_text, realignment_text,
+    Model, OverviewCache, Position, RowId, latency_text, realignment_after_play_text,
+    realignment_text,
 };
 use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::seen::SeenPlaces;
 use syzygy::sound_library::SoundLibrary;
 use syzygy::theme;
+use syzygy::widgets::by_key;
+use syzygy_audio::Start;
 
 /// After Play or Stop is pressed, the window keeps looking for this long for the audio
 /// thread's answer, because it only picks the command up at its next buffer.
@@ -65,6 +69,9 @@ pub struct DrumApp {
     shelf: Shelf,
     /// Whether the sounds last built for playback are the ones asked for.
     sounds: Sounds,
+    /// The track that is to be heard once, when the audio thread has the
+    /// arrangement that the model asks for.
+    hear_next: Option<RowId>,
     /// Whether the tracks with their own tempo still line up as from beat 0.
     alignment: Alignment,
     /// What the user is being told.
@@ -86,10 +93,10 @@ pub struct DrumApp {
     /// The pattern the last session was ended with, without the user having
     /// been asked about it, while the offer to restore it is on screen.
     recovered: Option<Model>,
-    /// Where this session reads, removes and writes its recovery copy, chosen
-    /// at startup; `None` when there is nowhere it may write one.
-    recovery_path: Option<PathBuf>,
-    /// The local snapshot for an ordinary quit, independent of system recovery.
+    /// The copy of unsaved changes that is kept while the app runs.
+    copy: RecoveryCopy,
+    /// The local snapshot of what the next launch starts with, independent of
+    /// system recovery; `None` when this run is not to write it.
     session_path: Option<PathBuf>,
     /// Whether the window is on its way out, in which case a close request is not asked about again.
     window: Window,
@@ -120,11 +127,11 @@ impl DrumApp {
         let session_warning = session.is_err().then_some(
             "Cannot resume. Move last-session.json aside to let Syzygy keep a new session.",
         );
-        let Start {
+        let Opening {
             model,
             save_point,
             warning: file_warning,
-        } = Start::from_session(session.unwrap_or_default());
+        } = Opening::from_session(session.unwrap_or_default());
         let audio = AudioLink::new(host.as_mut(), model.bpm);
         let recovery = recovery::prepare(own_file(recovery::FILE_NAME));
         let mut app = Self {
@@ -137,6 +144,7 @@ impl DrumApp {
             library: SoundLibrary::new(),
             shelf,
             sounds: Sounds::AsChosen,
+            hear_next: None,
             alignment: Alignment::FromStart,
             notices: Notices::default(),
             settle_until: None,
@@ -145,8 +153,9 @@ impl DrumApp {
             menu_events: None,
             confirm: None,
             recovered: recovery.offer,
-            recovery_path: recovery.path,
-            session_path,
+            copy: recovery.copy,
+            // The first Syzygy decides what the next launch starts with.
+            session_path: session_path.filter(|_| !recovery.is_second),
             window: Window::Open,
             title: String::new(),
             export: None,
@@ -203,60 +212,25 @@ impl DrumApp {
         self.collect_export();
         self.retry(Command::Stop, now);
         // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
-        let mut requests = self.early_requests(&ctx);
-        let left_field = leave_field_on_press(&ctx);
-        // What was typed or turned just now counts first: it belongs in the file
-        // that is about to be saved, and in the question about unsaved changes.
-        let closing = ctx.input(|input| input.viewport().close_requested());
-        let field = (closing || !requests.is_empty())
-            .then(|| finish_typing(&ctx))
-            .flatten();
-        theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ctx.content_rect());
+        let mut input = self.read_input(&ctx);
         let before = Layout::of(&self.model);
         self.overview
             .refresh(&before.pattern, before.has_own_tempo());
-
         let playing = self.audio.playing() == Some(true);
         let position = self.heard_position();
-        let latency = latency_text(self.audio.latency());
-
-        let space_pressed = ui.input(space_was_pressed)
-            && !ctx.egui_wants_keyboard_input()
-            && self.confirm.is_none()
-            && self.recovered.is_none();
-        let realignment = self.realignment(&before);
         let problem = self.audio.notice().map(Notice::error);
         self.notices.follow(Topic::Output, problem, now);
         self.notices.expire(now);
-        let exports = self.exports();
-        let top_bar = ui::top_bar(
-            ui,
-            &mut self.model.bpm,
-            &mut self.model.master,
-            position.filter(|_| playing).map(|position| position.beats),
-            TopBarInfo {
-                realignment: &realignment,
-                latency: latency.as_deref(),
-                notices: &self.notices,
-                exports,
-                can_undo: self.history.can_undo(),
-                can_redo: self.history.can_redo(),
-            },
-        );
-        let request = ui::track_list(
-            ui,
-            &mut self.model,
-            &self.shelf,
-            position.filter(|_| playing),
-            &mut self.overview,
-        );
 
+        let (top_bar, tracks) = self.draw(ui, &before, position.filter(|_| playing));
         if let Some(topic) = top_bar.dismissed {
             self.notices.take(topic);
         }
+        self.hear_tracks(&tracks);
 
         // The buttons, the keys and the menu bar all end up in `perform`.
-        if top_bar.play_clicked || space_pressed {
+        let mut requests = std::mem::take(&mut input.requests);
+        if top_bar.play_clicked || input.space {
             requests.push(MenuAction::TogglePlay);
         }
         requests.extend(top_bar.file_action);
@@ -269,36 +243,63 @@ impl DrumApp {
         for action in others {
             self.perform(action, &ctx, now);
         }
-        if let Some(request) = request {
-            self.answer_request(request);
+        if let Some(request) = tracks.request {
+            self.answer_request(request, &ctx);
         }
         self.handle_close_request(&ctx);
         self.show_questions(&ctx);
         if self.confirm.is_none()
-            && let Some(field) = field
+            && let Some(control) = input.interrupted
         {
-            ctx.memory_mut(|memory| memory.request_focus(field));
+            ctx.memory_mut(|memory| memory.request_focus(control));
         }
         self.note_changes(&before, playing, &ctx);
-        // What was typed is a step of its own, apart from what the press begins.
-        let gesture = if left_field {
-            Gesture::Idle
-        } else {
-            gesture_of(&ctx)
-        };
-        self.history.observe(&self.model, gesture, self.host.now());
+        self.history
+            .observe(&self.model, input.gesture(&ctx), self.host.now());
         // A Play that is tried again waits for them as well.
         self.retry(Command::Play, now);
         for action in plays {
             self.perform(action, &ctx, now);
         }
-        self.send_changes();
+        let refused = self.send_changes();
+        self.send_stroke(refused, &ctx);
         // Only now, with everything this frame changed: a close that waited
         // for an export must not miss an edit made in the frame it ended.
         self.close_if_waiting(&ctx);
         self.update_title(&ctx);
-
+        self.keep_copy(&ctx);
         self.schedule_repaint(&ctx, now, playing, position);
+    }
+
+    /// Draws the window. `before` is the pattern as this frame found it, and
+    /// `position` where it is heard, while it plays.
+    fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        before: &Layout,
+        position: Option<Position>,
+    ) -> (TopBarOutput, TrackListOutput) {
+        theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
+        let realignment = self.realignment(before);
+        let latency = latency_text(self.audio.latency());
+        let info = TopBarInfo {
+            realignment: &realignment,
+            latency: latency.as_deref(),
+            exports: self.exports(),
+            notices: &self.notices,
+            can_undo: self.history.can_undo(),
+            can_redo: self.history.can_redo(),
+        };
+        let beat = position.map(|position| position.beats);
+        let top_bar = ui::top_bar(ui, &mut self.model.bpm, &mut self.model.master, beat, info);
+        let tracks = ui::track_list(
+            ui,
+            &mut self.model,
+            &self.shelf,
+            position,
+            &mut self.overview,
+        );
+        (top_bar, tracks)
     }
 
     /// How the pattern of `layout` lines up again, in words, for the top bar.
@@ -340,45 +341,6 @@ impl DrumApp {
         }
     }
 
-    /// What the keyboard and the menu bar asked for since the last frame.
-    ///
-    /// This runs before the window is drawn, because of Undo and Redo: the
-    /// native menu takes ⌘Z before egui sees the key, so while a text field
-    /// has the keyboard the request is turned back into the key press for
-    /// that field. Without a native menu the key reaches egui itself, and when
-    /// no text field wants it, it is Undo or Redo of the pattern.
-    fn early_requests(&mut self, ctx: &egui::Context) -> Vec<MenuAction> {
-        let typing = ctx.text_edit_focused();
-        let mut requests = Vec::new();
-        if !typing {
-            // The longer shortcut first: ⌘Z also matches a press with Shift.
-            let command_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
-            if ctx.input_mut(|input| input.consume_key(command_shift, egui::Key::Z)) {
-                requests.push(MenuAction::Redo);
-            } else if ctx
-                .input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
-            {
-                requests.push(MenuAction::Undo);
-            }
-        }
-        // What was typed before the menu was used is drawn first: a field that loses
-        // the keyboard for the menu does not read its keys any more.
-        if ctx.input(|input| input.events.iter().any(is_typed)) {
-            ctx.request_repaint();
-            return requests;
-        }
-        let asked: Vec<MenuAction> = self
-            .menu_events
-            .as_ref()
-            .map_or_else(Vec::new, |events| events.try_iter().collect());
-        for action in asked {
-            if !(typing && forward_text_undo(ctx, action)) {
-                requests.push(action);
-            }
-        }
-        requests
-    }
-
     /// Does what a menu item, a button or a key press asked for.
     ///
     /// While a question is on screen (about unsaved changes, or whether to
@@ -396,7 +358,7 @@ impl DrumApp {
             }
             MenuAction::Undo => self.step_back(ctx, now, History::undo),
             MenuAction::Redo => self.step_back(ctx, now, History::redo),
-            MenuAction::NewInstrument => self.new_instrument(ctx),
+            MenuAction::NewInstrument(start) => self.new_instrument(start, ctx),
             MenuAction::OpenWebsite => ctx.open_url(egui::OpenUrl::new_tab(WEBSITE)),
             MenuAction::Open => self.ask_first(Then::Open, ctx),
             MenuAction::Quit => self.ask_first(Then::Quit, ctx),
@@ -412,56 +374,49 @@ impl DrumApp {
         }
     }
 
-    /// Adds a track with an instrument of its own, ready to be changed.
-    fn new_instrument(&mut self, ctx: &egui::Context) {
-        let Some(row) = self.model.add_row() else {
+    /// Adds a track with a new instrument made from `start`, ready to be changed.
+    fn new_instrument(&mut self, start: Start, ctx: &egui::Context) {
+        let Some(place) = self.model.add_made(start, &|name| self.shelf.has(name)) else {
             self.tell(Notice::warning(
-                "There is no room for another track; make an instrument in the list of one that is there",
+                "There is no room for another track; make the instrument on one that is there, in its instrument list",
             ));
             return;
         };
-        self.model
-            .make_instrument(row, &|name| self.shelf.has(name));
-        // It is there: it was just added. (Not an `if let`: its else would be a
-        // line that no test can reach.)
-        let added = self.model.rows.get(row).into_iter();
-        added.for_each(|row| Section::Instrument.reveal(ctx, row.id));
+        let added = self.model.rows.get(place).map(|row| {
+            Section::Instrument.reveal(ctx, row.id);
+            row.id
+        });
+        self.hear_change(added);
         ctx.request_repaint();
     }
 
     /// Does what the user asked for in the track list and that the list cannot do.
-    fn answer_request(&mut self, request: Request) {
-        let (result, done) = match request {
+    fn answer_request(&mut self, request: Request, ctx: &egui::Context) {
+        let done = match request {
             Request::LoadSound(row) => return self.run_sound_dialog(row),
-            Request::Keep(row) => {
-                let Some(made) = self.model.made_of(row) else {
-                    return;
-                };
-                let done = format!("{} is in my instruments", made.name);
-                (self.shelf.keep(made), done)
+            Request::NewInstrument(start) => {
+                self.new_instrument(start, ctx);
+                if by_key(ctx) {
+                    // It is there: the list is grey while there is no room.
+                    let added = self.model.rows.last().into_iter();
+                    added.for_each(|row| ui::focus_handle(ctx, row.id));
+                }
+                return;
             }
-            Request::KeepAs(row, name) => {
+            Request::Shelf(row, choice) => {
                 let Some(before) = self.model.made_of(row) else {
                     return;
                 };
-                let done = format!("{name} is in my instruments");
-                let made = Arc::new(MadeInstrument {
-                    name,
-                    ..(*before).clone()
-                });
-                let kept = self.shelf.keep(Arc::clone(&made));
-                // Only now: when it is not kept, there is no reason for a new name.
-                if kept.is_ok() {
-                    self.model.edit_instrument(row, &before, &made);
-                }
-                (kept, done)
-            }
-            Request::Forget(made) => {
-                let done = format!("{} is no longer in my instruments", made.name);
-                (self.shelf.forget(&made), done)
+                choice
+                    .carry_out(&mut self.shelf, &before)
+                    .map(|(now, done)| {
+                        // Only now: when it is not kept, there is no reason for a new name.
+                        self.model.edit_instrument(row, &before, &now);
+                        done
+                    })
             }
         };
-        self.tell(result.map(|()| done).map_err(|error| error.to_string()));
+        self.tell(done.map_err(|error| error.to_string()));
     }
 
     /// Undoes or redoes one step of the pattern, using `step` of the history.
@@ -475,6 +430,8 @@ impl DrumApp {
         step: fn(&mut History, &mut Model, Instant) -> bool,
     ) {
         if step(&mut self.history, &mut self.model, now) {
+            // What was changed just now sounds as it did, so there is nothing new to hear.
+            self.hear_next = None;
             ctx.request_repaint();
         }
     }
@@ -489,134 +446,17 @@ impl DrumApp {
     /// export, the files of the app or the sound files.
     #[cfg(test)]
     fn shown(&self) -> Option<&Notice> {
-        let topics = [Topic::Action, Topic::Export, Topic::Storage, Topic::Sounds];
+        let topics = [
+            Topic::Action,
+            Topic::Export,
+            Topic::Copy,
+            Topic::Storage,
+            Topic::Sounds,
+        ];
         topics
             .into_iter()
             .find_map(|topic| self.notices.about(topic))
     }
-}
-
-/// Whether Space was pressed in this frame. The repeats of a held key do not count.
-fn space_was_pressed(input: &egui::InputState) -> bool {
-    input.events.iter().any(|event| {
-        matches!(
-            event,
-            egui::Event::Key {
-                key: egui::Key::Space,
-                pressed: true,
-                repeat: false,
-                ..
-            }
-        )
-    })
-}
-
-/// Whether `event` is a letter or the press of a key.
-fn is_typed(event: &egui::Event) -> bool {
-    matches!(
-        event,
-        egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }
-    )
-}
-
-/// Takes the keyboard from a text field when the pointer is pressed outside it,
-/// or a screen reader presses something. egui does so for a click, but not when a
-/// slider is dragged: the keys would go on writing in the field. Nor for a screen
-/// reader: a number that is typed would not count for the Save that it presses.
-/// Returns whether it did so.
-fn leave_field_on_press(ctx: &egui::Context) -> bool {
-    let pressed = ctx.input(|input| {
-        let pressed = input.pointer.any_pressed();
-        input.pointer.interact_pos().filter(|_| pressed)
-    });
-    let field = ctx
-        .memory(egui::Memory::focused)
-        .filter(|_| ctx.text_edit_focused());
-    let Some(field) = field else {
-        return false;
-    };
-    let by_pointer = pressed.is_some_and(|at| {
-        let response = ctx.read_response(field);
-        !response.is_some_and(|field| field.rect.contains(at))
-    });
-    let by_reader = ctx.input(|input| {
-        input.events.iter().any(|event| {
-            matches!(event, egui::Event::AccessKitActionRequest(request)
-                if request.action == egui::accesskit::Action::Click
-                    && request.target_node != field.accesskit_id())
-        })
-    });
-    let leaves = by_pointer || by_reader;
-    if leaves {
-        ctx.memory_mut(|memory| memory.surrender_focus(field));
-    }
-    leaves
-}
-
-/// Takes the keyboard from the control that has it, so that a number that is
-/// still being typed, or a knob that the keys are moving, counts in this frame.
-/// So does a knob that the mouse still holds, which is let go of.
-/// Returns that control, to give the keyboard back afterwards.
-fn finish_typing(ctx: &egui::Context) -> Option<egui::Id> {
-    ctx.stop_dragging();
-    let focused = ctx.memory(egui::Memory::focused)?;
-    ctx.memory_mut(|memory| memory.surrender_focus(focused));
-    Some(focused)
-}
-
-/// What the user is doing that decides how changes to the pattern are grouped into undo steps.
-fn gesture_of(ctx: &egui::Context) -> Gesture {
-    let field = ctx
-        .memory(egui::Memory::focused)
-        .filter(|_| ctx.text_edit_focused());
-    match field {
-        Some(id) => Gesture::Typing(Field(id.value())),
-        None if ctx.input(|input| input.pointer.any_down()) => Gesture::Dragging,
-        None => nudged_slider(ctx).map_or(Gesture::Idle, Gesture::Nudging),
-    }
-}
-
-/// The slider that a key moves in this frame, or that a screen reader does.
-/// Sliders are what the arrows to the left and right are for in this window.
-fn nudged_slider(ctx: &egui::Context) -> Option<Field> {
-    use egui::accesskit::Action;
-    let focus = ctx.memory(egui::Memory::focused);
-    ctx.input(|input| {
-        input.events.iter().find_map(|event| match event {
-            egui::Event::Key {
-                key: egui::Key::ArrowLeft | egui::Key::ArrowRight,
-                pressed: true,
-                ..
-            } => focus.map(|id| Field(id.value())),
-            egui::Event::AccessKitActionRequest(request)
-                if matches!(request.action, Action::Increment | Action::Decrement) =>
-            {
-                Some(Field(request.target_node.0))
-            }
-            _ => None,
-        })
-    })
-}
-
-/// Hands Undo or Redo to the text field that has the keyboard, as the key
-/// press it stands for, so that egui undoes the text. Returns whether `action`
-/// was one of the two.
-fn forward_text_undo(ctx: &egui::Context, action: MenuAction) -> bool {
-    let modifiers = match action {
-        MenuAction::Undo => egui::Modifiers::COMMAND,
-        MenuAction::Redo => egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-        _ => return false,
-    };
-    ctx.input_mut(|input| {
-        input.events.push(egui::Event::Key {
-            key: egui::Key::Z,
-            physical_key: Some(egui::Key::Z),
-            pressed: true,
-            repeat: false,
-            modifiers,
-        });
-    });
-    true
 }
 
 impl eframe::App for DrumApp {
@@ -624,45 +464,13 @@ impl eframe::App for DrumApp {
         self.show(ui);
     }
 
-    /// An ordinary quit resumes automatically. On a system quit, keep unsaved
-    /// edits in recovery and the last saved file behind the recovery offer.
-    fn on_exit(&mut self) {
-        // Quitting at the recovery question must leave both copies alone.
-        if self.recovered.is_some() {
-            return;
-        }
-        let unanswered = match &self.window {
-            Window::Open => true,
-            Window::ClosingAfterExport(agreed) => **agreed != self.model,
-            Window::Closing => false,
-        };
-        let changed = self.save_point.has_new_edits(&self.model);
-        if unanswered
-            && changed
-            && let Some(path) = &self.recovery_path
-            && self.save_point.needs_recovery(&self.model)
-        {
-            let _ = recovery::write(path, &self.model);
-        }
+    /// Runs before every frame, and alone while the window is hidden.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.keep_copy(ctx);
+    }
 
-        let Some(path) = &self.session_path else {
-            return;
-        };
-        if self.save_point.path() == Some(path) {
-            return;
-        }
-        if !unanswered && changed {
-            // Discard leaves the original file alone and detaches the draft.
-            // It is what a restored pattern is in from now on.
-            let kept = storage::session::write(path, &self.model, None).is_ok();
-            if kept && matches!(self.save_point, SavePoint::Recovered) {
-                self.remove_recovery_copy();
-            }
-        } else if let SavePoint::File { path: file, holds } = &self.save_point {
-            // Even if recovery is declined, return to this file. Only its
-            // saved contents may be used as a fallback if it goes missing.
-            let _ = storage::session::write(path, holds, Some(file));
-        }
+    fn on_exit(&mut self) {
+        self.keep_for_next_launch();
     }
 }
 
@@ -682,6 +490,9 @@ mod export_tests;
 mod hardware_tests;
 
 #[cfg(test)]
+mod hearing_tests;
+
+#[cfg(test)]
 mod input_tests;
 
 #[cfg(test)]
@@ -695,6 +506,9 @@ mod notice_tests;
 
 #[cfg(test)]
 mod playback_tests;
+
+#[cfg(test)]
+mod recovery_tests;
 
 #[cfg(test)]
 mod redraw_tests;

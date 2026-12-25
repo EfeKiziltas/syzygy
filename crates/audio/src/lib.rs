@@ -8,7 +8,7 @@
 //! - [`builtin_sound`] gives a built-in sound, which is a [`SoundSet`]: one
 //!   [`Sound`] for each strength of stroke. [`builtin_names`] lists them.
 //! - A [`Design`] makes a new instrument from a few knobs: a [`Drum`], a
-//!   [`Bell`] or a [`Cymbal`].
+//!   [`Bell`] or a [`Cymbal`]. A [`Start`] is one of them that is known well.
 //! - [`decode_wav`] turns a WAV file into a user's own [`Sound`], which all
 //!   strengths then share.
 //! - An [`Arrangement`] is a pattern plus one [`SoundSet`] per track.
@@ -50,6 +50,6 @@ pub use sequencer::{MAX_TRACKS, Sequencer};
 pub use sound::{Sound, SoundSet};
 pub use strip::{ChannelStrip, StripSettings};
 pub use synth::{
-    Bell, Cymbal, Design, DesignError, Drum, Knob, Unit, builtin_name, builtin_names,
+    Bell, Cymbal, Design, DesignError, Drum, Knob, Start, Unit, builtin_name, builtin_names,
     builtin_sound, design_like, gain, last_builtin,
 };

@@ -9,11 +9,12 @@ mod row;
 mod strip;
 mod wording;
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
-use syzygy_audio::{MAX_TRACKS, StripSettings, design_like};
-use syzygy_engine::{Cell, Instrument, Pattern, Step, Tempo};
+use syzygy_audio::{MAX_TRACKS, Start, StripSettings, design_like};
+use syzygy_engine::{Cell, Instrument, Pattern, PercussionKey, Step, Tempo};
 
 use crate::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint, TrackInstrument};
 
@@ -80,6 +81,11 @@ impl Default for Model {
     }
 }
 
+/// What an instrument is called that somebody makes from the one called `name`.
+fn my(name: &str) -> String {
+    format!("My {name}")
+}
+
 impl Model {
     /// The pattern the engine and the audio player work with.
     ///
@@ -136,17 +142,20 @@ impl Model {
             .collect()
     }
 
-    /// The model as a file holds it: a row whose notation text is invalid
-    /// shows the last valid cell instead. Rows keep their ids.
+    /// The model as it plays and as a file holds it: a row whose notation text is
+    /// invalid shows the last valid cell instead. Rows keep their ids. It is only
+    /// a copy when there is such a row.
     #[must_use]
-    pub fn as_saved(&self) -> Model {
-        let mut saved = self.clone();
-        for row in &mut saved.rows {
-            if row.notation_error.is_some() {
-                row.set_cell(row.cell.clone());
+    pub fn playable(&self) -> Cow<'_, Model> {
+        let mut playable = Cow::Borrowed(self);
+        if self.rows.iter().any(|row| row.notation_error.is_some()) {
+            for row in &mut playable.to_mut().rows {
+                if row.notation_error.is_some() {
+                    row.set_cell(row.cell.clone());
+                }
             }
         }
-        saved
+        playable
     }
 
     /// The numbers of the tracks (from 0) whose notation text cannot be
@@ -196,6 +205,26 @@ impl Model {
         Some(place)
     }
 
+    /// Appends a track that plays a new instrument made from `start`, with one
+    /// sound. It is named and coloured as that of
+    /// [`make_instrument`](Self::make_instrument) is. Returns the place of the
+    /// track, or `None` when there is no room.
+    pub fn add_made(&mut self, start: Start, taken: &dyn Fn(&str) -> bool) -> Option<usize> {
+        let place = self.add_row()?;
+        let sound = MadeSound {
+            name: Name::free("Main", |_| false),
+            design: start.design(),
+            file: None,
+        };
+        let like = my(start.name());
+        let made = self.newcomer(&like, start.key(), SoundList::from(sound), taken);
+        // It is there: it was just added. (Not an `if let`: its else would be a
+        // line that no test can reach.)
+        let added = self.rows.get_mut(place).into_iter();
+        added.for_each(|row| row.set_instrument(Arc::clone(&made)));
+        Some(place)
+    }
+
     /// The instruments that somebody made and that a track plays, each once, from
     /// the top.
     #[must_use]
@@ -230,21 +259,16 @@ impl Model {
     /// It has a name that no instrument of the pattern has and that `taken` says
     /// no to, and a colour that is not used yet, while there is one.
     pub fn make_instrument(&mut self, row: usize, taken: &dyn Fn(&str) -> bool) {
-        let known = self.made_instruments();
-        let Some(row) = self.rows.get_mut(row) else {
+        let Some(current) = self.rows.get(row) else {
             return;
         };
-        let like = match &row.instrument {
-            TrackInstrument::Kit(kit) => format!("My {}", kit.name()),
+        let like = match &current.instrument {
+            TrackInstrument::Kit(kit) => my(kit.name()),
             TrackInstrument::Made(made) => made.name.to_string(),
         };
-        let name = Name::free(&like, |name| {
-            taken(name) || known.iter().any(|made| made.name.as_str() == name)
-        });
-        let tint = Tint::free(|tint| known.iter().any(|made| made.tint == tint));
-        let (key, sounds, chosen) = match &row.instrument {
+        let (key, sounds, chosen) = match &current.instrument {
             TrackInstrument::Kit(kit) => {
-                let sound = match &row.sound {
+                let sound = match &current.sound {
                     SoundChoice::Builtin(variant) => MadeSound::like(*kit, *variant),
                     SoundChoice::Custom(path) => {
                         MadeSound::of_file(path.clone(), design_like(*kit, 0), |_| false)
@@ -254,23 +278,46 @@ impl Model {
             }
             TrackInstrument::Made(made) => {
                 let mut sounds = made.sounds.clone();
-                let chosen = match &row.sound {
+                let chosen = match &current.sound {
                     // With no room for it, the track goes on playing the file.
                     SoundChoice::Custom(path) => sounds
                         .add_file(path.clone())
-                        .map_or_else(|| row.sound.clone(), SoundChoice::Builtin),
+                        .map_or_else(|| current.sound.clone(), SoundChoice::Builtin),
                     own @ SoundChoice::Builtin(_) => own.clone(),
                 };
                 (made.key, sounds, chosen)
             }
         };
-        row.sound = chosen;
-        row.set_instrument(Arc::new(MadeInstrument {
+        let made = self.newcomer(&like, key, sounds, taken);
+        // It is there: it was looked at above.
+        let changed = self.rows.get_mut(row).into_iter();
+        changed.for_each(|row| {
+            row.sound = chosen.clone();
+            row.set_instrument(Arc::clone(&made));
+        });
+    }
+
+    /// One more made instrument for this pattern. It is called like `like`, but
+    /// not like an instrument of the pattern or one that `taken` says yes to,
+    /// and has a colour that is not used yet, while there is one.
+    fn newcomer(
+        &self,
+        like: &str,
+        key: PercussionKey,
+        sounds: SoundList,
+        taken: &dyn Fn(&str) -> bool,
+    ) -> Arc<MadeInstrument> {
+        let known = self.made_instruments();
+        let name = Name::free(like, |name| {
+            taken(name) || known.iter().any(|made| made.name.as_str() == name)
+        });
+        let tint = Tint::free(|tint| known.iter().any(|made| made.tint == tint));
+        Arc::new(MadeInstrument {
             name,
             tint,
             key,
             sounds,
-        }));
+        })
     }
 
     /// Changes the instrument that somebody made and that a track plays, on every

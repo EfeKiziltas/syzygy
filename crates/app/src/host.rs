@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use syzygy_audio::{Arrangement, AudioError, StripSettings};
-use syzygy_engine::Tempo;
+use syzygy_engine::{Step, Tempo};
 
 /// The sound output, as far as the window is concerned.
 ///
@@ -64,6 +64,13 @@ pub trait AudioOutput {
     ///
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
     fn set_track_strip(&mut self, track: usize, settings: StripSettings) -> Result<(), AudioError>;
+
+    /// Plays the sound of one track once, now, playing or stopped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    fn strike(&mut self, track: usize, step: Step) -> Result<(), AudioError>;
 
     /// The current position in beats, for display.
     fn position_beats(&self) -> f64;

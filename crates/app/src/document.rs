@@ -4,6 +4,7 @@
 //! are already in the last session. Keep the decision to prompt on Quit
 //! separate from the decision to write a system recovery copy.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use syzygy::files::display_name;
@@ -31,7 +32,7 @@ pub enum SavePoint {
 }
 
 /// What the window starts with.
-pub struct Start {
+pub struct Opening {
     /// The pattern to show.
     pub model: Model,
     /// Where it was last safe.
@@ -40,7 +41,7 @@ pub struct Start {
     pub warning: Option<String>,
 }
 
-impl Start {
+impl Opening {
     /// A named file may have changed since Quit. Prefer its current contents.
     /// If it cannot be loaded, the snapshot stays available as an untitled draft.
     #[must_use]
@@ -86,7 +87,7 @@ impl SavePoint {
     pub fn in_file(path: PathBuf, model: &Model) -> Self {
         Self::File {
             path,
-            holds: model.as_saved(),
+            holds: model.playable().into_owned(),
         }
     }
 
@@ -118,14 +119,16 @@ impl SavePoint {
         }
     }
 
-    /// System recovery only keeps playable changes that are not already on disk.
+    /// The pattern that a recovery copy has to hold, if one is needed: only
+    /// playable changes that are not already on disk.
     #[must_use]
-    pub fn needs_recovery(&self, model: &Model) -> bool {
-        let playable = model.as_saved();
-        match self {
-            Self::Resumed(draft) => draft.as_saved() != playable,
+    pub fn to_recover<'a>(&self, model: &'a Model) -> Option<Cow<'a, Model>> {
+        let playable = model.playable();
+        let needed = match self {
+            Self::Resumed(draft) => draft.playable() != playable,
             _ => self.is_edited(&playable),
-        }
+        };
+        needed.then_some(playable)
     }
 }
 
@@ -142,30 +145,30 @@ mod tests {
 
         for point in [&starter, &file] {
             assert!(point.is_edited(&model));
-            assert!(!point.needs_recovery(&model));
+            assert!(point.to_recover(&model).is_none());
         }
 
         model.set_notation(0, "Xxx");
-        assert!(file.needs_recovery(&model));
+        assert!(file.to_recover(&model).is_some());
     }
 
     #[test]
     fn only_the_resumed_draft_still_has_a_copy_on_disk() {
         let mut model = crate::fixtures::four_tracks();
-        let resumed = SavePoint::Resumed(model.as_saved());
+        let resumed = SavePoint::Resumed(model.playable().into_owned());
         let recovered = SavePoint::Recovered;
 
         for point in [&resumed, &recovered] {
             assert!(point.is_edited(&model));
             assert!(point.path().is_none());
         }
-        assert!(!resumed.needs_recovery(&model));
-        assert!(recovered.needs_recovery(&model));
+        assert!(resumed.to_recover(&model).is_none());
+        assert!(recovered.to_recover(&model).is_some());
         assert!(!resumed.has_new_edits(&model));
         assert!(recovered.has_new_edits(&model));
 
         model.cycle_step(1, 0);
         assert!(resumed.has_new_edits(&model));
-        assert!(resumed.needs_recovery(&model));
+        assert!(resumed.to_recover(&model).is_some());
     }
 }

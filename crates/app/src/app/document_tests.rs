@@ -22,6 +22,7 @@ use crate::menu::MenuAction;
 use crate::storage;
 use syzygy::model::SoundChoice;
 use syzygy::notice::Level;
+use syzygy_engine::Step;
 
 #[test]
 fn the_file_buttons_exist() {
@@ -335,8 +336,15 @@ fn choosing_load_wav_asks_for_a_file_and_uses_it() -> Result<(), Box<dyn Error>>
         row(&harness.state().model, 1)?.sound,
         SoundChoice::Custom(sound)
     );
+    // The new sounds are sent, and the track is heard once.
     let sent = calls(&output);
-    assert_eq!(sent.len(), 1);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Call::Arrangement(_), Call::Strike(1, Step::Accent)]
+        ),
+        "{sent:?}"
+    );
     harness.get_by_label("Track 2 sound");
     assert_eq!(host.borrow().asked, vec![FileRequest::LoadSound; 2]);
     Ok(())

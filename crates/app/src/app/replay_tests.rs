@@ -87,6 +87,7 @@ impl Rig {
             Call::TrackStrip(track, settings) => {
                 self.sequencer.set_track_strip(*track, *settings);
             }
+            Call::Strike(track, step) => self.sequencer.strike(*track, *step),
         }
     }
 

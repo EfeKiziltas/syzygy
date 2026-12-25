@@ -446,8 +446,55 @@ fn the_playhead_is_drawn_for_every_kind_of_row() {
         harness.step();
         harness.step();
         harness.get_by_label("Stop");
-        harness.get_by_label("Track 1 step 3: ghost");
+        // The ring is around one square of every track, a little outside it.
+        let ring = theme::playhead_ring(theme);
+        let (_, boxes) = painted(&harness);
+        let rings: Vec<_> = boxes.iter().filter(|drawn| drawn.stroke == ring).collect();
+        assert_eq!(rings.len(), 4);
+        for square in [
+            "Track 1 step 2: stroke",
+            "Track 2 step 2: rest",
+            "Track 3 step 2: rest",
+            "Track 4 step 3: rest",
+        ] {
+            let square = harness.get_by_label(square).rect();
+            assert!(
+                rings.iter().any(|ring| square.contains(ring.rect.center())),
+                "{square:?}"
+            );
+        }
     }
+}
+
+#[test]
+fn a_track_with_a_closed_equalizer_that_is_set_says_so() {
+    // The colours of the two letters on the button, for the four tracks.
+    let colours = |harness: &Harness<'static, DrumApp>| {
+        let mut found = Vec::new();
+        for clipped in &harness.output().shapes {
+            if let egui::Shape::Text(text) = &clipped.shape
+                && text.galley.text() == "EQ"
+            {
+                let format = text.galley.job.sections.first();
+                found.push(format.map(|section| section.format.color));
+            }
+        }
+        found
+    };
+    let mut model = four_tracks();
+    let flat = tall(with_model(fake::host([]), model.clone()));
+    if let Some(row) = model.rows.get_mut(1) {
+        row.strip.eq.low = 6;
+    }
+    let set = tall(with_model(fake::host([]), model));
+    let (flat, set) = (colours(&flat), colours(&set));
+    assert_eq!((flat.len(), set.len()), (4, 4));
+    let differs: Vec<_> = flat
+        .iter()
+        .zip(&set)
+        .map(|(flat, set)| flat != set)
+        .collect();
+    assert_eq!(differs, [false, true, false, false]);
 }
 
 #[test]

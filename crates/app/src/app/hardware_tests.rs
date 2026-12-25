@@ -380,7 +380,7 @@ fn snapshot_making(theme: egui::Theme, name: &str) {
     let mut harness = snapshot_window(starter_at(None), theme, OPENING_SIZE);
     harness.get_by_label("Track 1 instrument").click();
     harness.run();
-    harness.get_by_label("Make an instrument…").click();
+    harness.get_by_label("Make my own Ride…").click();
     harness.run();
     // A few sounds, to see them side by side.
     for _ in 0..2 {

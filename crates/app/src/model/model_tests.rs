@@ -6,7 +6,7 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use syzygy_audio::{MAX_TRACKS, design_like, last_builtin};
+use syzygy_audio::{MAX_TRACKS, Start, design_like, last_builtin};
 use syzygy_engine::{Beats, Cell, Instrument, Overview, Step, StepDuration, Tempo};
 
 use super::test_support::{heard, ride_and_hat, tempo};
@@ -342,7 +342,7 @@ fn set_notation_keeps_the_old_cell_on_error() -> Result<(), Box<dyn Error>> {
 fn as_saved_drops_invalid_text_and_keeps_the_rows() -> Result<(), Box<dyn Error>> {
     let mut model = ride_and_hat();
     model.set_notation(0, "X.q");
-    let saved = model.as_saved();
+    let saved = model.playable().into_owned();
     let ride = row(&saved, 0)?;
     assert_eq!(ride.notation, "X.x");
     assert_eq!(ride.notation_error, None);
@@ -351,6 +351,15 @@ fn as_saved_drops_invalid_text_and_keeps_the_rows() -> Result<(), Box<dyn Error>
     assert_eq!(saved.rows.get(1..), model.rows.get(1..));
     assert_eq!(row(&model, 0)?.notation, "X.q");
     Ok(())
+}
+
+#[test]
+fn only_a_model_with_invalid_text_is_copied_to_be_played() {
+    let mut model = ride_and_hat();
+    assert!(matches!(model.playable(), std::borrow::Cow::Borrowed(_)));
+    model.set_notation(0, "X.q");
+    assert_eq!(*model.playable(), model.playable().into_owned());
+    assert_ne!(*model.playable(), model);
 }
 
 #[test]
@@ -1095,5 +1104,34 @@ fn a_file_of_the_track_becomes_a_sound_of_a_new_instrument() -> Result<(), Box<d
     model.set_sound(0, file.clone());
     model.make_instrument(0, &|_| false);
     assert_eq!(row(&model, 0)?.sound, file);
+    Ok(())
+}
+
+#[test]
+fn a_new_instrument_is_made_from_each_start_while_there_is_room() -> Result<(), Box<dyn Error>> {
+    for start in Start::ALL {
+        let mut model = Model::default();
+        let place = model.add_made(start, &|_| false).ok_or("no room")?;
+        assert_eq!(place, 4);
+        let made = model.made_of(place).ok_or("not made")?;
+        assert_eq!(made.name.as_str(), format!("My {}", start.name()));
+        assert_eq!(made.key, start.key());
+        assert_eq!(made.tint, Tint::Sand);
+        let sounds: Vec<_> = made.sounds.iter().collect();
+        assert_eq!(sounds.len(), 1);
+        for sound in sounds {
+            assert_eq!(sound.name.as_str(), "Main");
+            assert_eq!((sound.design, &sound.file), (start.design(), &None));
+        }
+    }
+    let mut model = Model::default();
+    let taken = |name: &str| name == "My Tom";
+    model.add_made(Start::Tom, &taken);
+    model.add_made(Start::Tom, &taken);
+    let names: Vec<_> = model.made_instruments();
+    let names: Vec<_> = names.iter().map(|made| made.name.as_str()).collect();
+    assert_eq!(names, ["My Tom 2", "My Tom 3"]);
+    while model.add_row().is_some() {}
+    assert_eq!(model.add_made(Start::Kick, &|_| false), None);
     Ok(())
 }

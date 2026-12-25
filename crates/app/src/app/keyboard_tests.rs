@@ -65,7 +65,7 @@ fn open(harness: &mut Shown, list: &str) {
 
 const LISTS: [(&str, &str); 6] = [
     ("Track 1 instrument", "Cowbell"),
-    ("Track 1 instrument", "Make an instrument…"),
+    ("Track 1 instrument", "Make my own Ride…"),
     ("Track 1 sound", "Dark"),
     ("Track 1 step duration", "1/8"),
     ("Track 1 step duration", "Tuplet"),
@@ -94,6 +94,33 @@ fn a_list_closes_when_something_is_picked_and_the_keyboard_is_on_it_again() -> T
 }
 
 #[test]
+fn a_new_instrument_that_was_picked_by_key_has_the_keyboard() -> TestResult {
+    let mut harness = shown(four_tracks());
+    harness.set_size(egui::vec2(820.0, 480.0));
+    open(&mut harness, "New instrument");
+    go_to(&mut harness, Key::Tab, "Tom")?;
+    press(&mut harness, Key::Enter);
+    let (name, handle) = focused(&harness).ok_or("nowhere")?;
+    assert_eq!(name, "Track 5 handle");
+    assert!(harness.ctx.content_rect().contains_rect(handle), "{handle}");
+    // Its panel comes on the way down.
+    go_to(&mut harness, Key::Tab, "Track 5 instrument name")
+}
+
+#[test]
+fn a_new_instrument_that_was_clicked_leaves_the_keyboard_alone() {
+    let mut harness = shown(four_tracks());
+    harness.set_size(egui::vec2(1000.0, 1200.0));
+    harness.run();
+    for label in ["New instrument", "Tom"] {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+    assert!(harness.query_by_label("Track 5 instrument name").is_some());
+    assert_eq!(focused_name(&harness), None);
+}
+
+#[test]
 fn what_has_no_room_left_cannot_be_pressed() -> TestResult {
     let mut model = four_tracks();
     let disabled = |model: &Model, name: &str| {
@@ -102,12 +129,14 @@ fn what_has_no_room_left_cannot_be_pressed() -> TestResult {
     };
     let more = "Track 1 longer cell";
     assert!(!disabled(&model, "Add track"));
+    assert!(!disabled(&model, "New instrument"));
     assert!(!disabled(&model, more));
     while model.add_row().is_some() {}
     let first = model.rows.first_mut().ok_or("no track")?;
     let cell = "X".repeat(syzygy::model::MAX_CELL_LEN).parse()?;
     *first = TrackRow::from_cell(Instrument::Kick, cell, StepChoice::Eighth);
     assert!(disabled(&model, "Add track"));
+    assert!(disabled(&model, "New instrument"));
     assert!(disabled(&model, more));
     Ok(())
 }
@@ -122,7 +151,7 @@ fn the_lists_of_an_instrument_close_too() -> TestResult {
     harness.run();
     for (list, item) in [
         ("Track 1 start from", "Tom"),
-        ("Track 1 MIDI note", "56 Cowbell"),
+        ("Track 1 MIDI export note", "56 Cowbell"),
     ] {
         open(&mut harness, list);
         harness.get_by_label(item).click_accesskit();
@@ -264,7 +293,7 @@ fn a_button_that_goes_away_leaves_the_keyboard_near_it() -> TestResult {
     for (button, next) in [
         ("Track 1 use the knobs instead", "Track 1 sound nothing"),
         ("Track 1 remove the sound", "Track 1 sound Dry 2"),
-        ("Track 1 add to my instruments", "Track 1 sound Dry 2"),
+        ("Track 1 save to my instruments", "Track 1 sound Dry 2"),
         ("Track 1 done with the instrument", "Track 1 handle"),
     ] {
         harness.get_by_label(button).focus();
@@ -294,7 +323,7 @@ fn a_button_that_goes_away_leaves_the_keyboard_near_it() -> TestResult {
     // The mouse does not move it.
     harness.ctx.memory_mut(egui::Memory::stop_text_input);
     for button in [
-        "add to my instruments",
+        "save to my instruments",
         "remove the sound",
         "done with the instrument",
     ] {

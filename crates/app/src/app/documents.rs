@@ -61,6 +61,8 @@ impl DrumApp {
 
     /// Shows the dialog for `request`, proposing a name and folder after the open file.
     fn ask_for_file(&mut self, request: FileRequest) -> Option<PathBuf> {
+        // The window stands still until the dialog is answered.
+        self.copy_now();
         let proposed = suggestion(request, self.save_point.path());
         self.host.pick_file(request, &proposed)
     }
@@ -86,10 +88,15 @@ impl DrumApp {
         // afresh. If it is the same, its sound keeps its buffer, and what is
         // ringing on any track that uses it rings on.
         self.library.reread(&path);
-        let made = self.model.rows.get(row);
-        if made.is_none_or(|row| row.instrument.made().is_none()) {
+        let track = self.model.rows.get(row);
+        let id = track.map(|track| track.id);
+        let made = track.is_some_and(|track| track.instrument.made().is_some());
+        if !made {
             self.model.set_sound(row, SoundChoice::Custom(path));
-        } else if !self.model.add_sound_file(row, &path) {
+            self.hear_change(id);
+        } else if self.model.add_sound_file(row, &path) {
+            self.hear_change(id);
+        } else {
             self.tell(Notice::warning(format!(
                 "Did not load {}: {}",
                 display_name(&path),
@@ -107,8 +114,14 @@ impl DrumApp {
     pub(super) fn open_from(&mut self, path: &Path) {
         match storage::load(path) {
             Ok(model) => {
-                let save_point = SavePoint::in_file(path.to_owned(), &model);
+                let save_point = if self.copy.owns(path) {
+                    // The app removes that file when it has done its duty.
+                    SavePoint::Recovered
+                } else {
+                    SavePoint::in_file(path.to_owned(), &model)
+                };
                 self.replace_pattern(model, save_point);
+                self.write_session(false);
                 self.tell(Notice::info(format!("Opened {}", display_name(path))));
             }
             Err(error) => {
@@ -154,9 +167,9 @@ impl DrumApp {
     /// Returns whether it worked, in which case this is now the current file.
     ///
     /// It cannot be the recovery copy, which the app removes when it has done
-    /// its duty.
+    /// its duty, or the lock that goes with it.
     pub(super) fn save_to(&mut self, path: &Path) -> bool {
-        if self.recovery_path.as_deref() == Some(path) {
+        if self.copy.owns(path) {
             self.tell(Notice::error(format!(
                 "Did not save {}: Syzygy keeps a file of its own there. Choose another name",
                 display_name(path)
@@ -166,7 +179,9 @@ impl DrumApp {
         let result = storage::save(path, &self.model);
         let saved = result.is_ok();
         if saved {
-            self.set_save_point(SavePoint::in_file(path.to_owned(), &self.model));
+            self.save_point = SavePoint::in_file(path.to_owned(), &self.model);
+            // Now, not only at the end: after a crash this file is opened again.
+            self.write_session(false);
         }
         self.tell(match result {
             Ok(()) => saved_notice(path, &self.model.invalid_notation_rows()),

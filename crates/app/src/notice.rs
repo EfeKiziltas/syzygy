@@ -101,6 +101,8 @@ pub enum Topic {
     Sounds,
     /// What the app keeps for itself, as it was found at the start.
     Storage,
+    /// The copy of unsaved changes that is kept while the app runs.
+    Copy,
     /// The last thing the user asked for, such as saving or opening.
     Action,
     /// The export: it ends while the user is busy with something else, and must
@@ -116,6 +118,7 @@ impl Topic {
             Self::Output => "Dismiss the notice about the sound output",
             Self::Sounds => "Dismiss the notice about the sound files",
             Self::Storage => "Dismiss the notice about the files the app keeps",
+            Self::Copy => "Dismiss the notice about the copy of unsaved changes",
             Self::Action => "Dismiss the notice about the last action",
             Self::Export => "Dismiss the notice about the export",
         }
@@ -147,10 +150,10 @@ impl Notices {
 
     /// Shows what is wrong with `topic` for as long as it is, as told in every
     /// frame. It is posted when it starts or changes, so that once it was
-    /// dismissed it does not come right back.
-    pub fn follow(&mut self, topic: Topic, wrong: Option<Notice>, now: Instant) {
+    /// dismissed it does not come right back. Returns whether that was so.
+    pub fn follow(&mut self, topic: Topic, wrong: Option<Notice>, now: Instant) -> bool {
         if self.followed.get(&topic) == wrong.as_ref() {
-            return;
+            return false;
         }
         if let Some(notice) = wrong {
             self.followed.insert(topic, notice.clone());
@@ -159,6 +162,7 @@ impl Notices {
             self.followed.remove(&topic);
             self.take(topic);
         }
+        true
     }
 
     /// Has what is wrong with `topic` posted again by the next

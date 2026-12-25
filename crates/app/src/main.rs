@@ -33,7 +33,7 @@ use app::DrumApp;
 use eframe::egui;
 use host::{AudioOutput, FileRequest, Host, Suggestion};
 use syzygy_audio::{Arrangement, AudioError, Notifier, Player, StripSettings};
-use syzygy_engine::Tempo;
+use syzygy_engine::{Step, Tempo};
 
 use syzygy::theme;
 
@@ -55,6 +55,9 @@ impl AudioOutput for Player {
     }
     fn set_track_strip(&mut self, track: usize, settings: StripSettings) -> Result<(), AudioError> {
         Self::set_track_strip(self, track, settings)
+    }
+    fn strike(&mut self, track: usize, step: Step) -> Result<(), AudioError> {
+        Self::strike(self, track, step)
     }
     fn position_beats(&self) -> f64 {
         Self::position_beats(self)

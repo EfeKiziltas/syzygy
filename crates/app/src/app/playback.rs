@@ -3,14 +3,17 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+use eframe::egui;
 use syzygy_audio::{Arrangement, ArrangementError, Sound, SoundSet};
+use syzygy_engine::Step;
 
 use super::redraw::FRAME_INTERVAL;
 use super::{Alignment, DrumApp};
 use crate::audio_link::{Command, Layout, RETRY_INTERVAL, Snapshot};
 use crate::document::SavePoint;
+use crate::ui::TrackListOutput;
 use syzygy::instrument::Voice;
-use syzygy::model::{Model, Position};
+use syzygy::model::{Model, Position, RowId};
 use syzygy::notice::{Notice, Topic};
 use syzygy::sound_library::Lost;
 
@@ -93,6 +96,8 @@ impl DrumApp {
             Command::Stop
         } else {
             self.alignment = Alignment::FromStart;
+            // The groove itself is heard, and its first beat needs no second stroke.
+            self.hear_next = None;
             if matches!(self.sounds, Sounds::StandIn(_)) {
                 self.ask_for_sounds();
             }
@@ -198,7 +203,7 @@ impl DrumApp {
     /// Puts another pattern, opened or restored, in place of the model. There is
     /// no Undo back to the one before.
     pub(super) fn replace_pattern(&mut self, model: Model, save_point: SavePoint) {
-        self.set_save_point(save_point);
+        self.save_point = save_point;
         self.history.reset(&model);
         self.model = model;
         // A sound file of this pattern replaced since it was read is read again.
@@ -269,6 +274,50 @@ impl DrumApp {
             }
         }
         refused
+    }
+}
+
+impl DrumApp {
+    /// Takes note of what is to be heard after a frame of the track list.
+    pub(super) fn hear_tracks(&mut self, tracks: &TrackListOutput) {
+        self.hear_change(tracks.changed);
+        self.hear_next = tracks.listen.or(self.hear_next);
+        if tracks.listen.is_some() && self.audio.playing().is_none() {
+            // Nothing can be heard. The notice says why, unless it was dismissed.
+            self.notices.remind(Topic::Output);
+        }
+    }
+
+    /// Has the track that was `changed`, if any, heard once, unless the groove
+    /// plays: then it is heard anyway.
+    pub(super) fn hear_change(&mut self, changed: Option<RowId>) {
+        if self.audio.playing() != Some(true) {
+            self.hear_next = changed.or(self.hear_next);
+        }
+    }
+
+    /// Sends the stroke of the track that is to be heard once. `refused` says
+    /// that the queue of the audio thread had no room for all the changes before
+    /// it.
+    ///
+    /// While the mouse is down it waits: the press that ended one change may be
+    /// the click on "Listen" or Play. With a full queue it is kept for another
+    /// frame. It is dropped when there is no output or no such track any more,
+    /// so that it never waits for good.
+    pub(super) fn send_stroke(&mut self, refused: bool, ctx: &egui::Context) {
+        if ctx.input(|input| input.pointer.any_down()) {
+            return;
+        }
+        let Some(id) = self.hear_next.take() else {
+            return;
+        };
+        let Some(place) = self.model.rows.iter().position(|row| row.id == id) else {
+            return;
+        };
+        if refused || self.audio.strike(place, Step::Accent) {
+            self.hear_next = Some(id);
+            ctx.request_repaint_after(RETRY_INTERVAL);
+        }
     }
 }
 

@@ -136,7 +136,8 @@ to reach the lower tracks and the overview.
   to that; Escape takes the keyboard off it.
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
   Export MIDI (⌘E), Export WAV (⇧⌘E), Export Overview and Quit (⌘Q); Edit has
-  Undo (⌘Z), Redo (⇧⌘Z) and New Instrument; Playback has Play / Stop; Window
+  Undo (⌘Z), Redo (⇧⌘Z) and New Instrument, with its list of what to start
+  from; Playback has Play / Stop; Window
   and Help are the usual ones, and Help links to the project page. The buttons under the transport do the same. While the
   app asks about unsaved changes or offers to restore a pattern, only Quit and
   the project page link work.
@@ -168,35 +169,40 @@ to reach the lower tracks and the overview.
 - **Step duration**: pick a note value, or "Tuplet" for N strokes over M beats.
   Step squares are drawn as wide as they last, so tracks line up in time.
 - **Instruments**: kick, snare, hi-hat, ride, ride bell and cowbell, and any
-  that you make yourself.
-- **Making an instrument**: choose "Make an instrument…" below the kit in a track's
-  instrument list, or New Instrument in the Edit menu. It starts out like the
-  sound the track had; if that was a WAV file, it plays the file. Give it a name
-  and a colour, and move the sliders while it plays: you hear a change when you
-  let go of the slider, or a moment after the last key press. "Start from"
-  goes to a kick, snare, tom, hi-hat, ride, ride bell or cowbell. "MIDI note" is
-  what other music programs play for it when you export a MIDI file. A change
-  reaches every track of the pattern that plays the same instrument, and Undo
-  takes it back.
-  - An instrument has up to 16 named sounds, such as "Deep" and "Punchy". "Add a
-    sound" copies the chosen one, ready to be changed and renamed. Click a sound
-    to change it, and to hear it while the groove plays: it is the sound of that
-    track. Each track that plays the instrument has its own choice, also in its
-    list of sounds.
-    "Remove this sound" takes one away; there is always at least one.
+  that you make yourself. While the groove is stopped, you hear a track once
+  when you choose or change its instrument or its sound.
+- **Making an instrument**: choose "New instrument" beside "Add track" and pick
+  what to start from: kick, snare, tom, hi-hat, ride, ride bell or cowbell. You
+  get a track that plays it, with its panel open. To change the sound a track
+  has already, choose "Make my own…" in its instrument list, or "Make a copy
+  of…" for one that somebody made. "Edit instrument" on such a track opens and
+  closes the panel.
+  - Give it a name and a colour, and move the sliders. You hear a change when
+    you let go of the slider, or a moment after the last key press. "Listen"
+    plays it at any time, unless the track is muted or another one plays solo.
+    "Start from" begins the sound again from one of the list above.
+  - A change reaches every track of the pattern that plays the instrument, and
+    Undo takes it back.
+  - One instrument has up to 16 sounds, such as a rim click or an open hi-hat.
+    "Add a sound" copies the chosen one. Click a sound to change it: the track
+    then plays that one. Each track has its own choice. "Remove this sound"
+    takes one away; there is always at least one.
   - "Load WAV…" on such a track adds the file as a sound, named after it. "Use
     the knobs instead" takes the file off that sound again.
+  - "MIDI export note" is what other music programs play for it when you export
+    a MIDI file. It does not change the sound here. With only one sound,
+    "Start from" sets it too.
   - The pattern file has the whole instrument in it, so you can pass the pattern
     on. Syzygy 0.5.5 and older cannot open a pattern with such an instrument, or
     with a cowbell.
-  - You cannot give an instrument the name of another one in the pattern. A
-    pattern can still have two of the same name, if you choose one from your own
-    list. The dot in the list of instruments shows the colour of each.
-  - **Add to my instruments** puts it in the list for your other patterns too.
-    Changing or removing it there never changes a pattern that uses it. If the
-    list has a different one of the same name, you choose: put this one in its
-    place, or add this one under a new name. On macOS
-    the list is `~/Library/Application Support/Syzygy/instruments.json`.
+  - Two instruments of one pattern cannot be given the same name. A pattern can
+    still have two of one name, if you choose one from your own list. The dot in
+    the list of instruments shows the colour of each.
+  - **Save to my instruments** lets you use it in other patterns too. Changing or
+    removing it there never changes a pattern that uses it. If the list has a
+    different one of the same name, you choose: "Replace the saved one", or save
+    this one under a new name. On macOS the list is
+    `~/Library/Application Support/Syzygy/instruments.json`.
 - **Sound**: every instrument of the kit has several built-in sounds, modelled on
   an acoustic kit. A ghost stroke, a stroke and an accent each have a sound of
   their own: a harder hit is brighter as well as louder. "Load WAV…" uses a
@@ -273,16 +279,20 @@ to reach the lower tracks and the overview.
   On macOS the local copy lives in
   `~/Library/Application Support/Syzygy/last-session.json`. If a pattern or
   another unrecognized file is already there, Syzygy warns at startup and
-  leaves it untouched. If it still blocks the session when you quit, the
-  dialog warns that discarding will lose your changes. Move the file aside
-  to let Syzygy keep a new session.
+  leaves it untouched. If it still blocks the session when you quit and
+  discard, your changes are offered at the next launch instead. When that is
+  not possible either, the dialog warns that discarding will lose them. Move
+  the file aside to let Syzygy keep a new session.
   Use Save to keep a permanent copy.
-- **System recovery**. If the system ends the app before it can ask, as
-  with Quit in the Dock menu, Syzygy keeps a separate copy of unsaved
-  playable changes and offers to restore them at the next launch. If you
-  were editing a named pattern and decline recovery, you return to that
-  file. Restoring opens the edits as Untitled and Quit asks before closing.
-  The copy stays until the restored pattern is saved, or another one is opened.
+- **System recovery**. While there are unsaved playable changes, Syzygy keeps
+  a separate copy of them, at most about 5 seconds behind. If the app ends
+  without asking, as after a crash, an empty battery or Quit in the Dock menu,
+  the next launch offers to restore them. If you were editing a named pattern
+  and decline, you return to that file. Restoring opens the edits as Untitled
+  and Quit asks before closing. The copy goes once the changes are saved, undone
+  or replaced by another pattern. If it cannot be written, a notice says so and
+  Syzygy tries again every minute. A second Syzygy opened at the same time keeps
+  no copy, says so, and leaves it to the first what the next launch starts with.
   A copy that this version cannot read, such as one from a newer version, is
   moved to `recovery-kept.json` next to it (or `recovery-kept-2.json` and so on,
   so that none is replaced) and is not offered by itself.

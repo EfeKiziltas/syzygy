@@ -5,7 +5,7 @@ use eframe::egui;
 use super::DrumApp;
 use crate::document::SavePoint;
 use crate::host::FileRequest;
-use crate::{recovery, storage};
+use crate::storage;
 use syzygy::model::Model;
 use syzygy::notice::{Notice, Topic};
 
@@ -94,10 +94,11 @@ impl DrumApp {
     /// A blocking file may have moved since startup. Check once when the
     /// dialog opens. The final write still checks the destination again.
     fn quit_discard_hint(&self) -> &'static str {
-        if self.session_path.as_deref().is_some_and(|path| {
-            self.save_point.path() != Some(path) && storage::session::can_be_written(path)
-        }) {
+        let session = self.session_path.as_deref();
+        if session.is_some_and(storage::session::can_be_written) {
             "If you discard, Syzygy will try to reopen this draft as Untitled."
+        } else if self.copy.can_be_written() && self.save_point.to_recover(&self.model).is_some() {
+            "Session storage is unavailable. If you discard, Syzygy will offer these changes at the next start."
         } else {
             "Session storage is unavailable. Discarding will lose these changes."
         }
@@ -153,32 +154,13 @@ impl DrumApp {
     ///
     /// A restored pattern belongs to no file and counts as edited, so closing the
     /// window asks about it. The copy stays on the disk until the pattern is
-    /// somewhere else: it is the only one there is.
+    /// somewhere else.
     pub(super) fn settle_offer(&mut self, offer: Offer) {
         let recovered = self.recovered.take();
-        match recovered.filter(|_| offer == Offer::Restore) {
-            Some(model) => {
-                self.replace_pattern(model, SavePoint::Recovered);
-                self.tell(Notice::info("Restored the pattern that was not saved"));
-            }
-            None => self.remove_recovery_copy(),
+        if let Some(model) = recovered.filter(|_| offer == Offer::Restore) {
+            self.replace_pattern(model, SavePoint::Recovered);
+            self.tell(Notice::info("Restored the pattern that was not saved"));
         }
-    }
-
-    /// Deletes the recovery copy: what is in it is not needed any more.
-    pub(super) fn remove_recovery_copy(&self) {
-        if let Some(path) = &self.recovery_path {
-            recovery::remove(path);
-        }
-    }
-
-    /// From now on the pattern is safe at `save_point`. The recovery copy that it
-    /// was restored from, if it was, has done its duty.
-    pub(super) fn set_save_point(&mut self, save_point: SavePoint) {
-        if matches!(self.save_point, SavePoint::Recovered) {
-            self.remove_recovery_copy();
-        }
-        self.save_point = save_point;
     }
 
     /// Acts on the answer to the question about unsaved changes.
@@ -254,7 +236,7 @@ fn offer_recovery(ctx: &egui::Context) -> Option<Offer> {
     ask(
         ctx,
         "Unsaved pattern",
-        &["Syzygy was ended by the system while the pattern had changes that were not saved."],
+        &["Syzygy ended while the pattern had changes that were not saved."],
         &[
             ("Restore it", Offer::Restore),
             ("Discard it", Offer::Discard),

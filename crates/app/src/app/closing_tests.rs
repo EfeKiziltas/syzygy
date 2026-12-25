@@ -160,7 +160,7 @@ fn a_change_made_while_waiting_to_close_is_asked_about() -> Result<(), Box<dyn E
     let directory = tempfile::tempdir()?;
     let recovery = directory.path().join("recovery.json");
     let (mut harness, host) = exporting(directory.path(), "late.mid");
-    harness.state_mut().recovery_path = Some(recovery.clone());
+    harness.state_mut().copy = crate::recovery::prepare(Some(recovery.clone())).copy;
     // Changes are asked about first; only then is the export waited for.
     harness.state_mut().model.cycle_step(0, 1);
     press_close(&mut harness);
@@ -452,6 +452,7 @@ fn a_file_that_cannot_be_opened_again_is_named() -> Result<(), Box<dyn Error>> {
     assert!(app.save_to(&file));
     app.window = Window::Closing;
     eframe::App::on_exit(&mut app);
+    drop(app);
     assert!(launched(&data).notices.about(Topic::Storage).is_none());
 
     std::fs::write(&file, "{ oops")?;

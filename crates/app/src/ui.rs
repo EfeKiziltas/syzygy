@@ -8,6 +8,9 @@ mod maker_section;
 mod notices;
 mod overview;
 mod pickers;
+mod row;
+mod row_edit;
+mod row_tools;
 mod section;
 mod steps;
 mod strip;
@@ -18,9 +21,10 @@ use eframe::egui::{self, Theme};
 
 use syzygy::theme;
 
+pub use handle::focus_handle;
 pub use section::Section;
-pub use top_bar::{Exports, TopBarInfo, top_bar};
-pub use tracks::{Request, track_list};
+pub use top_bar::{Exports, TopBarInfo, TopBarOutput, top_bar};
+pub use tracks::{Request, TrackListOutput, track_list};
 
 /// What screen readers and tests call the track at this place in the list.
 fn track_name(index: usize) -> String {

@@ -23,6 +23,13 @@ use syzygy::model::{Position, SoundChoice};
 use syzygy::notice::Topic;
 use syzygy::theme;
 
+/// Quits `app` as the system does at the end: its process is gone, so the lock
+/// on the recovery copy is free for the next launch.
+pub(super) fn quit(app: &mut DrumApp) {
+    eframe::App::on_exit(app);
+    app.copy = crate::recovery::RecoveryCopy::default();
+}
+
 /// A first launch with a working output, stopped or playing at a fixed beat.
 pub(super) fn starter_at(beat: Option<f64>) -> DrumApp {
     let output = fake::output();
