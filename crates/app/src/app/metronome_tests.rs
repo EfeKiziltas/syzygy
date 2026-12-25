@@ -171,6 +171,41 @@ fn the_arrow_keys_change_the_length_of_a_bar_by_one_beat() {
     }
 }
 
+/// A length of a bar has so few values that each needs some way of the mouse, and a
+/// tempo so many that they must not.
+#[test]
+fn a_number_is_dragged_past_no_value_of_a_short_range_and_fast_in_a_long_one() {
+    let (mut harness, _output, _host) = window();
+    click(&mut harness, "Metronome");
+    let dragged = |harness: &mut Harness<'static, DrumApp>, label: &str| {
+        let mut at = harness.get_by_label(label).rect().center();
+        harness.drag_at(at);
+        harness.step();
+        let mut seen = Vec::new();
+        for _ in 0..20 {
+            at.x += 4.0;
+            harness.hover_at(at);
+            harness.step();
+            let app = harness.state();
+            let beats = app.settings.metronome.beats_per_bar.get();
+            seen.push((u16::from(beats), app.model.bpm.bpm()));
+        }
+        harness.drop_at(at);
+        harness.run();
+        seen
+    };
+    let beats = dragged(&mut harness, "Metronome beats in a bar");
+    let mut beats: Vec<_> = beats.into_iter().map(|(beats, _)| beats).collect();
+    beats.dedup();
+    let last = beats.last().copied().unwrap_or_default();
+    assert_eq!(beats, (4..=last).collect::<Vec<_>>());
+    assert!((9..=12).contains(&last), "{last}");
+    let before = harness.state().model.bpm.bpm();
+    let tempo = dragged(&mut harness, "Tempo in beats per minute");
+    let last = tempo.last().map_or(0, |(_, tempo)| *tempo);
+    assert!((before + 70..=before + 80).contains(&last), "{last}");
+}
+
 #[test]
 fn a_typed_length_of_a_bar_counts_once_it_is_complete() {
     let (mut harness, output, _host) = window();
@@ -196,7 +231,7 @@ fn a_typed_length_of_a_bar_counts_once_it_is_complete() {
 }
 
 #[test]
-fn another_sound_is_heard_once_unless_it_is_heard_anyway() {
+fn another_sound_is_heard_once_while_nothing_plays() {
     let (mut harness, output, _host) = window();
     click(&mut harness, "Metronome");
     assert!(!calls(&output).contains(&Call::Click));
@@ -443,7 +478,7 @@ fn settings_that_cannot_be_read_are_said_and_left_alone() -> TestResult {
     let text = told(&harness);
     assert!(text.starts_with("Settings: the file is broken"), "{text}");
     assert!(
-        text.contains("Move settings.json aside, or the metronome"),
+        text.contains("Move settings.json aside and start Syzygy again"),
         "{text}"
     );
     click(&mut harness, "Metronome");

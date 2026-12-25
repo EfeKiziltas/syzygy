@@ -146,14 +146,16 @@ screens, scroll down to reach the lower tracks and the overview.
     ends the count, and unticking the metronome starts the tracks at once. Another
     length counts from the next Play on.
   - **Click while playing**: untick it to hear only the count-in, and then the tracks
-    by themselves. Without a count-in it always clicks.
+    by themselves. Without a count-in it always clicks. This changes from the next
+    beat on, also in the middle of a groove.
 
-  Ticked while the tracks play, it clicks from the next beat on. It follows the
+  If you tick "Metronome" while the tracks play, it does not count in. It follows the
   tempo in the top bar, not a track's own tempo. The metronome is how you practise
   and not part of a pattern: no file you save or export has it, Undo leaves it
   alone, and it is as you left it at the next launch. On macOS that is kept in
   `~/Library/Application Support/Syzygy/settings.json`. A file there that cannot be
-  read is left alone, and nothing new is kept until you move it aside; a notice says so.
+  read is left alone, and nothing new is kept until you move it aside and start Syzygy
+  again; a notice says so.
 - **Menu bar** (macOS): File has Open (⌘O), Save (⌘S), Save As (⇧⌘S),
   Export MIDI (⌘E), Export WAV (⇧⌘E), Export Overview and Quit (⌘Q); Edit has
   Undo (⌘Z), Redo (⇧⌘Z) and New Instrument, with its list of what to start

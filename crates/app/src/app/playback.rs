@@ -234,8 +234,8 @@ impl DrumApp {
         self.hear_if_stopped(is_new.then_some(Heard::Click));
     }
 
-    /// Has `what` changed heard once, unless the groove plays or the metronome
-    /// counts: then it is heard anyway.
+    /// Has `what` changed heard once, but only while nothing plays: in a groove or a
+    /// count it would come between the beats.
     fn hear_if_stopped(&mut self, what: Option<Heard>) {
         if let Some(what) = what
             && self.audio.transport().unwrap_or_default() == Transport::Stopped

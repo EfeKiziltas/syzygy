@@ -462,7 +462,7 @@ fn other_settings_while_it_counts_leave_its_length() -> TestResult {
     sequencer.play();
     render(&mut sequencer, BEAT / 2);
     let clicks = metronome(CountIn::TwoBars, 3)?;
-    let _ = sequencer.set_metronome(Some(clicks.clone()));
+    let _ = sequencer.set_metronome(Some(clicks.clone().count_in_only()));
     assert_eq!(sequencer.count, 4);
     // Three beats before the start a bar of three begins.
     let next = [
@@ -474,7 +474,8 @@ fn other_settings_while_it_counts_leave_its_length() -> TestResult {
     let out = render(&mut sequencer, frames);
     assert_eq!(out, clicks_at(&clicks, &next, frames));
     assert_eq!(sequencer.transport(), Transport::CountingIn);
-    render(&mut sequencer, 1);
+    // From there on only the track is heard.
+    assert_eq!(frames_of(&render(&mut sequencer, BEAT)), [0]);
     assert_eq!(sequencer.transport(), Transport::Playing);
     Ok(())
 }

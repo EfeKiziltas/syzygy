@@ -102,13 +102,13 @@ impl DrumApp {
         let session_path = own_file(storage::session::FILE_NAME);
         let (shelf, shelf_problem) = Shelf::open(own_file(shelf::FILE_NAME));
         let shelf_warning = shelf_problem.map(|problem| {
-            format!("My instruments: {problem}. Move instruments.json aside to keep new ones.")
+            format!("My instruments: {problem}. Move instruments.json aside and start Syzygy again to keep new ones.")
         });
         let (settings, settings_file, settings_problem) =
             SettingsFile::open(own_file(settings::FILE_NAME));
         let settings_warning = settings_problem.map(|problem| {
             format!(
-                "Settings: {problem}. Move settings.json aside, or the metronome will not stay as you set it."
+                "Settings: {problem}. Move settings.json aside and start Syzygy again, or the metronome will not stay as you set it."
             )
         });
         let session = session_path

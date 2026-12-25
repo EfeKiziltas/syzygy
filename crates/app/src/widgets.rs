@@ -16,6 +16,10 @@ use syzygy_document::colours::Paint;
 /// on past the handle by this much, so it must not be more than the handle hides.
 const SLIDER_RADIUS: u8 = 11;
 
+/// How far the mouse goes at least, in points, to drag a number through all of its
+/// range, so that it can stop at each when there are few.
+const SHORTEST_DRAG: f64 = 160.0;
+
 /// A small dot in the colour of an instrument, in front of its controls.
 pub fn instrument_dot(ui: &mut egui::Ui, theme: Theme, paint: impl Into<Paint>) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, theme::CONTROL_HEIGHT), Sense::hover());
@@ -59,11 +63,17 @@ pub fn whole_number<N: Numeric>(
     number: &mut N,
     range: RangeInclusive<N>,
 ) -> Response {
+    // How much one point of dragging changes it, and also one arrow key, for which
+    // less than 1 would be rounded away.
+    let speed = if ui.input(|input| input.pointer.any_down()) {
+        ((range.end().to_f64() - range.start().to_f64()) / SHORTEST_DRAG).min(1.0)
+    } else {
+        1.0
+    };
     ui.add(
         DragValue::new(number)
             .range(range)
-            // Also what an arrow key does: less than 1 would be rounded away.
-            .speed(1.0)
+            .speed(speed)
             .update_while_editing(false),
     )
 }

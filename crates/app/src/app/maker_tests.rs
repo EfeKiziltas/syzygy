@@ -168,7 +168,7 @@ fn a_list_of_instruments_that_cannot_be_read_is_reported_and_kept() -> TestResul
     let mut harness = shown(app_in(folder.path(), four_tracks()));
     let (text, is_error) = status(&harness).ok_or("no status")?;
     assert!(
-        is_error && text.contains("Move instruments.json aside"),
+        is_error && text.contains("Move instruments.json aside and start Syzygy again"),
         "{text}"
     );
     choose(&mut harness, 1, "Make my own Ride…");
