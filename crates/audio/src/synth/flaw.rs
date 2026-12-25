@@ -12,9 +12,8 @@ const QUIETEST: f32 = 0.2;
 const ROUNDING: f32 = 1e-4;
 /// The loudest last sample that is not heard as a click.
 const SILENCE: f32 = 1e-4;
-/// The sample rates of the sound cards that people have, from the lowest to the
-/// highest.
-const RATES: [u32; 3] = [44_100, 48_000, 192_000];
+/// The sample rates that sound cards have.
+const RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
 /// How many times in a second fits the longest wait before a sound is heard: 10 ms.
 const WAITS_PER_SECOND: u32 = 100;
 
@@ -49,8 +48,8 @@ pub enum Flaw {
 
 impl Flaw {
     /// The first flaw of a sound, or `None` if it is fit to come with the app.
-    /// `sounds` makes it at a sample rate, and it has to be good at each that a sound
-    /// card is likely to have.
+    /// `sounds` makes it at a sample rate, and it has to be good at each that sound
+    /// cards have.
     pub fn of(sounds: impl Fn(u32) -> SoundSet) -> Option<Self> {
         RATES
             .into_iter()
@@ -208,7 +207,7 @@ mod tests {
 
     #[test]
     fn a_sound_has_to_be_good_at_each_rate() {
-        for bad in RATES {
+        for bad in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
             let made = |rate| {
                 set(|_, one| {
                     if rate == bad {
@@ -218,6 +217,11 @@ mod tests {
             };
             assert_eq!(Flaw::of(made), Some(Flaw::CutOff), "{bad}");
         }
-        assert_eq!(Flaw::of(|_| set(|_, _| {})), None);
+        // Each is judged by its own clock: this one is heard just in time at all of them.
+        let just_in_time = |rate: u32| {
+            let silence = usize::try_from(rate / 100).unwrap_or_default() - 1;
+            set(|_, one| drop(one.splice(..0, vec![0.0; silence])))
+        };
+        assert_eq!(Flaw::of(just_in_time), None);
     }
 }
