@@ -1,0 +1,235 @@
+//! What the window remembers of the playback from one frame to the next.
+//!
+//! The audio thread answers a little later than it is told, so some of what
+//! happens in a frame matters in a later one. Each method is something that
+//! happens; what it means for the notes is decided here and nowhere else.
+
+use std::time::{Duration, Instant};
+
+use crate::audio_link::Layout;
+use syzygy::model::RowId;
+
+/// After Play or Stop is pressed, the window keeps looking for this long for the audio
+/// thread's answer, because it only picks the command up at its next buffer.
+const SETTLE_TIME: Duration = Duration::from_millis(250);
+
+/// Whether the tracks line up as they would have from beat 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Alignment {
+    /// Playing from beat 0 (or stopped): the pattern realigns at its cycle.
+    #[default]
+    FromStart,
+    /// A tempo changed while playing, so a track with its own tempo no longer
+    /// sits where it would have from beat 0. The next Play starts over.
+    LostUntilPlay,
+}
+
+/// Whether a change of the order of the tracks is still on its way to the audio thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum OrderChange {
+    /// Nothing is waiting for the audio thread.
+    #[default]
+    Settled,
+    /// The order of the tracks changed while playing, and the audio thread has
+    /// not accepted the arrangement with it yet.
+    Unsent,
+}
+
+/// What is remembered of the playback.
+#[derive(Debug, Default)]
+pub(super) struct PlaybackNotes {
+    /// Whether the tracks with their own tempo still line up as from beat 0.
+    alignment: Alignment,
+    /// Whether the audio thread still has to be given a new order of the tracks.
+    order: OrderChange,
+    /// When the window is drawn once more after the order of the tracks changed while
+    /// playing: by then the audio thread has published its positions in the
+    /// new order, which the frame of the change still read in the old one.
+    look_again: Option<Instant>,
+    /// Until when the window keeps redrawing to see Play or Stop take effect.
+    settle_until: Option<Instant>,
+    /// The track that is to be heard once, when the audio thread has the
+    /// arrangement that the model asks for.
+    hear_next: Option<RowId>,
+}
+
+impl PlaybackNotes {
+    /// Play or Stop was pressed.
+    pub(super) fn pressed(&mut self, now: Instant) {
+        self.settle_until = Some(now + SETTLE_TIME);
+    }
+
+    /// The groove is to start from beat 0, which lines every track up.
+    pub(super) fn starts(&mut self) {
+        self.alignment = Alignment::FromStart;
+        // The groove itself is heard, and its first beat needs no second stroke.
+        self.hear_next = None;
+    }
+
+    /// Another pattern is in place of the one there was. What happened to the
+    /// tempo of that one says nothing about this one. If it is playing,
+    /// [`changed`](Self::changed) tells whether it lines up.
+    pub(super) fn replaced(&mut self) {
+        self.alignment = Alignment::FromStart;
+    }
+
+    /// The pattern changed from `before` to `now` while playing.
+    ///
+    /// When the ids of the rows changed (a move, a removal, an addition), the
+    /// audio thread takes the new arrangement only at its next buffer, and
+    /// publishes the positions in the old order until then. This only remembers
+    /// it: the wait for one more draw starts when the arrangement is
+    /// [`accepted`](Self::accepted).
+    pub(super) fn changed(&mut self, before: &Layout, now: &Layout) {
+        if before.shifts_alignment(now) {
+            self.alignment = Alignment::LostUntilPlay;
+        }
+        // Only a change of which track sits in which slot matters to the
+        // positions: an edit of a step leaves every slot as it was.
+        if now.ids != before.ids {
+            self.order = OrderChange::Unsent;
+        }
+    }
+
+    /// The audio thread has the arrangement that the model asks for. While it is
+    /// `playing`, it has published the positions in the new order by `seen_by`.
+    pub(super) fn accepted(&mut self, playing: bool, seen_by: Instant) {
+        let order = std::mem::take(&mut self.order);
+        if order == OrderChange::Unsent && playing {
+            self.look_again = Some(seen_by);
+        }
+    }
+
+    /// Forgets what is over by `now`.
+    pub(super) fn expire(&mut self, now: Instant) {
+        self.settle_until = self.settle_until.filter(|until| now < *until);
+        self.look_again = self.look_again.filter(|at| now < *at);
+    }
+
+    /// Whether Play or Stop was pressed a moment ago, so that its effect may not
+    /// be seen yet.
+    pub(super) fn is_settling(&self) -> bool {
+        self.settle_until.is_some()
+    }
+
+    /// How long from `now` until the window has to be drawn once more to show
+    /// the positions in a new order, if it has to.
+    pub(super) fn look_again(&self, now: Instant) -> Option<Duration> {
+        let at = self.look_again?;
+        Some(at.saturating_duration_since(now))
+    }
+
+    /// Whether the tracks line up only after the next Play.
+    pub(super) fn has_lost_alignment(&self) -> bool {
+        self.alignment == Alignment::LostUntilPlay
+    }
+
+    /// `track` is to be heard once, in place of one that still waits for it.
+    pub(super) fn hear(&mut self, track: RowId) {
+        self.hear_next = Some(track);
+    }
+
+    /// Nothing is to be heard any more.
+    pub(super) fn hush(&mut self) {
+        self.hear_next = None;
+    }
+
+    /// The track that is to be heard once, which is said once.
+    pub(super) fn take_heard(&mut self) -> Option<RowId> {
+        self.hear_next.take()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+    use crate::fixtures::four_tracks;
+    use syzygy::model::Model;
+    use syzygy_engine::Tempo;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    /// Four tracks, the first with a tempo of its own.
+    fn own_tempo(bpm: u16) -> Result<Model, Box<dyn Error>> {
+        let mut model = four_tracks();
+        model.set_own_bpm(0, Some(Tempo::new(bpm)?));
+        Ok(model)
+    }
+
+    /// The notes after the tempo of a track changed while playing.
+    fn out_of_line() -> Result<PlaybackNotes, Box<dyn Error>> {
+        let mut model = own_tempo(80)?;
+        let before = Layout::of(&model);
+        model.set_own_bpm(0, Some(Tempo::new(90)?));
+        let mut notes = PlaybackNotes::default();
+        notes.changed(&before, &Layout::of(&model));
+        assert!(notes.has_lost_alignment());
+        Ok(notes)
+    }
+
+    #[test]
+    fn play_and_another_pattern_line_the_tracks_up() -> TestResult {
+        for lines_up in [PlaybackNotes::starts, PlaybackNotes::replaced] {
+            let mut notes = out_of_line()?;
+            lines_up(&mut notes);
+            assert!(!notes.has_lost_alignment());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stop_does_not_line_the_tracks_up() -> TestResult {
+        let mut notes = out_of_line()?;
+        notes.pressed(Instant::now());
+        assert!(notes.has_lost_alignment());
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_new_order_that_is_accepted_while_playing_is_looked_at_again_and_once() {
+        let now = Instant::now();
+        let later = now + Duration::from_millis(60);
+        let mut model = four_tracks();
+        let before = Layout::of(&model);
+        model.cycle_step(0, 0);
+        let edited = Layout::of(&model);
+        model.move_row(0, 1);
+        let moved = Layout::of(&model);
+        for (after, playing, looks) in [
+            (&edited, true, false),
+            (&moved, false, false),
+            (&moved, true, true),
+        ] {
+            let mut notes = PlaybackNotes::default();
+            notes.changed(&before, after);
+            assert_eq!(notes.look_again(now), None);
+            notes.accepted(playing, later);
+            let wait = looks.then_some(Duration::from_millis(60));
+            assert_eq!(notes.look_again(now), wait);
+            // The same arrangement is there in every later frame.
+            notes.expire(later);
+            notes.accepted(true, later);
+            assert_eq!(notes.look_again(now), None);
+        }
+    }
+
+    #[test]
+    fn a_track_is_heard_once_and_not_when_the_groove_starts() -> TestResult {
+        let model = four_tracks();
+        let first = model.rows.first().ok_or("no track")?.id;
+        let second = model.rows.last().ok_or("no track")?.id;
+        let mut notes = PlaybackNotes::default();
+        notes.hear(first);
+        notes.hear(second);
+        assert_eq!(notes.take_heard(), Some(second));
+        assert_eq!(notes.take_heard(), None);
+        for silences in [PlaybackNotes::starts, PlaybackNotes::hush] {
+            notes.hear(first);
+            silences(&mut notes);
+            assert_eq!(notes.take_heard(), None);
+        }
+        Ok(())
+    }
+}

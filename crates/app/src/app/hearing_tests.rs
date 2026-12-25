@@ -366,7 +366,7 @@ fn a_stroke_that_cannot_be_sent_is_given_up() {
             .set_sound(0, syzygy::model::SoundChoice::Builtin(1));
         break_it(&mut rig);
         rig.harness.step();
-        assert!(rig.harness.state().hear_next.is_none());
+        assert_eq!(rig.harness.state_mut().playback.take_heard(), None);
         rig.output.borrow_mut().queue = Queue::Open;
         rig.harness.run_steps(3);
         assert_eq!(rig.heard(), Vec::<usize>::new());
