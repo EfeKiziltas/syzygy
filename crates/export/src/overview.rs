@@ -5,7 +5,8 @@
 //! It makes a [`Sheet`]: a page size and a flat list of [`Shape`]s, each with a
 //! [`Role`] and a rectangle but no colour. [`write_overview_svg`] and the
 //! window both draw that one sheet, each in its own colours, so the file and
-//! the window cannot disagree about where anything is.
+//! the window cannot disagree about where anything is, except that each moves it
+//! to its own whole pixels.
 
 mod svg;
 
@@ -87,6 +88,24 @@ impl Rect {
             height: self.height + 2.0 * pad,
         }
     }
+
+    /// The rectangle moved to whole units, with a size in whole units. Two of the
+    /// same size stay the same size. What has a size keeps at least one unit of it.
+    fn on_whole_units(self) -> Self {
+        let whole = |size: f32| {
+            if size > 0.0 {
+                size.round().max(1.0)
+            } else {
+                0.0
+            }
+        };
+        Self {
+            x: self.x.round(),
+            y: self.y.round(),
+            width: whole(self.width),
+            height: whole(self.height),
+        }
+    }
 }
 
 /// How the shapes of a sheet are drawn, as far as the SVG file and the window
@@ -98,7 +117,7 @@ pub mod look {
 
     /// The corner radius of the box of a step.
     pub const STEP_RADIUS: f32 = 3.0;
-    /// The corner radius of the ring round a box that meets another.
+    /// The corner radius of the ring round a box that meets another, at its outer edge.
     pub const RING_RADIUS: f32 = 4.0;
     /// The corner radius of the band behind a meeting.
     pub const BAND_RADIUS: f32 = 5.0;
@@ -221,7 +240,8 @@ pub enum Role {
         /// The lanes that have a stroke, counted from 0.
         lanes: Vec<usize>,
     },
-    /// A ring around the box of one lane that takes part in a meeting.
+    /// A ring around the box of one lane that takes part in a meeting. The
+    /// rectangle is its outer edge: all of its width is drawn inside.
     MeetingRing {
         /// The lane, counted from 0 in track order.
         lane: usize,

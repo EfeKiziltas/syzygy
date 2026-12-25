@@ -244,7 +244,7 @@ fn a_step_cut_at_the_end_of_a_line_is_one_attack_and_a_tail_in_the_file()
         assert_eq!(tails.len(), cut, "{width}");
         for tail in &tails {
             assert_eq!(tail.attribute("fill"), Some(snare.as_str()));
-            assert_eq!(tail.attribute("height"), Some("6.67"));
+            assert_eq!(tail.attribute("height"), Some("7"));
         }
         // Where it is cut the box runs on to the edge of its line.
         let runs_on = document
