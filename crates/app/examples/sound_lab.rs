@@ -1,10 +1,10 @@
 //! The panel that instruments are made in, on its own, for those who work on
 //! the app.
 //!
-//! It works like the panel of the app, and keeps to the list of instruments that
-//! come with the app. Only here: the instrument plays alone or in the starter
-//! groove, it can be compared with the sounds of the kit, and its sound can be
-//! copied as code.
+//! It works like the panel of the app, and keeps to what comes with the app: the
+//! sounds of the kit, and the list of instruments beside it. Only here: the
+//! instrument plays alone or in the starter groove, it can be compared with the
+//! sounds of the kit, and its sound can be copied as code.
 //!
 //! ```sh
 //! cargo run -p syzygy --example sound_lab
@@ -16,14 +16,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, ComboBox, Id};
-use syzygy::maker::{instrument_maker, new_instrument_list, pass_to_chosen_sound};
+use syzygy::maker::{Parts, instrument_maker, new_instrument_list, pass_to_chosen_sound};
 use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::theme;
 use syzygy::widgets::{drop_down, space_was_pressed};
-use syzygy_audio::{Arrangement, Design, Start, builtin_names};
+use syzygy_audio::{Arrangement, Design, Start};
+use syzygy_document::instrument::kit::{KIT_FILE, Kit};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
-use syzygy_document::instrument::{MadeInstrument, Name, OwnSound, Voice};
-use syzygy_document::model::{Model, StepChoice, TrackRow};
+use syzygy_document::instrument::{MadeInstrument, Name, Tint, TrackInstrument};
+use syzygy_document::model::{Model, SoundChoice, StepChoice, TrackRow};
 use syzygy_engine::{Instrument, Step, Tempo};
 use syzygy_player::Player;
 
@@ -47,23 +48,19 @@ fn main() -> eframe::Result {
     )
 }
 
-/// The entry for the sound bank that makes `design` one of the sounds of an
-/// instrument of the kit.
-fn code(name: &Name, mut design: Design) -> String {
+/// `design` as it is written in the code, for a sound that is no instrument.
+fn code(mut design: Design) -> String {
     // A kind is called as its type is, in small letters.
     let mut family = design.kind().to_owned();
     if let Some(first) = family.get_mut(..1) {
         first.make_ascii_uppercase();
     }
-    let mut code = format!(
-        "design(\n    {:?},\n    Design::{family}({family} {{\n",
-        name.as_str()
-    );
+    let mut code = format!("Design::{family}({family} {{\n");
     for knob in design.knobs() {
         // Writing to a string cannot fail.
-        let _ = writeln!(code, "        {}: {:?},", knob.id, knob.value);
+        let _ = writeln!(code, "    {}: {:?},", knob.id, knob.value);
     }
-    code.push_str("    }),\n),\n");
+    code.push_str("})\n");
     code
 }
 
@@ -78,17 +75,50 @@ fn fresh(start: Start, shelf: &Shelf) -> Option<Arc<MadeInstrument>> {
     model.made_of(place)
 }
 
+/// What the lab works on.
+#[derive(Clone, PartialEq)]
+struct Work {
+    made: Arc<MadeInstrument>,
+    /// Which one of the kit it is. `None` is for one that is kept on the list.
+    of_kit: Option<Instrument>,
+}
+
+impl Work {
+    /// The instrument of `kit`, to change its sounds.
+    fn of_kit(kit: &Kit, instrument: Instrument) -> Self {
+        let made = MadeInstrument {
+            name: Name::free(instrument.name(), |_| false),
+            // The colour is not shown, as the one it has is in the code.
+            tint: Tint::Sand,
+            key: instrument.key(),
+            sounds: kit.sounds(instrument).clone(),
+        };
+        Self {
+            made: Arc::new(made),
+            of_kit: Some(instrument),
+        }
+    }
+}
+
+impl From<Arc<MadeInstrument>> for Work {
+    fn from(made: Arc<MadeInstrument>) -> Self {
+        Self { made, of_kit: None }
+    }
+}
+
 struct Lab {
     player: Player,
-    /// The instruments that come with the app.
+    /// The sounds of the kit, as they are in the source code.
+    kit: Kit,
+    /// The other instruments that come with the app.
     shelf: Shelf,
-    /// Why that list cannot be read, if it cannot.
-    unreadable: Option<String>,
-    made: Arc<MadeInstrument>,
+    /// Why one of those cannot be read, if it cannot.
+    unreadable: Vec<String>,
+    work: Work,
     /// It is not as it was when it was opened or begun.
     touched: bool,
     /// The last instrument that was left with changes that were not saved.
-    left: Option<Arc<MadeInstrument>>,
+    left: Option<Work>,
     /// The sound of it that is changed and heard.
     chosen: usize,
     in_groove: bool,
@@ -110,12 +140,18 @@ impl Lab {
     fn new() -> Result<Self, Box<dyn Error + Send + Sync>> {
         let rival = Instrument::Ride;
         let (shelf, problem) = Shelf::open_app(SHIPPED_FILE.into());
+        let mut unreadable: Vec<_> = problem.iter().map(ToString::to_string).collect();
+        let kit = Kit::open(KIT_FILE.as_ref()).unwrap_or_else(|problem| {
+            unreadable.push(problem.to_string());
+            Kit::shipped().clone()
+        });
         let made = fresh(Start::Ride, &shelf).ok_or("there is no room for a track")?;
         let mut lab = Self {
             player: Player::new(Tempo::new(100)?)?,
+            kit,
             shelf,
-            unreadable: problem.map(|problem| problem.to_string()),
-            made,
+            unreadable,
+            work: made.into(),
             touched: false,
             left: None,
             chosen: 0,
@@ -132,11 +168,12 @@ impl Lab {
     }
 
     /// The synthesised sound that is heard in the place of the instrument.
-    fn heard(&self) -> OwnSound {
-        match self.instead {
-            Some(variant) => OwnSound::Builtin(self.rival, variant),
-            None => OwnSound::Made(self.made.sounds.get(self.chosen).design),
-        }
+    fn heard(&self) -> Design {
+        let sound = match self.instead {
+            Some(place) => self.kit.sounds(self.rival).get(place),
+            None => self.work.made.sounds.get(self.chosen),
+        };
+        sound.design
     }
 
     /// Has the instrument heard once.
@@ -172,12 +209,15 @@ impl Lab {
         for mut row in rows {
             let sounds = if row.instrument == self.rival {
                 self.place = tracks.len();
-                row.set_instrument(Arc::clone(&self.made));
+                row.set_instrument(Arc::clone(&self.work.made));
                 sound.clone()
-            } else if let Voice::Own(own) = row.voice() {
-                own.sounds(rate)
+            } else if let (TrackInstrument::Kit(other), SoundChoice::Builtin(place)) =
+                (&row.instrument, &row.sound)
+            {
+                // As it is in the file, and not as this program was built with it.
+                self.kit.sounds(*other).get(*place).design.sounds(rate)
             } else {
-                // A sound from a file, which the starter groove has none of.
+                // The starter groove has none but those of the kit.
                 continue;
             };
             strips.push(row.strip.to_settings());
@@ -196,36 +236,50 @@ impl Lab {
         self.problem = done.err().map(|error| error.to_string());
     }
 
-    /// Goes on with `made`. An instrument with changes that were not saved can be
+    /// Whether `work` is in the source code as it is now.
+    fn is_saved(&self, work: &Work) -> bool {
+        match work.of_kit {
+            Some(instrument) => *self.kit.sounds(instrument) == work.made.sounds,
+            None => self.shelf.own().contains(&work.made),
+        }
+    }
+
+    /// Goes on with `work`. An instrument with changes that were not saved can be
     /// opened again, as there is no Undo here.
-    fn change_to(&mut self, made: Arc<MadeInstrument>) {
-        let before = std::mem::replace(&mut self.made, made);
-        if self.touched && !self.shelf.own().contains(&before) {
+    fn change_to(&mut self, work: Work) {
+        // One of the kit plays its own part of the groove.
+        self.rival = work.of_kit.unwrap_or(self.rival);
+        let before = std::mem::replace(&mut self.work, work);
+        if self.touched && !self.is_saved(&before) {
             self.left = Some(before);
         }
         (self.touched, self.chosen, self.instead, self.said) = (false, 0, None, None);
     }
 
     /// The list of the instruments that can be changed again, and which one was picked.
-    fn open_list(&self, ui: &mut egui::Ui) -> Option<Arc<MadeInstrument>> {
+    fn open_list(&self, ui: &mut egui::Ui) -> Option<Work> {
         let list = ComboBox::from_id_salt("open").selected_text("Open");
         let picked = drop_down(ui, list, "Open", |ui| {
-            let left = self.left.iter().map(|made| (made, " (not saved)"));
-            let kept = self.shelf.own().iter().map(|made| (made, ""));
-            left.chain(kept)
-                .filter(|(made, note)| {
-                    let name = format!("{}{note}", made.name);
-                    ui.selectable_label(**made == self.made, name).clicked()
+            let left = self.left.iter().map(|work| (work.clone(), " (not saved)"));
+            let kit = Instrument::ALL.map(|instrument| Work::of_kit(&self.kit, instrument));
+            let kit = kit.into_iter().map(|work| (work, " (the kit)"));
+            let kept = self.shelf.own().iter().cloned();
+            let kept = kept.map(|made| (Work::from(made), ""));
+            left.chain(kit)
+                .chain(kept)
+                .filter(|(work, note)| {
+                    let name = format!("{}{note}", work.made.name);
+                    ui.selectable_label(*work == self.work, name).clicked()
                 })
                 .last()
-                .map(|(made, _)| Arc::clone(made))
+                .map(|(work, _)| work)
         });
         picked.inner
     }
 
     /// Draws Play, what is heard and the lists of instruments. Returns whether
     /// the first two changed, and the instrument that was picked.
-    fn listening(&mut self, ui: &mut egui::Ui) -> (bool, Option<Arc<MadeInstrument>>) {
+    fn listening(&mut self, ui: &mut egui::Ui) -> (bool, Option<Work>) {
         let before = (self.in_groove, self.rival, self.instead);
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
@@ -242,7 +296,7 @@ impl Lab {
             ui.separator();
             let new = new_instrument_list(ui).inner;
             let new = new.and_then(|start| fresh(start, &self.shelf));
-            picked = self.open_list(ui).or(new);
+            picked = self.open_list(ui).or(new.map(Work::from));
         });
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.instead, None, "This instrument");
@@ -256,8 +310,8 @@ impl Lab {
                 })
                 .response
                 .accessible_name("Compare with");
-            for (variant, name) in builtin_names(self.rival).enumerate() {
-                ui.selectable_value(&mut self.instead, Some(variant), name);
+            for (place, name) in self.kit.sounds(self.rival).names().into_iter().enumerate() {
+                ui.selectable_value(&mut self.instead, Some(place), name);
             }
         });
         if self.rival != before.1 {
@@ -267,32 +321,62 @@ impl Lab {
         (changed, picked)
     }
 
+    /// Where an instrument stands with the list, and what came of the button that was
+    /// pressed.
+    fn list_footer(&mut self, ui: &mut egui::Ui) -> Option<Result<String, String>> {
+        let choice = shelf_footer(ui, "Lab", &self.work.made, &self.shelf, &|_| false)?;
+        let done = choice.carry_out(&mut self.shelf, &self.work.made);
+        let done = done.map(|(made, said)| {
+            self.work.made = made;
+            said
+        });
+        Some(done.map_err(|error| error.to_string()))
+    }
+
+    /// The same for `instrument`, which is one of the kit.
+    fn kit_footer(
+        &mut self,
+        ui: &mut egui::Ui,
+        instrument: Instrument,
+    ) -> Option<Result<String, String>> {
+        if self.is_saved(&self.work) {
+            ui.weak("As in the kit");
+            return None;
+        }
+        ui.weak("Not as in the kit");
+        let button = ui.button("Save to the kit");
+        let help = "Writes it into crates/document/assets/kit.json";
+        button.on_hover_text(help).clicked().then(|| {
+            let sounds = &self.work.made.sounds;
+            let done = self.kit.keep(KIT_FILE.as_ref(), instrument, sounds);
+            done.map(|()| format!("{instrument} is saved in the kit"))
+                .map_err(|error| error.to_string())
+        })
+    }
+
     /// Draws what can be done with the instrument when it is good.
     fn finished(&mut self, ui: &mut egui::Ui, panel: Id) {
         ui.horizontal_wrapped(|ui| {
             if listen_button(ui, "Lab", true) {
                 self.hear_next = true;
             }
-            let choice = shelf_footer(ui, "Lab", &self.made, &self.shelf, &|_| false);
-            if let Some(choice) = choice {
-                let done = choice.carry_out(&mut self.shelf, &self.made);
-                let done = done.map(|(made, said)| {
-                    self.made = made;
-                    format!("{said}. Start Syzygy again to see the change.")
-                });
-                self.said = Some(done.map_err(|error| error.to_string()));
+            let done = match self.work.of_kit {
+                Some(instrument) => self.kit_footer(ui, instrument),
+                None => self.list_footer(ui),
+            };
+            if let Some(done) = done {
+                self.said =
+                    Some(done.map(|said| format!("{said}. Start Syzygy again to hear it.")));
                 // The button that was pressed is another one now.
                 pass_to_chosen_sound(ui.ctx(), panel);
             }
             if ui
                 .button("Copy code")
-                .on_hover_text(
-                    "To make it one of the sounds of a kit instrument, in the sound bank",
-                )
+                .on_hover_text("For a sound that is no instrument")
                 .clicked()
             {
-                let sound = self.made.sounds.get(self.chosen);
-                ui.ctx().copy_text(code(&sound.name, sound.design));
+                let sound = self.work.made.sounds.get(self.chosen);
+                ui.ctx().copy_text(code(sound.design));
             }
         });
         match &self.said {
@@ -304,7 +388,7 @@ impl Lab {
             }
             None => {}
         }
-        for problem in [&self.unreadable, &self.problem].into_iter().flatten() {
+        for problem in self.unreadable.iter().chain(&self.problem) {
             ui.colored_label(ui.visuals().error_fg_color, problem);
         }
     }
@@ -325,26 +409,30 @@ impl eframe::App for Lab {
                 (changed, picked) = self.listening(ui);
                 ui.separator();
                 let id = Id::NULL.with("sound lab");
-                let chosen = Some(self.chosen);
-                let panel = instrument_maker(ui, id, "Lab", &self.made, chosen, &|_| false);
+                let (made, chosen) = (&self.work.made, Some(self.chosen));
+                let parts = match self.work.of_kit {
+                    Some(_) => Parts::Sounds,
+                    None => Parts::All,
+                };
+                let panel = instrument_maker(ui, id, "Lab", made, parts, chosen, &|_| false);
                 if panel.made.is_some() || panel.sound.is_some() {
                     self.instead = None;
                     self.touched = true;
                     changed = true;
                 }
                 if let Some(made) = panel.made {
-                    self.made = Arc::new(made);
+                    self.work.made = Arc::new(made);
                 }
                 if let Some(edit) = panel.sound {
-                    let sounds = &mut Arc::make_mut(&mut self.made).sounds;
+                    let sounds = &mut Arc::make_mut(&mut self.work.made).sounds;
                     self.chosen = edit.apply(sounds, self.chosen);
                 }
                 ui.separator();
                 self.finished(ui, id);
             });
         let is_other = picked.is_some();
-        if let Some(made) = picked {
-            self.change_to(made);
+        if let Some(work) = picked {
+            self.change_to(work);
             ui.ctx().request_repaint();
         }
         if changed || is_other {
@@ -369,22 +457,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_code_is_an_entry_for_the_sound_bank() -> Result<(), Box<dyn Error>> {
+    fn the_code_is_the_design_as_rust_has_it() -> Result<(), Box<dyn Error>> {
         let bell = Design::from_knobs("bell", [("pitch_hz", 562.0), ("level", 0.75)])?;
-        let expected = r#"design(
-    "Dry",
-    Design::Bell(Bell {
-        pitch_hz: 562.0,
-        seconds: 0.05,
-        clank: 0.0,
-        overtones: 0.0,
-        stick: 0.0,
-        brightness: 0.0,
-        level: 0.75,
-    }),
-),
-"#;
-        assert_eq!(code(&Name::new("Dry")?, bell), expected);
+        let expected = "Design::Bell(Bell {
+    pitch_hz: 562.0,
+    seconds: 0.05,
+    clank: 0.0,
+    overtones: 0.0,
+    stick: 0.0,
+    brightness: 0.0,
+    level: 0.75,
+})
+";
+        assert_eq!(code(bell), expected);
         Ok(())
     }
 }

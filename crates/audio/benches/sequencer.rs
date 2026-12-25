@@ -11,7 +11,7 @@ use std::io::Cursor;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use syzygy_audio::{
-    Arrangement, EqSettings, Equalizer, Sequencer, Sound, SoundSet, StripSettings, builtin_sound,
+    Arrangement, EqSettings, Equalizer, Sequencer, Sound, SoundSet, Start, StripSettings,
     decode_wav,
 };
 use syzygy_engine::{Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
@@ -27,15 +27,15 @@ fn arrangement(count: usize) -> Result<Arrangement, Box<dyn Error>> {
     ];
     let mut tracks = Vec::new();
     let mut sounds: Vec<SoundSet> = Vec::new();
-    // Cells and instruments repeat when there are more tracks than of either.
-    let parts = cells.iter().cycle().zip(Instrument::ALL.iter().cycle());
-    for ((cell, instrument), variant) in parts.zip((0..3).cycle()).take(count) {
+    // Cells and sounds repeat when there are more tracks than of either.
+    let parts = cells.iter().cycle().zip(Start::ALL.iter().cycle());
+    for (cell, start) in parts.take(count) {
         tracks.push(Track {
-            part: (*instrument).into(),
+            part: Instrument::Kick.into(),
             cell: cell.parse::<Cell>()?,
             step: StepDuration::SIXTEENTH,
         });
-        sounds.push(builtin_sound(*instrument, variant, RATE));
+        sounds.push(start.design().sounds(RATE));
     }
     Ok(Arrangement::new(Pattern { tracks }, sounds)?)
 }
@@ -60,14 +60,15 @@ fn crowd(
     step: impl Fn(u16) -> Option<StepDuration>,
 ) -> Result<Arrangement, Box<dyn Error>> {
     let mut tracks = Vec::new();
-    let parts = Instrument::ALL.iter().cycle().zip((0..3).cycle());
-    for (index, (instrument, variant)) in (0..16).zip(parts) {
+    for (index, start) in (0..16).zip(Start::ALL.iter().cycle()) {
         let track = Track {
-            part: (*instrument).into(),
+            part: Instrument::Kick.into(),
             cell: "Xxgx".parse::<Cell>()?,
             step: step(index).ok_or("no such step")?,
         };
-        let long: Sound = builtin_sound(*instrument, variant, RATE)
+        let long: Sound = start
+            .design()
+            .sounds(RATE)
             .of(Step::Accent)
             .iter()
             .copied()

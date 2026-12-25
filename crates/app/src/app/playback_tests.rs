@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use syzygy_audio::{Arrangement, EqSettings, SoundSet, StripSettings, builtin_sound};
+use syzygy_audio::{Arrangement, EqSettings, SoundSet, StripSettings};
 use syzygy_engine::{Instrument, Step, Tempo};
 
 use super::DrumApp;
@@ -26,7 +26,14 @@ use syzygy::notice::{Level, Topic};
 use syzygy_document::arrangement::Snapshot;
 use syzygy_document::exports::EXPORT_SAMPLE_RATE;
 use syzygy_document::fixtures::four_tracks;
+use syzygy_document::instrument::kit::Kit;
 use syzygy_document::model::{Model, SoundChoice, StripChoice};
+
+/// The first sound of the ride, which the first track plays.
+fn ride(sample_rate: u32) -> SoundSet {
+    let rides = Kit::shipped().sounds(Instrument::Ride);
+    rides.get(0).design.sounds(sample_rate)
+}
 
 #[test]
 fn every_track_has_a_sound_drop_down() {
@@ -203,8 +210,7 @@ fn a_missing_custom_sound_falls_back_and_says_so() -> Result<(), Box<dyn Error>>
     app.set_custom_sound(0, directory.path().join("gone.wav"));
     let arrangement = app.build_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     // Playback still works, with the instrument's first built-in sound.
-    let expected = builtin_sound(Instrument::Ride, 0, EXPORT_SAMPLE_RATE);
-    assert!(arrangement.sound(0).ok_or("no sound")?.is_same(&expected));
+    assert_eq!(arrangement.sound(0), Some(&ride(EXPORT_SAMPLE_RATE)));
     assert_eq!(arrangement.sounds().len(), 4);
     assert!(sound_text(&app)?.starts_with("could not read gone.wav"));
     assert_eq!(app.shown().map(|s| s.level), Some(Level::Warning));
@@ -231,8 +237,7 @@ fn play_tries_a_sound_file_that_failed_again() -> Result<(), Box<dyn Error>> {
         .ok_or("no arrangement was sent")?;
     assert_eq!(sent.last(), Some(&Call::Play));
     let rate = output.borrow().sample_rate;
-    let stand_in = builtin_sound(Instrument::Ride, 0, rate);
-    assert!(!arrangement.sound(0).ok_or("no sound")?.is_same(&stand_in));
+    assert_ne!(arrangement.sound(0).ok_or("no sound")?, &ride(rate));
     assert_eq!(app.sounds, Sounds::AsChosen);
     // The warning about the file is gone with its cause.
     assert_eq!(app.shown(), None);
@@ -630,8 +635,7 @@ fn the_first_frame_sends_everything_and_later_frames_nothing() -> Result<(), Box
     let arrangements: Vec<&Arrangement> = sent.iter().filter_map(Call::arrangement).collect();
     assert_eq!(arrangements.len(), 1);
     let arrangement = arrangements.first().ok_or("no arrangement")?;
-    let ride = arrangement.sound(0).ok_or("no sound")?;
-    assert_eq!(*ride, builtin_sound(Instrument::Ride, 0, 44_100));
+    assert_eq!(arrangement.sound(0), Some(&ride(44_100)));
 
     harness.step();
     harness.step();
@@ -1392,9 +1396,7 @@ fn a_sound_file_restored_after_failing_is_used_at_every_rate() -> Result<(), Box
     for rate in [44_100, EXPORT_SAMPLE_RATE] {
         let (arrangement, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), rate);
         assert_eq!(problems, Vec::new());
-        let fallback = builtin_sound(Instrument::Ride, 0, rate);
-        let ride = arrangement.sound(0).ok_or("no sound")?;
-        assert!(!ride.is_same(&fallback));
+        assert_ne!(arrangement.sound(0).ok_or("no sound")?, &ride(rate));
     }
     Ok(())
 }

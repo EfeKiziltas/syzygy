@@ -4,8 +4,7 @@
 use std::iter::once;
 use std::path::PathBuf;
 
-use syzygy_audio::{Design, builtin_names, design_like, last_builtin};
-use syzygy_engine::Instrument;
+use syzygy_audio::{Design, Flaw};
 use thiserror::Error;
 
 use super::Name;
@@ -24,19 +23,6 @@ pub struct MadeSound {
 }
 
 impl MadeSound {
-    /// One that starts as near as it can to a sound of the kit, under that
-    /// sound's name. A `variant` past the last one is the last one.
-    #[must_use]
-    pub fn like(kit: Instrument, variant: usize) -> Self {
-        let variant = variant.min(last_builtin(kit));
-        let name = builtin_names(kit).nth(variant).unwrap_or_default();
-        Self {
-            name: Name::free(name, |_| false),
-            design: design_like(kit, variant),
-            file: None,
-        }
-    }
-
     /// One that plays the WAV file at `path`, named after it.
     #[must_use]
     pub(crate) fn of_file(path: PathBuf, design: Design, taken: impl Fn(&str) -> bool) -> Self {
@@ -147,6 +133,22 @@ impl SoundList {
         }
     }
 
+    /// Their names, in the order a menu shows them.
+    #[must_use]
+    pub fn names(&self) -> Vec<&str> {
+        self.iter().map(|sound| sound.name.as_str()).collect()
+    }
+
+    /// What keeps them from coming with the app: the first sound that has a [`Flaw`],
+    /// and which one. A sound file is not looked at.
+    #[must_use]
+    pub fn flaw(&self) -> Option<(&Name, Flaw)> {
+        self.iter().find_map(|sound| {
+            let flaw = Flaw::of(|rate| sound.design.sounds(rate))?;
+            Some((&sound.name, flaw))
+        })
+    }
+
     /// The paths of the sounds that play a file, to change.
     pub(super) fn files_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
         let all = once(&mut self.first).chain(&mut self.more);
@@ -214,14 +216,15 @@ impl SoundList {
 mod tests {
     use super::*;
     use std::error::Error;
-
-    fn names(sounds: &SoundList) -> Vec<&str> {
-        sounds.iter().map(|sound| sound.name.as_str()).collect()
-    }
+    use syzygy_audio::Start;
 
     /// "Deep", then copies of it.
     fn deep(count: usize) -> SoundList {
-        let mut sounds = SoundList::from(MadeSound::like(Instrument::Kick, 0));
+        let mut sounds = SoundList::from(MadeSound {
+            name: Name::free("Deep", |_| false),
+            design: Start::Kick.design(),
+            file: None,
+        });
         for _ in 1..count {
             sounds.add_like(0);
         }
@@ -229,22 +232,10 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_like_one_of_the_kit_has_its_name_and_comes_near_it() {
-        let sound = MadeSound::like(Instrument::Kick, usize::MAX);
-        let last = last_builtin(Instrument::Kick);
-        assert_eq!(
-            Some(sound.name.as_str()),
-            builtin_names(Instrument::Kick).last()
-        );
-        assert_eq!(sound.design, design_like(Instrument::Kick, last));
-        assert_eq!(sound.file, None);
-    }
-
-    #[test]
     fn a_copy_and_a_file_get_names_of_their_own() {
         let mut sounds = deep(2);
-        assert_eq!(names(&sounds), ["Deep", "Deep 2"]);
-        sounds.get_mut(1).design = design_like(Instrument::Ride, 0);
+        assert_eq!(sounds.names(), ["Deep", "Deep 2"]);
+        sounds.get_mut(1).design = Start::Ride.design();
         assert_eq!(sounds.add_like(1), Some(2));
         assert_eq!(sounds.get(2).design, sounds.get(1).design);
         assert_eq!(sounds.add_file("/sounds/Deep.wav".into()), Some(3));
@@ -253,7 +244,7 @@ mod tests {
         assert_eq!(file.design, sounds.get(0).design);
         // The same file is not there twice.
         assert_eq!(sounds.add_file("/sounds/Deep.wav".into()), Some(3));
-        assert_eq!(names(&sounds), ["Deep", "Deep 2", "Deep 3", "Deep 4"]);
+        assert_eq!(sounds.names(), ["Deep", "Deep 2", "Deep 3", "Deep 4"]);
         // A number that is part of a name stays.
         sounds.get_mut(3).name = Name::free("Kit 808", |_| false);
         sounds.add_like(3);
@@ -278,9 +269,9 @@ mod tests {
         assert!(!sounds.remove(SoundList::MAX));
         let mut sounds = deep(3);
         assert!(sounds.remove(1));
-        assert_eq!(names(&sounds), ["Deep", "Deep 3"]);
+        assert_eq!(sounds.names(), ["Deep", "Deep 3"]);
         assert!(sounds.remove(0));
-        assert_eq!(names(&sounds), ["Deep 3"]);
+        assert_eq!(sounds.names(), ["Deep 3"]);
         assert!(!sounds.remove(0));
     }
 

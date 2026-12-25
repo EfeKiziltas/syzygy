@@ -1,59 +1,7 @@
-//! The sound bank: what every built-in sound is called and made of.
+//! What the factories turn the knobs of a design into. How it becomes sound is in
+//! `strike.rs`.
 //!
-//! This is only data, with one file for each instrument. A sound is described
-//! either by a [`Recipe`], which says everything, or by a [`Design`], whose few
-//! knobs a factory turns into a recipe. How a recipe becomes sound is in
-//! `strike.rs`. `CONTRIBUTING.md` shows how to add a sound or an instrument.
-//!
-//! All decay times are how long something takes to fall by 60 dB. The
-//! frequencies are near those of real drums and cymbals. They are not
-//! measured from any one instrument or taken from a recording.
-
-mod cowbell;
-mod hi_hat;
-mod kick;
-mod ride;
-mod ride_bell;
-mod snare;
-
-use syzygy_engine::Instrument;
-
-use super::Design;
-
-/// One built-in sound.
-pub(super) struct Builtin {
-    /// What the user picks it by, such as "Deep".
-    pub name: &'static str,
-    pub made_of: MadeOf,
-    /// What to start from when making an instrument that sounds like this: the
-    /// design that comes nearest.
-    pub start: Design,
-}
-
-/// The ways to describe a sound.
-pub(super) enum MadeOf {
-    Recipe(Recipe<'static>),
-    Design(Design),
-}
-
-const fn recipe(name: &'static str, start: Design, recipe: Recipe<'static>) -> Builtin {
-    let made_of = MadeOf::Recipe(recipe);
-    Builtin {
-        name,
-        made_of,
-        start,
-    }
-}
-
-const fn design(name: &'static str, design: Design) -> Builtin {
-    let made_of = MadeOf::Design(design);
-    let start = design;
-    Builtin {
-        name,
-        made_of,
-        start,
-    }
-}
+//! All decay times are how long something takes to fall by 60 dB.
 
 /// Everything that rings or rattles when an instrument is hit.
 #[derive(Debug, Clone, Copy)]
@@ -162,36 +110,9 @@ pub(super) const PLAIN: Recipe<'static> = Recipe {
     drive: 1.5,
 };
 
-/// The built-in sounds of an instrument, in the order the app lists them.
-///
-/// There can be any number of them, but at least one. Saved patterns refer
-/// to a sound by its place in the list, so a new one goes at the end.
-pub(super) const fn sounds(instrument: Instrument) -> &'static [Builtin] {
-    match instrument {
-        Instrument::Kick => kick::SOUNDS,
-        Instrument::Snare => snare::SOUNDS,
-        Instrument::HiHat => hi_hat::SOUNDS,
-        Instrument::Ride => ride::SOUNDS,
-        Instrument::RideBell => ride_bell::SOUNDS,
-        Instrument::Cowbell => cowbell::SOUNDS,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_entry_is_what_it_was_made_of() {
-        let knobs = Design::Drum(super::super::Drum::KICK);
-        let whole = recipe("Whole", knobs, PLAIN);
-        assert_eq!((whole.name, whole.start), ("Whole", knobs));
-        assert!(matches!(whole.made_of, MadeOf::Recipe(_)));
-        let short = design("Short", knobs);
-        assert_eq!(short.start, knobs);
-        assert_eq!(short.name, "Short");
-        assert!(matches!(short.made_of, MadeOf::Design(made_of) if made_of == knobs));
-    }
 
     #[test]
     fn the_short_forms_put_each_number_in_its_place() {

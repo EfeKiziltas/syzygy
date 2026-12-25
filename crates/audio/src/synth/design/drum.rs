@@ -1,6 +1,6 @@
 use super::{Factory, Knob};
 use crate::sound::SoundSet;
-use crate::synth::bank::{Glide, PLAIN, Recipe, burst, mode};
+use crate::synth::recipe::{Glide, PLAIN, Recipe, burst, mode};
 use crate::synth::strike::strike;
 
 /// How much higher than its lowest tone the other tones of a drum head are,

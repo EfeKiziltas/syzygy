@@ -24,9 +24,8 @@ disallowed-methods = [
     { path = "std::fs::write", reason = "the audio thread never touches a file" },
     { path = "std::io::stdout", reason = "the audio thread never logs" },
     { path = "std::io::stderr", reason = "the audio thread never logs" },
-    # They are not found from inside `syzygy-audio`, nor from `syzygy-engine`, which does
-    # not know it. That is allowed here, so nobody says when one of them is renamed.
-    { path = "syzygy_audio::builtin_sound", reason = "it takes a lock and makes a sound: have it made before, elsewhere", allow-invalid = true },
+    # It is not found from inside `syzygy-audio`, nor from `syzygy-engine`, which does
+    # not know it. That is allowed here, so nobody says when it is renamed.
     { path = "syzygy_audio::Design::sounds", reason = "it makes a sound: have it made before, elsewhere", allow-invalid = true },
 ]
 

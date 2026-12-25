@@ -5,6 +5,7 @@
 //! of the two it is.
 
 pub(crate) mod file;
+pub mod kit;
 pub mod shelf;
 pub mod sounds;
 
@@ -12,11 +13,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use syzygy_audio::{Design, Flaw, SoundSet, builtin_names, builtin_sound, last_builtin};
+use syzygy_audio::Design;
 use syzygy_engine::{Instrument, Part, PercussionKey};
 use thiserror::Error;
 
 use crate::files::is_direction_control;
+use kit::Kit;
 
 pub use sounds::{MadeSound, SoundList, SoundListError};
 
@@ -26,9 +28,9 @@ const UNNAMED: &str = "Unnamed";
 /// The instrument of a track.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TrackInstrument {
-    /// One of the kit, with its list of built-in sounds.
+    /// One of the kit, whose sounds come with the app.
     Kit(Instrument),
-    /// One that somebody made, with its list of named sounds. Shared, as every
+    /// One that somebody made, which has its sounds with it. Shared, as every
     /// undo step and every track that plays it has a copy.
     Made(Arc<MadeInstrument>),
 }
@@ -43,44 +45,22 @@ impl TrackInstrument {
         }
     }
 
-    /// The names of its own sounds, in the order a menu shows them.
+    /// Its own sounds, in the order a menu shows them.
     #[must_use]
-    pub fn sound_names(&self) -> Vec<&str> {
+    pub fn sounds(&self) -> &SoundList {
         match self {
-            Self::Kit(instrument) => builtin_names(*instrument).collect(),
-            Self::Made(made) => made
-                .sounds
-                .iter()
-                .map(|sound| sound.name.as_str())
-                .collect(),
+            Self::Kit(instrument) => Kit::shipped().sounds(*instrument),
+            Self::Made(made) => &made.sounds,
         }
     }
 
-    /// The place of the last of its own sounds, counted from 0.
-    pub(crate) fn last_sound(&self) -> usize {
-        match self {
-            Self::Kit(instrument) => last_builtin(*instrument),
-            Self::Made(made) => made.sounds.last(),
-        }
-    }
-
-    /// The synthesised sound at `variant`. A `variant` past the last one is the
-    /// last one. A sound with a file has one too, which stands in for the file.
-    #[must_use]
-    pub fn own_sound(&self, variant: usize) -> OwnSound {
-        match self {
-            Self::Kit(instrument) => OwnSound::Builtin(*instrument, variant.min(self.last_sound())),
-            Self::Made(made) => OwnSound::Made(made.sounds.get(variant).design),
-        }
-    }
-
-    /// What the sound at `variant` plays: its file if it has one.
+    /// What the sound at `variant` plays: its file if it has one. A `variant` past
+    /// the last one is the last one.
     #[must_use]
     pub fn voice(&self, variant: usize) -> Voice {
-        let file = self
-            .made()
-            .and_then(|made| made.sounds.get(variant).file.clone());
-        file.map_or_else(|| Voice::Own(self.own_sound(variant)), Voice::File)
+        let sound = self.sounds().get(variant);
+        let file = sound.file.clone();
+        file.map_or(Voice::Own(sound.design), Voice::File)
     }
 
     /// The instrument that somebody made, if it is one.
@@ -123,32 +103,10 @@ impl PartialEq<Instrument> for TrackInstrument {
 /// What a track sounds like.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Voice {
-    /// A synthesised sound of its instrument.
-    Own(OwnSound),
+    /// A synthesised sound of its instrument. Two that are equal sound the same.
+    Own(Design),
     /// A WAV file.
     File(PathBuf),
-}
-
-/// A sound that comes with an instrument and has to be synthesised. Two that
-/// are equal sound the same.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum OwnSound {
-    /// A sound of the kit, by its instrument and its place in the list.
-    Builtin(Instrument, usize),
-    /// A sound of a made instrument.
-    Made(Design),
-}
-
-impl OwnSound {
-    /// Makes it. This takes some milliseconds; [`builtin_sound`] remembers the
-    /// sounds of the kit, and nobody remembers the others.
-    #[must_use]
-    pub fn sounds(&self, sample_rate: u32) -> SoundSet {
-        match self {
-            Self::Builtin(instrument, variant) => builtin_sound(*instrument, *variant, sample_rate),
-            Self::Made(design) => design.sounds(sample_rate),
-        }
-    }
 }
 
 /// An instrument that somebody made.
@@ -165,16 +123,6 @@ pub struct MadeInstrument {
 }
 
 impl MadeInstrument {
-    /// What keeps it from coming with the app: the first of its sounds that has a
-    /// [`Flaw`], and which one. A sound file is not looked at.
-    #[must_use]
-    pub fn flaw(&self) -> Option<(&Name, Flaw)> {
-        self.sounds.iter().find_map(|sound| {
-            let flaw = Flaw::of(|rate| sound.design.sounds(rate))?;
-            Some((&sound.name, flaw))
-        })
-    }
-
     /// The same instrument with the paths of its sound files put through `map`,
     /// as when it is written to a file or read from one.
     ///
@@ -419,11 +367,7 @@ mod tests {
             assert_eq!(instrument, kit);
             assert_eq!(instrument.name(), kit.name());
             assert_eq!(Part::from(&instrument), Part::from(kit));
-            assert!(
-                builtin_names(kit).eq(instrument.sound_names()),
-                "{kit} has other sounds"
-            );
-            assert_eq!(instrument.last_sound(), last_builtin(kit));
+            assert_eq!(instrument.sounds(), Kit::shipped().sounds(kit));
             assert!(instrument.made().is_none());
         }
     }
@@ -433,9 +377,8 @@ mod tests {
         let made = Arc::new(shaker()?);
         let instrument = TrackInstrument::from(Arc::clone(&made));
         assert_eq!(instrument.name(), "Shaker");
-        assert_eq!(instrument.sound_names(), ["Dry"]);
-        assert_eq!(instrument.last_sound(), 0);
-        assert_eq!(instrument.voice(0), Voice::Own(instrument.own_sound(0)));
+        assert_eq!(instrument.sounds(), &made.sounds);
+        assert_eq!(instrument.voice(0), Voice::Own(made.sounds.get(0).design));
         assert_eq!(instrument.made(), Some(&made));
         assert_ne!(instrument, Instrument::Kick);
         let part = Part::from(&instrument);
@@ -444,17 +387,12 @@ mod tests {
     }
 
     #[test]
-    fn own_sounds_that_are_equal_sound_the_same() -> Result<(), Box<dyn std::error::Error>> {
+    fn what_a_track_sounds_like_is_not_its_name_or_its_colour()
+    -> Result<(), Box<dyn std::error::Error>> {
         let kick = TrackInstrument::from(Instrument::Kick);
-        assert_eq!(
-            kick.own_sound(usize::MAX),
-            kick.own_sound(kick.last_sound())
-        );
-        assert_eq!(
-            kick.own_sound(1).sounds(8_000),
-            builtin_sound(Instrument::Kick, 1, 8_000)
-        );
-        // The name and the colour are not heard, the design is.
+        let last = kick.sounds().last();
+        assert_eq!(kick.voice(usize::MAX), kick.voice(last));
+        assert_ne!(kick.voice(0), kick.voice(last));
         let made = shaker()?;
         let renamed = MadeInstrument {
             name: Name::new("Maraca")?,
@@ -463,14 +401,12 @@ mod tests {
         };
         let mut other = made.clone();
         other.sounds.get_mut(0).design = Design::Drum(Drum::TOM);
-        let sound =
-            |made: &MadeInstrument| TrackInstrument::from(Arc::new(made.clone())).own_sound(0);
-        assert_eq!(sound(&made), sound(&renamed));
-        assert_ne!(sound(&made), sound(&other));
-        assert_eq!(
-            sound(&other).sounds(8_000),
-            Design::Drum(Drum::TOM).sounds(8_000)
-        );
+        let voice = |made: &MadeInstrument| TrackInstrument::from(Arc::new(made.clone())).voice(0);
+        assert_eq!(voice(&made), voice(&renamed));
+        assert_eq!(voice(&other), Voice::Own(Design::Drum(Drum::TOM)));
+        // The file is heard, and not the knobs that stand in for it.
+        other.sounds.get_mut(0).file = Some("clap.wav".into());
+        assert_eq!(voice(&other), Voice::File("clap.wav".into()));
         Ok(())
     }
 
@@ -519,9 +455,10 @@ mod tests {
         let mut made = shaker()?;
         made.sounds.add_file("/clap.wav".into());
         let instrument = TrackInstrument::from(Arc::new(made));
-        assert_eq!(instrument.sound_names(), ["Dry", "clap"]);
+        assert_eq!(instrument.sounds().names(), ["Dry", "clap"]);
         assert_eq!(instrument.voice(1), Voice::File("/clap.wav".into()));
-        assert_eq!(instrument.own_sound(1), instrument.own_sound(0));
+        let sounds = instrument.sounds();
+        assert_eq!(sounds.get(1).design, sounds.get(0).design);
         Ok(())
     }
 

@@ -242,6 +242,12 @@ mod tests {
         for start in Start::ALL.map(Start::design) {
             assert_unbroken(start);
             assert_eq!(Flaw::of(|rate| start.sounds(rate)), None, "{start:?}");
+            // At a low rate there is no room for the high tones, and nothing else is wrong.
+            let flaw = Flaw::at(&start.sounds(8_000), 8_000);
+            assert!(
+                matches!(flaw, None | Some(Flaw::Dull)),
+                "{start:?}: {flaw:?}"
+            );
         }
     }
 

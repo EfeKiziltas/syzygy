@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use syzygy_audio::{Sound, SoundSet, decode_wav};
+use syzygy_audio::{Design, Sound, SoundSet, decode_wav};
 
 use crate::files::{ReadError, display_name, read_limited};
-use crate::instrument::{MadeSound, OwnSound, Voice};
+use crate::instrument::{MadeSound, SoundList, Voice};
 use crate::model::{SoundChoice, TrackRow};
 
 /// The biggest WAV file that is read, in bytes (50 MB).
@@ -147,8 +147,7 @@ struct Loaded {
 }
 
 /// Hands out the sounds of tracks, remembering the files it has already read and
-/// the sounds of instruments that somebody made. Those of the kit are remembered
-/// by [`builtin_sound`](syzygy_audio::builtin_sound).
+/// the sounds it has already made.
 ///
 /// A repeated request returns the very same buffers. That matters beyond speed:
 /// the audio thread lets a ringing sound finish only if its track still has
@@ -160,10 +159,10 @@ pub struct SoundLibrary {
     /// What is known of a file that could not be loaded, and why it could
     /// not, so it is not read again while it stays the same.
     failures: HashMap<FileKey, (Seen, String)>,
-    /// The sounds of made instruments, each at the sample rate it was made for.
-    /// There are at most as many as tracks for each of the few sample rates in
-    /// use, so a list is quick enough.
-    made: Vec<(OwnSound, u32, SoundSet)>,
+    /// The synthesised sounds, each at the sample rate it was made for. There are
+    /// at most as many as the instruments of the pattern have, for each of the few
+    /// sample rates in use, so a list is quick enough.
+    made: Vec<(Design, u32, SoundSet)>,
     /// How many times a file was read from the disk.
     reads: usize,
 }
@@ -206,20 +205,17 @@ impl SoundLibrary {
         failure.map(|(_, failure)| failure.as_str())
     }
 
-    /// A sound that comes with an instrument, made now or before.
-    pub(crate) fn own(&mut self, sound: OwnSound, sample_rate: u32) -> SoundSet {
-        if let OwnSound::Builtin(..) = sound {
-            return sound.sounds(sample_rate);
-        }
+    /// The sound that `design` describes, made now or before.
+    pub(crate) fn own(&mut self, design: Design, sample_rate: u32) -> SoundSet {
         let known = self
             .made
             .iter()
-            .find(|(known, rate, _)| *known == sound && *rate == sample_rate);
+            .find(|(known, rate, _)| *known == design && *rate == sample_rate);
         if let Some((_, _, sounds)) = known {
             return sounds.clone();
         }
-        let sounds = sound.sounds(sample_rate);
-        self.made.push((sound, sample_rate, sounds.clone()));
+        let sounds = design.sounds(sample_rate);
+        self.made.push((design, sample_rate, sounds.clone()));
         sounds
     }
 
@@ -332,8 +328,8 @@ impl SoundLibrary {
     /// Every sound of an instrument in the pattern counts as used, so that going
     /// from one to another gives back the very same buffers.
     pub fn retain_used(&mut self, rows: &[TrackRow]) {
-        let made = rows.iter().filter_map(|row| row.instrument.made());
-        let sounds: Vec<&MadeSound> = made.flat_map(|made| made.sounds.iter()).collect();
+        let instruments = rows.iter().map(|row| row.instrument.sounds());
+        let sounds: Vec<&MadeSound> = instruments.flat_map(SoundList::iter).collect();
         let of_tracks = rows.iter().filter_map(|row| match &row.sound {
             SoundChoice::Custom(path) => Some(path.as_path()),
             SoundChoice::Builtin(_) => None,
@@ -345,11 +341,8 @@ impl SoundLibrary {
         self.failures
             .retain(|(failed, _), _| files.contains(&failed.as_path()));
         // Those of sounds with a file too: they stand in while it is not there.
-        self.made.retain(|(known, _, _)| {
-            sounds
-                .iter()
-                .any(|sound| OwnSound::Made(sound.design) == *known)
-        });
+        self.made
+            .retain(|(known, _, _)| sounds.iter().any(|sound| sound.design == *known));
     }
 
     /// How many decoded files are cached (one per file and sample rate).
@@ -426,9 +419,8 @@ mod tests {
     use hound::{SampleFormat, WavSpec, WavWriter};
 
     use super::*;
-    use crate::model::SoundChoice;
+    use crate::instrument::kit::Kit;
     use crate::model::StepChoice;
-    use syzygy_audio::builtin_sound;
     use syzygy_engine::Instrument;
 
     type TestResult = Result<(), Box<dyn Error>>;
@@ -464,10 +456,20 @@ mod tests {
     }
 
     #[test]
-    fn a_builtin_sound_comes_from_the_bank() -> TestResult {
+    fn a_sound_of_the_kit_is_made_once_and_forgotten_when_no_track_has_it() -> TestResult {
+        let mut library = SoundLibrary::new();
         let row = row_with(SoundChoice::Builtin(1))?;
-        let sound = SoundLibrary::new().sound_for(&row.voice(), 48_000)?;
-        assert!(sound.is_same(&builtin_sound(Instrument::Snare, 1, 48_000)));
+        let sound = library.sound_for(&row.voice(), 48_000)?;
+        let fat = Kit::shipped().sounds(Instrument::Snare).get(1).design;
+        assert_eq!(sound, fat.sounds(48_000));
+        // One sound does not stand for another.
+        let other = row_with(SoundChoice::Builtin(0))?;
+        assert_ne!(sound, library.sound_for(&other.voice(), 48_000)?);
+        // A track that plays another one of its sounds may go back to this one.
+        library.retain_used(&[row_with(SoundChoice::Builtin(0))?]);
+        assert!(sound.is_same(&library.sound_for(&row.voice(), 48_000)?));
+        library.retain_used(&[]);
+        assert!(!sound.is_same(&library.sound_for(&row.voice(), 48_000)?));
         Ok(())
     }
 

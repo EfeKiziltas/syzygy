@@ -2,10 +2,12 @@
 
 use std::path::PathBuf;
 
-use syzygy_audio::{Arrangement, ArrangementError, Sound, SoundSet, StripSettings, TrackId};
+use syzygy_audio::{
+    Arrangement, ArrangementError, Design, Sound, SoundSet, StripSettings, TrackId,
+};
 use syzygy_engine::{Pattern, Tempo};
 
-use crate::instrument::{OwnSound, Voice};
+use crate::instrument::Voice;
 use crate::model::{Model, StripChoice};
 use crate::sound_library::SoundLibrary;
 
@@ -74,7 +76,7 @@ pub struct Tracks {
     pub layout: Layout,
     /// What each track sounds like, with what stands in while that is a file
     /// that cannot be loaded.
-    pub voices: Vec<(Voice, OwnSound)>,
+    pub voices: Vec<(Voice, Design)>,
 }
 
 /// What a pattern asks of the audio at one moment: all of it that reaches the sound.

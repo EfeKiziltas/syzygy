@@ -1,6 +1,6 @@
 use super::{Factory, Knob};
 use crate::sound::SoundSet;
-use crate::synth::bank::{PLAIN, Recipe, Shimmer, burst};
+use crate::synth::recipe::{PLAIN, Recipe, Shimmer, burst};
 use crate::synth::strike::strike;
 
 /// A cymbal, described by what one hears.

@@ -98,7 +98,8 @@ fn what_is_picked_for_a_stopped_track_is_heard_once() {
     assert_eq!(rig.heard(), [1]);
     rig.click("Track 3 instrument");
     rig.click("Make my own Snare…");
-    assert_eq!(rig.heard(), [2]);
+    // It starts out with the sound that the track plays already.
+    assert_eq!(rig.heard(), Vec::<usize>::new());
     rig.click("New instrument");
     rig.click("Tom");
     assert_eq!(rig.heard(), [4]);

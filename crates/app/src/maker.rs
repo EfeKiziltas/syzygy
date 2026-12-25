@@ -38,6 +38,16 @@ const KEY_REST: f64 = 0.3;
 /// How tall the list of a new instrument gets before it scrolls: all of it shows.
 const NEW_LIST_HEIGHT: f32 = 420.0;
 
+/// What of an instrument the panel can change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Parts {
+    /// Everything.
+    All,
+    /// Its sounds alone. The name, the colour and the MIDI note of an instrument of
+    /// the kit are in the code.
+    Sounds,
+}
+
 /// What the panel says after one frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PanelOutput {
@@ -187,6 +197,7 @@ pub fn instrument_maker(
     id: Id,
     scope: &str,
     made: &MadeInstrument,
+    parts: Parts,
     chosen: Option<usize>,
     taken: &dyn Fn(&str) -> bool,
 ) -> PanelOutput {
@@ -197,16 +208,18 @@ pub fn instrument_maker(
         what: "instrument of this pattern",
         taken,
     };
-    ui.horizontal_wrapped(|ui| {
-        let field = NameField {
-            id: id.with("name"),
-            label: "Name",
-            accessible: format!("{scope} instrument name"),
-        };
-        name_field(ui, field, &mut draft.name, &mut draft.made.name, &others);
-        tint_picker(ui, scope, &mut draft.made.tint);
-    });
-    name_problem(ui, &draft.name, &draft.made.name, &others);
+    if parts == Parts::All {
+        ui.horizontal_wrapped(|ui| {
+            let field = NameField {
+                id: id.with("name"),
+                label: "Name",
+                accessible: format!("{scope} instrument name"),
+            };
+            name_field(ui, field, &mut draft.name, &mut draft.made.name, &others);
+            tint_picker(ui, scope, &mut draft.made.tint);
+        });
+        name_problem(ui, &draft.name, &draft.made.name, &others);
+    }
     let chosen = chosen.map(|place| place.min(draft.made.sounds.last()));
     let mut sound = ui
         .horizontal_wrapped(|ui| sound_list(ui, id, scope, &draft.made.sounds, chosen))
@@ -228,7 +241,9 @@ pub fn instrument_maker(
         ui.label(RichText::new(note).weak());
     }
     // Last, as only other music programs go by it.
-    ui.horizontal_wrapped(|ui| key_picker(ui, id, scope, &mut draft.made.key));
+    if parts == Parts::All {
+        ui.horizontal_wrapped(|ui| key_picker(ui, id, scope, &mut draft.made.key));
+    }
     let busy = keys_are_busy(ui, turned, &mut draft.keyed);
     // What else was asked for does not wait for the keys to rest.
     let held = sound.is_none() && (dragged || busy);
@@ -637,6 +652,7 @@ mod tests {
     /// A window with only the panel in it, which does what the panel says.
     struct Bench {
         made: MadeInstrument,
+        parts: Parts,
         /// The chosen sound; `None` for a track with a file of its own.
         chosen: Option<usize>,
         /// How many times the instrument changed.
@@ -663,7 +679,8 @@ mod tests {
             |ui, bench: &mut Bench| {
                 let id = Id::NULL.with("maker");
                 let taken = |name: &str| name == "Maraca";
-                let output = instrument_maker(ui, id, "Lab", &bench.made, bench.chosen, &taken);
+                let (made, chosen) = (&bench.made, bench.chosen);
+                let output = instrument_maker(ui, id, "Lab", made, bench.parts, chosen, &taken);
                 if let Some(made) = output.made {
                     bench.made = made;
                     bench.changes += 1;
@@ -677,6 +694,7 @@ mod tests {
             },
             Bench {
                 made,
+                parts: Parts::All,
                 chosen: Some(0),
                 changes: 0,
                 asked: Vec::new(),
@@ -699,6 +717,27 @@ mod tests {
             assert_eq!(harness.state().changes, 0);
             assert_eq!(harness.state().made, made);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn of_an_instrument_of_the_kit_only_the_sounds_can_be_changed() -> TestResult {
+        let mut harness = bench(shaker()?);
+        let labels = [
+            "Lab instrument name",
+            "Lab colour brown",
+            "Lab MIDI export note",
+            "Lab sound name",
+            "Lab add a sound",
+            "Lab stick",
+        ];
+        let shown = |harness: &Harness<'static, Bench>| {
+            labels.map(|label| harness.query_all_by_label(label).next().is_some())
+        };
+        assert_eq!(shown(&harness), [true; 6]);
+        harness.state_mut().parts = Parts::Sounds;
+        harness.run();
+        assert_eq!(shown(&harness), [false, false, false, true, true, true]);
         Ok(())
     }
 

@@ -237,7 +237,7 @@ impl Shelf {
     /// stays as it was then.
     pub fn keep(&mut self, made: Arc<MadeInstrument>) -> Result<(), ShelfError> {
         if self.list == List::App
-            && let Some((sound, flaw)) = made.flaw()
+            && let Some((sound, flaw)) = made.sounds.flaw()
         {
             return Err(ShelfError::Flawed(sound.clone(), flaw));
         }
@@ -320,7 +320,7 @@ mod tests {
         let names: HashSet<_> = all.iter().map(|made| made.name.as_str()).collect();
         assert_eq!(names.len(), all.len());
         for made in &all {
-            assert_eq!(made.flaw(), None, "{}", made.name);
+            assert_eq!(made.sounds.flaw(), None, "{}", made.name);
         }
         for sound in all.iter().flat_map(|made| made.sounds.iter()) {
             // A file of this machine would be nowhere on the next.

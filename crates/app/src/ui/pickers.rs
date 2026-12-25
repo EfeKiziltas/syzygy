@@ -151,7 +151,7 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
         .width(100.0);
     let picked = drop_down(ui, list, &control_name(index, "sound"), |ui| {
         let mut picked = None;
-        for (variant, name) in row.instrument.sound_names().into_iter().enumerate() {
+        for (variant, name) in row.instrument.sounds().names().into_iter().enumerate() {
             let selected = row.sound == SoundChoice::Builtin(variant);
             if ui.selectable_label(selected, name).clicked() {
                 picked = Some(SoundPick::Choose(SoundChoice::Builtin(variant)));

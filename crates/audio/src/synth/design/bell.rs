@@ -1,6 +1,6 @@
 use super::{Factory, Knob};
 use crate::sound::SoundSet;
-use crate::synth::bank::{PLAIN, Recipe, burst, mode};
+use crate::synth::recipe::{PLAIN, Recipe, burst, mode};
 use crate::synth::strike::strike;
 
 /// How much higher than the lowest tone the others are: for the round cup of

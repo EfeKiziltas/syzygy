@@ -3,11 +3,12 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use syzygy_audio::Design;
 use syzygy_engine::{Cell, Step, StepDuration, Tempo, Track};
 
 use super::{StripChoice, TUPLET_RANGE};
 use crate::files::display_name;
-use crate::instrument::{OwnSound, TrackInstrument, Voice};
+use crate::instrument::{TrackInstrument, Voice};
 
 /// Names a track row for as long as the app runs.
 ///
@@ -107,7 +108,7 @@ impl StepChoice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SoundChoice {
     /// One of the instrument's own sounds, by its place in
-    /// [`sound_names`](TrackInstrument::sound_names), counted from 0.
+    /// [`sounds`](TrackInstrument::sounds), counted from 0.
     Builtin(usize),
     /// A WAV file the user picked.
     Custom(PathBuf),
@@ -125,11 +126,7 @@ impl SoundChoice {
     #[must_use]
     pub fn label(&self, instrument: &TrackInstrument) -> String {
         match self {
-            Self::Builtin(variant) => {
-                let names = instrument.sound_names();
-                let name = names.get(*variant).or(names.last());
-                name.copied().unwrap_or_default().to_owned()
-            }
+            Self::Builtin(variant) => instrument.sounds().get(*variant).name.to_string(),
             Self::Custom(path) => display_name(path),
         }
     }
@@ -138,7 +135,7 @@ impl SoundChoice {
     /// becomes its last one.
     pub(super) fn within(self, instrument: &TrackInstrument) -> Self {
         match self {
-            Self::Builtin(variant) => Self::Builtin(variant.min(instrument.last_sound())),
+            Self::Builtin(variant) => Self::Builtin(variant.min(instrument.sounds().last())),
             custom @ Self::Custom(_) => custom,
         }
     }
@@ -250,8 +247,8 @@ impl TrackRow {
     /// The synthesised sound that is heard while a file of this row cannot be
     /// loaded: that of the chosen sound, or of the first for a file of the track.
     #[must_use]
-    pub fn stand_in(&self) -> OwnSound {
-        self.instrument.own_sound(self.own_place())
+    pub fn stand_in(&self) -> Design {
+        self.instrument.sounds().get(self.own_place()).design
     }
 
     /// The place of the instrument's sound that the row goes by: the chosen one,

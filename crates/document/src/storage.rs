@@ -265,7 +265,7 @@ fn sound_choice(
     instrument: &TrackInstrument,
     dir: &Path,
 ) -> Result<SoundChoice, String> {
-    let last = instrument.last_sound();
+    let last = instrument.sounds().last();
     match sound {
         SoundDto::Builtin(variant) if *variant <= last => Ok(SoundChoice::Builtin(*variant)),
         SoundDto::Builtin(variant) => Err(format!(
@@ -639,6 +639,7 @@ pub fn holds_something_else(path: &Path, expected: &Model) -> std::io::Result<bo
 mod tests {
     use super::*;
     use crate::fixtures::four_tracks;
+    use crate::instrument::kit::Kit;
     use crate::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint};
     use std::error::Error;
     use std::io::ErrorKind;
@@ -887,10 +888,11 @@ mod tests {
             (Instrument::HiHat, ["Closed", "Half-open", "Open"]),
             (Instrument::Ride, ["Bright", "Dark", "Wash"]),
             (Instrument::RideBell, ["Clear", "Low", "Ping"]),
+            (Instrument::Cowbell, ["Medium", "Low", "High"]),
         ];
         for (instrument, names) in released {
-            let first = syzygy_audio::builtin_names(instrument).take(names.len());
-            assert!(first.eq(names), "{instrument}");
+            let sounds = Kit::shipped().sounds(instrument).names();
+            assert!(sounds.starts_with(&names), "{instrument}");
         }
     }
 
@@ -936,7 +938,7 @@ mod tests {
     #[test]
     fn a_builtin_sound_number_out_of_range_names_the_track() -> Result<(), Box<dyn Error>> {
         // `with_sound` makes a kick.
-        let last = syzygy_audio::last_builtin(Instrument::Kick);
+        let last = Kit::shipped().sounds(Instrument::Kick).last();
         let file =
             |sound: usize| file_with(100, &with_sound(&format!(r#"{{ "builtin": {sound} }}"#)));
         from_json(&file(last), Path::new(""))?;
@@ -1029,7 +1031,7 @@ mod tests {
             name: Name::new("Tom")?,
             tint: Tint::Sand,
             key: Instrument::Kick.key(),
-            sounds: MadeSound::like(Instrument::Kick, 0).into(),
+            sounds: Kit::shipped().sounds(Instrument::Kick).clone(),
         };
         for new in [
             TrackInstrument::from(Instrument::Cowbell),
@@ -1318,7 +1320,7 @@ mod tests {
             prop_assert!(StripChoice::VOLUME_RANGE.contains(&row.strip.volume));
             prop_assert!(row.cell.len().get() <= MAX_CELL_LEN);
             if let SoundChoice::Builtin(variant) = row.sound {
-                prop_assert!(variant <= row.instrument.last_sound());
+                prop_assert!(variant <= row.instrument.sounds().last());
             }
         }
         Ok(())

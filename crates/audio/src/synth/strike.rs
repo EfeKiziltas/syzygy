@@ -8,7 +8,7 @@
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use super::bank::{Burst, Recipe, Shimmer};
+use super::recipe::{Burst, Recipe, Shimmer};
 use super::{Noise, PEAK};
 use crate::sound::{Sound, SoundSet};
 
@@ -346,10 +346,10 @@ mod tests {
             high_seconds: f64::NAN,
             rise_seconds: 0.0,
         }];
-        let modes = [super::super::bank::mode(480.0, 1.0, 0.1)];
+        let modes = [super::super::recipe::mode(480.0, 1.0, 0.1)];
         let plain = Recipe {
             modes: &modes,
-            ..super::super::bank::PLAIN
+            ..super::super::recipe::PLAIN
         };
         let with_it = Recipe {
             shimmer: &silent,
@@ -391,6 +391,19 @@ mod tests {
         // 4.8 turns at rest, and about three more on the way down.
         assert!(turns(first).abs_diff(8) <= 1, "{}", turns(first));
         assert!(turns(last) <= 5, "{}", turns(last));
+    }
+
+    #[test]
+    fn a_tone_that_has_died_away_is_given_up() {
+        let glide = Motion {
+            glide: 1.0,
+            ..STILL
+        };
+        // 60 dB down after a hundredth of a second, and inaudible soon after that.
+        let sound = tone(0.01, glide);
+        let (heard, over) = sound.split_at(1_000);
+        assert!(heard.iter().skip(1).take(600).all(|sample| *sample != 0.0));
+        assert!(over.iter().all(|sample| sample.to_bits() == 0));
     }
 
     #[test]

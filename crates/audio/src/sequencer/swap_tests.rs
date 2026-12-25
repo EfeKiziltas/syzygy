@@ -3,7 +3,7 @@
 use proptest::prelude::*;
 use std::sync::Arc;
 
-use syzygy_engine::{Instrument, Step, StepDuration, Tempo};
+use syzygy_engine::{Step, StepDuration, Tempo};
 
 use super::test_support::{
     TestResult, assert_all_close, playing, render, render_in_buffers, sample_at, sound, track,
@@ -14,7 +14,7 @@ use crate::arrangement::{Arrangement, TrackId};
 use crate::eq::{EqSettings, Equalizer};
 use crate::sound::{Sound, SoundSet};
 use crate::strip::{ChannelStrip, StripSettings};
-use crate::synth::builtin_sound;
+use crate::synth::{Design, Drum};
 
 const RATE: u32 = 48_000;
 /// How long a cut sound fades out: 3 ms at 48 kHz.
@@ -81,7 +81,10 @@ fn volume(gain: f32) -> StripSettings {
 
 #[test]
 fn a_replaced_or_removed_kick_does_not_click() -> TestResult {
-    let kick = |variant| builtin_sound(Instrument::Kick, variant, RATE);
+    let kick = |place| {
+        let kicks = [Drum::KICK, Drum::TOM];
+        Design::Drum(*kicks.get(place).unwrap_or(&Drum::KICK)).sounds(RATE)
+    };
     let whole = render(&mut playing(kick(0), "X.")?, 6_000);
     // The loudest moment once the attack is over: the worst place to cut.
     let after_attack = whole.iter().enumerate().skip(2_000);
