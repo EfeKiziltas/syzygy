@@ -20,6 +20,7 @@ use super::ui_tests::{repaint_delay, row, tall, texts, window};
 use super::{Alignment, DrumApp, Layout, MenuAction};
 use crate::fake::{self, Call, Queue, SharedHost, SharedOutput};
 use crate::fixtures::{four_tracks, twins};
+use crate::storage;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -528,6 +529,47 @@ fn a_move_while_playing_does_not_lose_the_alignment() -> TestResult {
         .set_value_accesskit(100.0);
     harness.run();
     assert_eq!(harness.state().alignment, Alignment::LostUntilPlay);
+    Ok(())
+}
+
+#[test]
+fn another_pattern_does_not_take_over_what_was_said_of_the_tempo() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("own tempo.json");
+    let mut model = four_tracks();
+    model.set_own_bpm(0, Some(Tempo::new(80)?));
+    storage::save(&path, &model)?;
+    let (app, output, host) = with_sound_for(model);
+    host.borrow_mut().answers = [path.clone(), path].into();
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    let says_so = |harness: &Harness<'static, DrumApp>| {
+        let text = harness.query_by_label_contains("after the next Play");
+        text.is_some()
+    };
+    start_playing(&output);
+    harness.run();
+    harness
+        .get_by_label("Track 1 own tempo BPM")
+        .set_value_accesskit(100.0);
+    harness.run();
+    assert!(says_so(&harness));
+    // Stop alone does not line the tracks up; the next Play does.
+    output.borrow_mut().playing = false;
+    harness.run();
+    assert!(says_so(&harness));
+    for button in ["Open…", "Discard changes"] {
+        harness.get_by_label(button).click();
+        harness.run();
+    }
+    assert_eq!(row(&harness, 0)?.own_bpm, Some(Tempo::new(80)?));
+    assert!(!says_so(&harness));
+    // A pattern that takes over while another one plays does not start at beat 0.
+    start_playing(&output);
+    harness.run();
+    harness.get_by_label("Open…").click();
+    harness.run();
+    assert!(host.borrow().answers.is_empty());
+    assert!(says_so(&harness));
     Ok(())
 }
 

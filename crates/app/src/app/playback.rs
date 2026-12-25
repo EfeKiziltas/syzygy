@@ -206,6 +206,9 @@ impl DrumApp {
         self.save_point = save_point;
         self.history.reset(&model);
         self.model = model;
+        // What happened to the tempo of the pattern before says nothing about this
+        // one. If it is playing, `note_changes` looks at that when the frame ends.
+        self.alignment = Alignment::FromStart;
         // A sound file of this pattern replaced since it was read is read again.
         self.library.retain_used(&self.model.rows);
         self.library.reread_changed(Lost::Drop);
