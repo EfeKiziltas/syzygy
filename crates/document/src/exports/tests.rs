@@ -8,6 +8,7 @@ use syzygy_engine::Instrument;
 use super::*;
 use crate::fixtures::{four_tracks, row_mut, sixteenths};
 use crate::model::{SoundChoice, StepChoice};
+use crate::sound_library::Lost;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -103,6 +104,32 @@ fn a_wav_file_is_not_made_with_another_sound_than_the_one_chosen() -> TestResult
     // Nobody misses it while the track is not heard.
     row_mut(&mut model, 0)?.muted = true;
     assert!(WavFile::of(&model, &mut library)?.ring_out() > Duration::ZERO);
+    Ok(())
+}
+
+/// A sound that was read before goes on playing, but a file must not get it.
+#[test]
+fn a_sound_file_that_is_gone_stops_a_wav_file_even_if_its_sound_is_known() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let hit = folder.path().join("hit.wav");
+    let mut model = four_tracks();
+    WavFile::of(&model, &mut SoundLibrary::new())?.write(std::fs::File::create(&hit)?)?;
+    model.set_sound(0, SoundChoice::Custom(hit.clone()));
+    let mut library = SoundLibrary::new();
+    WavFile::of(&model, &mut library)?;
+
+    std::fs::remove_file(&hit)?;
+    library.reread_changed(Lost::Keep);
+    let refusal = WavFile::of(&model, &mut library).err().ok_or("a file")?;
+    assert!(matches!(refusal, Refusal::Sound(problem) if problem.file == Some(hit)));
+    let (playing, problems) = arrange(
+        &Snapshot::of(&model),
+        &mut library,
+        EXPORT_SAMPLE_RATE,
+        Which::EveryTrack,
+    );
+    assert_eq!(problems, []);
+    assert!(playing.sound(0).ok_or("no sound")?.frames() > 0);
     Ok(())
 }
 
