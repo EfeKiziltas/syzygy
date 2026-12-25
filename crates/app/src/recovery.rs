@@ -10,6 +10,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use syzygy::files::can_write_beside;
 use syzygy::model::Model;
 
 use crate::storage::{self, StorageError};
@@ -22,6 +23,9 @@ const LOCK_NAME: &str = "recovery.lock";
 
 /// How long after a change the copy is written.
 pub const COPY_DELAY: Duration = Duration::from_secs(5);
+
+/// How long after a copy that could not be written the next try is.
+pub const RETRY_DELAY: Duration = Duration::from_mins(1);
 
 /// How many copies that cannot be read are kept. With more than that something
 /// else is wrong, and the next one stays where it is.
@@ -73,15 +77,15 @@ pub enum Found {
 pub struct RecoveryCopy {
     /// Where it is kept; `None` when this run keeps no copy.
     path: Option<PathBuf>,
-    /// The files of this and of any other running Syzygy that are not to be saved over.
+    /// The files that are not to be saved over, by this or another running Syzygy.
     own: Vec<PathBuf>,
     /// Locked for as long as this lives. The system lets go of the lock when the
     /// app ends in any way.
     _lock: Option<File>,
     /// What the copy on disk holds.
     holds: Option<Model>,
-    /// What could not be written, which is not tried again.
-    failed: Option<Model>,
+    /// The last try to write it did not work.
+    failing: bool,
     /// When the copy is written next, if it is behind.
     due: Option<Instant>,
 }
@@ -90,33 +94,30 @@ impl RecoveryCopy {
     /// Takes note of what the copy has to hold now: `None` when no copy is
     /// needed, which removes it at once. Anything else is written
     /// [`COPY_DELAY`] after the copy first fell behind, however many changes
-    /// follow.
+    /// follow, and tried again every [`RETRY_DELAY`] while that does not work.
     pub fn keep(&mut self, wanted: Option<&Model>, now: Instant) {
         if self.path.is_none() {
             return;
         }
-        self.failed.take_if(|failed| wanted != Some(&*failed));
-        match wanted {
-            Some(model) if self.holds.as_ref() != Some(model) && self.failed.is_none() => {
-                if now >= *self.due.get_or_insert(now + COPY_DELAY) {
-                    self.write_now(wanted);
-                }
-            }
-            Some(_) => self.due = None,
-            None => self.write_now(None),
+        let behind = wanted.is_some() && wanted != self.holds.as_ref();
+        if behind && now < *self.due.get_or_insert(now + COPY_DELAY) {
+            return;
         }
+        self.write_now(wanted);
+        self.due = self.failing.then(|| now + RETRY_DELAY);
     }
 
     /// Makes the copy hold `wanted` without waiting, or removes it for `None`.
     pub fn write_now(&mut self, wanted: Option<&Model>) {
         self.due = None;
+        self.failing = false;
         let Some(path) = &self.path else {
             return;
         };
         match wanted {
             Some(model) if self.holds.as_ref() != Some(model) => match write(path, model) {
                 Ok(()) => self.holds = Some(model.clone()),
-                Err(_) => self.failed = Some(model.clone()),
+                Err(_) => self.failing = true,
             },
             Some(_) => {}
             None => {
@@ -132,9 +133,26 @@ impl RecoveryCopy {
         self.due.map(|due| due.saturating_duration_since(now))
     }
 
-    /// Whether `path` is a file that the app keeps for the copy.
+    /// Whether the copy is not on disk because it could not be written.
+    pub fn is_failing(&self) -> bool {
+        self.failing
+    }
+
+    /// Whether this run keeps a copy and it could be written as things are now.
+    pub fn can_be_written(&self) -> bool {
+        self.path.as_deref().is_some_and(can_write_beside)
+    }
+
+    /// Whether `path` is a file that the app keeps for the copy, also when it is
+    /// spelt with other capitals: on most Macs that is the same file.
     pub fn owns(&self, path: &Path) -> bool {
-        self.own.iter().any(|own| own == path)
+        self.own.iter().any(|own| {
+            own.parent() == path.parent()
+                && own
+                    .file_name()
+                    .zip(path.file_name())
+                    .is_some_and(|(own, name)| own.eq_ignore_ascii_case(name))
+        })
     }
 }
 
@@ -147,6 +165,8 @@ pub struct Startup {
     pub offer: Option<Model>,
     /// Why the ordinary recovery location was unavailable.
     pub warning: Option<String>,
+    /// Another Syzygy is open, which keeps the files for the next launch.
+    pub is_second: bool,
 }
 
 /// Another Syzygy holds the lock.
@@ -174,11 +194,12 @@ pub fn prepare(primary: Option<PathBuf>) -> Startup {
             copy: RecoveryCopy::default(),
             offer: None,
             warning: None,
+            is_second: false,
         };
     };
     let lock = primary.with_file_name(LOCK_NAME);
+    let own = vec![fallback_path(&primary), primary.clone(), lock.clone()];
     let Ok(held) = claim(&lock) else {
-        let own = vec![fallback_path(&primary), primary, lock];
         return Startup {
             copy: RecoveryCopy {
                 own,
@@ -186,8 +207,10 @@ pub fn prepare(primary: Option<PathBuf>) -> Startup {
             },
             offer: None,
             warning: Some(
-                "Another Syzygy is open, so this one keeps no copy of unsaved changes".to_owned(),
+                "Another Syzygy was open when this one started, so this one keeps no copy of unsaved changes"
+                    .to_owned(),
             ),
+            is_second: true,
         };
     };
     let (path, found, warning) = find(primary);
@@ -197,7 +220,7 @@ pub fn prepare(primary: Option<PathBuf>) -> Startup {
     };
     Startup {
         copy: RecoveryCopy {
-            own: path.iter().cloned().chain([lock]).collect(),
+            own,
             path,
             _lock: held,
             holds: offer.clone(),
@@ -205,6 +228,7 @@ pub fn prepare(primary: Option<PathBuf>) -> Startup {
         },
         offer,
         warning,
+        is_second: false,
     }
 }
 
@@ -471,25 +495,40 @@ mod tests {
     }
 
     #[test]
-    fn a_write_that_fails_is_tried_again_after_the_next_change() -> Result<(), Box<dyn Error>> {
+    fn a_write_that_fails_is_tried_again_until_it_works() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join(FILE_NAME);
         let mut copy = first_run(directory.path());
         // A folder is in the way of the file.
         std::fs::create_dir(&path)?;
         let start = Instant::now();
-        let due = start + COPY_DELAY;
         copy.keep(Some(&at_tempo(61)), start);
+        assert!(!copy.is_failing());
+        let due = start + COPY_DELAY;
         copy.keep(Some(&at_tempo(61)), due);
-        std::fs::remove_dir(&path)?;
-        copy.keep(Some(&at_tempo(61)), due + COPY_DELAY);
-        assert_eq!(copy.wait(due), None);
-        assert!(!path.exists());
+        assert!(copy.is_failing());
+        assert_eq!(copy.wait(due), Some(RETRY_DELAY));
 
+        // Another change does not bring the next try closer.
         copy.keep(Some(&at_tempo(62)), due);
-        assert_eq!(copy.wait(due), Some(COPY_DELAY));
-        copy.keep(Some(&at_tempo(62)), due + COPY_DELAY);
+        assert_eq!(copy.wait(due), Some(RETRY_DELAY));
+        std::fs::remove_dir(&path)?;
+        copy.keep(Some(&at_tempo(62)), due + RETRY_DELAY);
+        assert!(!copy.is_failing());
+        assert_eq!(copy.wait(due), None);
         assert_eq!(read(&path), Found::Pattern(at_tempo(62)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_that_is_not_needed_any_more_is_not_failing() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut copy = first_run(directory.path());
+        std::fs::create_dir(directory.path().join(FILE_NAME))?;
+        copy.write_now(Some(&at_tempo(61)));
+        assert!(copy.is_failing());
+        copy.keep(None, Instant::now());
+        assert!(!copy.is_failing());
         Ok(())
     }
 
@@ -510,7 +549,9 @@ mod tests {
         assert_eq!(second.offer, None);
         assert_eq!(
             second.warning.as_deref(),
-            Some("Another Syzygy is open, so this one keeps no copy of unsaved changes")
+            Some(
+                "Another Syzygy was open when this one started, so this one keeps no copy of unsaved changes"
+            )
         );
         assert!(second.copy.owns(&path) && second.copy.owns(&lock));
         second.copy.write_now(Some(&at_tempo(62)));
@@ -519,6 +560,9 @@ mod tests {
 
         // The lock is free once the first is gone, and its file stays.
         assert!(first.owns(&path) && first.owns(&lock));
+        assert!(first.owns(&directory.path().join("Recovery-Session.json")));
+        assert!(!first.owns(&directory.path().join("groove.json")));
+        assert!(!first.owns(Path::new(FILE_NAME)));
         drop(first);
         assert!(lock.exists());
         let third = prepare(Some(path));

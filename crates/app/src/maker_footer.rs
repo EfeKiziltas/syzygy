@@ -2,21 +2,18 @@
 //! list for later.
 //!
 //! The window shows it for the user's own list and the sound lab for the list
-//! that comes with the app. Both ask before one instrument takes the place of
-//! another, since there is no Undo for a list.
+//! that comes with the app. There is no Undo for a list, so the buttons say when
+//! one instrument takes the place of another.
 
 use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
 
-use crate::instrument::shelf::{Shelf, ShelfError};
+use crate::instrument::shelf::{List, Shelf, ShelfError};
 use crate::instrument::{MadeInstrument, Name};
 
-/// What a list is called where the user reads about it.
-#[derive(Debug, Clone, Copy)]
-pub struct List {
-    /// The name within a sentence.
-    name: &'static str,
+/// What the footer says about a list, besides its name.
+struct Words {
     /// Where an instrument is that is not on the list.
     elsewhere: &'static str,
     /// What saving to it does.
@@ -25,21 +22,20 @@ pub struct List {
     unusable: &'static str,
 }
 
-/// The list that the user keeps.
-pub const MINE: List = List {
-    name: "my instruments",
-    elsewhere: "Only in this pattern so far",
-    save_help: "Use it in other patterns too. This pattern has it either way",
-    unusable: "The list of your instruments cannot be read or written, so nothing can be kept in it",
-};
-
-/// The list that comes with the app.
-pub const APP: List = List {
-    name: "the app",
-    elsewhere: "Only in the lab so far",
-    save_help: "Writes it into crates/app/assets/instruments.json",
-    unusable: "The app's list of instruments cannot be read or written, so nothing can be kept in it",
-};
+const fn words(list: List) -> Words {
+    match list {
+        List::Mine => Words {
+            elsewhere: "Only in this pattern so far",
+            save_help: "Use it in other patterns too. This pattern has it either way",
+            unusable: "The list of your instruments cannot be read or written, so nothing can be kept in it",
+        },
+        List::App => Words {
+            elsewhere: "Only in the lab so far",
+            save_help: "Writes it into crates/app/assets/instruments.json",
+            unusable: "The app's list of instruments cannot be read or written, so nothing can be kept in it",
+        },
+    }
+}
 
 /// What the user chose to do with an instrument and a list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +49,7 @@ pub enum Choice {
 }
 
 impl Choice {
-    /// Does it with `made` to `list`, which `lists` holds. Returns the
+    /// Does it with `made` to the list that `lists` changes. Returns the
     /// instrument as it is called now, and what to tell the user.
     ///
     /// # Errors
@@ -64,7 +60,6 @@ impl Choice {
         self,
         lists: &mut Shelf,
         made: &Arc<MadeInstrument>,
-        list: List,
     ) -> Result<(Arc<MadeInstrument>, String), ShelfError> {
         let made = match &self {
             Self::KeepAs(name) => Arc::new(MadeInstrument {
@@ -80,7 +75,7 @@ impl Choice {
             lists.keep(Arc::clone(&made))?;
             "is saved in"
         };
-        let said = format!("{} {done} {}", made.name, list.name);
+        let said = format!("{} {done} {}", made.name, lists.list().name());
         Ok((made, said))
     }
 }
@@ -98,8 +93,8 @@ pub fn listen_button(ui: &mut egui::Ui, scope: &str, audible: bool) -> bool {
     button.clicked()
 }
 
-/// Where the instrument stands with `list`, and the buttons that put it there or
-/// take it off. `shelf` holds that list.
+/// Where the instrument stands with the list that `shelf` changes, and the
+/// buttons that put it there or take it off.
 ///
 /// The list may have another one of the same name: an earlier state of this one,
 /// or one that has nothing to do with it, as in a pattern that a friend made.
@@ -110,10 +105,11 @@ pub fn shelf_footer(
     scope: &str,
     made: &MadeInstrument,
     shelf: &Shelf,
-    list: List,
     taken: &dyn Fn(&str) -> bool,
 ) -> Option<Choice> {
     let mut choice = None;
+    let list = shelf.list().name();
+    let words = words(shelf.list());
     // `said` is the name for screen readers, which has no line of status before it.
     let button = |ui: &mut egui::Ui, label: &str, said: &str, help: &str| {
         // Named for what it does: a click that began on one of these buttons must
@@ -124,31 +120,31 @@ pub fn shelf_footer(
         button
             .inner
             .on_hover_text(help)
-            .on_disabled_hover_text(list.unusable)
+            .on_disabled_hover_text(words.unusable)
             .accessible_name(format!("{scope} {}", said.to_lowercase()))
             .clicked()
     };
     let status = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).weak());
     match shelf.namesake(made) {
         None => {
-            status(ui, list.elsewhere.to_owned());
-            let label = format!("Save to {}", list.name);
-            if button(ui, &label, &label, list.save_help) {
+            status(ui, words.elsewhere.to_owned());
+            let label = format!("Save to {list}");
+            if button(ui, &label, &label, words.save_help) {
                 choice = Some(Choice::Keep);
             }
         }
         Some(kept) if **kept == *made => {
-            status(ui, format!("In {}", list.name));
-            let label = format!("Remove from {}", list.name);
+            status(ui, format!("In {list}"));
+            let label = format!("Remove from {list}");
             if button(ui, &label, &label, "Patterns that use it keep it") {
                 choice = Some(Choice::Forget);
             }
         }
         Some(_) => {
             let name = &made.name;
-            status(ui, format!("A different {name} is saved in {}", list.name));
+            status(ui, format!("A different {name} is saved in {list}"));
             let help = "This one takes its place, and Undo does not bring that one back";
-            let said = format!("Replace {name} in {}", list.name);
+            let said = format!("Replace {name} in {list}");
             if button(ui, "Replace the saved one", &said, help) {
                 choice = Some(Choice::Keep);
             }
@@ -177,20 +173,15 @@ mod tests {
     struct Bench {
         shelf: Shelf,
         made: Arc<MadeInstrument>,
-        list: List,
         audible: bool,
         heard: usize,
         said: String,
     }
 
-    fn bench(
-        shelf: Shelf,
-        list: List,
-    ) -> Result<Harness<'static, Bench>, Box<dyn std::error::Error>> {
+    fn bench(shelf: Shelf) -> Result<Harness<'static, Bench>, Box<dyn std::error::Error>> {
         let bench = Bench {
             shelf,
             made: Arc::new(shaker()?),
-            list,
             audible: true,
             heard: 0,
             said: String::new(),
@@ -201,10 +192,9 @@ mod tests {
                 ui.horizontal_wrapped(|ui| {
                     bench.heard += usize::from(listen_button(ui, "Lab", bench.audible));
                     let taken = |name: &str| name == "Shaker 2";
-                    let choice =
-                        shelf_footer(ui, "Lab", &bench.made, &bench.shelf, bench.list, &taken);
+                    let choice = shelf_footer(ui, "Lab", &bench.made, &bench.shelf, &taken);
                     if let Some(choice) = choice {
-                        match choice.carry_out(&mut bench.shelf, &bench.made, bench.list) {
+                        match choice.carry_out(&mut bench.shelf, &bench.made) {
                             Ok((made, said)) => (bench.made, bench.said) = (made, said),
                             Err(problem) => bench.said = problem.to_string(),
                         }
@@ -222,13 +212,24 @@ mod tests {
 
     #[test]
     fn it_is_saved_replaced_saved_beside_and_removed_in_the_words_of_the_list() -> TestResult {
-        for (list, name, elsewhere) in [
-            (MINE, "my instruments", "Only in this pattern so far"),
-            (APP, "the app", "Only in the lab so far"),
+        let folder = tempfile::tempdir()?;
+        let mine = folder.path().join("instruments.json");
+        let app = folder.path().join("app.json");
+        for (file, shelf, name, elsewhere) in [
+            (
+                mine.clone(),
+                Shelf::open(Some(mine)).0,
+                "my instruments",
+                "Only in this pattern so far",
+            ),
+            (
+                app.clone(),
+                Shelf::open_app(app).0,
+                "the app",
+                "Only in the lab so far",
+            ),
         ] {
-            let folder = tempfile::tempdir()?;
-            let file = folder.path().join("instruments.json");
-            let mut harness = bench(Shelf::open(Some(file.clone())).0, list)?;
+            let mut harness = bench(shelf)?;
             assert!(harness.query_by_label(elsewhere).is_some());
             click(&mut harness, &format!("Lab save to {name}"));
             assert_eq!(harness.state().said, format!("Shaker is saved in {name}"));
@@ -268,11 +269,11 @@ mod tests {
         let blocked = folder.path().join("a file");
         let shelf = Shelf::open(Some(blocked.join("instruments.json"))).0;
         std::fs::write(&blocked, "in the way")?;
-        let mut harness = bench(shelf, MINE)?;
+        let mut harness = bench(shelf)?;
         let made = Arc::clone(&harness.state().made);
         let new = Name::new("Egg")?;
         let state = harness.state_mut();
-        let done = Choice::KeepAs(new).carry_out(&mut state.shelf, &state.made, MINE);
+        let done = Choice::KeepAs(new).carry_out(&mut state.shelf, &state.made);
         assert!(done.is_err());
         assert_eq!(harness.state().made, made);
         click(&mut harness, "Lab save to my instruments");
@@ -282,19 +283,21 @@ mod tests {
 
     #[test]
     fn the_buttons_of_a_list_that_cannot_be_used_say_why_they_are_grey() -> TestResult {
-        for (list, button, why) in [
+        let folder = tempfile::tempdir()?;
+        // A folder cannot be read as a list.
+        for (shelf, button, why) in [
             (
-                MINE,
+                Shelf::open(None).0,
                 "Lab save to my instruments",
                 "your instruments cannot be read",
             ),
             (
-                APP,
+                Shelf::open_app(folder.path().to_owned()).0,
                 "Lab save to the app",
                 "The app's list of instruments cannot be read",
             ),
         ] {
-            let mut harness = bench(Shelf::open(None).0, list)?;
+            let mut harness = bench(shelf)?;
             let save = harness.get_by_label(button);
             assert!(save.accesskit_node().is_disabled());
             save.hover();
@@ -307,7 +310,7 @@ mod tests {
 
     #[test]
     fn what_cannot_be_heard_cannot_be_listened_to() -> TestResult {
-        let mut harness = bench(Shelf::open(None).0, MINE)?;
+        let mut harness = bench(Shelf::open(None).0)?;
         click(&mut harness, "Lab listen");
         assert_eq!(harness.state().heard, 1);
         harness.state_mut().audible = false;

@@ -32,6 +32,27 @@ const MAX_LIST_BYTES: u64 = 1024 * 1024;
 /// The instruments that come with the app.
 const SHIPPED: &str = include_str!("../../assets/instruments.json");
 
+/// Which list a [`Shelf`] changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum List {
+    /// The one that the user keeps.
+    #[default]
+    Mine,
+    /// The one that comes with the app, for those who work on it.
+    App,
+}
+
+impl List {
+    /// What it is called within a sentence.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Mine => "my instruments",
+            Self::App => "the app",
+        }
+    }
+}
+
 /// Why a list of instruments cannot be read or written.
 #[derive(Debug, Error)]
 pub enum ShelfError {
@@ -48,14 +69,14 @@ pub enum ShelfError {
     #[error("the list of instruments is of version {0}, which this version does not know")]
     UnknownVersion(u32),
     /// The list has another one of this name than was shown here.
-    #[error("another window changed {0} in my instruments: look at it again before you change it")]
-    Changed(Name),
+    #[error("{0} in {list} was changed elsewhere: look at it again before you change it", list = .1.name())]
+    Changed(Name, List),
     /// A sound file has a path that a list cannot have.
     #[error("not a list of instruments: {0}")]
     SoundPath(#[from] SoundPathError),
     /// The list would be too big to be read again.
-    #[error("there is no room for {0} in my instruments: remove another one first")]
-    Full(Name),
+    #[error("there is no room for {0} in {list}: remove another one first", list = .1.name())]
+    Full(Name, List),
     /// There is no place to keep one.
     #[error("there is no folder to keep instruments in")]
     NoPlace,
@@ -119,7 +140,9 @@ fn put(list: &mut Vec<Arc<MadeInstrument>>, made: Arc<MadeInstrument>) {
 pub struct Shelf {
     shipped: Vec<Arc<MadeInstrument>>,
     own: Vec<Arc<MadeInstrument>>,
-    /// Where the user's own are kept; `None` when they cannot be.
+    /// Which list `own` is.
+    list: List,
+    /// Where `own` is kept; `None` when it cannot be.
     file: Option<PathBuf>,
 }
 
@@ -132,11 +155,39 @@ impl Shelf {
     pub fn open(file: Option<PathBuf>) -> (Self, Option<ShelfError>) {
         // A test sees to it that the app's own list can be read.
         let shipped = list_from_json(SHIPPED.as_bytes()).unwrap_or_default();
+        Self::open_list(List::Mine, shipped, file)
+    }
+
+    /// Only the instruments that come with the app, from `file` in the source
+    /// code, with that list as the one to change. As [`open`](Self::open)
+    /// otherwise.
+    #[must_use]
+    pub fn open_app(file: PathBuf) -> (Self, Option<ShelfError>) {
+        Self::open_list(List::App, Vec::new(), Some(file))
+    }
+
+    fn open_list(
+        list: List,
+        shipped: Vec<Arc<MadeInstrument>>,
+        file: Option<PathBuf>,
+    ) -> (Self, Option<ShelfError>) {
         let (own, file, problem) = match file.as_deref().map(read_list).transpose() {
             Ok(own) => (own.unwrap_or_default(), file, None),
             Err(problem) => (Vec::new(), None, Some(problem)),
         };
-        (Self { shipped, own, file }, problem)
+        let shelf = Self {
+            shipped,
+            own,
+            list,
+            file,
+        };
+        (shelf, problem)
+    }
+
+    /// Which list it changes.
+    #[must_use]
+    pub const fn list(&self) -> List {
+        self.list
     }
 
     /// The instruments that come with the app.
@@ -207,13 +258,13 @@ impl Shelf {
         let found = own.iter().find(|known| known.name == made.name);
         if found.is_some_and(|found| **found != *made && Some(found) != self.namesake(made)) {
             self.own = own;
-            return Err(ShelfError::Changed(made.name.clone()));
+            return Err(ShelfError::Changed(made.name.clone(), self.list));
         }
         edit(&mut own);
         let text = list_to_json(&own)?;
         // Nothing on it could be used any more, not even to take one off.
         if text.len() as u64 > MAX_LIST_BYTES {
-            return Err(ShelfError::Full(made.name.clone()));
+            return Err(ShelfError::Full(made.name.clone(), self.list));
         }
         std::fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
         write_atomically(file, text.as_bytes())?;
@@ -344,6 +395,31 @@ mod tests {
     }
 
     #[test]
+    fn a_problem_names_the_list_that_has_it() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        let (mut mine, _) = Shelf::open(Some(file.clone()));
+        let (mut app, _) = Shelf::open_app(file.clone());
+        // Nothing comes with the app besides what is in that file.
+        assert_eq!(app.shipped(), []);
+        let changed = Arc::new(MadeInstrument {
+            tint: Tint::Brown,
+            ..(*named("Shaker")?).clone()
+        });
+        Shelf::open(Some(file)).0.keep(changed)?;
+        for (shelf, name) in [(&mut mine, "my instruments"), (&mut app, "the app")] {
+            let problem = shelf.keep(named("Shaker")?).err().ok_or("it was kept")?;
+            assert_eq!(
+                problem.to_string(),
+                format!(
+                    "Shaker in {name} was changed elsewhere: look at it again before you change it"
+                )
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn what_another_window_changed_is_not_taken_away_or_replaced() -> Result<(), Box<dyn Error>> {
         let folder = tempfile::tempdir()?;
         let file = folder.path().join("instruments.json");
@@ -359,7 +435,7 @@ mod tests {
         let (mut late, _) = Shelf::open(Some(file.clone()));
         there.keep(Arc::clone(&new))?;
 
-        let changed = |result| matches!(result, Err(ShelfError::Changed(name)) if name == old.name);
+        let changed = |result| matches!(result, Err(ShelfError::Changed(name, List::Mine)) if name == old.name);
         assert!(changed(early.keep(Arc::clone(&old))));
         assert!(changed(late.forget(&old)));
         for shelf in [&early, &late, &Shelf::open(Some(file.clone())).0] {
@@ -422,7 +498,10 @@ mod tests {
         assert!(problem.is_none(), "{problem:?}");
         let mut rest = list.iter().skip(room);
         let refused = rest.find_map(|next| shelf.keep(Arc::clone(next)).err());
-        assert!(matches!(refused, Some(ShelfError::Full(_))), "{refused:?}");
+        assert!(
+            matches!(refused, Some(ShelfError::Full(_, List::Mine))),
+            "{refused:?}"
+        );
         assert!(shelf.own().len() >= room);
         assert_eq!(Shelf::open(Some(file)).0.own(), shelf.own());
         // Taking one off makes room.

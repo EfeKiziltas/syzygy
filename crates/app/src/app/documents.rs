@@ -61,6 +61,8 @@ impl DrumApp {
 
     /// Shows the dialog for `request`, proposing a name and folder after the open file.
     fn ask_for_file(&mut self, request: FileRequest) -> Option<PathBuf> {
+        // The window stands still until the dialog is answered.
+        self.copy_now();
         let proposed = suggestion(request, self.save_point.path());
         self.host.pick_file(request, &proposed)
     }
@@ -112,8 +114,14 @@ impl DrumApp {
     pub(super) fn open_from(&mut self, path: &Path) {
         match storage::load(path) {
             Ok(model) => {
-                let save_point = SavePoint::in_file(path.to_owned(), &model);
+                let save_point = if self.copy.owns(path) {
+                    // The app removes that file when it has done its duty.
+                    SavePoint::Recovered
+                } else {
+                    SavePoint::in_file(path.to_owned(), &model)
+                };
                 self.replace_pattern(model, save_point);
+                self.write_session(false);
                 self.tell(Notice::info(format!("Opened {}", display_name(path))));
             }
             Err(error) => {
@@ -172,6 +180,8 @@ impl DrumApp {
         let saved = result.is_ok();
         if saved {
             self.save_point = SavePoint::in_file(path.to_owned(), &self.model);
+            // Now, not only at the end: after a crash this file is opened again.
+            self.write_session(false);
         }
         self.tell(match result {
             Ok(()) => saved_notice(path, &self.model.invalid_notation_rows()),

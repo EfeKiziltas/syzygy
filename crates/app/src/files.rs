@@ -180,10 +180,8 @@ pub fn write_atomically_with(
         .and_then(|mut writer| {
             write(&mut writer)?;
             writer.flush()?;
-            // Or a power cut soon after the move could leave an empty file. Some
-            // network drives cannot do this, which is no reason not to save there.
-            let _ = writer.get_ref().sync_all();
-            Ok(())
+            // Or a power cut soon after the move could leave an empty file.
+            forgive_no_sync(writer.get_ref().sync_all())
         })
         .and_then(|()| copy_permissions(&path, &temporary))
         .and_then(|()| fs::rename(&temporary, &path));
@@ -192,6 +190,22 @@ pub fn write_atomically_with(
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+/// The result of having a file put on its disk, without the error of a disk that
+/// cannot be asked to: some network drives cannot, each with an error of its own,
+/// and that is no reason not to save there. What is left are the errors that say
+/// that the contents did not get there.
+fn forgive_no_sync(synced: std::io::Result<()>) -> std::io::Result<()> {
+    /// `EIO`, which has no [`ErrorKind`](std::io::ErrorKind).
+    const INPUT_OUTPUT_ERROR: i32 = 5;
+    synced.or_else(|error| {
+        let lost = matches!(
+            error.kind(),
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+        ) || error.raw_os_error() == Some(INPUT_OUTPUT_ERROR);
+        if lost { Err(error) } else { Ok(()) }
+    })
 }
 
 /// Whether a file can be written beside `path`, whose folder is made if need be.
@@ -586,6 +600,25 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn only_a_disk_that_cannot_be_asked_to_sync_is_forgiven() {
+        use std::io::{Error, ErrorKind};
+        assert!(forgive_no_sync(Ok(())).is_ok());
+        for error in [
+            Error::from(ErrorKind::Unsupported),
+            Error::from(ErrorKind::InvalidInput),
+        ] {
+            assert!(forgive_no_sync(Err(error)).is_ok());
+        }
+        for error in [
+            Error::from(ErrorKind::StorageFull),
+            Error::from(ErrorKind::QuotaExceeded),
+            Error::from_raw_os_error(5),
+        ] {
+            assert!(forgive_no_sync(Err(error)).is_err());
+        }
+    }
+
     #[test]
     fn a_read_only_file_is_not_replaced() -> Result<(), Box<dyn Error>> {
         use std::os::unix::fs::PermissionsExt as _;

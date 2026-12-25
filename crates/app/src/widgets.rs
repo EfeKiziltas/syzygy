@@ -65,6 +65,22 @@ pub fn by_key(ctx: &egui::Context) -> bool {
     !ctx.input(|input| input.pointer.any_click())
 }
 
+/// Whether Space was pressed in this frame. The repeats of a held key do not count.
+#[must_use]
+pub fn space_was_pressed(input: &egui::InputState) -> bool {
+    input.events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::Key {
+                key: egui::Key::Space,
+                pressed: true,
+                repeat: false,
+                ..
+            }
+        )
+    })
+}
+
 /// Shows `list`, a drop-down list that screen readers call `name`. `items` draws
 /// what is in it and says what was picked.
 ///

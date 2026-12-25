@@ -16,7 +16,8 @@ cargo run -p syzygy --example sound_lab
 ```
 
 The sound lab is the instrument panel of the app, on its own. Pick a start
-under **New instrument** or keep the one that is there, move the sliders, and
+under **New instrument**, or an instrument that comes with the app under
+**Open**, move the sliders, and
 **Listen**, or press **Play** to hear it alone or in the starter groove. You can
 compare it with the sounds of the kit. Then:
 

@@ -15,14 +15,14 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{self, ComboBox, Id, Key};
+use eframe::egui::{self, ComboBox, Id};
 use syzygy::instrument::shelf::Shelf;
 use syzygy::instrument::{MadeInstrument, Name, OwnSound, Voice};
 use syzygy::maker::{focus_chosen_sound, instrument_maker, new_instrument_list};
-use syzygy::maker_footer::{APP, listen_button, shelf_footer};
+use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::model::{Model, StepChoice, TrackRow};
 use syzygy::theme;
-use syzygy::widgets::by_key;
+use syzygy::widgets::{by_key, drop_down, space_was_pressed};
 use syzygy_audio::{Arrangement, Design, Player, Start, builtin_names};
 use syzygy_engine::{Instrument, Step, Tempo};
 
@@ -81,11 +81,15 @@ fn fresh(start: Start, shelf: &Shelf) -> Option<Arc<MadeInstrument>> {
 
 struct Lab {
     player: Player,
-    /// The instruments of the app, with its own list as the one to change.
+    /// The instruments that come with the app.
     shelf: Shelf,
     /// Why that list cannot be read, if it cannot.
     unreadable: Option<String>,
     made: Arc<MadeInstrument>,
+    /// It is not as it was when it was opened or begun.
+    touched: bool,
+    /// The last instrument that was left with changes that were not saved.
+    left: Option<Arc<MadeInstrument>>,
     /// The sound of it that is changed and heard.
     chosen: usize,
     in_groove: bool,
@@ -95,6 +99,8 @@ struct Lab {
     instead: Option<usize>,
     /// The track that the instrument is heard on.
     place: usize,
+    /// The instrument is to be heard once, when the mouse is let go of.
+    hear_next: bool,
     /// What went wrong with the sound output last, if anything.
     problem: Option<String>,
     /// How the last change of the list went.
@@ -104,18 +110,21 @@ struct Lab {
 impl Lab {
     fn new() -> Result<Self, Box<dyn Error + Send + Sync>> {
         let rival = Instrument::Ride;
-        let (shelf, problem) = Shelf::open(Some(SHIPPED.into()));
+        let (shelf, problem) = Shelf::open_app(SHIPPED.into());
         let made = fresh(Start::Ride, &shelf).ok_or("there is no room for a track")?;
         let mut lab = Self {
             player: Player::new(Tempo::new(100)?)?,
             shelf,
             unreadable: problem.map(|problem| problem.to_string()),
             made,
+            touched: false,
+            left: None,
             chosen: 0,
             in_groove: false,
             rival,
             instead: None,
             place: 0,
+            hear_next: false,
             problem: None,
             said: None,
         };
@@ -188,19 +197,38 @@ impl Lab {
         self.problem = done.err().map(|error| error.to_string());
     }
 
-    /// Begins again with a new instrument made from `start`.
-    fn begin(&mut self, start: Start) {
-        // It is there: an empty pattern has room for a track.
-        if let Some(made) = fresh(start, &self.shelf) {
-            (self.made, self.chosen, self.instead, self.said) = (made, 0, None, None);
+    /// Goes on with `made`. An instrument with changes that were not saved can be
+    /// opened again, as there is no Undo here.
+    fn change_to(&mut self, made: Arc<MadeInstrument>) {
+        let before = std::mem::replace(&mut self.made, made);
+        if self.touched && !self.shelf.own().contains(&before) {
+            self.left = Some(before);
         }
+        (self.touched, self.chosen, self.instead, self.said) = (false, 0, None, None);
     }
 
-    /// Draws Play, what is heard and the list for a new instrument. Returns
-    /// whether the first two changed, and what was picked from the list.
-    fn listening(&mut self, ui: &mut egui::Ui) -> (bool, Option<Start>) {
+    /// The list of the instruments that can be changed again, and which one was picked.
+    fn open_list(&self, ui: &mut egui::Ui) -> Option<Arc<MadeInstrument>> {
+        let list = ComboBox::from_id_salt("open").selected_text("Open");
+        let picked = drop_down(ui, list, "Open", |ui| {
+            let left = self.left.iter().map(|made| (made, " (not saved)"));
+            let kept = self.shelf.own().iter().map(|made| (made, ""));
+            left.chain(kept)
+                .filter(|(made, note)| {
+                    let name = format!("{}{note}", made.name);
+                    ui.selectable_label(**made == self.made, name).clicked()
+                })
+                .last()
+                .map(|(made, _)| Arc::clone(made))
+        });
+        picked.inner
+    }
+
+    /// Draws Play, what is heard and the lists of instruments. Returns whether
+    /// the first two changed, and the instrument that was picked.
+    fn listening(&mut self, ui: &mut egui::Ui) -> (bool, Option<Arc<MadeInstrument>>) {
         let before = (self.in_groove, self.rival, self.instead);
-        let mut start = None;
+        let mut picked = None;
         ui.horizontal_wrapped(|ui| {
             let label = if self.player.is_playing() {
                 "Stop"
@@ -213,7 +241,9 @@ impl Lab {
             ui.selectable_value(&mut self.in_groove, false, "Alone");
             ui.selectable_value(&mut self.in_groove, true, "In the groove");
             ui.separator();
-            start = new_instrument_list(ui).inner;
+            let new = new_instrument_list(ui).inner;
+            let new = new.and_then(|start| fresh(start, &self.shelf));
+            picked = self.open_list(ui).or(new);
         });
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.instead, None, "This instrument");
@@ -235,18 +265,18 @@ impl Lab {
             self.instead = None;
         }
         let changed = (self.in_groove, self.rival, self.instead) != before;
-        (changed, start)
+        (changed, picked)
     }
 
     /// Draws what can be done with the instrument when it is good.
     fn finished(&mut self, ui: &mut egui::Ui, panel: Id) {
         ui.horizontal_wrapped(|ui| {
             if listen_button(ui, "Lab", true) {
-                self.listen();
+                self.hear_next = true;
             }
-            let choice = shelf_footer(ui, "Lab", &self.made, &self.shelf, APP, &|_| false);
+            let choice = shelf_footer(ui, "Lab", &self.made, &self.shelf, &|_| false);
             if let Some(choice) = choice {
-                let done = choice.carry_out(&mut self.shelf, &self.made, APP);
+                let done = choice.carry_out(&mut self.shelf, &self.made);
                 let done = done.map(|(made, said)| {
                     self.made = made;
                     format!("{said}. Start Syzygy again to see the change.")
@@ -286,22 +316,23 @@ impl Lab {
 impl eframe::App for Lab {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let typing = ui.ctx().egui_wants_keyboard_input();
-        if !typing && ui.input(|input| input.key_pressed(Key::Space)) {
+        if !typing && ui.input(space_was_pressed) {
             self.toggle();
         }
         let mut changed = false;
-        let mut start = None;
+        let mut picked = None;
         let before = self.heard();
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill()))
             .show(ui, |ui| {
-                (changed, start) = self.listening(ui);
+                (changed, picked) = self.listening(ui);
                 ui.separator();
                 let id = Id::NULL.with("sound lab");
                 let chosen = Some(self.chosen);
                 let panel = instrument_maker(ui, id, "Lab", &self.made, chosen, &|_| false);
                 if panel.made.is_some() || panel.sound.is_some() {
                     self.instead = None;
+                    self.touched = true;
                     changed = true;
                 }
                 if let Some(made) = panel.made {
@@ -314,18 +345,22 @@ impl eframe::App for Lab {
                 ui.separator();
                 self.finished(ui, id);
             });
-        if let Some(start) = start {
-            self.begin(start);
+        let is_other = picked.is_some();
+        if let Some(made) = picked {
+            self.change_to(made);
             ui.ctx().request_repaint();
         }
-        if changed || start.is_some() {
+        if changed || is_other {
             self.refresh();
-            // As in the app: a new instrument, or a change of how it sounds, is
+            // As in the app: another instrument, or a change of how it sounds, is
             // heard once while stopped.
-            let new = start.is_some() || self.heard() != before;
-            if new && self.problem.is_none() && !self.player.is_playing() {
-                self.listen();
-            }
+            let new = is_other || self.heard() != before;
+            self.hear_next |= new && self.problem.is_none() && !self.player.is_playing();
+        }
+        // The press that ends the typing of a number may be on Listen: one stroke.
+        if self.hear_next && !ui.input(|input| input.pointer.any_down()) {
+            self.hear_next = false;
+            self.listen();
         }
         // The player answers Play and Stop a moment later.
         ui.ctx().request_repaint_after(Duration::from_millis(100));

@@ -279,9 +279,10 @@ to reach the lower tracks and the overview.
   On macOS the local copy lives in
   `~/Library/Application Support/Syzygy/last-session.json`. If a pattern or
   another unrecognized file is already there, Syzygy warns at startup and
-  leaves it untouched. If it still blocks the session when you quit, the
-  dialog warns that discarding will lose your changes. Move the file aside
-  to let Syzygy keep a new session.
+  leaves it untouched. If it still blocks the session when you quit and
+  discard, your changes are offered at the next launch instead. When that is
+  not possible either, the dialog warns that discarding will lose them. Move
+  the file aside to let Syzygy keep a new session.
   Use Save to keep a permanent copy.
 - **System recovery**. While there are unsaved playable changes, Syzygy keeps
   a separate copy of them, at most about 5 seconds behind. If the app ends
@@ -289,8 +290,9 @@ to reach the lower tracks and the overview.
   the next launch offers to restore them. If you were editing a named pattern
   and decline, you return to that file. Restoring opens the edits as Untitled
   and Quit asks before closing. The copy goes once the changes are saved, undone
-  or replaced by another pattern. A second Syzygy opened at the same time keeps
-  no copy and says so.
+  or replaced by another pattern. If it cannot be written, a notice says so and
+  Syzygy tries again every minute. A second Syzygy opened at the same time keeps
+  no copy, says so, and leaves it to the first what the next launch starts with.
   A copy that this version cannot read, such as one from a newer version, is
   moved to `recovery-kept.json` next to it (or `recovery-kept-2.json` and so on,
   so that none is replaced) and is not offered by itself.

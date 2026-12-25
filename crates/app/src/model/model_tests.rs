@@ -342,7 +342,7 @@ fn set_notation_keeps_the_old_cell_on_error() -> Result<(), Box<dyn Error>> {
 fn as_saved_drops_invalid_text_and_keeps_the_rows() -> Result<(), Box<dyn Error>> {
     let mut model = ride_and_hat();
     model.set_notation(0, "X.q");
-    let saved = model.as_saved();
+    let saved = model.playable().into_owned();
     let ride = row(&saved, 0)?;
     assert_eq!(ride.notation, "X.x");
     assert_eq!(ride.notation_error, None);
@@ -358,7 +358,7 @@ fn only_a_model_with_invalid_text_is_copied_to_be_played() {
     let mut model = ride_and_hat();
     assert!(matches!(model.playable(), std::borrow::Cow::Borrowed(_)));
     model.set_notation(0, "X.q");
-    assert_eq!(*model.playable(), model.as_saved());
+    assert_eq!(*model.playable(), model.playable().into_owned());
     assert_ne!(*model.playable(), model);
 }
 

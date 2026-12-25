@@ -142,28 +142,20 @@ impl Model {
             .collect()
     }
 
-    /// The model as a file holds it: a row whose notation text is invalid
-    /// shows the last valid cell instead. Rows keep their ids.
-    #[must_use]
-    pub fn as_saved(&self) -> Model {
-        let mut saved = self.clone();
-        for row in &mut saved.rows {
-            if row.notation_error.is_some() {
-                row.set_cell(row.cell.clone());
-            }
-        }
-        saved
-    }
-
-    /// What [`as_saved`](Self::as_saved) returns, without a copy when the model
-    /// is that already.
+    /// The model as it plays and as a file holds it: a row whose notation text is
+    /// invalid shows the last valid cell instead. Rows keep their ids. It is only
+    /// a copy when there is such a row.
     #[must_use]
     pub fn playable(&self) -> Cow<'_, Model> {
-        if self.rows.iter().all(|row| row.notation_error.is_none()) {
-            Cow::Borrowed(self)
-        } else {
-            Cow::Owned(self.as_saved())
+        let mut playable = Cow::Borrowed(self);
+        if self.rows.iter().any(|row| row.notation_error.is_some()) {
+            for row in &mut playable.to_mut().rows {
+                if row.notation_error.is_some() {
+                    row.set_cell(row.cell.clone());
+                }
+            }
         }
+        playable
     }
 
     /// The numbers of the tracks (from 0) whose notation text cannot be

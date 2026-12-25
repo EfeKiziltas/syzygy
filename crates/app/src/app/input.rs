@@ -5,6 +5,7 @@ use eframe::egui;
 use super::DrumApp;
 use crate::menu::MenuAction;
 use syzygy::history::{Field, Gesture};
+use syzygy::widgets::space_was_pressed;
 
 /// What was asked for before a frame is drawn, and what that did to the
 /// control that had the keyboard.
@@ -43,10 +44,7 @@ impl DrumApp {
         let interrupted = (closing || !requests.is_empty())
             .then(|| finish_typing(ctx))
             .flatten();
-        let space = ctx.input(space_was_pressed)
-            && !ctx.egui_wants_keyboard_input()
-            && self.confirm.is_none()
-            && self.recovered.is_none();
+        let space = ctx.input(space_was_pressed) && !ctx.egui_wants_keyboard_input();
         Input {
             requests,
             space,
@@ -93,21 +91,6 @@ impl DrumApp {
         }
         requests
     }
-}
-
-/// Whether Space was pressed in this frame. The repeats of a held key do not count.
-fn space_was_pressed(input: &egui::InputState) -> bool {
-    input.events.iter().any(|event| {
-        matches!(
-            event,
-            egui::Event::Key {
-                key: egui::Key::Space,
-                pressed: true,
-                repeat: false,
-                ..
-            }
-        )
-    })
 }
 
 /// Whether `event` is a letter or the press of a key.

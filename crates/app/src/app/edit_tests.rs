@@ -832,7 +832,10 @@ fn session_invalid_save_then_discard_keeps_the_two_versions_separate() -> TestRe
     let (next, _) = with_recovery(&recovery);
     assert_eq!(next.model, first.model);
     assert_eq!(next.save_point.path(), None);
-    assert_eq!(crate::storage::load(&file)?, first.model.as_saved());
+    assert_eq!(
+        crate::storage::load(&file)?,
+        first.model.playable().into_owned()
+    );
     Ok(())
 }
 
@@ -967,7 +970,9 @@ fn session_destination_blocked_by_a_directory_does_not_prevent_discard() -> Test
     let (mut harness, menu) = with_menu(app);
     menu.send(MenuAction::Quit)?;
     harness.run();
-    harness.get_by_label("Session storage is unavailable. Discarding will lose these changes.");
+    harness.get_by_label(
+        "Session storage is unavailable. If you discard, Syzygy will offer these changes at the next start.",
+    );
     assert!(
         harness
             .query_by_label_contains("will try to reopen")
@@ -976,13 +981,36 @@ fn session_destination_blocked_by_a_directory_does_not_prevent_discard() -> Test
     harness.get_by_label("Discard changes").click();
     harness.run();
     assert_eq!(harness.state().window, super::Window::Closing);
+    let changed = harness.state().model.playable().into_owned();
     quit(harness.state_mut());
 
     assert!(session.is_dir());
-    assert!(!recovery.exists());
     let (next, _) = with_recovery(&recovery);
     assert_eq!(next.model, Model::default());
-    assert!(next.recovered.is_none());
+    assert_eq!(next.recovered, Some(changed));
+    Ok(())
+}
+
+#[test]
+fn what_is_typed_behind_a_question_does_not_reach_the_field() -> TestResult {
+    let (mut harness, menu) = with_menu(quiet());
+    harness.get_by_label("Track 1 notation").click();
+    harness.run();
+    harness.get_by_label("Track 1 notation").type_text("x");
+    harness.run();
+    let typed = notation(&harness)?;
+    menu.send(MenuAction::Quit)?;
+    // From the very next frame on.
+    for _ in 0..4 {
+        harness.step();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("x".to_owned()));
+    }
+    harness.run();
+    harness.get_by_label("Unsaved changes");
+    assert_eq!(notation(&harness)?, typed);
     Ok(())
 }
 
@@ -1049,7 +1077,10 @@ fn session_only_asks_again_on_quit_after_the_resumed_draft_changes() -> TestResu
     assert_eq!(next.pending_action(), Some(super::Then::Open));
     next.answer(Answer::Cancel, &ctx);
     next.model.set_notation(0, "Xx??");
-    assert_eq!(next.model.as_saved(), first.model.as_saved());
+    assert_eq!(
+        next.model.playable().into_owned(),
+        first.model.playable().into_owned()
+    );
     next.ask_first(super::Then::Quit, &ctx);
     assert_eq!(next.pending_action(), Some(super::Then::Quit));
     next.answer(Answer::Cancel, &ctx);

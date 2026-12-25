@@ -166,6 +166,9 @@ fn a_copy_stays_when_discarded_changes_have_no_session_to_go_to() -> TestResult 
     let (mut harness, host) = launched(folder.path());
     change(&mut harness);
     pass(&mut harness, &host, COPY_DELAY);
+    // Newer than what is in the copy.
+    harness.get_by_label("Track 3 step 3: rest").click();
+    harness.run();
     let ctx = harness.ctx.clone();
     harness.state_mut().ask_first(Then::Quit, &ctx);
     harness.state_mut().answer(Answer::Discard, &ctx);
@@ -227,7 +230,7 @@ fn a_second_syzygy_leaves_the_copy_of_the_first_alone() -> TestResult {
         (told.level, told.text.as_str()),
         (
             Level::Error,
-            "Another Syzygy is open, so this one keeps no copy of unsaved changes"
+            "Another Syzygy was open when this one started, so this one keeps no copy of unsaved changes"
         )
     );
     second.get_by_label("Track 1 step 2: rest").click();
@@ -237,5 +240,103 @@ fn a_second_syzygy_leaves_the_copy_of_the_first_alone() -> TestResult {
     assert!(!second.state_mut().save_to(&copy));
     quit(second.state_mut());
     assert_eq!(copy_in(folder.path()), Found::Pattern(kept));
+    Ok(())
+}
+
+#[test]
+fn after_a_crash_the_file_that_was_saved_or_opened_last_comes_back() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (saved, opened) = (
+        folder.path().join("saved.json"),
+        folder.path().join("opened.json"),
+    );
+    crate::storage::save(&opened, &crate::fixtures::four_tracks())?;
+    let (mut harness, _) = launched(folder.path());
+    assert!(harness.state_mut().save_to(&saved));
+    drop(harness);
+
+    let (mut harness, _) = launched(folder.path());
+    assert_eq!(harness.state().save_point.path(), Some(saved.as_path()));
+    harness.state_mut().open_from(&opened);
+    drop(harness);
+    let (harness, _) = launched(folder.path());
+    assert_eq!(harness.state().save_point.path(), Some(opened.as_path()));
+    Ok(())
+}
+
+#[test]
+fn a_second_syzygy_does_not_decide_what_the_next_launch_starts_with() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("groove.json");
+    let (mut first, _) = launched(folder.path());
+    assert!(first.state_mut().save_to(&file));
+    let (mut second, _) = launched(folder.path());
+    second.get_by_label("Track 1 step 2: rest").click();
+    second.run();
+    let ctx = second.ctx.clone();
+    second.state_mut().ask_first(Then::Quit, &ctx);
+    let hint = second
+        .state()
+        .confirm
+        .and_then(|question| question.discard_hint);
+    assert!(
+        hint.is_some_and(|hint| hint.contains("will lose")),
+        "{hint:?}"
+    );
+    second.state_mut().answer(Answer::Discard, &ctx);
+    quit(second.state_mut());
+    drop(second);
+    quit(first.state_mut());
+    let (next, _) = launched(folder.path());
+    assert_eq!(next.state().save_point.path(), Some(file.as_path()));
+    Ok(())
+}
+
+#[test]
+fn a_copy_that_cannot_be_written_is_told_until_it_can() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let copy = folder.path().join(recovery::FILE_NAME);
+    let (mut harness, host) = launched(folder.path());
+    // A folder is in the way.
+    std::fs::create_dir(&copy)?;
+    change(&mut harness);
+    pass(&mut harness, &host, COPY_DELAY);
+    harness.get_by_label_contains("Cannot keep a copy of the unsaved changes");
+    std::fs::remove_dir(&copy)?;
+    pass(&mut harness, &host, recovery::RETRY_DELAY);
+    assert!(
+        harness
+            .query_by_label_contains("Cannot keep a copy")
+            .is_none()
+    );
+    assert!(copy.is_file());
+    Ok(())
+}
+
+#[test]
+fn a_file_dialog_does_not_keep_the_copy_waiting() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut harness, _) = launched(folder.path());
+    change(&mut harness);
+    assert_eq!(copy_in(folder.path()), Found::Nothing);
+    // The dialog is cancelled: no answer is waiting.
+    harness.get_by_label("Save as…").click();
+    harness.run();
+    let changed = harness.state().model.clone();
+    assert_eq!(copy_in(folder.path()), Found::Pattern(changed));
+    Ok(())
+}
+
+#[test]
+fn a_copy_that_is_opened_as_a_file_is_not_safe_yet() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let copy = folder.path().join(recovery::FILE_NAME);
+    let (mut harness, host) = launched(folder.path());
+    change(&mut harness);
+    pass(&mut harness, &host, COPY_DELAY);
+    harness.state_mut().open_from(&copy);
+    pass(&mut harness, &host, COPY_DELAY);
+    assert!(copy.exists() && harness.state().is_edited());
+    assert_eq!(harness.state().save_point.path(), None);
     Ok(())
 }

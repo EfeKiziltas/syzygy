@@ -87,7 +87,7 @@ impl SavePoint {
     pub fn in_file(path: PathBuf, model: &Model) -> Self {
         Self::File {
             path,
-            holds: model.as_saved(),
+            holds: model.playable().into_owned(),
         }
     }
 
@@ -155,7 +155,7 @@ mod tests {
     #[test]
     fn only_the_resumed_draft_still_has_a_copy_on_disk() {
         let mut model = crate::fixtures::four_tracks();
-        let resumed = SavePoint::Resumed(model.as_saved());
+        let resumed = SavePoint::Resumed(model.playable().into_owned());
         let recovered = SavePoint::Recovered;
 
         for point in [&resumed, &recovered] {

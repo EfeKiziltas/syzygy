@@ -10,7 +10,7 @@ use super::row_edit::RowEdit;
 use super::{Request, Section, track_name};
 use syzygy::instrument::MadeInstrument;
 use syzygy::maker::{SoundEdit, focus_chosen_sound, instrument_maker};
-use syzygy::maker_footer::{MINE, listen_button, shelf_footer};
+use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::model::{SoundChoice, TrackRow};
 use syzygy::widgets::by_key;
 
@@ -65,7 +65,7 @@ pub(super) fn maker_section(
     };
     ui.horizontal_wrapped(|ui| {
         output.listen = listen_button(ui, &scope, audible);
-        output.request = shelf_footer(ui, &scope, now, choices.shelf, MINE, &taken)
+        output.request = shelf_footer(ui, &scope, now, choices.shelf, &taken)
             .map(|choice| Request::Shelf(index, choice));
         // The button that was pressed is another one now.
         if output.request.is_some() && by_key(ui) {

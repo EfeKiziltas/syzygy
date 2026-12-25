@@ -26,7 +26,6 @@ use crate::storage;
 use crate::ui::{self, Request, Section, TopBarInfo, TopBarOutput, TrackListOutput};
 use syzygy::history::History;
 use syzygy::instrument::shelf::{self, Shelf};
-use syzygy::maker_footer::MINE;
 use syzygy::model::{
     Model, OverviewCache, Position, RowId, latency_text, realignment_after_play_text,
     realignment_text,
@@ -96,7 +95,8 @@ pub struct DrumApp {
     recovered: Option<Model>,
     /// The copy of unsaved changes that is kept while the app runs.
     copy: RecoveryCopy,
-    /// The local snapshot for an ordinary quit, independent of system recovery.
+    /// The local snapshot of what the next launch starts with, independent of
+    /// system recovery; `None` when this run is not to write it.
     session_path: Option<PathBuf>,
     /// Whether the window is on its way out, in which case a close request is not asked about again.
     window: Window,
@@ -154,7 +154,8 @@ impl DrumApp {
             confirm: None,
             recovered: recovery.offer,
             copy: recovery.copy,
-            session_path,
+            // The first Syzygy decides what the next launch starts with.
+            session_path: session_path.filter(|_| !recovery.is_second),
             window: Window::Open,
             title: String::new(),
             export: None,
@@ -407,7 +408,7 @@ impl DrumApp {
                     return;
                 };
                 choice
-                    .carry_out(&mut self.shelf, &before, MINE)
+                    .carry_out(&mut self.shelf, &before)
                     .map(|(now, done)| {
                         // Only now: when it is not kept, there is no reason for a new name.
                         self.model.edit_instrument(row, &before, &now);
@@ -445,7 +446,13 @@ impl DrumApp {
     /// export, the files of the app or the sound files.
     #[cfg(test)]
     fn shown(&self) -> Option<&Notice> {
-        let topics = [Topic::Action, Topic::Export, Topic::Storage, Topic::Sounds];
+        let topics = [
+            Topic::Action,
+            Topic::Export,
+            Topic::Copy,
+            Topic::Storage,
+            Topic::Sounds,
+        ];
         topics
             .into_iter()
             .find_map(|topic| self.notices.about(topic))

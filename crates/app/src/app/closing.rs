@@ -94,10 +94,11 @@ impl DrumApp {
     /// A blocking file may have moved since startup. Check once when the
     /// dialog opens. The final write still checks the destination again.
     fn quit_discard_hint(&self) -> &'static str {
-        if self.session_path.as_deref().is_some_and(|path| {
-            self.save_point.path() != Some(path) && storage::session::can_be_written(path)
-        }) {
+        let session = self.session_path.as_deref();
+        if session.is_some_and(storage::session::can_be_written) {
             "If you discard, Syzygy will try to reopen this draft as Untitled."
+        } else if self.copy.can_be_written() && self.save_point.to_recover(&self.model).is_some() {
+            "Session storage is unavailable. If you discard, Syzygy will offer these changes at the next start."
         } else {
             "Session storage is unavailable. Discarding will lose these changes."
         }
