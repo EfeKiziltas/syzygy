@@ -20,11 +20,11 @@ use super::test_support::{
     quiet, quiet_with_host, refused_export, replace_wav, silent, silent_with_host, sound_text,
     status_text, tempo, with_menu, with_quieter_ride, with_sound, write_wav,
 };
-use crate::audio_link::{Command, RETRY_INTERVAL, Snapshot};
+use crate::audio_link::{Command, RETRY_INTERVAL};
 use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
 use crate::menu::MenuAction;
 use syzygy::notice::{Level, Topic};
-use syzygy_document::arrangement::Which;
+use syzygy_document::arrangement::{Snapshot, Which};
 use syzygy_document::fixtures::four_tracks;
 use syzygy_document::model::{Model, SoundChoice, StripChoice};
 

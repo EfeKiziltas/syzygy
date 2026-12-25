@@ -2,18 +2,17 @@
 
 use std::path::PathBuf;
 
-use syzygy_audio::{Arrangement, ArrangementError, Sound, SoundSet, TrackId};
+use syzygy_audio::{Arrangement, ArrangementError, Sound, SoundSet, StripSettings, TrackId};
 use syzygy_engine::{Pattern, Tempo};
 
-use crate::instrument::Voice;
-use crate::model::Model;
+use crate::instrument::{OwnSound, Voice};
+use crate::model::{Model, StripChoice};
 use crate::sound_library::SoundLibrary;
 
 /// Everything of the model that goes into the arrangement besides the sounds and strips.
 ///
-/// The arrangement is built from it, and so is the check whether the audio
-/// thread must be given a new one, so a part of the model that reaches the
-/// audio cannot be left out of that check.
+/// From two of them follows whether a change puts the tracks out of step
+/// ([`shifts_alignment`](Self::shifts_alignment)).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layout {
     /// The tracks as the audio plays them, in master beats.
@@ -64,6 +63,48 @@ impl Layout {
     }
 }
 
+/// What a pattern asks of the audio at one moment: all of it that reaches the sound.
+///
+/// An arrangement is built from this alone, and this is also what is compared to
+/// tell whether the audio has to be given something new. So a setting that is heard
+/// cannot be left out of that comparison.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    /// The tracks and their timing.
+    pub layout: Layout,
+    /// What each track sounds like, with what stands in while that is a file
+    /// that cannot be loaded.
+    pub voices: Vec<(Voice, OwnSound)>,
+    /// Whether each track is heard: not muted, nor silent beside a soloed one.
+    pub heard: Vec<bool>,
+    /// The master tempo.
+    pub bpm: Tempo,
+    /// The master volume and equalizer.
+    pub master: StripChoice,
+    /// The strip of each track as the audio plays it, so a mute or a solo
+    /// somewhere else changes it too.
+    pub strips: Vec<StripSettings>,
+}
+
+impl Snapshot {
+    /// What `model` asks for now.
+    #[must_use]
+    pub fn of(model: &Model) -> Self {
+        let rows = &model.rows;
+        Self {
+            layout: Layout::of(model),
+            voices: rows
+                .iter()
+                .map(|row| (row.voice(), row.stand_in()))
+                .collect(),
+            heard: (0..rows.len()).map(|row| model.is_audible(row)).collect(),
+            bpm: model.bpm,
+            master: model.master,
+            strips: model.strips(),
+        }
+    }
+}
+
 /// Why an arrangement does not sound as the pattern asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
@@ -84,19 +125,24 @@ pub enum Which {
     HeardTracks,
 }
 
-/// The pattern with the sound of every track at `sample_rate`.
+/// What `wanted` asks for, with the sound of every track at `sample_rate`: its
+/// tracks and their timing, and the strip, the name and the own tempo of each.
 ///
 /// A sound file that cannot be loaded is replaced by the synthesised sound
-/// of the row (see [`TrackRow::stand_in`](crate::model::TrackRow::stand_in)),
+/// of the track (see [`TrackRow::stand_in`](crate::model::TrackRow::stand_in)),
 /// so playback always works. Each such problem is also returned as a sentence.
 ///
 /// With [`Which::HeardTracks`], a track that is not heard gets an empty
 /// sound: nothing is read or made for it, and it does not count for how long
 /// a WAV export lets the last sounds ring out. It stays in the arrangement,
 /// so the length of the pattern does not change.
+///
+/// A model cannot make a step the audio refuses, so building does not fail
+/// there; if it ever did, the problem is returned as a sentence next to a
+/// silent arrangement, for a notice, instead of being hidden.
 #[must_use]
 pub fn arrange(
-    model: &Model,
+    wanted: &Snapshot,
     library: &mut SoundLibrary,
     sample_rate: u32,
     which: Which,
@@ -105,70 +151,52 @@ pub fn arrange(
     // same name in different folders have two, although the sentences
     // read the same.
     let mut problems: Vec<Problem> = Vec::new();
-    let sounds: Vec<SoundSet> = model
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| {
-            if which == Which::HeardTracks && !model.is_audible(index) {
-                return SoundSet::from(Sound::from([]));
-            }
-            // A file is for what one hears now, even if the sound that
-            // was read from it before is still playing.
-            let failure = (which == Which::HeardTracks)
-                .then(|| library.failure_of(row, sample_rate))
-                .flatten()
-                .map(str::to_owned);
-            failure
-                .map_or_else(|| library.sound_for(row, sample_rate), Err)
-                .unwrap_or_else(|text| {
-                    // Only a sound from a file can fail.
-                    if let Voice::File(path) = row.voice()
-                        && problems
-                            .iter()
-                            .all(|known| known.file.as_ref() != Some(&path))
-                    {
-                        let file = Some(path);
-                        problems.push(Problem { file, text });
-                    }
-                    library.stand_in(row, sample_rate)
-                })
-        })
-        .collect();
-    // Sounds of tracks that were removed or changed are no longer needed.
-    library.retain_used(&model.rows);
-    let (arrangement, problem) = pair(Layout::of(model), model, sounds);
-    problems.extend(problem);
-    (arrangement, problems)
-}
-
-/// Pairs the tracks with their sounds and with what the model says about each
-/// row: its strip, its name and its own tempo.
-///
-/// The model cannot make a step the audio refuses, so this does not fail
-/// there; if it ever did, the problem is returned as a sentence next to a
-/// silent arrangement, for a notice, instead of being hidden.
-fn pair(layout: Layout, model: &Model, sounds: Vec<SoundSet>) -> (Arrangement, Option<Problem>) {
-    let tracks: Vec<_> = layout.pattern.tracks.into_iter().zip(sounds).collect();
+    let voices = wanted.voices.iter().zip(&wanted.heard);
+    let sounds = voices.map(|((voice, stand_in), heard)| {
+        if which == Which::HeardTracks && !heard {
+            return SoundSet::from(Sound::from([]));
+        }
+        // A file is for what one hears now, even if the sound that
+        // was read from it before is still playing.
+        let failure = (which == Which::HeardTracks)
+            .then(|| library.failure_of(voice, sample_rate))
+            .flatten()
+            .map(str::to_owned);
+        failure
+            .map_or_else(|| library.sound_for(voice, sample_rate), Err)
+            .unwrap_or_else(|text| {
+                // Only a sound from a file can fail.
+                if let Voice::File(path) = voice
+                    && problems
+                        .iter()
+                        .all(|known| known.file.as_ref() != Some(path))
+                {
+                    let file = Some(path.clone());
+                    problems.push(Problem { file, text });
+                }
+                library.own(*stand_in, sample_rate)
+            })
+    });
+    let layout = &wanted.layout;
+    let tracks: Vec<_> = layout.pattern.tracks.iter().cloned().zip(sounds).collect();
     let built = Arrangement::from_tracks(tracks).map(|arrangement| {
         let arrangement = arrangement
-            .with_strips(model.strips())
-            .with_track_ids(layout.ids);
+            .with_strips(wanted.strips.clone())
+            .with_track_ids(layout.ids.clone());
         // Tells the audio which tracks keep their own tempo, so a change of
         // the master tempo does not move them (the pattern holds their steps
         // converted for the current master tempo).
         match layout.converted_for {
-            Some(master) => arrangement.with_own_tempo_tracks(master, layout.own_tempos),
+            Some(master) => arrangement.with_own_tempo_tracks(master, layout.own_tempos.clone()),
             None => arrangement,
         }
     });
-    match built {
-        Ok(arrangement) => (arrangement, None),
-        Err(error) => {
-            let text = describe(&error);
-            (Arrangement::default(), Some(Problem { file: None, text }))
-        }
-    }
+    let arrangement = built.unwrap_or_else(|error| {
+        let text = describe(&error);
+        problems.push(Problem { file: None, text });
+        Arrangement::default()
+    });
+    (arrangement, problems)
 }
 
 /// The sentence for a pattern the audio cannot play.
@@ -200,7 +228,7 @@ mod tests {
     fn the_arrangement_names_tracks_by_their_row_and_not_their_place() {
         let mut model = four_tracks();
         let mut library = SoundLibrary::new();
-        let (before, _) = arrange(&model, &mut library, RATE, Which::EveryTrack);
+        let (before, _) = arrange(&Snapshot::of(&model), &mut library, RATE, Which::EveryTrack);
         let names: Vec<_> = (0..4).map(|track| before.track_id(track)).collect();
         assert_eq!(
             names,
@@ -211,7 +239,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         model.remove_row(1);
-        let (after, _) = arrange(&model, &mut library, RATE, Which::EveryTrack);
+        let (after, _) = arrange(&Snapshot::of(&model), &mut library, RATE, Which::EveryTrack);
         // The third track is the second now, and still has its name.
         assert_eq!(after.track_id(1), before.track_id(2));
         assert_eq!(after.track_id(2), before.track_id(3));
@@ -219,27 +247,21 @@ mod tests {
 
     #[test]
     fn a_pattern_the_audio_cannot_play_is_reported_not_hidden() -> TestResult {
-        let model = four_tracks();
-        let sound = Sound::from(vec![0.0_f32]);
-        let (arrangement, problem) = pair(Layout::of(&model), &model, Vec::new());
-        assert_eq!(arrangement.pattern().tracks.len(), 0);
-        assert!(problem.is_none());
-
-        let short = Track {
+        let mut wanted = Snapshot::of(&four_tracks());
+        wanted.layout.pattern.tracks = vec![Track {
             part: Instrument::Kick.into(),
             cell: "X".parse()?,
             step: StepDuration::new(1, 2_000_000)?,
-        };
-        let mut layout = Layout::of(&model);
-        layout.pattern.tracks = vec![short];
-        let (arrangement, problem) = pair(layout, &model, vec![sound.into()]);
+        }];
+        let mut library = SoundLibrary::new();
+        let (arrangement, problems) = arrange(&wanted, &mut library, RATE, Which::EveryTrack);
         assert_eq!(arrangement, Arrangement::default());
         let expected = Problem {
             file: None,
             text: "the pattern cannot be played: track 0 has a step shorter than 1/1024 of a beat"
                 .to_owned(),
         };
-        assert_eq!(problem, Some(expected));
+        assert_eq!(problems, [expected]);
         Ok(())
     }
 

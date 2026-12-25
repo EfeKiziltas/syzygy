@@ -14,12 +14,11 @@ use syzygy_engine::Tempo;
 
 use super::redraw::Activity;
 use super::{DrumApp, Model, OverviewCache, SavePoint};
-use crate::audio_link::Snapshot;
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
 use crate::menu::MenuAction;
 use syzygy::notice::Topic;
 use syzygy::theme;
-use syzygy_document::arrangement::Which;
+use syzygy_document::arrangement::{Snapshot, Which};
 use syzygy_document::fixtures::{four_tracks, row_mut};
 use syzygy_document::model::{Position, SoundChoice};
 

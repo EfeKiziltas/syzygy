@@ -8,9 +8,9 @@
 use std::time::{Duration, Instant};
 
 use syzygy_audio::{Arrangement, StripSettings};
-use syzygy_document::arrangement::Layout;
+use syzygy_document::arrangement::{Layout, Snapshot};
 use syzygy_document::instrument::{OwnSound, Voice};
-use syzygy_document::model::{Model, Position, StripChoice};
+use syzygy_document::model::{Position, StripChoice};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
 
@@ -23,42 +23,6 @@ pub const RECONNECT_INTERVAL: Duration = Duration::from_secs(1);
 /// A Play or Stop that the audio thread did not take is sent again, but not
 /// more often than this, so a thread that stays behind cannot keep the program busy.
 pub const RETRY_INTERVAL: Duration = Duration::from_millis(50);
-
-/// What the model asks of the audio thread at one moment: all of it that
-/// reaches the sound.
-#[derive(Debug, Clone)]
-pub struct Snapshot {
-    /// The tracks and their timing.
-    pub layout: Layout,
-    /// What each track sounds like, with what stands in while that is a file
-    /// that cannot be loaded.
-    pub voices: Vec<(Voice, OwnSound)>,
-    /// The master tempo.
-    pub bpm: Tempo,
-    /// The master volume and equalizer.
-    pub master: StripChoice,
-    /// The strip of each track as the audio plays it, so a mute or a solo
-    /// somewhere else changes it too.
-    pub strips: Vec<StripSettings>,
-}
-
-impl Snapshot {
-    /// What `model` asks for now.
-    #[must_use]
-    pub fn of(model: &Model) -> Self {
-        Self {
-            layout: Layout::of(model),
-            voices: model
-                .rows
-                .iter()
-                .map(|row| (row.voice(), row.stand_in()))
-                .collect(),
-            bpm: model.bpm,
-            master: model.master,
-            strips: model.strips(),
-        }
-    }
-}
 
 /// What the output accepted last, part by part. A part that was never given,
 /// or has to be given again, is `None`.
@@ -85,10 +49,21 @@ impl Sent {
 
     /// Whether [`send`](Self::send) has something of `wanted` to give.
     fn lacks(&self, wanted: &Snapshot) -> bool {
+        // Every part by its name, so that a new one cannot be forgotten here.
+        let Snapshot {
+            // These two are the arrangement.
+            layout: _,
+            voices: _,
+            // The strip of a track that is not heard says so too.
+            heard: _,
+            bpm,
+            master,
+            strips,
+        } = wanted;
         !self.has_arrangement(wanted)
-            || self.tempo != Some(wanted.bpm)
-            || self.master != Some(wanted.master)
-            || self.strips != wanted.strips
+            || self.tempo != Some(*bpm)
+            || self.master != Some(*master)
+            || self.strips != *strips
     }
 
     /// Gives `output` what differs from `wanted`: the `arrangement`, if one is

@@ -8,10 +8,10 @@ use syzygy_engine::Step;
 
 use super::DrumApp;
 use super::redraw::FRAME_INTERVAL;
-use crate::audio_link::{Command, RETRY_INTERVAL, Snapshot};
+use crate::audio_link::{Command, RETRY_INTERVAL};
 use crate::ui::TrackListOutput;
 use syzygy::notice::{Notice, Topic};
-use syzygy_document::arrangement::{Problem, Which, arrange};
+use syzygy_document::arrangement::{Problem, Snapshot, Which, arrange};
 use syzygy_document::model::{Model, Position, RowId};
 use syzygy_document::save_point::SavePoint;
 use syzygy_document::sound_library::Lost;
@@ -110,7 +110,11 @@ impl DrumApp {
         sample_rate: u32,
         which: Which,
     ) -> (Arrangement, Vec<Problem>) {
-        arrange(&self.model, &mut self.library, sample_rate, which)
+        let wanted = Snapshot::of(&self.model);
+        let arranged = arrange(&wanted, &mut self.library, sample_rate, which);
+        // Sounds of tracks that were removed or changed are no longer needed.
+        self.library.retain_used(&self.model.rows);
+        arranged
     }
 
     /// Has the sounds given to the audio thread again, and what is wrong with them

@@ -3,7 +3,7 @@
 
 use std::error::Error;
 
-use syzygy_document::arrangement::{Which, arrange};
+use syzygy_document::arrangement::{Snapshot, Which, arrange};
 use syzygy_document::model::{Model, SoundChoice};
 use syzygy_document::sound_library::SoundLibrary;
 use syzygy_document::storage;
@@ -25,8 +25,12 @@ fn a_saved_pattern_is_exported() -> TestResult {
     write_midi(&mut midi, &model.audible_pattern(), model.bpm, span)?;
     assert!(midi.starts_with(b"MThd"));
 
-    let (arrangement, problems) =
-        arrange(&model, &mut SoundLibrary::new(), RATE, Which::HeardTracks);
+    let (arrangement, problems) = arrange(
+        &Snapshot::of(&model),
+        &mut SoundLibrary::new(),
+        RATE,
+        Which::HeardTracks,
+    );
     assert_eq!(problems, []);
     let wav = folder.path().join("groove.wav");
     let master = model.master.to_settings();
@@ -50,8 +54,12 @@ fn a_sound_file_that_is_gone_is_told_once_and_something_else_plays() -> TestResu
     for track in 0..2 {
         model.set_sound(track, SoundChoice::Custom(gone.clone()));
     }
-    let (arrangement, problems) =
-        arrange(&model, &mut SoundLibrary::new(), RATE, Which::EveryTrack);
+    let (arrangement, problems) = arrange(
+        &Snapshot::of(&model),
+        &mut SoundLibrary::new(),
+        RATE,
+        Which::EveryTrack,
+    );
     assert_eq!(problems.len(), 1);
     let problem = problems.first().ok_or("no problem")?;
     assert_eq!(problem.file.as_ref(), Some(&gone));
