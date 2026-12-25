@@ -16,6 +16,7 @@ use crate::audio_link::RECONNECT_INTERVAL;
 use crate::fake;
 use syzygy_document::arrangement::Layout;
 use syzygy_document::model::{Model, Position};
+use syzygy_document::volume::Volume;
 
 #[test]
 fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
@@ -41,7 +42,7 @@ fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
     assert_eq!(delay_after(&|_| {}), Some(Duration::MAX));
     // The master volume is not part of the layout: nothing to draw again.
     assert_eq!(
-        delay_after(&|model| model.master.volume = 50),
+        delay_after(&|model| model.master.volume = Volume::clamped(50)),
         Some(Duration::MAX)
     );
     // The pattern, and also what is not the pattern but is drawn from the layout.

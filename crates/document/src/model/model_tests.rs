@@ -49,7 +49,11 @@ fn the_default_is_the_starter_groove_in_the_order_of_drum_notation() {
     let sounds: Vec<_> = model.rows.iter().map(TrackRow::sound_label).collect();
     assert_eq!(sounds, ["Bright", "Open", "Crack", "Deep"]);
     // The ride is a little quieter than the rest, and no equalizer is set.
-    let volumes: Vec<_> = model.rows.iter().map(|row| row.strip.volume).collect();
+    let volumes: Vec<_> = model
+        .rows
+        .iter()
+        .map(|row| row.strip.volume.percent())
+        .collect();
     assert_eq!(volumes, [80, 100, 100, 100]);
     assert!(model.rows.iter().skip(1).all(|row| row.strip.is_neutral()));
     assert!(model.rows.iter().all(|r| r.strip.eq == EqChoice::default()));
@@ -860,7 +864,6 @@ proptest::proptest! {
             prop_assert!(model.rows.len() <= MAX_TRACKS);
             let strips = model.rows.iter().map(|row| row.strip).chain([model.master]);
             for strip in strips {
-                prop_assert!(StripChoice::VOLUME_RANGE.contains(&strip.volume));
                 prop_assert!(EqChoice::RANGE.contains(&strip.eq.low));
                 prop_assert!(EqChoice::RANGE.contains(&strip.eq.mid));
                 prop_assert!(EqChoice::RANGE.contains(&strip.eq.high));

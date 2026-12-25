@@ -1,6 +1,6 @@
 //! Tests of volumes and equalizers.
 
-use syzygy_audio::{EqSettings, MAX_GAIN_DB};
+use syzygy_audio::{EqSettings, MAX_GAIN_DB, StripSettings};
 
 use super::{EqChoice, StripChoice};
 use crate::fixtures::sixteenths;
@@ -59,38 +59,11 @@ fn eq_converts_to_audio_settings() {
 }
 
 #[test]
-fn full_volume_is_exactly_one_and_the_rest_is_a_square() {
-    assert_eq!(
-        StripChoice::default().to_settings().gain().to_bits(),
-        1.0_f32.to_bits()
-    );
-    assert_eq!(
-        StripChoice::new(0, EqChoice::default())
-            .to_settings()
-            .gain()
-            .to_bits(),
-        0.0_f32.to_bits()
-    );
-    let half = StripChoice::new(50, EqChoice::default()).to_settings();
-    assert_eq!(half.gain().to_bits(), 0.25_f32.to_bits());
-    // Past the top is held at the top, in the constructor and in the conversion.
-    assert_eq!(StripChoice::new(250, EqChoice::default()).volume, 100);
-    let unchecked = StripChoice {
-        volume: 250,
-        eq: EqChoice::default(),
-    };
-    assert_eq!(unchecked.to_settings().gain().to_bits(), 1.0_f32.to_bits());
-    // The volume rises with the slider, and the equalizer travels along.
-    let gains: Vec<f32> = (0..=100)
-        .map(|volume| {
-            StripChoice::new(volume, EqChoice::default())
-                .to_settings()
-                .gain()
-        })
-        .collect();
-    assert!(gains.is_sorted_by(|a, b| a < b));
-    let shaped = StripChoice::new(80, EqChoice::new(1, 2, 3)).to_settings();
-    assert_eq!(shaped.eq(), EqSettings::new(1.0, 2.0, 3.0));
+fn the_audio_side_gets_the_volume_and_the_equalizer() {
+    let strip = StripChoice::new(80, EqChoice::new(1, 2, 3));
+    let settings = StripSettings::new(strip.volume.gain(), EqSettings::new(1.0, 2.0, 3.0));
+    assert_eq!(strip.to_settings(), settings);
+    assert_eq!(StripChoice::default().to_settings(), StripSettings::NEUTRAL);
 }
 
 #[test]

@@ -17,6 +17,7 @@ use crate::fake::{self, Call, SharedOutput};
 use crate::menu::MenuAction;
 use crate::theme;
 use syzygy_document::fixtures::{four_tracks, sixteenths};
+use syzygy_document::volume::Volume;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -167,7 +168,7 @@ fn the_master_volume_slider_changes_the_volume() {
         .get_by_label("Master volume")
         .set_value_accesskit(40.0);
     harness.run();
-    assert_eq!(harness.state().model.master.volume, 40);
+    assert_eq!(harness.state().model.master.volume.percent(), 40);
     let master = harness.state().model.master.to_settings();
     assert_eq!(output.borrow().calls, vec![Call::Master(master)]);
     // The slider does not go past its ends.
@@ -175,7 +176,7 @@ fn the_master_volume_slider_changes_the_volume() {
         .get_by_label("Master volume")
         .set_value_accesskit(400.0);
     harness.run();
-    assert_eq!(harness.state().model.master.volume, 100);
+    assert_eq!(harness.state().model.master.volume.percent(), 100);
 }
 
 #[test]
@@ -189,7 +190,7 @@ fn every_track_has_a_volume_slider() -> TestResult {
         .get_by_label("Track 2 volume")
         .set_value_accesskit(35.0);
     harness.run();
-    assert_eq!(row(&harness, 1)?.strip.volume, 35);
+    assert_eq!(row(&harness, 1)?.strip.volume.percent(), 35);
     // Only that track, and only its strip, is sent.
     let strip = harness.state().model.strip_settings(1).ok_or("no strip")?;
     assert_eq!(output.borrow().calls, vec![Call::TrackStrip(1, strip)]);
@@ -631,7 +632,7 @@ fn the_tools_of_every_row_line_up_however_the_controls_wrap() {
         // Shorter numbers beside the volume sliders must not move what is after them.
         for (index, volume) in [(2, 60), (3, 5)] {
             if let Some(row) = app.model.rows.get_mut(index) {
-                row.strip.volume = volume;
+                row.strip.volume = Volume::clamped(volume);
             }
         }
         let mut harness = window(app, width, egui::Theme::Dark);

@@ -21,6 +21,7 @@ use syzygy::theme;
 use syzygy_document::arrangement::Snapshot;
 use syzygy_document::fixtures::{four_tracks, row_mut};
 use syzygy_document::model::{Position, SoundChoice};
+use syzygy_document::volume::Volume;
 
 /// Quits `app` as the system does at the end: its process is gone, so the lock
 /// on the recovery copy is free for the next launch.
@@ -81,7 +82,7 @@ pub(super) fn with_sound() -> (DrumApp, SharedOutput, SharedHost) {
 /// A non-neutral strip makes a dropped volume change audible.
 pub(super) fn with_quieter_ride() -> Result<(DrumApp, SharedOutput, SharedHost), &'static str> {
     let mut model = four_tracks();
-    row_mut(&mut model, 0)?.strip.volume = 80;
+    row_mut(&mut model, 0)?.strip.volume = Volume::clamped(80);
     Ok(with_sound_for(model))
 }
 

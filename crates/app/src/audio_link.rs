@@ -394,6 +394,7 @@ mod tests {
     use super::*;
     use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
     use syzygy_document::fixtures::four_tracks;
+    use syzygy_document::volume::Volume;
 
     /// A link to a fake output that accepts everything.
     fn linked() -> (AudioLink, SharedOutput, SharedHost) {
@@ -471,7 +472,7 @@ mod tests {
         assert!(!link.send(&wanted, arrangement));
         heard(&output);
         model.bpm = Tempo::clamped(73);
-        model.master.volume = 40;
+        model.master.volume = Volume::clamped(40);
         let wanted = Snapshot::of(&model);
         output.borrow_mut().queue = Queue::Full(1);
         assert!(send(&mut link, &wanted));
@@ -520,7 +521,7 @@ mod tests {
         let mut model = four_tracks();
         send(&mut link, &Snapshot::of(&model));
         heard(&output);
-        model.rows.get_mut(1).ok_or("no row")?.strip.volume = 50;
+        model.rows.get_mut(1).ok_or("no row")?.strip.volume = Volume::clamped(50);
         let wanted = Snapshot::of(&model);
         output.borrow_mut().queue = Queue::Full(1);
         assert!(send(&mut link, &wanted));

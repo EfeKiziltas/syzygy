@@ -20,6 +20,7 @@ use super::{DrumApp, MenuAction};
 use crate::fake::{self, Call, Queue, SharedHost, SharedOutput};
 use syzygy_document::fixtures::{four_tracks, twins};
 use syzygy_document::storage;
+use syzygy_document::volume::Volume;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -400,7 +401,7 @@ fn varied() -> Result<Model, Box<dyn Error>> {
     rows.first_mut().ok_or("row")?.own_bpm = Some(Tempo::new(90)?);
     rows.get_mut(1).ok_or("row")?.sound = SoundChoice::Builtin(1);
     let third = rows.get_mut(2).ok_or("row")?;
-    third.strip.volume = 30;
+    third.strip.volume = Volume::clamped(30);
     third.strip.set_eq(3, -2, 6);
     rows.get_mut(3).ok_or("row")?.muted = true;
     Ok(model)

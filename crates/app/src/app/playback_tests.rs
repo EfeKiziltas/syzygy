@@ -28,6 +28,7 @@ use syzygy_document::exports::EXPORT_SAMPLE_RATE;
 use syzygy_document::fixtures::four_tracks;
 use syzygy_document::instrument::kit::Kit;
 use syzygy_document::model::{Model, SoundChoice, StripChoice};
+use syzygy_document::volume::Volume;
 
 /// The first sound of the ride, which the first track plays.
 fn ride(sample_rate: u32) -> SoundSet {
@@ -426,7 +427,7 @@ fn slow_down(app: &mut DrumApp) {
 }
 
 fn turn_the_master_down(app: &mut DrumApp) {
-    app.model.master.volume = 40;
+    app.model.master.volume = Volume::clamped(40);
 }
 
 fn add_a_track(app: &mut DrumApp) {
@@ -820,7 +821,7 @@ fn a_track_that_is_gone_leaves_no_strip_to_send_and_a_refused_strip_is_retried()
     output.borrow_mut().calls.clear();
 
     // A full queue keeps the strip pending for the next frame.
-    app.model.rows.first_mut().ok_or("no row")?.strip.volume = 10;
+    app.model.rows.first_mut().ok_or("no row")?.strip.volume = Volume::clamped(10);
     output.borrow_mut().queue = Queue::Full(1);
     app.send_changes();
     assert!(is_pending(&app));

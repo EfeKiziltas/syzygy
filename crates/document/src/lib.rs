@@ -27,3 +27,4 @@ pub mod save_point;
 pub mod sound_library;
 mod sound_path;
 pub mod storage;
+pub mod volume;

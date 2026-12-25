@@ -67,6 +67,7 @@ use crate::model::{
     TrackRow,
 };
 use crate::sound_path::{self, SoundPathError};
+use crate::volume::Volume;
 
 /// The newest file format version, which this app reads and writes.
 ///
@@ -129,7 +130,7 @@ struct FileDto {
 
 /// The volume of a file that has none: full.
 fn full_volume() -> i64 {
-    i64::from(StripChoice::MAX_VOLUME)
+    i64::from(Volume::FULL.percent())
 }
 
 /// The equalizer in the file: whole decibels per band.
@@ -183,12 +184,12 @@ fn eq_choice(eq: EqDto) -> Result<EqChoice, String> {
 fn strip_choice(owner: &str, volume: i64, eq: EqDto) -> Result<StripChoice, String> {
     let volume = u8::try_from(volume)
         .ok()
-        .filter(|volume| StripChoice::VOLUME_RANGE.contains(volume))
+        .and_then(Volume::new)
         .ok_or_else(|| {
             format!(
                 "{owner} volume {volume} is not between {} and {}",
-                StripChoice::VOLUME_RANGE.start(),
-                StripChoice::VOLUME_RANGE.end()
+                Volume::RANGE.start(),
+                Volume::RANGE.end()
             )
         })?;
     Ok(StripChoice {
@@ -518,7 +519,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
                 step: (*step).into(),
                 own_bpm: own_bpm.map(Tempo::bpm),
                 sound: SoundDto::new(sound, dir)?,
-                volume: i64::from(*volume),
+                volume: i64::from(volume.percent()),
                 eq: (*eq).into(),
                 muted: *muted,
                 solo: *solo,
@@ -529,7 +530,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
         version: version_for(model),
         bpm: bpm.bpm(),
         eq: (*eq).into(),
-        volume: i64::from(*volume),
+        volume: i64::from(volume.percent()),
         tracks,
     })
 }
@@ -1307,7 +1308,7 @@ mod tests {
             assert!(message.contains(wanted), "{message}");
         }
         let full = r#"{ "version": 1, "bpm": 100, "volume": 100, "tracks": [] }"#;
-        assert_eq!(from_json(full, Path::new(""))?.master.volume, 100);
+        assert_eq!(from_json(full, Path::new(""))?.master.volume, Volume::FULL);
         Ok(())
     }
 
@@ -1315,9 +1316,7 @@ mod tests {
     fn assert_valid(model: &Model) -> Result<(), proptest::test_runner::TestCaseError> {
         use proptest::prop_assert;
         prop_assert!(model.rows.len() <= MAX_TRACKS);
-        prop_assert!(StripChoice::VOLUME_RANGE.contains(&model.master.volume));
         for row in &model.rows {
-            prop_assert!(StripChoice::VOLUME_RANGE.contains(&row.strip.volume));
             prop_assert!(row.cell.len().get() <= MAX_CELL_LEN);
             if let SoundChoice::Builtin(variant) = row.sound {
                 prop_assert!(variant <= row.instrument.sounds().last());

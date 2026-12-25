@@ -4,6 +4,7 @@ use eframe::egui::{self, Color32, RichText, Theme};
 
 use syzygy::widgets::style_sliders;
 use syzygy_document::model::{EqChoice, StripChoice};
+use syzygy_document::volume::Volume;
 
 /// Which controls of a channel strip [`channel_strip`] draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +15,18 @@ pub(super) enum StripPart {
     Equalizer,
     /// Both, one after the other.
     Both,
+}
+
+/// A volume, in percent. `name` is for screen readers.
+pub(super) fn volume_slider(ui: &mut egui::Ui, volume: &mut Volume, name: &str) {
+    let mut percent = volume.percent();
+    let slider = egui::Slider::new(&mut percent, Volume::RANGE)
+        .suffix("%")
+        .update_while_editing(false)
+        .trailing_fill(true)
+        .handle_shape(egui::style::HandleShape::Circle);
+    ui.add(slider).on_hover_text("Volume").accessible_name(name);
+    *volume = Volume::clamped(percent);
 }
 
 /// Draws the controls of one channel strip, for the master and for every track alike.
@@ -32,15 +45,7 @@ pub(super) fn channel_strip(
 ) {
     style_sliders(ui, theme, accent);
     if part != StripPart::Equalizer {
-        ui.add(
-            egui::Slider::new(&mut strip.volume, StripChoice::VOLUME_RANGE)
-                .suffix("%")
-                .update_while_editing(false)
-                .trailing_fill(true)
-                .handle_shape(egui::style::HandleShape::Circle),
-        )
-        .on_hover_text("Volume")
-        .accessible_name(format!("{scope} volume"));
+        volume_slider(ui, &mut strip.volume, &format!("{scope} volume"));
     }
     if part != StripPart::Volume {
         for (label, name, value) in [
