@@ -416,7 +416,10 @@ mod tests {
         assert!(file.problem().is_some());
         file.keep_now(changed()?);
         assert!(file.problem().is_none());
-        assert_eq!(SettingsFile::open(Some(path)).0, changed()?);
+        assert_eq!(SettingsFile::open(Some(path.clone())).0, changed()?);
+        // Now those are in the file, and the first ones are news.
+        file.keep(first);
+        assert_eq!(SettingsFile::open(Some(path)).0, first);
         Ok(())
     }
 
