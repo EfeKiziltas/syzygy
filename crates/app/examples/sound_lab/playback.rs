@@ -179,54 +179,7 @@ mod tests {
     type TestResult = Result<(), Box<dyn Error>>;
     const STOPPED: Option<Transport> = Some(Transport::Stopped);
 
-    #[derive(Debug, PartialEq)]
-    enum Heard {
-        Accepted,
-        Listen(Option<Articulation>),
-        Play,
-        Stop,
-    }
-
-    #[derive(Default)]
-    struct Queue {
-        calls: Vec<Heard>,
-        mixed: Arrangement,
-        refuse: bool,
-    }
-
-    impl Output for Queue {
-        fn offer(&mut self, mix: Arrangement) -> Result<(), Arrangement> {
-            if std::mem::take(&mut self.refuse) {
-                return Err(mix);
-            }
-            self.mixed = mix;
-            self.calls.push(Heard::Accepted);
-            Ok(())
-        }
-        fn control(&mut self, command: Command) -> Result<(), AudioError> {
-            if std::mem::take(&mut self.refuse) {
-                return Err(AudioError::QueueFull);
-            }
-            self.calls.push(match command {
-                Command::Play => Heard::Play,
-                Command::Stop => Heard::Stop,
-            });
-            Ok(())
-        }
-        fn listen(&mut self, track: usize) -> Result<(), AudioError> {
-            if std::mem::take(&mut self.refuse) {
-                return Err(AudioError::QueueFull);
-            }
-            let stroke = self
-                .mixed
-                .pattern()
-                .tracks
-                .get(track)
-                .and_then(|track| track.part.articulation());
-            self.calls.push(Heard::Listen(stroke));
-            Ok(())
-        }
-    }
+    use crate::fake::{Heard, Queue};
 
     fn mix(stroke: Articulation) -> Result<(Arrangement, usize), String> {
         let kit = Kit::shipped();

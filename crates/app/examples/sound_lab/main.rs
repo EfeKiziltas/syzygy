@@ -11,15 +11,20 @@
 //! ```
 
 mod audition;
+#[cfg(test)]
+mod fake;
 mod playback;
+#[cfg(test)]
+mod window_tests;
 mod work;
 
 use audition::Audition;
-use playback::Playback;
+use playback::{Output, Playback};
 use work::{Work, kit_instrument};
 
 use std::error::Error;
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -29,7 +34,7 @@ use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::theme;
 use syzygy::transport::{Command, RETRY_INTERVAL};
 use syzygy::widgets::{drop_down, space_was_pressed};
-use syzygy_audio::Design;
+use syzygy_audio::{Design, Transport};
 use syzygy_document::instrument::kit::{KIT_FILE, Kit, Preset};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
 use syzygy_document::instrument::{MadeInstrument, MadeSound};
@@ -82,9 +87,16 @@ fn fresh(kit: &Kit, start: Preset, shelf: &Shelf) -> Arc<MadeInstrument> {
 
 struct Lab {
     player: Player,
+    session: Session,
+}
+
+/// One editing session, independent of the output device.
+struct Session {
+    sample_rate: u32,
     audition: Audition,
     /// The sounds of the kit, as they are in the source code.
     kit: Arc<Kit>,
+    kit_path: PathBuf,
     /// The other instruments that come with the app.
     shelf: Shelf,
     /// Why one of those cannot be read, if it cannot.
@@ -115,22 +127,40 @@ fn tone(sound: &MadeSound) -> (Design, Option<Articulation>, PercussionKey) {
 
 impl Lab {
     fn new(ctx: egui::Context) -> Result<Self, Box<dyn Error + Send + Sync>> {
-        let rival = Instrument::Ride;
-        let (shelf, problem) = Shelf::open_app(SHIPPED_FILE.into());
+        let audition = Audition::new()?;
+        let player =
+            Player::with_notifier(audition.bpm(), Arc::new(move || ctx.request_repaint()))?;
+        let session = Session::open(
+            audition,
+            player.sample_rate(),
+            KIT_FILE.into(),
+            SHIPPED_FILE.into(),
+        );
+        Ok(Self { player, session })
+    }
+}
+
+impl Session {
+    fn open(
+        mut audition: Audition,
+        sample_rate: u32,
+        kit_path: PathBuf,
+        shelf_path: PathBuf,
+    ) -> Self {
+        let (shelf, problem) = Shelf::open_app(shelf_path);
         let mut unreadable: Vec<_> = problem.iter().map(ToString::to_string).collect();
-        let kit = Arc::new(Kit::open(KIT_FILE.as_ref()).unwrap_or_else(|problem| {
+        let kit = Arc::new(Kit::open(&kit_path).unwrap_or_else(|problem| {
             unreadable.push(problem.to_string());
             Kit::shipped().clone()
         }));
+        let rival = Instrument::Ride;
         let made = fresh(&kit, Preset::first(rival), &shelf);
-        let mut audition = Audition::new()?;
-        let player =
-            Player::with_notifier(audition.bpm(), Arc::new(move || ctx.request_repaint()))?;
-        let mix = audition.prepare(&kit, rival, made.sounds.get(0), false, player.sample_rate());
-        Ok(Self {
-            player,
+        let mix = audition.prepare(&kit, rival, made.sounds.get(0), false, sample_rate);
+        Self {
+            sample_rate,
             audition,
             kit,
+            kit_path,
             shelf,
             unreadable,
             work: made.into(),
@@ -143,7 +173,7 @@ impl Lab {
             playback: Playback::new(mix),
             listen: false,
             said: None,
-        })
+        }
     }
 
     fn heard(&self) -> &MadeSound {
@@ -160,7 +190,7 @@ impl Lab {
             self.rival,
             &selected,
             self.in_groove,
-            self.player.sample_rate(),
+            self.sample_rate,
         );
         self.playback.replace(mix, changed);
     }
@@ -223,18 +253,24 @@ impl Lab {
 
     /// Draws Play, what is heard and the lists of instruments. Returns whether
     /// the first two changed, and the instrument that was picked.
-    fn listening(&mut self, ui: &mut egui::Ui, space: bool) -> (bool, Option<Work>) {
+    fn listening(
+        &mut self,
+        ui: &mut egui::Ui,
+        space: bool,
+        player: &mut impl Output,
+        status: Option<Transport>,
+    ) -> (bool, Option<Work>) {
         let before = (self.in_groove, self.rival, self.instead);
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
-            let command = self.playback.button(self.player.transport());
+            let command = self.playback.button(status.unwrap_or_default());
             let label = match command {
                 Command::Play => "Play",
                 Command::Stop => "Stop",
             };
-            if ui.button(label).on_hover_text("Space").clicked() || space {
-                self.playback
-                    .press(&mut self.player, command, Instant::now());
+            let button = ui.add_enabled(status.is_some(), egui::Button::new(label));
+            if button.on_hover_text("Space").clicked() || (space && status.is_some()) {
+                self.playback.press(player, command, Instant::now());
                 ui.ctx().request_repaint();
             }
             ui.selectable_value(&mut self.in_groove, false, "Alone");
@@ -281,7 +317,7 @@ impl Lab {
 
     /// Edit the selected instrument, leaving the comparison on screen until
     /// the sound itself changes. Return whether the backing band changed.
-    fn editor(&mut self, ui: &mut egui::Ui) -> bool {
+    fn editor(&mut self, ui: &mut egui::Ui, online: bool) -> bool {
         let id = Id::NULL.with("sound lab");
         let parts = self.work.parts();
         if let Some(target) = self.work.target() {
@@ -307,7 +343,7 @@ impl Lab {
             self.rival = family.unwrap_or(self.rival);
         }
         ui.separator();
-        self.finished(ui, id) || family != original
+        self.finished(ui, id, online) || family != original
     }
 
     /// Where an instrument stands with the list, and what came of the button that was
@@ -337,16 +373,18 @@ impl Lab {
         let help = "Writes it into crates/document/assets/kit.json";
         button.on_hover_text(help).clicked().then(|| {
             self.work
-                .save(&mut self.kit, KIT_FILE.as_ref(), &mut self.chosen)
+                .save(&mut self.kit, &self.kit_path, &mut self.chosen)
                 .map(|()| format!("{instrument} is saved in the kit"))
         })
     }
 
     /// Draws what can be done with the instrument when it is good.
-    fn finished(&mut self, ui: &mut egui::Ui, panel: Id) -> bool {
+    fn finished(&mut self, ui: &mut egui::Ui, panel: Id, online: bool) -> bool {
         let mut reread_kit = false;
         ui.horizontal_wrapped(|ui| {
-            self.listen = listen_button(ui, "Lab", true);
+            self.listen = ui
+                .add_enabled_ui(online, |ui| listen_button(ui, "Lab", true))
+                .inner;
             let done = match self.work.target() {
                 Some(instrument) => self.kit_footer(ui, instrument),
                 None => self.list_footer(ui),
@@ -355,7 +393,7 @@ impl Lab {
                 // Even a refused write can have read a newer kit from disk.
                 reread_kit = self.work.target().is_some();
                 self.said =
-                    Some(done.map(|said| format!("{said}. Start Syzygy again to hear it.")));
+                    Some(done.map(|said| format!("{said}. Rebuild Syzygy to use these changes.")));
                 // The button that was pressed is another one now.
                 pass_to_chosen_sound(ui.ctx(), panel);
             }
@@ -385,7 +423,7 @@ impl Lab {
         {
             ui.colored_label(ui.visuals().error_fg_color, problem);
         }
-        if self.player.has_failed() {
+        if !online {
             ui.colored_label(
                 ui.visuals().error_fg_color,
                 "Audio output lost. Reopen Sound Lab to reconnect.",
@@ -393,11 +431,8 @@ impl Lab {
         }
         reread_kit
     }
-}
 
-impl eframe::App for Lab {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let status = (!self.player.has_failed()).then(|| self.player.transport());
+    fn show(&mut self, ui: &mut egui::Ui, player: &mut impl Output, status: Option<Transport>) {
         let typing = ui.ctx().egui_wants_keyboard_input();
         syzygy::focus::leave_field_on_press(ui.ctx());
         let space = !typing && ui.input(space_was_pressed);
@@ -407,9 +442,10 @@ impl eframe::App for Lab {
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill()))
             .show(ui, |ui| {
-                (changed, picked) = self.listening(ui, space);
+                (changed, picked) = self.listening(ui, space, player, status);
                 ui.separator();
-                let edit = egui::ScrollArea::vertical().show(ui, |ui| self.editor(ui));
+                let edit =
+                    egui::ScrollArea::vertical().show(ui, |ui| self.editor(ui, status.is_some()));
                 if picked.is_some() {
                     egui::scroll_area::State::default().store(ui.ctx(), edit.id);
                 }
@@ -429,7 +465,7 @@ impl eframe::App for Lab {
             self.playback.listen();
         }
         self.playback.deliver(
-            &mut self.player,
+            player,
             status,
             Instant::now(),
             ui.input(|input| input.pointer.any_down()),
@@ -438,6 +474,13 @@ impl eframe::App for Lab {
         if status.is_some() && self.playback.busy() {
             ui.ctx().request_repaint_after(RETRY_INTERVAL);
         }
+    }
+}
+
+impl eframe::App for Lab {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let status = (!self.player.has_failed()).then(|| self.player.transport());
+        self.session.show(ui, &mut self.player, status);
     }
 }
 
