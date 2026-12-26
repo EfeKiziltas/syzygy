@@ -742,7 +742,7 @@ mod tests {
         assert!(send(&mut link, &wanted));
         assert!(link.pending(&wanted));
         assert!(!send(&mut link, &wanted));
-        let strip = model.strip_settings(1).ok_or("no strip")?;
+        let strip = wanted.pattern.strips.get(1).copied().ok_or("no strip")?;
         assert_eq!(output.borrow().calls, [Call::TrackStrip(1, strip)]);
         assert_eq!(heard(&output), ["strip"]);
         assert!(!link.pending(&wanted));

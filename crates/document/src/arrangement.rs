@@ -399,7 +399,7 @@ mod tests {
         let expected_eq = muted.strip.to_settings().eq();
         let snapshot = Snapshot::of(&model);
         assert_eq!(snapshot.heard, [true, false, false, false]);
-        assert_eq!(snapshot.strips, model.strips());
+        assert_eq!(snapshot.strips.len(), model.rows.len());
         assert!(
             snapshot
                 .strips

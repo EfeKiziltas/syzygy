@@ -134,18 +134,6 @@ impl Model {
         })
     }
 
-    /// The effective strip of one track, or `None` if it does not exist.
-    #[must_use]
-    pub fn strip_settings(&self, index: usize) -> Option<StripSettings> {
-        self.mix().nth(index).map(|(_, strip)| strip)
-    }
-
-    /// The effective strips of all tracks in row order.
-    #[must_use]
-    pub fn strips(&self) -> Vec<StripSettings> {
-        self.mix().map(|(_, strip)| strip).collect()
-    }
-
     /// The model as it plays and as a file holds it: a row whose notation text is
     /// invalid shows the last valid cell instead. Rows keep their ids. It is only
     /// a copy when there is such a row.

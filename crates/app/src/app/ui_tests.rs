@@ -192,7 +192,7 @@ fn every_track_has_a_volume_slider() -> TestResult {
     harness.run();
     assert_eq!(row(&harness, 1)?.strip.volume.percent(), 35);
     // Only that track, and only its strip, is sent.
-    let strip = harness.state().model.strip_settings(1).ok_or("no strip")?;
+    let strip = row(&harness, 1)?.strip.to_settings();
     assert_eq!(output.borrow().calls, vec![Call::TrackStrip(1, strip)]);
     assert_eq!(row(&harness, 0)?.strip, first);
     Ok(())
@@ -220,7 +220,7 @@ fn a_tracks_equalizer_is_folded_away_until_it_is_opened() -> TestResult {
     harness.run();
     let eq = row(&harness, 0)?.strip.eq;
     assert_eq!((eq.low, eq.mid, eq.high), (-6, 3, 9));
-    let strip = harness.state().model.strip_settings(0).ok_or("no strip")?;
+    let strip = row(&harness, 0)?.strip.to_settings();
     assert_eq!(
         output.borrow().calls.last(),
         Some(&Call::TrackStrip(0, strip))
