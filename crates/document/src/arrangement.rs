@@ -287,6 +287,34 @@ mod tests {
     }
 
     #[test]
+    fn only_the_heard_tracks_need_sounds_even_at_an_independent_tempo() -> TestResult {
+        use crate::model::SoundChoice;
+
+        let dir = tempfile::tempdir()?;
+        let missing = dir.path().join("ride.wav");
+        let mut model = with_first_own_tempo(&four_tracks(), 80)?;
+        model.set_sound(0, SoundChoice::Custom(missing.clone()));
+        model.set_sound(1, SoundChoice::Custom(dir.path().join("hat.wav")));
+        crate::fixtures::row_mut(&mut model, 1)?.muted = true;
+        let wanted = Snapshot::of(&model);
+        let mut library = SoundLibrary::new();
+
+        let (playing, problems) = arrange(&wanted, &mut library, RATE, Which::HeardTracks);
+        assert_eq!(library.reads(), 1);
+        assert!(playing.sound(0).ok_or("no stand-in")?.frames() > 0);
+        assert_eq!(playing.sound(1).ok_or("muted track missing")?.frames(), 0);
+        assert_eq!(playing.pattern(), &wanted.tracks.layout.pattern);
+
+        // A WAV refuses the same problem that playback can work around.
+        let refusal = for_wav(&wanted, &mut library, RATE)
+            .err()
+            .ok_or("expected refusal")?;
+        assert_eq!(refusal.file.as_deref(), Some(missing.as_path()));
+        assert_eq!(problems, [refusal]);
+        Ok(())
+    }
+
+    #[test]
     fn a_pattern_the_audio_cannot_play_is_reported_not_hidden() -> TestResult {
         let mut wanted = Snapshot::of(&four_tracks());
         wanted.tracks.layout.pattern.tracks = vec![Track {
@@ -302,6 +330,10 @@ mod tests {
             text: "the pattern cannot be played: track 0 has a step shorter than 1/1024 of a beat"
                 .to_owned(),
         };
+        assert_eq!(
+            for_wav(&wanted, &mut library, RATE).as_ref(),
+            Err(&expected)
+        );
         assert_eq!(problems, [expected]);
         Ok(())
     }
