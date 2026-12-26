@@ -100,7 +100,7 @@ mod tests {
         ] {
             let family = stroke.info().instrument;
             let source = kit.preset(stroke).ok_or("no stroke")?;
-            let work = Work::of_kit(kit, family);
+            let work = Work::of_kit(&Arc::new(kit.clone()), family);
             let expected = source.sound(kit).design.sounds(8_000);
             for groove in [false, true] {
                 let (mix, place) = stage.prepare(
@@ -149,7 +149,7 @@ mod tests {
         let kit = Kit::shipped();
         let mut stage = Audition::new()?;
         let ride = Instrument::Ride;
-        let work = Work::of_kit(kit, ride);
+        let work = Work::of_kit(&Arc::new(kit.clone()), ride);
         let bell = kit.preset(Articulation::RideBell).ok_or("no bell")?;
         let (bow, place) = stage.prepare(kit, ride, work.made.sounds.get(0), true, 8_000)?;
         let (bell, next) =

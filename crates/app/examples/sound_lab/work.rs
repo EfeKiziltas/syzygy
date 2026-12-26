@@ -1,0 +1,243 @@
+//! A sound being worked on in the lab.
+
+use std::{path::Path, sync::Arc};
+use syzygy_document::instrument::kit::KitError;
+use syzygy_document::instrument::{MadeInstrument, Name, SoundList, Tint, kit::Kit};
+use syzygy_engine::Instrument;
+
+#[derive(Clone, PartialEq)]
+struct Source {
+    instrument: Instrument,
+    /// The version actually shown when this edit began, even if a different
+    /// instrument has since been saved in this window.
+    opened: Arc<Kit>,
+}
+
+/// What the lab works on.
+#[derive(Clone, PartialEq)]
+pub(super) struct Work {
+    pub(super) made: Arc<MadeInstrument>,
+    source: Option<Source>,
+}
+
+pub(super) fn kit_instrument(instrument: Instrument, sounds: SoundList) -> Arc<MadeInstrument> {
+    Arc::new(MadeInstrument {
+        name: Name::free(instrument.name(), |_| false),
+        tint: Tint::Sand,
+        sounds,
+    })
+}
+
+impl Work {
+    pub(super) fn of_kit(kit: &Arc<Kit>, instrument: Instrument) -> Self {
+        Self {
+            made: kit_instrument(instrument, kit.sounds(instrument).clone()),
+            source: Some(Source {
+                instrument,
+                opened: Arc::clone(kit),
+            }),
+        }
+    }
+
+    pub(super) fn target(&self) -> Option<Instrument> {
+        self.source.as_ref().map(|source| source.instrument)
+    }
+
+    pub(super) fn parts(&self) -> syzygy::maker::Parts<'static> {
+        use syzygy::maker::Parts;
+        match &self.source {
+            Some(source) => Parts::Kit {
+                instrument: source.instrument,
+                saved: source.opened.sounds(source.instrument).count(),
+            },
+            None => Parts::All(&|_| false),
+        }
+    }
+
+    /// Keep a refusal separate from a successful save. Merge a newer kit
+    /// into the draft for comparison, and leave the disk alone until the
+    /// player asks to save again.
+    pub(super) fn save(
+        &mut self,
+        kit: &mut Arc<Kit>,
+        file: &Path,
+        chosen: &mut usize,
+    ) -> Result<(), String> {
+        let source = self.source.as_mut().ok_or("not a kit edit")?;
+        let instrument = source.instrument;
+        let mut next = (*source.opened).clone();
+        let result = next.keep(file, instrument, &self.made.sounds);
+        match result {
+            Ok(()) => {
+                *kit = Arc::new(next);
+                self.made = kit_instrument(instrument, kit.sounds(instrument).clone());
+            }
+            Err(KitError::Changed(_)) => {
+                *kit = Arc::new(next);
+                let (sounds, place) = combine(
+                    source.opened.sounds(instrument),
+                    &self.made.sounds,
+                    kit.sounds(instrument),
+                    *chosen,
+                )?;
+                self.made = kit_instrument(instrument, sounds);
+                *chosen = place;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+        source.opened = Arc::clone(kit);
+        result.map_err(|error| error.to_string())
+    }
+
+    pub(super) fn family(&self, chosen: usize) -> Option<Instrument> {
+        self.target().or_else(|| {
+            self.made
+                .sounds
+                .get(chosen)
+                .articulation
+                .map(|s| s.info().instrument)
+        })
+    }
+}
+
+impl From<Arc<MadeInstrument>> for Work {
+    fn from(made: Arc<MadeInstrument>) -> Self {
+        Self { made, source: None }
+    }
+}
+
+/// Keep the positions already saved to disk. A new local sound follows
+/// any new ones saved there, unless both windows made the same addition.
+fn combine(
+    opened: &SoundList,
+    local: &SoundList,
+    disk: &SoundList,
+    selected: usize,
+) -> Result<(SoundList, usize), String> {
+    let mut combined = disk.clone();
+    for (i, old) in opened.iter().enumerate() {
+        let current = combined.get_mut(i);
+        if i >= disk.count() || current.name != old.name || current.articulation != old.articulation
+        {
+            return Err("The kit was reordered elsewhere. Your draft is still here. Compare before reopening it.".into());
+        }
+        current.design = current.design.with_changes(old.design, local.get(i).design);
+    }
+    let mut chosen = selected;
+    for (i, sound) in local.iter().enumerate().skip(opened.count()) {
+        let saved = disk.iter().position(|other| other == sound);
+        let place = saved.or_else(|| combined.add_copy(sound.clone())).ok_or(
+            "The kit now has too many sounds for both additions. Your draft is still here. Remove a new sound or copy its code first.",
+        )?;
+        if i == selected {
+            chosen = place;
+        }
+    }
+    Ok((combined, chosen))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+    use syzygy_engine::Instrument::{Kick, Snare};
+    type TestResult = Result<(), Box<dyn Error>>;
+    fn tune(work: &mut Work, slot: usize, level: f64) -> TestResult {
+        let sound = Arc::make_mut(&mut work.made).sounds.get_mut(slot);
+        let knob = sound
+            .design
+            .knobs()
+            .into_iter()
+            .find(|k| k.id == "level")
+            .ok_or("no level")?;
+        *knob.value = level;
+        Ok(())
+    }
+
+    #[test]
+    fn saving_a_kick_cannot_approve_someone_elses_snare_over_a_parked_draft() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("kit.json");
+        let mut kit = Arc::new(Kit::shipped().clone());
+        std::fs::write(&file, serde_json::to_string(&kit.as_ref())?)?;
+        let mut parked = Work::of_kit(&kit, Snare);
+        tune(&mut parked, 0, 0.842)?;
+        let mut kick = Work::of_kit(&kit, Kick);
+        tune(&mut kick, 0, 0.847)?;
+        let mut other = Work::of_kit(&kit, Snare);
+        tune(&mut other, 1, 0.859)?;
+        other.save(&mut Arc::clone(&kit), &file, &mut 1)?;
+        kick.save(&mut kit, &file, &mut 0)?;
+        let latest = std::fs::read(&file)?;
+        let local = parked.made.sounds.get(0).clone();
+        assert!(parked.save(&mut kit, &file, &mut 0).is_err());
+        assert_eq!(std::fs::read(&file)?, latest);
+        assert_eq!(parked.made.sounds.get(0), &local);
+        assert_eq!(parked.made.sounds.get(1), other.made.sounds.get(1));
+        parked.save(&mut kit, &file, &mut 0)?;
+        let saved = Kit::open(&file)?;
+        assert_eq!(saved.sounds(Snare), &parked.made.sounds);
+        assert_eq!(saved.sounds(Kick), &kick.made.sounds);
+        Ok(())
+    }
+
+    #[test]
+    fn a_conflicting_addition_can_be_identical_collide_by_name_or_leave_no_room() -> TestResult {
+        let opened = Kit::default().sounds(Snare).clone();
+        let mut local = opened.clone();
+        let extra = Kit::shipped().sounds(Snare).get(0).clone();
+        local.add_copy(extra.clone()).ok_or("no spare slot")?;
+        let (same, place) = combine(&opened, &local, &local, 1)?;
+        assert_eq!((same, place), (local.clone(), 1));
+        let mut disk = local.clone();
+        disk.get_mut(1).design = Kit::shipped().sounds(Snare).get(1).design;
+        let (both, place) = combine(&opened, &local, &disk, 1)?;
+        assert_eq!(place, 2);
+        assert_eq!(both.names(), ["Main", "Crack", "Crack 2"]);
+        assert_eq!(both.get(place).design, extra.design);
+        while disk.add_like(1).is_some() {}
+        let reason = combine(&opened, &local, &disk, 1)
+            .err()
+            .ok_or("addition lost")?;
+        assert!(reason.contains("too many sounds"));
+        assert_eq!(local.get(1), &extra);
+        disk.get_mut(0).name = Name::new("Renamed")?;
+        assert!(
+            combine(&opened, &local, &disk, 1)
+                .err()
+                .ok_or("reordered")?
+                .contains("reordered")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn adding_two_different_sounds_keeps_both_and_follows_the_local_one() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("kit.json");
+        let mut kit = Arc::new(Kit::default());
+        std::fs::write(&file, serde_json::to_string(&kit.as_ref())?)?;
+        let mut here = Work::of_kit(&kit, Snare);
+        let mut there = Work::of_kit(&kit, Snare);
+        for (i, work) in [&mut here, &mut there].into_iter().enumerate() {
+            let sound = Kit::shipped().sounds(Snare).get(i).clone();
+            Arc::make_mut(&mut work.made)
+                .sounds
+                .add_copy(sound)
+                .ok_or("no space")?;
+        }
+        let mine = here.made.sounds.get(1).clone();
+        there.save(&mut Arc::clone(&kit), &file, &mut 1)?;
+        let mut selected = 1;
+        assert!(here.save(&mut kit, &file, &mut selected).is_err());
+        assert_eq!(kit.sounds(Snare), &there.made.sounds);
+        assert_eq!(selected, 2);
+        assert_eq!(here.made.sounds.get(selected), &mine);
+        here.save(&mut kit, &file, &mut selected)?;
+        assert_eq!(
+            Kit::open(&file)?.sounds(Snare).names(),
+            ["Main", "Fat", "Crack"]
+        );
+        Ok(())
+    }
+}

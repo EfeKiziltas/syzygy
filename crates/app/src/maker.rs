@@ -48,7 +48,12 @@ pub enum Parts<'a> {
     All(&'a dyn Fn(&str) -> bool),
     /// Sound Lab can tune a kit slot and append new sounds. Existing slot
     /// names, techniques and notes are part of saved patterns.
-    Kit(Instrument),
+    Kit {
+        /// The instrument being edited, independent of the comparison sound.
+        instrument: Instrument,
+        /// How many slots already belong to saved patterns in this draft.
+        saved: usize,
+    },
 }
 
 /// What the panel says after one frame.
@@ -256,13 +261,16 @@ pub fn instrument_maker(
                     key_picker(ui, id, scope, &mut sound.key);
                 });
             }
-            Parts::Kit(family) if place >= kit.sounds(family).count() => {
+            Parts::Kit {
+                instrument: family,
+                saved,
+            } if place >= saved => {
                 ui.horizontal_wrapped(|ui| {
                     presets::stroke_picker(ui, id, scope, sound, Some(family));
                     ui.label(format!("MIDI {}", sound.key.number()));
                 });
             }
-            Parts::Kit(_) => {}
+            Parts::Kit { .. } => {}
         }
     } else {
         let note = "This track plays a WAV file of its own. Choose a sound to hear the instrument.";
@@ -312,7 +320,7 @@ fn sound_list(
         let selected = chosen == Some(place);
         let label = match parts {
             Parts::All(_) => std::borrow::Cow::Borrowed(sound.name.as_str()),
-            Parts::Kit(_) => sound.kit_label(),
+            Parts::Kit { .. } => sound.kit_label(),
         };
         let button = Button::selectable(selected, label.as_ref()).frame_when_inactive(true);
         let response = ui.add(button);
@@ -358,8 +366,8 @@ fn sound_controls(
     kit: &Kit,
     parts: Parts<'_>,
 ) -> Option<SoundEdit> {
-    if let Parts::Kit(instrument) = parts
-        && place < kit.sounds(instrument).count()
+    if let Parts::Kit { saved, .. } = parts
+        && place < saved
     {
         draft.sound_name = None;
         let sound = draft.made.sounds.get_mut(place);
@@ -791,9 +799,31 @@ mod tests {
             labels.map(|label| harness.query_all_by_label(label).next().is_some())
         };
         assert_eq!(shown(&harness), [true; 6]);
-        harness.state_mut().parts = Parts::Kit(Instrument::HiHat);
+        harness.state_mut().parts = Parts::Kit {
+            instrument: Instrument::HiHat,
+            saved: 1,
+        };
         harness.run();
         assert_eq!(shown(&harness), [false, false, false, false, true, true]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_longer_kit_on_disk_does_not_lock_a_sound_still_being_drafted() -> TestResult {
+        let mut ride = shaker()?;
+        ride.sounds = Kit::default().sounds(Instrument::Ride).clone();
+        let chosen = ride.sounds.add_like(0).ok_or("no second slot")?;
+        let mut harness = bench(ride);
+        harness.state_mut().chosen = Some(chosen);
+        harness.state_mut().parts = Parts::Kit {
+            instrument: Instrument::Ride,
+            saved: 1,
+        };
+        harness.run();
+        harness.get_by_label("Lab sound name");
+        harness.get_by_label("Lab playing technique");
+        click(&mut harness, "Lab remove the sound");
+        assert_eq!(harness.state().made.sounds.count(), 1);
         Ok(())
     }
 
@@ -803,7 +833,10 @@ mod tests {
         let mut ride = shaker()?;
         ride.sounds = kit.sounds(Instrument::Ride).clone();
         let mut harness = bench(ride);
-        harness.state_mut().parts = Parts::Kit(Instrument::Ride);
+        harness.state_mut().parts = Parts::Kit {
+            instrument: Instrument::Ride,
+            saved: kit.sounds(Instrument::Ride).count(),
+        };
         harness.run();
         for field in [
             "sound name",

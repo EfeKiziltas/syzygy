@@ -12,9 +12,11 @@
 
 mod audition;
 mod playback;
+mod work;
 
 use audition::Audition;
 use playback::Playback;
+use work::{Work, kit_instrument};
 
 use std::error::Error;
 use std::fmt::Write as _;
@@ -22,9 +24,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui::{self, ComboBox, Id};
-use syzygy::maker::{
-    Parts, instrument_maker, kit_sound_list, new_instrument_list, pass_to_chosen_sound,
-};
+use syzygy::maker::{instrument_maker, kit_sound_list, new_instrument_list, pass_to_chosen_sound};
 use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::theme;
 use syzygy::transport::{Command, RETRY_INTERVAL};
@@ -32,7 +32,7 @@ use syzygy::widgets::{drop_down, space_was_pressed};
 use syzygy_audio::Design;
 use syzygy_document::instrument::kit::{KIT_FILE, Kit, Preset};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
-use syzygy_document::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint};
+use syzygy_document::instrument::{MadeInstrument, MadeSound};
 use syzygy_engine::{Articulation, Instrument, PercussionKey};
 use syzygy_player::Player;
 
@@ -80,52 +80,11 @@ fn fresh(kit: &Kit, start: Preset, shelf: &Shelf) -> Arc<MadeInstrument> {
     }))
 }
 
-/// What the lab works on.
-#[derive(Clone, PartialEq)]
-struct Work {
-    made: Arc<MadeInstrument>,
-    /// Which one of the kit it is. `None` is for one that is kept on the list.
-    of_kit: Option<Instrument>,
-}
-
-fn kit_instrument(instrument: Instrument, sounds: SoundList) -> Arc<MadeInstrument> {
-    Arc::new(MadeInstrument {
-        name: Name::free(instrument.name(), |_| false),
-        tint: Tint::Sand,
-        sounds,
-    })
-}
-
-impl Work {
-    fn of_kit(kit: &Kit, instrument: Instrument) -> Self {
-        Self {
-            made: kit_instrument(instrument, kit.sounds(instrument).clone()),
-            of_kit: Some(instrument),
-        }
-    }
-
-    fn family(&self, chosen: usize) -> Option<Instrument> {
-        self.of_kit.or_else(|| {
-            self.made
-                .sounds
-                .get(chosen)
-                .articulation
-                .map(|s| s.info().instrument)
-        })
-    }
-}
-
-impl From<Arc<MadeInstrument>> for Work {
-    fn from(made: Arc<MadeInstrument>) -> Self {
-        Self { made, of_kit: None }
-    }
-}
-
 struct Lab {
     player: Player,
     audition: Audition,
     /// The sounds of the kit, as they are in the source code.
-    kit: Kit,
+    kit: Arc<Kit>,
     /// The other instruments that come with the app.
     shelf: Shelf,
     /// Why one of those cannot be read, if it cannot.
@@ -159,10 +118,10 @@ impl Lab {
         let rival = Instrument::Ride;
         let (shelf, problem) = Shelf::open_app(SHIPPED_FILE.into());
         let mut unreadable: Vec<_> = problem.iter().map(ToString::to_string).collect();
-        let kit = Kit::open(KIT_FILE.as_ref()).unwrap_or_else(|problem| {
+        let kit = Arc::new(Kit::open(KIT_FILE.as_ref()).unwrap_or_else(|problem| {
             unreadable.push(problem.to_string());
             Kit::shipped().clone()
-        });
+        }));
         let made = fresh(&kit, Preset::first(rival), &shelf);
         let mut audition = Audition::new()?;
         let player =
@@ -208,7 +167,7 @@ impl Lab {
 
     /// Whether `work` is in the source code as it is now.
     fn is_saved(&self, work: &Work) -> bool {
-        match work.of_kit {
+        match work.target() {
             Some(instrument) => *self.kit.sounds(instrument) == work.made.sounds,
             None => self.shelf.own().contains(&work.made),
         }
@@ -219,30 +178,45 @@ impl Lab {
     fn change_to(&mut self, work: Work) {
         // One of the kit plays its own part of the groove.
         self.rival = work.family(0).unwrap_or(self.rival);
+        let reopened = self.left.as_ref() == Some(&work);
+        if reopened {
+            self.left = None;
+        }
         let before = std::mem::replace(&mut self.work, work);
         if self.touched && !self.is_saved(&before) {
             self.left = Some(before);
         }
-        (self.touched, self.chosen, self.instead, self.said) = (false, 0, None, None);
+        (self.touched, self.chosen, self.instead, self.said) = (reopened, 0, None, None);
     }
 
     /// The list of the instruments that can be changed again, and which one was picked.
     fn open_list(&self, ui: &mut egui::Ui) -> Option<Work> {
         let list = ComboBox::from_id_salt("open").selected_text("Open");
         let picked = drop_down(ui, list, "Open", |ui| {
-            let left = self.left.iter().map(|work| (work.clone(), " (not saved)"));
-            let kit = Instrument::ALL.map(|instrument| Work::of_kit(&self.kit, instrument));
-            let kit = kit.into_iter().map(|work| (work, " (the kit)"));
-            let kept = self.shelf.own().iter().cloned();
-            let kept = kept.map(|made| (Work::from(made), ""));
-            left.chain(kit)
-                .chain(kept)
-                .filter(|(work, note)| {
-                    let name = format!("{}{note}", work.made.name);
-                    ui.selectable_label(*work == self.work, name).clicked()
-                })
-                .last()
-                .map(|(work, _)| work)
+            let mut selected = None;
+            if let Some(work) = &self.left
+                && ui
+                    .selectable_label(false, format!("{} (not saved)", work.made.name))
+                    .clicked()
+            {
+                selected = Some(work.clone());
+            }
+            for instrument in Instrument::ALL {
+                let active = self.work.target() == Some(instrument) && self.is_saved(&self.work);
+                if ui
+                    .selectable_label(active, format!("{instrument} (the kit)"))
+                    .clicked()
+                {
+                    selected = Some(Work::of_kit(&self.kit, instrument));
+                }
+            }
+            for made in self.shelf.own() {
+                let active = self.work.target().is_none() && *made == self.work.made;
+                if ui.selectable_label(active, made.name.as_str()).clicked() {
+                    selected = Some(Work::from(Arc::clone(made)));
+                }
+            }
+            selected
         });
         picked.inner
     }
@@ -309,10 +283,10 @@ impl Lab {
     /// the sound itself changes. Return whether the backing band changed.
     fn editor(&mut self, ui: &mut egui::Ui) -> bool {
         let id = Id::NULL.with("sound lab");
-        let parts = match self.work.of_kit {
-            Some(instrument) => Parts::Kit(instrument),
-            None => Parts::All(&|_| false),
-        };
+        let parts = self.work.parts();
+        if let Some(target) = self.work.target() {
+            ui.strong(format!("Editing {target} in the kit"));
+        }
         let made = &self.work.made;
         let panel = instrument_maker(ui, id, "Lab", made, parts, Some(self.chosen), &self.kit);
         let original = self.work.family(self.chosen);
@@ -359,13 +333,12 @@ impl Lab {
             return None;
         }
         ui.weak("Not as in the kit");
-        let button = ui.button("Save to the kit");
+        let button = ui.button(format!("Save {instrument} to the kit"));
         let help = "Writes it into crates/document/assets/kit.json";
         button.on_hover_text(help).clicked().then(|| {
-            let sounds = &self.work.made.sounds;
-            let done = self.kit.keep(KIT_FILE.as_ref(), instrument, sounds);
-            done.map(|()| format!("{instrument} is saved in the kit"))
-                .map_err(|error| error.to_string())
+            self.work
+                .save(&mut self.kit, KIT_FILE.as_ref(), &mut self.chosen)
+                .map(|()| format!("{instrument} is saved in the kit"))
         })
     }
 
@@ -374,13 +347,13 @@ impl Lab {
         let mut reread_kit = false;
         ui.horizontal_wrapped(|ui| {
             self.listen = listen_button(ui, "Lab", true);
-            let done = match self.work.of_kit {
+            let done = match self.work.target() {
                 Some(instrument) => self.kit_footer(ui, instrument),
                 None => self.list_footer(ui),
             };
             if let Some(done) = done {
                 // Even a refused write can have read a newer kit from disk.
-                reread_kit = self.work.of_kit.is_some();
+                reread_kit = self.work.target().is_some();
                 self.said =
                     Some(done.map(|said| format!("{said}. Start Syzygy again to hear it.")));
                 // The button that was pressed is another one now.
@@ -515,7 +488,7 @@ mod tests {
         let (shelf, _) = Shelf::open(None);
         let new = fresh(&kit, Preset::first(ride), &shelf);
         assert_eq!(new.sounds.get(0).design, changed);
-        assert_eq!(Work::of_kit(&kit, ride).made.sounds, sounds);
+        assert_eq!(Work::of_kit(&Arc::new(kit), ride).made.sounds, sounds);
         Ok(())
     }
 
