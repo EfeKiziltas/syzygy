@@ -1,6 +1,6 @@
 //! A pattern as the audio plays it: its tracks and their timing, with a sound for each.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use syzygy_audio::{
     Arrangement, ArrangementError, Design, Sound, SoundSet, StripSettings, TrackId,
@@ -159,56 +159,93 @@ pub fn arrange(
     sample_rate: u32,
     which: Which,
 ) -> (Arrangement, Vec<Problem>) {
-    // Two tracks with the same file have one problem; two files of the
-    // same name in different folders have two, although the sentences
-    // read the same.
     let mut problems: Vec<Problem> = Vec::new();
-    let Tracks { layout, voices } = &wanted.tracks;
-    let voices = voices.iter().zip(&wanted.heard);
-    let sounds = voices.map(|((voice, stand_in), heard)| {
-        if which == Which::HeardTracks && !heard {
-            return SoundSet::from(Sound::from([]));
+    let arrangement = build(wanted, library, sample_rate, which, |path, text| {
+        // Report a missing file once even when several tracks use it.
+        if problems
+            .iter()
+            .all(|known| known.file.as_deref() != Some(path))
+        {
+            problems.push(Problem {
+                file: Some(path.to_owned()),
+                text,
+            });
         }
-        // A file is for what one hears now, even if the sound that
-        // was read from it before is still playing.
-        let failure = (which == Which::HeardTracks)
-            .then(|| library.failure_of(voice, sample_rate))
-            .flatten()
-            .map(str::to_owned);
-        failure
-            .map_or_else(|| library.sound_for(voice, sample_rate), Err)
-            .unwrap_or_else(|text| {
-                // Only a sound from a file can fail.
-                if let Voice::File(path) = voice
-                    && problems
-                        .iter()
-                        .all(|known| known.file.as_ref() != Some(path))
-                {
-                    let file = Some(path.clone());
-                    problems.push(Problem { file, text });
-                }
-                library.own(*stand_in, sample_rate)
-            })
-    });
-    let tracks: Vec<_> = layout.pattern.tracks.iter().cloned().zip(sounds).collect();
-    let built = Arrangement::from_tracks(tracks).map(|arrangement| {
-        let arrangement = arrangement
-            .with_strips(wanted.strips.clone())
-            .with_track_ids(layout.ids.clone());
-        // Tells the audio which tracks keep their own tempo, so a change of
-        // the master tempo does not move them (the pattern holds their steps
-        // converted for the current master tempo).
-        match layout.converted_for {
-            Some(master) => arrangement.with_own_tempo_tracks(master, layout.own_tempos.clone()),
-            None => arrangement,
-        }
-    });
-    let arrangement = built.unwrap_or_else(|error| {
-        let text = describe(&error);
-        problems.push(Problem { file: None, text });
+        Ok(())
+    })
+    .unwrap_or_else(|problem| {
+        problems.push(problem);
         Arrangement::default()
     });
     (arrangement, problems)
+}
+
+/// A WAV needs the first error, with no substitutes or work on later tracks.
+pub(crate) fn for_wav(
+    wanted: &Snapshot,
+    library: &mut SoundLibrary,
+    sample_rate: u32,
+) -> Result<Arrangement, Problem> {
+    build(
+        wanted,
+        library,
+        sample_rate,
+        Which::HeardTracks,
+        |path, text| {
+            Err(Problem {
+                file: Some(path.to_owned()),
+                text,
+            })
+        },
+    )
+}
+
+/// A missing sound is replaced only if the caller accepts the problem.
+fn build(
+    wanted: &Snapshot,
+    library: &mut SoundLibrary,
+    sample_rate: u32,
+    which: Which,
+    mut missing: impl FnMut(&Path, String) -> Result<(), Problem>,
+) -> Result<Arrangement, Problem> {
+    let Tracks { layout, voices } = &wanted.tracks;
+    let voices = voices.iter().zip(&wanted.heard);
+    let mut tracks = Vec::with_capacity(layout.pattern.tracks.len());
+    for (track, ((voice, stand_in), heard)) in layout.pattern.tracks.iter().zip(voices) {
+        let sound = if which == Which::HeardTracks && !heard {
+            SoundSet::from(Sound::from([]))
+        } else {
+            // A file must reflect what is on disk, even when the previous
+            // buffer is still available for playback.
+            let failure = (which == Which::HeardTracks)
+                .then(|| library.failure_of(voice, sample_rate))
+                .flatten()
+                .map(str::to_owned);
+            match failure.map_or_else(|| library.sound_for(voice, sample_rate), Err) {
+                Ok(sound) => sound,
+                Err(text) => {
+                    // Only a sound from a file can fail.
+                    if let Voice::File(path) = voice {
+                        missing(path, text)?;
+                    }
+                    library.own(*stand_in, sample_rate)
+                }
+            }
+        };
+        tracks.push((track.clone(), sound));
+    }
+    let arrangement = Arrangement::from_tracks(tracks)
+        .map_err(|error| Problem {
+            file: None,
+            text: describe(&error),
+        })?
+        .with_strips(wanted.strips.clone())
+        .with_track_ids(layout.ids.clone());
+    // Changing the master tempo must not move independent tracks.
+    Ok(match layout.converted_for {
+        Some(master) => arrangement.with_own_tempo_tracks(master, layout.own_tempos.clone()),
+        None => arrangement,
+    })
 }
 
 /// The sentence for a pattern the audio cannot play.

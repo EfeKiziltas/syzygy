@@ -1030,4 +1030,21 @@ mod tests {
         assert_eq!(library.made.len(), 0);
         Ok(())
     }
+
+    #[test]
+    fn a_refused_export_neither_makes_a_substitute_nor_reads_later_files() -> TestResult {
+        use crate::exports::{Refusal, WavFile};
+        let folder = tempfile::tempdir()?;
+        let gone = folder.path().join("gone.wav");
+        let later = write_wav(folder.path(), "later.wav")?;
+        let mut model = crate::fixtures::four_tracks();
+        model.set_sound(0, SoundChoice::Custom(gone.clone()));
+        model.set_sound(1, SoundChoice::Custom(later));
+        let mut library = SoundLibrary::new();
+        assert!(matches!(WavFile::of(&model, &mut library),
+            Err(Refusal::Sound(problem)) if problem.file == Some(gone)));
+        assert_eq!(library.reads(), 1);
+        assert!(library.made.is_empty());
+        Ok(())
+    }
 }

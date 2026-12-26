@@ -6,6 +6,7 @@ use std::io::Cursor;
 use syzygy_engine::Instrument;
 
 use super::*;
+use crate::arrangement::{Which, arrange};
 use crate::fixtures::{four_tracks, row_mut, sixteenths};
 use crate::model::{SoundChoice, StepChoice};
 use crate::sound_library::Lost;
