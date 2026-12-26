@@ -180,10 +180,7 @@ impl Draft {
             return self;
         }
         let mut draft = Self::new(made);
-        // Its sounds go by their places, which are others after one was removed.
-        if self.of.sounds.count() == made.sounds.count() {
-            draft.made = made.with_changes(&self.of, &self.made);
-        }
+        draft.made = made.with_changes(&self.of, &self.made);
         draft
     }
 }

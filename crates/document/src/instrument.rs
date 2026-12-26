@@ -187,15 +187,18 @@ impl MadeInstrument {
 
     /// This instrument with everything that differs between `before` and `now`
     /// as it is in `now`. The rest stays, as somebody may have changed it in
-    /// another place since `before`.
+    /// another place since `before`. Edits to a sound belong to the named
+    /// slot the player saw, which may have gone away on another track.
     #[must_use]
     pub fn with_changes(&self, before: &Self, now: &Self) -> Self {
         let mut made = self.clone();
         change(&mut made.name, &before.name, &now.name);
         change(&mut made.tint, &before.tint, &now.tint);
         let changes = before.sounds.iter().zip(now.sounds.iter());
-        for (place, (before, now)) in changes.enumerate() {
-            let sound = made.sounds.get_mut(place);
+        for (sound, (before, now)) in made.sounds.iter_mut().zip(changes) {
+            if sound.name != before.name {
+                continue;
+            }
             change(&mut sound.name, &before.name, &now.name);
             change(&mut sound.key, &before.key, &now.key);
             change(

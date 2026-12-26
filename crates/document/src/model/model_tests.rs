@@ -1074,6 +1074,22 @@ fn a_change_of_an_instrument_reaches_every_track_that_plays_it() -> Result<(), B
     Ok(())
 }
 
+#[test]
+fn an_edit_for_a_removed_sound_cannot_put_its_pedal_on_another_pad() -> Result<(), Box<dyn Error>> {
+    let mut model = shared_sounds()?;
+    let before = model.made_of(0).ok_or("no shaker")?;
+    let mut edited = (*before).clone();
+    let pedal = syzygy_engine::Articulation::HatPedal;
+    let sound = edited.sounds.get_mut(2);
+    sound.articulation = Some(pedal);
+    sound.key = pedal.info().key;
+    model.remove_sound(2, 2);
+    let after_removal = model.clone();
+    model.edit_instrument(0, &before, &edited);
+    assert_eq!(model, after_removal);
+    Ok(())
+}
+
 /// A model whose first and third track share the shaker with three sounds,
 /// "Dry", "Dry 2" and "Dry 3".
 fn shared_sounds() -> Result<Model, Box<dyn Error>> {
