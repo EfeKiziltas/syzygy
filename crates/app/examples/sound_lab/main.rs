@@ -29,7 +29,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui::{self, ComboBox, Id};
-use syzygy::maker::{instrument_maker, kit_sound_list, new_instrument_list, pass_to_chosen_sound};
+use syzygy::maker::{
+    SoundEdit, instrument_maker, kit_sound_list, new_instrument_list, pass_to_chosen_sound,
+};
 use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::theme;
 use syzygy::transport::{Command, RETRY_INTERVAL};
@@ -90,6 +92,13 @@ struct Lab {
     session: Session,
 }
 
+#[derive(PartialEq)]
+enum Closing {
+    Editing,
+    Confirm,
+    Discard,
+}
+
 /// One editing session, independent of the output device.
 struct Session {
     sample_rate: u32,
@@ -104,6 +113,7 @@ struct Session {
     work: Work,
     /// Unsaved instruments available under Open for this session.
     drafts: Vec<Work>,
+    closing: Closing,
     in_groove: bool,
     /// The instrument of the kit that it is compared with, and stands in for in the groove.
     rival: Instrument,
@@ -161,6 +171,7 @@ impl Session {
             unreadable,
             work: made.into(),
             drafts: Vec::new(),
+            closing: Closing::Editing,
             in_groove: false,
             rival,
             instead: None,
@@ -338,7 +349,10 @@ impl Session {
         );
         let original = self.work.family();
         let before = self.work.selected().design;
-        self.work.touched |= panel.made.is_some() || panel.sound.is_some();
+        if panel.made.is_some() || !matches!(panel.sound, None | Some(SoundEdit::Choose(_))) {
+            self.work.touched = true;
+            self.said = None;
+        }
         if let Some(made) = panel.made {
             self.work.made = Arc::new(made);
         }
@@ -443,10 +457,45 @@ impl Session {
         reread_kit
     }
 
+    /// Drafts in Open live only until the window closes.
+    fn check_close(&mut self, ctx: &egui::Context, requested: bool) {
+        if requested
+            && self.closing != Closing::Discard
+            && std::iter::once(&self.work)
+                .chain(&self.drafts)
+                .any(|work| work.touched && !self.is_saved(work))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing = Closing::Confirm;
+        }
+        if self.closing == Closing::Confirm {
+            egui::Modal::new(Id::unique("discard lab drafts")).show(ctx, |ui| {
+                ui.heading("Discard unsaved sounds?");
+                ui.label("Closing Sound Lab loses all unsaved changes, including drafts in Open.");
+                ui.horizontal(|ui| {
+                    if ui.button("Keep editing").clicked()
+                        || ui.input(|input| input.key_pressed(egui::Key::Escape))
+                    {
+                        self.closing = Closing::Editing;
+                    }
+                    if ui.button("Discard and close").clicked() {
+                        self.closing = Closing::Discard;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+            });
+        }
+    }
+
     fn show(&mut self, ui: &mut egui::Ui, player: &mut impl Output, status: Option<Transport>) {
         let typing = ui.ctx().egui_wants_keyboard_input();
+        let close = ui.input(|input| input.viewport().close_requested());
+        // The last number being typed counts before deciding whether to ask.
+        if close && let Some(field) = ui.memory(egui::Memory::focused) {
+            ui.memory_mut(|memory| memory.surrender_focus(field));
+        }
         syzygy::focus::leave_field_on_press(ui.ctx());
-        let space = !typing && ui.input(space_was_pressed);
+        let space = self.closing == Closing::Editing && !typing && ui.input(space_was_pressed);
         let mut changed = false;
         let mut picked = None;
         let before = tone(self.heard());
@@ -486,6 +535,7 @@ impl Session {
         if status.is_some() && self.playback.busy() {
             ui.ctx().request_repaint_after(RETRY_INTERVAL);
         }
+        self.check_close(ui.ctx(), close);
     }
 }
 

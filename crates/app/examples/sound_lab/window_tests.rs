@@ -47,6 +47,66 @@ fn resume(window: &mut Window, draft: &str) {
     window.run();
 }
 
+fn close_requested(window: &mut Window) {
+    window
+        .input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    window.step();
+}
+
+fn sent(window: &Window, command: egui::ViewportCommand) -> bool {
+    window
+        .output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .is_some_and(|output| output.commands.contains(&command))
+}
+
+#[test]
+fn closing_warns_about_the_last_typed_value_and_parked_drafts() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab stick");
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.event(egui::Event::Text("40".to_owned()));
+    window.run();
+    close_requested(&mut window);
+    assert!(sent(&window, egui::ViewportCommand::CancelClose));
+    window.run();
+    click(&mut window, "Keep editing");
+    for label in ["Open", "Kick (the kit)"] {
+        click(&mut window, label);
+    }
+    assert_eq!(window.state().lab.drafts.len(), 1);
+    close_requested(&mut window);
+    assert!(sent(&window, egui::ViewportCommand::CancelClose));
+    window.run();
+    window.get_by_label("Discard and close").click_accesskit();
+    window.step();
+    assert!(sent(&window, egui::ViewportCommand::Close));
+    close_requested(&mut window);
+    assert!(!sent(&window, egui::ViewportCommand::CancelClose));
+    Ok(())
+}
+
+#[test]
+fn a_fresh_or_saved_lab_can_close_and_later_edits_clear_the_success_message() -> TestResult {
+    let mut window = shown()?;
+    close_requested(&mut window);
+    assert!(!sent(&window, egui::ViewportCommand::CancelClose));
+    click(&mut window, "Lab save to the app");
+    close_requested(&mut window);
+    assert!(!sent(&window, egui::ViewportCommand::CancelClose));
+    let message = "My Ride is saved in the app. Rebuild Syzygy to use these changes.";
+    window.get_by_label(message);
+    click(&mut window, "Lab duplicate sound");
+    assert!(window.query_by_label(message).is_none());
+    Ok(())
+}
+
 #[test]
 fn choosing_a_comparison_without_a_mouse_closes_the_menu() -> TestResult {
     for enter in [true, false] {
