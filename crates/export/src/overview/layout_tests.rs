@@ -580,8 +580,7 @@ fn the_drawing_constants_are_pinned() {
     assert_eq!(look::TAIL_HEIGHT_SHARE, 1.0 / 3.0);
     assert_eq!(look::TAIL_STRENGTH, 0.6);
     assert_eq!(look::INAUDIBLE_STRENGTH, 0.5);
-    let opacities = [Step::Accent, Step::Stroke, Step::Ghost, Step::Rest].map(look::step_opacity);
-    assert_eq!(opacities, [1.0, 0.7, 0.35, 0.1]);
+    assert_eq!(Step::ALL.map(look::step_opacity), [0.1, 0.35, 0.7, 1.0]);
 }
 
 /// The lines of the file with this stroke width and opacity: (x1, y1, x2, y2).
