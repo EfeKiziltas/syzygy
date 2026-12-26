@@ -37,12 +37,12 @@ pub(super) fn model_from(json: &str) -> Result<syzygy_document::model::Model, Bo
 }
 
 pub(super) fn window(app: DrumApp, width: f32, theme: egui::Theme) -> Harness<'static, DrumApp> {
-    let harness = Harness::builder()
+    // The first click uses coordinates from the very first layout.
+    Harness::builder()
         .with_size(egui::vec2(width, 640.0))
         .with_theme(theme)
-        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
-    theme::install(&harness.ctx);
-    harness
+        .with_context_setup(theme::install)
+        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app)
 }
 
 /// Whether the whole of what is called `label` is in the window. For what is
@@ -542,9 +542,11 @@ fn the_playhead_is_drawn_for_every_kind_of_row() {
     for theme in theme::THEMES {
         let mut harness = window(
             with_model(fake::host([Ok(Rc::clone(&output))]), model.clone()),
-            1000.0,
+            crate::OPENING_SIZE.x,
             theme,
         );
+        // The extra tuplet controls wrap. Keep all four rows on screen.
+        harness.set_size(crate::OPENING_SIZE);
         {
             let mut state = output.borrow_mut();
             state.transport = Transport::Playing;
@@ -553,23 +555,45 @@ fn the_playhead_is_drawn_for_every_kind_of_row() {
         harness.step();
         harness.step();
         harness.get_by_label("Stop");
-        // The ring is around one square of every track, a little outside it.
+        // The snare's faster clock leaves room for a marker above the step.
+        // The other tracks use a ring around their step.
         let ring = theme::playhead_ring(theme);
         let (_, boxes) = painted(&harness);
         let rings: Vec<_> = boxes.iter().filter(|drawn| drawn.stroke == ring).collect();
-        assert_eq!(rings.len(), 4);
+        assert_eq!(rings.len(), 3);
         for square in [
             "Track 1 step 2: stroke",
             "Track 2 step 2: rest",
-            "Track 3 step 2: rest",
             "Track 4 step 3: rest",
         ] {
+            assert!(in_sight(&harness, square), "{square}");
             let square = harness.get_by_label(square).rect();
             assert!(
                 rings.iter().any(|ring| square.contains(ring.rect.center())),
                 "{square:?}"
             );
         }
+        let label = "Track 3 step 2: rest";
+        assert!(in_sight(&harness, label));
+        let snare = harness.get_by_label(label).rect();
+        let markers = boxes
+            .iter()
+            .filter(|b| b.fill == ring.color && snare.contains_rect(b.rect));
+        assert_eq!(markers.count(), 1);
+        // At a slower tempo the same row has room for the full outline.
+        harness
+            .state_mut()
+            .model
+            .set_own_bpm(2, Some(Tempo::clamped(110)));
+        harness.run_steps(2);
+        let snare = harness.get_by_label(label).rect();
+        let (_, boxes) = painted(&harness);
+        assert_eq!(boxes.iter().filter(|b| b.stroke == ring).count(), 4);
+        assert!(
+            boxes
+                .iter()
+                .any(|b| b.stroke == ring && snare.contains(b.rect.center()))
+        );
     }
 }
 
