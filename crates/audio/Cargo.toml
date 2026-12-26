@@ -17,6 +17,7 @@ num-traits.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+allocation-counter.workspace = true
 criterion.workspace = true
 proptest.workspace = true
 

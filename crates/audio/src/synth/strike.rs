@@ -33,14 +33,18 @@ const FADE_SECONDS: f64 = 0.01;
 /// The sounds of a ghost stroke, a stroke and an accent on the same instrument.
 pub(super) fn strike(recipe: &Recipe<'_>, sample_rate: u32) -> SoundSet {
     let rate = f64::from(sample_rate.max(1));
-    let [ghost, stroke, accent] = HITS.map(|(hardness, seed)| hit(recipe, hardness, seed, rate));
+    let mut part = vec![0.0; frames(recipe.seconds, rate)];
+    let [ghost, stroke, accent] =
+        HITS.map(|(hardness, seed)| hit(recipe, hardness, seed, rate, &mut part));
     SoundSet::new(ghost, stroke, accent)
 }
 
 /// One hit. Every strength has the same peak, so that how loud a stroke is
 /// depends only on its gain.
-fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64) -> Sound {
-    let mut mix = vec![0.0; frames(recipe.seconds, rate)];
+fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64, part: &mut [f32]) -> Sound {
+    // Mix straight into the shared sound. Only this hit owns it until it is ready.
+    let mut sound: Sound = std::iter::repeat_n(0.0, part.len()).collect();
+    let mix = Arc::make_mut(&mut sound);
     let edge = recipe.edge_hz * hardness;
     let glide = recipe.glide.amount * hardness;
 
@@ -54,9 +58,9 @@ fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64) -> Sound {
         glide_seconds: recipe.glide.seconds,
         rise_seconds: 0.0,
     };
-    add_part(&mut mix, 1.0, |part| {
-        ring(part, modes, still, rate);
-    });
+    if !recipe.modes.is_empty() {
+        add_part(mix, part, 1.0, |part| ring(part, modes, still, rate));
+    }
 
     // A knob at its lowest leaves a shimmer silent, and working out hundreds of
     // tones that nobody hears is most of the work.
@@ -66,7 +70,7 @@ fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64) -> Sound {
             rise_seconds: shimmer.rise_seconds,
             ..still
         };
-        add_part(&mut mix, shimmer.level, |part| {
+        add_part(mix, part, shimmer.level, |part| {
             ring(part, tones(shimmer, edge), motion, rate);
         });
     }
@@ -74,13 +78,13 @@ fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64) -> Sound {
     let mut noise = Noise(seed);
     for burst in recipe.bursts {
         let level = burst.level * hardness.powf(burst.bite);
-        add_part(&mut mix, level, |part| {
+        add_part(mix, part, level, |part| {
             rattle(part, burst, hardness, &mut noise, rate);
         });
     }
-    finish(&mut mix, recipe.drive * hardness, rate);
-    scale_to(&mut mix, PEAK * single(recipe.level));
-    Arc::from(mix)
+    finish(mix, recipe.drive * hardness, rate);
+    scale_to(mix, PEAK * single(recipe.level));
+    sound
 }
 
 /// How much of a tone is left when tones above `edge` are muted.
@@ -89,12 +93,12 @@ fn softened(hz: f64, edge: f64) -> f64 {
 }
 
 /// Lets `play` fill an empty buffer and adds that to `mix`, with its peak at `level`.
-fn add_part(mix: &mut [f32], level: f64, play: impl FnOnce(&mut [f32])) {
-    let mut part = vec![0.0; mix.len()];
-    play(&mut part);
-    scale_to(&mut part, single(level));
+fn add_part(mix: &mut [f32], part: &mut [f32], level: f64, play: impl FnOnce(&mut [f32])) {
+    part.fill(0.0);
+    play(part);
+    scale_to(part, single(level));
     for (sum, sample) in mix.iter_mut().zip(part) {
-        *sum += sample;
+        *sum += *sample;
     }
 }
 
@@ -335,6 +339,23 @@ mod tests {
         sound
             .iter()
             .fold(0.0, |peak, sample| peak.max(sample.abs()))
+    }
+
+    #[test]
+    fn the_three_strokes_share_one_temporary_sample_buffer() {
+        let cymbal = crate::Design::Cymbal(crate::Cymbal {
+            seconds: 1.0,
+            ping: 0.6,
+            ring: 0.4,
+            ..crate::Cymbal::RIDE
+        });
+        let used = allocation_counter::measure(|| {
+            std::hint::black_box(cymbal.sounds(48_000));
+        });
+        // Three results, one work buffer, and less than one buffer for the
+        // tones, knob descriptions and allocation headers together.
+        let buffer = 48_000 * size_of::<f32>();
+        assert!(used.bytes_total < (5 * buffer) as u64, "{used:?}");
     }
 
     #[test]
