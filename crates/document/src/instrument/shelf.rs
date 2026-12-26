@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(Shelf::open(Some(file.clone())).0.own(), [made]);
         let bytes = std::fs::read(&file)?;
         let (loaded, issue) = Shelf::open_app(file.clone());
-        assert!(loaded.own().is_empty());
+        assert_eq!(loaded.own(), []);
         assert!(issue.ok_or("WAV accepted")?.to_string().contains("WAV"));
         assert!(app.keep(named("Different")?).is_err());
         assert_eq!(std::fs::read(file)?, bytes);
