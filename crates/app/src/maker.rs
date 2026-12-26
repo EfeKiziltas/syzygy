@@ -419,14 +419,14 @@ fn sound_controls(
     name_problem(ui, &text, &name, &others);
     if let Some(preset) = load {
         let source = preset.sound(kit);
-        // Keep personal names. An untouched kit sound can take the name
-        // of the new preset as well as its knobs, including on Undo.
+        // Turning a knob or choosing another note doesn't make the old
+        // kit name a personal one. Keep any name the player is typing.
         if all
             && text.text == sound.name.as_str()
             && sound.articulation.is_some_and(|stroke| {
                 kit.sounds(stroke.info().instrument)
                     .iter()
-                    .any(|s| s == sound)
+                    .any(|s| s.name == sound.name && s.articulation == sound.articulation)
             })
         {
             name = Name::free(source.name.as_str(), taken);
@@ -1124,6 +1124,53 @@ mod tests {
     }
 
     #[test]
+    fn loading_a_preset_updates_the_kit_name_after_tuning_but_keeps_a_personal_name() -> TestResult
+    {
+        let kit = Kit::shipped();
+        let start = kit
+            .preset(syzygy_engine::Articulation::HatBowOpen)
+            .ok_or("no Open")?;
+        for (original, expected) in [("Open", "Closed"), ("My hats", "My hats")] {
+            let mut made = MadeInstrument::from_preset(kit, start, &[], &|_| false);
+            made.sounds.get_mut(0).name = Name::new(original)?;
+            let mut harness = bench(made);
+            focus_slider(&mut harness, "Lab level");
+            harness.key_press(egui::Key::ArrowLeft);
+            harness.run_steps(60);
+            assert_ne!(design(&harness), start.sound(kit).design);
+            click(&mut harness, "Lab load preset");
+            click(&mut harness, "Hi-hat · Bow · Closed");
+            let sound = harness.state().made.sounds.get(0);
+            assert_eq!(sound.key.number(), 42);
+            assert_eq!(sound.name.as_str(), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_preset_mark_includes_the_stroke_and_midi_note() -> TestResult {
+        use syzygy_engine::Articulation::{Kick, RideBow, RideEdge};
+        let kit = Kit::shipped();
+        let start = kit.preset(RideBow).ok_or("no Bow")?;
+        for (stroke, key) in [(RideEdge, RideBow), (RideBow, Kick)] {
+            let mut made = MadeInstrument::from_preset(kit, start, &[], &|_| false);
+            let sound = made.sounds.get_mut(0);
+            sound.articulation = Some(stroke);
+            sound.key = key.info().key;
+            let mut harness = bench(made);
+            click(&mut harness, "Lab load preset");
+            assert_eq!(
+                harness
+                    .get_by_label("Ride · Bow · Bright")
+                    .accesskit_node()
+                    .toggled(),
+                Some(egui::accesskit::Toggled::False)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn every_preset_loads_its_knobs_and_the_mark_leaves_when_one_turns() -> TestResult {
         let mut harness = bench(shaker()?);
         let marked = |harness: &Harness<'static, Bench>, name: &str| {
@@ -1152,6 +1199,9 @@ mod tests {
                 click(&mut harness, "Lab load preset");
             }
         }
+        open(&mut harness);
+        click(&mut harness, "Tom presets");
+        click(&mut harness, "Tom · High · Edge");
         focus_slider(&mut harness, "Lab length");
         harness.key_press(egui::Key::ArrowRight);
         harness.run_steps(60);

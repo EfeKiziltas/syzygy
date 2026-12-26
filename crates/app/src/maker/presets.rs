@@ -57,13 +57,14 @@ fn choice(ui: &mut egui::Ui, instrument: Instrument, name: &str, selected: bool)
 /// Start with any sound in the open kit.
 pub fn new_instrument_list(ui: &mut egui::Ui, kit: &Kit) -> InnerResponse<Option<Preset>> {
     let list = ComboBox::from_id_salt("new instrument").selected_text("New instrument");
-    browser(
+    browse(
         ui,
         list,
         "New instrument",
-        kit,
         None,
+        "presets",
         "Choose a sound for your new instrument",
+        |ui, family| kit_sound_list(ui, kit, family, None),
     )
 }
 
@@ -78,13 +79,14 @@ pub(super) fn add_preset(
     let list = ComboBox::from_id_salt(id.with("add preset"))
         .selected_text("Add from kit…")
         .width(132.0);
-    browser(
+    browse(
         ui,
         list,
         &format!("{scope} add from kit"),
-        kit,
-        current,
+        current.and_then(|sound| sound.articulation),
+        "presets",
         "Choose a new sound to add to this instrument.",
+        |ui, family| kit_sound_list(ui, kit, family, None),
     )
     .inner
 }
@@ -110,34 +112,22 @@ pub(super) fn load_preset(
     } else {
         "Replace only the knobs of this sound."
     };
-    browser(
+    browse(
         ui,
         list,
         &format!("{scope} load preset"),
-        kit,
-        Some(sound),
+        sound.articulation,
+        "presets",
         note,
+        |ui, family| {
+            let selected = kit.sounds(family).iter().position(|s| {
+                s.design == sound.design
+                    && (!set_note || (s.articulation == sound.articulation && s.key == sound.key))
+            });
+            kit_sound_list(ui, kit, family, selected)
+        },
     )
     .inner
-}
-
-fn browser(
-    ui: &mut egui::Ui,
-    list: ComboBox,
-    name: &str,
-    kit: &Kit,
-    current: Option<&MadeSound>,
-    note: &str,
-) -> InnerResponse<Option<Preset>> {
-    let start = current.and_then(|sound| sound.articulation);
-    browse(ui, list, name, start, "presets", note, |ui, family| {
-        let selected = current.and_then(|sound| {
-            kit.sounds(family)
-                .iter()
-                .position(|s| s.design == sound.design)
-        });
-        kit_sound_list(ui, kit, family, selected)
-    })
 }
 
 /// The playing technique controls the available limbs and how the hats
