@@ -266,19 +266,26 @@ fn sound_choice(
     instrument: &TrackInstrument,
     dir: &Path,
 ) -> Result<SoundChoice, String> {
-    let last = instrument.sounds().last();
     match sound {
-        SoundDto::Builtin(variant) if *variant <= last => Ok(SoundChoice::Builtin(*variant)),
-        SoundDto::Builtin(variant) => Err(format!(
-            "this version of Syzygy knows no sound {variant} of {}, only 0 to {last}",
-            instrument.name()
-        )),
+        SoundDto::Builtin(variant) => builtin(*variant, instrument),
         SoundDto::File(text) => {
             let path = sound_path::from_written(Path::new(text), Some(dir));
             path.map(SoundChoice::Custom)
                 .map_err(|error| error.to_string())
         }
     }
+}
+
+/// A numbered sound must exist on this particular instrument.
+fn builtin(variant: usize, instrument: &TrackInstrument) -> Result<SoundChoice, String> {
+    let last = instrument.sounds().last();
+    if variant > last {
+        return Err(format!(
+            "this version of Syzygy knows no sound {variant} of {}, only 0 to {last}",
+            instrument.name()
+        ));
+    }
+    Ok(SoundChoice::Builtin(variant))
 }
 
 /// `instrument` with the paths of its sound files put through `map`. One of the
@@ -347,6 +354,17 @@ fn tempo(bpm: u16, what: &str) -> Result<Tempo, String> {
     })
 }
 
+fn check_cell(cell: &Cell) -> Result<(), String> {
+    if cell.len().get() > MAX_CELL_LEN {
+        return Err(format!("the cell has more than {MAX_CELL_LEN} steps"));
+    }
+    Ok(())
+}
+
+fn track_error(index: usize, problem: &str) -> StorageError {
+    StorageError::Invalid(format!("track {}: {problem}", index + 1))
+}
+
 /// Checks one track from the file and builds the model row for it.
 fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
     // Every field by its name, so that one that is written cannot be forgotten here.
@@ -362,9 +380,7 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
         solo,
     } = dto;
     let cell: Cell = cell.parse().map_err(|error| format!("{error}"))?;
-    if cell.len().get() > MAX_CELL_LEN {
-        return Err(format!("the cell has more than {MAX_CELL_LEN} steps"));
-    }
+    check_cell(&cell)?;
     let own_bpm = own_bpm.map(|bpm| tempo(bpm, "own tempo")).transpose()?;
     let step = step_choice(*step)?;
     let instrument = with_files(&instrument.0, |written| {
@@ -484,6 +500,27 @@ fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
     Ok(text)
 }
 
+fn check_track_count(count: usize) -> Result<(), StorageError> {
+    if count > MAX_TRACKS {
+        return Err(StorageError::Invalid(format!(
+            "there are more than {MAX_TRACKS} tracks"
+        )));
+    }
+    Ok(())
+}
+
+/// Public fields can also be set outside the editor. Apply the reader's
+/// limits to the playable values without building another model.
+fn check_row(row: &TrackRow) -> Result<(), String> {
+    check_cell(&row.cell)?;
+    step_choice(row.step.into())?;
+    eq_choice(row.strip.eq.into())?;
+    if let SoundChoice::Builtin(variant) = row.sound {
+        builtin(variant, &row.instrument)?;
+    }
+    Ok(())
+}
+
 /// Both a saved file and a local session keep the last playable cell of each track.
 fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
     // Every field by its name, here and below, so that a new one is written or
@@ -493,9 +530,13 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
         bpm,
         master: StripChoice { volume, eq },
     } = model;
+    check_track_count(rows.len())?;
+    eq_choice((*eq).into()).map_err(StorageError::Invalid)?;
     let tracks = rows
         .iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(index, row)| {
+            check_row(row).map_err(|why| track_error(index, &why))?;
             let TrackRow {
                 id: _,
                 instrument,
@@ -559,19 +600,12 @@ fn from_json(text: &str, dir: &Path) -> Result<Model, StorageError> {
 fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
     let bpm = tempo(file.bpm, "tempo").map_err(StorageError::Invalid)?;
     let master = strip_choice("master", file.volume, file.eq).map_err(StorageError::Invalid)?;
-    if file.tracks.len() > MAX_TRACKS {
-        return Err(StorageError::Invalid(format!(
-            "there are more than {MAX_TRACKS} tracks"
-        )));
-    }
+    check_track_count(file.tracks.len())?;
     let rows = file
         .tracks
         .iter()
         .enumerate()
-        .map(|(index, dto)| {
-            row_from_dto(dto, dir)
-                .map_err(|problem| StorageError::Invalid(format!("track {}: {problem}", index + 1)))
-        })
+        .map(|(index, dto)| row_from_dto(dto, dir).map_err(|problem| track_error(index, &problem)))
         .collect::<Result<_, _>>()?;
     let mut model = Model { rows, bpm, master };
     model.share_instruments();
@@ -587,13 +621,25 @@ fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
 ///
 /// # Errors
 ///
-/// Returns [`StorageError::Io`] if the file cannot be written, or an error that says
+/// Returns [`StorageError::Invalid`] for a pattern outside the reader's limits,
+/// [`StorageError::Io`] if the file cannot be written, or an error that says
 /// why the pattern cannot be written as text.
 pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
     let real = real_path(path)?;
     let dir = real.parent().unwrap_or(Path::new(""));
     let text = to_json(model, dir)?;
-    Ok(write_atomically(&real, text.as_bytes())?)
+    write_pattern(&real, text.as_bytes())
+}
+
+/// Both pattern and session readers bound their input. Never replace a
+/// readable copy with one too big for the next launch.
+fn write_pattern(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+    if bytes.len() as u64 > MAX_PATTERN_BYTES {
+        return Err(StorageError::Invalid(format!(
+            "the file would be larger than {MAX_PATTERN_BYTES} bytes"
+        )));
+    }
+    Ok(write_atomically(path, bytes)?)
 }
 
 /// Loads a model from the file at `path`. When `path` is a symbolic link,
@@ -1782,6 +1828,68 @@ mod tests {
             model.rows.first().map(|row| row.sound.clone()),
             Some(SoundChoice::Custom(PathBuf::from("/old/kick.wav")))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn saving_refuses_any_pattern_the_reader_would_reject() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("practice.json");
+        let mut good = four_tracks();
+        good.set_notation(0, &"X".repeat(MAX_CELL_LEN));
+        save(&path, &good)?;
+        let bytes = std::fs::read(&path)?;
+        assert_eq!(load(&path)?, good);
+
+        let refuses = |model: &Model| -> Result<(), Box<dyn Error>> {
+            assert!(matches!(save(&path, model), Err(StorageError::Invalid(_))));
+            assert_eq!(std::fs::read(&path)?, bytes);
+            Ok(())
+        };
+        let mut model = good.clone();
+        let first = model.rows.first_mut().ok_or("missing first track")?;
+        first.cell = "X".repeat(MAX_CELL_LEN + 1).parse()?;
+        refuses(&model)?;
+        for strokes in [0, 33] {
+            let mut model = good.clone();
+            model.rows.first_mut().ok_or("missing first track")?.step =
+                StepChoice::Tuplet { strokes, beats: 1 };
+            refuses(&model)?;
+        }
+        let mut model = good.clone();
+        let row = model.rows.first().ok_or("missing track")?.clone();
+        model.rows.resize(MAX_TRACKS + 1, row);
+        refuses(&model)?;
+        let mut model = good.clone();
+        model.rows.first_mut().ok_or("missing first track")?.sound = SoundChoice::Builtin(999);
+        refuses(&model)?;
+        let mut model = good.clone();
+        crate::fixtures::row_mut(&mut model, 1)?.strip.eq.low = -13;
+        assert!(
+            matches!(save(&path, &model), Err(StorageError::Invalid(why)) if why.starts_with("track 2:"))
+        );
+        assert_eq!(std::fs::read(&path)?, bytes);
+        let mut model = good;
+        model.master.eq.high = 13;
+        refuses(&model)?;
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_files_and_invalid_sound_paths_leave_the_previous_file_intact()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("practice.json");
+        let good = four_tracks();
+        save(&path, &good)?;
+        for sound in [
+            "../kick.wav".to_owned(),
+            "x".repeat(usize::try_from(MAX_PATTERN_BYTES)?),
+        ] {
+            let model = model_with_sound(sound.into());
+            assert!(save(&path, &model).is_err());
+            assert_eq!(load(&path)?, good);
+        }
         Ok(())
     }
 }

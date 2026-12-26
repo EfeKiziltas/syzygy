@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::files::{can_write_beside, read_limited, write_atomically};
+use crate::files::{can_write_beside, read_limited};
 use crate::model::Model;
 use serde::{Deserialize, Serialize};
 
@@ -101,7 +101,7 @@ pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), Stor
             .collect(),
     };
     std::fs::create_dir_all(dir)?;
-    Ok(write_atomically(path, &serde_json::to_vec(&session)?)?)
+    super::write_pattern(path, &serde_json::to_vec(&session)?)
 }
 
 #[cfg(test)]
@@ -248,6 +248,24 @@ mod tests {
         std::fs::write(&path, &bytes)?;
         assert!(read(&path).is_err());
         assert!(write(&path, &Model::default(), None).is_err());
+        assert_eq!(std::fs::read(&path)?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn an_oversized_session_leaves_the_previous_one_intact() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let model = Model::default();
+        write(&path, &model, None)?;
+        let bytes = std::fs::read(&path)?;
+        let long = directory
+            .path()
+            .join("x".repeat(usize::try_from(MAX_PATTERN_BYTES)?));
+        assert!(matches!(
+            write(&path, &model, Some(&long)),
+            Err(StorageError::Invalid(_))
+        ));
         assert_eq!(std::fs::read(&path)?, bytes);
         Ok(())
     }

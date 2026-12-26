@@ -489,8 +489,7 @@ impl Model {
             return;
         };
         // The one place the limit is enforced for typed text: a cell has at
-        // most `MAX_CELL_LEN` steps everywhere (the length buttons, the file
-        // format), and a longer one could be saved but not opened again.
+        // most `MAX_CELL_LEN` steps, as in the length buttons and the file format.
         if text.chars().nth(MAX_CELL_LEN).is_some() {
             row.notation = text.chars().take(MAX_DRAFT_LEN).collect();
             row.notation_error = Some(format!("a cell has at most {MAX_CELL_LEN} steps"));
