@@ -37,8 +37,8 @@ Fallible tests return `Result<(), Box<dyn Error>>` and use `?` and `ok_or`.
 
 **Make omissions fail to compile.** If all fields matter, destructure by name, mark
 intentional omissions with `_` and leave out `..`. Where new variants need a decision,
-use `match` without a catch-all. Comparing with `Export::Overview` constructs it and can
-hide a missing `Export::ALL` entry from `dead_code`, which skips public library enums.
+use `match` without a catch-all. Build complete lists of unit variants with `all_variants!`.
+`dead_code` can miss exported variants and those constructed elsewhere.
 
 **Use stable identities.** Carry `RowId` across a delay. A row can move or go
 away before the answer arrives. Use `Model::place_of` to find it again.
@@ -141,10 +141,10 @@ owner, observable effect and test or lint. Report gaps and partial checks.
 
 1. **Challenge promises** in code, commits, descriptions and this guide. Look for
    "cannot", "never", "always" and "only". Before weakening a useful promise, try the
-   smallest change that enforces it. Check behaviour in each affected state. When relying
-   on an enum list, try a new variant in a copy. Separately omit each entry in turn and
-   resize the array. Run strict Clippy on the production target. Record which omissions
-   the compiler, lints or tests catch and which pass. For validation changes, limit a
+   smallest change that enforces it. Check each state. For complete enum lists, try
+   a new variant in a copy. Omit and repeat each entry separately, resizing the array.
+   Run strict Clippy on production code and record misses. Pair each `compile_fail`
+   with a passing twin. Stable rustdoc ignores error codes. For validation changes, limit a
    temporary setting only in the reader. Save and reopen a pattern and session at the
    limit. Just over it, check the error and that both earlier files kept every byte.
 2. **Exercise the whole task** through real entry points. As an outside caller, try empty
