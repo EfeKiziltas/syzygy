@@ -227,6 +227,19 @@ impl Articulation {
         }
     }
 
+    /// What distinguishes strokes on a drum with more than one playing
+    /// area. Use the same words on the sound button and the exported track.
+    #[must_use]
+    pub const fn area(self) -> Option<&'static str> {
+        let info = self.info();
+        match info.instrument {
+            Instrument::Kick | Instrument::Cowbell => None,
+            Instrument::Snare | Instrument::HiHat | Instrument::Ride | Instrument::Tom => {
+                Some(info.label)
+            }
+        }
+    }
+
     /// The part with this saved identifier.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {

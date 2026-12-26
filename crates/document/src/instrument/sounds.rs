@@ -46,9 +46,8 @@ impl MadeSound {
     #[must_use]
     pub fn kit_label(&self) -> Cow<'_, str> {
         let name = self.name.as_str();
-        let area = match self.articulation {
-            None | Some(Articulation::Kick | Articulation::Cowbell) => return Cow::Borrowed(name),
-            Some(stroke) => stroke.info().label,
+        let Some(area) = self.articulation.and_then(Articulation::area) else {
+            return Cow::Borrowed(name);
         };
         let repeats_area = name.split_whitespace().all(|word| {
             area.split_whitespace()

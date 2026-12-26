@@ -48,9 +48,9 @@ impl Part {
     /// the same. A kick and cowbell each have just one way to play them.
     #[must_use]
     pub fn label(&self) -> Cow<'_, str> {
-        match self.articulation {
-            None | Some(Articulation::Kick | Articulation::Cowbell) => Cow::Borrowed(self.name()),
-            Some(stroke) => Cow::Owned(format!("{} · {}", self.name(), stroke.info().label)),
+        match self.articulation.and_then(Articulation::area) {
+            None => Cow::Borrowed(self.name()),
+            Some(area) => Cow::Owned(format!("{} · {area}", self.name())),
         }
     }
 
