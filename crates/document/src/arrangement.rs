@@ -129,13 +129,33 @@ pub struct Problem {
     pub text: String,
 }
 
-/// Which tracks need the sound they ask for when an arrangement is made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Which {
-    /// Every track, as playback does: a mute can be taken off at any moment.
-    EveryTrack,
-    /// Only the tracks that are heard, as a WAV export does.
-    HeardTracks,
+/// Playback prepares every track in case it is unmuted. A WAV only needs
+/// audible sounds and must stop at the first one it cannot load.
+enum Destination<'a> {
+    Playback(&'a mut Vec<Problem>),
+    Wav,
+}
+
+impl Destination<'_> {
+    fn missing(&mut self, path: &Path, text: String) -> Result<(), Problem> {
+        let problem = || Problem {
+            file: Some(path.to_owned()),
+            text,
+        };
+        match self {
+            Self::Wav => Err(problem()),
+            Self::Playback(problems) => {
+                // Report a missing file once even when several tracks use it.
+                if problems
+                    .iter()
+                    .all(|known| known.file.as_deref() != Some(path))
+                {
+                    problems.push(problem());
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 /// What `wanted` asks for, with the sound of every track at `sample_rate`: its
@@ -145,11 +165,6 @@ pub enum Which {
 /// of the track (see [`TrackRow::stand_in`](crate::model::TrackRow::stand_in)),
 /// so playback always works. Each such problem is also returned as a sentence.
 ///
-/// With [`Which::HeardTracks`], a track that is not heard gets an empty
-/// sound: nothing is read or made for it, and it does not count for how long
-/// a WAV export lets the last sounds ring out. It stays in the arrangement,
-/// so the length of the pattern does not change.
-///
 /// A model cannot make a step the audio refuses, so building does not fail
 /// there; if it ever did, the problem is returned as a sentence next to a
 /// silent arrangement, for a notice, instead of being hidden.
@@ -158,22 +173,14 @@ pub fn arrange(
     wanted: &Snapshot,
     library: &mut SoundLibrary,
     sample_rate: u32,
-    which: Which,
 ) -> (Arrangement, Vec<Problem>) {
-    let mut problems: Vec<Problem> = Vec::new();
-    let arrangement = build(wanted, library, sample_rate, which, |path, text| {
-        // Report a missing file once even when several tracks use it.
-        if problems
-            .iter()
-            .all(|known| known.file.as_deref() != Some(path))
-        {
-            problems.push(Problem {
-                file: Some(path.to_owned()),
-                text,
-            });
-        }
-        Ok(())
-    })
+    let mut problems = Vec::new();
+    let arrangement = build(
+        wanted,
+        library,
+        sample_rate,
+        Destination::Playback(&mut problems),
+    )
     .unwrap_or_else(|problem| {
         problems.push(problem);
         Arrangement::default()
@@ -181,45 +188,34 @@ pub fn arrange(
     (arrangement, problems)
 }
 
-/// A WAV needs the first error, with no substitutes or work on later tracks.
+/// A track that is not heard keeps its timing but gets an empty sound.
+/// It requires no file or synthesis and adds nothing to the WAV's ring-out.
 pub(crate) fn for_wav(
     wanted: &Snapshot,
     library: &mut SoundLibrary,
     sample_rate: u32,
 ) -> Result<Arrangement, Problem> {
-    build(
-        wanted,
-        library,
-        sample_rate,
-        Which::HeardTracks,
-        |path, text| {
-            Err(Problem {
-                file: Some(path.to_owned()),
-                text,
-            })
-        },
-    )
+    build(wanted, library, sample_rate, Destination::Wav)
 }
 
-/// A missing sound is replaced only if the caller accepts the problem.
 fn build(
     wanted: &Snapshot,
     library: &mut SoundLibrary,
     sample_rate: u32,
-    which: Which,
-    mut missing: impl FnMut(&Path, String) -> Result<(), Problem>,
+    mut destination: Destination<'_>,
 ) -> Result<Arrangement, Problem> {
+    let wav = matches!(destination, Destination::Wav);
     let Tracks { layout, voices } = &wanted.tracks;
     let voices = voices.iter().zip(&wanted.heard);
     let mut tracks = Vec::with_capacity(layout.pattern.tracks.len());
     for (track, ((voice, stand_in), heard)) in layout.pattern.tracks.iter().zip(voices) {
-        let sound = if which == Which::HeardTracks && !heard {
+        let sound = if wav && !heard {
             SoundSet::from(Sound::from([]))
         } else {
-            match library.resolve(voice, sample_rate, which == Which::HeardTracks) {
+            match library.resolve(voice, sample_rate, wav) {
                 Ok(sound) => sound,
                 Err((path, text)) => {
-                    missing(path, text)?;
+                    destination.missing(path, text)?;
                     library.own(*stand_in, sample_rate)
                 }
             }
@@ -269,7 +265,7 @@ mod tests {
     fn the_arrangement_names_tracks_by_their_row_and_not_their_place() {
         let mut model = four_tracks();
         let mut library = SoundLibrary::new();
-        let (before, _) = arrange(&Snapshot::of(&model), &mut library, RATE, Which::EveryTrack);
+        let (before, _) = arrange(&Snapshot::of(&model), &mut library, RATE);
         let names: Vec<_> = (0..4).map(|track| before.track_id(track)).collect();
         assert_eq!(
             names,
@@ -280,7 +276,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         model.remove_row(1);
-        let (after, _) = arrange(&Snapshot::of(&model), &mut library, RATE, Which::EveryTrack);
+        let (after, _) = arrange(&Snapshot::of(&model), &mut library, RATE);
         // The third track is the second now, and still has its name.
         assert_eq!(after.track_id(1), before.track_id(2));
         assert_eq!(after.track_id(2), before.track_id(3));
@@ -294,21 +290,24 @@ mod tests {
         let missing = dir.path().join("ride.wav");
         let mut model = with_first_own_tempo(&four_tracks(), 80)?;
         model.set_sound(0, SoundChoice::Custom(missing.clone()));
-        model.set_sound(1, SoundChoice::Custom(dir.path().join("hat.wav")));
-        crate::fixtures::row_mut(&mut model, 1)?.muted = true;
+        crate::fixtures::row_mut(&mut model, 0)?.muted = true;
         let wanted = Snapshot::of(&model);
         let mut library = SoundLibrary::new();
 
-        let (playing, problems) = arrange(&wanted, &mut library, RATE, Which::HeardTracks);
-        assert_eq!(library.reads(), 1);
-        assert!(playing.sound(0).ok_or("no stand-in")?.frames() > 0);
-        assert_eq!(playing.sound(1).ok_or("muted track missing")?.frames(), 0);
-        assert_eq!(playing.pattern(), &wanted.tracks.layout.pattern);
+        let wav = for_wav(&wanted, &mut library, RATE).map_err(|why| why.text)?;
+        assert_eq!(library.reads(), 0);
+        assert_eq!(wav.sound(0).ok_or("muted track missing")?.frames(), 0);
+        assert_eq!(wav.pattern(), &wanted.tracks.layout.pattern);
 
-        // A WAV refuses the same problem that playback can work around.
+        // Once heard, the same missing file stops a WAV but allows playback.
+        crate::fixtures::row_mut(&mut model, 0)?.muted = false;
+        let wanted = Snapshot::of(&model);
         let refusal = for_wav(&wanted, &mut library, RATE)
             .err()
             .ok_or("expected refusal")?;
+        assert_eq!(library.reads(), 1);
+        let (playing, problems) = arrange(&wanted, &mut library, RATE);
+        assert!(playing.sound(0).ok_or("no stand-in")?.frames() > 0);
         assert_eq!(refusal.file.as_deref(), Some(missing.as_path()));
         assert_eq!(problems, [refusal]);
         Ok(())
@@ -323,7 +322,7 @@ mod tests {
             step: StepDuration::new(1, 2_000_000)?,
         }];
         let mut library = SoundLibrary::new();
-        let (arrangement, problems) = arrange(&wanted, &mut library, RATE, Which::EveryTrack);
+        let (arrangement, problems) = arrange(&wanted, &mut library, RATE);
         assert_eq!(arrangement, Arrangement::default());
         let expected = Problem {
             file: None,

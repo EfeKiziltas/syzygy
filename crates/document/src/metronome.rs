@@ -99,7 +99,7 @@ impl Default for MetronomeChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arrangement::{Snapshot, Which, arrange};
+    use crate::arrangement::{Snapshot, arrange};
     use crate::model::Model;
     use crate::sound_library::SoundLibrary;
     use std::f64::consts::TAU;
@@ -115,7 +115,7 @@ mod tests {
     fn two_bars(metronome: Option<Metronome>, model: &Model) -> Vec<f32> {
         let mut mixer = Mixer::new(RATE, model.bpm);
         let library = &mut SoundLibrary::new();
-        let arrangement = arrange(&Snapshot::of(model), library, RATE, Which::EveryTrack).0;
+        let arrangement = arrange(&Snapshot::of(model), library, RATE).0;
         let _ = mixer.sequencer_mut().set_arrangement(arrangement);
         let _ = mixer.sequencer_mut().set_metronome(metronome);
         mixer.sequencer_mut().play();

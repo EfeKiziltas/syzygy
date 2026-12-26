@@ -12,7 +12,7 @@ use super::redraw::FRAME_INTERVAL;
 use crate::audio_link::{Command, RETRY_INTERVAL, Wanted};
 use crate::ui::TrackListOutput;
 use syzygy::notice::{Notice, Topic};
-use syzygy_document::arrangement::{Problem, Snapshot, Which, arrange};
+use syzygy_document::arrangement::{Problem, Snapshot, arrange};
 use syzygy_document::model::{Model, Position, RowId};
 use syzygy_document::save_point::SavePoint;
 use syzygy_document::settings::Settings;
@@ -125,7 +125,7 @@ impl DrumApp {
         wanted: &Snapshot,
         sample_rate: u32,
     ) -> (Arrangement, Vec<Problem>) {
-        let arranged = arrange(wanted, &mut self.library, sample_rate, Which::EveryTrack);
+        let arranged = arrange(wanted, &mut self.library, sample_rate);
         // Sounds of tracks that were removed or changed are no longer needed.
         self.library.retain_used(&self.model.rows);
         arranged

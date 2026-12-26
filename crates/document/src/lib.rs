@@ -4,8 +4,8 @@
 //!   [`history`] undoes and redoes the changes.
 //! - An [`instrument`] is one of the kit or one that somebody made, and the
 //!   [`sound_library`] has the sound of each ready to play.
-//! - [`arrange`](arrangement::arrange) puts both together: what the audio plays, or
-//!   an export writes.
+//! - [`arrange`](arrangement::arrange) prepares playback, and [`exports`] prepares
+//!   the files a user can take away.
 //! - [`storage`] reads and writes patterns, and what the next launch starts with.
 //! - A [`SavePoint`](save_point::SavePoint) says what is saved and where, and a
 //!   [`RecoveryCopy`](recovery::RecoveryCopy) keeps what is not.

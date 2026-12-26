@@ -26,8 +26,8 @@ use crate::fake::{self, Call, FakeHost, Queue};
 use crate::host::FileRequest;
 use crate::menu::{Export, MenuAction};
 use syzygy::notice::Level;
-use syzygy_document::arrangement::{Snapshot, Which, arrange};
-use syzygy_document::exports::{EXPORT_SAMPLE_RATE, OVERVIEW_FILE_WIDTH};
+use syzygy_document::arrangement::Snapshot;
+use syzygy_document::exports::{EXPORT_SAMPLE_RATE, OVERVIEW_FILE_WIDTH, WavFile};
 use syzygy_document::fixtures::{row, row_mut, shaker};
 use syzygy_document::model::{Model, OverviewState, SoundChoice, overview_sheet};
 use syzygy_document::save_point::SavePoint;
@@ -615,7 +615,7 @@ fn a_wav_export_needs_no_file_for_a_track_that_is_not_heard() -> Result<(), Box<
 fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("loop.wav");
-    let length = |seconds: f64| -> Result<u64, Box<dyn Error>> {
+    let length = |seconds: f64| -> Result<(Duration, u64), Box<dyn Error>> {
         let (mut app, host) = quiet_with_host();
         app.model.rows.truncate(2);
         let muted = app.model.rows.first_mut().ok_or("no track")?;
@@ -626,17 +626,11 @@ fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), B
             ..Cymbal::RIDE
         });
         muted.set_instrument(Arc::new(made));
-        let (heard, _) = arrange(
-            &Snapshot::of(&app.model),
-            &mut app.library,
-            8_000,
-            Which::HeardTracks,
-        );
-        assert_eq!(heard.sound(0).ok_or("no sound")?.frames(), 0);
+        let ring_out = WavFile::of(&app.model, &mut app.library)?.ring_out();
         let (all, _) = app.resolve_arrangement(&Snapshot::of(&app.model), 8_000);
         assert!(all.sound(0).ok_or("no sound")?.frames() > 0);
         export(&mut app, &host, Export::Wav, &path);
-        Ok(std::fs::metadata(&path)?.len())
+        Ok((ring_out, std::fs::metadata(&path)?.len()))
     };
     assert_eq!(length(0.5)?, length(6.0)?);
     Ok(())
