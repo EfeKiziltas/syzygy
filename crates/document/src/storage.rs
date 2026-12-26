@@ -505,27 +505,6 @@ fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
     Ok(text)
 }
 
-fn check_track_count(count: usize) -> Result<(), StorageError> {
-    if count > MAX_TRACKS {
-        return Err(StorageError::Invalid(format!(
-            "there are more than {MAX_TRACKS} tracks"
-        )));
-    }
-    Ok(())
-}
-
-/// Public fields can also be set outside the editor. Apply the reader's
-/// limits to the playable values without building another model.
-fn check_row(row: &TrackRow) -> Result<(), String> {
-    check_cell(&row.cell)?;
-    step_choice(row.step.into())?;
-    eq_choice(row.strip.eq.into())?;
-    if let SoundChoice::Builtin(variant) = row.sound {
-        builtin(variant, &row.instrument)?;
-    }
-    Ok(())
-}
-
 /// Both a saved file and a local session keep the last playable cell of each track.
 fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
     // Every field by its name, here and below, so that a new one is written or
@@ -535,13 +514,9 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
         bpm,
         master: StripChoice { volume, eq },
     } = model;
-    check_track_count(rows.len())?;
-    eq_choice((*eq).into()).map_err(StorageError::Invalid)?;
     let tracks = rows
         .iter()
-        .enumerate()
-        .map(|(index, row)| {
-            check_row(row).map_err(|why| track_error(index, &why))?;
+        .map(|row| {
             let TrackRow {
                 id: _,
                 instrument,
@@ -572,13 +547,17 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
             })
         })
         .collect::<Result<_, StorageError>>()?;
-    Ok(FileDto {
+    let file = FileDto {
         version: version_for(model),
         bpm: bpm.bpm(),
         eq: (*eq).into(),
         volume: i64::from(volume.percent()),
         tracks,
-    })
+    };
+    // Use the reader's limits before serialising, so a refusal names the
+    // track and setting without a line and column in a file never written.
+    checked_pattern(&file, dir)?;
+    Ok(file)
 }
 
 /// Reads a model from JSON text and checks it completely. `dir` is the folder
@@ -601,11 +580,15 @@ fn from_json(text: &str, dir: &Path) -> Result<Model, StorageError> {
     checked_pattern(&serde_json::from_str(text)?, dir)
 }
 
-/// Checks the pattern after the reader has checked its version.
+/// Applies the same limits to the pattern being opened or written.
 fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
     let bpm = tempo(file.bpm, "tempo").map_err(StorageError::Invalid)?;
     let master = strip_choice("master", file.volume, file.eq).map_err(StorageError::Invalid)?;
-    check_track_count(file.tracks.len())?;
+    if file.tracks.len() > MAX_TRACKS {
+        return Err(StorageError::Invalid(format!(
+            "there are more than {MAX_TRACKS} tracks"
+        )));
+    }
     let rows = file
         .tracks
         .iter()
@@ -1908,9 +1891,14 @@ mod tests {
         refuses(&model)?;
         let mut model = good.clone();
         crate::fixtures::row_mut(&mut model, 1)?.strip.eq.low = -13;
-        assert!(
-            matches!(save(&path, &model), Err(StorageError::Invalid(why)) if why.starts_with("track 2:"))
-        );
+        let session = directory.path().join(session::FILE_NAME);
+        session::write(&session, &good, None)?;
+        let saved = std::fs::read(&session)?;
+        for result in [save(&path, &model), session::write(&session, &model, None)] {
+            assert!(matches!(result, Err(StorageError::Invalid(why))
+                if why == "track 2: equalizer low -13 dB is not between -12 and 12 dB"));
+        }
+        assert_eq!(std::fs::read(&session)?, saved);
         assert_eq!(std::fs::read(&path)?, bytes);
         let mut model = good;
         model.master.eq.high = 13;
