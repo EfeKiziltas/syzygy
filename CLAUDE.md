@@ -141,8 +141,8 @@ owner, observable effect and test or lint. Report gaps and partial checks.
 
 1. **Challenge promises** in code, commits, descriptions and this guide. Look for
    "cannot", "never", "always" and "only". Before weakening a useful promise, try the
-   smallest change that enforces it. Check each state. For complete enum lists, try
-   a new variant in a copy. Omit and repeat each entry separately, resizing the array.
+   smallest change that enforces it. Try a new variant in a copy. Check each state,
+   loop and generator. Omit and duplicate each entry separately and resize the array.
    Run strict Clippy on production code and record misses. Pair each `compile_fail`
    with a passing twin. Stable rustdoc ignores error codes. For validation changes, limit a
    temporary setting only in the reader. Save and reopen a pattern and session at the
@@ -151,8 +151,8 @@ owner, observable effect and test or lint. Report gaps and partial checks.
    input, repeated calls and error recovery in public APIs. Document what callers need.
 3. **Trace callers** of changed APIs, modes and helpers across the workspace.
    Separate production paths, including Mac-only ones, from examples and tests.
-   Check the public contract before removing test-only paths. After a move,
-   check filters still run tests and `proptest-regressions` files still apply.
+   Check the public contract before removing test-only paths. After moving tests or
+   changing generators, check filters and compare inputs replayed by `proptest-regressions`.
 4. **Measure changed work** on first use, unchanged updates, repeated edits and
    retries. Match workload, build profile and sample rate. Exclude setup. Check
    delivery alongside cost. Test stable counts and benchmark timing. Report the
