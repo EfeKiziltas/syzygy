@@ -140,13 +140,15 @@ pub enum Command {
     Stop,
 }
 
-/// A Play or Stop the audio thread did not take, which is sent again until it is heard.
+/// What the window is waiting for from the transport.
 #[derive(Debug, Clone, Copy)]
-struct Waiting {
-    /// Which of the two it is.
-    command: Command,
-    /// The earliest moment to send it again.
-    next_try: Instant,
+enum PendingCommand {
+    /// There is nothing to send or to wait for.
+    None,
+    /// The queue did not take this command or the pattern was not ready.
+    Retry { command: Command, next_try: Instant },
+    /// Play is in the queue, but the audio thread has yet to report it.
+    PlaySent,
 }
 
 /// The sound output and everything about the state of the talk with it.
@@ -157,8 +159,8 @@ pub struct AudioLink {
     error: Option<String>,
     /// When a sound output was last tried while there was none.
     last_reconnect: Option<Instant>,
-    /// The last Play or Stop the audio thread did not take, to be sent again.
-    waiting: Option<Waiting>,
+    /// A command to retry or a Play awaiting the first buffer.
+    waiting: PendingCommand,
     /// What the output was last given.
     sent: Sent,
     /// Prepared clicks can be reused even when the queue refused the command.
@@ -179,7 +181,7 @@ impl AudioLink {
             output,
             error,
             last_reconnect,
-            waiting: None,
+            waiting: PendingCommand::None,
             sent: Sent::default(),
             clicks: ClickCache::default(),
         }
@@ -244,7 +246,7 @@ impl AudioLink {
         };
         self.output = Some(output);
         self.error = None;
-        self.waiting = None;
+        self.waiting = PendingCommand::None;
         self.sent = Sent::default();
         true
     }
@@ -256,12 +258,12 @@ impl AudioLink {
         self.usable().map(AudioOutput::transport)
     }
 
-    /// Whether a change of sound may be heard on its own. While Play waits for
-    /// room in the queue, the output still says it is stopped. A preview could
-    /// then arrive after Play, between the beats of the count-in or the groove.
+    /// Whether a change of sound may be heard on its own. Even after Play
+    /// enters the queue, the output says it is stopped until the first buffer.
+    /// A preview would then fall between the beats of the count-in or the groove.
     #[must_use]
     pub fn can_preview(&self) -> bool {
-        self.waiting.is_none() && self.transport() == Some(Transport::Stopped)
+        matches!(self.waiting, PendingCommand::None) && self.transport() == Some(Transport::Stopped)
     }
 
     /// The position the audio thread published for the master and for every
@@ -378,7 +380,7 @@ impl AudioLink {
 
     /// Keeps `command` to be sent at `next_try`, in place of one that was waiting.
     pub fn hold(&mut self, command: Command, next_try: Instant) {
-        self.waiting = Some(Waiting { command, next_try });
+        self.waiting = PendingCommand::Retry { command, next_try };
     }
 
     /// Sends Play or Stop. If the audio thread's queue is full the command is
@@ -392,35 +394,47 @@ impl AudioLink {
             Command::Play => output.play(),
             Command::Stop => output.stop(),
         };
-        // The first retry is on the next frame; after that, every `RETRY_INTERVAL`.
-        let next_try = if retry { now + RETRY_INTERVAL } else { now };
-        self.waiting =
-            matches!(result, Err(AudioError::QueueFull)).then_some(Waiting { command, next_try });
+        match result {
+            Err(AudioError::QueueFull) => {
+                // Retry on the next frame, then at most once per interval.
+                self.hold(command, if retry { now + RETRY_INTERVAL } else { now });
+            }
+            Ok(()) if command == Command::Play => self.waiting = PendingCommand::PlaySent,
+            _ => self.waiting = PendingCommand::None,
+        }
         self.report(result);
     }
 
     /// Whether `command` is waiting and is to be sent again now.
     ///
-    /// It waits until it is heard: that is, until the output says what it asked
-    /// for. It is given up when the output is gone.
+    /// Forget a command once the output reports its effect or is lost.
+    /// An accepted Play is never sent again.
     pub fn due(&mut self, command: Command, now: Instant) -> bool {
-        let Some(waiting) = self.waiting.filter(|waiting| waiting.command == command) else {
-            return false;
+        let next_try = match self.waiting {
+            PendingCommand::Retry {
+                command: wanted,
+                next_try,
+            } if wanted == command => Some(next_try),
+            PendingCommand::PlaySent if command == Command::Play => None,
+            _ => return false,
         };
         let heard = self
             .transport()
             .is_none_or(|now| (now == Transport::Stopped) == (command == Command::Stop));
         if heard {
-            self.waiting = None;
+            self.waiting = PendingCommand::None;
+            return false;
         }
-        !heard && now >= waiting.next_try
+        next_try.is_some_and(|at| now >= at)
     }
 
     /// How long from `now` until the waiting command is sent again, if one waits.
     #[must_use]
     pub fn retry_wait(&self, now: Instant) -> Option<Duration> {
-        self.waiting
-            .map(|waiting| waiting.next_try.saturating_duration_since(now))
+        match self.waiting {
+            PendingCommand::Retry { next_try, .. } => Some(next_try.saturating_duration_since(now)),
+            PendingCommand::PlaySent | PendingCommand::None => None,
+        }
     }
 
     /// Keeps a real audio problem for the notice. A full queue is not one: it clears itself.
@@ -787,6 +801,22 @@ mod tests {
         assert!(!link.searching());
         assert_eq!(link.retry_wait(now), None);
         assert!(!link.due(Command::Play, now));
+    }
+
+    #[test]
+    fn an_accepted_play_blocks_previews_without_being_sent_again() {
+        let (mut link, output, host) = linked();
+        let now = host.borrow().clock;
+        assert!(link.can_preview());
+        link.send_transport(Command::Play, false, now);
+        assert_eq!(link.retry_wait(now), None);
+        assert!(!link.due(Command::Play, now + RETRY_INTERVAL));
+        assert!(!link.can_preview());
+        output.borrow_mut().transport = Transport::Playing;
+        assert!(!link.due(Command::Play, now + RETRY_INTERVAL));
+        assert!(!link.can_preview());
+        output.borrow_mut().transport = Transport::Stopped;
+        assert!(link.can_preview());
     }
 
     #[test]

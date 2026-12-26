@@ -325,22 +325,47 @@ fn a_refused_click_is_not_heard_when_an_output_returns_later() {
     check_replacement(&mut harness, &host);
 }
 
-#[test]
-fn picking_a_sound_while_play_waits_adds_no_click_to_the_count() {
+/// Press Space with the mouse down on Beep. Releasing it will pick the sound.
+fn play_with_beep_pressed(
+    queue: Queue,
+) -> (
+    Harness<'static, DrumApp>,
+    SharedOutput,
+    SharedHost,
+    egui::Pos2,
+) {
     let (mut harness, output, host) = window();
     click(&mut harness, "Metronome");
     click(&mut harness, "Metronome sound");
     let pos = harness.get_by_label("Beep").rect().center();
     output.borrow_mut().calls.clear();
 
-    // Press Space with the mouse down on Beep. Play has to wait.
-    output.borrow_mut().queue = Queue::Full(1);
+    output.borrow_mut().queue = queue;
     harness.input_mut().events.extend([
         egui::Event::PointerMoved(pos),
         mouse_button(pos, true),
         space_bar(),
     ]);
     harness.step();
+    (harness, output, host, pos)
+}
+
+/// Let a refused preview through if one was queued.
+fn check_quiet_count(
+    harness: &mut Harness<'static, DrumApp>,
+    output: &SharedOutput,
+    host: &SharedHost,
+) {
+    output.borrow_mut().calls.clear();
+    output.borrow_mut().transport = Transport::CountingIn;
+    fake::advance(host, Duration::from_millis(100));
+    harness.run_steps(3);
+    assert_eq!(calls(output), Vec::new());
+}
+
+#[test]
+fn picking_a_sound_while_play_waits_adds_no_click_to_the_count() {
+    let (mut harness, output, host, pos) = play_with_beep_pressed(Queue::Full(1));
     assert_eq!(calls(&output), Vec::new());
     assert!(
         harness
@@ -358,11 +383,25 @@ fn picking_a_sound_while_play_waits_adds_no_click_to_the_count() {
     let mut choice = switched_on();
     choice.sound = ClickSound::Beep;
     assert_eq!(calls(&output), [told(choice), Call::Play]);
-    output.borrow_mut().calls.clear();
-    output.borrow_mut().transport = Transport::CountingIn;
-    fake::advance(&host, Duration::from_millis(100));
-    harness.run_steps(3);
-    assert_eq!(calls(&output), Vec::new());
+    check_quiet_count(&mut harness, &output, &host);
+}
+
+#[test]
+fn picking_a_sound_after_play_but_before_the_first_buffer_adds_no_click() {
+    for queue in [Queue::Open, Queue::Full(1)] {
+        let (mut harness, output, host, pos) = play_with_beep_pressed(queue);
+        // Even a retried Play has now been accepted, but the output still
+        // reports Stopped until the audio thread publishes its first buffer.
+        harness.step();
+        assert_eq!(calls(&output), [Call::Play]);
+        output.borrow_mut().queue = Queue::FullAfter(1);
+        harness.input_mut().events.push(mouse_button(pos, false));
+        harness.step();
+        let mut choice = switched_on();
+        choice.sound = ClickSound::Beep;
+        assert_eq!(calls(&output), [Call::Play, told(choice)]);
+        check_quiet_count(&mut harness, &output, &host);
+    }
 }
 
 #[test]
