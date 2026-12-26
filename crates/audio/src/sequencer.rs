@@ -265,10 +265,17 @@ impl Sequencer {
         // crowd out a closer hat or use space needed for a scheduled stroke.
         if self.previews.len() < MAX_VOICES {
             self.previews.push(hit);
-        } else if let Some(hat) = hit.hat
-            && let Some(looser) = self.previews.iter_mut().find(|h| h.hat > Some(hat))
+        } else if let Some(hat) = hit.hat.filter(|position| *position != Hat::Open)
+            && self
+                .previews
+                .iter()
+                .filter_map(|h| h.hat)
+                .all(|other| other > hat)
+            && let Some(slot) = self.previews.iter_mut().max_by_key(|h| h.hat)
         {
-            *looser = hit;
+            // Replace a looser hat first, otherwise the last preview.
+            // A second close at the same instant would close nothing more.
+            *slot = hit;
         }
     }
 

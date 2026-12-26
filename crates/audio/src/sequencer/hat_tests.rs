@@ -168,21 +168,57 @@ fn an_unheard_pedal_removed_or_muted_before_the_next_buffer_cannot_close_a_hat()
     Ok(())
 }
 
+fn hats_and_ride(a: Articulation, b: Articulation) -> Result<Sequencer, Box<dyn Error>> {
+    let mut seq = pair(a, b, ["....", "...."])?;
+    let ride = Track {
+        part: RideBell.into(),
+        cell: ".".parse()?,
+        step: StepDuration::SIXTEENTH,
+    };
+    let mut tracks = seq.arrangement.pattern().tracks.clone();
+    tracks.push(ride);
+    let mut buffers: Vec<_> = seq.arrangement.sounds().cloned().collect();
+    buffers.push(sound(vec![0.01; 600]).into());
+    let _ = seq.set_arrangement(Arrangement::new(pattern(tracks), buffers)?);
+    Ok(seq)
+}
+
+#[test]
+fn a_pedal_can_close_a_ringing_hat_after_a_full_burst_of_ride_previews() -> TestResult {
+    let mut seq = hats_and_ride(HatBowOpen, HatPedal)?;
+    seq.strike(0, Step::Accent);
+    let _ = render(&mut seq, 1);
+    let mut out = [0.0; 5];
+    let measured = allocation_counter::measure(|| {
+        for _ in 0..super::MAX_VOICES {
+            seq.strike(2, Step::Accent);
+        }
+        seq.strike(1, Step::Accent);
+        seq.strike(1, Step::Accent);
+        seq.render(&mut out);
+    });
+    assert_eq!((measured.count_total, measured.count_current), (0, 0));
+    // One ride yields to the pedal. Another pedal adds nothing to the closure.
+    assert_all_close(out.get(3..).ok_or("short")?, &[0.73; 2], 1e-5);
+    Ok(())
+}
+
+#[test]
+fn a_pedal_at_either_signed_zero_cannot_cut_off_an_open_hat() -> TestResult {
+    for gain in [0.0, -0.0] {
+        let mut seq = pair(HatBowOpen, HatPedal, ["X...", ".X.."])?;
+        seq.set_track_strip(1, StripSettings::new(gain, EqSettings::FLAT));
+        seq.play();
+        assert_all_close(&render(&mut seq, 300), &[0.3; 300], 1e-6);
+    }
+    Ok(())
+}
+
 #[test]
 fn closing_the_hats_never_steals_a_ride_to_start_a_suppressed_stroke() -> TestResult {
     for (a, b) in [(HatBowOpen, HatPedal), (HatPedal, HatBowOpen)] {
         for already_ringing in [true, false] {
-            let mut seq = pair(a, b, ["....", "...."])?;
-            let ride = Track {
-                part: RideBell.into(),
-                cell: ".".parse()?,
-                step: StepDuration::SIXTEENTH,
-            };
-            let mut tracks = seq.arrangement.pattern().tracks.clone();
-            tracks.push(ride);
-            let mut buffers: Vec<_> = seq.arrangement.sounds().cloned().collect();
-            buffers.push(sound(vec![0.01; 600]).into());
-            let _ = seq.set_arrangement(Arrangement::new(pattern(tracks), buffers)?);
+            let mut seq = hats_and_ride(a, b)?;
             for _ in 1..super::MAX_VOICES {
                 seq.strike(2, Step::Accent);
             }
