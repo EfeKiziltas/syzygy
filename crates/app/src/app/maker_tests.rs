@@ -22,6 +22,7 @@ use super::DrumApp;
 use super::test_support::{quiet_for, sound_text, with_model, with_sound_for, write_wav};
 use super::ui_tests::{in_sight, row, window};
 use crate::fake;
+use crate::host::FileRequest;
 use crate::menu::MenuAction;
 use crate::{MIN_SIZE, OPENING_SIZE};
 use syzygy_document::fixtures::{four_tracks, row_mut, shaker};
@@ -418,6 +419,30 @@ fn a_new_instrument_that_does_not_fit_is_shown_from_its_top() {
     add_instrument(&mut harness, Instrument::Tom);
     assert!(in_sight(&harness, "Track 5 handle"));
     assert!(!in_sight(&harness, "Track 5 done with the instrument"));
+}
+
+#[test]
+fn a_colour_change_on_another_track_does_not_cancel_loading_a_wav() -> TestResult {
+    let mut model = four_tracks();
+    let shared = Arc::new(shaker()?);
+    for index in [0, 1] {
+        row_mut(&mut model, index)?.set_instrument(Arc::clone(&shared));
+    }
+    let host = fake::host([]);
+    let mut harness = shown(with_model(host.clone(), model));
+    click(&mut harness, "Track 2 edit the instrument");
+    click(&mut harness, "Track 1 sound");
+    together(&mut harness, ["Load WAV…", "Track 2 colour forest"]);
+    assert_eq!(
+        row(&harness, 0)?
+            .instrument
+            .made()
+            .ok_or("lost shaker")?
+            .tint,
+        Tint::Forest
+    );
+    assert_eq!(host.borrow().asked, [FileRequest::LoadSound]);
+    Ok(())
 }
 
 #[test]

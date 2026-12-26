@@ -23,13 +23,47 @@ use syzygy_document::model::{
     Model, OverviewCache, Position, RowId, SoundChoice, TrackRow, playhead_step,
 };
 
+/// The stroke a player asked to hear or replace. A delayed request follows the
+/// track and sound across reordering, but never moves to a different stroke.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundTarget {
+    row: RowId,
+    instrument: TrackInstrument,
+    sound: SoundChoice,
+}
+
+impl SoundTarget {
+    pub fn of(row: &TrackRow) -> Self {
+        Self {
+            row: row.id,
+            instrument: row.instrument.clone(),
+            sound: row.sound.clone(),
+        }
+    }
+
+    /// A change of name, colour or MIDI note leaves the audible stroke alone.
+    pub fn place_in(&self, model: &Model) -> Option<usize> {
+        let place = model.place_of(self.row)?;
+        let row = model.rows.get(place)?;
+        let sounds = self.instrument.sounds();
+        let before = sounds.get(self.sound.variant);
+        let now = row.selected_sound();
+        (sounds.id(self.sound.variant) == row.instrument.sounds().id(row.sound.variant)
+            && self.sound.file == row.sound.file
+            && before.file == now.file
+            && before.design == now.design
+            && before.articulation == now.articulation)
+            .then_some(place)
+    }
+}
+
 /// What the user asked for that the app has to do: it is about files, or there is
 /// something to tell the user about it. It is answered after the edits of the same
 /// frame, so it names a track by its id: its place may be another one by then.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     /// The WAV takes the stroke, note and stand-in that the player chose.
-    LoadSound(RowId, TrackInstrument, SoundChoice),
+    LoadSound(SoundTarget),
     /// Do this only if the track still holds the instrument shown to the user.
     Shelf(RowId, Arc<MadeInstrument>, Choice),
     /// Add a track with a new instrument made from this start.
@@ -37,11 +71,6 @@ pub enum Request {
 }
 
 impl Request {
-    /// Undo can change the selected sound before the dialog opens.
-    pub fn load_sound(row: &TrackRow) -> Self {
-        Self::LoadSound(row.id, row.instrument.clone(), row.sound.clone())
-    }
-
     /// Saving from one track can end a knob edit on another. Take the
     /// finished sound after all rows have been read, before a possible Undo.
     /// Removal always requires the exact instrument shown on the button.

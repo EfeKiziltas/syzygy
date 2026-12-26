@@ -320,8 +320,7 @@ fn a_silent_track_cannot_be_listened_to() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn stop_cancels_a_listen_that_the_queue_refused() -> TestResult {
+fn waiting_to_listen() -> Result<Rig, Box<dyn Error>> {
     let mut rig = Rig::new(shared_shaker()?);
     rig.open_panel(1);
     rig.output.borrow_mut().transport = Transport::Playing;
@@ -329,6 +328,38 @@ fn stop_cancels_a_listen_that_the_queue_refused() -> TestResult {
     rig.harness.get_by_label("Track 1 listen").click_accesskit();
     rig.harness.step();
     assert_eq!(calls(&rig.output), []);
+    Ok(rig)
+}
+
+#[test]
+fn a_refused_listen_follows_the_sound_through_a_move_but_obeys_mute() -> TestResult {
+    for (mute, expected) in [(false, vec![2]), (true, vec![])] {
+        let mut rig = waiting_to_listen()?;
+        let model = &mut rig.harness.state_mut().model;
+        row_mut(model, 0)?.muted = mute;
+        model.move_row(0, 2);
+        rig.harness.run_steps(3);
+        assert_eq!(rig.heard(), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refused_listen_does_not_follow_the_track_to_a_different_sound() -> TestResult {
+    let mut rig = waiting_to_listen()?;
+    rig.harness
+        .get_by_label("Track 1 sound Dry 2")
+        .click_accesskit();
+    rig.harness.run_steps(3);
+    let row = rig.harness.state().model.rows.first().ok_or("no track")?;
+    assert_eq!(row.sound.variant, 1);
+    assert_eq!(rig.heard(), Vec::<usize>::new());
+    Ok(())
+}
+
+#[test]
+fn stop_cancels_a_listen_that_the_queue_refused() -> TestResult {
+    let mut rig = waiting_to_listen()?;
     rig.harness.get_by_label("Stop").click_accesskit();
     rig.harness.step();
     rig.harness.step();

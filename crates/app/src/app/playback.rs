@@ -10,7 +10,7 @@ use super::DrumApp;
 use super::playback_notes::Heard;
 use super::redraw::FRAME_INTERVAL;
 use crate::audio_link::{Command, RETRY_INTERVAL, Wanted};
-use crate::ui::TrackListOutput;
+use crate::ui::{SoundTarget, TrackListOutput};
 use syzygy::notice::{Notice, Topic};
 use syzygy_document::arrangement::{Problem, Snapshot, arrange};
 use syzygy_document::model::{Model, Position, RowId};
@@ -216,10 +216,10 @@ impl DrumApp {
     /// Takes note of what is to be heard after a frame of the track list.
     pub(super) fn hear_tracks(&mut self, tracks: &TrackListOutput) {
         self.hear_change(tracks.changed);
-        let Some(track) = tracks.listen else {
+        let Some(track) = tracks.listen.and_then(|id| self.preview_of(id)) else {
             return;
         };
-        self.playback.hear(Heard::Track(track));
+        self.playback.hear(track);
         if self.audio.transport().is_none() {
             // Nothing can be heard. The notice says why, unless it was dismissed.
             self.notices.remind(Topic::Output);
@@ -228,7 +228,12 @@ impl DrumApp {
 
     /// Has the track that was `changed`, if any, heard once.
     pub(super) fn hear_change(&mut self, changed: Option<RowId>) {
-        self.hear_if_stopped(changed.map(Heard::Track));
+        self.hear_if_stopped(changed.and_then(|id| self.preview_of(id)));
+    }
+
+    fn preview_of(&self, id: RowId) -> Option<Heard> {
+        let row = self.model.rows.iter().find(|row| row.id == id)?;
+        Some(Heard::Track(SoundTarget::of(row)))
     }
 
     /// Has the metronome heard once if it was given another sound since `before`.
@@ -263,11 +268,11 @@ impl DrumApp {
             return;
         };
         let refused = refused
-            || match what {
-                Heard::Track(id) => {
-                    let place = self.model.place_of(id);
-                    place.is_some_and(|place| self.audio.strike(place, Step::Accent))
-                }
+            || match &what {
+                Heard::Track(target) => target
+                    .place_in(&self.model)
+                    .filter(|&place| self.model.is_audible(place))
+                    .is_some_and(|place| self.audio.strike(place, Step::Accent)),
                 Heard::Click => self.audio.click(),
             };
         if refused {

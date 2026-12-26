@@ -35,7 +35,7 @@ use syzygy::theme;
 pub use handle::pass_to_handle;
 pub use section::Section;
 pub use top_bar::{Exports, TopBarInfo, TopBarOutput, top_bar};
-pub use tracks::{Request, TrackListOutput, track_list};
+pub use tracks::{Request, SoundTarget, TrackListOutput, track_list};
 
 /// What screen readers and tests call the track at this place in the list.
 fn track_name(index: usize) -> String {
