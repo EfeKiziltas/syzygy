@@ -1,116 +1,114 @@
 # Working on Syzygy
 
-A drum machine for practising polymetry and polyrhythm: Rust, egui, macOS first.
-This file is how to change the code and how to review it. Read next, as needed:
+Syzygy is a Rust drum machine for practising polymetry and polyrhythm, built with
+egui for macOS first. Start with what a drummer should see, hear or do. Keep the
+steps short, use plain words and write in British English.
 
-- [README.md](README.md): what the app does, its architecture, how to release.
-- [CONTRIBUTING.md](CONTRIBUTING.md): sounds, instruments, settings and file versions.
-- [COVERAGE.md](COVERAGE.md): the coverage command and what it leaves out.
-
-Its users are drummers, not programmers. Judge what they see and read by that:
-the shortest way to the result, plain words, British spelling.
+- [README.md](README.md) covers the app, its architecture and releases.
+- [CONTRIBUTING.md](CONTRIBUTING.md) covers sounds, settings and file versions.
+- [COVERAGE.md](COVERAGE.md) lists the coverage command and exclusions.
 
 ## Before every change
 
-Ask these again at each step, not only at the end:
+Identify the base and head, read the whole diff and preserve unrelated work.
+Ask these questions at each step.
 
-1. **Whose job is it?** One type owns a rule and the state it is about.
-   `RecoveryCopy` alone knows when a copy is due, failing or in the way; the app
-   asks it. If two fields have to be kept in step by hand, they want a type.
-2. **Is it already said somewhere?** The `knobs` list of a design is the only
-   place with a knob's name and range; sliders and files both go by it.
+1. **Whose job is it?** One type owns a rule and its state. Trace the decision
+   through every caller. Group fields that must stay in step.
+2. **Is it already said somewhere?** Sliders and files both get a knob's name
+   and range from the same `knobs` list.
 3. **What happens when somebody adds one more?** Prefer a design in which the
    compiler lists the places to change.
-4. **Which way does it depend?** engine ← audio ← export ← document ← app, never
-   back. Beside them, audio ← player ← app: only the player knows the sound card.
-   The engine knows nothing of sound and the document nothing of the window. A
-   crate that needs a new dependency for a change may be the wrong place for it.
-   The clock, the file dialogs and the sound output are behind the `Host` and
-   `AudioOutput` traits, which tests fake.
-5. **Is it simpler afterwards?** No abstraction for a case that does not exist.
-   A large file with one job is fine; a small one with three is not.
+4. **Which way does it depend?** engine ← audio ← export ← document ← app, and
+   audio ← player ← app. Only the player knows the sound card. Keep sound out
+   of the engine and windows out of the document. Question new dependencies.
+   Tests fake the clock, dialogs and output through `Host` and `AudioOutput`.
+5. **Is it simpler afterwards?** Avoid abstractions for imaginary cases.
+   Judge a file by how many jobs it does.
+6. **What runs again?** Follow a slider drag, a frame with no change and a full
+   queue. Which inputs changed, and which work does that actually justify?
 
-Fix the cause, in the place that owns it. When the same kind of bug comes a second
-time, the structure is the bug: say so and propose the smallest change to it.
+Fix the cause where the rule lives. If the same kind of bug recurs, identify
+the structural cause and propose the smallest change that prevents it.
 
 ## Rust, as it is done here
 
-**No panics**, in tests either: no `unwrap`, `expect`, `panic!` or `list[i]`.
-Return a typed error (`thiserror`), use `get`, or make the case impossible. Tests
-return `Result<(), Box<dyn Error>>` and use `?` and `ok_or("what is missing")`.
+**No panics**, even in tests. Never use `unwrap`, `expect`, `panic!` or `list[i]`.
+Use typed errors (`thiserror`), `get` or types that rule out the invalid case.
+Fallible tests return `Result<(), Box<dyn Error>>` and use `?` and `ok_or`.
 
-**Make a forgotten field a compile error.** Take a struct apart by name wherever
-all of it matters, and never end the pattern with `..`:
+**Make omissions fail to compile.** Where every field matters, destructure by
+name, mark intentional omissions with `_` and leave out `..`.
 
-```rust
-// storage.rs: a new track setting does not compile until it is written or left out.
-let TrackRow { id: _, instrument, cell, step, /* … every field … */ solo } = row;
-```
+**Use stable identities.** Carry `RowId` across a delay. A row can move or go
+away before the answer arrives. Use `Model::place_of` to find it again.
 
-**Name things by what they are, not where they are.** A place changes as soon as a
-row is moved or removed:
-
-```rust
-LoadSound(usize)  // wrong: another track may be there when this is answered
-LoadSound(RowId)  // right: `Model::place_of` finds it, or it is gone
-```
-
-**Let the type hold the rule.** `Tempo::new` refuses what is out of range, so nobody
-who has a `Tempo` checks it again. Prefer an enum to two flags, and an enum to a
-`bool` once a third case is near.
+**Let the type hold the rule.** Validate once at construction, as `Tempo::new`
+does. Prefer an enum for flags that change together or when a third case is near.
 
 **Musical time is exact.** Beats and steps are fractions (`Beats`, `StepDuration`).
 Floats are for drawing and for sample positions, at the very end.
 
 **The audio callback never allocates, frees, locks, logs, panics or touches a file.**
-What it is done with goes back through the `retired` queue and is freed elsewhere. A
-test counts what is allocated, and the `clippy.toml` of `audio`, `player` and `engine`
-forbids by name what waits, logs or opens a file. A new command needs its place in that test.
+Send finished values through `retired` for disposal elsewhere. Keep the Clippy
+restrictions in audio, player and engine. Test each new command for allocations.
 
-**Compare, do not notify.** The app compares the model with what it was. Undo, the
-title, the audio thread and the recovery copy all follow from that, so no edit has
-to tell anybody. `ui.rs` says which of the three ways a change takes. What is compared
-is one value, compared whole (`Tracks`), and the result is made from that value alone.
+**Derive changes from the model.** Undo, title, audio and recovery follow from
+comparisons. Compare a whole value such as `Tracks` and derive the result from
+that same value. See the three paths in `ui.rs`.
 
-**Lints are not silenced** to get on. If one is wrong, use `#[expect(…)]` on the
-smallest item, with a `reason` unless the line above it already says why.
+**Keep lints active.** For a false positive, put `#[expect(…)]` on the smallest item
+with a `reason` unless the preceding line explains it. Comments explain behaviour and
+intent, never what the code already says. Leave change history to commits.
 
-**Comments say what is and why**, never what was or what was changed; that is for the
-commit. No comment for what the code already says.
+**Separate preparation from delivery.** Trace work on the window thread too.
+Volume changes reuse clicks while the sound and sample rate stay the same.
+Bound retained data. In a copy, bypass reuse. Restore it and omit each cache
+key input in turn. Tests must catch both needless work and stale results.
+
+**Waiting, accepted and reported are distinct.** The output can still say
+Stopped after accepting Play. Never retry an accepted command. Retry only
+when the queue lacked room and the command is still wanted. Stop takes priority
+over pending edits. A replacement gets the current pattern and settings and
+starts silent. Discard old Play requests and previews wherever they are held.
 
 ### egui
 
-- It draws every frame. A click is seen while drawing, so what it changes shows one
-  frame later: ask for a repaint.
-- Only the last scroll request of a frame counts. The list decides once per frame, in
-  `focus::scroll_list`; what a card or a handle wants shown, it returns.
-- A control that goes away when it is pressed passes the keyboard on (`focus::pass_to`).
-- Name widgets by `RowId`, never by place, or focus and text move to another track.
-- Everything works with the mouse, with the keys and with a screen reader. The three
-  do not take the same path: `by_key` is where they part, so try each, and all of them
-  again after a fix to one. A number is also dragged and typed.
+- Request a repaint when a click changes what the next frame will show.
+- Only the last scroll request counts. Cards and handles return what they need
+  in view. `focus::scroll_list` decides once per frame.
+- Key widgets by `RowId` so text and focus follow the track. A disappearing
+  control passes keyboard focus on with `focus::pass_to`.
+- Test mouse, keys and screen reader after changing any one path. They diverge
+  at `by_key`. Test numbers by dragging and typing.
 
 ## Tests
 
-- **Start with a test that fails** for the reason you expect. A test that passes
-  before the fix has not found the bug: check its window size, its timing, its data.
-- **Assert what a user or caller gets**, not that code ran.
-- **Use the app's real sizes**, `OPENING_SIZE` and `MIN_SIZE`, for anything that is
-  scrolled to. In a window of any other size a bug can hide. So it can when the list
-  jumps, as it does in a test: have it `glide`, as in the app.
-- `harness.run()` goes on until the window rests. Use `step()` for what happens in the
-  very next frame, and move the clock with `fake::advance`. Each event gets a frame of
-  its own there: what has to happen within one, do to the app itself.
-- **Break it on purpose.** Each condition, each value that is handed on, each line that
-  could be left out: change them one at a time in a copy of the project; a test must
-  fail. This goes for all code that is new, changed *or moved*, not only for the fix.
-  100% coverage says that a line ran, not that anybody checks what it does.
-- **Only one thing may be wrong in the data of a test.** Else it passes for another
-  reason: a link to a broken file is refused, whether links are looked at or not.
-- A line that no test can reach often means that two checks are one. Join them before
-  thinking of an exception.
-- Tests touch no real file, device or folder of the user. They use `tempfile` and the
-  fakes.
+- Name the observable result and a mistake that would break it. For a refactor,
+  state what must stay the same. For a fix, start with a test that fails for
+  the expected reason. Establish the initial state and derive expectations
+  independently of the code under test.
+- Use `tempfile` and fakes. Leave the user's files, devices and folders alone.
+  Give invalid test data just one fault so the right check has to refuse it.
+- Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.
+- Check notation at and around drawing thresholds in both themes with focus and
+  playhead visible. At the narrowest step, a rest must remain visible and
+  less prominent than a ghost stroke.
+- `harness.run()` settles the window. Use `step()` and `fake::advance` to check
+  the next frame and idle wake time. The harness gives each event a frame.
+  Drive the app directly for changes within a frame.
+- **Test the gaps between events.** Act while a command waits and again after
+  acceptance but before the first buffer. With an action pending, compare the
+  original queue recovering with immediate and delayed device replacement.
+  Check which commands arrive, in what order and how often.
+- Compare playback and WAV for muted, missing and restored sounds. Check timing,
+  ring-out and warnings. A refused export must preserve the previous file.
+- **Break each new, changed or moved rule in a copy.** Alter one condition,
+  passed value or call at a time. Restore it between attempts. Record which
+  assertion caught each fault. Compilation failures and zero tests prove nothing.
+  If a fault goes unnoticed, strengthen the test, explain why the result is
+  equivalent or report the gap. This applies even at 100% line coverage.
+- If a line is unreachable, look for duplicate checks before making an exception.
 
 ## Done means
 
@@ -121,80 +119,82 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-it
 cargo test --workspace --locked --no-fail-fast
 ```
 
-and the coverage command in COVERAGE.md. CI is Linux: code that only a Mac compiles
-hides unused code from a check on a Mac. So before a push, also run clippy and the
-tests on a copy in which `target_os = "macos"` is replaced by `target_os = "none"`.
+Also run the [coverage command](COVERAGE.md#command). CI is Linux and refuses code
+that only the Mac part uses. Before pushing code, run Clippy and tests in a copy with
+`target_os = "macos"` replaced by `target_os = "none"` to find it.
 
-What the user sees is also tried in the real window. Start the app with another home
-folder, `HOME=<empty folder> <binary>`, so that nobody's patterns are touched. Nobody
-but a person can judge a sound: say that it was not listened to.
+Try visible changes in a real window with `HOME` set to an empty temporary
+folder. With `UPDATE_SNAPSHOTS` unset, run
+`cargo test -p syzygy --bin syzygy --locked -- --ignored snapshot`.
+Inspect differences before changing the references.
 
-Report what was checked, what failed and what was not tried. One commit for each
-concern, as `fix(app): …`, `feat(audio): …` or `refactor(engine): …`, each of which
-compiles. Commit locally; push, open or merge a pull request, tag and release only
-when the maintainer says so. No retries, polling or scheduled jobs unasked.
+Report the revision, checks, failures, risks and untested paths. Separate
+native tests from cross-compilation and virtual audio. Only a person can judge
+the sound. Say when nobody listened.
+
+Make one compiling local commit per concern, e.g. `fix(app): …`. Push, open or
+merge a PR, tag or release only when the maintainer asks. No retries, polling
+or scheduled jobs unasked.
 
 ## Before a review
 
-A review is for what the author cannot see. These the author can, and does first. The
-code of a fix is as new as any other: it goes through this list again.
+Check the combined diff again after fixes. For every changed rule, name its
+owner, observable effect and test or lint. Report gaps and partial checks.
 
-1. **Try to make each promise untrue.** Look for "cannot", "never", "always" and "only"
-   in the comments, the commits, the description *and in this file*. "No setting can be
-   left out of the comparison" takes one throwaway setting to test. A rule that nothing
-   guards is a wish: give it a test or a lint, or say that it has none.
-2. **Do all of what it is for, once.** If another program is to export a pattern, write
-   that program as a test, and let it export all three kinds of file, not two.
-3. **Use what is public as a stranger would.** With an empty pattern, twice, with a plain
-   `File`, after an error. What must be known for that is in its documentation.
-4. **After a move, look for what went by the old place** and says nothing when it finds
-   nothing: a `cargo test -p …` in a comment that runs 0 tests, a file in
-   `proptest-regressions`, a `pub` that only its own crate still needs.
-5. **Break every rule** of the code that is new, changed or moved, as under Tests.
+1. **Challenge promises** in code, commits, descriptions and this guide. Look for
+   "cannot", "never", "always" and "only".
+   For validation changes, give a temporary setting a limit only in the reader.
+   Save and reopen a pattern and session at the limit. Just beyond it, check
+   the error and the exact bytes of both previous files.
+2. **Exercise the whole task** through the real entry points. Try public APIs
+   as an outside caller would, including empty input, repeated calls and recovery
+   after errors. Document what the caller needs to know.
+3. **Trace callers** of changed APIs, modes and helpers across the workspace.
+   Separate production paths, including Mac-only ones, from examples and tests.
+   Check the public contract before removing test-only paths. After a move,
+   check filters still run tests and `proptest-regressions` files still apply.
+4. **Measure changed work** on first use, unchanged updates, repeated edits and
+   retries. Match workload, build profile and sample rate. Exclude setup. Check
+   delivery alongside cost. Test stable counts and benchmark timing. Report the
+   thread, repetitions, units and costs before and after. Distinguish cumulative
+   allocations from peak memory, CPU and GPU time, and audio latency.
 
 ## Reviews
 
-A review follows every feature, every fix and every refactor, and again after the
-findings are fixed if the fixes changed the design. A small change needs a small review:
-one view, and only what it touches. A large one, or a move, gets the Tests view already
-in the first review.
+Review each feature, fix and refactor, and review again if fixes change the
+design. One relevant view suffices for a small change. Include Tests from the
+first review of a large change or move. Include Performance from the first
+review when a change adds or moves work per frame, edit, buffer or retry.
 
-**Who.** A fresh agent on the strongest model, which gets the code and the goal, not
-the author's opinion of it. It works in a copy and changes, posts and starts nothing
-of the project itself. Pick the views that the change needs:
+Give a fresh agent on the strongest model the code and goal without the
+author's verdict. It works in a copy and changes, posts and starts nothing
+in the project itself. Choose the views the change needs.
 
 | View | Asks |
 |---|---|
 | Drummer without software experience | Can I do it without being told? What do the words mean? |
 | QA engineer | Keys, screen reader, smallest window, Undo, crash, full disk, two windows |
 | Senior Rust developer | Errors, ownership, threads, invalid states, tests that prove nothing |
+| Performance | What gets built, copied, read or drawn on each edit or retry? Which measurement justifies it? |
 | Maintainer in five years | Borders, duplicated rules, what one more of each kind costs |
 | Tests | Break each rule, one at a time, old ones that moved too. Which does no test notice? |
 
-**What a finding needs.** The place, what somebody meets, how it was shown ("proved by
-a test" or "follows from the code"), and the smallest fix. A finding on design also
-names what it costs today or for a likely change, its size, its risk, and whether to
-do it now, later or never. If a part has no problems, the reviewer says so and does not
-invent a finding.
+**Findings.** Give the location, user impact, evidence from a test or the code, and
+the smallest fix. If there is no issue, say so and never invent one. For design, trace
+two likely additions, count the places to change and identify those the compiler
+misses. Give the cost, size, risk and timing of any recommendation.
 
-**Trace a change.** For design, follow two likely additions through the code, such as
-a new setting of a track or a new export. Count the places, and name those that the
-compiler does not.
+**Follow-up.** Verify findings against the code. Fix defects in the change
+and recurring bugs promptly, starting with a failing test. Recommend what
+to do about other findings. Defer only for a technical reason, never for
+effort alone. If a weakness has caused a bug, fix it now.
 
-**What the author does with it.** Check every finding against the code first; reviewers
-are wrong too. A flaw in the change itself is fixed at once, with a failing test
-first. Anything else is reported with a recommendation. "Later" needs a reason that
-is about the code, such as a feature that will change it anyway, and never only that it is
-work. If a bug has already come from it, it is not for later.
+**Learn from misses.** If the previous review could have caught a finding,
+replace the weaker check here or add a question about that class of mistake.
 
-**What is learnt from it.** Ask of each finding whether it was already there at the review
-before. If so, a question was missing: put it into this file, for the kind of problem
-and not for the one case, and in place of a weaker one where there is one.
+**Keep these choices unless there is new evidence.**
 
-**Looks odd, but is right.** Do not "fix" these without a new reason:
-
-- Comparing the model instead of sending events, although it looks indirect.
-- `AudioOutput` is a wide trait: the compiler drives every change to it.
-- `sequencer.rs` and `maker.rs` are large, but each does one thing.
-- Playback and the WAV export share one mixer, so that they sound the same.
-- One layout for the overview on the screen and the one in the SVG file.
+- The model is compared instead of sending events, although that looks indirect.
+- The wide `AudioOutput` trait makes the compiler flag affected callers.
+- `sequencer.rs` and `maker.rs` are large but each does one job.
+- Playback and WAV share one mixer. The screen and SVG share one overview layout.
