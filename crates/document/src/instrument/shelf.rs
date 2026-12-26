@@ -7,6 +7,7 @@
 //! A list has no folder that the files of sounds could start from, so their
 //! paths are absolute.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -79,6 +80,9 @@ pub enum ShelfError {
     /// The list has another one of this name than was shown here.
     #[error("{0} in {list} was changed elsewhere: look at it again before you change it", list = .1.name())]
     Changed(Name, List),
+    /// Replacing or removing by this name would be ambiguous.
+    #[error("two instruments in {list} are called {0}", list = .1.name())]
+    Twice(Name, List),
     /// The app's built-in list cannot depend on a personal file.
     #[error("{0} uses a WAV file. Sounds that come with the app must use the knobs")]
     LocalWav(Name),
@@ -116,6 +120,12 @@ fn list_from_json(text: &[u8], destination: List) -> Result<Vec<Arc<MadeInstrume
         return Err(ShelfError::UnknownVersion(probe.version));
     }
     let list: ListDto = serde_json::from_slice(text)?;
+    let mut names = HashSet::with_capacity(list.instruments.len());
+    for MadeInstrumentDto(made) in &list.instruments {
+        if !names.insert(made.name.as_str()) {
+            return Err(ShelfError::Twice(made.name.clone(), destination));
+        }
+    }
     list.instruments
         .into_iter()
         .map(|MadeInstrumentDto(made)| {
@@ -252,14 +262,15 @@ impl Shelf {
     /// big, or if another window put a different one of that name there. The list
     /// that comes with the app also refuses WAV files and any [`Flaw`]. It
     /// stays as it was then.
-    pub fn keep(&mut self, made: Arc<MadeInstrument>) -> Result<(), ShelfError> {
+    pub fn keep(&mut self, mut made: Arc<MadeInstrument>) -> Result<(), ShelfError> {
         self.list.check_files(&made)?;
+        Arc::make_mut(&mut made).sounds.settle();
         if self.list == List::App
             && let Some((sound, flaw)) = made.sounds.flaw()
         {
             return Err(ShelfError::Flawed(sound.clone(), flaw));
         }
-        self.change(&Arc::clone(&made), |own| put(own, made))
+        self.change(&Arc::clone(&made), Some(made))
     }
 
     /// Takes `made` off the user's own list.
@@ -269,7 +280,7 @@ impl Shelf {
     /// Returns a [`ShelfError`] if the list cannot be written, or if another
     /// window put a different one of that name there. It stays as it was then.
     pub fn forget(&mut self, made: &MadeInstrument) -> Result<(), ShelfError> {
-        self.change(made, |own| own.retain(|known| **known != *made))
+        self.change(made, None)
     }
 
     /// Changes what the user's own list has under the name of `made`, in the file
@@ -281,18 +292,21 @@ impl Shelf {
     fn change(
         &mut self,
         made: &MadeInstrument,
-        edit: impl FnOnce(&mut Vec<Arc<MadeInstrument>>),
+        replacement: Option<Arc<MadeInstrument>>,
     ) -> Result<(), ShelfError> {
         let file = self.file.as_deref().ok_or(ShelfError::NoPlace)?;
         std::fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
         let _writer = lock_changes(file)?;
         let mut own = read_list(file, self.list)?;
         let found = own.iter().find(|known| known.name == made.name);
-        if found.is_some_and(|found| **found != *made && Some(found) != self.namesake(made)) {
+        if found != self.namesake(made) && found != replacement.as_ref() {
             self.own = own;
             return Err(ShelfError::Changed(made.name.clone(), self.list));
         }
-        edit(&mut own);
+        match replacement {
+            Some(next) => put(&mut own, next),
+            None => own.retain(|known| **known != *made),
+        }
         let text = list_to_json(&own)?;
         // Nothing on it could be used any more, not even to take one off.
         if text.len() as u64 > MAX_LIST_BYTES {
@@ -318,7 +332,6 @@ mod tests {
     use super::*;
     use crate::fixtures::shaker;
     use crate::instrument::{MadeSound, Name, SoundList, Tint};
-    use std::collections::HashSet;
     use std::error::Error;
     use syzygy_audio::{Cymbal, Design};
 
@@ -498,6 +511,77 @@ mod tests {
         );
         let read = list_from_json(text.as_bytes(), List::Mine);
         assert!(matches!(read, Err(ShelfError::SoundPath(_))), "{read:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_saved_knob_values_can_be_used_immediately_and_after_reopening()
+    -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        let (mut shelf, _) = Shelf::open(Some(file.clone()));
+        let mut shaker = shaker()?;
+        let Design::Cymbal(cymbal) = &mut shaker.sounds.get_mut(0).design else {
+            return Err("wrong shaker".into());
+        };
+        cymbal.level = 2.0;
+        shelf.keep(Arc::new(shaker))?;
+        assert_eq!(shelf.own(), Shelf::open(Some(file.clone())).0.own());
+        let saved = shelf.own().first().cloned().ok_or("no shaker")?;
+        shelf.forget(&saved)?;
+        assert!(Shelf::open(Some(file)).0.own().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_replacement_does_not_restore_something_removed_in_another_window()
+    -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        let old = named("Shaker")?;
+        let (mut there, _) = Shelf::open(Some(file.clone()));
+        there.keep(Arc::clone(&old))?;
+        let (mut here, _) = Shelf::open(Some(file.clone()));
+        there.forget(&old)?;
+        let new = Arc::new(MadeInstrument {
+            tint: Tint::Brown,
+            ..(*old).clone()
+        });
+        assert!(matches!(
+            here.keep(Arc::clone(&new)),
+            Err(ShelfError::Changed(..))
+        ));
+        assert!(here.own().is_empty());
+        assert!(Shelf::open(Some(file.clone())).0.own().is_empty());
+        here.keep(Arc::clone(&new))?;
+        there.keep(Arc::clone(&new))?;
+        assert_eq!(Shelf::open(Some(file)).0.own(), [new]);
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_trimmed_names_are_refused_on_open_and_before_replacement()
+    -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        let (mut here, _) = Shelf::open(Some(file.clone()));
+        let twin = Arc::new(MadeInstrument {
+            name: Name::new("Egg")?,
+            tint: Tint::Brown,
+            ..shaker()?
+        });
+        let text = list_to_json(&[named("Shaker")?, twin])?.replace("\"Egg\"", "\" Shaker \"");
+        std::fs::write(&file, &text)?;
+        let (there, problem) = Shelf::open(Some(file.clone()));
+        assert!(!there.can_keep());
+        assert!(
+            problem
+                .ok_or("no explanation")?
+                .to_string()
+                .contains("Shaker")
+        );
+        assert!(here.keep(named("Tom")?).is_err());
+        assert_eq!(std::fs::read_to_string(file)?, text);
         Ok(())
     }
 

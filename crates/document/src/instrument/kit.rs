@@ -256,12 +256,8 @@ impl Kit {
                 return Err(KitError::Moved(old.name.to_string()));
             }
         }
-        // Compare and keep the values the file will actually contain.
-        // Distinct knob inputs can settle on the same end of a slider.
         let mut next = sounds.clone();
-        for sound in next.iter_mut() {
-            sound.design = sound.design.settled();
-        }
+        next.settle();
         check_slots(instrument, &next)?;
         if let Some((name, flaw)) = next.flaw() {
             return Err(KitError::Flawed(name.clone(), flaw));
