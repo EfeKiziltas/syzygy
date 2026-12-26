@@ -3,7 +3,7 @@
 //! the player changes one sound.
 
 use super::{ALONE, kit_instrument};
-use syzygy_audio::Arrangement;
+use syzygy_audio::{Arrangement, Design};
 use syzygy_document::arrangement::{Snapshot, arrange};
 use syzygy_document::instrument::kit::Kit;
 use syzygy_document::instrument::{MadeSound, TrackInstrument};
@@ -15,6 +15,8 @@ pub(super) struct Audition {
     starter: Model,
     alone: TrackRow,
     sounds: SoundLibrary,
+    /// Two sides of an A/B comparison, even on a change of backing.
+    recent: [Option<Design>; 2],
 }
 
 impl Audition {
@@ -23,6 +25,7 @@ impl Audition {
             starter: Model::default(),
             alone: TrackRow::from_cell(Instrument::Ride, ALONE.parse()?, StepChoice::Sixteenth),
             sounds: SoundLibrary::new(),
+            recent: [None; 2],
         })
     }
 
@@ -63,7 +66,11 @@ impl Audition {
             };
             row.set_instrument(kit_instrument(family, sound.clone().into()));
         }
-        self.sounds.retain_used(&model.rows);
+        let [last, other] = &mut self.recent;
+        if *last != Some(selected.design) {
+            *other = last.replace(selected.design);
+        }
+        self.sounds.retain_used_with(&model.rows, *other);
         let (mix, problems) = arrange(&Snapshot::of(&model), &mut self.sounds, rate);
         if let Some(problem) = problems.into_iter().next() {
             return Err(problem.text);
@@ -113,6 +120,27 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_b_a_reuses_both_sets_but_a_third_sound_releases_the_older_one() -> TestResult {
+        let kit = Kit::shipped();
+        let ride = Instrument::Ride;
+        let [a, b, c] = [0, 3, 1].map(|i| kit.sounds(ride).get(i));
+        let mut stage = Audition::new()?;
+        let mut hear = |sound, groove| -> Result<_, Box<dyn Error>> {
+            let (mix, place) = stage.prepare(kit, ride, sound, groove, 8_000)?;
+            Ok(mix.sound(place).ok_or("missing ride")?.clone())
+        };
+        let bow = hear(a, false)?;
+        let bell = hear(b, false)?;
+        assert!(hear(b, true)?.is_same(&bell));
+        assert!(hear(a, true)?.is_same(&bow));
+        assert!(hear(b, true)?.is_same(&bell));
+        hear(c, true)?;
+        assert!(!hear(a, true)?.is_same(&bow));
+        assert!(!hear(b, true)?.is_same(&bell));
         Ok(())
     }
 

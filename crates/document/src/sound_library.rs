@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use syzygy_audio::{Design, Sound, SoundSet, decode_wav};
 
 use crate::files::{ReadError, display_name, read_limited};
-use crate::instrument::{MadeSound, SoundList, Voice};
+use crate::instrument::Voice;
 use crate::model::TrackRow;
 
 /// The biggest WAV file that is read, in bytes (50 MB).
@@ -333,18 +333,24 @@ impl SoundLibrary {
     /// Every sound of an instrument in the pattern counts as used, so that going
     /// from one to another gives back the very same buffers.
     pub fn retain_used(&mut self, rows: &[TrackRow]) {
-        let instruments = rows.iter().map(|row| row.instrument.sounds());
-        let sounds: Vec<&MadeSound> = instruments.flat_map(SoundList::iter).collect();
+        self.retain_used_with(rows, None);
+    }
+
+    /// Keep a single comparison sound too, so switching back to it needs
+    /// no synthesis. The most recent edit replaces the old comparison.
+    pub fn retain_used_with(&mut self, rows: &[TrackRow], comparison: Option<Design>) {
+        let sounds = || rows.iter().flat_map(|row| row.instrument.sounds().iter());
         let of_tracks = rows.iter().filter_map(|row| row.sound.file.as_deref());
-        let of_sounds = sounds.iter().filter_map(|sound| sound.file.as_deref());
+        let of_sounds = sounds().filter_map(|sound| sound.file.as_deref());
         let files: Vec<&Path> = of_tracks.chain(of_sounds).collect();
         self.files
             .retain(|(cached, _), _| files.contains(&cached.as_path()));
         self.failures
             .retain(|(failed, _), _| files.contains(&failed.as_path()));
         // Those of sounds with a file too: they stand in while it is not there.
-        self.made
-            .retain(|(known, _, _)| sounds.iter().any(|sound| sound.design == *known));
+        self.made.retain(|(known, _, _)| {
+            comparison == Some(*known) || sounds().any(|sound| sound.design == *known)
+        });
     }
 
     /// How many decoded files are cached (one per file and sample rate).
