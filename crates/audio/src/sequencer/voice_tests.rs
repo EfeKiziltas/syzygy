@@ -13,7 +13,7 @@ use super::voice::{Voice, add_fading_voice, gain, start_voice};
 use super::{MAX_FADING, MAX_TRACKS, MAX_VOICES, Sequencer};
 use crate::arrangement::Arrangement;
 use crate::eq::EqSettings;
-use crate::sound::{Contact, Sound, SoundSet};
+use crate::sound::{Sound, SoundSet};
 use crate::strip::StripSettings;
 use crate::transport::Transport;
 
@@ -85,6 +85,38 @@ fn repeated_hits_vary_the_contact_but_keep_their_level_and_tail() -> TestResult 
         assert_all_close(&hits, &replay, 0.0);
         seq.stop();
         seq.play();
+    }
+    Ok(())
+}
+
+#[test]
+fn a_burst_of_previews_leaves_each_scheduled_accent_in_place() -> TestResult {
+    let varied = SoundSet::from_hits(std::array::from_fn(|_| {
+        (
+            sound(vec![0.4; 4]),
+            Some([sound(vec![0.2; 2]), sound(vec![0.3; 2])]),
+        )
+    }));
+    let other = SoundSet::from(sound(vec![0.1; 4]));
+    for (preview, tracks) in [(0, [varied.clone(), other.clone()]), (1, [other, varied])] {
+        for count in [MAX_VOICES - 1, MAX_VOICES] {
+            let rows = vec![track("X", StepDuration::QUARTER)?; 2];
+            let mut seq = Sequencer::new(1_000, Tempo::new(120)?);
+            let _ = seq.set_arrangement(Arrangement::new(pattern(rows), tracks.to_vec())?);
+            seq.play();
+            let mut frame = [0.0];
+            let memory = allocation_counter::measure(|| {
+                for _ in 0..count {
+                    seq.strike(preview, Step::Ghost);
+                }
+                seq.render(&mut frame);
+            });
+            assert_eq!(memory.count_total, 0);
+            // Both accents plus the 62 previews that fit alongside them.
+            assert_all_close(&frame, &[0.4 + 0.1 + 62.0 * 0.4 * gain(Step::Ghost)], 1e-5);
+            render(&mut seq, 499);
+            assert_all_close(&render(&mut seq, 1), &[0.2 + 0.1], 1e-6);
+        }
     }
     Ok(())
 }
@@ -460,7 +492,7 @@ fn a_full_pool_takes_the_oldest_voice_of_the_track_with_most_voices() {
         voice(0, 100),
         voice(2, 700),
     ];
-    let stolen = start_voice(&mut voices, 2, Step::Accent, None, Contact::First);
+    let stolen = start_voice(&mut voices, 2, Step::Accent, None, None);
     // The oldest voice of track 0 goes, not the oldest of all.
     assert_eq!(stolen.map(|v| (v.track, v.position)), Some((0, 500)));
     assert_eq!(voices.map(|v| v.track), [1, 2, 0, 0, 2]);
@@ -481,14 +513,14 @@ fn a_tie_goes_to_the_oldest_voice_among_the_tied_tracks() {
         voice(2, 999),
     ];
     // Tracks 0 and 1 hold two each, track 2 one.
-    let stolen = start_voice(&mut voices, 3, Step::Accent, None, Contact::First);
+    let stolen = start_voice(&mut voices, 3, Step::Accent, None, None);
     assert_eq!(stolen.map(|v| (v.track, v.position)), Some((1, 800)));
 }
 
 #[test]
 fn a_free_voice_is_used_before_any_is_taken() {
     let mut voices = [voice(0, 500), Voice::IDLE, voice(0, 300)];
-    assert!(start_voice(&mut voices, 1, Step::Accent, None, Contact::First).is_none());
+    assert!(start_voice(&mut voices, 1, Step::Accent, None, None).is_none());
     assert_eq!(voices.map(|v| v.active), [true; 3]);
     assert_eq!(voices.map(|v| v.position), [500, 0, 300]);
 }
@@ -496,7 +528,7 @@ fn a_free_voice_is_used_before_any_is_taken() {
 #[test]
 fn a_voice_that_has_not_sounded_yet_has_nothing_to_fade() {
     let mut voices = [voice(0, 0)];
-    assert!(start_voice(&mut voices, 1, Step::Stroke, None, Contact::First).is_none());
+    assert!(start_voice(&mut voices, 1, Step::Stroke, None, None).is_none());
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use syzygy_engine::{Hat, Step};
 
-use super::MAX_TRACKS;
+use super::{Lane, MAX_TRACKS};
 use crate::arrangement::Arrangement;
 use crate::sound::Contact;
 
@@ -15,8 +15,9 @@ pub(super) struct Voice {
     pub(super) track: usize,
     /// How hard the stroke was: which of the track's sounds this is.
     pub(super) step: Step,
-    /// After the first few milliseconds all contacts play the same tail.
-    pub(super) contact: Contact,
+    /// A scheduled stroke waiting to sound or still playing its short
+    /// attack. Previews and ringing tails use the original samples.
+    pub(super) scheduled: Option<Contact>,
     /// Retain the position at the strike, even if a later edit reuses its WAV.
     pub(super) hat: Option<Hat>,
     /// How many samples of the sound have been played; also its age.
@@ -32,7 +33,7 @@ impl Voice {
         active: false,
         track: 0,
         step: Step::Rest,
-        contact: Contact::First,
+        scheduled: None,
         hat: None,
         position: 0,
         gain: 0.0,
@@ -60,8 +61,8 @@ pub(super) fn mix_voice(
         }
     };
     let mut tail = target;
-    if voice.contact != Contact::First {
-        if let Some(attack) = sounds.attack(voice.step, voice.contact) {
+    if let Some(contact) = voice.scheduled {
+        if let Some(attack) = sounds.attack(voice.step, contact) {
             let left = attack.len().saturating_sub(voice.position);
             let (first, rest) = tail.split_at_mut(left.min(tail.len()));
             add(voice, attack, first);
@@ -70,7 +71,7 @@ pub(super) fn mix_voice(
             }
             tail = rest;
         }
-        voice.contact = Contact::First;
+        voice.scheduled = None;
     }
     // Even an empty remainder advances the active flag from the end of
     // the contact to the end of the full sound.
@@ -139,14 +140,18 @@ pub(super) fn start_voice(
     track: usize,
     step: Step,
     hat: Option<Hat>,
-    contact: Contact,
+    lane: Option<&mut Lane>,
 ) -> Option<Voice> {
     let any_free = voices.iter().any(|voice| !voice.active);
     let slot = if any_free {
         voices.iter_mut().find(|voice| !voice.active)
     } else {
+        // An accent and a burst of previews can be equally new. The
+        // previews can give up a slot before their first sample, but
+        // never displace a scheduled stroke due on this very frame.
+        let available = |voice: &Voice| voice.position > 0 || voice.scheduled.is_none();
         let mut held = [0_usize; MAX_TRACKS];
-        for voice in voices.iter() {
+        for voice in voices.iter().filter(|v| available(v)) {
             for count in held.iter_mut().skip(voice.track).take(1) {
                 *count += 1;
             }
@@ -154,13 +159,10 @@ pub(super) fn start_voice(
         let most = held.iter().copied().max().unwrap_or(0);
         voices
             .iter_mut()
+            .filter(|v| available(v))
             .filter(|voice| held.get(voice.track).is_some_and(|&count| count == most))
             .max_by_key(|voice| voice.position)
-    };
-    // A pool that is not empty always has a slot; a pool with none starts
-    // the sound in a stand-in voice that is thrown away.
-    let mut stand_in = Voice::IDLE;
-    let slot = slot.unwrap_or(&mut stand_in);
+    }?;
     // A sound that has not made a sound yet has nothing to fade.
     let stolen = (slot.active && slot.position > 0).then_some(*slot);
     *slot = Voice {
@@ -169,7 +171,7 @@ pub(super) fn start_voice(
         step,
         gain: gain(step),
         hat,
-        contact,
+        scheduled: lane.map(|lane| lane.next_contact(step)),
         ..Voice::IDLE
     };
     stolen

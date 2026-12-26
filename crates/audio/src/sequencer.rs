@@ -20,7 +20,6 @@ use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, mix_voice, start
 
 use crate::arrangement::Arrangement;
 use crate::metronome::Metronome;
-use crate::sound::Contact;
 use crate::strip::{ChannelStrip, StripSettings};
 use crate::transport::Transport;
 
@@ -94,15 +93,12 @@ impl Strike {
         if self.hat.is_some() && self.hat != tightest {
             return None;
         }
-        // Listen uses the first sound. Only a scheduled stroke that can
-        // actually be heard advances the choice of contact.
-        let contact = lane.map_or(Contact::First, |lane| lane.next_contact(self.step));
         start_voice(
             voices,
             self.track,
             self.step,
             self.hat.map(Hat::ringing),
-            contact,
+            lane,
         )
     }
 }
