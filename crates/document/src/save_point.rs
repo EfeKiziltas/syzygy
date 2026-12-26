@@ -123,6 +123,11 @@ impl SavePoint {
     /// playable changes that are not already on disk.
     #[must_use]
     pub fn to_recover<'a>(&self, model: &'a Model) -> Option<Cow<'a, Model>> {
+        // Normalising unfinished text would otherwise copy both identical
+        // drafts on every frame until the user edits one.
+        if matches!(self, Self::Resumed(draft) if draft == model) {
+            return None;
+        }
         let playable = model.playable();
         let needed = match self {
             Self::Resumed(draft) => draft.playable() != playable,
