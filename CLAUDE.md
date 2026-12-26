@@ -145,8 +145,8 @@ and test or lint. Run strict Clippy on production code. Report gaps and partial 
    generators, including symbols in text. Test promised order independently.
    Only when changing `all_variants!`, test omissions and repeats with matching lengths.
    Pair each `compile_fail` with a passing twin. Stable rustdoc ignores error codes.
-   For validation, limit a setting only in the reader. Save and reopen a pattern and
-   session at the limit. Just over it, check the error and that both files kept every byte.
+   To test validation, limit a setting in a copy, only in the reader. Save and reopen a
+   pattern and session at the limit. Just over it, expect the error and both files unchanged.
 2. **Exercise the whole task** through real entry points. As an outside caller, try empty
    input, repeated calls and error recovery in public APIs. Document what callers need.
 3. **Trace callers** of changed APIs, modes and helpers across the workspace.
