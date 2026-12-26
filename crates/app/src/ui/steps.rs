@@ -108,7 +108,7 @@ fn paint_step(
             let dash = rect.shrink2(egui::vec2(0.0, rect.height() * 0.375));
             (dash, look.outline.color)
         };
-        painter.rect_filled(ink, 0.0, colour);
+        painter.rect_filled(ink, ink.width() * 0.25, colour);
         if is_playhead {
             painter.rect_filled(
                 response.rect.with_max_y(rect.top()),
