@@ -8,7 +8,7 @@
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use super::recipe::{Burst, Recipe, Shimmer};
+use super::recipe::{Burst, Mode, Motion, Recipe, Shimmer};
 use super::{Noise, PEAK};
 use crate::sound::{Sound, SoundSet};
 
@@ -46,37 +46,34 @@ fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64, part: &mut [f32
     let mut sound: Sound = std::iter::repeat_n(0.0, part.len()).collect();
     let mix = Arc::make_mut(&mut sound);
     let edge = recipe.edge_hz * hardness;
-    let glide = recipe.glide.amount * hardness;
-
-    let modes = recipe.modes.iter().map(|mode| Tone {
-        hz: mode.hz,
-        level: mode.level * softened(mode.hz, edge),
-        seconds: mode.seconds,
-    });
-    let still = Motion {
-        glide,
-        glide_seconds: recipe.glide.seconds,
-        rise_seconds: 0.0,
-    };
-    if !recipe.modes.is_empty() {
-        add_part(mix, part, 1.0, |part| ring(part, modes, still, rate));
+    for group in recipe.resonances.iter().filter(|group| group.level > 0.0) {
+        let modes = group.modes.iter().map(|mode| Mode {
+            level: mode.level * softened(mode.hz, edge),
+            ..*mode
+        });
+        add_part(mix, part, group.level, |part| {
+            ring(part, modes, group.motion, hardness, rate);
+        });
     }
 
     // A knob at its lowest leaves a shimmer silent, and working out hundreds of
     // tones that nobody hears is most of the work.
     for shimmer in recipe.shimmer.iter().filter(|part| part.level > 0.0) {
-        let motion = Motion {
-            glide: 0.0,
-            rise_seconds: shimmer.rise_seconds,
-            ..still
-        };
+        let motion = Motion::Rise(shimmer.rise_seconds);
         add_part(mix, part, shimmer.level, |part| {
-            ring(part, tones(shimmer, edge), motion, rate);
+            ring(part, tones(shimmer, edge), motion, hardness, rate);
         });
     }
 
     let mut noise = Noise(seed);
-    for burst in recipe.bursts {
+    // Keep the noise position of later bursts if an earlier knob is off.
+    // A silent part after the last audible burst needs no work at all.
+    let bursts = recipe
+        .bursts
+        .iter()
+        .rposition(|b| b.level > 0.0)
+        .map_or(0, |last| last + 1);
+    for burst in recipe.bursts.iter().take(bursts) {
         let level = burst.level * hardness.powf(burst.bite);
         add_part(mix, part, level, |part| {
             rattle(part, burst, hardness, &mut noise, rate);
@@ -130,27 +127,9 @@ fn finish(mix: &mut [f32], drive: f64, rate: f64) {
     }
 }
 
-/// One tone: a sine that dies away.
-#[derive(Clone, Copy)]
-struct Tone {
-    hz: f64,
-    level: f64,
-    seconds: f64,
-}
-
-/// What a group of tones does over time besides dying away.
-#[derive(Clone, Copy)]
-struct Motion {
-    /// How far above its pitch it starts, and how fast it comes down.
-    glide: f64,
-    glide_seconds: f64,
-    /// How long it takes to build up.
-    rise_seconds: f64,
-}
-
 /// The tones of a cymbal: evenly spread, each moved a little at random, with
 /// random levels.
-fn tones(shimmer: &Shimmer, edge: f64) -> impl Iterator<Item = Tone> {
+fn tones(shimmer: &Shimmer, edge: f64) -> impl Iterator<Item = Mode> {
     let mut noise = Noise(CYMBAL_SEED);
     let mut random = move || f64::midpoint(noise.next(), 1.0);
     let Shimmer {
@@ -166,7 +145,7 @@ fn tones(shimmer: &Shimmer, edge: f64) -> impl Iterator<Item = Tone> {
         let place = (f64::from(index) + random()) / f64::from(count);
         let hz = low_hz + (high_hz - low_hz) * place;
         let height = (hz / low_hz).ln() / octaves;
-        Tone {
+        Mode {
             hz,
             level: (0.2 + random()) * softened(hz, edge),
             seconds: low_seconds * (high_seconds / low_seconds).powf(height),
@@ -192,7 +171,7 @@ struct Ringing {
 
 impl Ringing {
     /// Sets how fast the points turn, with every pitch multiplied by `pitch`.
-    fn tune(&mut self, tones: &[Tone], pitch: f64, rate: f64) {
+    fn tune(&mut self, tones: &[Mode], pitch: f64, rate: f64) {
         let turns = self.cos.iter_mut().zip(&mut self.sin);
         for ((turn_cos, turn_sin), tone) in turns.zip(tones) {
             let shrink = decay(tone.seconds, rate);
@@ -221,19 +200,30 @@ impl Ringing {
 }
 
 /// Adds tones to `out`. Those too high for the sample rate are left out.
-fn ring(out: &mut [f32], tones: impl Iterator<Item = Tone>, motion: Motion, rate: f64) {
-    let highest = rate * 0.45 / (1.0 + motion.glide);
-    let tones: Vec<Tone> = tones.filter(|tone| tone.hz < highest).collect();
+fn ring(
+    out: &mut [f32],
+    tones: impl Iterator<Item = Mode>,
+    motion: Motion,
+    hardness: f64,
+    rate: f64,
+) {
+    let (glide, settle, rise_seconds) = match motion {
+        Motion::Glide { amount, seconds } => {
+            (amount * hardness, decay(seconds, rate / count(BLOCK)), 0.0)
+        }
+        Motion::Rise(seconds) => (0.0, 0.0, seconds),
+    };
+    let rise = single((-1.0 / (rise_seconds.max(1e-9) * rate)).exp());
+    let highest = rate * 0.45 / (1.0 + glide);
+    let tones: Vec<Mode> = tones.filter(|tone| tone.hz < highest).collect();
     for tones in tones.chunks(LANES) {
         let mut ringing = Ringing::default();
         for (across, tone) in ringing.across.iter_mut().zip(tones) {
             *across = single(tone.level);
         }
         ringing.tune(tones, 1.0, rate);
-        let mut above = motion.glide;
-        let settle = decay(motion.glide_seconds, rate / count(BLOCK));
-        let mut missing: f32 = if motion.rise_seconds > 0.0 { 1.0 } else { 0.0 };
-        let rise = single((-1.0 / (motion.rise_seconds.max(1e-9) * rate)).exp());
+        let mut above = glide;
+        let mut missing = f32::from(rise_seconds > 0.0);
         for block in out.chunks_mut(BLOCK) {
             if above > 1e-4 {
                 ringing.tune(tones, 1.0 + above, rate);
@@ -308,21 +298,17 @@ mod tests {
     use super::*;
 
     const RATE: f64 = 48_000.0;
-    const STILL: Motion = Motion {
-        glide: 0.0,
-        glide_seconds: 0.01,
-        rise_seconds: 0.0,
-    };
+    const STILL: Motion = Motion::Rise(0.0);
 
     /// A tenth of a second of one tone of 480 Hz, which is 100 samples a turn.
     fn tone(seconds: f64, motion: Motion) -> Vec<f32> {
         let mut out = vec![0.0; 4_800];
-        let tone = Tone {
+        let tone = Mode {
             hz: 480.0,
             level: 1.0,
             seconds,
         };
-        ring(&mut out, std::iter::once(tone), motion, RATE);
+        ring(&mut out, std::iter::once(tone), motion, 1.0, RATE);
         out
     }
 
@@ -374,8 +360,7 @@ mod tests {
         let plain = Recipe {
             seconds: 0.1,
             level: 1.0,
-            modes: &modes,
-            glide: super::super::recipe::STILL,
+            resonances: &[super::super::recipe::resonance(&modes, 1.0, 0.0)],
             shimmer: &[],
             bursts: &[],
             edge_hz: 5_000.0,
@@ -410,10 +395,9 @@ mod tests {
 
     #[test]
     fn a_glide_starts_high_and_comes_to_rest() {
-        let glide = Motion {
-            glide: 1.0,
-            glide_seconds: 0.07,
-            ..STILL
+        let glide = Motion::Glide {
+            amount: 1.0,
+            seconds: 0.07,
         };
         let sound = tone(10.0, glide);
         let (first, rest) = sound.split_at(480);
@@ -425,9 +409,9 @@ mod tests {
 
     #[test]
     fn a_tone_that_has_died_away_is_given_up() {
-        let glide = Motion {
-            glide: 1.0,
-            ..STILL
+        let glide = Motion::Glide {
+            amount: 1.0,
+            seconds: 0.01,
         };
         // 60 dB down after a hundredth of a second, and inaudible soon after that.
         let sound = tone(0.01, glide);
@@ -438,10 +422,7 @@ mod tests {
 
     #[test]
     fn a_rise_holds_the_start_back() {
-        let slow = Motion {
-            rise_seconds: 0.02,
-            ..STILL
-        };
+        let slow = Motion::Rise(0.02);
         let (at_once, slowly) = (tone(10.0, STILL), tone(10.0, slow));
         let start = |sound: &[f32]| loudest(sound.get(..100).unwrap_or_default());
         assert!(start(&slowly) < start(&at_once) / 5.0);
@@ -450,14 +431,12 @@ mod tests {
 
     #[test]
     fn a_short_rise_reaches_full_level_without_changing_the_decay() {
-        let rise = Motion {
-            rise_seconds: 0.001,
-            ..STILL
-        };
+        let seconds = 0.001;
+        let rise = Motion::Rise(seconds);
         let plain = tone(1.0, STILL);
         let heard = tone(1.0, rise);
         let mut missing = 1.0_f32;
-        let factor = single((-1.0 / (rise.rise_seconds * RATE)).exp());
+        let factor = single((-1.0 / (seconds * RATE)).exp());
         for (sample, full) in heard.iter().zip(plain) {
             assert_eq!(sample.to_bits(), (full * (1.0 - missing)).to_bits());
             missing *= factor;
@@ -467,12 +446,12 @@ mod tests {
     #[test]
     fn a_tone_too_high_for_the_sample_rate_is_left_out() {
         let mut out = vec![0.0; 100];
-        let tone = Tone {
+        let tone = Mode {
             hz: 23_000.0,
             level: 1.0,
             seconds: 1.0,
         };
-        ring(&mut out, std::iter::once(tone), STILL, RATE);
+        ring(&mut out, std::iter::once(tone), STILL, 1.0, RATE);
         assert!(out.iter().all(|sample| sample.to_bits() == 0));
     }
 

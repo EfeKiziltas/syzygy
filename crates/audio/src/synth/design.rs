@@ -155,6 +155,17 @@ impl Design {
         self.factory_mut().knobs()
     }
 
+    /// Whether this sound needs the Body knob to be reproduced.
+    #[must_use]
+    pub fn uses_body(&self) -> bool {
+        let body = match self {
+            Self::Drum(drum) => drum.body,
+            Self::Bell(bell) => bell.body,
+            Self::Cymbal(cymbal) => cymbal.body,
+        };
+        body > 0.0
+    }
+
     /// This design with each knob that differs between `before` and `now` standing
     /// where it does in `now`, or `now` itself if these are not of one kind.
     #[must_use]
@@ -302,6 +313,41 @@ mod tests {
     }
 
     #[test]
+    fn body_adds_resonance_to_each_kind_without_changing_length_or_peak()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for start in Start::ALL {
+            let mut plain = start.design();
+            let name = start.name();
+            let set_body = |design: &mut Design, value| -> Result<(), &'static str> {
+                let knob = design
+                    .knobs()
+                    .into_iter()
+                    .find(|k| k.id == "body")
+                    .ok_or("no Body knob")?;
+                *knob.value = value;
+                Ok(())
+            };
+            set_body(&mut plain, 0.0)?;
+            let mut full = plain;
+            set_body(&mut full, 1.0)?;
+            let (before, after) = (plain.sounds(48_000), full.sounds(48_000));
+            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+                let (dry, resonant) = (before.of(step), after.of(step));
+                assert_eq!(dry.len(), resonant.len(), "{name}");
+                let peak = |s: &[f32]| s.iter().fold(0.0_f32, |p, v| p.max(v.abs()));
+                assert!((peak(dry) - peak(resonant)).abs() < 1e-5, "{name}");
+                let change: f32 = dry
+                    .iter()
+                    .zip(resonant.iter())
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum();
+                assert!(change > 0.01 * energy(dry), "{name} {step:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn what_is_not_a_design_is_refused_with_a_reason() {
         let refused = |kind, knob| {
             let result = Design::from_knobs(kind, [knob]);
@@ -342,13 +388,16 @@ mod tests {
         let released = [
             (
                 "drum",
-                "pitch_hz seconds drop overtones click wires brightness punch level",
+                "pitch_hz seconds drop overtones click wires brightness punch body level",
             ),
             (
                 "bell",
-                "pitch_hz seconds clank overtones stick brightness level",
+                "pitch_hz seconds clank overtones stick brightness body level",
             ),
-            ("cymbal", "seconds brightness stick ping wash ring level"),
+            (
+                "cymbal",
+                "seconds brightness stick ping wash ring body level",
+            ),
         ];
         for (kind, ids) in released {
             let values = ids.split(' ').map(|id| (id, 1.0));

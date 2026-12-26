@@ -465,6 +465,7 @@ mod tests {
     overtones: 0.0,
     stick: 0.0,
     brightness: 0.0,
+    body: 0.0,
     level: 0.75,
 })
 ";

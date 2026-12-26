@@ -21,13 +21,8 @@ use crate::sound_path::{self, SoundPathError};
 
 /// The name of the user's own list in the app's own folder.
 pub const FILE_NAME: &str = "instruments.json";
-/// The only version of the list that this app reads and writes.
-///
-/// It has to go up with the first release that has a knob, a kind of instrument
-/// or a colour that the release before did not have. That one then says that the
-/// list is from a later version; otherwise it would call the list broken. Older
-/// lists must still be read.
-const LIST_VERSION: u32 = 1;
+/// Version 2 adds the Body knob. A list without it stays at version 1.
+const LIST_VERSION: u32 = 2;
 /// The biggest list that is read, in bytes. A sound takes about 300.
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
 /// The instruments that come with the app.
@@ -104,7 +99,7 @@ fn list_from_json(text: &[u8]) -> Result<Vec<Arc<MadeInstrument>>, ShelfError> {
         version: u32,
     }
     let probe: Probe = serde_json::from_slice(text)?;
-    if probe.version != LIST_VERSION {
+    if !(1..=LIST_VERSION).contains(&probe.version) {
         return Err(ShelfError::UnknownVersion(probe.version));
     }
     let list: ListDto = serde_json::from_slice(text)?;
@@ -125,7 +120,11 @@ fn list_to_json(instruments: &[Arc<MadeInstrument>]) -> Result<String, ShelfErro
         Ok::<_, SoundPathError>(MadeInstrumentDto(Arc::new(made)))
     };
     let list = ListDto {
-        version: LIST_VERSION,
+        version: if instruments.iter().any(|made| made.uses_body()) {
+            LIST_VERSION
+        } else {
+            1
+        },
         instruments: instruments.iter().map(written).collect::<Result<_, _>>()?,
     };
     let mut text = serde_json::to_string_pretty(&list)?;
@@ -366,6 +365,26 @@ mod tests {
     }
 
     #[test]
+    fn the_list_needs_version_two_only_while_it_holds_body() -> Result<(), Box<dyn Error>> {
+        let plain = named("Dry")?;
+        let mut resonant = named("Full")?;
+        Arc::make_mut(&mut resonant).sounds.get_mut(0).design = Design::Cymbal(Cymbal {
+            body: 0.6,
+            ..Cymbal::RIDE
+        });
+        for (instruments, expected) in [(vec![Arc::clone(&plain), resonant], 2), (vec![plain], 1)] {
+            let text = list_to_json(&instruments)?;
+            let json: serde_json::Value = serde_json::from_str(&text)?;
+            assert_eq!(
+                json.get("version").and_then(serde_json::Value::as_u64),
+                Some(expected)
+            );
+            assert_eq!(list_from_json(text.as_bytes())?, instruments);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn what_is_kept_is_there_the_next_time() -> Result<(), Box<dyn Error>> {
         let folder = tempfile::tempdir()?;
         let file = folder.path().join("not there yet").join("instruments.json");
@@ -506,7 +525,8 @@ mod tests {
         let file = folder.path().join("instruments.json");
         for (text, expected) in [
             ("{ oops", "not a list of instruments"),
-            (r#"{ "version": 2, "sets": [] }"#, "is of version 2"),
+            (r#"{ "version": 0, "sets": [] }"#, "is of version 0"),
+            (r#"{ "version": 3, "sets": [] }"#, "is of version 3"),
         ] {
             std::fs::write(&file, text)?;
             let (mut shelf, problem) = Shelf::open(Some(file.clone()));

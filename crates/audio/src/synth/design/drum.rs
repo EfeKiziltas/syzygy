@@ -1,6 +1,6 @@
 use super::{Factory, Knob};
 use crate::sound::SoundSet;
-use crate::synth::recipe::{Glide, Recipe, burst, mode};
+use crate::synth::recipe::{Motion, Recipe, Resonance, burst, mode, resonance};
 use crate::synth::strike::strike;
 
 /// How much higher than its lowest tone the other tones of a drum head are,
@@ -14,6 +14,19 @@ const HEAD: [(f64, f64); 6] = [
     (2.65, 0.4),
     (2.92, 0.3),
     (3.6, 0.25),
+];
+
+/// Resonant head and shell, relative to the head that is struck. Their
+/// pitches stay put while the struck head relaxes.
+const SHELL: [(f64, f64, f64); 8] = [
+    (1.72, 0.86, 0.75),
+    (1.81, 0.55, 0.72),
+    (2.80, 0.47, 0.50),
+    (3.89, 0.63, 0.68),
+    (4.31, 0.49, 0.57),
+    (5.61, 0.46, 0.22),
+    (8.50, 0.51, 0.28),
+    (12.3, 0.44, 0.21),
 ];
 
 /// A drum, described by what one hears.
@@ -37,6 +50,8 @@ pub struct Drum {
     pub brightness: f64,
     /// How full it is: more makes it denser at the same peak.
     pub punch: f64,
+    /// How much the shell and resonant head answer the blow.
+    pub body: f64,
     /// How loud it is next to the rest of the kit.
     pub level: f64,
 }
@@ -52,6 +67,7 @@ impl Drum {
         wires: 0.0,
         brightness: 0.25,
         punch: 0.5,
+        body: 0.0,
         level: 1.0,
     };
     /// A snare drum, to start from.
@@ -64,6 +80,7 @@ impl Drum {
         wires: 0.7,
         brightness: 0.55,
         punch: 0.6,
+        body: 0.0,
         level: 1.0,
     };
     /// A tom, to start from.
@@ -76,6 +93,7 @@ impl Drum {
         wires: 0.0,
         brightness: 0.35,
         punch: 0.3,
+        body: 0.0,
         level: 1.0,
     };
 }
@@ -120,6 +138,7 @@ impl Factory for Drum {
                 &mut self.brightness,
             ),
             Knob::share("punch", "Punch", "How full it is", &mut self.punch),
+            Knob::body("Bring out the shell and resonant head", &mut self.body),
             Knob::level(&mut self.level),
         ]
     }
@@ -139,21 +158,35 @@ impl Factory for Drum {
             // The higher a tone, the sooner it is gone.
             mode(hz * ratio, level, seconds * ratio.powf(-1.3))
         });
-        // The wires rattle on a little after the head.
+        let body = self.body;
+        let shell = SHELL.map(|(ratio, weight, length)| mode(hz * ratio, weight, seconds * length));
+        let head = Resonance {
+            modes: &modes,
+            level: 1.0,
+            motion: Motion::Glide {
+                amount: self.drop * 1.5,
+                seconds: seconds * 0.25,
+            },
+        };
+        // The shell colours the contact more than the wires, which keep
+        // rattling a little after the head.
+        let beater = up * (-2.8 * body).exp2();
+        let wire = up * (-body).exp2();
         let rattle = seconds * 1.2;
         strike(
             &Recipe {
                 seconds: rattle,
                 level: self.level,
-                modes: &modes,
-                glide: Glide {
-                    amount: self.drop * 1.5,
-                    seconds: seconds * 0.25,
-                },
+                resonances: &[head, resonance(&shell, body * overtones, 0.0017)],
                 shimmer: &[],
                 bursts: &[
-                    burst(self.click, (800.0 * up, 3_200.0 * up), 0.02, 1.0),
-                    burst(self.wires, (600.0 * up, 3_000.0 * up), rattle, 0.7),
+                    burst(
+                        self.click,
+                        (800.0 * beater, 3_200.0 * beater),
+                        0.02 + 0.04 * body,
+                        1.0,
+                    ),
+                    burst(self.wires, (600.0 * wire, 3_000.0 * wire), rattle, 0.7),
                 ],
                 edge_hz: 500.0 * (5.0 * bright).exp2(),
                 drive: 1.0 + 2.0 * self.punch,
@@ -203,6 +236,7 @@ mod tests {
                 wires: end,
                 brightness: end,
                 punch: end,
+                body: end,
                 level: end,
             }));
         }

@@ -10,11 +10,8 @@ pub(super) struct Recipe<'a> {
     pub seconds: f64,
     /// How loud it is next to the rest of the kit, at the loudest sample.
     pub level: f64,
-    /// The tones that can be told apart, such as those of a drum head. Together
-    /// they peak at 1, which the levels of the other parts are next to.
-    pub modes: &'a [Mode],
-    /// A drum head that is stretched by a blow sounds higher for a moment.
-    pub glide: Glide,
+    /// Parts that ring independently, such as the head and shell of a drum.
+    pub resonances: &'a [Resonance<'a>],
     /// The dense ringing of a cymbal, if it is one.
     pub shimmer: &'a [Shimmer],
     /// The noises: the stick or beater landing, and snare wires.
@@ -35,13 +32,21 @@ pub(super) struct Mode {
     pub seconds: f64,
 }
 
-/// How far above its resting pitch a drum starts, and how fast it gets there.
+/// Tones that move together and have a shared peak level.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Glide {
-    /// 0.5 starts half as high again. A softer hit starts lower.
-    pub amount: f64,
-    /// How long it takes to fall, by the same measure as a decay.
-    pub seconds: f64,
+pub(super) struct Resonance<'a> {
+    pub modes: &'a [Mode],
+    pub level: f64,
+    pub motion: Motion,
+}
+
+/// What a group of tones does besides dying away.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Motion {
+    /// A stretched head starts high and relaxes after the hit.
+    Glide { amount: f64, seconds: f64 },
+    /// A fixed pitch builds up over this many seconds. Zero starts at once.
+    Rise(f64),
 }
 
 /// Many tones spread at random over a range, too close to hear one by one.
@@ -84,11 +89,14 @@ pub(super) const fn burst(level: f64, band: (f64, f64), seconds: f64, bite: f64)
     }
 }
 
-/// For everything whose pitch does not move.
-pub(super) const STILL: Glide = Glide {
-    amount: 0.0,
-    seconds: 0.01,
-};
+/// The body of an instrument picks up the vibration at its own fixed pitches.
+pub(super) const fn resonance(modes: &[Mode], level: f64, rise_seconds: f64) -> Resonance<'_> {
+    Resonance {
+        modes,
+        level,
+        motion: Motion::Rise(rise_seconds),
+    }
+}
 
 #[cfg(test)]
 mod tests {

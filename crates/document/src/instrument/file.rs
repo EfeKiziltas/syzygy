@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use syzygy_audio::Design;
+use syzygy_audio::{Design, Knob};
 use syzygy_engine::{Instrument, PercussionKey};
 
 use super::{MadeInstrument, MadeSound, Name, SoundList, Tint, TrackInstrument};
@@ -78,12 +78,24 @@ struct SoundDto {
     file: Option<PathBuf>,
 }
 
+impl MadeInstrument {
+    /// Patterns and lists must both flag a sound that an older reader cannot open.
+    pub(crate) fn uses_body(&self) -> bool {
+        self.sounds.iter().any(|sound| sound.design.uses_body())
+    }
+}
+
 impl From<&MadeSound> for SoundDto {
     fn from(sound: &MadeSound) -> Self {
         // A knob outside its range sounds like the nearest end, so that is what is written.
         let mut design = sound.design.settled();
-        let knobs = design.knobs();
-        let knobs = knobs.iter().map(|knob| (knob.id.to_owned(), *knob.value));
+        // Older readers reject an unknown knob even at its minimum.
+        let uses_body = design.uses_body();
+        let knobs = design
+            .knobs()
+            .into_iter()
+            .filter(|knob| knob.id != Knob::BODY || uses_body)
+            .map(|knob| (knob.id.to_owned(), *knob.value));
         Self {
             name: sound.name.to_string(),
             knobs: knobs.collect(),

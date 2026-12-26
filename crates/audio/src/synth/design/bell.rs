@@ -1,6 +1,6 @@
 use super::{Factory, Knob};
 use crate::sound::SoundSet;
-use crate::synth::recipe::{Recipe, STILL, burst, mode};
+use crate::synth::recipe::{Recipe, burst, mode, resonance};
 use crate::synth::strike::strike;
 
 /// How much higher than the lowest tone the others are: for the round cup of
@@ -13,6 +13,19 @@ const TONES: [(f64, f64, f64); 7] = [
     (4.8, 4.47, 0.45),
     (6.32, 5.85, 0.35),
     (8.37, 7.44, 0.25),
+];
+
+/// Sympathetic vibration of the cymbal around the cup or the two sides
+/// of a cowbell. Each entry gives pitch ratio, weight and decay for both.
+const BODY: [([f64; 3], [f64; 3]); 8] = [
+    ([1.02, 0.37, 0.45], [1.03, 0.47, 0.49]),
+    ([2.78, 0.44, 0.76], [1.55, 0.76, 0.62]),
+    ([3.57, 0.82, 0.59], [2.18, 0.52, 0.52]),
+    ([4.81, 0.78, 0.46], [3.73, 0.41, 0.43]),
+    ([4.87, 0.74, 0.50], [4.96, 0.81, 0.38]),
+    ([6.88, 0.41, 0.26], [5.40, 0.73, 0.37]),
+    ([7.13, 0.46, 0.34], [6.27, 0.64, 0.34]),
+    ([9.40, 0.61, 0.17], [7.20, 0.43, 0.28]),
 ];
 
 /// A bell, described by what one hears.
@@ -32,6 +45,8 @@ pub struct Bell {
     pub stick: f64,
     /// How high it sounds.
     pub brightness: f64,
+    /// How much the rest of the cymbal or the sides of the cowbell ring along.
+    pub body: f64,
     /// How loud it is next to the rest of the kit.
     pub level: f64,
 }
@@ -45,6 +60,7 @@ impl Bell {
         overtones: 0.8,
         stick: 0.35,
         brightness: 0.5,
+        body: 0.0,
         level: 0.7,
     };
     /// The bell of a ride cymbal, to start from.
@@ -55,6 +71,7 @@ impl Bell {
         overtones: 1.0,
         stick: 0.3,
         brightness: 0.45,
+        body: 0.0,
         level: 0.75,
     };
 }
@@ -87,6 +104,10 @@ impl Factory for Bell {
                 "How high it sounds",
                 &mut self.brightness,
             ),
+            Knob::body(
+                "Bring out the surrounding cymbal or the sides of the cowbell",
+                &mut self.body,
+            ),
             Knob::level(&mut self.level),
         ]
     }
@@ -96,8 +117,9 @@ impl Factory for Bell {
         let seconds = self.seconds;
         let clank = self.clank;
         let bright = self.brightness;
+        let blend = |cup: f64, cowbell: f64| cup + (cowbell - cup) * clank;
         let modes = TONES.map(|(cup, cowbell, level)| {
-            let ratio = cup + (cowbell - cup) * clank;
+            let ratio = blend(cup, cowbell);
             let level = if ratio > 1.0 {
                 level * self.overtones
             } else {
@@ -105,15 +127,41 @@ impl Factory for Bell {
             };
             mode(hz * ratio, level, seconds * ratio.powf(-0.8))
         });
-        let up = (2.0 * (bright - 0.5)).exp2();
+        let side = BODY.map(
+            |([cup_hz, cup_level, cup_length], [side_hz, side_level, side_length])| {
+                mode(
+                    hz * blend(cup_hz, side_hz),
+                    blend(cup_level, side_level),
+                    seconds * blend(cup_length, side_length),
+                )
+            },
+        );
+        let body = self.body;
+        let ringing = body * self.overtones;
+        let up = (2.0 * (bright - 0.5) - body).exp2();
         strike(
             &Recipe {
                 seconds,
                 level: self.level,
-                modes: &modes,
-                glide: STILL,
+                resonances: &[
+                    resonance(&modes, 1.0, 0.0),
+                    resonance(&side, ringing * blend(3.2, 1.1), 0.0007),
+                ],
                 shimmer: &[],
-                bursts: &[burst(self.stick, (2_000.0 * up, 9_000.0 * up), 0.01, 0.9)],
+                bursts: &[
+                    burst(
+                        self.stick,
+                        (2_000.0 * up, 9_000.0 * up),
+                        0.01 + 0.045 * body,
+                        0.9,
+                    ),
+                    burst(
+                        0.45 * ringing * (1.0 - clank),
+                        (1_800.0, 6_800.0),
+                        seconds * 0.78,
+                        0.73,
+                    ),
+                ],
                 edge_hz: 1_500.0 * (3.0 * bright).exp2(),
                 drive: 1.0,
             },
@@ -177,6 +225,7 @@ mod tests {
                 overtones: end,
                 stick: end,
                 brightness: end,
+                body: end,
                 level: end,
             }));
         }

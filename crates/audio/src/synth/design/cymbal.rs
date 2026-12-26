@@ -1,12 +1,25 @@
 use super::{Factory, Knob};
 use crate::sound::SoundSet;
-use crate::synth::recipe::{Recipe, STILL, Shimmer, burst};
+use crate::synth::recipe::{Recipe, Shimmer, burst, mode, resonance};
 use crate::synth::strike::strike;
+
+/// Bow resonances in Hz, relative strength and share of the decay time.
+/// Close pairs beat against each other. The lower tones outlast the ping.
+const BOW: [(f64, f64, f64); 8] = [
+    (345.0, 0.35, 0.06),
+    (716.0, 0.21, 0.17),
+    (1_647.0, 0.14, 0.94),
+    (2_169.0, 0.12, 0.87),
+    (2_750.0, 0.36, 0.55),
+    (2_798.0, 0.24, 0.52),
+    (4_590.0, 0.34, 0.30),
+    (4_865.0, 0.28, 0.30),
+];
 
 /// A cymbal, described by what one hears.
 ///
-/// `stick`, `ping`, `wash` and `ring` are mixed together, so only how they
-/// compare with each other matters. How far each knob goes is in
+/// `stick`, `ping`, `wash`, `ring` and the bow are mixed together.
+/// How far each knob goes is in
 /// [`Design::knobs`](super::Design::knobs).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cymbal {
@@ -23,6 +36,8 @@ pub struct Cymbal {
     /// Tones that keep ringing. A little gives it a pitch; much of it sounds
     /// metallic.
     pub ring: f64,
+    /// The strength of the bow and the warmth it gives the stick and wash.
+    pub body: f64,
     /// How loud it is next to the rest of the kit.
     pub level: f64,
 }
@@ -36,6 +51,7 @@ impl Cymbal {
         ping: 0.4,
         wash: 0.4,
         ring: 0.0,
+        body: 0.0,
         level: 0.95,
     };
     /// A closed hi-hat, to start from.
@@ -46,6 +62,7 @@ impl Cymbal {
         ping: 0.0,
         wash: 0.8,
         ring: 0.0,
+        body: 0.0,
         level: 0.85,
     };
 }
@@ -78,6 +95,10 @@ impl Factory for Cymbal {
                 "Tones that keep ringing: much of it sounds metallic",
                 &mut self.ring,
             ),
+            Knob::body(
+                "Bring out the bow of the cymbal and warm the wash",
+                &mut self.body,
+            ),
             Knob::level(&mut self.level),
         ]
     }
@@ -87,8 +108,26 @@ impl Factory for Cymbal {
         let seconds = self.seconds;
         // From three quarters of an octave down to as much up.
         let up = (1.5 * (self.brightness - 0.5)).exp2();
-        let band = |low: f64, high: f64| (low * up, (high * up).min(14_000.0));
+        let body = self.body;
+        let bow = BOW.map(|(hz, level, length)| mode(hz * up, level, seconds * length));
+        // As the bow comes forward the stick has more wood and the wash
+        // darkens. Shift the noise bands down by octaves.
+        let band = |low: f64, high: f64, octaves: f64| {
+            let shift = up * (-octaves * body).exp2();
+            (low * shift, (high * shift).min(14_000.0))
+        };
 
+        // Between the distinct pitches of the bow, a softer ring builds up
+        // a few milliseconds later. Its high end dies away first.
+        let spread = Shimmer {
+            level: body * 0.28,
+            count: 24,
+            low_hz: 1_890.0 * up,
+            high_hz: 6_780.0 * up,
+            low_seconds: seconds * 0.86,
+            high_seconds: seconds * 0.39,
+            rise_seconds: 0.006,
+        };
         let ping_tones = Shimmer {
             level: ping,
             count: 300,
@@ -109,17 +148,30 @@ impl Factory for Cymbal {
         };
         strike(
             &Recipe {
-                // The wash is 60 dB down after `seconds`, which is long gone.
                 seconds,
                 level: self.level,
-                modes: &[],
-                glide: STILL,
-                shimmer: &[ping_tones, ring_tones],
+                resonances: &[resonance(&bow, 0.25 * body, 0.001)],
+                shimmer: &[ping_tones, ring_tones, spread],
                 bursts: &[
-                    burst(stick, band(4_000.0, 13_000.0), 0.05, 0.8),
-                    burst(stick * 0.4, band(3_500.0, 11_000.0), 0.3, -0.3),
-                    burst(wash, band(5_000.0, 14_000.0), seconds * 0.7, 0.3),
-                    burst(wash * 0.3, band(2_000.0, 6_000.0), seconds * 0.5, -0.6),
+                    burst(
+                        stick,
+                        band(4_000.0, 13_000.0, 2.4),
+                        0.05 - 0.023 * body,
+                        0.8 - 0.3 * body,
+                    ),
+                    burst(
+                        stick * 0.4,
+                        band(3_500.0, 11_000.0, 0.73),
+                        0.3 - 0.16 * body,
+                        -0.3 + 0.82 * body,
+                    ),
+                    burst(wash, band(5_000.0, 14_000.0, 2.0), seconds * 0.7, 0.3),
+                    burst(
+                        wash * (0.3 + 0.45 * body),
+                        band(2_000.0, 6_000.0, 1.4),
+                        seconds * (0.5 + 0.5 * body),
+                        -0.6 * (1.0 - body),
+                    ),
                 ],
                 edge_hz: 14_000.0 * up,
                 drive: 1.2,
@@ -179,6 +231,7 @@ mod tests {
                 ping: 0.0,
                 wash: 0.0,
                 ring: 0.0,
+                body: 0.0,
                 level: 0.8,
             };
             change(&mut cymbal);
@@ -207,6 +260,7 @@ mod tests {
                 ping: end,
                 wash: end,
                 ring: end,
+                body: end,
                 level: end,
             }));
         }

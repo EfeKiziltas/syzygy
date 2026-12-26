@@ -43,8 +43,8 @@
 //! A track has the same two optional fields for its own channel strip. Files
 //! without them load with a flat equalizer and full volume.
 //!
-//! The `"version"` is 1, or 2 for a pattern with an instrument that Syzygy 0.5.5
-//! and older do not know. Both have the same fields.
+//! The `"version"` is 1 for the original kit, 2 for newer instruments and
+//! 3 for a made instrument with the Body knob turned up.
 //!
 //! A track may also have `"muted": true` and `"solo": true`. They are only
 //! written when true, and a file without them loads with both off.
@@ -69,16 +69,11 @@ use crate::model::{
 use crate::sound_path::{self, SoundPathError};
 use crate::volume::Volume;
 
-/// The newest file format version, which this app reads and writes.
-///
-/// Version 2 has the same fields as version 1. It is written for a pattern with
-/// something that Syzygy 0.5.5 and older do not know (see [`version_for`]).
-///
-/// A new instrument of the kit or a new built-in sound is version 2 too: a reader
-/// of version 2 says which one it does not know. The first release that adds
-/// anything else to a file, such as a new knob, a kind of instrument or a colour,
-/// needs a version 3 for the patterns that have it.
-const FORMAT_VERSION: u32 = 2;
+/// Version 3 adds the Body knob to made sounds.
+const FORMAT_VERSION: u32 = 3;
+/// Version 2 covers made instruments and any newer instrument or sound of
+/// the kit. Its readers can say which instrument or sound they don't know.
+const INSTRUMENT_VERSION: u32 = 2;
 /// The version that every release can read.
 const FIRST_VERSION: u32 = 1;
 
@@ -475,10 +470,17 @@ fn version_for(model: &Model) -> u32 {
         };
         strokes && step && sound && instruments.iter().any(|one| *instrument == *one)
     };
-    if rows.iter().all(known) {
+    // Built-in sounds are saved by index. Only made instruments carry knobs.
+    if rows
+        .iter()
+        .filter_map(|row| row.instrument.made())
+        .any(|made| made.uses_body())
+    {
+        FORMAT_VERSION
+    } else if rows.iter().all(known) {
         FIRST_VERSION
     } else {
-        FORMAT_VERSION
+        INSTRUMENT_VERSION
     }
 }
 
@@ -566,7 +568,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
 /// # Errors
 ///
 /// Returns [`StorageError::Json`] for text that is not a pattern file,
-/// [`StorageError::UnsupportedVersion`] for a version other than 1 and 2, and
+/// [`StorageError::UnsupportedVersion`] for an unknown version, and
 /// [`StorageError::Invalid`] (naming the track, counted from 1) for a tempo,
 /// equalizer band outside -12 to 12 dB, volume outside 0 to 100, track count, cell, tuplet or built-in sound number that is out of range.
 fn from_json(text: &str, dir: &Path) -> Result<Model, StorageError> {
@@ -1046,7 +1048,7 @@ mod tests {
 
     #[test]
     fn an_unknown_version_is_refused() {
-        for version in [0, 3] {
+        for version in [0, 4] {
             let text = format!(r#"{{ "version": {version}, "something": "new" }}"#);
             assert!(matches!(
                 from_json(&text, Path::new("")),
@@ -1088,15 +1090,9 @@ mod tests {
                 assert_eq!(version(&model)?, 1, "{instrument} {sound}");
             }
         }
-        let made = MadeInstrument {
-            name: Name::new("Tom")?,
-            tint: Tint::Sand,
-            key: Instrument::Kick.key(),
-            sounds: Kit::shipped().sounds(Instrument::Kick).clone(),
-        };
         for new in [
             TrackInstrument::from(Instrument::Cowbell),
-            Arc::new(made).into(),
+            Arc::new(crate::fixtures::shaker()?).into(),
         ] {
             let mut model = four_tracks();
             model.rows.last_mut().ok_or("no row")?.set_instrument(new);
@@ -1105,6 +1101,44 @@ mod tests {
         // A fourth sound, if the kit ever has one.
         model.rows.first_mut().ok_or("no row")?.sound = SoundChoice::Builtin(3);
         assert_eq!(version_for(&model), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_made_sound_with_body_needs_pattern_version_three() -> Result<(), Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let session = dir.path().join("last.json");
+        for start in Start::ALL {
+            for (body, expected) in [(0.0, 2), (0.01, 3)] {
+                let mut made = crate::fixtures::shaker()?;
+                let mut design = start.design();
+                let knob = design
+                    .knobs()
+                    .into_iter()
+                    .find(|k| k.id == "body")
+                    .ok_or("no Body")?;
+                *knob.value = body;
+                let next = made.sounds.add_like(0).ok_or("no second sound")?;
+                made.sounds.get_mut(next).design = design;
+                let mut model = four_tracks();
+                // This track still plays the first sound. The file keeps both.
+                model
+                    .rows
+                    .last_mut()
+                    .ok_or("no track")?
+                    .set_instrument(Arc::new(made));
+                let text = to_json(&model, dir.path())?;
+                let json: serde_json::Value = serde_json::from_str(&text)?;
+                assert_eq!(
+                    json.get("version").and_then(serde_json::Value::as_u64),
+                    Some(expected)
+                );
+                assert_eq!(text.contains("\"body\""), body > 0.0);
+                assert_eq!(from_json(&text, dir.path())?, model);
+                session::write(&session, &model, None)?;
+                assert_eq!(session::read(&session)?.ok_or("no session")?.model, model);
+            }
+        }
         Ok(())
     }
 

@@ -60,6 +60,7 @@ const CLICK: Bell = Bell {
     overtones: 0.2,
     stick: 0.4,
     brightness: 0.7,
+    body: 0.0,
     level: 1.0,
 };
 /// The knock of the first beat.
@@ -70,6 +71,7 @@ const WOOD_BLOCK: Bell = Bell {
     overtones: 0.4,
     stick: 0.25,
     brightness: 0.4,
+    body: 0.0,
     level: 1.0,
 };
 /// The tone of the first beat.
@@ -80,6 +82,7 @@ const BEEP: Bell = Bell {
     overtones: 0.0,
     stick: 0.0,
     brightness: 0.5,
+    body: 0.0,
     level: 1.0,
 };
 

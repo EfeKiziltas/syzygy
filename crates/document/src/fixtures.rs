@@ -93,6 +93,7 @@ pub fn shaker() -> Result<MadeInstrument, NameError> {
                 ping: 0.0,
                 wash: 1.0,
                 ring: 0.0,
+                body: 0.0,
                 level: 0.6,
             }),
             file: None,
