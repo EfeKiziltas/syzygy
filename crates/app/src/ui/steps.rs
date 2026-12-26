@@ -66,10 +66,14 @@ pub(super) fn step_grid(
                     // Even the fastest independent parts need two points of ink.
                     let gap = STEP_GAP.min((rect.width() - 2.0) * 0.5);
                     let tile = rect.shrink2(egui::vec2(gap, STEP_GAP));
-                    paint_step(ui, tile, *step, (&row.instrument).into(), is_playhead);
-                    // The focus ring sits one point inside each edge.
-                    let focus = if tile.width() < 4.0 { rect } else { tile };
-                    paint_focus(ui, &response, focus, f32::from(theme::TILE_RADIUS));
+                    paint_step(
+                        ui,
+                        &response,
+                        tile,
+                        *step,
+                        (&row.instrument).into(),
+                        is_playhead,
+                    );
                 }
             });
         });
@@ -78,10 +82,37 @@ pub(super) fn step_grid(
 
 /// Draws one step tile: a rounded square in the instrument's colour, its symbol
 /// in the middle and, for the step being played, a bright ring with a glow.
-fn paint_step(ui: &egui::Ui, rect: egui::Rect, step: Step, paint: Paint, is_playhead: bool) {
+fn paint_step(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    rect: egui::Rect,
+    step: Step,
+    paint: Paint,
+    is_playhead: bool,
+) {
     let theme = theme::theme_of(ui);
     let look = theme::step_look(theme, paint, step);
     let painter = ui.painter();
+    // Rings would cover the ink or the next tile. Use the gaps above
+    // and below instead, so a focused note still shows its strength.
+    if rect.width() <= 4.0 {
+        painter.rect_filled(rect, 0.0, look.fill);
+        if is_playhead {
+            painter.rect_filled(
+                response.rect.with_max_y(rect.top()),
+                0.0,
+                theme::playhead_ring(theme).color,
+            );
+        }
+        if response.has_focus() {
+            painter.rect_filled(
+                response.rect.with_min_y(rect.bottom()),
+                0.0,
+                ui.visuals().selection.stroke.color,
+            );
+        }
+        return;
+    }
     let radius = f32::from(theme::TILE_RADIUS);
     let mut fill = look.fill;
     if is_playhead {
@@ -110,6 +141,7 @@ fn paint_step(ui: &egui::Ui, rect: egui::Rect, step: Step, paint: Paint, is_play
             StrokeKind::Outside,
         );
     }
+    paint_focus(ui, response, rect, radius);
 }
 
 /// The step square width in pixels: proportional to how long the step lasts in master beats.

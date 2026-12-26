@@ -189,7 +189,10 @@ screens, scroll down to reach the lower tracks and the overview.
   clears a step. You can also type a cell such as `X.xx.` (`X` accent, `x`
   stroke, `g` ghost, `.` rest).
 - **Step duration**: pick a note value, or "Tuplet" for N strokes over M beats.
-  Step squares are drawn as wide as they last, so tracks line up in time.
+  Step widths follow their duration. At extreme tempo ratios the grid limits
+  the width for readability, so the squares may no longer line up across
+  tracks. Playback timing stays exact. On narrow steps a mark above shows
+  the playhead and a mark below shows keyboard focus.
 - **Instruments**: kick, snare, hi-hat, ride, ride bell and cowbell, and any
   that you make yourself. While the groove is stopped, you hear a track once
   when it gets another sound or its sound is changed.

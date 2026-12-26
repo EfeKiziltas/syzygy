@@ -1301,6 +1301,7 @@ fn narrow_steps_keep_their_ink_focus_and_playhead() -> TestResult {
     use syzygy_engine::Step;
     for subdivision in [
         StepChoice::Sixteenth,
+        StepChoice::Eighth,
         StepChoice::Tuplet {
             strokes: 32,
             beats: 1,
@@ -1341,12 +1342,22 @@ fn narrow_steps_keep_their_ink_focus_and_playhead() -> TestResult {
         }
         let first = harness.get_by_label(label).rect();
         let focus = harness.ctx.style_of(theme).visuals.selection.stroke;
-        for stroke in [theme::playhead_ring(theme), focus] {
+        // The narrowest tiles have no room for an outline over the ink.
+        let ink = boxes
+            .iter()
+            .find(|b| {
+                first.contains(b.rect.center())
+                    && b.fill == theme::step_look(theme, Instrument::Ride, Step::Accent).fill
+            })
+            .ok_or("no accent")?
+            .rect;
+        for marker in [theme::playhead_ring(theme), focus] {
             assert!(
-                boxes.iter().any(|b| first.contains(b.rect.center())
-                    && b.stroke == stroke
-                    && b.rect.width() > 0.0),
-                "{stroke:?}"
+                boxes.iter().any(|b| b.fill == marker.color
+                    && first.contains_rect(b.rect)
+                    && b.rect.is_positive()
+                    && (b.rect.bottom() <= ink.top() || b.rect.top() >= ink.bottom())),
+                "{marker:?}"
             );
         }
     }
