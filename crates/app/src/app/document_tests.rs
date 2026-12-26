@@ -16,7 +16,7 @@ use super::test_support::{
 };
 use crate::fake::{self, Call, Queue};
 use crate::host::FileRequest;
-use crate::menu::MenuAction;
+use crate::menu::{Export, MenuAction};
 use syzygy::notice::Level;
 use syzygy_document::arrangement::Snapshot;
 use syzygy_document::exports::EXPORT_SAMPLE_RATE;
@@ -150,7 +150,7 @@ fn a_stop_that_is_tried_again_does_not_wait_for_a_file_dialog() -> Result<(), Bo
     // sent to the audio thread: Stop went before.
     replace_wav(&sound)?;
     host.borrow_mut().answers.push_back(exported);
-    menu.send(MenuAction::ExportWav)?;
+    menu.send(MenuAction::Export(Export::Wav))?;
     harness.step();
     let sent = calls(&output);
     assert_eq!(sent.first(), Some(&Call::Stop), "{sent:?}");
@@ -361,7 +361,7 @@ fn dialogs_propose_the_name_and_folder_of_the_open_file() -> Result<(), Box<dyn 
     let ctx = egui::Context::default();
     app.perform(MenuAction::SaveAs, &ctx, Instant::now());
     assert!(app.save_to(&path));
-    app.perform(MenuAction::ExportMidi, &ctx, Instant::now());
+    app.perform(MenuAction::Export(Export::Midi), &ctx, Instant::now());
     app.run_sound_dialog(0);
     let proposed: Vec<_> = host
         .borrow()

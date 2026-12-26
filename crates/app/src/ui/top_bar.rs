@@ -10,7 +10,7 @@ use super::glass_card;
 use super::metronome::{metronome_settings, metronome_switch};
 use super::notices::notice_chips;
 use super::strip::{StripPart, channel_strip};
-use crate::menu::MenuAction;
+use crate::menu::{Export, MenuAction};
 use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
 use syzygy::widgets::{paint_focus, whole_number};
@@ -157,9 +157,13 @@ fn file_buttons(ui: &mut egui::Ui, info: TopBarInfo<'_>) -> Option<MenuAction> {
         ("Open…", MenuAction::Open, true),
         ("Save", MenuAction::Save, true),
         ("Save as…", MenuAction::SaveAs, true),
-        ("Export MIDI…", MenuAction::ExportMidi, idle),
-        ("Export WAV…", MenuAction::ExportWav, idle),
-        ("Export overview…", MenuAction::ExportOverview, overview),
+        ("Export MIDI…", MenuAction::Export(Export::Midi), idle),
+        ("Export WAV…", MenuAction::Export(Export::Wav), idle),
+        (
+            "Export overview…",
+            MenuAction::Export(Export::Overview),
+            overview,
+        ),
         ("Undo", MenuAction::Undo, info.can_undo),
         ("Redo", MenuAction::Redo, info.can_redo),
     ];

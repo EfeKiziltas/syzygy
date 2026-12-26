@@ -13,6 +13,7 @@ use syzygy_export::ExportError;
 use super::DrumApp;
 use super::closing::Window;
 use crate::host::FileRequest;
+use crate::menu::Export;
 use crate::ui::Exports;
 use syzygy::notice::{Notice, Topic};
 use syzygy_document::exports::{MidiFile, OverviewFile, Refusal, WavFile};
@@ -45,11 +46,20 @@ impl DrumApp {
         }
     }
 
-    /// Asks where to export a MIDI file and starts writing it.
-    pub(super) fn export_midi(&mut self, ctx: &egui::Context) {
+    /// A menu command can arrive even while the buttons are disabled.
+    pub(super) fn request_export(&mut self, format: Export, ctx: &egui::Context) {
         if self.export.is_some() {
             return;
         }
+        match format {
+            Export::Midi => self.export_midi(ctx),
+            Export::Wav => self.export_wav(ctx),
+            Export::Overview => self.export_overview(ctx),
+        }
+    }
+
+    /// Asks where to export a MIDI file and starts writing it.
+    fn export_midi(&mut self, ctx: &egui::Context) {
         let Some(path) = self.pick(ctx, FileRequest::ExportMidi) else {
             return;
         };
@@ -67,10 +77,7 @@ impl DrumApp {
     /// A sound file replaced since it was read is read again, for the export and
     /// for playback, so that both sound the same. One that is gone stops the
     /// export, while playback goes on with the sound it has.
-    pub(super) fn export_wav(&mut self, ctx: &egui::Context) {
-        if self.export.is_some() {
-            return;
-        }
+    fn export_wav(&mut self, ctx: &egui::Context) {
         let Some(path) = self.pick(ctx, FileRequest::ExportWav) else {
             return;
         };
@@ -102,10 +109,7 @@ impl DrumApp {
     ///
     /// The name of the pattern is its title. When the overview is not shown,
     /// nothing is asked and a notice says why.
-    pub(super) fn export_overview(&mut self, ctx: &egui::Context) {
-        if self.export.is_some() {
-            return;
-        }
+    fn export_overview(&mut self, ctx: &egui::Context) {
         let file = match OverviewFile::of(&self.model, self.file_stem()) {
             Ok(file) => file,
             Err(refusal) => return self.refuse_export("the overview", &refusal),

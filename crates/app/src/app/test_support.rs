@@ -15,7 +15,7 @@ use syzygy_engine::Tempo;
 use super::redraw::Activity;
 use super::{DrumApp, Model, OverviewCache, SavePoint};
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
-use crate::menu::MenuAction;
+use crate::menu::{Export, MenuAction};
 use syzygy::notice::Topic;
 use syzygy::theme;
 use syzygy_document::arrangement::Snapshot;
@@ -106,12 +106,12 @@ pub(super) fn silent() -> DrumApp {
     silent_with_host().0
 }
 
-/// Chooses `action` as a menu would, answering the file dialog with `path`,
+/// Chooses `format` as a menu would, answering the file dialog with `path`,
 /// and lets an export that was started run to its end, as the other thread would.
-pub(super) fn export(app: &mut DrumApp, host: &SharedHost, action: MenuAction, path: &Path) {
+pub(super) fn export(app: &mut DrumApp, host: &SharedHost, format: Export, path: &Path) {
     let ctx = egui::Context::default();
     host.borrow_mut().answers.push_back(path.to_owned());
-    app.perform(action, &ctx, Instant::now());
+    app.perform(MenuAction::Export(format), &ctx, Instant::now());
     fake::run_jobs(host);
     app.collect_export();
 }
@@ -205,12 +205,7 @@ pub(super) fn refused_export(
     let (mut app, output, host) = with_sound();
     app.send_changes();
     app.model.set_sound(0, SoundChoice::Custom(missing));
-    export(
-        &mut app,
-        &host,
-        MenuAction::ExportWav,
-        &directory.join("loop.wav"),
-    );
+    export(&mut app, &host, Export::Wav, &directory.join("loop.wav"));
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
     Ok((app, output, host))
 }

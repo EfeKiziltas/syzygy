@@ -15,7 +15,7 @@ use super::test_support::{
 };
 use crate::fake::{self, SharedHost};
 use crate::host::FileRequest;
-use crate::menu::MenuAction;
+use crate::menu::{Export, MenuAction};
 use syzygy::notice::Topic;
 use syzygy_document::fixtures::{four_tracks, row};
 use syzygy_document::model::Model;
@@ -69,7 +69,11 @@ fn a_menu_choice_is_ignored_while_the_quit_question_is_up() {
     let ctx = egui::Context::default();
     app.model.cycle_step(0, 1);
     app.perform(MenuAction::Quit, &ctx, Instant::now());
-    for action in [MenuAction::Open, MenuAction::Save, MenuAction::ExportMidi] {
+    for action in [
+        MenuAction::Open,
+        MenuAction::Save,
+        MenuAction::Export(Export::Midi),
+    ] {
         app.perform(action, &ctx, Instant::now());
     }
     assert_eq!(app.pending_action(), Some(Then::Quit));
@@ -84,8 +88,8 @@ fn a_menu_choice_is_ignored_while_the_recovery_offer_is_up() {
     for action in [
         MenuAction::Save,
         MenuAction::SaveAs,
-        MenuAction::ExportWav,
-        MenuAction::ExportOverview,
+        MenuAction::Export(Export::Wav),
+        MenuAction::Export(Export::Overview),
         MenuAction::TogglePlay,
     ] {
         app.perform(action, &ctx, Instant::now());

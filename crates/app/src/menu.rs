@@ -9,6 +9,17 @@ use syzygy_audio::Start;
 /// Where the "Syzygy on GitHub" help item points.
 pub const WEBSITE: &str = "https://github.com/EfeKiziltas/syzygy";
 
+/// What to write when exporting the pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Export {
+    /// A Standard MIDI File.
+    Midi,
+    /// The sound as a WAV file.
+    Wav,
+    /// The overview as an SVG file.
+    Overview,
+}
+
 /// Something the user can ask for from a menu, a button or the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
@@ -22,12 +33,8 @@ pub enum MenuAction {
     Save,
     /// "Save As…": write the pattern to a file.
     SaveAs,
-    /// "Export MIDI…": write a Standard MIDI File.
-    ExportMidi,
-    /// "Export WAV…": write a WAV file.
-    ExportWav,
-    /// "Export overview…": write the overview as an SVG file.
-    ExportOverview,
+    /// Write the pattern in another format.
+    Export(Export),
     /// "Undo": take back the last change to the pattern.
     Undo,
     /// "Redo": do again what Undo took back.

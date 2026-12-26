@@ -368,9 +368,7 @@ impl DrumApp {
             MenuAction::SaveAs => {
                 self.save_as(ctx);
             }
-            MenuAction::ExportMidi => self.export_midi(ctx),
-            MenuAction::ExportWav => self.export_wav(ctx),
-            MenuAction::ExportOverview => self.export_overview(ctx),
+            MenuAction::Export(format) => self.request_export(format, ctx),
         }
     }
 

@@ -18,6 +18,7 @@ use super::test_support::{is_off, quiet, quiet_for, quiet_with_host, with_sound,
 use super::ui_tests::{repaint_delay, row, tall, texts, window};
 use super::{DrumApp, MenuAction};
 use crate::fake::{self, Call, Queue, SharedHost, SharedOutput};
+use crate::menu::Export;
 use syzygy_document::fixtures::{four_tracks, twins};
 use syzygy_document::storage;
 use syzygy_document::volume::Volume;
@@ -779,21 +780,21 @@ fn the_exports_follow_the_order_of_the_rows() -> TestResult {
         &mut app,
         &host,
         directory.path(),
-        MenuAction::ExportMidi,
+        MenuAction::Export(Export::Midi),
         "a.mid",
     )?;
     let wav = exported(
         &mut app,
         &host,
         directory.path(),
-        MenuAction::ExportWav,
+        MenuAction::Export(Export::Wav),
         "a.wav",
     )?;
     let svg = exported(
         &mut app,
         &host,
         directory.path(),
-        MenuAction::ExportOverview,
+        MenuAction::Export(Export::Overview),
         "a.svg",
     )?;
     assert!(String::from_utf8(svg)?.contains(">2 Hi-hat</text>"));
@@ -805,21 +806,21 @@ fn the_exports_follow_the_order_of_the_rows() -> TestResult {
         &mut app,
         &host,
         directory.path(),
-        MenuAction::ExportMidi,
+        MenuAction::Export(Export::Midi),
         "b.mid",
     )?;
     let moved_wav = exported(
         &mut app,
         &host,
         directory.path(),
-        MenuAction::ExportWav,
+        MenuAction::Export(Export::Wav),
         "b.wav",
     )?;
     let moved_svg = exported(
         &mut app,
         &host,
         directory.path(),
-        MenuAction::ExportOverview,
+        MenuAction::Export(Export::Overview),
         "b.svg",
     )?;
 

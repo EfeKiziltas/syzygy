@@ -21,7 +21,7 @@ use super::test_support::{
 };
 use crate::audio_link::{Command, RETRY_INTERVAL};
 use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
-use crate::menu::MenuAction;
+use crate::menu::{Export, MenuAction};
 use syzygy::notice::{Level, Topic};
 use syzygy_document::arrangement::Snapshot;
 use syzygy_document::exports::EXPORT_SAMPLE_RATE;
@@ -337,7 +337,7 @@ fn a_warning_about_another_file_of_the_same_name_is_news() -> Result<(), Box<dyn
     // The audio thread has no room while the export is refused, nor after.
     output.borrow_mut().queue = Queue::Full(2);
     let exported = directory.path().join("loop.wav");
-    export(&mut app, &host, MenuAction::ExportWav, &exported);
+    export(&mut app, &host, Export::Wav, &exported);
     assert!(app.send_changes());
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
 
@@ -1373,7 +1373,7 @@ fn a_sound_file_restored_after_failing_is_used_at_every_rate() -> Result<(), Box
     );
     write_wav(directory.path(), "hit.wav")?;
     let exported = directory.path().join("loop.wav");
-    export(&mut app, &host, MenuAction::ExportWav, &exported);
+    export(&mut app, &host, Export::Wav, &exported);
     assert!(exported.exists());
     for rate in [44_100, EXPORT_SAMPLE_RATE] {
         let (arrangement, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), rate);
@@ -1447,7 +1447,7 @@ fn a_refused_export_leaves_the_sound_that_is_playing() -> Result<(), Box<dyn Err
     std::fs::remove_file(&sound)?;
     output.borrow_mut().calls.clear();
     let exported = directory.path().join("loop.wav");
-    export(&mut app, &host, MenuAction::ExportWav, &exported);
+    export(&mut app, &host, Export::Wav, &exported);
     assert!(!exported.exists());
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
     app.send_changes();
@@ -1455,7 +1455,7 @@ fn a_refused_export_leaves_the_sound_that_is_playing() -> Result<(), Box<dyn Err
 
     // The next export finds it when it is back.
     write_wav(directory.path(), "hit.wav")?;
-    export(&mut app, &host, MenuAction::ExportWav, &exported);
+    export(&mut app, &host, Export::Wav, &exported);
     assert!(exported.exists());
     Ok(())
 }

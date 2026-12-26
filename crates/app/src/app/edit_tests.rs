@@ -21,6 +21,7 @@ use super::test_support::{is_off, quiet, quiet_with_host, quit, with_quieter_rid
 use super::ui_tests::{row, window};
 use super::{DrumApp, MenuAction, Window};
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
+use crate::menu::Export;
 use syzygy_document::fixtures::{four_tracks, row as model_row, row_mut};
 use syzygy_document::volume::Volume;
 
@@ -532,21 +533,21 @@ fn a_muted_track_is_left_out_of_the_midi_file_and_silent_in_the_wav_file() -> Te
             app.collect_export();
             Ok(std::fs::read(path)?)
         };
-    let all_midi = export(&mut app, MenuAction::ExportMidi, "all.mid")?;
-    let all_wav = export(&mut app, MenuAction::ExportWav, "all.wav")?;
+    let all_midi = export(&mut app, MenuAction::Export(Export::Midi), "all.mid")?;
+    let all_wav = export(&mut app, MenuAction::Export(Export::Wav), "all.wav")?;
 
     // Without the three-step kick the other tracks repeat after 5 beats instead of 15.
     let span = export_span(&app.model.pattern());
     row_mut(&mut app.model, KICK)?.muted = true;
     assert_ne!(export_span(&app.model.audible_pattern()), span);
     // The whole pattern still sets the length, so the files are as long as before.
-    let muted_midi = export(&mut app, MenuAction::ExportMidi, "muted.mid")?;
+    let muted_midi = export(&mut app, MenuAction::Export(Export::Midi), "muted.mid")?;
     assert_eq!(
         muted_midi,
         midi_bytes(&app.model.audible_pattern(), app.model.bpm, span)?
     );
     assert_ne!(muted_midi, all_midi);
-    let muted_wav = export(&mut app, MenuAction::ExportWav, "muted.wav")?;
+    let muted_wav = export(&mut app, MenuAction::Export(Export::Wav), "muted.wav")?;
     assert_ne!(muted_wav, all_wav);
     assert_eq!(muted_wav.len(), all_wav.len());
     // Muting is the same as turning the volume to nothing.
@@ -554,14 +555,14 @@ fn a_muted_track_is_left_out_of_the_midi_file_and_silent_in_the_wav_file() -> Te
     kick.muted = false;
     kick.strip.volume = Volume::clamped(0);
     assert_eq!(
-        export(&mut app, MenuAction::ExportWav, "quiet.wav")?,
+        export(&mut app, MenuAction::Export(Export::Wav), "quiet.wav")?,
         muted_wav
     );
 
     // With a solo, only the soloed track has notes.
     row_mut(&mut app.model, KICK)?.strip.volume = Volume::clamped(100);
     row_mut(&mut app.model, 0)?.solo = true;
-    let solo_midi = export(&mut app, MenuAction::ExportMidi, "solo.mid")?;
+    let solo_midi = export(&mut app, MenuAction::Export(Export::Midi), "solo.mid")?;
     assert_eq!(app.model.audible_pattern().tracks.len(), 1);
     assert_eq!(
         solo_midi,
@@ -580,7 +581,7 @@ fn a_midi_export_of_a_pattern_where_nothing_is_heard_says_so() -> TestResult {
     }
     host.borrow_mut().answers.push_back(path.clone());
     app.perform(
-        MenuAction::ExportMidi,
+        MenuAction::Export(Export::Midi),
         &egui::Context::default(),
         std::time::Instant::now(),
     );
@@ -605,8 +606,8 @@ fn a_finished_export_leaves_no_temporary_file() -> TestResult {
     let (mut app, host) = quiet_with_host();
     let ctx = egui::Context::default();
     for (action, name) in [
-        (MenuAction::ExportMidi, "groove.mid"),
-        (MenuAction::ExportWav, "groove.wav"),
+        (MenuAction::Export(Export::Midi), "groove.mid"),
+        (MenuAction::Export(Export::Wav), "groove.wav"),
     ] {
         host.borrow_mut()
             .answers
@@ -632,7 +633,11 @@ fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult 
     // A folder that is not there: the temporary file cannot even be made.
     let missing = directory.path().join("no").join("groove.wav");
     host.borrow_mut().answers.push_back(missing);
-    app.perform(MenuAction::ExportWav, &ctx, std::time::Instant::now());
+    app.perform(
+        MenuAction::Export(Export::Wav),
+        &ctx,
+        std::time::Instant::now(),
+    );
     fake::run_jobs(&host);
     app.collect_export();
     assert_eq!(app.shown().map(|status| status.level), Some(Level::Error));
@@ -640,7 +645,11 @@ fn a_failed_export_leaves_neither_the_file_nor_a_temporary_file() -> TestResult 
     let folder = directory.path().join("groove.mid");
     std::fs::create_dir(&folder)?;
     host.borrow_mut().answers.push_back(folder.clone());
-    app.perform(MenuAction::ExportMidi, &ctx, std::time::Instant::now());
+    app.perform(
+        MenuAction::Export(Export::Midi),
+        &ctx,
+        std::time::Instant::now(),
+    );
     fake::run_jobs(&host);
     app.collect_export();
     assert_eq!(app.shown().map(|status| status.level), Some(Level::Error));

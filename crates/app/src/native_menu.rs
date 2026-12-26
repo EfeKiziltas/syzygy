@@ -15,7 +15,7 @@ use muda::{
 };
 use syzygy_audio::Start;
 
-use crate::menu::MenuAction;
+use crate::menu::{Export, MenuAction};
 
 /// The modifier of a shortcut.
 const COMMAND: Modifiers = Modifiers::META;
@@ -114,15 +114,19 @@ fn file_menu(actions: &mut Actions) -> Result<Submenu> {
             &PredefinedMenuItem::separator(),
             &actions.item(
                 "Export MIDI…",
-                MenuAction::ExportMidi,
+                MenuAction::Export(Export::Midi),
                 Some((COMMAND, Code::KeyE)),
             ),
             &actions.item(
                 "Export WAV…",
-                MenuAction::ExportWav,
+                MenuAction::Export(Export::Wav),
                 Some((COMMAND_SHIFT, Code::KeyE)),
             ),
-            &actions.item("Export Overview…", MenuAction::ExportOverview, None),
+            &actions.item(
+                "Export Overview…",
+                MenuAction::Export(Export::Overview),
+                None,
+            ),
         ],
     )
 }

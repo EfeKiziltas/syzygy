@@ -11,7 +11,7 @@ use super::DrumApp;
 use super::test_support::{answer, quiet_with_host, silent_with_host, with_sound};
 use super::ui_tests::window;
 use crate::fake::{self, FakeHost, SharedHost};
-use crate::menu::MenuAction;
+use crate::menu::{Export, MenuAction};
 use syzygy::notice::{Notice, SHOWN_FOR, Topic};
 use syzygy_document::fixtures::four_tracks;
 
@@ -94,7 +94,7 @@ fn an_export_says_that_it_runs_for_as_long_as_it_does() -> TestResult {
     let now = harness.state().host.now();
     harness
         .state_mut()
-        .perform(MenuAction::ExportMidi, &ctx, now);
+        .perform(MenuAction::Export(Export::Midi), &ctx, now);
     fake::advance(&host, SHOWN_FOR * 2);
     harness.run();
     assert!(harness.query_by_label("Exporting…").is_some());

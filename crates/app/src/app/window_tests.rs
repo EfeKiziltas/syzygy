@@ -13,7 +13,7 @@ use super::test_support::{
 };
 use crate::fake::{self, Call, FakeHost};
 use crate::host::FileRequest;
-use crate::menu::{MenuAction, WEBSITE};
+use crate::menu::{Export, MenuAction, WEBSITE};
 use syzygy::theme;
 use syzygy_document::fixtures::{row, row_mut};
 use syzygy_document::model::Model;
@@ -144,9 +144,9 @@ fn menu_choices_ask_for_the_same_files_as_the_buttons() -> Result<(), Box<dyn Er
     for action in [
         MenuAction::SaveAs,
         MenuAction::Open,
-        MenuAction::ExportMidi,
-        MenuAction::ExportWav,
-        MenuAction::ExportOverview,
+        MenuAction::Export(Export::Midi),
+        MenuAction::Export(Export::Wav),
+        MenuAction::Export(Export::Overview),
     ] {
         menu.send(action)?;
     }
