@@ -370,8 +370,8 @@ fn only_a_model_with_invalid_text_is_copied_to_be_played() {
 fn add_row_picks_unused_instruments_then_stops() -> Result<(), Box<dyn Error>> {
     let mut model = four_tracks();
     model.add_row();
-    // Ride, hi-hat, snare and kick are taken; the ride bell is free.
-    assert_eq!(row(&model, 4)?.instrument, Instrument::RideBell);
+    // Ride, hi-hat, snare and kick are taken; the cowbell is free.
+    assert_eq!(row(&model, 4)?.instrument, Instrument::Cowbell);
     assert_eq!(row(&model, 4)?.notation, "X...");
     assert_eq!(row(&model, 4)?.step, StepChoice::Sixteenth);
     while model.rows.len() < Instrument::ALL.len() {

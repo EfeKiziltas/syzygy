@@ -13,8 +13,6 @@ pub enum Instrument {
     HiHat,
     /// Ride cymbal.
     Ride,
-    /// Bell of the ride cymbal.
-    RideBell,
     /// Cowbell.
     Cowbell,
     /// A tom.
@@ -34,8 +32,8 @@ const fn facts(name: &'static str, id: &'static str, stroke: Articulation) -> Fa
 
 impl Instrument {
     /// Every instrument, in display order.
-    pub const ALL: [Self; 7] =
-        crate::all_variants!(Instrument: Kick, Snare, HiHat, Ride, RideBell, Cowbell, Tom);
+    pub const ALL: [Self; 6] =
+        crate::all_variants!(Instrument: Kick, Snare, HiHat, Ride, Cowbell, Tom);
 
     /// The name, id and usual stroke of each instrument.
     const fn facts(self) -> Facts {
@@ -44,7 +42,6 @@ impl Instrument {
             Self::Snare => facts("Snare", "snare", Articulation::SnareCentre),
             Self::HiHat => facts("Hi-hat", "hi_hat", Articulation::HatBowClosed),
             Self::Ride => facts("Ride", "ride", Articulation::RideBow),
-            Self::RideBell => facts("Ride bell", "ride_bell", Articulation::RideBell),
             Self::Cowbell => facts("Cowbell", "cowbell", Articulation::Cowbell),
             Self::Tom => facts("Tom", "tom", Articulation::TomLowCentre),
         }
@@ -98,17 +95,9 @@ mod tests {
 
     #[test]
     fn an_instrument_is_shown_by_its_name() {
-        let names = [
-            "Kick",
-            "Snare",
-            "Hi-hat",
-            "Ride",
-            "Ride bell",
-            "Cowbell",
-            "Tom",
-        ];
+        let names = ["Kick", "Snare", "Hi-hat", "Ride", "Cowbell", "Tom"];
         assert_eq!(Instrument::ALL.map(Instrument::name), names);
-        assert_eq!(Instrument::RideBell.to_string(), "Ride bell");
+        assert_eq!(Instrument::Ride.to_string(), "Ride");
     }
 
     #[test]
@@ -142,7 +131,6 @@ mod tests {
             (Instrument::Snare, "snare", 38),
             (Instrument::HiHat, "hi_hat", 42),
             (Instrument::Ride, "ride", 51),
-            (Instrument::RideBell, "ride_bell", 53),
             (Instrument::Cowbell, "cowbell", 56),
             (Instrument::Tom, "tom", 45),
         ];

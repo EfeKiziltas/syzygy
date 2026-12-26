@@ -807,7 +807,7 @@ fn what_stands_in_for_a_file_is_sent_when_it_changes() -> TestResult {
 fn a_new_name_is_free_in_the_pattern_and_in_the_list_of_the_user() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
-    for name in ["Shaker", "My Ride bell"] {
+    for name in ["Shaker", "My Ride"] {
         shelf.keep(Arc::new(MadeInstrument {
             name: Name::new(name)?,
             ..shaker()?
@@ -829,12 +829,12 @@ fn a_new_name_is_free_in_the_pattern_and_in_the_list_of_the_user() -> TestResult
     let ctx = harness.ctx.clone();
     let mut app = app_in(folder.path(), four_tracks());
     app.perform(
-        MenuAction::NewInstrument(Preset::first(Instrument::RideBell)),
+        MenuAction::NewInstrument(Preset::first(Instrument::Ride)),
         &ctx,
         Instant::now(),
     );
     let added = app.model.rows.last().ok_or("no track")?;
-    assert_eq!(added.instrument.name(), "My Ride bell 2");
+    assert_eq!(added.instrument.name(), "My Ride 2");
     Ok(())
 }
 
@@ -853,14 +853,14 @@ fn a_new_instrument_and_a_replacement_can_use_any_kit_sound() -> TestResult {
     assert_eq!(ride.sounds.get(0).key.number(), 51);
 
     click(&mut harness, "Track 5 load preset");
-    click(&mut harness, "Ride bell · Ping");
+    click(&mut harness, "Ride · Ping");
     let changed = harness.state().model.clone();
     let bell = changed.made_of(4).ok_or("instrument lost")?;
     assert_eq!(bell.name, ride.name);
     assert_eq!(bell.sounds.names(), ride.sounds.names());
     assert_eq!(
         bell.sounds.get(0).design,
-        Kit::shipped().sounds(Instrument::RideBell).get(2).design
+        Kit::shipped().sounds(Instrument::Ride).get(5).design
     );
     assert_eq!(bell.sounds.get(0).key.number(), 53);
     click(&mut harness, "Undo");

@@ -53,8 +53,7 @@ impl Part {
 
 impl From<Instrument> for Part {
     fn from(instrument: Instrument) -> Self {
-        Self::new(instrument.name(), instrument.key())
-            .with_articulation(Some(instrument.default_stroke()))
+        instrument.default_stroke().into()
     }
 }
 

@@ -35,7 +35,22 @@ use super::{MadeInstrument, MadeSound, Name, SoundList, Tint, TrackInstrument};
 /// The instrument of a track, as a file has it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Value", into = "Written")]
-pub struct InstrumentDto(pub TrackInstrument);
+pub enum InstrumentDto {
+    /// An instrument in the current kit or made by the player.
+    Current(TrackInstrument),
+    /// Old files counted the three bell sounds separately, starting at zero.
+    RideBell,
+}
+
+impl InstrumentDto {
+    /// The current instrument even when the file uses its earlier name.
+    pub fn instrument(&self) -> &TrackInstrument {
+        match self {
+            Self::Current(instrument) => instrument,
+            Self::RideBell => &TrackInstrument::Kit(Instrument::Ride),
+        }
+    }
+}
 
 /// A made instrument, as a file has it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -182,10 +197,13 @@ impl TryFrom<Vec<SoundDto>> for SoundsDto {
 }
 
 impl From<InstrumentDto> for Written {
-    fn from(InstrumentDto(instrument): InstrumentDto) -> Self {
-        match instrument {
-            TrackInstrument::Kit(instrument) => Self::Kit(instrument.id()),
-            TrackInstrument::Made(made) => Self::Made(MadeInstrumentDto(made)),
+    fn from(dto: InstrumentDto) -> Self {
+        match dto {
+            InstrumentDto::Current(TrackInstrument::Kit(instrument)) => Self::Kit(instrument.id()),
+            InstrumentDto::Current(TrackInstrument::Made(made)) => {
+                Self::Made(MadeInstrumentDto(made))
+            }
+            InstrumentDto::RideBell => Self::Kit("ride_bell"),
         }
     }
 }
@@ -198,13 +216,16 @@ impl TryFrom<Value> for InstrumentDto {
             // Any other shape is told what a made instrument looks like.
             let made: MadeInstrumentDto =
                 serde_json::from_value(value).map_err(|error| error.to_string())?;
-            return Ok(Self(made.0.into()));
+            return Ok(Self::Current(made.0.into()));
         };
+        if id == "ride_bell" {
+            return Ok(Self::RideBell);
+        }
         let kit = Instrument::from_id(&id).ok_or_else(|| {
             let known = Instrument::ALL.map(Instrument::id).join(", ");
             format!("unknown instrument \"{id}\"; this version knows {known}")
         })?;
-        Ok(Self(kit.into()))
+        Ok(Self::Current(kit.into()))
     }
 }
 
@@ -254,13 +275,16 @@ mod tests {
     use std::error::Error;
 
     fn read(text: &str) -> Result<TrackInstrument, serde_json::Error> {
-        serde_json::from_str(text).map(|InstrumentDto(instrument)| instrument)
+        serde_json::from_str::<InstrumentDto>(text).map(|dto| dto.instrument().clone())
     }
 
     #[test]
     fn an_instrument_of_the_kit_is_its_id() -> Result<(), Box<dyn Error>> {
+        let old = r#""ride_bell""#;
+        let saved: InstrumentDto = serde_json::from_str(old)?;
+        assert_eq!(serde_json::to_string(&saved)?, old);
         for kit in Instrument::ALL {
-            let text = serde_json::to_string(&InstrumentDto(kit.into()))?;
+            let text = serde_json::to_string(&InstrumentDto::Current(kit.into()))?;
             assert_eq!(text, format!("\"{}\"", kit.id()));
             assert_eq!(read(&text)?, kit);
         }
@@ -270,7 +294,7 @@ mod tests {
     #[test]
     fn a_made_instrument_is_written_out_in_full() -> Result<(), Box<dyn Error>> {
         let shaker = TrackInstrument::from(Arc::new(shaker()?));
-        let text = serde_json::to_string_pretty(&InstrumentDto(shaker.clone()))?;
+        let text = serde_json::to_string_pretty(&InstrumentDto::Current(shaker.clone()))?;
         // Saved patterns depend on this: an old one must be read for ever.
         let expected = r#"{
   "name": "Shaker",

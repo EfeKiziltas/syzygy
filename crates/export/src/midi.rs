@@ -314,12 +314,12 @@ mod tests {
     use midly::Smf;
     use proptest::prelude::TestCaseError;
     use std::error::Error;
-    use syzygy_engine::{Cell, Instrument, StepDuration, Track};
+    use syzygy_engine::{Articulation, Cell, Instrument, Part, StepDuration, Track};
 
     type TestResult = Result<(), Box<dyn Error>>;
 
     fn track(
-        instrument: Instrument,
+        instrument: impl Into<Part>,
         text: &str,
         step: StepDuration,
     ) -> Result<Track, Box<dyn Error>> {
@@ -410,7 +410,7 @@ mod tests {
                     track(Instrument::Kick, "Xxg.", StepDuration::SIXTEENTH)?,
                     track(Instrument::Snare, "..Xg.x..", StepDuration::EIGHTH)?,
                     track(Instrument::HiHat, "xgx", StepDuration::EIGHTH_TRIPLET)?,
-                    track(Instrument::RideBell, "Xx.gx", StepDuration::tuplet(5, 4)?)?,
+                    track(Articulation::RideBell, "Xx.gx", StepDuration::tuplet(5, 4)?)?,
                     track(Instrument::Ride, "x", StepDuration::new(1, 256)?)?,
                 ],
             },

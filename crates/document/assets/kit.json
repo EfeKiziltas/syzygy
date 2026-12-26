@@ -197,9 +197,7 @@
         "stick": 0.69,
         "wash": 0.35
       }
-    }
-  ],
-  "ride_bell": [
+    },
     {
       "name": "Clear",
       "articulation": "ride_bell",

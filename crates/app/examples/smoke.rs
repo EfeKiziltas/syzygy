@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use syzygy_audio::{Arrangement, SoundSet};
 use syzygy_document::instrument::kit::Kit;
-use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
+use syzygy_engine::{Articulation, Cell, Pattern, StepDuration, Tempo, Track};
 use syzygy_player::Player;
 
-fn track(instrument: Instrument, cell: &str) -> Result<Track, Box<dyn Error>> {
+fn track(instrument: Articulation, cell: &str) -> Result<Track, Box<dyn Error>> {
     Ok(Track {
         part: instrument.into(),
         cell: cell.parse::<Cell>()?,
@@ -22,15 +22,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let rate = player.sample_rate();
     println!("sample rate: {rate} Hz");
     let parts = [
-        (Instrument::Kick, "X..."),
-        (Instrument::HiHat, "X.."),
-        (Instrument::RideBell, "X.xx."),
+        (Articulation::Kick, "X..."),
+        (Articulation::HatPedal, "X.."),
+        (Articulation::RideBell, "X.xx."),
     ];
     let mut tracks = Vec::new();
     let mut sounds: Vec<SoundSet> = Vec::new();
-    for (instrument, cell) in parts {
-        tracks.push(track(instrument, cell)?);
-        sounds.push(Kit::shipped().start(instrument).sounds(rate));
+    let kit = Kit::shipped();
+    for (stroke, cell) in parts {
+        tracks.push(track(stroke, cell)?);
+        let preset = kit.preset(stroke).ok_or("stroke missing from the kit")?;
+        sounds.push(preset.sound(kit).design.sounds(rate));
     }
     let pattern = Pattern { tracks };
     player.set_arrangement(Arrangement::new(pattern, sounds)?)?;

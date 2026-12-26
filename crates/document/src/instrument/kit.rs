@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use syzygy_audio::{Design, Drum, Flaw};
-use syzygy_engine::Instrument;
+use syzygy_engine::{Articulation, Instrument};
 use thiserror::Error;
 
 use super::file::SoundsDto;
@@ -35,7 +35,6 @@ pub struct Kit {
     snare: SoundsDto,
     hi_hat: SoundsDto,
     ride: SoundsDto,
-    ride_bell: SoundsDto,
     cowbell: SoundsDto,
     tom: SoundsDto,
 }
@@ -56,6 +55,12 @@ impl Preset {
             instrument,
             variant: 0,
         }
+    }
+
+    /// The place of the sound within its instrument.
+    #[must_use]
+    pub const fn variant(self) -> usize {
+        self.variant
     }
 
     /// The sound as it is in the open kit.
@@ -126,7 +131,6 @@ impl Default for Kit {
             snare: SoundsDto::plain(Instrument::Snare),
             hi_hat: SoundsDto::plain(Instrument::HiHat),
             ride: SoundsDto::plain(Instrument::Ride),
-            ride_bell: SoundsDto::plain(Instrument::RideBell),
             cowbell: SoundsDto::plain(Instrument::Cowbell),
             tom: SoundsDto::plain(Instrument::Tom),
         }
@@ -170,7 +174,6 @@ impl Kit {
             Instrument::Snare => &self.snare,
             Instrument::HiHat => &self.hi_hat,
             Instrument::Ride => &self.ride,
-            Instrument::RideBell => &self.ride_bell,
             Instrument::Cowbell => &self.cowbell,
             Instrument::Tom => &self.tom,
         };
@@ -185,6 +188,13 @@ impl Kit {
         })
     }
 
+    /// The first sound that plays this stroke, if the kit has one.
+    #[must_use]
+    pub fn preset(&self, stroke: Articulation) -> Option<Preset> {
+        self.presets(stroke.info().instrument)
+            .find(|preset| preset.sound(self).articulation == Some(stroke))
+    }
+
     /// The default sound when only the instrument is known.
     #[must_use]
     pub fn start(&self, instrument: Instrument) -> Design {
@@ -197,7 +207,6 @@ impl Kit {
             Instrument::Snare => &mut self.snare,
             Instrument::HiHat => &mut self.hi_hat,
             Instrument::Ride => &mut self.ride,
-            Instrument::RideBell => &mut self.ride_bell,
             Instrument::Cowbell => &mut self.cowbell,
             Instrument::Tom => &mut self.tom,
         };
@@ -312,25 +321,26 @@ mod tests {
 
     #[test]
     fn what_a_sound_is_called_is_how_it_sounds() {
-        let accents = |instrument| {
-            [0, 1, 2].map(|place| {
+        let accents = |instrument, first| {
+            [first, first + 1, first + 2].map(|place| {
                 let design = Kit::shipped().sounds(instrument).get(place).design;
                 design.sounds(48_000).of(Step::Accent).clone()
             })
         };
-        let [closed, half_open, open] = accents(Instrument::HiHat).map(|sound| sound.len());
+        let [closed, half_open, open] = accents(Instrument::HiHat, 0).map(|sound| sound.len());
         assert!(closed * 2 < half_open && half_open * 2 < open);
         assert!(open > closed * 4, "{open} and {closed}");
         // The more often a sound goes through zero, the higher it is.
-        let high =
-            |instrument| accents(instrument).map(|sound| crossings(&sound) * 48_000 / sound.len());
-        let [clear, low, ping] = high(Instrument::RideBell);
+        let high = |instrument, first| {
+            accents(instrument, first).map(|sound| crossings(&sound) * 48_000 / sound.len())
+        };
+        let [clear, low, ping] = high(Instrument::Ride, 3);
         assert!(low < clear && clear < ping, "{low} {clear} {ping}");
-        let [deep, punchy, tight] = high(Instrument::Kick);
+        let [deep, punchy, tight] = high(Instrument::Kick, 0);
         assert!(deep < punchy && deep < tight, "{deep} {punchy} {tight}");
-        let [low, mid, top] = high(Instrument::Tom);
+        let [low, mid, top] = high(Instrument::Tom, 0);
         assert!(low < mid && mid < top, "{low} {mid} {top}");
-        let [medium, low, high] = high(Instrument::Cowbell);
+        let [medium, low, high] = high(Instrument::Cowbell, 0);
         assert!(low < medium && medium < high, "{low} {medium} {high}");
     }
 

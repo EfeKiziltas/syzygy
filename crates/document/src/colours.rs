@@ -53,7 +53,6 @@ impl Paint {
             Self::Kit(Instrument::Snare) => Shades::hex(0xff_b3_40, 0xe8_93_0c),
             Self::Kit(Instrument::HiHat) => Shades::hex(0x2e_d3_b7, 0x12_a8_90),
             Self::Kit(Instrument::Ride) => Shades::hex(0x4c_b4_ff, 0x1f_86_e0),
-            Self::Kit(Instrument::RideBell) => Shades::hex(0xc2_80_ff, 0x92_49_dc),
             Self::Kit(Instrument::Cowbell) => Shades::hex(0xff_7a_c8, 0xe2_5a_a8),
             Self::Kit(Instrument::Tom) => Shades::hex(0x7c_f6_c8, 0x64_ab_80),
             Self::Tint(Tint::Sand) => Shades::hex(0xff_f0_b0, 0xb0_98_68),

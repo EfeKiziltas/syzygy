@@ -246,12 +246,12 @@ fn a_tracks_equalizer_is_folded_away_until_it_is_opened() -> TestResult {
 #[test]
 fn the_instrument_drop_down_changes_the_instrument() -> TestResult {
     let mut harness = dark();
-    assert_ne!(row(&harness, 0)?.instrument, Instrument::RideBell);
+    assert_ne!(row(&harness, 0)?.instrument, Instrument::Cowbell);
     harness.get_by_label("Track 1 instrument").click();
     harness.run();
-    harness.get_by_label("Ride bell").click();
+    harness.get_by_label("Cowbell").click();
     harness.run();
-    assert_eq!(row(&harness, 0)?.instrument, Instrument::RideBell);
+    assert_eq!(row(&harness, 0)?.instrument, Instrument::Cowbell);
     Ok(())
 }
 
