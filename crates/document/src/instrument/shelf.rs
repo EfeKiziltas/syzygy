@@ -49,6 +49,16 @@ impl List {
             Self::App => "the app",
         }
     }
+
+    /// A sound shipped in the app must play without a file on the author's disk.
+    fn check_files(self, made: &MadeInstrument) -> Result<(), ShelfError> {
+        if self == Self::App
+            && let Some(sound) = made.sounds.iter().find(|sound| sound.file.is_some())
+        {
+            return Err(ShelfError::LocalWav(sound.name.clone()));
+        }
+        Ok(())
+    }
 }
 
 /// Why a list of instruments cannot be read or written.
@@ -69,6 +79,9 @@ pub enum ShelfError {
     /// The list has another one of this name than was shown here.
     #[error("{0} in {list} was changed elsewhere: look at it again before you change it", list = .1.name())]
     Changed(Name, List),
+    /// The app's built-in list cannot depend on a personal file.
+    #[error("{0} uses a WAV file. Sounds that come with the app must use the knobs")]
+    LocalWav(Name),
     /// A sound file has a path that a list cannot have.
     #[error("not a list of instruments: {0}")]
     SoundPath(#[from] SoundPathError),
@@ -92,7 +105,7 @@ struct ListDto {
 }
 
 /// Reads a list of instruments from text.
-fn list_from_json(text: &[u8]) -> Result<Vec<Arc<MadeInstrument>>, ShelfError> {
+fn list_from_json(text: &[u8], destination: List) -> Result<Vec<Arc<MadeInstrument>>, ShelfError> {
     /// Just the version, so a later file is reported as such.
     #[derive(Deserialize)]
     struct Probe {
@@ -106,6 +119,7 @@ fn list_from_json(text: &[u8]) -> Result<Vec<Arc<MadeInstrument>>, ShelfError> {
     list.instruments
         .into_iter()
         .map(|MadeInstrumentDto(made)| {
+            destination.check_files(&made)?;
             let made = made.map_files(|written| sound_path::from_written(written, None))?;
             Ok(Arc::new(made))
         })
@@ -159,7 +173,7 @@ impl Shelf {
     #[must_use]
     pub fn open(file: Option<PathBuf>) -> (Self, Option<ShelfError>) {
         // A test sees to it that the app's own list can be read.
-        let shipped = list_from_json(SHIPPED.as_bytes()).unwrap_or_default();
+        let shipped = list_from_json(SHIPPED.as_bytes(), List::App).unwrap_or_default();
         Self::open_list(List::Mine, shipped, file)
     }
 
@@ -176,7 +190,11 @@ impl Shelf {
         shipped: Vec<Arc<MadeInstrument>>,
         file: Option<PathBuf>,
     ) -> (Self, Option<ShelfError>) {
-        let (own, file, problem) = match file.as_deref().map(read_list).transpose() {
+        let (own, file, problem) = match file
+            .as_deref()
+            .map(|path| read_list(path, list))
+            .transpose()
+        {
             Ok(own) => (own.unwrap_or_default(), file, None),
             Err(problem) => (Vec::new(), None, Some(problem)),
         };
@@ -232,9 +250,10 @@ impl Shelf {
     ///
     /// Returns a [`ShelfError`] if the list cannot be written or would be too
     /// big, or if another window put a different one of that name there. The list
-    /// that comes with the app takes no instrument with a [`Flaw`] either. It
+    /// that comes with the app also refuses WAV files and any [`Flaw`]. It
     /// stays as it was then.
     pub fn keep(&mut self, made: Arc<MadeInstrument>) -> Result<(), ShelfError> {
+        self.list.check_files(&made)?;
         if self.list == List::App
             && let Some((sound, flaw)) = made.sounds.flaw()
         {
@@ -265,7 +284,7 @@ impl Shelf {
         edit: impl FnOnce(&mut Vec<Arc<MadeInstrument>>),
     ) -> Result<(), ShelfError> {
         let file = self.file.as_deref().ok_or(ShelfError::NoPlace)?;
-        let mut own = read_list(file)?;
+        let mut own = read_list(file, self.list)?;
         let found = own.iter().find(|known| known.name == made.name);
         if found.is_some_and(|found| **found != *made && Some(found) != self.namesake(made)) {
             self.own = own;
@@ -285,9 +304,9 @@ impl Shelf {
 }
 
 /// The list in the file at `path`; an empty one if there is no file yet.
-fn read_list(path: &Path) -> Result<Vec<Arc<MadeInstrument>>, ShelfError> {
+fn read_list(path: &Path, list: List) -> Result<Vec<Arc<MadeInstrument>>, ShelfError> {
     match read_limited(path, MAX_LIST_BYTES) {
-        Ok(text) => list_from_json(&text),
+        Ok(text) => list_from_json(&text, list),
         Err(ReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error.into()),
     }
@@ -312,7 +331,7 @@ mod tests {
     #[test]
     fn the_instruments_that_come_with_the_app_can_be_read_and_tell_apart()
     -> Result<(), Box<dyn Error>> {
-        let shipped = list_from_json(SHIPPED.as_bytes())?;
+        let shipped = list_from_json(SHIPPED.as_bytes(), List::App)?;
         // There may be none, and what is checked here must be right all the same.
         let one = named("Of this test")?;
         let all: Vec<_> = shipped.iter().chain([&one]).collect();
@@ -400,7 +419,7 @@ mod tests {
                 json.get("version").and_then(serde_json::Value::as_u64),
                 Some(expected)
             );
-            assert_eq!(list_from_json(text.as_bytes())?, instruments);
+            assert_eq!(list_from_json(text.as_bytes(), List::Mine)?, instruments);
         }
         Ok(())
     }
@@ -432,6 +451,33 @@ mod tests {
     }
 
     #[test]
+    fn a_personal_wav_stays_out_of_the_list_that_ships_with_the_app() -> Result<(), Box<dyn Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        let mut shaker = shaker()?;
+        shaker
+            .sounds
+            .add_file(folder.path().join("clap.wav"), 0)
+            .ok_or("no slot")?;
+        let made = Arc::new(shaker);
+        let (mut app, _) = Shelf::open_app(file.clone());
+        let error = app.keep(Arc::clone(&made)).err().ok_or("WAV shipped")?;
+        assert!(error.to_string().contains("WAV"));
+        assert!(!file.exists());
+        let (mut mine, _) = Shelf::open(Some(file.clone()));
+        mine.keep(Arc::clone(&made))?;
+        assert_eq!(Shelf::open(Some(file.clone())).0.own(), [made]);
+        let bytes = std::fs::read(&file)?;
+        let (loaded, issue) = Shelf::open_app(file.clone());
+        assert!(loaded.own().is_empty());
+        assert!(issue.ok_or("WAV accepted")?.to_string().contains("WAV"));
+        assert!(app.keep(named("Different")?).is_err());
+        assert_eq!(std::fs::read(file)?, bytes);
+        Ok(())
+    }
+
+    #[test]
     fn the_files_of_sounds_have_whole_paths() -> Result<(), Box<dyn Error>> {
         let folder = tempfile::tempdir()?;
         let with_file = |path: PathBuf| -> Result<Arc<MadeInstrument>, Box<dyn Error>> {
@@ -441,7 +487,7 @@ mod tests {
         };
         let whole = [with_file(folder.path().join("clap.wav"))?];
         let text = list_to_json(&whole)?;
-        assert_eq!(list_from_json(text.as_bytes())?, whole);
+        assert_eq!(list_from_json(text.as_bytes(), List::Mine)?, whole);
         // There is nothing for another kind to start from.
         let relative = list_to_json(&[with_file("clap.wav".into())?]);
         assert!(matches!(relative, Err(ShelfError::SoundPath(_))));
@@ -449,7 +495,7 @@ mod tests {
             &serde_json::to_string(&folder.path().join("clap.wav"))?,
             "\"clap.wav\"",
         );
-        let read = list_from_json(text.as_bytes());
+        let read = list_from_json(text.as_bytes(), List::Mine);
         assert!(matches!(read, Err(ShelfError::SoundPath(_))), "{read:?}");
         Ok(())
     }
