@@ -29,7 +29,12 @@ fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
         let before = Layout::of(&app.model);
         change(&mut app.model);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.note_changes(&before, Transport::Stopped, ui.ctx());
+            app.note_changes(
+                &before,
+                &Layout::of(&app.model),
+                Transport::Stopped,
+                ui.ctx(),
+            );
         });
         output.textures_delta.clear();
         output

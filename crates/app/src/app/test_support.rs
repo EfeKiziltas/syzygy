@@ -137,6 +137,13 @@ pub(super) fn space_bar() -> egui::Event {
     }
 }
 
+impl DrumApp {
+    /// Sends the current state when a test drives the model without a frame.
+    pub(super) fn send_changes(&mut self) -> bool {
+        self.send_wanted(&self.wanted())
+    }
+}
+
 pub(super) fn calls(output: &SharedOutput) -> Vec<Call> {
     output.borrow().calls.clone()
 }

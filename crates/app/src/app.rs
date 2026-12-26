@@ -249,7 +249,9 @@ impl DrumApp {
         self.handle_close_request(&ctx);
         self.show_questions(&ctx);
         self.give_keyboard_back(&ctx);
-        self.note_changes(&before, transport, &ctx);
+        // All edits are in. The overview and the output must see the same layout.
+        let after = self.wanted();
+        self.note_changes(&before, &after.pattern.tracks.layout, transport, &ctx);
         self.history
             .observe(&self.model, input.gesture(&ctx), self.host.now());
         // A Play that is tried again waits for them as well.
@@ -257,7 +259,7 @@ impl DrumApp {
         for action in plays {
             self.perform(action, &ctx, now);
         }
-        let refused = self.send_changes();
+        let refused = self.send_wanted(&after);
         self.send_stroke(refused, &ctx);
         // Only now, with everything this frame changed: a close that waited
         // for an export must not miss an edit made in the frame it ended.
@@ -325,12 +327,17 @@ impl DrumApp {
     /// and what the overview is drawn from), the window is drawn once more,
     /// because the overview in this frame was drawn from the layout as it was.
     /// While playing, a later frame may have to know of it as well.
-    fn note_changes(&mut self, before: &Layout, transport: Transport, ctx: &egui::Context) {
-        let now = Layout::of(&self.model);
+    fn note_changes(
+        &mut self,
+        before: &Layout,
+        after: &Layout,
+        transport: Transport,
+        ctx: &egui::Context,
+    ) {
         if transport == Transport::Playing {
-            self.playback.changed(before, &now);
+            self.playback.changed(before, after);
         }
-        if now != *before {
+        if after != before {
             ctx.request_repaint();
         }
     }
