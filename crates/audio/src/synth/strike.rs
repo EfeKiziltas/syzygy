@@ -79,6 +79,9 @@ fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64, part: &mut [f32
             rattle(part, burst, hardness, &mut noise, rate);
         });
     }
+    if recipe.reflections > 0.0 {
+        reflect(mix, part, recipe.reflections, rate);
+    }
     finish(mix, recipe.drive * hardness, rate);
     scale_to(mix, PEAK * single(recipe.level));
     sound
@@ -108,6 +111,30 @@ fn scale_to(sound: &mut [f32], peak: f32) {
         let scale = peak / loudest;
         for sample in sound {
             *sample *= scale;
+        }
+    }
+}
+
+/// A few early reflections give a close drum some space. No feedback:
+/// the first strike stays where it is and there is no extra tail to play.
+fn reflect(mix: &mut [f32], part: &mut [f32], level: f64, rate: f64) {
+    // Muffle the return a little, as the air and the walls do.
+    let smooth = single(1.0 - (-TAU * 5_800.0 / rate).exp());
+    let mut last = 0.0;
+    for (sample, direct) in part.iter_mut().zip(mix.iter()) {
+        last += smooth * (direct - last);
+        *sample = last;
+    }
+    for (delay, weight) in [
+        (0.0053, 0.86),
+        (0.0091, -0.93),
+        (0.0123, 0.78),
+        (0.0206, -0.62),
+        (0.0283, 0.43),
+    ] {
+        let gain = single(weight * level);
+        for (sum, reflected) in mix.iter_mut().skip(frames(delay, rate)).zip(part.iter()) {
+            *sum += reflected * gain;
         }
     }
 }
@@ -256,7 +283,7 @@ fn rattle(out: &mut [f32], burst: &Burst, hardness: f64, noise: &mut Noise, rate
     // the bottom, which is taken away.
     let mut top = [0.0; 2];
     let mut bottom = [0.0; 2];
-    for sample in out {
+    for sample in out.iter_mut() {
         let mut value = noise.next();
         for memory in &mut top {
             *memory += high * (value - *memory);
@@ -268,6 +295,15 @@ fn rattle(out: &mut [f32], burst: &Burst, hardness: f64, noise: &mut Noise, rate
         }
         *sample += single(value * level);
         level *= shrink;
+    }
+    // A stick lands at once. The wires and the surrounding air take a
+    // few milliseconds to answer, without delaying the stroke itself.
+    if burst.rise_seconds > 0.0 {
+        let rise = frames(burst.rise_seconds, rate);
+        let step = 1.0 / count(rise);
+        for (frame, sample) in out.iter_mut().take(rise).enumerate() {
+            *sample *= single(count(frame) * step);
+        }
     }
 }
 
@@ -368,6 +404,7 @@ mod tests {
             shimmer: &[],
             bursts: &[],
             edge_hz: 5_000.0,
+            reflections: 0.0,
             drive: 1.5,
         };
         let with_it = Recipe {
@@ -445,6 +482,38 @@ mod tests {
             assert_eq!(sample.to_bits(), (full * (1.0 - missing)).to_bits());
             missing *= factor;
         }
+    }
+
+    #[test]
+    fn the_wires_build_up_after_the_stick_lands() {
+        let stick = super::super::recipe::burst(1.0, (500.0, 3_000.0), 0.1, 0.7);
+        let wires = stick.rising(0.004);
+        let mut direct = [0.0; 480];
+        let mut delayed = [0.0; 480];
+        rattle(&mut direct, &stick, 1.0, &mut Noise(17), RATE);
+        rattle(&mut delayed, &wires, 1.0, &mut Noise(17), RATE);
+        assert!(loudest(&direct) > 0.01);
+        for (frame, (a, b)) in direct.into_iter().zip(delayed).enumerate() {
+            let gain = single(count(frame.min(192)) / 192.0);
+            assert!((b - a * gain).abs() < 1e-6, "frame {frame}");
+        }
+    }
+
+    #[test]
+    fn the_room_leaves_the_attack_alone_and_does_not_feed_back()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut hit = vec![0.0; 2_400];
+        *hit.first_mut().ok_or("no attack")? = 1.0;
+        // The scratch buffer may still hold sound from an earlier layer.
+        let mut scratch = vec![1.0; hit.len()];
+        reflect(&mut hit, &mut scratch, 0.2, RATE);
+        let (first, rest) = hit.split_first().ok_or("no attack")?;
+        assert_eq!(first.to_bits(), 1.0_f32.to_bits());
+        assert!(loudest(rest.get(..240).ok_or("first 5 ms")?) < 1e-6);
+        let first_echo = rest.get(240..290).ok_or("first reflection")?;
+        assert!((0.08..0.1).contains(&loudest(first_echo)));
+        assert!(loudest(rest.get(1_440..).ok_or("after 30 ms")?) < 1e-6);
+        Ok(())
     }
 
     #[test]

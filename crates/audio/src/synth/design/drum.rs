@@ -19,14 +19,14 @@ const HEAD: [(f64, f64); 6] = [
 /// Resonant head and shell, relative to the head that is struck. Their
 /// pitches stay put while the struck head relaxes.
 const SHELL: [(f64, f64, f64); 8] = [
-    (1.72, 0.86, 0.75),
-    (1.81, 0.55, 0.72),
-    (2.80, 0.47, 0.50),
-    (3.89, 0.63, 0.68),
-    (4.31, 0.49, 0.57),
-    (5.61, 0.46, 0.22),
-    (8.50, 0.51, 0.28),
-    (12.3, 0.44, 0.21),
+    (1.043, 0.63, 0.76),
+    (1.89, 0.68, 0.71),
+    (2.38, 0.68, 0.69),
+    (2.77, 0.77, 0.53),
+    (3.08, 0.71, 0.71),
+    (3.78, 0.82, 0.65),
+    (5.50, 0.21, 0.29),
+    (9.57, 0.18, 0.32),
 ];
 
 /// A drum, described by what one hears.
@@ -128,25 +128,40 @@ impl Factory for Drum {
         };
         // The shell colours the contact more than the wires, which keep
         // rattling a little after the head.
-        let beater = up * (-2.8 * body).exp2();
-        let wire = up * (-body).exp2();
+        let beater = up * (-1.9 * body).exp2();
+        let wires = up * (-0.74 * body).exp2();
+        let air = up * (-2.8 * body).exp2();
         let rattle = seconds * 1.2;
         strike(
             &Recipe {
                 seconds: rattle,
                 level: self.level,
-                resonances: &[head, resonance(&shell, body * overtones, 0.0017)],
+                resonances: &[head, resonance(&shell, body * overtones * 1.45, 0.0025)],
                 shimmer: &[],
                 bursts: &[
                     burst(
                         self.click,
                         (800.0 * beater, 3_200.0 * beater),
-                        0.02 + 0.04 * body,
+                        0.02 + 0.029 * body,
                         1.0,
                     ),
-                    burst(self.wires, (600.0 * wire, 3_000.0 * wire), rattle, 0.7),
+                    burst(
+                        self.wires,
+                        (600.0 * wires, 3_000.0 * wires),
+                        rattle * (1.0 - 0.32 * body),
+                        0.7 + 0.12 * body,
+                    )
+                    .rising(0.004 * body),
+                    burst(
+                        body * (0.2 * self.wires + 0.11 * self.click),
+                        (370.0 * air, 1_000.0 * air),
+                        seconds * 0.7,
+                        0.9,
+                    )
+                    .rising(0.005),
                 ],
                 edge_hz: 500.0 * (5.0 * bright).exp2(),
+                reflections: 0.2 * body,
                 drive: 1.0 + 2.0 * self.punch,
             },
             sample_rate,

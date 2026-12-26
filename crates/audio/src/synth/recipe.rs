@@ -19,6 +19,8 @@ pub(super) struct Recipe<'a> {
     /// Tones above this frequency are weaker, and more so the softer the
     /// hit: a soft stroke touches the drum for longer, which mutes them.
     pub edge_hz: f64,
+    /// Strength of the first reflections of a close drum.
+    pub reflections: f64,
     /// How hard the loudest moments are rounded off (0 is not at all). It
     /// makes the sound fuller at the same peak.
     pub drive: f64,
@@ -71,8 +73,17 @@ pub(super) struct Burst {
     pub low_hz: f64,
     pub high_hz: f64,
     pub seconds: f64,
+    /// Time for a secondary vibration to build up, zero for direct contact.
+    pub rise_seconds: f64,
     /// How much more of it a harder hit makes: 0 is always the same share.
     pub bite: f64,
+}
+
+impl Burst {
+    pub(super) const fn rising(mut self, seconds: f64) -> Self {
+        self.rise_seconds = seconds;
+        self
+    }
 }
 
 pub(super) const fn mode(hz: f64, level: f64, seconds: f64) -> Mode {
@@ -85,6 +96,7 @@ pub(super) const fn burst(level: f64, band: (f64, f64), seconds: f64, bite: f64)
         low_hz: band.0,
         high_hz: band.1,
         seconds,
+        rise_seconds: 0.0,
         bite,
     }
 }

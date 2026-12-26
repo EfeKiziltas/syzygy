@@ -1,4 +1,4 @@
-use super::{Factory, Knob};
+use super::{Factory, Knob, cymbal::bow_wash};
 use crate::sound::SoundSet;
 use crate::synth::recipe::{Recipe, burst, mode, resonance};
 use crate::synth::strike::strike;
@@ -18,14 +18,14 @@ const TONES: [(f64, f64, f64); 7] = [
 /// Sympathetic vibration of the cymbal around the cup or the two sides
 /// of a cowbell. Each entry gives pitch ratio, weight and decay for both.
 const BODY: [([f64; 3], [f64; 3]); 8] = [
-    ([1.02, 0.37, 0.45], [1.03, 0.47, 0.49]),
-    ([2.78, 0.44, 0.76], [1.55, 0.76, 0.62]),
-    ([3.57, 0.82, 0.59], [2.18, 0.52, 0.52]),
-    ([4.81, 0.78, 0.46], [3.73, 0.41, 0.43]),
-    ([4.87, 0.74, 0.50], [4.96, 0.81, 0.38]),
-    ([6.88, 0.41, 0.26], [5.40, 0.73, 0.37]),
-    ([7.13, 0.46, 0.34], [6.27, 0.64, 0.34]),
-    ([9.40, 0.61, 0.17], [7.20, 0.43, 0.28]),
+    ([2.42, 0.51, 0.93], [1.05, 0.48, 0.65]),
+    ([2.93, 0.44, 0.77], [1.54, 0.82, 0.59]),
+    ([4.47, 0.72, 0.68], [2.42, 0.31, 0.52]),
+    ([4.55, 0.76, 0.53], [3.86, 0.42, 0.45]),
+    ([5.72, 0.92, 0.50], [4.82, 0.81, 0.45]),
+    ([6.96, 0.68, 0.44], [6.06, 0.87, 0.39]),
+    ([7.20, 0.85, 0.39], [6.21, 0.66, 0.36]),
+    ([9.26, 0.57, 0.29], [7.20, 0.39, 0.27]),
 ];
 
 /// A bell, described by what one hears.
@@ -103,9 +103,9 @@ impl Factory for Bell {
             mode(hz * ratio, level, seconds * ratio.powf(-0.8))
         });
         let side = BODY.map(
-            |([cup_hz, cup_level, cup_length], [side_hz, side_level, side_length])| {
+            |([cup_pitch, cup_level, cup_length], [side_pitch, side_level, side_length])| {
                 mode(
-                    hz * blend(cup_hz, side_hz),
+                    hz * blend(cup_pitch, side_pitch),
                     blend(cup_level, side_level),
                     seconds * blend(cup_length, side_length),
                 )
@@ -113,31 +113,34 @@ impl Factory for Bell {
         );
         let body = self.body;
         let ringing = body * self.overtones;
-        let up = (2.0 * (bright - 0.5) - body).exp2();
+        let up = (2.0 * (bright - 0.5) - 0.65 * body).exp2();
         strike(
             &Recipe {
                 seconds,
                 level: self.level,
                 resonances: &[
                     resonance(&modes, 1.0, 0.0),
-                    resonance(&side, ringing * blend(3.2, 1.1), 0.0007),
+                    resonance(&side, ringing * blend(2.84, 1.63), 0.0007),
                 ],
-                shimmer: &[],
+                // Striking the cup also excites the rest of the cymbal.
+                shimmer: &[bow_wash(ringing * (1.0 - clank) * 1.4, hz / 660.0, seconds)],
                 bursts: &[
                     burst(
-                        self.stick,
+                        self.stick * (1.0 + 0.55 * body),
                         (2_000.0 * up, 9_000.0 * up),
                         0.01 + 0.045 * body,
                         0.9,
                     ),
                     burst(
-                        0.45 * ringing * (1.0 - clank),
+                        ringing * blend(0.95, 0.25),
                         (1_800.0, 6_800.0),
-                        seconds * 0.78,
-                        0.73,
-                    ),
+                        seconds * 0.65,
+                        0.62,
+                    )
+                    .rising(0.01),
                 ],
                 edge_hz: 1_500.0 * (3.0 * bright).exp2(),
+                reflections: 0.0,
                 drive: 1.0,
             },
             sample_rate,

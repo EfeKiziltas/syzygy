@@ -5,16 +5,38 @@ use crate::synth::strike::strike;
 
 /// Bow resonances in Hz, relative strength and share of the decay time.
 /// Close pairs beat against each other. The lower tones outlast the ping.
-const BOW: [(f64, f64, f64); 8] = [
-    (345.0, 0.35, 0.06),
-    (716.0, 0.21, 0.17),
-    (1_647.0, 0.14, 0.94),
-    (2_169.0, 0.12, 0.87),
-    (2_750.0, 0.36, 0.55),
-    (2_798.0, 0.24, 0.52),
-    (4_590.0, 0.34, 0.30),
-    (4_865.0, 0.28, 0.30),
+const BOW: [(f64, f64, f64); 16] = [
+    (342.0, 0.28, 0.07),
+    (435.0, 0.32, 0.11),
+    (580.0, 0.18, 0.06),
+    (923.0, 0.11, 0.08),
+    (1_616.0, 0.09, 0.98),
+    (1_653.0, 0.06, 0.96),
+    (2_127.0, 0.10, 0.85),
+    (2_177.0, 0.10, 0.94),
+    (2_654.0, 0.23, 0.86),
+    (2_660.0, 0.12, 0.89),
+    (2_752.0, 0.19, 0.90),
+    (2_785.0, 0.09, 0.73),
+    (3_877.0, 0.13, 0.68),
+    (3_916.0, 0.17, 0.54),
+    (4_772.0, 0.34, 0.40),
+    (4_864.0, 0.40, 0.36),
 ];
+
+/// The softer ring between the distinct pitches of the bow. It builds
+/// after the strike, and the highest tones die away first.
+pub(super) fn bow_wash(level: f64, up: f64, seconds: f64) -> Shimmer {
+    Shimmer {
+        level,
+        count: 24,
+        low_hz: 1_550.0 * up,
+        high_hz: 6_620.0 * up,
+        low_seconds: seconds * 1.12,
+        high_seconds: seconds * 0.68,
+        rise_seconds: 0.013,
+    }
+}
 
 /// A cymbal, described by what one hears.
 ///
@@ -92,17 +114,6 @@ impl Factory for Cymbal {
             (low * shift, (high * shift).min(14_000.0))
         };
 
-        // Between the distinct pitches of the bow, a softer ring builds up
-        // a few milliseconds later. Its high end dies away first.
-        let spread = Shimmer {
-            level: body * 0.28,
-            count: 24,
-            low_hz: 1_890.0 * up,
-            high_hz: 6_780.0 * up,
-            low_seconds: seconds * 0.86,
-            high_seconds: seconds * 0.39,
-            rise_seconds: 0.006,
-        };
         let ping_tones = Shimmer {
             level: ping,
             count: 300,
@@ -125,30 +136,38 @@ impl Factory for Cymbal {
             &Recipe {
                 seconds,
                 level: self.level,
-                resonances: &[resonance(&bow, 0.25 * body, 0.001)],
-                shimmer: &[ping_tones, ring_tones, spread],
+                resonances: &[resonance(&bow, 0.37 * body, 0.0008)],
+                shimmer: &[ping_tones, ring_tones, bow_wash(body * 0.3, up, seconds)],
                 bursts: &[
                     burst(
                         stick,
-                        band(4_000.0, 13_000.0, 2.4),
-                        0.05 - 0.023 * body,
+                        band(4_000.0, 13_000.0, 1.3),
+                        0.05 - 0.032 * body,
                         0.8 - 0.3 * body,
                     ),
                     burst(
-                        stick * 0.4,
-                        band(3_500.0, 11_000.0, 0.73),
-                        0.3 - 0.16 * body,
+                        stick * (0.4 - 0.15 * body),
+                        band(3_500.0, 11_000.0, 0.84),
+                        0.3 - 0.23 * body,
                         -0.3 + 0.82 * body,
                     ),
-                    burst(wash, band(5_000.0, 14_000.0, 2.0), seconds * 0.7, 0.3),
+                    burst(
+                        wash,
+                        band(5_000.0, 14_000.0, 1.71),
+                        seconds * (0.7 + 0.04 * body),
+                        0.3,
+                    )
+                    .rising(0.009 * body),
                     burst(
                         wash * (0.3 + 0.45 * body),
                         band(2_000.0, 6_000.0, 1.4),
-                        seconds * (0.5 + 0.5 * body),
+                        seconds * (0.5 + 0.54 * body),
                         -0.6 * (1.0 - body),
-                    ),
+                    )
+                    .rising(0.019 * body),
                 ],
                 edge_hz: 14_000.0 * up,
+                reflections: 0.0,
                 drive: 1.2,
             },
             sample_rate,

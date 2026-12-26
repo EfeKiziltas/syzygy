@@ -247,6 +247,14 @@ mod tests {
         Ok(())
     }
 
+    /// Two crossings of zero per cycle for a pure tone.
+    fn crossings(sound: &[f32]) -> usize {
+        sound
+            .array_windows()
+            .filter(|[a, b]| (*a < 0.0) != (*b < 0.0))
+            .count()
+    }
+
     #[test]
     fn what_a_sound_is_called_is_how_it_sounds() {
         let accents = |instrument| {
@@ -259,13 +267,8 @@ mod tests {
         assert!(closed * 2 < half_open && half_open * 2 < open);
         assert!(open > closed * 4, "{open} and {closed}");
         // The more often a sound goes through zero, the higher it is.
-        let high = |instrument| {
-            accents(instrument).map(|sound| {
-                let pairs = sound.iter().zip(sound.iter().skip(1));
-                let turns = pairs.filter(|(a, b)| (**a < 0.0) != (**b < 0.0));
-                turns.count() * 48_000 / sound.len()
-            })
-        };
+        let high =
+            |instrument| accents(instrument).map(|sound| crossings(&sound) * 48_000 / sound.len());
         let [clear, low, ping] = high(Instrument::RideBell);
         assert!(low < clear && clear < ping, "{low} {clear} {ping}");
         let [deep, punchy, tight] = high(Instrument::Kick);
@@ -274,6 +277,29 @@ mod tests {
         assert!(low < mid && mid < top, "{low} {mid} {top}");
         let [medium, low, high] = high(Instrument::Cowbell);
         assert!(low < medium && medium < high, "{low} {medium} {high}");
+    }
+
+    #[test]
+    fn the_ride_settles_into_a_lower_wash_after_the_stick_lands() {
+        let energy = |sound: &[f32]| sound.iter().map(|v| v * v).sum::<f32>();
+        let rides = Kit::shipped().sounds(Instrument::Ride);
+        let [bright, dark, wash] = [0, 1, 2].map(|i| rides.get(i).design.sounds(48_000));
+        for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+            let [(high, bright_tail), (low, dark_tail), (_, wash_tail)] = [&bright, &dark, &wash]
+                .map(|set| {
+                    let sound = set.of(step);
+                    // A quarter of a second after the stroke the short ping is over.
+                    let tail = sound.get(12_000..).unwrap_or_default();
+                    let share = energy(tail) / energy(sound);
+                    let turns = crossings(tail.get(..12_000).unwrap_or_default());
+                    assert!(share > 0.03, "{step:?} {share}");
+                    // The wash still has pitch, below the hiss of a 7 kHz band.
+                    assert!((1..3_500).contains(&turns), "{step:?} {turns}");
+                    (turns, share)
+                });
+            assert!(low < high, "{step:?}");
+            assert!(wash_tail > bright_tail.max(dark_tail), "{step:?}");
+        }
     }
 
     #[test]
