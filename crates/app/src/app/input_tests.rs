@@ -428,7 +428,7 @@ fn save_leaves_the_tracks_where_they_are() -> TestResult {
     let (menu, events) = mpsc::channel();
     let app = with_model(fake::host([]), four_tracks()).with_menu_events(events);
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(1100.0, 420.0))
+        .with_size(egui::vec2(1100.0, crate::MIN_SIZE.y))
         .with_step_dt(1.0 / 60.0)
         .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
     syzygy::theme::install(&harness.ctx);
@@ -458,7 +458,8 @@ fn save_leaves_the_tracks_where_they_are() -> TestResult {
         harness
             .ctx
             .content_rect()
-            .contains(egui::pos2(0.0, scrolled))
+            .contains(egui::pos2(0.0, scrolled)),
+        "scrolled to {scrolled}, track 1 at {field}"
     );
     menu.send(MenuAction::Save)?;
     steps(&mut harness, 60);
