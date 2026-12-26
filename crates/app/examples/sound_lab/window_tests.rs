@@ -129,3 +129,46 @@ fn two_unsaved_instruments_can_both_be_resumed() -> TestResult {
     assert_eq!(window.state().lab.work.target(), Some(Instrument::Kick));
     Ok(())
 }
+#[test]
+fn a_new_export_note_does_not_play_or_end_a_comparison() -> TestResult {
+    for compare in [false, true] {
+        let mut window = shown()?;
+        if compare {
+            click(&mut window, "Comparison sound");
+            click(&mut window, "Ride · Bell · Ping");
+            assert!(window.state().lab.instead.is_some());
+        }
+        let other = window.state().lab.instead;
+        window.state_mut().audio.calls.clear();
+        click(&mut window, "Lab MIDI export note");
+        click(&mut window, "36 Bass Drum 1");
+        let state = window.state();
+        assert_eq!(state.lab.work.made.sounds.get(0).key.number(), 36);
+        assert_eq!(state.lab.instead, other);
+        if compare {
+            assert!(state.audio.calls.is_empty());
+        } else {
+            assert_eq!(state.audio.calls, [Heard::Accepted]);
+            let heard = state
+                .audio
+                .mixed
+                .pattern()
+                .tracks
+                .first()
+                .ok_or("no track")?;
+            assert_eq!(heard.part.key().number(), 36);
+        }
+        window.state_mut().audio.calls.clear();
+        click(&mut window, "Lab stick");
+        window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        window.event(egui::Event::Text("40".to_owned()));
+        window.key_press(egui::Key::Enter);
+        window.run();
+        assert!(window.state().lab.instead.is_none());
+        assert_eq!(
+            window.state().audio.calls,
+            [Heard::Accepted, Heard::Listen(Some(Articulation::RideBow))]
+        );
+    }
+    Ok(())
+}

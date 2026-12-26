@@ -330,7 +330,7 @@ impl Session {
             &self.kit,
         );
         let original = self.work.family();
-        let before = tone(made.sounds.get(self.work.chosen));
+        let before = self.work.selected().design;
         self.work.touched |= panel.made.is_some() || panel.sound.is_some();
         if let Some(made) = panel.made {
             self.work.made = Arc::new(made);
@@ -339,10 +339,10 @@ impl Session {
             let sounds = &mut Arc::make_mut(&mut self.work.made).sounds;
             self.work.chosen = edit.apply(sounds, self.work.chosen, &self.kit);
         }
-        if panel.sound.is_some() || tone(self.work.selected()) != before {
+        let family = self.work.family();
+        if panel.sound.is_some() || self.work.selected().design != before || family != original {
             self.instead = None;
         }
-        let family = self.work.family();
         if family != original {
             self.rival = family.unwrap_or(self.rival);
         }
@@ -460,9 +460,10 @@ impl Session {
             self.change_to(work);
             ui.ctx().request_repaint();
         }
-        let new = is_other || tone(self.heard()) != before;
-        if changed || new {
-            self.refresh(new);
+        // A MIDI edit must update the track but is silent, just as in the app.
+        let after = tone(self.heard());
+        if changed || is_other || before != after {
+            self.refresh(is_other || before.0 != after.0);
             ui.ctx().request_repaint();
         }
         if std::mem::take(&mut self.listen) {
