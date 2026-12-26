@@ -113,6 +113,11 @@ pub enum StorageError {
     SoundPath(#[from] SoundPathError),
 }
 
+/// A rejected value on write describes the current pattern, not the file on disk.
+fn encoded<T>(result: serde_json::Result<T>) -> Result<T, StorageError> {
+    result.map_err(|error| StorageError::Invalid(error.to_string()))
+}
+
 /// The whole file.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -266,19 +271,26 @@ fn sound_choice(
     instrument: &TrackInstrument,
     dir: &Path,
 ) -> Result<SoundChoice, String> {
-    let last = instrument.sounds().last();
     match sound {
-        SoundDto::Builtin(variant) if *variant <= last => Ok(SoundChoice::Builtin(*variant)),
-        SoundDto::Builtin(variant) => Err(format!(
-            "this version of Syzygy knows no sound {variant} of {}, only 0 to {last}",
-            instrument.name()
-        )),
+        SoundDto::Builtin(variant) => builtin(*variant, instrument),
         SoundDto::File(text) => {
             let path = sound_path::from_written(Path::new(text), Some(dir));
             path.map(SoundChoice::Custom)
                 .map_err(|error| error.to_string())
         }
     }
+}
+
+/// A numbered sound must exist on this particular instrument.
+fn builtin(variant: usize, instrument: &TrackInstrument) -> Result<SoundChoice, String> {
+    let last = instrument.sounds().last();
+    if variant > last {
+        return Err(format!(
+            "this version of Syzygy knows no sound {variant} of {}, only 0 to {last}",
+            instrument.name()
+        ));
+    }
+    Ok(SoundChoice::Builtin(variant))
 }
 
 /// `instrument` with the paths of its sound files put through `map`. One of the
@@ -347,6 +359,17 @@ fn tempo(bpm: u16, what: &str) -> Result<Tempo, String> {
     })
 }
 
+fn check_cell(cell: &Cell) -> Result<(), String> {
+    if cell.len().get() > MAX_CELL_LEN {
+        return Err(format!("the cell has more than {MAX_CELL_LEN} steps"));
+    }
+    Ok(())
+}
+
+fn track_error(index: usize, problem: &str) -> StorageError {
+    StorageError::Invalid(format!("track {}: {problem}", index + 1))
+}
+
 /// Checks one track from the file and builds the model row for it.
 fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
     // Every field by its name, so that one that is written cannot be forgotten here.
@@ -362,9 +385,7 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
         solo,
     } = dto;
     let cell: Cell = cell.parse().map_err(|error| format!("{error}"))?;
-    if cell.len().get() > MAX_CELL_LEN {
-        return Err(format!("the cell has more than {MAX_CELL_LEN} steps"));
-    }
+    check_cell(&cell)?;
     let own_bpm = own_bpm.map(|bpm| tempo(bpm, "own tempo")).transpose()?;
     let step = step_choice(*step)?;
     let instrument = with_files(&instrument.0, |written| {
@@ -476,10 +497,10 @@ fn check_version(version: u32) -> Result<(), StorageError> {
 /// # Errors
 ///
 /// Returns [`StorageError::SoundPath`] for a sound file whose path is not
-/// valid UTF-8, and [`StorageError::Json`] if serialisation fails, which plain
-/// data like this does not do in practice.
+/// valid UTF-8, or [`StorageError::Invalid`] for a pattern the reader would
+/// reject, such as an instrument with duplicate sound names.
 fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
-    let mut text = serde_json::to_string_pretty(&pattern_file(model, dir)?)?;
+    let mut text = encoded(serde_json::to_string_pretty(&pattern_file(model, dir)?))?;
     text.push('\n');
     Ok(text)
 }
@@ -526,13 +547,17 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
             })
         })
         .collect::<Result<_, StorageError>>()?;
-    Ok(FileDto {
+    let file = FileDto {
         version: version_for(model),
         bpm: bpm.bpm(),
         eq: (*eq).into(),
         volume: i64::from(volume.percent()),
         tracks,
-    })
+    };
+    // Use the reader's limits before serialising, so a refusal names the
+    // track and setting without a line and column in a file never written.
+    checked_pattern(&file, dir)?;
+    Ok(file)
 }
 
 /// Reads a model from JSON text and checks it completely. `dir` is the folder
@@ -555,7 +580,7 @@ fn from_json(text: &str, dir: &Path) -> Result<Model, StorageError> {
     checked_pattern(&serde_json::from_str(text)?, dir)
 }
 
-/// Checks the pattern after the reader has checked its version.
+/// Applies the same limits to the pattern being opened or written.
 fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
     let bpm = tempo(file.bpm, "tempo").map_err(StorageError::Invalid)?;
     let master = strip_choice("master", file.volume, file.eq).map_err(StorageError::Invalid)?;
@@ -568,14 +593,19 @@ fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
         .tracks
         .iter()
         .enumerate()
-        .map(|(index, dto)| {
-            row_from_dto(dto, dir)
-                .map_err(|problem| StorageError::Invalid(format!("track {}: {problem}", index + 1)))
-        })
+        .map(|(index, dto)| row_from_dto(dto, dir).map_err(|problem| track_error(index, &problem)))
         .collect::<Result<_, _>>()?;
     let mut model = Model { rows, bpm, master };
     model.share_instruments();
     Ok(model)
+}
+
+/// Relative sound names are resolved exactly once, even when the caller
+/// asks for a pattern such as `./band/groove.json`.
+fn sound_folder(path: &Path) -> std::io::Result<PathBuf> {
+    let mut folder = std::path::absolute(path)?;
+    folder.pop();
+    Ok(folder)
 }
 
 /// Saves `model` to the file at `path`, replacing it if it exists.
@@ -587,13 +617,24 @@ fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
 ///
 /// # Errors
 ///
-/// Returns [`StorageError::Io`] if the file cannot be written, or an error that says
+/// Returns [`StorageError::Invalid`] for a pattern outside the reader's limits,
+/// [`StorageError::Io`] if the file cannot be written, or an error that says
 /// why the pattern cannot be written as text.
 pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
     let real = real_path(path)?;
-    let dir = real.parent().unwrap_or(Path::new(""));
-    let text = to_json(model, dir)?;
-    Ok(write_atomically(&real, text.as_bytes())?)
+    let text = to_json(model, &sound_folder(&real)?)?;
+    write_pattern(&real, text.as_bytes())
+}
+
+/// Both pattern and session readers bound their input. Never replace a
+/// readable copy with one too big for the next launch.
+fn write_pattern(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+    if bytes.len() as u64 > MAX_PATTERN_BYTES {
+        return Err(StorageError::Invalid(format!(
+            "the file would be larger than {MAX_PATTERN_BYTES} bytes"
+        )));
+    }
+    Ok(write_atomically(path, bytes)?)
 }
 
 /// Loads a model from the file at `path`. When `path` is a symbolic link,
@@ -606,6 +647,11 @@ pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
 /// `MAX_PATTERN_BYTES`, [`StorageError::NotText`] if it is not UTF-8, or any
 /// error that says what in the text is not a pattern.
 pub fn load(path: &Path) -> Result<Model, StorageError> {
+    load_with_folder(path).map(|(model, _)| model)
+}
+
+/// Keep the folder used to resolve sound names for any subsequent comparison.
+fn load_with_folder(path: &Path) -> Result<(Model, PathBuf), StorageError> {
     // Not `read_to_string`: a pattern is a few kilobytes, so anything bigger,
     // endless (`/dev/zero`) or blocking (a pipe) is refused before it is read.
     let bytes = read_limited(path, MAX_PATTERN_BYTES).map_err(|error| match error {
@@ -615,8 +661,8 @@ pub fn load(path: &Path) -> Result<Model, StorageError> {
     let text = String::from_utf8(bytes).map_err(|_| StorageError::NotText)?;
     // Some editors put a byte order mark before the text.
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
-    let real = real_path(path)?;
-    from_json(text, real.parent().unwrap_or(Path::new("")))
+    let dir = sound_folder(&real_path(path)?)?;
+    Ok((from_json(text, &dir)?, dir))
 }
 
 /// Whether the file at `path`, which had the pattern `expected`, has something
@@ -627,9 +673,12 @@ pub fn load(path: &Path) -> Result<Model, StorageError> {
 /// The error of the system if it is there but cannot be looked at.
 pub fn holds_something_else(path: &Path, expected: &Model) -> std::io::Result<bool> {
     // As they are written: the same sound file can have more than one path.
-    let dir = path.parent().unwrap_or(Path::new(""));
-    match load(path) {
-        Ok(found) => Ok(to_json(&found, dir).ok() != to_json(expected, dir).ok()),
+    match load_with_folder(path) {
+        Ok((found, dir)) => {
+            // When either comparison fails, ask before overwriting.
+            Ok(!matches!((to_json(&found, &dir), to_json(expected, &dir)),
+                (Ok(a), Ok(b)) if a == b))
+        }
         Err(StorageError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(StorageError::Io(error)) => Err(error),
         Err(_) => Ok(true),
@@ -846,6 +895,17 @@ mod tests {
             from_json(&text, Path::new("")),
             Err(StorageError::Json(_))
         ));
+    }
+
+    #[test]
+    fn every_fixed_subdivision_round_trips() -> Result<(), Box<dyn Error>> {
+        let mut model = four_tracks();
+        let dir = Path::new("");
+        for step in StepChoice::PRESETS {
+            crate::fixtures::row_mut(&mut model, 0)?.step = step;
+            assert_eq!(from_json(&to_json(&model, dir)?, dir)?, model);
+        }
+        Ok(())
     }
 
     #[test]
@@ -1340,13 +1400,10 @@ mod tests {
 
     /// A random valid row.
     fn any_row() -> impl proptest::strategy::Strategy<Value = TrackRow> {
-        use proptest::prelude::{Just, Strategy, prop_oneof};
+        use proptest::prelude::{Strategy, prop_oneof};
         let step = prop_oneof![
-            Just(StepChoice::Quarter),
-            Just(StepChoice::Eighth),
-            Just(StepChoice::EighthTriplet),
-            Just(StepChoice::Sixteenth),
-            (1_u64..=32, 1_u64..=32)
+            4 => proptest::sample::select(StepChoice::PRESETS.to_vec()),
+            1 => (TUPLET_RANGE, TUPLET_RANGE)
                 .prop_map(|(strokes, beats)| StepChoice::Tuplet { strokes, beats }),
         ];
         let choice = prop_oneof![
@@ -1662,6 +1719,21 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn comparing_through_a_link_uses_the_target_folder() -> Result<(), Box<dyn Error>> {
+        let (_directory, real, link) = linked_pattern()?;
+        let expected = model_with_sound("kick.wav".into());
+        save(&link, &expected)?;
+        assert!(!holds_something_else(&link, &expected)?);
+
+        // A different file with the same name beside the shortcut.
+        let changed = model_with_sound(link.with_file_name("kick.wav"));
+        save(&real, &changed)?;
+        assert!(holds_something_else(&link, &expected)?);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn saving_through_a_link_to_a_missing_file_is_refused() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let link = directory.path().join("shortcut.json");
@@ -1781,6 +1853,145 @@ mod tests {
         assert_eq!(
             model.rows.first().map(|row| row.sound.clone()),
             Some(SoundChoice::Custom(PathBuf::from("/old/kick.wav")))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn saving_refuses_any_pattern_the_reader_would_reject() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("practice.json");
+        let mut good = four_tracks();
+        good.set_notation(0, &"X".repeat(MAX_CELL_LEN));
+        save(&path, &good)?;
+        let bytes = std::fs::read(&path)?;
+        assert_eq!(load(&path)?, good);
+
+        let refuses = |model: &Model| -> Result<(), Box<dyn Error>> {
+            assert!(matches!(save(&path, model), Err(StorageError::Invalid(_))));
+            assert_eq!(std::fs::read(&path)?, bytes);
+            Ok(())
+        };
+        let mut model = good.clone();
+        let first = model.rows.first_mut().ok_or("missing first track")?;
+        first.cell = "X".repeat(MAX_CELL_LEN + 1).parse()?;
+        refuses(&model)?;
+        for strokes in [0, 33] {
+            let mut model = good.clone();
+            model.rows.first_mut().ok_or("missing first track")?.step =
+                StepChoice::Tuplet { strokes, beats: 1 };
+            refuses(&model)?;
+        }
+        let mut model = good.clone();
+        let row = model.rows.first().ok_or("missing track")?.clone();
+        model.rows.resize(MAX_TRACKS + 1, row);
+        refuses(&model)?;
+        let mut model = good.clone();
+        model.rows.first_mut().ok_or("missing first track")?.sound = SoundChoice::Builtin(999);
+        refuses(&model)?;
+        let mut model = good.clone();
+        crate::fixtures::row_mut(&mut model, 1)?.strip.eq.low = -13;
+        let session = directory.path().join(session::FILE_NAME);
+        session::write(&session, &good, None)?;
+        let saved = std::fs::read(&session)?;
+        for result in [save(&path, &model), session::write(&session, &model, None)] {
+            assert!(matches!(result, Err(StorageError::Invalid(why))
+                if why == "track 2: equalizer low -13 dB is not between -12 and 12 dB"));
+        }
+        assert_eq!(std::fs::read(&session)?, saved);
+        assert_eq!(std::fs::read(&path)?, bytes);
+        let mut model = good;
+        model.master.eq.high = 13;
+        refuses(&model)?;
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_files_and_invalid_sound_paths_leave_the_previous_file_intact()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("practice.json");
+        let good = four_tracks();
+        save(&path, &good)?;
+        for sound in [
+            "../kick.wav".to_owned(),
+            "x".repeat(usize::try_from(MAX_PATTERN_BYTES)?),
+        ] {
+            let model = model_with_sound(sound.into());
+            assert!(save(&path, &model).is_err());
+            assert_eq!(load(&path)?, good);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_may_be_as_long_as_the_reader_takes() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("practice.json");
+        let longest = " ".repeat(usize::try_from(MAX_PATTERN_BYTES)?);
+        write_pattern(&path, longest.as_bytes())?;
+        // It is read, and only then found to be no pattern.
+        assert!(matches!(load(&path), Err(StorageError::Json(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_sound_names_cannot_replace_a_pattern_or_session() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let pattern = directory.path().join("practice.json");
+        let session = directory.path().join(session::FILE_NAME);
+        let mut model = four_tracks();
+        save(&pattern, &model)?;
+        session::write(&session, &model, None)?;
+        let saved = std::fs::read(&pattern)?;
+        let resumed = std::fs::read(&session)?;
+
+        // Two separate edits can both have chosen a name that was free.
+        let mut made = crate::fixtures::shaker()?;
+        let second = made.sounds.add_like(0).ok_or("no second sound")?;
+        made.sounds.get_mut(second).name = made.sounds.get(0).name.clone();
+        crate::fixtures::row_mut(&mut model, 0)?.set_instrument(Arc::new(made));
+        for result in [
+            save(&pattern, &model),
+            session::write(&session, &model, None),
+        ] {
+            assert!(
+                matches!(result, Err(StorageError::Invalid(why)) if why.contains("two sounds"))
+            );
+        }
+        assert_eq!(std::fs::read(&pattern)?, saved);
+        assert_eq!(std::fs::read(&session)?, resumed);
+        Ok(())
+    }
+
+    #[test]
+    fn relative_pattern_paths_keep_sound_paths_stable_and_detect_external_edits()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir_in(".")?;
+        let folder = directory.path().file_name().ok_or("no directory name")?;
+        let path = Path::new(".").join(folder).join("practice.json");
+        let text = file_with(
+            100,
+            r#"{"instrument":"kick","cell":"X","step":"sixteenth","sound":{"file":"kick.wav"}}"#,
+        );
+        std::fs::write(&path, &text)?;
+        let expected = load(&path)?;
+        assert!(!holds_something_else(&path, &expected)?);
+        std::fs::write(&path, text.replace("100", "120"))?;
+        assert!(holds_something_else(&path, &expected)?);
+
+        save(&path, &expected)?;
+        let plain = Path::new(folder).join("practice.json");
+        assert_eq!(load(&plain)?, expected);
+        save(&plain, &expected)?;
+        let base = std::path::absolute(folder)?;
+        assert_eq!(file_text(&load(&plain)?, &base)?, "kick.wav");
+
+        let session = Path::new(".").join(folder).join(session::FILE_NAME);
+        session::write(&session, &expected, None)?;
+        assert_eq!(
+            session::read(&session)?.ok_or("no session")?.model,
+            expected
         );
         Ok(())
     }

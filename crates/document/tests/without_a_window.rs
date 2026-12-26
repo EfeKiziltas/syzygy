@@ -3,7 +3,7 @@
 
 use std::error::Error;
 
-use syzygy_document::arrangement::{Snapshot, Which, arrange};
+use syzygy_document::arrangement::{Snapshot, arrange};
 use syzygy_document::exports::{EXPORT_SAMPLE_RATE, MidiFile, OverviewFile, WavFile};
 use syzygy_document::files::write_atomically_with;
 use syzygy_document::model::{Model, SoundChoice};
@@ -53,7 +53,6 @@ fn a_sound_file_that_is_gone_is_told_once_and_something_else_plays() -> TestResu
         &Snapshot::of(&model),
         &mut SoundLibrary::new(),
         EXPORT_SAMPLE_RATE,
-        Which::EveryTrack,
     );
     assert_eq!(problems.len(), 1);
     let problem = problems.first().ok_or("no problem")?;

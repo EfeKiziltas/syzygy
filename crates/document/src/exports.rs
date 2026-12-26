@@ -17,7 +17,7 @@ use syzygy_export::{
 };
 use thiserror::Error;
 
-use crate::arrangement::{Problem, Snapshot, Tracks, Which, arrange};
+use crate::arrangement::{Problem, Snapshot, Tracks, for_wav};
 use crate::colours::{MEETING, Paint, TEXT};
 use crate::model::{Model, OverviewState, mixed_number, overview_sheet, unit};
 use crate::sound_library::SoundLibrary;
@@ -46,10 +46,9 @@ pub enum Refusal {
 
 /// Refuses a pattern of which nothing is heard.
 fn needs_a_heard_track(model: &Model) -> Result<(), Refusal> {
-    let tracks = model.rows.len();
-    if tracks == 0 {
+    if model.rows.is_empty() {
         Err(Refusal::NoTracks)
-    } else if (0..tracks).any(|track| model.is_audible(track)) {
+    } else if model.audibility().any(|heard| heard) {
         Ok(())
     } else {
         Err(Refusal::NothingHeard)
@@ -128,11 +127,7 @@ impl WavFile {
     pub fn of(model: &Model, library: &mut SoundLibrary) -> Result<Self, Refusal> {
         needs_a_heard_track(model)?;
         let wanted = Snapshot::of(model);
-        let (arrangement, problems) =
-            arrange(&wanted, library, EXPORT_SAMPLE_RATE, Which::HeardTracks);
-        if let Some(problem) = problems.into_iter().next() {
-            return Err(Refusal::Sound(problem));
-        }
+        let arrangement = for_wav(&wanted, library, EXPORT_SAMPLE_RATE).map_err(Refusal::Sound)?;
         // By its name, so that a new part of it cannot be missing from the file. The
         // sounds of the tracks and their strips are in the arrangement.
         let Snapshot {
@@ -214,7 +209,7 @@ impl OverviewFile {
             background: Colour::rgb(255, 255, 255),
             text: TEXT.light,
             highlight: MEETING.light,
-            audible: (0..rows.len()).map(|lane| model.is_audible(lane)).collect(),
+            audible: model.audibility().collect(),
             title,
             subtitle,
         };

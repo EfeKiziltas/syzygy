@@ -15,7 +15,7 @@ use muda::{
 };
 use syzygy_audio::Start;
 
-use crate::menu::MenuAction;
+use crate::menu::{Export, MenuAction};
 
 /// The modifier of a shortcut.
 const COMMAND: Modifiers = Modifiers::META;
@@ -101,7 +101,7 @@ fn app_menu(actions: &mut Actions) -> Result<Submenu> {
 
 /// Opening, saving and exporting.
 fn file_menu(actions: &mut Actions) -> Result<Submenu> {
-    submenu(
+    let menu = submenu(
         "File",
         &[
             &actions.item("Open…", MenuAction::Open, Some((COMMAND, Code::KeyO))),
@@ -112,19 +112,17 @@ fn file_menu(actions: &mut Actions) -> Result<Submenu> {
                 Some((COMMAND_SHIFT, Code::KeyS)),
             ),
             &PredefinedMenuItem::separator(),
-            &actions.item(
-                "Export MIDI…",
-                MenuAction::ExportMidi,
-                Some((COMMAND, Code::KeyE)),
-            ),
-            &actions.item(
-                "Export WAV…",
-                MenuAction::ExportWav,
-                Some((COMMAND_SHIFT, Code::KeyE)),
-            ),
-            &actions.item("Export Overview…", MenuAction::ExportOverview, None),
         ],
-    )
+    )?;
+    for format in Export::ALL {
+        let (label, shortcut) = match format {
+            Export::Midi => (format.label(), Some((COMMAND, Code::KeyE))),
+            Export::Wav => (format.label(), Some((COMMAND_SHIFT, Code::KeyE))),
+            Export::Overview => ("Export Overview…", None),
+        };
+        menu.append(&actions.item(label, MenuAction::Export(format), shortcut))?;
+    }
+    Ok(menu)
 }
 
 /// Undo, Redo and the new instruments.

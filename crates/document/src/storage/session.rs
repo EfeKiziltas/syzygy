@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::files::{can_write_beside, read_limited, write_atomically};
+use crate::files::{can_write_beside, read_limited};
 use crate::model::Model;
 use serde::{Deserialize, Serialize};
 
@@ -61,8 +61,8 @@ pub fn read(path: &Path) -> Result<Option<Snapshot>, StorageError> {
         return Err(StorageError::UnsupportedVersion(session.version));
     }
     check_version(session.pattern.version)?;
-    let dir = path.parent().unwrap_or(Path::new(""));
-    let mut model = checked_pattern(&session.pattern, dir)?;
+    let dir = super::sound_folder(path)?;
+    let mut model = checked_pattern(&session.pattern, &dir)?;
     let file = session
         .file
         .filter(|file| file.is_absolute() && session.drafts.is_empty());
@@ -87,10 +87,10 @@ pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), Stor
     // A user may have saved a pattern here and since opened another file,
     // or opened this one under a different name. Recheck before replacing it.
     read(path)?;
-    let dir = path.parent().unwrap_or(Path::new(""));
+    let dir = super::sound_folder(path)?;
     let session = Session {
         version: SESSION_VERSION,
-        pattern: pattern_file(model, dir)?,
+        pattern: pattern_file(model, &dir)?,
         file: file.map(Path::to_owned),
         drafts: model
             .rows
@@ -100,8 +100,9 @@ pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), Stor
             .map(|(index, row)| (index, row.notation.clone()))
             .collect(),
     };
+    let bytes = super::encoded(serde_json::to_vec(&session))?;
     std::fs::create_dir_all(dir)?;
-    Ok(write_atomically(path, &serde_json::to_vec(&session)?)?)
+    super::write_pattern(path, &bytes)
 }
 
 #[cfg(test)]
@@ -248,6 +249,33 @@ mod tests {
         std::fs::write(&path, &bytes)?;
         assert!(read(&path).is_err());
         assert!(write(&path, &Model::default(), None).is_err());
+        assert_eq!(std::fs::read(&path)?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn the_folder_of_a_session_is_made_if_it_is_not_there() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("Syzygy").join(FILE_NAME);
+        write(&path, &Model::default(), None)?;
+        assert_eq!(read(&path)?.ok_or("no session")?.model, Model::default());
+        Ok(())
+    }
+
+    #[test]
+    fn an_oversized_session_leaves_the_previous_one_intact() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let model = Model::default();
+        write(&path, &model, None)?;
+        let bytes = std::fs::read(&path)?;
+        let long = directory
+            .path()
+            .join("x".repeat(usize::try_from(MAX_PATTERN_BYTES)?));
+        assert!(matches!(
+            write(&path, &model, Some(&long)),
+            Err(StorageError::Invalid(_))
+        ));
         assert_eq!(std::fs::read(&path)?, bytes);
         Ok(())
     }

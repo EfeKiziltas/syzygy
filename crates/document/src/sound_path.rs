@@ -29,8 +29,9 @@ pub enum SoundPathError {
 ///
 /// # Errors
 ///
-/// Returns [`SoundPathError::NotText`] for a path that is not UTF-8, and
-/// [`SoundPathError::NotAbsolute`] for a relative one when there is no folder.
+/// Returns [`SoundPathError::NotText`] for a path that is not UTF-8,
+/// [`SoundPathError::NotAbsolute`] for a relative one when there is no folder,
+/// and [`SoundPathError::Leaves`] if a relative path leaves that folder.
 pub fn to_text(path: &Path, dir: Option<&Path>) -> Result<String, SoundPathError> {
     let not_text = || SoundPathError::NotText(path.to_owned());
     let Some(dir) = dir else {
@@ -39,11 +40,14 @@ pub fn to_text(path: &Path, dir: Option<&Path>) -> Result<String, SoundPathError
             .map(str::to_owned)
             .ok_or_else(not_text);
     };
+    if path.is_relative() {
+        check_relative(path)?;
+    }
     let inside = dir
         .is_absolute()
         .then(|| path.strip_prefix(dir).ok())
         .flatten()
-        .filter(|inside| from_written(inside, Some(dir)).is_ok());
+        .filter(|inside| check_relative(inside).is_ok());
     let Some(inside) = inside else {
         return path.to_str().map(str::to_owned).ok_or_else(not_text);
     };
@@ -68,6 +72,11 @@ pub fn from_written(written: &Path, dir: Option<&Path>) -> Result<PathBuf, Sound
     let Some(dir) = dir else {
         return absolute(written).map(Path::to_owned);
     };
+    check_relative(written)?;
+    Ok(dir.join(written))
+}
+
+fn check_relative(written: &Path) -> Result<(), SoundPathError> {
     let stays_inside = !written.as_os_str().is_empty()
         && written
             .components()
@@ -75,7 +84,7 @@ pub fn from_written(written: &Path, dir: Option<&Path>) -> Result<PathBuf, Sound
     if !stays_inside {
         return Err(SoundPathError::Leaves(written.to_owned()));
     }
-    Ok(dir.join(written))
+    Ok(())
 }
 
 /// `path`, if it says where it is from the start.
@@ -120,7 +129,10 @@ mod tests {
     fn a_path_may_not_leave_the_folder() {
         for written in ["../kick.wav", "a/../../kick.wav", "./kick.wav", ""] {
             let read = from_written(Path::new(written), Some(&at("songs")));
-            assert!(matches!(read, Err(SoundPathError::Leaves(_))), "{written}");
+            assert!(
+                matches!(&read, Err(SoundPathError::Leaves(path)) if path == Path::new(written)),
+                "{read:?}"
+            );
         }
     }
 

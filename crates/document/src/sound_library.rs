@@ -189,20 +189,25 @@ impl SoundLibrary {
     /// seconds): once, when that time has passed, and whenever
     /// [`reread_changed`](Self::reread_changed) is asked.
     pub fn sound_for(&mut self, voice: &Voice, sample_rate: u32) -> Result<SoundSet, String> {
-        match voice {
-            Voice::Own(sound) => Ok(self.own(*sound, sample_rate)),
-            Voice::File(path) => self.file(path, sample_rate).map(SoundSet::from),
-        }
+        self.resolve(voice, sample_rate, false)
+            .map_err(|(_, text)| text)
     }
 
-    /// Why the file of `voice` could not be loaded when it was last looked at, even
-    /// if its sound from before is still there to play.
-    pub(crate) fn failure_of(&self, voice: &Voice, sample_rate: u32) -> Option<&str> {
-        let Voice::File(path) = voice else {
-            return None;
-        };
-        let failure = self.failures.get(&(path.clone(), sample_rate));
-        failure.map(|(_, failure)| failure.as_str())
+    /// Keep the failing path with the reason. Playback can use the previous
+    /// buffer after a failed refresh, but a WAV needs the current file.
+    pub(crate) fn resolve<'a>(
+        &mut self,
+        voice: &'a Voice,
+        sample_rate: u32,
+        require_current: bool,
+    ) -> Result<SoundSet, (&'a Path, String)> {
+        match voice {
+            Voice::Own(sound) => Ok(self.own(*sound, sample_rate)),
+            Voice::File(path) => self
+                .file(path, sample_rate, require_current)
+                .map(SoundSet::from)
+                .map_err(|text| (path.as_path(), text)),
+        }
     }
 
     /// The sound that `design` describes, made now or before.
@@ -358,8 +363,16 @@ impl SoundLibrary {
     }
 
     /// The sound of the file at `path`, from the cache or from the disk.
-    fn file(&mut self, path: &Path, sample_rate: u32) -> Result<Sound, String> {
+    fn file(
+        &mut self,
+        path: &Path,
+        sample_rate: u32,
+        require_current: bool,
+    ) -> Result<Sound, String> {
         let key = (path.to_path_buf(), sample_rate);
+        if require_current && let Some((_, failure)) = self.failures.get(&key) {
+            return Err(failure.clone());
+        }
         if let Some(loaded) = self.files.get(&key) {
             return Ok(Arc::clone(&loaded.sound));
         }
@@ -889,17 +902,23 @@ mod tests {
         let row = row_with(SoundChoice::Custom(path.clone()))?;
         let mut library = SoundLibrary::new();
         let before = library.sound_for(&row.voice(), 48_000)?;
-        assert_eq!(library.failure_of(&row.voice(), 48_000), None);
+        assert_eq!(
+            library.resolve(&row.voice(), 48_000, true),
+            Ok(before.clone())
+        );
         std::fs::remove_file(&path)?;
         // Nothing that is heard is different, but the file is not there.
         assert!(!library.reread_changed(Lost::Keep));
         assert_eq!(library.sound_for(&row.voice(), 48_000)?, before);
-        let failure = library
-            .failure_of(&row.voice(), 48_000)
+        let voice = row.voice();
+        let (failed_path, failure) = library
+            .resolve(&voice, 48_000, true)
+            .err()
             .ok_or("no reason")?;
+        assert_eq!(failed_path, path);
         assert!(failure.contains("hit.wav"), "{failure}");
         let kit = row_with(SoundChoice::Builtin(0))?;
-        assert_eq!(library.failure_of(&kit.voice(), 48_000), None);
+        assert!(library.resolve(&kit.voice(), 48_000, true).is_ok());
         // For a pattern that is opened anew it is gone.
         assert!(library.reread_changed(Lost::Drop));
         assert!(library.sound_for(&row.voice(), 48_000).is_err());
@@ -988,7 +1007,7 @@ mod tests {
         assert_eq!(library.reads(), 1);
         // The one that stands in for the file is that of its own knobs.
         assert_eq!(Some(&library.own(row.stand_in(), 8_000)), first.first());
-        assert_eq!(library.failure_of(&row.voice(), 8_000), None);
+        assert!(library.resolve(&row.voice(), 8_000, true).is_ok());
         Ok(())
     }
 
@@ -1028,6 +1047,23 @@ mod tests {
         row.set_instrument(syzygy_engine::Instrument::Kick);
         library.retain_used(&[row]);
         assert_eq!(library.made.len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_export_neither_makes_a_substitute_nor_reads_later_files() -> TestResult {
+        use crate::exports::{Refusal, WavFile};
+        let folder = tempfile::tempdir()?;
+        let gone = folder.path().join("gone.wav");
+        let later = write_wav(folder.path(), "later.wav")?;
+        let mut model = crate::fixtures::four_tracks();
+        model.set_sound(0, SoundChoice::Custom(gone.clone()));
+        model.set_sound(1, SoundChoice::Custom(later));
+        let mut library = SoundLibrary::new();
+        assert!(matches!(WavFile::of(&model, &mut library),
+            Err(Refusal::Sound(problem)) if problem.file == Some(gone)));
+        assert_eq!(library.reads(), 1);
+        assert_eq!(library.made, []);
         Ok(())
     }
 }

@@ -24,10 +24,10 @@ use super::{DrumApp, ui_tests};
 use crate::audio_link::RECONNECT_INTERVAL;
 use crate::fake::{self, Call, FakeHost, Queue};
 use crate::host::FileRequest;
-use crate::menu::MenuAction;
+use crate::menu::{Export, MenuAction};
 use syzygy::notice::Level;
-use syzygy_document::arrangement::{Snapshot, Which, arrange};
-use syzygy_document::exports::{EXPORT_SAMPLE_RATE, OVERVIEW_FILE_WIDTH};
+use syzygy_document::arrangement::Snapshot;
+use syzygy_document::exports::{EXPORT_SAMPLE_RATE, OVERVIEW_FILE_WIDTH, WavFile};
 use syzygy_document::fixtures::{row, row_mut, shaker};
 use syzygy_document::model::{Model, OverviewState, SoundChoice, overview_sheet};
 use syzygy_document::save_point::SavePoint;
@@ -38,7 +38,7 @@ fn exporting_midi_writes_a_midi_file() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("groove.mid");
     let (mut app, host) = quiet_with_host();
-    export(&mut app, &host, MenuAction::ExportMidi, &path);
+    export(&mut app, &host, Export::Midi, &path);
     assert!(std::fs::read(&path)?.starts_with(b"MThd"));
     assert_eq!(status_text(&app)?, "Exported 15 beats to groove.mid");
     Ok(())
@@ -49,7 +49,7 @@ fn exporting_wav_writes_a_wav_file() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("groove.wav");
     let (mut app, host) = quiet_with_host();
-    export(&mut app, &host, MenuAction::ExportWav, &path);
+    export(&mut app, &host, Export::Wav, &path);
     assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
     assert_eq!(
         status_text(&app)?,
@@ -65,7 +65,7 @@ fn exporting_wav_applies_the_master_and_track_strips() -> Result<(), Box<dyn Err
     let boosted = directory.path().join("boosted.wav");
     let (mut app, host) = quiet_with_host();
     let wav = |app: &mut DrumApp, path: &Path| {
-        export(app, &host, MenuAction::ExportWav, path);
+        export(app, &host, Export::Wav, path);
     };
     let original = row(&app.model, 0)?.strip;
     wav(&mut app, &flat);
@@ -98,10 +98,7 @@ fn exporting_an_empty_pattern_is_an_error() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let (mut app, host) = quiet_with_host();
     app.model.rows.clear();
-    for (name, action) in [
-        ("empty.mid", MenuAction::ExportMidi),
-        ("empty.wav", MenuAction::ExportWav),
-    ] {
+    for (name, action) in [("empty.mid", Export::Midi), ("empty.wav", Export::Wav)] {
         let path = directory.path().join(name);
         export(&mut app, &host, action, &path);
         assert!(!path.exists());
@@ -116,7 +113,7 @@ fn exporting_the_overview_writes_an_svg_page() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("overview.svg");
     let (mut app, host) = quiet_with_host();
-    export(&mut app, &host, MenuAction::ExportOverview, &path);
+    export(&mut app, &host, Export::Overview, &path);
     let text = std::fs::read_to_string(&path)?;
     assert!(text.starts_with("<?xml"));
     assert!(text.contains(r#"width="1000""#));
@@ -137,7 +134,7 @@ fn the_overview_file_leaves_room_for_its_title_above_the_first_line() -> Result<
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("overview.svg");
     let (mut app, host) = quiet_with_host();
-    export(&mut app, &host, MenuAction::ExportOverview, &path);
+    export(&mut app, &host, Export::Overview, &path);
     let text = std::fs::read_to_string(&path)?;
     // The page is as tall as the same overview laid out with the header's room.
     let state = OverviewState::of(&app.model);
@@ -212,7 +209,7 @@ fn the_file_dims_the_lanes_that_are_not_heard_like_the_panel() -> Result<(), Box
         let (mut app, host) = quiet_with_host();
         app.model = ui_tests::model_from(ui_tests::COMBINED)?;
         edit(&mut app.model);
-        export(&mut app, &host, MenuAction::ExportOverview, &path);
+        export(&mut app, &host, Export::Overview, &path);
         files.push(std::fs::read_to_string(&path)?);
     }
     // Three different files.
@@ -247,7 +244,7 @@ fn the_title_of_the_overview_file_is_escaped() -> Result<(), Box<dyn Error>> {
         path: PathBuf::from("a&b<script>\"c.tar.json"),
         holds: app.model.clone(),
     };
-    export(&mut app, &host, MenuAction::ExportOverview, &path);
+    export(&mut app, &host, Export::Overview, &path);
     let text = std::fs::read_to_string(&path)?;
     assert!(text.contains("<title>a&amp;b&lt;script&gt;&quot;c.tar</title>"));
     assert!(!text.contains("<script>"));
@@ -275,7 +272,7 @@ fn an_overview_that_is_not_shown_is_not_exported_and_says_why() -> Result<(), Bo
     ] {
         let host = fake::host([]);
         app.host = Box::new(FakeHost(Rc::clone(&host)));
-        export(&mut app, &host, MenuAction::ExportOverview, &path);
+        export(&mut app, &host, Export::Overview, &path);
         let text = status_text(&app)?;
         assert!(
             text.starts_with(&format!("Could not export the overview: {reason}")),
@@ -293,7 +290,7 @@ fn an_overview_that_is_not_shown_is_not_exported_and_says_why() -> Result<(), Bo
 fn cancelling_the_overview_export_changes_nothing() {
     let (mut app, host) = quiet_with_host();
     app.perform(
-        MenuAction::ExportOverview,
+        MenuAction::Export(Export::Overview),
         &egui::Context::default(),
         Instant::now(),
     );
@@ -314,7 +311,7 @@ fn a_warning_built_again_does_not_hide_why_nothing_was_exported() -> Result<(), 
     let missing = directory.path().join("missing.wav");
     app.model.set_sound(0, SoundChoice::Custom(missing));
     output.borrow_mut().queue = Queue::Full(2);
-    export(&mut app, &host, MenuAction::ExportWav, &exported);
+    export(&mut app, &host, Export::Wav, &exported);
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
     // What the next frames do: two refusals, then it is taken.
     assert!(app.send_changes());
@@ -370,7 +367,7 @@ fn an_output_that_comes_back_after_a_refused_export_does_not_hide_why() -> Resul
     // The device goes away, and nothing takes its place yet.
     output.borrow_mut().failed = true;
     let exported = directory.path().join("loop.wav");
-    export(&mut app, &host, MenuAction::ExportWav, &exported);
+    export(&mut app, &host, Export::Wav, &exported);
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
 
     let next = fake::output();
@@ -405,7 +402,7 @@ fn exporting_leaves_playback_alone_when_a_file_read_again_is_the_same() -> Resul
         output.borrow_mut().calls.clear();
         let reads = app.library.reads();
 
-        export(&mut app, &host, MenuAction::ExportWav, &exported);
+        export(&mut app, &host, Export::Wav, &exported);
         assert!(exported.is_file());
         // The file was read again, and is the same: playback is not given
         // its sound anew, which would cut off a hit that is ringing.
@@ -432,7 +429,7 @@ fn exporting_tells_playback_of_a_missing_sound_file_that_is_back() -> Result<(),
         // The file is put back while the pattern plays, and a WAV is exported.
         write_wav(directory.path(), "hit.wav")?;
         output.borrow_mut().calls.clear();
-        export(&mut app, &host, MenuAction::ExportWav, &exported);
+        export(&mut app, &host, Export::Wav, &exported);
         assert!(exported.is_file());
 
         // What the end of the frame does: playback gets the file too.
@@ -476,14 +473,14 @@ fn a_bad_sound_file_replaced_by_a_good_one_that_looks_alike_is_played_and_export
     app.set_custom_sound(0, sound.clone());
     app.send_changes();
     assert!(matches!(app.sounds, Sounds::StandIn(_)));
-    export(&mut app, &host, MenuAction::ExportWav, &exported);
+    export(&mut app, &host, Export::Wav, &exported);
     assert!(!exported.exists());
 
     // The good file is moved into its place: Play and the export use it.
     std::fs::rename(&good, &sound)?;
     app.toggle_play();
     assert!(matches!(app.sounds, Sounds::AsChosen));
-    export(&mut app, &host, MenuAction::ExportWav, &exported);
+    export(&mut app, &host, Export::Wav, &exported);
     assert!(exported.is_file());
     Ok(())
 }
@@ -500,18 +497,18 @@ fn exporting_reads_a_replaced_sound_file_again_for_playback_too() -> Result<(), 
         app.set_custom_sound(0, sound.clone());
         app.send_changes();
         // Warm the export's own cache, and see that an unchanged file changes nothing.
-        export(&mut app, &host, MenuAction::ExportWav, &exported);
+        export(&mut app, &host, Export::Wav, &exported);
         assert!(has_arrangement(&app));
         let old = std::fs::read(&exported)?;
 
         replace_wav(&sound)?;
         output.borrow_mut().calls.clear();
-        export(&mut app, &host, MenuAction::ExportWav, &exported);
+        export(&mut app, &host, Export::Wav, &exported);
 
         let control = directory.path().join("control.wav");
         let (mut fresh, fresh_host) = quiet_with_host();
         fresh.set_custom_sound(0, sound.clone());
-        export(&mut fresh, &fresh_host, MenuAction::ExportWav, &control);
+        export(&mut fresh, &fresh_host, Export::Wav, &control);
         let new = std::fs::read(&exported)?;
         assert_ne!(new, old);
         assert_eq!(new, std::fs::read(&control)?);
@@ -541,7 +538,7 @@ fn a_refused_export_says_why_even_when_playback_changes_too() -> Result<(), Box<
     app.send_changes();
 
     std::fs::remove_file(&sound)?;
-    export(&mut app, &host, MenuAction::ExportWav, &exported);
+    export(&mut app, &host, Export::Wav, &exported);
     // The user asks for the sound that is gone, which playback has to tell then.
     app.set_custom_sound(0, sound);
     // What the end of the frame does.
@@ -583,11 +580,11 @@ fn a_wav_export_needs_no_file_for_a_track_that_is_not_heard() -> Result<(), Box<
             (app, host)
         };
         let (mut with_builtin, host) = groove();
-        export(&mut with_builtin, &host, MenuAction::ExportWav, &control);
+        export(&mut with_builtin, &host, Export::Wav, &control);
 
         let (mut app, host) = groove();
         app.set_custom_sound(0, missing.clone());
-        export(&mut app, &host, MenuAction::ExportWav, &exported);
+        export(&mut app, &host, Export::Wav, &exported);
         assert_eq!(std::fs::read(&exported)?, std::fs::read(&control)?);
         // Playback still needs the file, and says that it is not there.
         let (_, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), 44_100);
@@ -595,7 +592,7 @@ fn a_wav_export_needs_no_file_for_a_track_that_is_not_heard() -> Result<(), Box<
 
         // A file that is there is not read for a track that is not heard.
         app.set_custom_sound(0, write_wav(directory.path(), "gone.wav")?);
-        export(&mut app, &host, MenuAction::ExportWav, &exported);
+        export(&mut app, &host, Export::Wav, &exported);
         assert_eq!(app.library.cached_files(), 0);
 
         // Heard again, a missing file refuses the export.
@@ -605,7 +602,7 @@ fn a_wav_export_needs_no_file_for_a_track_that_is_not_heard() -> Result<(), Box<
             row.muted = false;
             row.solo = false;
         }
-        export(&mut app, &host, MenuAction::ExportWav, &exported);
+        export(&mut app, &host, Export::Wav, &exported);
         assert!(!exported.exists());
         assert!(
             status_text(&app)?.starts_with("Could not export loop.wav: could not read gone.wav")
@@ -618,7 +615,7 @@ fn a_wav_export_needs_no_file_for_a_track_that_is_not_heard() -> Result<(), Box<
 fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("loop.wav");
-    let length = |seconds: f64| -> Result<u64, Box<dyn Error>> {
+    let length = |seconds: f64| -> Result<(Duration, u64), Box<dyn Error>> {
         let (mut app, host) = quiet_with_host();
         app.model.rows.truncate(2);
         let muted = app.model.rows.first_mut().ok_or("no track")?;
@@ -629,17 +626,11 @@ fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), B
             ..Cymbal::RIDE
         });
         muted.set_instrument(Arc::new(made));
-        let (heard, _) = arrange(
-            &Snapshot::of(&app.model),
-            &mut app.library,
-            8_000,
-            Which::HeardTracks,
-        );
-        assert_eq!(heard.sound(0).ok_or("no sound")?.frames(), 0);
+        let ring_out = WavFile::of(&app.model, &mut app.library)?.ring_out();
         let (all, _) = app.resolve_arrangement(&Snapshot::of(&app.model), 8_000);
         assert!(all.sound(0).ok_or("no sound")?.frames() > 0);
-        export(&mut app, &host, MenuAction::ExportWav, &path);
-        Ok(std::fs::metadata(&path)?.len())
+        export(&mut app, &host, Export::Wav, &path);
+        Ok((ring_out, std::fs::metadata(&path)?.len()))
     };
     assert_eq!(length(0.5)?, length(6.0)?);
     Ok(())
@@ -652,7 +643,7 @@ fn exporting_wav_with_a_custom_sound_works() -> Result<(), Box<dyn Error>> {
     let path = directory.path().join("groove.wav");
     let (mut app, host) = quiet_with_host();
     app.set_custom_sound(0, sound);
-    export(&mut app, &host, MenuAction::ExportWav, &path);
+    export(&mut app, &host, Export::Wav, &path);
     assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
     assert_eq!(
         status_text(&app)?,
@@ -668,10 +659,10 @@ fn an_export_lets_go_of_a_sound_file_that_no_track_uses_any_more() -> Result<(),
     let path = directory.path().join("groove.wav");
     let (mut app, host) = quiet_with_host();
     app.set_custom_sound(0, write_wav(directory.path(), "hit.wav")?);
-    export(&mut app, &host, MenuAction::ExportWav, &path);
+    export(&mut app, &host, Export::Wav, &path);
     assert_eq!(app.library.cached_files(), 1);
     app.model.set_sound(0, SoundChoice::Builtin(0));
-    export(&mut app, &host, MenuAction::ExportWav, &path);
+    export(&mut app, &host, Export::Wav, &path);
     assert_eq!(app.library.cached_files(), 0);
     Ok(())
 }
@@ -682,7 +673,7 @@ fn exporting_wav_with_a_missing_custom_sound_is_refused() -> Result<(), Box<dyn 
     let path = directory.path().join("groove.wav");
     let (mut app, host) = quiet_with_host();
     app.set_custom_sound(0, directory.path().join("gone.wav"));
-    export(&mut app, &host, MenuAction::ExportWav, &path);
+    export(&mut app, &host, Export::Wav, &path);
     assert!(!path.exists());
     assert!(status_text(&app)?.starts_with("Could not export groove.wav: could not read gone.wav"));
     assert_eq!(app.shown().map(|s| s.level), Some(Level::Error));
@@ -697,7 +688,7 @@ fn exporting_wav_with_every_track_muted_is_refused() -> Result<(), Box<dyn Error
     for row in &mut app.model.rows {
         row.muted = true;
     }
-    export(&mut app, &host, MenuAction::ExportWav, &path);
+    export(&mut app, &host, Export::Wav, &path);
     assert!(!path.exists());
     assert_eq!(
         status_text(&app)?,
@@ -756,14 +747,14 @@ fn an_export_runs_in_the_background_and_reports_when_it_is_done() -> Result<(), 
     let ctx = harness.ctx.clone();
     harness
         .state_mut()
-        .perform(MenuAction::ExportMidi, &ctx, Instant::now());
+        .perform(MenuAction::Export(Export::Midi), &ctx, Instant::now());
     harness
         .state_mut()
-        .perform(MenuAction::ExportWav, &ctx, Instant::now());
+        .perform(MenuAction::Export(Export::Wav), &ctx, Instant::now());
     assert_eq!(host.borrow().asked, vec![FileRequest::ExportWav]);
     harness
         .state_mut()
-        .perform(MenuAction::ExportOverview, &ctx, Instant::now());
+        .perform(MenuAction::Export(Export::Overview), &ctx, Instant::now());
     assert_eq!(host.borrow().asked, vec![FileRequest::ExportWav]);
     assert!(
         harness

@@ -12,7 +12,7 @@ use syzygy_document::model::{MAX_CELL_LEN, OverviewState, SoundChoice, StepChoic
 use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
-use super::test_support::{quiet, quiet_for, with_model, with_sound, with_sound_for};
+use super::test_support::{is_off, quiet, quiet_for, with_model, with_sound, with_sound_for};
 use crate::fake::{self, Call, SharedOutput};
 use crate::menu::MenuAction;
 use crate::theme;
@@ -192,7 +192,7 @@ fn every_track_has_a_volume_slider() -> TestResult {
     harness.run();
     assert_eq!(row(&harness, 1)?.strip.volume.percent(), 35);
     // Only that track, and only its strip, is sent.
-    let strip = harness.state().model.strip_settings(1).ok_or("no strip")?;
+    let strip = row(&harness, 1)?.strip.to_settings();
     assert_eq!(output.borrow().calls, vec![Call::TrackStrip(1, strip)]);
     assert_eq!(row(&harness, 0)?.strip, first);
     Ok(())
@@ -220,7 +220,7 @@ fn a_tracks_equalizer_is_folded_away_until_it_is_opened() -> TestResult {
     harness.run();
     let eq = row(&harness, 0)?.strip.eq;
     assert_eq!((eq.low, eq.mid, eq.high), (-6, 3, 9));
-    let strip = harness.state().model.strip_settings(0).ok_or("no strip")?;
+    let strip = row(&harness, 0)?.strip.to_settings();
     assert_eq!(
         output.borrow().calls.last(),
         Some(&Call::TrackStrip(0, strip))
@@ -948,6 +948,10 @@ fn a_track_with_its_own_tempo_hides_the_overview_and_the_export_says_why() {
             .accesskit_node()
             .is_disabled()
     );
+    // The other files need no overview.
+    for label in ["Export MIDI…", "Export WAV…"] {
+        assert!(!is_off(&harness, label), "{label}");
+    }
 }
 
 #[test]
@@ -1293,5 +1297,253 @@ fn many_missing_sounds_leave_the_tracks_in_sight() -> TestResult {
         let field = harness.get_by_label("Track 1 notation").rect();
         assert!(window.contains_rect(field), "{field:?} outside {size:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn narrow_steps_keep_their_ink_focus_and_playhead() -> TestResult {
+    use syzygy_engine::Step;
+    for subdivision in [
+        StepChoice::Sixteenth,
+        StepChoice::Eighth,
+        StepChoice::Tuplet {
+            strokes: 32,
+            beats: 1,
+        },
+    ] {
+        let mut model = sixteenths(&[(Instrument::Ride, "Xxg.")]);
+        model.bpm = Tempo::clamped(40);
+        model.set_own_bpm(0, Some(Tempo::clamped(240)));
+        syzygy_document::fixtures::row_mut(&mut model, 0)?.step = subdivision;
+        let (app, output, _) = with_sound_for(model);
+        let mut harness = window(app, crate::OPENING_SIZE.x, egui::Theme::Dark);
+        harness.run();
+        let label = "Track 1 step 1: accent";
+        harness.get_by_label(label).focus();
+        output.borrow_mut().transport = Transport::Playing;
+        harness.run_steps(3);
+        let (_, boxes) = painted(&harness);
+        let theme = egui::Theme::Dark;
+        for (index, (step, name)) in [
+            (Step::Accent, "accent"),
+            (Step::Stroke, "stroke"),
+            (Step::Ghost, "ghost"),
+            (Step::Rest, "rest"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let square = harness
+                .get_by_label(&format!("Track 1 step {}: {name}", index + 1))
+                .rect();
+            let look = theme::step_look(theme, Instrument::Ride, step);
+            let ink = if step == Step::Rest {
+                look.outline.color
+            } else {
+                look.fill
+            };
+            assert!(
+                boxes.iter().any(|b| square.contains(b.rect.center())
+                    && b.fill == ink
+                    && b.rect.width() >= 2.0),
+                "{name} at {square:?}"
+            );
+        }
+        let first = harness.get_by_label(label).rect();
+        let focus = harness.ctx.style_of(theme).visuals.selection.stroke;
+        // The narrowest tiles have no room for an outline over the ink.
+        let ink = boxes
+            .iter()
+            .find(|b| {
+                first.contains(b.rect.center())
+                    && b.fill == theme::step_look(theme, Instrument::Ride, Step::Accent).fill
+            })
+            .ok_or("no accent")?
+            .rect;
+        for (marker, band) in [
+            (theme::playhead_ring(theme), first.with_max_y(ink.top())),
+            (focus, first.with_min_y(ink.bottom())),
+        ] {
+            assert!(
+                boxes.iter().any(|b| b.fill == marker.color
+                    && band.contains_rect(b.rect)
+                    && b.rect.is_positive()),
+                "{marker:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn on_narrow_steps_a_mark_is_on_one_step_and_nothing_covers_the_ink() -> TestResult {
+    use syzygy_engine::Step;
+    let mut model = sixteenths(&[(Instrument::Ride, "Xxg.")]);
+    model.bpm = Tempo::clamped(40);
+    model.set_own_bpm(0, Some(Tempo::clamped(240)));
+    let (app, output, _) = with_sound_for(model);
+    let mut harness = window(app, crate::OPENING_SIZE.x, egui::Theme::Dark);
+    harness.run();
+    let square = |harness: &Harness<'static, DrumApp>, step: &str| {
+        harness.get_by_label(&format!("Track 1 step {step}")).rect()
+    };
+    harness.get_by_label("Track 1 step 2: stroke").focus();
+    output.borrow_mut().transport = Transport::Playing;
+    harness.run_steps(3);
+    let (_, boxes) = painted(&harness);
+    let theme = egui::Theme::Dark;
+    for (name, step) in [
+        ("1: accent", Step::Accent),
+        ("2: stroke", Step::Stroke),
+        ("3: ghost", Step::Ghost),
+    ] {
+        let middle = square(&harness, name).center();
+        let top = boxes.iter().rev().find(|b| b.rect.contains(middle));
+        let ink = theme::step_look(theme, Instrument::Ride, step).fill;
+        assert_eq!(top.ok_or("nothing painted")?.fill, ink, "{name}");
+    }
+    // As high as the gap above and below the ink.
+    let steps = square(&harness, "1: accent").union(square(&harness, "4: rest"));
+    let focus = harness.ctx.style_of(theme).visuals.selection.stroke.color;
+    for (mark, on) in [
+        (theme::playhead_ring(theme).color, "1: accent"),
+        (focus, "2: stroke"),
+    ] {
+        let marked = boxes
+            .iter()
+            .filter(|b| b.fill == mark && steps.contains(b.rect.center()));
+        let places: Vec<_> = marked
+            .map(|b| (b.rect.x_range(), b.rect.height()))
+            .collect();
+        assert_eq!(places, [(square(&harness, on).x_range(), 2.0)], "{on}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_narrow_rest_is_shorter_than_a_ghost() -> TestResult {
+    use syzygy_engine::Step;
+    let mut model = sixteenths(&[(Instrument::Ride, "g.")]);
+    model.bpm = Tempo::clamped(40);
+    model.set_own_bpm(0, Some(Tempo::clamped(120)));
+    let harness = window(quiet_for(model), crate::OPENING_SIZE.x, egui::Theme::Dark);
+    let (_, boxes) = painted(&harness);
+    let height = |name: &str, colour: egui::Color32| {
+        let square = harness.get_by_label(name).rect();
+        let mut inks = boxes.iter().filter(|b| b.fill == colour);
+        inks.find(|b| square.contains_rect(b.rect))
+            .map(|b| b.rect.height())
+    };
+    let look = |step| theme::step_look(egui::Theme::Dark, Instrument::Ride, step);
+    let ghost = height("Track 1 step 1: ghost", look(Step::Ghost).fill).ok_or("no ghost")?;
+    let rest = height("Track 1 step 2: rest", look(Step::Rest).outline.color).ok_or("no rest")?;
+    assert!(rest > 0.0 && rest < ghost * 0.5, "{rest} beside {ghost}");
+    Ok(())
+}
+
+#[test]
+fn the_marks_on_a_narrow_rest_stay_at_the_edges_of_the_step() -> TestResult {
+    let mut model = sixteenths(&[(Instrument::Ride, ".g")]);
+    model.bpm = Tempo::clamped(40);
+    model.set_own_bpm(0, Some(Tempo::clamped(240)));
+    let (app, output, _) = with_sound_for(model);
+    let theme = egui::Theme::Light;
+    let mut harness = window(app, crate::OPENING_SIZE.x, theme);
+    harness.run();
+    let label = "Track 1 step 1: rest";
+    harness.get_by_label(label).focus();
+    output.borrow_mut().transport = Transport::Playing;
+    harness.run_steps(3);
+
+    let step = harness.get_by_label(label).rect();
+    let (_, boxes) = painted(&harness);
+    let mark = |colour| {
+        boxes
+            .iter()
+            .find(|b| b.fill == colour && step.contains_rect(b.rect))
+    };
+    let play = mark(theme::playhead_ring(theme).color).ok_or("no playhead")?;
+    let focus =
+        mark(harness.ctx.style_of(theme).visuals.selection.stroke.color).ok_or("no focus")?;
+    assert_eq!(play.rect, step.with_max_y(step.top() + 2.0));
+    assert_eq!(focus.rect, step.with_min_y(step.bottom() - 2.0));
+    let rest = theme::step_look(theme, Instrument::Ride, syzygy_engine::Step::Rest);
+    let dash = mark(rest.outline.color).ok_or("no rest")?.rect;
+    assert_eq!(dash.center(), step.center());
+    assert!(dash.is_positive() && dash.height() < step.height() * 0.5);
+    Ok(())
+}
+
+#[test]
+fn the_focus_of_a_wide_step_is_painted_over_its_tile() -> TestResult {
+    let app = quiet_for(sixteenths(&[(Instrument::Ride, "Xxg.")]));
+    let mut harness = window(app, crate::OPENING_SIZE.x, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Track 1 step 1: accent").focus();
+    harness.run();
+    let square = harness.get_by_label("Track 1 step 1: accent").rect();
+    let (_, boxes) = painted(&harness);
+    let top = boxes.iter().rev().find(|b| square.contains_rect(b.rect));
+    let top = top.ok_or("nothing painted")?;
+    let style = harness.ctx.style_of(egui::Theme::Dark);
+    assert_eq!(top.stroke, style.visuals.selection.stroke);
+    // Inside the tile, which has a gap around it.
+    assert_eq!(top.rect, square.shrink(3.0));
+    Ok(())
+}
+
+#[test]
+fn each_number_of_a_tuplet_has_its_own_word() -> TestResult {
+    for (strokes, beats, words) in [
+        (1, 3, ["stroke over", "beats"]),
+        (3, 1, ["strokes over", "beat"]),
+    ] {
+        let mut model = sixteenths(&[(Instrument::Ride, "Xx")]);
+        syzygy_document::fixtures::row_mut(&mut model, 0)?.step =
+            StepChoice::Tuplet { strokes, beats };
+        let harness = small_window(model, crate::MIN_SIZE);
+        for label in words.into_iter().chain(["2 steps"]) {
+            harness.get_by_label(label);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn one_stroke_over_one_beat_is_one_step() -> TestResult {
+    let mut model = sixteenths(&[(Instrument::Ride, "X")]);
+    syzygy_document::fixtures::row_mut(&mut model, 0)?.step = StepChoice::Tuplet {
+        strokes: 1,
+        beats: 1,
+    };
+    let harness = small_window(model, crate::MIN_SIZE);
+    for label in ["stroke over", "beat", "1 step"] {
+        harness.get_by_label(label);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_clipped_step_is_painted_once_focus_scrolls_it_into_view() -> TestResult {
+    let mut model = sixteenths(&[(Instrument::Ride, &"X".repeat(MAX_CELL_LEN))]);
+    syzygy_document::fixtures::row_mut(&mut model, 0)?.step = StepChoice::Quarter;
+    let mut harness = small_window(model, crate::MIN_SIZE);
+    let last = format!("Track 1 step {MAX_CELL_LEN}: accent");
+    let drawn = |h: &Harness<'static, DrumApp>, label: &str| {
+        let square = h.get_by_label(label).rect();
+        painted(h).1.iter().any(|b| {
+            square.contains_rect(b.rect)
+                && b.rect.contains(square.center())
+                && b.fill != egui::Color32::TRANSPARENT
+        })
+    };
+    assert!(drawn(&harness, "Track 1 step 1: accent"));
+    assert!(!drawn(&harness, &last));
+    super::test_support::glide(&harness, 0.75);
+    harness.get_by_label(&last).focus();
+    harness.run();
+    assert!(in_sight(&harness, &last));
+    assert!(drawn(&harness, &last));
+    assert!(!drawn(&harness, "Track 1 step 1: accent"));
     Ok(())
 }

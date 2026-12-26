@@ -6,6 +6,7 @@ use std::io::Cursor;
 use syzygy_engine::Instrument;
 
 use super::*;
+use crate::arrangement::arrange;
 use crate::fixtures::{four_tracks, row_mut, sixteenths};
 use crate::model::{SoundChoice, StepChoice};
 use crate::sound_library::Lost;
@@ -144,12 +145,7 @@ fn a_sound_file_that_is_gone_stops_a_wav_file_even_if_its_sound_is_known() -> Te
     library.reread_changed(Lost::Keep);
     let refusal = WavFile::of(&model, &mut library).err().ok_or("a file")?;
     assert!(matches!(refusal, Refusal::Sound(problem) if problem.file == Some(hit)));
-    let (playing, problems) = arrange(
-        &Snapshot::of(&model),
-        &mut library,
-        EXPORT_SAMPLE_RATE,
-        Which::EveryTrack,
-    );
+    let (playing, problems) = arrange(&Snapshot::of(&model), &mut library, EXPORT_SAMPLE_RATE);
     assert_eq!(problems, []);
     assert!(playing.sound(0).ok_or("no sound")?.frames() > 0);
     Ok(())

@@ -105,42 +105,33 @@ impl Model {
         self.rows.iter().any(|row| row.own_bpm.is_some())
     }
 
-    /// Whether the track at `index` is heard.
-    ///
-    /// The usual mixer rule: a muted track is silent, and while any track is
-    /// soloed only the soloed ones sound, so a track that is both muted and
-    /// soloed is silent. A track that does not exist is not heard.
-    #[must_use]
-    pub fn is_audible(&self, index: usize) -> bool {
+    /// Which tracks are heard, in row order. A solo silences the other
+    /// tracks even when that soloed track is itself muted.
+    pub fn audibility(&self) -> impl ExactSizeIterator<Item = bool> {
         let any_solo = self.rows.iter().any(|row| row.solo);
         self.rows
-            .get(index)
-            .is_some_and(|row| !row.muted && (row.solo || !any_solo))
+            .iter()
+            .map(move |row| !row.muted && (row.solo || !any_solo))
     }
 
-    /// The strip the audio plays the track at `index` with: its own volume and
-    /// equalizer, with the gain brought to 0 when the track is not heard.
-    ///
-    /// Only the gain is changed, so the stored volume is kept, and the audio
-    /// side ramps to the new gain instead of cutting. `None` for a track that
-    /// does not exist.
+    /// Whether the track at `index` is heard. A track that does not exist is silent.
     #[must_use]
-    pub fn strip_settings(&self, index: usize) -> Option<StripSettings> {
-        let row = self.rows.get(index)?;
-        let settings = row.strip.to_settings();
-        Some(if self.is_audible(index) {
-            settings
-        } else {
-            StripSettings::new(0.0, settings.eq())
+    pub fn is_audible(&self, index: usize) -> bool {
+        self.audibility().nth(index).unwrap_or(false)
+    }
+
+    /// Pair each decision with its strip. Silence changes only the gain, so
+    /// the audio ramps to zero and the stored volume and equalizer stay put.
+    pub(crate) fn mix(&self) -> impl ExactSizeIterator<Item = (bool, StripSettings)> {
+        self.audibility().zip(&self.rows).map(|(heard, row)| {
+            let strip = row.strip.to_settings();
+            let effective = if heard {
+                strip
+            } else {
+                StripSettings::new(0.0, strip.eq())
+            };
+            (heard, effective)
         })
-    }
-
-    /// The strip of every track, in track order: see [`strip_settings`](Self::strip_settings).
-    #[must_use]
-    pub fn strips(&self) -> Vec<StripSettings> {
-        (0..self.rows.len())
-            .filter_map(|index| self.strip_settings(index))
-            .collect()
     }
 
     /// The model as it plays and as a file holds it: a row whose notation text is
@@ -178,9 +169,9 @@ impl Model {
             tracks: self
                 .rows
                 .iter()
-                .enumerate()
-                .filter(|(index, _)| self.is_audible(*index))
-                .map(|(_, row)| row.to_track(self.bpm))
+                .zip(self.audibility())
+                .filter(|(_, heard)| *heard)
+                .map(|(row, _)| row.to_track(self.bpm))
                 .collect(),
         }
     }
@@ -489,8 +480,7 @@ impl Model {
             return;
         };
         // The one place the limit is enforced for typed text: a cell has at
-        // most `MAX_CELL_LEN` steps everywhere (the length buttons, the file
-        // format), and a longer one could be saved but not opened again.
+        // most `MAX_CELL_LEN` steps, as in the length buttons and the file format.
         if text.chars().nth(MAX_CELL_LEN).is_some() {
             row.notation = text.chars().take(MAX_DRAFT_LEN).collect();
             row.notation_error = Some(format!("a cell has at most {MAX_CELL_LEN} steps"));

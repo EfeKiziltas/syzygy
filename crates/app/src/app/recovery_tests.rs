@@ -340,3 +340,22 @@ fn a_copy_that_is_opened_as_a_file_is_not_safe_yet() -> TestResult {
     assert_eq!(harness.state().save_point.path(), None);
     Ok(())
 }
+
+#[test]
+fn checking_an_unchanged_unfinished_session_allocates_nothing() {
+    use syzygy_document::save_point::SavePoint;
+
+    let mut model = Model::default();
+    model.set_notation(0, "Xx?");
+    let resumed = SavePoint::Resumed(model.clone());
+    let used = allocation_counter::measure(|| {
+        assert!(resumed.to_recover(&model).is_none());
+    });
+    assert_eq!(used.count_total, 0);
+
+    // New text alone can still refer to the same playable cell.
+    model.set_notation(0, "X?");
+    assert!(resumed.to_recover(&model).is_none());
+    model.set_notation(0, "g.x");
+    assert!(resumed.to_recover(&model).is_some());
+}

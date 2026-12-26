@@ -14,10 +14,10 @@ use super::test_support::{
     activity, harness_for, quiet, quiet_with_host, silent, steady, with_sound,
 };
 use super::ui_tests::repaint_delay;
-use crate::audio_link::RECONNECT_INTERVAL;
+use crate::audio_link::{RECONNECT_INTERVAL, RETRY_INTERVAL};
 use crate::fake;
 use syzygy_document::arrangement::Layout;
-use syzygy_document::model::{Model, Position};
+use syzygy_document::model::{Model, OverviewState, Position};
 use syzygy_document::volume::Volume;
 
 #[test]
@@ -29,7 +29,12 @@ fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
         let before = Layout::of(&app.model);
         change(&mut app.model);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.note_changes(&before, Transport::Stopped, ui.ctx());
+            app.note_changes(
+                &before,
+                &Layout::of(&app.model),
+                Transport::Stopped,
+                ui.ctx(),
+            );
         });
         output.textures_delta.clear();
         output
@@ -56,12 +61,48 @@ fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
         delay_after(&|model| model.set_own_bpm(1, Some(Tempo::clamped(133)))),
         Some(Duration::ZERO)
     );
+    // Bring back the overview and let any requested redraws pass.
+    delay_after(&|model| model.set_own_bpm(1, None));
+    for _ in 0..3 {
+        delay_after(&|_| {});
+    }
+    assert_eq!(delay_after(&|_| {}), Some(Duration::MAX));
+
+    // An independent track at the master's tempo changes only the layout.
+    let delay = delay_after(&|model| {
+        let pattern = model.pattern();
+        assert!(matches!(OverviewState::of(model), OverviewState::Shown(_)));
+        model.set_own_bpm(0, Some(model.bpm));
+        assert_eq!(model.pattern(), pattern);
+        assert_eq!(OverviewState::of(model), OverviewState::OwnTempo);
+    });
+    assert_eq!(delay, Some(Duration::ZERO));
 }
 
 #[test]
 fn nothing_is_drawn_while_standing_still() {
     let app = quiet();
-    assert_eq!(app.repaint_wait(activity(false, None)), None);
+    assert_eq!(app.repaint_wait(activity(Transport::Stopped, None)), None);
+}
+
+#[test]
+fn settling_and_retries_take_priority_over_waiting_for_the_first_buffer() {
+    let app = quiet();
+    let waiting = Activity {
+        awaiting_play: true,
+        ..activity(Transport::Stopped, None)
+    };
+    assert_eq!(app.repaint_wait(waiting), Some(MAX_WAIT));
+    let settling = Activity {
+        settling: true,
+        ..waiting
+    };
+    assert_eq!(app.repaint_wait(settling), Some(FRAME_INTERVAL));
+    let retry = Activity {
+        retrying: Some(RETRY_INTERVAL),
+        ..waiting
+    };
+    assert_eq!(app.repaint_wait(retry), Some(RETRY_INTERVAL));
 }
 
 #[test]
@@ -69,7 +110,7 @@ fn playing_waits_for_the_next_visible_change() {
     let app = quiet();
     // At 100 bpm each sixteenth lasts 150 ms.
     assert_eq!(
-        app.repaint_wait(activity(true, Some(steady(0.0)))),
+        app.repaint_wait(activity(Transport::Playing, Some(steady(0.0)))),
         Some(Duration::from_millis(150))
     );
 }
@@ -79,7 +120,7 @@ fn playing_waits_one_buffer_longer_for_the_position_to_be_published() {
     let app = quiet();
     let buffered = Activity {
         buffer: Duration::from_millis(5),
-        ..activity(true, Some(steady(0.0)))
+        ..activity(Transport::Playing, Some(steady(0.0)))
     };
     assert_eq!(app.repaint_wait(buffered), Some(Duration::from_millis(155)));
 }
@@ -90,7 +131,7 @@ fn playing_draws_once_more_when_the_new_order_is_due_even_if_the_next_change_is_
     let due = |look_again| Activity {
         look_again,
         buffer: Duration::from_millis(46),
-        ..activity(true, Some(steady(0.0)))
+        ..activity(Transport::Playing, Some(steady(0.0)))
     };
     let soon = Duration::from_millis(60);
     assert_eq!(app.repaint_wait(due(Some(soon))), Some(soon));
@@ -106,7 +147,7 @@ fn playing_draws_once_more_when_the_new_order_is_due_even_if_the_next_change_is_
     // Not playing, there is nothing to look at again.
     let stopped = Activity {
         look_again: Some(soon),
-        ..activity(false, None)
+        ..activity(Transport::Stopped, None)
     };
     assert_eq!(app.repaint_wait(stopped), None);
 }
@@ -116,12 +157,12 @@ fn playing_never_draws_faster_than_the_frame_interval() {
     let app = quiet();
     // A hair before a step: the wait would be microseconds, but is capped.
     assert_eq!(
-        app.repaint_wait(activity(true, Some(steady(0.249_999)))),
+        app.repaint_wait(activity(Transport::Playing, Some(steady(0.249_999)))),
         Some(FRAME_INTERVAL)
     );
     let settling = Activity {
         settling: true,
-        ..activity(false, None)
+        ..activity(Transport::Stopped, None)
     };
     assert_eq!(
         app.repaint_wait(settling),
@@ -133,9 +174,12 @@ fn playing_never_draws_faster_than_the_frame_interval() {
 #[test]
 fn playing_without_a_known_position_still_polls() {
     let app = quiet();
-    assert_eq!(app.repaint_wait(activity(true, None)), Some(MAX_WAIT));
     assert_eq!(
-        app.repaint_wait(activity(true, Some(steady(f64::NAN)))),
+        app.repaint_wait(activity(Transport::Playing, None)),
+        Some(MAX_WAIT)
+    );
+    assert_eq!(
+        app.repaint_wait(activity(Transport::Playing, Some(steady(f64::NAN)))),
         Some(MAX_WAIT)
     );
 }
@@ -172,7 +216,7 @@ fn play_for(
         let wait = app
             .repaint_wait(Activity {
                 buffer,
-                ..activity(true, Some(heard))
+                ..activity(Transport::Playing, Some(heard))
             })
             .ok_or("no wake-up")?;
         now += wait.as_secs_f64();
@@ -232,10 +276,10 @@ fn without_an_output_a_new_one_is_looked_for_once_a_second_but_standing_still_is
     let app = silent();
     let searching = Activity {
         searching: true,
-        ..activity(false, None)
+        ..activity(Transport::Stopped, None)
     };
     assert_eq!(app.repaint_wait(searching), Some(RECONNECT_INTERVAL));
-    assert_eq!(app.repaint_wait(activity(false, None)), None);
+    assert_eq!(app.repaint_wait(activity(Transport::Stopped, None)), None);
 }
 
 #[test]
@@ -251,4 +295,88 @@ fn the_buffer_length_reaches_the_schedule_of_the_next_frame() {
     // A sixteenth at 100 beats a minute, and the buffer.
     let wait = Some(Duration::from_millis(155));
     assert_eq!(repaint_delay(&harness), wait);
+}
+
+#[test]
+fn a_delayed_play_wakes_the_window_until_the_transport_catches_up() {
+    use super::test_support::{calls, space_bar};
+    let (app, output, host) = with_sound();
+    let mut harness = harness_for(app);
+    harness.run();
+    output.borrow_mut().calls.clear();
+    output.borrow_mut().queue = fake::Queue::Full(6);
+    harness.input_mut().events.push(space_bar());
+    harness.step();
+    for _ in 0..6 {
+        fake::advance(&host, Duration::from_millis(50));
+        harness.step();
+    }
+    assert_eq!(calls(&output), [fake::Call::Play]);
+    assert_eq!(repaint_delay(&harness), Some(FRAME_INTERVAL));
+    // The device may itself take longer than the burst of fast redraws.
+    fake::advance(&host, Duration::from_millis(300));
+    harness.step();
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    output.borrow_mut().transport = Transport::Playing;
+    harness.step();
+    harness.get_by_label("Stop");
+    assert_eq!(calls(&output), [fake::Call::Play]);
+    output.borrow_mut().transport = Transport::Stopped;
+    harness.run_steps(3);
+    assert_eq!(repaint_delay(&harness), Some(Duration::MAX));
+}
+
+#[test]
+fn a_play_heard_in_the_middle_of_a_frame_is_drawn_by_the_next() {
+    use super::test_support::space_bar;
+    let (app, output, host) = with_sound();
+    let mut harness = harness_for(app);
+    harness.run();
+    harness.input_mut().events.push(space_bar());
+    harness.run_steps(3);
+    // The fast redraws are over, and this frame is still drawn as stopped.
+    fake::advance(&host, Duration::from_millis(300));
+    output.borrow_mut().then = Some(Transport::Playing);
+    harness.step();
+    assert_eq!(output.borrow().transport, Transport::Playing);
+    harness.get_by_label("Play");
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    harness.step();
+    harness.get_by_label("Stop");
+}
+
+#[test]
+fn a_play_that_is_refused_again_and_again_is_drawn_only_when_it_is_tried() {
+    use super::test_support::space_bar;
+    let (app, output, host) = with_sound();
+    let mut harness = harness_for(app);
+    harness.run();
+    output.borrow_mut().queue = fake::Queue::Full(20);
+    harness.input_mut().events.push(space_bar());
+    harness.step();
+    // For longer than the fast redraws after the key.
+    for _ in 0..8 {
+        fake::advance(&host, RETRY_INTERVAL);
+        harness.step();
+    }
+    assert_ne!(output.borrow().queue, fake::Queue::Open);
+    assert_eq!(repaint_delay(&harness), Some(RETRY_INTERVAL));
+}
+
+#[test]
+fn a_restored_pattern_is_sent_in_the_frame_of_the_answer() -> Result<(), Box<dyn Error>> {
+    use super::test_support::calls;
+    let (mut app, output, _host) = with_sound();
+    let mut lost = app.model.clone();
+    lost.set_notation(0, "Xx.x");
+    app.recovered = Some(lost.clone());
+    let mut harness = harness_for(app);
+    harness.run();
+    output.borrow_mut().calls.clear();
+    harness.get_by_label("Restore it").click();
+    harness.step();
+    let sent = calls(&output);
+    let sent = sent.iter().find_map(fake::Call::arrangement);
+    assert_eq!(sent.ok_or("nothing sent")?.pattern(), &lost.pattern());
+    Ok(())
 }

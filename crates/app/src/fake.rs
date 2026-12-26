@@ -58,6 +58,9 @@ pub struct OutputState {
     /// The commands that were accepted, in order.
     pub calls: Vec<Call>,
     pub transport: Transport,
+    /// What the transport is once it was asked for, as when the first buffer is
+    /// played in the middle of a frame.
+    pub then: Option<Transport>,
     pub position: f64,
     /// Where the last Play began: 0, or before that by the count-in.
     pub start: f64,
@@ -81,6 +84,7 @@ pub fn output() -> SharedOutput {
     Rc::new(RefCell::new(OutputState {
         calls: Vec::new(),
         transport: Transport::Stopped,
+        then: None,
         position: 0.0,
         start: 0.0,
         track_positions: Vec::new(),
@@ -171,7 +175,10 @@ impl AudioOutput for FakeOutput {
         self.0.borrow().buffer
     }
     fn transport(&self) -> Transport {
-        self.0.borrow().transport
+        let mut state = self.0.borrow_mut();
+        let asked = state.transport;
+        state.transport = state.then.take().unwrap_or(asked);
+        asked
     }
     fn has_failed(&self) -> bool {
         self.0.borrow().failed

@@ -63,8 +63,8 @@ pub(super) struct PlaybackNotes {
 }
 
 impl PlaybackNotes {
-    /// Play or Stop was pressed.
-    pub(super) fn pressed(&mut self, now: Instant) {
+    /// Keep drawing briefly while the output publishes its new transport.
+    pub(super) fn expect_transport_update(&mut self, now: Instant) {
         self.settle_until = Some(now + SETTLE_TIME);
     }
 
@@ -124,8 +124,7 @@ impl PlaybackNotes {
         self.look_again = self.look_again.filter(|at| now < *at);
     }
 
-    /// Whether Play or Stop was pressed a moment ago, so that its effect may not
-    /// be seen yet.
+    /// Whether a recent command is still in its fast redraw period.
     pub(super) fn is_settling(&self) -> bool {
         self.settle_until.is_some()
     }
@@ -200,7 +199,7 @@ mod tests {
     #[test]
     fn stop_does_not_line_the_tracks_up() -> TestResult {
         let mut notes = out_of_line()?;
-        notes.pressed(Instant::now());
+        notes.expect_transport_update(Instant::now());
         assert!(notes.has_lost_alignment());
         Ok(())
     }

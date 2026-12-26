@@ -214,6 +214,9 @@ impl DrumApp {
             .refresh(&before.pattern, before.has_own_tempo());
         let transport = self.audio.transport().unwrap_or_default();
         let running = transport != Transport::Stopped;
+        // Retry may see a newer transport and clear the pending Play before
+        // the window has drawn the first frame of playback.
+        let awaiting_play = self.audio.awaiting_play();
         let position = self.heard_position();
         let problem = self.audio.notice().map(Notice::error);
         self.notices.follow(Topic::Output, problem, now);
@@ -249,7 +252,9 @@ impl DrumApp {
         self.handle_close_request(&ctx);
         self.show_questions(&ctx);
         self.give_keyboard_back(&ctx);
-        self.note_changes(&before, transport, &ctx);
+        // All edits are in. The overview and the output must see the same layout.
+        let after = self.wanted();
+        self.note_changes(&before, &after.pattern.tracks.layout, transport, &ctx);
         self.history
             .observe(&self.model, input.gesture(&ctx), self.host.now());
         // A Play that is tried again waits for them as well.
@@ -257,7 +262,7 @@ impl DrumApp {
         for action in plays {
             self.perform(action, &ctx, now);
         }
-        let refused = self.send_changes();
+        let refused = self.send_wanted(&after);
         self.send_stroke(refused, &ctx);
         // Only now, with everything this frame changed: a close that waited
         // for an export must not miss an edit made in the frame it ended.
@@ -265,7 +270,7 @@ impl DrumApp {
         self.update_title(&ctx);
         self.keep_copy(&ctx);
         self.keep_settings(&ctx);
-        self.schedule_repaint(&ctx, now, running, position);
+        self.schedule_repaint(&ctx, now, transport, awaiting_play, position);
     }
 
     /// Draws the window. `before` is the pattern as this frame found it, and
@@ -325,12 +330,17 @@ impl DrumApp {
     /// and what the overview is drawn from), the window is drawn once more,
     /// because the overview in this frame was drawn from the layout as it was.
     /// While playing, a later frame may have to know of it as well.
-    fn note_changes(&mut self, before: &Layout, transport: Transport, ctx: &egui::Context) {
-        let now = Layout::of(&self.model);
+    fn note_changes(
+        &mut self,
+        before: &Layout,
+        after: &Layout,
+        transport: Transport,
+        ctx: &egui::Context,
+    ) {
         if transport == Transport::Playing {
-            self.playback.changed(before, &now);
+            self.playback.changed(before, after);
         }
-        if now != *before {
+        if after != before {
             ctx.request_repaint();
         }
     }
@@ -347,7 +357,7 @@ impl DrumApp {
         match action {
             MenuAction::TogglePlay => {
                 self.toggle_play();
-                self.playback.pressed(now);
+                self.playback.expect_transport_update(now);
             }
             MenuAction::Undo => self.step_back(ctx, now, History::undo),
             MenuAction::Redo => self.step_back(ctx, now, History::redo),
@@ -361,9 +371,7 @@ impl DrumApp {
             MenuAction::SaveAs => {
                 self.save_as(ctx);
             }
-            MenuAction::ExportMidi => self.export_midi(ctx),
-            MenuAction::ExportWav => self.export_wav(ctx),
-            MenuAction::ExportOverview => self.export_overview(ctx),
+            MenuAction::Export(format) => self.request_export(format, ctx),
         }
     }
 

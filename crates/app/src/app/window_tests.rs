@@ -13,7 +13,7 @@ use super::test_support::{
 };
 use crate::fake::{self, Call, FakeHost};
 use crate::host::FileRequest;
-use crate::menu::{MenuAction, WEBSITE};
+use crate::menu::{Export, MenuAction, WEBSITE};
 use syzygy::theme;
 use syzygy_document::fixtures::{row, row_mut};
 use syzygy_document::model::Model;
@@ -141,14 +141,11 @@ fn add_track_adds_a_row() {
 #[test]
 fn menu_choices_ask_for_the_same_files_as_the_buttons() -> Result<(), Box<dyn Error>> {
     let (mut harness, menu, _output, host) = with_menu();
-    for action in [
-        MenuAction::SaveAs,
-        MenuAction::Open,
-        MenuAction::ExportMidi,
-        MenuAction::ExportWav,
-        MenuAction::ExportOverview,
-    ] {
-        menu.send(action)?;
+    menu.send(MenuAction::SaveAs)?;
+    menu.send(MenuAction::Open)?;
+    for format in Export::ALL {
+        harness.get_by_label(format.label());
+        menu.send(MenuAction::Export(format))?;
     }
     harness.step();
     assert_eq!(

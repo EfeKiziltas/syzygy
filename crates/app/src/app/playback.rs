@@ -12,7 +12,7 @@ use super::redraw::FRAME_INTERVAL;
 use crate::audio_link::{Command, RETRY_INTERVAL, Wanted};
 use crate::ui::TrackListOutput;
 use syzygy::notice::{Notice, Topic};
-use syzygy_document::arrangement::{Problem, Snapshot, Which, arrange};
+use syzygy_document::arrangement::{Problem, Snapshot, arrange};
 use syzygy_document::model::{Model, Position, RowId};
 use syzygy_document::save_point::SavePoint;
 use syzygy_document::settings::Settings;
@@ -93,8 +93,11 @@ impl DrumApp {
         }
         if command == Command::Play && !self.ready_to_play() {
             self.audio.hold(command, now + RETRY_INTERVAL);
-        } else {
-            self.audio.send_transport(command, true, self.host.now());
+        } else if self.audio.send_transport(command, true, self.host.now())
+            && command == Command::Play
+        {
+            // The first buffer may arrive after the original press has stopped waking the window.
+            self.playback.expect_transport_update(self.host.now());
         }
     }
 
@@ -111,7 +114,8 @@ impl DrumApp {
     /// the first beats would be played without it. Another kind of problem
     /// does not hold Play back.
     fn ready_to_play(&mut self) -> bool {
-        !self.audio.pending(&self.wanted()) || !self.send_changes()
+        let wanted = self.wanted();
+        !self.audio.pending(&wanted) || !self.send_wanted(&wanted)
     }
 
     /// What is `wanted` of the model, with the sound of every track at `sample_rate`,
@@ -121,7 +125,7 @@ impl DrumApp {
         wanted: &Snapshot,
         sample_rate: u32,
     ) -> (Arrangement, Vec<Problem>) {
-        let arranged = arrange(wanted, &mut self.library, sample_rate, Which::EveryTrack);
+        let arranged = arrange(wanted, &mut self.library, sample_rate);
         // Sounds of tracks that were removed or changed are no longer needed.
         self.library.retain_used(&self.model.rows);
         arranged
@@ -190,14 +194,13 @@ impl DrumApp {
     /// Gives the audio thread any pattern, sounds, tempo, volume, equalizer or
     /// metronome it has not seen yet (see [`AudioLink::send`](crate::audio_link::AudioLink::send)). Returns whether the
     /// queue refused something.
-    pub(super) fn send_changes(&mut self) -> bool {
-        let wanted = self.wanted();
+    pub(super) fn send_wanted(&mut self, wanted: &Wanted) -> bool {
         // In two steps: building the arrangement needs `self` as a whole.
         let arrangement = self
             .audio
             .arrangement_needed(&wanted.pattern)
             .map(|sample_rate| self.build_arrangement(&wanted.pattern, sample_rate));
-        let refused = self.audio.send(&wanted, arrangement);
+        let refused = self.audio.send(wanted, arrangement);
         if self.audio.has_arrangement(&wanted.pattern) {
             // The audio thread publishes the positions in the new order from its
             // next buffer on.

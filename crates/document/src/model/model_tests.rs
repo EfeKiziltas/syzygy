@@ -15,6 +15,7 @@ use super::{
     SoundChoice, StepChoice, StripChoice, TrackRow, playhead_step, realignment_text,
     seconds_until_visible_change,
 };
+use crate::arrangement::Snapshot;
 use crate::fixtures::{four_tracks, row, row_mut, shaker, sixteenths};
 use crate::instrument::kit::Kit;
 use crate::instrument::{MadeInstrument, Name, SoundList, Tint, Voice};
@@ -184,6 +185,7 @@ fn every_preset_has_its_label_and_duration() {
         ("1/8 triplet", StepDuration::EIGHTH_TRIPLET),
         ("1/16", StepDuration::SIXTEENTH),
     ];
+    assert_eq!(StepChoice::PRESETS.len(), expected.len());
     for (preset, (label, duration)) in StepChoice::PRESETS.into_iter().zip(expected) {
         assert_eq!(preset.label(), label);
         assert_eq!(preset.duration(), duration);
@@ -515,7 +517,7 @@ fn while_a_track_is_soloed_only_soloed_tracks_are_heard() {
 fn a_track_that_does_not_exist_is_not_heard_and_has_no_strip() {
     let model = four_tracks();
     assert!(!model.is_audible(4));
-    assert_eq!(model.strip_settings(4), None);
+    assert!(Snapshot::of(&model).strips.get(4).is_none());
 }
 
 #[test]
@@ -525,14 +527,18 @@ fn a_silenced_track_keeps_its_equalizer_and_its_stored_volume() -> Result<(), Bo
     row_mut(&mut model, 0)?.strip = heard;
     let strip = StripChoice::new(60, EqChoice::new(-4, 2, 5));
     row_mut(&mut model, 1)?.strip = strip;
-    let silent = model.strip_settings(1).ok_or("no strip")?;
+    let snapshot = Snapshot::of(&model);
+    let silent = snapshot.strips.get(1).copied().ok_or("no strip")?;
     assert!(silent.gain() < f32::EPSILON);
     assert_eq!(silent.eq(), strip.to_settings().eq());
     assert_eq!(row(&model, 1)?.strip, strip);
     // A heard track plays with exactly its own strip: the ride's is at 80.
-    assert_eq!(model.strip_settings(0), Some(heard.to_settings()));
+    assert_eq!(snapshot.strips.first(), Some(&heard.to_settings()));
     row_mut(&mut model, 1)?.muted = false;
-    assert_eq!(model.strip_settings(1), Some(strip.to_settings()));
+    assert_eq!(
+        Snapshot::of(&model).strips.get(1),
+        Some(&strip.to_settings())
+    );
     Ok(())
 }
 

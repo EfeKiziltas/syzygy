@@ -1,6 +1,6 @@
 //! A pattern as the audio plays it: its tracks and their timing, with a sound for each.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use syzygy_audio::{
     Arrangement, ArrangementError, Design, Sound, SoundSet, StripSettings, TrackId,
@@ -100,19 +100,20 @@ impl Snapshot {
     /// What `model` asks for now.
     #[must_use]
     pub fn of(model: &Model) -> Self {
-        let rows = &model.rows;
+        let (heard, strips) = model.mix().unzip();
         Self {
             tracks: Tracks {
                 layout: Layout::of(model),
-                voices: rows
+                voices: model
+                    .rows
                     .iter()
                     .map(|row| (row.voice(), row.stand_in()))
                     .collect(),
             },
-            heard: (0..rows.len()).map(|row| model.is_audible(row)).collect(),
+            heard,
             bpm: model.bpm,
             master: model.master,
-            strips: model.strips(),
+            strips,
         }
     }
 }
@@ -128,13 +129,33 @@ pub struct Problem {
     pub text: String,
 }
 
-/// Which tracks need the sound they ask for when an arrangement is made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Which {
-    /// Every track, as playback does: a mute can be taken off at any moment.
-    EveryTrack,
-    /// Only the tracks that are heard, as a WAV export does.
-    HeardTracks,
+/// Playback prepares every track in case it is unmuted. A WAV only needs
+/// audible sounds and must stop at the first one it cannot load.
+enum Destination<'a> {
+    Playback(&'a mut Vec<Problem>),
+    Wav,
+}
+
+impl Destination<'_> {
+    fn missing(&mut self, path: &Path, text: String) -> Result<(), Problem> {
+        let problem = || Problem {
+            file: Some(path.to_owned()),
+            text,
+        };
+        match self {
+            Self::Wav => Err(problem()),
+            Self::Playback(problems) => {
+                // Report a missing file once even when several tracks use it.
+                if problems
+                    .iter()
+                    .all(|known| known.file.as_deref() != Some(path))
+                {
+                    problems.push(problem());
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 /// What `wanted` asks for, with the sound of every track at `sample_rate`: its
@@ -144,11 +165,6 @@ pub enum Which {
 /// of the track (see [`TrackRow::stand_in`](crate::model::TrackRow::stand_in)),
 /// so playback always works. Each such problem is also returned as a sentence.
 ///
-/// With [`Which::HeardTracks`], a track that is not heard gets an empty
-/// sound: nothing is read or made for it, and it does not count for how long
-/// a WAV export lets the last sounds ring out. It stays in the arrangement,
-/// so the length of the pattern does not change.
-///
 /// A model cannot make a step the audio refuses, so building does not fail
 /// there; if it ever did, the problem is returned as a sentence next to a
 /// silent arrangement, for a notice, instead of being hidden.
@@ -157,58 +173,67 @@ pub fn arrange(
     wanted: &Snapshot,
     library: &mut SoundLibrary,
     sample_rate: u32,
-    which: Which,
 ) -> (Arrangement, Vec<Problem>) {
-    // Two tracks with the same file have one problem; two files of the
-    // same name in different folders have two, although the sentences
-    // read the same.
-    let mut problems: Vec<Problem> = Vec::new();
-    let Tracks { layout, voices } = &wanted.tracks;
-    let voices = voices.iter().zip(&wanted.heard);
-    let sounds = voices.map(|((voice, stand_in), heard)| {
-        if which == Which::HeardTracks && !heard {
-            return SoundSet::from(Sound::from([]));
-        }
-        // A file is for what one hears now, even if the sound that
-        // was read from it before is still playing.
-        let failure = (which == Which::HeardTracks)
-            .then(|| library.failure_of(voice, sample_rate))
-            .flatten()
-            .map(str::to_owned);
-        failure
-            .map_or_else(|| library.sound_for(voice, sample_rate), Err)
-            .unwrap_or_else(|text| {
-                // Only a sound from a file can fail.
-                if let Voice::File(path) = voice
-                    && problems
-                        .iter()
-                        .all(|known| known.file.as_ref() != Some(path))
-                {
-                    let file = Some(path.clone());
-                    problems.push(Problem { file, text });
-                }
-                library.own(*stand_in, sample_rate)
-            })
-    });
-    let tracks: Vec<_> = layout.pattern.tracks.iter().cloned().zip(sounds).collect();
-    let built = Arrangement::from_tracks(tracks).map(|arrangement| {
-        let arrangement = arrangement
-            .with_strips(wanted.strips.clone())
-            .with_track_ids(layout.ids.clone());
-        // Tells the audio which tracks keep their own tempo, so a change of
-        // the master tempo does not move them (the pattern holds their steps
-        // converted for the current master tempo).
-        match layout.converted_for {
-            Some(master) => arrangement.with_own_tempo_tracks(master, layout.own_tempos.clone()),
-            None => arrangement,
-        }
-    });
-    let arrangement = built.unwrap_or_else(|error| {
-        let text = describe(&error);
-        problems.push(Problem { file: None, text });
+    let mut problems = Vec::new();
+    let arrangement = build(
+        wanted,
+        library,
+        sample_rate,
+        Destination::Playback(&mut problems),
+    )
+    .unwrap_or_else(|problem| {
+        problems.push(problem);
         Arrangement::default()
     });
     (arrangement, problems)
+}
+
+/// A track that is not heard keeps its timing but gets an empty sound.
+/// It requires no file or synthesis and adds nothing to the WAV's ring-out.
+pub(crate) fn for_wav(
+    wanted: &Snapshot,
+    library: &mut SoundLibrary,
+    sample_rate: u32,
+) -> Result<Arrangement, Problem> {
+    build(wanted, library, sample_rate, Destination::Wav)
+}
+
+fn build(
+    wanted: &Snapshot,
+    library: &mut SoundLibrary,
+    sample_rate: u32,
+    mut destination: Destination<'_>,
+) -> Result<Arrangement, Problem> {
+    let wav = matches!(destination, Destination::Wav);
+    let Tracks { layout, voices } = &wanted.tracks;
+    let voices = voices.iter().zip(&wanted.heard);
+    let mut tracks = Vec::with_capacity(layout.pattern.tracks.len());
+    for (track, ((voice, stand_in), heard)) in layout.pattern.tracks.iter().zip(voices) {
+        let sound = if wav && !heard {
+            SoundSet::from(Sound::from([]))
+        } else {
+            match library.resolve(voice, sample_rate, wav) {
+                Ok(sound) => sound,
+                Err((path, text)) => {
+                    destination.missing(path, text)?;
+                    library.own(*stand_in, sample_rate)
+                }
+            }
+        };
+        tracks.push((track.clone(), sound));
+    }
+    let arrangement = Arrangement::from_tracks(tracks)
+        .map_err(|error| Problem {
+            file: None,
+            text: describe(&error),
+        })?
+        .with_strips(wanted.strips.clone())
+        .with_track_ids(layout.ids.clone());
+    // Changing the master tempo must not move independent tracks.
+    Ok(match layout.converted_for {
+        Some(master) => arrangement.with_own_tempo_tracks(master, layout.own_tempos.clone()),
+        None => arrangement,
+    })
 }
 
 /// The sentence for a pattern the audio cannot play.
@@ -240,7 +265,7 @@ mod tests {
     fn the_arrangement_names_tracks_by_their_row_and_not_their_place() {
         let mut model = four_tracks();
         let mut library = SoundLibrary::new();
-        let (before, _) = arrange(&Snapshot::of(&model), &mut library, RATE, Which::EveryTrack);
+        let (before, _) = arrange(&Snapshot::of(&model), &mut library, RATE);
         let names: Vec<_> = (0..4).map(|track| before.track_id(track)).collect();
         assert_eq!(
             names,
@@ -251,10 +276,41 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         model.remove_row(1);
-        let (after, _) = arrange(&Snapshot::of(&model), &mut library, RATE, Which::EveryTrack);
+        let (after, _) = arrange(&Snapshot::of(&model), &mut library, RATE);
         // The third track is the second now, and still has its name.
         assert_eq!(after.track_id(1), before.track_id(2));
         assert_eq!(after.track_id(2), before.track_id(3));
+    }
+
+    #[test]
+    fn only_the_heard_tracks_need_sounds_even_at_an_independent_tempo() -> TestResult {
+        use crate::model::SoundChoice;
+
+        let dir = tempfile::tempdir()?;
+        let missing = dir.path().join("ride.wav");
+        let mut model = with_first_own_tempo(&four_tracks(), 80)?;
+        model.set_sound(0, SoundChoice::Custom(missing.clone()));
+        crate::fixtures::row_mut(&mut model, 0)?.muted = true;
+        let wanted = Snapshot::of(&model);
+        let mut library = SoundLibrary::new();
+
+        let wav = for_wav(&wanted, &mut library, RATE).map_err(crate::exports::Refusal::Sound)?;
+        assert_eq!(library.reads(), 0);
+        assert_eq!(wav.sound(0).ok_or("muted track missing")?.frames(), 0);
+        assert_eq!(wav.pattern(), &wanted.tracks.layout.pattern);
+
+        // Once heard, the same missing file stops a WAV but allows playback.
+        crate::fixtures::row_mut(&mut model, 0)?.muted = false;
+        let wanted = Snapshot::of(&model);
+        let refusal = for_wav(&wanted, &mut library, RATE)
+            .err()
+            .ok_or("expected refusal")?;
+        assert_eq!(library.reads(), 1);
+        let (playing, problems) = arrange(&wanted, &mut library, RATE);
+        assert!(playing.sound(0).ok_or("no stand-in")?.frames() > 0);
+        assert_eq!(refusal.file.as_deref(), Some(missing.as_path()));
+        assert_eq!(problems, [refusal]);
+        Ok(())
     }
 
     #[test]
@@ -266,13 +322,17 @@ mod tests {
             step: StepDuration::new(1, 2_000_000)?,
         }];
         let mut library = SoundLibrary::new();
-        let (arrangement, problems) = arrange(&wanted, &mut library, RATE, Which::EveryTrack);
+        let (arrangement, problems) = arrange(&wanted, &mut library, RATE);
         assert_eq!(arrangement, Arrangement::default());
         let expected = Problem {
             file: None,
             text: "the pattern cannot be played: track 0 has a step shorter than 1/1024 of a beat"
                 .to_owned(),
         };
+        assert_eq!(
+            for_wav(&wanted, &mut library, RATE).as_ref(),
+            Err(&expected)
+        );
         assert_eq!(problems, [expected]);
         Ok(())
     }
@@ -323,6 +383,38 @@ mod tests {
             assert_ne!(before, after, "{from} to {to}");
             assert!(!after.shifts_alignment(&before), "{to} to {from}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_mix_keeps_solo_and_mute_distinct_from_zero_volume() -> TestResult {
+        let mut model = four_tracks();
+        let zero = crate::fixtures::row_mut(&mut model, 0)?;
+        zero.solo = true;
+        zero.strip.volume = crate::volume::Volume::clamped(0);
+        let muted = crate::fixtures::row_mut(&mut model, 1)?;
+        muted.solo = true;
+        muted.muted = true;
+        muted.strip.set_eq(3, -2, 1);
+        let expected_eq = muted.strip.to_settings().eq();
+        let snapshot = Snapshot::of(&model);
+        assert_eq!(snapshot.heard, [true, false, false, false]);
+        assert_eq!(snapshot.strips.len(), model.rows.len());
+        assert!(
+            snapshot
+                .strips
+                .iter()
+                .all(|strip| strip.gain() < f32::EPSILON)
+        );
+        assert_eq!(
+            snapshot
+                .strips
+                .get(1)
+                .copied()
+                .ok_or("no second strip")?
+                .eq(),
+            expected_eq
+        );
         Ok(())
     }
 }

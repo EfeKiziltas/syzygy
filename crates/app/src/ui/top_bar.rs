@@ -10,7 +10,7 @@ use super::glass_card;
 use super::metronome::{metronome_settings, metronome_switch};
 use super::notices::notice_chips;
 use super::strip::{StripPart, channel_strip};
-use crate::menu::MenuAction;
+use crate::menu::{Export, MenuAction};
 use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
 use syzygy::widgets::{paint_focus, whole_number};
@@ -146,23 +146,23 @@ pub(super) fn tempo_control(ui: &mut egui::Ui, tempo: &mut Tempo) -> egui::Respo
 /// The file buttons, in reading order, then Undo and Redo. The exports wait
 /// while one is running, and Undo and Redo while there is nothing to do.
 fn file_buttons(ui: &mut egui::Ui, info: TopBarInfo<'_>) -> Option<MenuAction> {
-    let idle = !matches!(info.exports, Exports::Busy);
-    let overview = matches!(
-        info.exports,
-        Exports::Ready {
-            overview_shown: true
-        }
-    );
-    let buttons = [
+    let files = [
         ("Open…", MenuAction::Open, true),
         ("Save", MenuAction::Save, true),
         ("Save as…", MenuAction::SaveAs, true),
-        ("Export MIDI…", MenuAction::ExportMidi, idle),
-        ("Export WAV…", MenuAction::ExportWav, idle),
-        ("Export overview…", MenuAction::ExportOverview, overview),
+    ];
+    let exports = Export::ALL.map(|format| {
+        let enabled = match info.exports {
+            Exports::Busy => false,
+            Exports::Ready { overview_shown } => format != Export::Overview || overview_shown,
+        };
+        (format.label(), MenuAction::Export(format), enabled)
+    });
+    let history = [
         ("Undo", MenuAction::Undo, info.can_undo),
         ("Redo", MenuAction::Redo, info.can_redo),
     ];
+    let buttons = files.into_iter().chain(exports).chain(history);
     let mut action = None;
     for (label, file_action, enabled) in buttons {
         if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {

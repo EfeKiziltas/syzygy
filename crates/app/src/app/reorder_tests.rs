@@ -18,6 +18,7 @@ use super::test_support::{is_off, quiet, quiet_for, quiet_with_host, with_sound,
 use super::ui_tests::{repaint_delay, row, tall, texts, window};
 use super::{DrumApp, MenuAction};
 use crate::fake::{self, Call, Queue, SharedHost, SharedOutput};
+use crate::menu::Export;
 use syzygy_document::fixtures::{four_tracks, twins};
 use syzygy_document::storage;
 use syzygy_document::volume::Volume;
@@ -533,6 +534,24 @@ fn a_move_while_playing_does_not_lose_the_alignment() -> TestResult {
 }
 
 #[test]
+fn removing_a_track_with_its_own_tempo_while_playing_does_not_lose_the_alignment() -> TestResult {
+    let mut model = four_tracks();
+    model.set_own_bpm(0, Some(Tempo::new(80)?));
+    model.set_own_bpm(2, Some(Tempo::new(130)?));
+    let (app, output, _host) = with_sound_for(model);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    start_playing(&output);
+    harness.run();
+    harness.get_by_label("Remove track 1").click();
+    harness.run();
+    assert_eq!(harness.state().model.rows.len(), 3);
+    let text = harness.query_by_label_contains("after the next Play");
+    assert!(text.is_none());
+    Ok(())
+}
+
+#[test]
 fn another_pattern_does_not_take_over_what_was_said_of_the_tempo() -> TestResult {
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("own tempo.json");
@@ -779,21 +798,21 @@ fn the_exports_follow_the_order_of_the_rows() -> TestResult {
         &mut app,
         &host,
         directory.path(),
-        MenuAction::ExportMidi,
+        MenuAction::Export(Export::Midi),
         "a.mid",
     )?;
     let wav = exported(
         &mut app,
         &host,
         directory.path(),
-        MenuAction::ExportWav,
+        MenuAction::Export(Export::Wav),
         "a.wav",
     )?;
     let svg = exported(
         &mut app,
         &host,
         directory.path(),
-        MenuAction::ExportOverview,
+        MenuAction::Export(Export::Overview),
         "a.svg",
     )?;
     assert!(String::from_utf8(svg)?.contains(">2 Hi-hat</text>"));
@@ -805,21 +824,21 @@ fn the_exports_follow_the_order_of_the_rows() -> TestResult {
         &mut app,
         &host,
         directory.path(),
-        MenuAction::ExportMidi,
+        MenuAction::Export(Export::Midi),
         "b.mid",
     )?;
     let moved_wav = exported(
         &mut app,
         &host,
         directory.path(),
-        MenuAction::ExportWav,
+        MenuAction::Export(Export::Wav),
         "b.wav",
     )?;
     let moved_svg = exported(
         &mut app,
         &host,
         directory.path(),
-        MenuAction::ExportOverview,
+        MenuAction::Export(Export::Overview),
         "b.svg",
     )?;
 
