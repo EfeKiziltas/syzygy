@@ -895,6 +895,17 @@ mod tests {
     }
 
     #[test]
+    fn every_fixed_subdivision_round_trips() -> Result<(), Box<dyn Error>> {
+        let mut model = four_tracks();
+        let dir = Path::new("");
+        for step in StepChoice::PRESETS {
+            crate::fixtures::row_mut(&mut model, 0)?.step = step;
+            assert_eq!(from_json(&to_json(&model, dir)?, dir)?, model);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn every_instrument_and_step_name_loads() -> Result<(), Box<dyn Error>> {
         let names = Instrument::ALL.map(Instrument::id);
         let steps = ["quarter", "eighth", "eighth_triplet", "sixteenth"];
@@ -1386,13 +1397,10 @@ mod tests {
 
     /// A random valid row.
     fn any_row() -> impl proptest::strategy::Strategy<Value = TrackRow> {
-        use proptest::prelude::{Just, Strategy, prop_oneof};
+        use proptest::prelude::{Strategy, prop_oneof};
         let step = prop_oneof![
-            Just(StepChoice::Quarter),
-            Just(StepChoice::Eighth),
-            Just(StepChoice::EighthTriplet),
-            Just(StepChoice::Sixteenth),
-            (1_u64..=32, 1_u64..=32)
+            4 => proptest::sample::select(StepChoice::PRESETS.to_vec()),
+            1 => (TUPLET_RANGE, TUPLET_RANGE)
                 .prop_map(|(strokes, beats)| StepChoice::Tuplet { strokes, beats }),
         ];
         let choice = prop_oneof![

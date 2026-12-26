@@ -184,6 +184,7 @@ fn every_preset_has_its_label_and_duration() {
         ("1/8 triplet", StepDuration::EIGHTH_TRIPLET),
         ("1/16", StepDuration::SIXTEENTH),
     ];
+    assert_eq!(StepChoice::PRESETS.len(), expected.len());
     for (preset, (label, duration)) in StepChoice::PRESETS.into_iter().zip(expected) {
         assert_eq!(preset.label(), label);
         assert_eq!(preset.duration(), duration);
