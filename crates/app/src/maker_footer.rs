@@ -114,7 +114,7 @@ pub fn shelf_footer(
     let button = |ui: &mut egui::Ui, label: &str, said: &str, help: &str| {
         // A click belongs to the action and the instrument the player saw.
         // Choosing another instrument can leave the very same button in place.
-        let button = ui.push_id((made.name.as_str(), label), |ui| {
+        let button = ui.push_id((made.sounds.id(0), made.name.as_str(), label), |ui| {
             ui.add_enabled(shelf.can_keep(), egui::Button::new(label))
         });
         button

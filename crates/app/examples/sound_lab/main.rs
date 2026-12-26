@@ -252,7 +252,7 @@ impl Session {
             for made in self.shelf.own() {
                 let active = self.work.target().is_none() && *made == self.work.made;
                 if ui.selectable_label(active, made.name.as_str()).clicked() {
-                    selected = Some(Work::from(Arc::clone(made)));
+                    selected = Some(Work::from(Arc::new(made.independent_copy())));
                 }
             }
             selected

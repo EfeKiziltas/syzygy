@@ -124,7 +124,12 @@ fn instrument_entries(
         for made in list {
             let selected = row.instrument.made() == Some(made);
             if made_entry(ui, selected, made).clicked() {
-                picked = Some(InstrumentPick::Choose(Arc::clone(made).into()));
+                let chosen = if choices.pattern.contains(made) {
+                    Arc::clone(made)
+                } else {
+                    Arc::new(made.independent_copy())
+                };
+                picked = Some(InstrumentPick::Choose(chosen.into()));
             }
         }
     }

@@ -133,6 +133,17 @@ pub struct MadeInstrument {
 }
 
 impl MadeInstrument {
+    /// Take a sound list off the shelf into an independent draft. Subsequent
+    /// tracks using the draft share it, and Undo preserves its slot identities.
+    #[must_use]
+    pub fn independent_copy(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            tint: self.tint,
+            sounds: self.sounds.independent_copy(),
+        }
+    }
+
     /// Two strokes in the same instrument can both be called Edge, or have
     /// no area at all. Name the drum too when the player has mixed families.
     fn part_name(&self, sound: &MadeSound) -> String {

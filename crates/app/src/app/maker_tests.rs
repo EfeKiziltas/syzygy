@@ -476,6 +476,67 @@ fn two_shakers(folder: &Path) -> Result<(DrumApp, Shelf), Box<dyn Error>> {
 }
 
 #[test]
+fn choosing_another_shaker_cannot_replace_the_saved_one_in_the_same_frame() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("instruments.json");
+    let mut shelf = Shelf::open(Some(file.clone())).0;
+    shelf.keep(Arc::new(shaker()?))?;
+    let mut model = four_tracks();
+    for (index, tint) in [Tint::Brown, Tint::Forest].into_iter().enumerate() {
+        row_mut(&mut model, index)?.set_instrument(Arc::new(MadeInstrument { tint, ..shaker()? }));
+    }
+    let mut harness = shown(app_in(folder.path(), model));
+    click(&mut harness, "Track 1 edit the instrument");
+    click(&mut harness, "Track 1 instrument");
+    let menu = harness.get_by_label("In this pattern").rect().bottom();
+    harness
+        .get_all_by_label_contains("Shaker")
+        .filter(|node| node.rect().top() > menu)
+        .nth(1)
+        .ok_or("no second shaker")?
+        .click_accesskit();
+    harness
+        .get_by_label("Track 1 replace shaker in my instruments")
+        .click_accesskit();
+    harness.run();
+    assert_eq!(
+        row(&harness, 0)?
+            .instrument
+            .made()
+            .ok_or("not a shaker")?
+            .tint,
+        Tint::Forest
+    );
+    assert_eq!(Shelf::open(Some(file)).0.own(), shelf.own());
+    Ok(())
+}
+
+#[test]
+fn a_sound_loaded_from_the_shelf_keeps_edits_separate_from_the_pattern_copy() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut harness = shown(app_in(folder.path(), four_tracks()));
+    choose(&mut harness, 1, "Make my own Ride…");
+    click(&mut harness, "Track 1 save to my instruments");
+    click(&mut harness, "Track 1 colour forest");
+    click(&mut harness, "Track 1 done with the instrument");
+    click(&mut harness, "Track 2 instrument");
+    harness
+        .get_all_by_label("My Ride")
+        .last()
+        .ok_or("no saved ride")?
+        .click_accesskit();
+    harness.run();
+    let played = row(&harness, 0)?
+        .instrument
+        .made()
+        .ok_or("no changed ride")?;
+    let saved = row(&harness, 1)?.instrument.made().ok_or("no saved ride")?;
+    assert_ne!(played.tint, saved.tint);
+    assert_ne!(played.sounds.id(0), saved.sounds.id(0));
+    Ok(())
+}
+
+#[test]
 fn choosing_another_instrument_cannot_redirect_a_removal_to_it() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (app, shelf) = two_shakers(folder.path())?;
