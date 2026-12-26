@@ -283,7 +283,10 @@ fn rattle(out: &mut [f32], burst: &Burst, hardness: f64, noise: &mut Noise, rate
     // the bottom, which is taken away.
     let mut top = [0.0; 2];
     let mut bottom = [0.0; 2];
-    for sample in out.iter_mut() {
+    // At 16 decay times even the largest value the filters can return
+    // rounds to zero in f32. The stick can be that short beside a cymbal.
+    let active = frames(16.0 * burst.seconds, rate);
+    for sample in out.iter_mut().take(active) {
         let mut value = noise.next();
         for memory in &mut top {
             *memory += high * (value - *memory);
@@ -295,6 +298,10 @@ fn rattle(out: &mut [f32], burst: &Burst, hardness: f64, noise: &mut Noise, rate
         }
         *sample += single(value * level);
         level *= shrink;
+    }
+    // The following wash must start at the same place in the noise.
+    for _ in active..out.len() {
+        noise.next();
     }
     // A stick lands at once. The wires and the surrounding air take a
     // few milliseconds to answer, without delaying the stroke itself.
@@ -482,6 +489,22 @@ mod tests {
             assert_eq!(sample.to_bits(), (full * (1.0 - missing)).to_bits());
             missing *= factor;
         }
+    }
+
+    #[test]
+    fn a_short_tick_keeps_the_following_wash_in_step() {
+        let tick = super::super::recipe::burst(1.0, (500.0, 3_000.0), 0.001, 0.7);
+        let mut out = [0.0; 1_200];
+        let mut noise = Noise(17);
+        rattle(&mut out, &tick, 1.0, &mut noise, RATE);
+        let mut full = Noise(17);
+        for _ in &out {
+            full.next();
+        }
+        assert_eq!(noise.next().to_bits(), full.next().to_bits());
+        // Even what is far below audibility stays until it rounds to zero.
+        assert!(out.iter().skip(480).take(48).any(|s| s.is_normal()));
+        assert!(out.iter().skip(768).all(|s| s.to_bits() == 0));
     }
 
     #[test]
