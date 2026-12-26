@@ -29,6 +29,8 @@ Ask these again at each step, not only at the end:
    `AudioOutput` traits, which tests fake.
 5. **Is it simpler afterwards?** No abstraction for a case that does not exist.
    A large file with one job is fine; a small one with three is not.
+6. **What runs again?** Follow a slider drag, a frame with no change and a full
+   queue. Which inputs changed, and which work does that actually justify?
 
 Fix the cause, in the place that owns it. When the same kind of bug comes a second
 time, the structure is the bug: say so and propose the smallest change to it.
@@ -78,6 +80,35 @@ smallest item, with a `reason` unless the line above it already says why.
 **Comments say what is and why**, never what was or what was changed; that is for the
 commit. No comment for what the code already says.
 
+### Repeated work
+
+Follow a change from the control to the output, including preparation on the
+window thread. A setting can change what must be sent without changing what
+must be made. For example, volume and count-in change the metronome command.
+Only the click sound and sample rate determine the two sample buffers.
+
+- Measure first use, an unchanged update, a series of small edits and a retry
+  separately. Count expensive calls, allocations or bytes inside the operation.
+  Set up the test and reserve room in the fake output's log before measuring.
+- Remove unnecessary work first. If sharing a result helps, bound what stays in
+  memory and name the inputs that make it stale. Change each input separately.
+  Check both that a new result is correct and that unrelated edits reuse it.
+- Test the cost alongside the result. A send that allocates nothing because it
+  silently drops a change is a bug. Check what the output received. Prefer a
+  stable count in a regression test and time the operation in a benchmark.
+
+### Audio commands
+
+Distinguish a request waiting for room, a command the queue accepted and a
+change the audio thread has reported. The output can still say Stopped after
+Play was accepted. If the queue is full, retry only while the command is still
+wanted. Never resend an accepted Play. Stop takes priority over pending edits.
+Prepared samples can survive a refusal even though the settings are still due.
+
+For each pending action, ask what survives a change of output. Send the current
+pattern and settings to the replacement. It starts silent. Discard old Play
+requests and one-off previews wherever they are held, including in the window.
+
 ### egui
 
 - It draws every frame. A click is seen while drawing, so what it changes shows one
@@ -94,13 +125,22 @@ commit. No comment for what the code already says.
 
 - **Start with a test that fails** for the reason you expect. A test that passes
   before the fix has not found the bug: check its window size, its timing, its data.
-- **Assert what a user or caller gets**, not that code ran.
+- **Assert what a user or caller gets.** Establish the starting state and
+  derive the expected result independently of the code under test.
 - **Use the app's real sizes**, `OPENING_SIZE` and `MIN_SIZE`, for anything that is
   scrolled to. In a window of any other size a bug can hide. So it can when the list
   jumps, as it does in a test: have it `glide`, as in the app.
 - `harness.run()` goes on until the window rests. Use `step()` for what happens in the
   very next frame, and move the clock with `fake::advance`. Each event gets a frame of
   its own there: what has to happen within one, do to the app itself.
+- **Test the gaps between events.** Change a sound while Play waits and again
+  after acceptance but before the first buffer. Check the order and number of
+  commands through the count-in. Expect no automatic preview in either case.
+  Check that previews work again after Stop and that Listen still works during
+  playback.
+- Refuse a preview, then try the same output, an immediate replacement and one
+  that returns later. Keep the preview pending through the disconnected frame
+  so that the test can catch a missing cancellation on replacement.
 - **Break it on purpose.** Each condition, each value that is handed on, each line that
   could be left out: change them one at a time in a copy of the project; a test must
   fail. This goes for all code that is new, changed *or moved*, not only for the fix.
@@ -143,8 +183,11 @@ code of a fix is as new as any other: it goes through this list again.
    in the comments, the commits, the description *and in this file*. "No setting can be
    left out of the comparison" takes one throwaway setting to test. A rule that nothing
    guards is a wish: give it a test or a lint, or say that it has none.
-2. **Do all of what it is for, once.** If another program is to export a pattern, write
+2. **Exercise the whole task.** If another program is to export a pattern, write
    that program as a test, and let it export all three kinds of file, not two.
+   For a repeated action, report the workload and cost per action. Compare
+   before and after a change, or first and subsequent uses of a new feature.
+   Say what the measurement leaves out.
 3. **Use what is public as a stranger would.** With an empty pattern, twice, with a plain
    `File`, after an error. What must be known for that is in its documentation.
 4. **After a move, look for what went by the old place** and says nothing when it finds
@@ -157,7 +200,8 @@ code of a fix is as new as any other: it goes through this list again.
 A review follows every feature, every fix and every refactor, and again after the
 findings are fixed if the fixes changed the design. A small change needs a small review:
 one view, and only what it touches. A large one, or a move, gets the Tests view already
-in the first review.
+in the first review. Include the Performance view from the first review of
+work that repeats per frame, edit, buffer or retry.
 
 **Who.** A fresh agent on the strongest model, which gets the code and the goal, not
 the author's opinion of it. It works in a copy and changes, posts and starts nothing
@@ -168,6 +212,7 @@ of the project itself. Pick the views that the change needs:
 | Drummer without software experience | Can I do it without being told? What do the words mean? |
 | QA engineer | Keys, screen reader, smallest window, Undo, crash, full disk, two windows |
 | Senior Rust developer | Errors, ownership, threads, invalid states, tests that prove nothing |
+| Performance | What gets built, copied, read or drawn on each edit or retry? Which measurement justifies it? |
 | Maintainer in five years | Borders, duplicated rules, what one more of each kind costs |
 | Tests | Break each rule, one at a time, old ones that moved too. Which does no test notice? |
 
