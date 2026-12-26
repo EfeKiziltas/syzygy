@@ -138,6 +138,10 @@ impl SoundList {
         once(&self.first).chain(&self.more)
     }
 
+    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut MadeSound> {
+        once(&mut self.first).chain(&mut self.more)
+    }
+
     /// How many there are.
     #[must_use]
     pub fn count(&self) -> usize {
@@ -186,8 +190,7 @@ impl SoundList {
 
     /// The paths of the sounds that play a file, to change.
     pub(super) fn files_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
-        let all = once(&mut self.first).chain(&mut self.more);
-        all.filter_map(|sound| sound.file.as_mut())
+        self.iter_mut().filter_map(|sound| sound.file.as_mut())
     }
 
     /// Adds a copy of the sound at `place`, under a name of its own. Returns

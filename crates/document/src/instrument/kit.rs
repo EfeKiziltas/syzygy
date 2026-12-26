@@ -245,11 +245,17 @@ impl Kit {
                 return Err(KitError::Moved(old.name.to_string()));
             }
         }
-        check_slots(instrument, sounds)?;
-        if let Some((name, flaw)) = sounds.flaw() {
+        // Compare and keep the values the file will actually contain.
+        // Distinct knob inputs can settle on the same end of a slider.
+        let next = kit.sounds_mut(instrument);
+        next.clone_from(sounds);
+        for sound in next.iter_mut() {
+            sound.design = sound.design.settled();
+        }
+        check_slots(instrument, next)?;
+        if let Some((name, flaw)) = next.flaw() {
             return Err(KitError::Flawed(name.clone(), flaw));
         }
-        kit.sounds_mut(instrument).clone_from(sounds);
         write_atomically(file, kit.to_json()?.as_bytes())?;
         *self = kit;
         Ok(())
@@ -488,6 +494,34 @@ mod tests {
         let file = folder.path().join("kit.json");
         std::fs::write(&file, SHIPPED)?;
         Ok((folder, file))
+    }
+
+    #[test]
+    fn a_duplicate_after_the_knobs_are_limited_must_not_break_the_kit() -> Result<(), Box<dyn Error>>
+    {
+        let (_folder, file) = copy()?;
+        let mut kit = Kit::open(&file)?;
+        let mut kicks = kit.sounds(Instrument::Kick).clone();
+        let place = kicks.add_like(0).ok_or("no spare slot")?;
+        let Design::Drum(drum) = &mut kicks.get_mut(place).design else {
+            return Err("expected a kick".into());
+        };
+        drum.level = 1.1;
+        assert_ne!(kicks.get(0).design, kicks.get(place).design);
+        assert!(matches!(
+            kit.keep(&file, Instrument::Kick, &kicks),
+            Err(KitError::Duplicate(..))
+        ));
+        assert_eq!(kit, *Kit::shipped());
+        assert_eq!(std::fs::read_to_string(&file)?, SHIPPED);
+        assert_eq!(Kit::open(&file)?, kit);
+        let Design::Drum(drum) = &mut kicks.get_mut(place).design else {
+            return Err("expected a kick".into());
+        };
+        drum.pitch_hz += 1.0;
+        kit.keep(&file, Instrument::Kick, &kicks)?;
+        assert_eq!(Kit::open(&file)?, kit);
+        Ok(())
     }
 
     #[test]
