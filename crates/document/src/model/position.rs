@@ -10,11 +10,29 @@ use super::TrackRow;
 /// A step duration in beats as a float, for display only.
 #[must_use]
 pub fn step_beats(step: StepDuration) -> f64 {
+    boundary(1.0, step)
+}
+
+fn boundary(index: f64, step: StepDuration) -> f64 {
     let beats = step.beats();
     // Step durations stay small, so these conversions never saturate in practice.
     let numer = u32::try_from(*beats.numer()).unwrap_or(u32::MAX);
     let denom = u32::try_from(*beats.denom()).unwrap_or(1).max(1);
-    f64::from(numer) / f64::from(denom)
+    index * f64::from(numer) / f64::from(denom)
+}
+
+/// Index and end beat of the step containing the displayed position.
+/// Compare against the nearest boundary, rounding only after multiplying
+/// the numerator. Dividing 2.4 by a rounded 4/5 would still show step 3
+/// just as step 4 starts, then wake the window again straight away.
+fn step_at(position: f64, step: StepDuration) -> (f64, f64) {
+    let nearest = (position / step_beats(step)).round();
+    let at = boundary(nearest, step);
+    if position < at {
+        (nearest - 1.0, at)
+    } else {
+        (nearest, boundary(nearest + 1.0, step))
+    }
 }
 
 /// Where playback is: the master position and the position of every track on its own clock.
@@ -90,7 +108,7 @@ impl Position {
 #[must_use]
 pub fn playhead_step(beats: f64, row: &TrackRow) -> usize {
     let length = row.cell.len().get();
-    let steps = (beats / step_beats(row.step.duration())).floor();
+    let (steps, _) = step_at(beats, row.step.duration());
     if !steps.is_finite() || steps < 0.0 {
         return 0;
     }
@@ -117,23 +135,19 @@ pub fn seconds_until_visible_change(
     // The playhead of a row, which has none before beat 0, moves on at every multiple
     // of its step length on its own clock; the beat readout, which shows whole beats, at every whole
     // beat of the master.
-    let readout = Some(left_until_next_multiple(position.beats, 1.0) * seconds_per_beat(master));
+    let readout = Some((position.beats.floor() + 1.0 - position.beats) * seconds_per_beat(master));
     let playheads = rows.iter().enumerate().filter_map(|(index, row)| {
         let beats = position.of_track(index);
-        let step = step_beats(row.step.duration());
         let tempo = row.own_bpm.unwrap_or(master);
-        (beats.is_finite() && beats >= 0.0)
-            .then(|| left_until_next_multiple(beats, step) * seconds_per_beat(tempo))
+        (beats.is_finite() && beats >= 0.0).then(|| {
+            let (_, next) = step_at(beats, row.step.duration());
+            (next - beats) * seconds_per_beat(tempo)
+        })
     });
     playheads
         .chain(readout)
         .filter(|left| left.is_finite() && *left > 0.0)
         .min_by(f64::total_cmp)
-}
-
-/// How far `position` is from the next whole multiple of `length`.
-fn left_until_next_multiple(position: f64, length: f64) -> f64 {
-    ((position / length).floor() + 1.0).mul_add(length, -position)
 }
 
 // The value is already floored, non-negative and below `length`, so neither
