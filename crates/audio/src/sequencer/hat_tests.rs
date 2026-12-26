@@ -33,6 +33,28 @@ fn pair(
 }
 
 #[test]
+fn play_starts_with_the_open_hat_even_if_a_pedal_preview_has_not_sounded() -> TestResult {
+    let mut seq = pair(HatBowOpen, HatPedal, ["X...", "...."])?;
+    seq.strike(1, Step::Accent);
+    seq.play();
+    assert_all_close(&render(&mut seq, 1), &[0.3], 1e-6);
+    Ok(())
+}
+
+#[test]
+fn stop_discards_only_unheard_previews_and_accepts_a_later_one() -> TestResult {
+    let mut seq = pair(HatBowOpen, HatPedal, ["X...", "...."])?;
+    seq.play();
+    assert_all_close(&render(&mut seq, 1), &[0.3], 1e-6);
+    seq.strike(1, Step::Accent);
+    seq.stop();
+    assert_all_close(&render(&mut seq, 4), &[0.3; 4], 1e-6);
+    seq.strike(1, Step::Accent);
+    assert_all_close(&render(&mut seq, 4), &[0.4, 0.3, 0.2, 0.1], 1e-6);
+    Ok(())
+}
+
+#[test]
 fn closing_the_hats_fades_looser_strokes_across_tracks_without_allocating() -> TestResult {
     for (first, next) in [
         (HatBowOpen, HatPedal),

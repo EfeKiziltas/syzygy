@@ -191,6 +191,7 @@ impl Sequencer {
 
     /// Starts playing from beat 0, after the count-in of the metronome if there is one.
     pub fn play(&mut self) {
+        self.cancel_previews();
         self.count = self.metronome.as_ref().map_or(0, Metronome::beats_before);
         if self.count == 0 {
             self.start_tracks();
@@ -239,6 +240,7 @@ impl Sequencer {
     ///
     /// While it counts in the pattern has not begun, so the position is its start.
     pub fn stop(&mut self) {
+        self.cancel_previews();
         if self.transport == Transport::CountingIn {
             self.count = 0;
             self.rewind();
@@ -246,8 +248,15 @@ impl Sequencer {
         self.transport = Transport::Stopped;
     }
 
-    /// Starts the sound of `track` once, now, through its strip, whether playing
-    /// or not. The position and what is scheduled stay as they are.
+    /// Several commands can arrive before the first sample. Discard only
+    /// previews that have not started. A ringing cymbal or click keeps its tail.
+    fn cancel_previews(&mut self) {
+        self.previews.clear();
+        self.click.active &= self.click.position > 0;
+    }
+
+    /// Plays `track` once through its strip at the next sample. A Play or Stop
+    /// before then cancels the preview. The scheduled pattern stays as it is.
     ///
     /// Nothing is heard of a rest, of a track that does not exist or of one
     /// that is silenced.
@@ -399,8 +408,9 @@ impl Sequencer {
         }
     }
 
-    /// Has the click of the first beat of a bar heard once, now, whether playing or
-    /// not. Without a metronome there is none.
+    /// Previews the first beat of a bar, if a metronome is set. Like
+    /// [`strike`](Self::strike), this lasts only until the next Play or Stop
+    /// if the click has not sounded yet.
     pub fn click(&mut self) {
         self.start_click(0);
     }

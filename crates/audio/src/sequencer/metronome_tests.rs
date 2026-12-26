@@ -585,6 +585,20 @@ fn a_click_can_be_heard_without_playing() -> TestResult {
 }
 
 #[test]
+fn an_unheard_test_click_cannot_leak_across_play_or_stop() -> TestResult {
+    let mut seq = quarters(".")?;
+    let only = metronome(CountIn::Off, 4)?.count_in_only();
+    let _ = seq.set_metronome(Some(only));
+    seq.click();
+    seq.play();
+    assert!(frames_of(&render(&mut seq, BEAT)).is_empty());
+    seq.click();
+    seq.stop();
+    assert!(frames_of(&render(&mut seq, BEAT)).is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_click_that_nobody_heard_yet_makes_way_without_a_trace() -> TestResult {
     let clicks = metronome(CountIn::OneBar, 4)?;
     let once = clicks_at(&clicks, &[(0, Step::Accent)], BEAT);

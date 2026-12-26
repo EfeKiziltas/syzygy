@@ -358,8 +358,9 @@ impl Player {
         self.send(Command::Stop)
     }
 
-    /// Plays the sound of one track once, now, playing or stopped, through its
-    /// strip (see [`Sequencer::strike`](syzygy_audio::Sequencer::strike)).
+    /// Previews one track through its strip. A Play or Stop that reaches the
+    /// same buffer afterwards cancels the unheard preview
+    /// (see [`Sequencer::strike`](syzygy_audio::Sequencer::strike)).
     ///
     /// # Errors
     ///
@@ -368,8 +369,8 @@ impl Player {
         self.send(Command::Strike(track, step))
     }
 
-    /// Has the click of the metronome heard once, now, playing or stopped; nothing
-    /// while there is none.
+    /// Previews the metronome if present. Like [`strike`](Self::strike), the
+    /// preview is cancelled by a Play or Stop before the next buffer.
     ///
     /// # Errors
     ///
