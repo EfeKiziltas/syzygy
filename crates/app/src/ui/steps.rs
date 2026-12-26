@@ -58,6 +58,11 @@ pub(super) fn step_grid(
                         response.scroll_to_me(None);
                     }
                     let is_playhead = playhead == Some(step_index);
+                    // Keep the focus target above even when clipped. The playhead's
+                    // glow can reach into view from outside the scroll area.
+                    if !is_playhead && !ui.is_rect_visible(rect) {
+                        continue;
+                    }
                     // Even the fastest independent parts need two points of ink.
                     let gap = STEP_GAP.min((rect.width() - 2.0) * 0.5);
                     let tile = rect.shrink2(egui::vec2(gap, STEP_GAP));

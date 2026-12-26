@@ -1366,3 +1366,28 @@ fn one_stroke_over_one_beat_is_one_step() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_clipped_step_is_painted_once_focus_scrolls_it_into_view() -> TestResult {
+    let mut model = sixteenths(&[(Instrument::Ride, &"X".repeat(MAX_CELL_LEN))]);
+    syzygy_document::fixtures::row_mut(&mut model, 0)?.step = StepChoice::Quarter;
+    let mut harness = small_window(model, crate::MIN_SIZE);
+    let last = format!("Track 1 step {MAX_CELL_LEN}: accent");
+    let drawn = |h: &Harness<'static, DrumApp>, label: &str| {
+        let square = h.get_by_label(label).rect();
+        painted(h).1.iter().any(|b| {
+            square.contains_rect(b.rect)
+                && b.rect.contains(square.center())
+                && b.fill != egui::Color32::TRANSPARENT
+        })
+    };
+    assert!(drawn(&harness, "Track 1 step 1: accent"));
+    assert!(!drawn(&harness, &last));
+    super::test_support::glide(&harness, 0.75);
+    harness.get_by_label(&last).focus();
+    harness.run();
+    assert!(in_sight(&harness, &last));
+    assert!(drawn(&harness, &last));
+    assert!(!drawn(&harness, "Track 1 step 1: accent"));
+    Ok(())
+}
