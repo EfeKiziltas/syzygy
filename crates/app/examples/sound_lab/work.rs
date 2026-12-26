@@ -2,7 +2,7 @@
 
 use std::{path::Path, sync::Arc};
 use syzygy_document::instrument::kit::KitError;
-use syzygy_document::instrument::{MadeInstrument, Name, SoundList, Tint, kit::Kit};
+use syzygy_document::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint, kit::Kit};
 use syzygy_engine::Instrument;
 
 #[derive(Clone, PartialEq)]
@@ -17,6 +17,10 @@ struct Source {
 #[derive(Clone, PartialEq)]
 pub(super) struct Work {
     pub(super) made: Arc<MadeInstrument>,
+    /// The sound to return to when this draft is reopened.
+    pub(super) chosen: usize,
+    /// An untouched new instrument does not need a place in Open.
+    pub(super) touched: bool,
     source: Option<Source>,
 }
 
@@ -32,6 +36,8 @@ impl Work {
     pub(super) fn of_kit(kit: &Arc<Kit>, instrument: Instrument) -> Self {
         Self {
             made: kit_instrument(instrument, kit.sounds(instrument).clone()),
+            chosen: 0,
+            touched: false,
             source: Some(Source {
                 instrument,
                 opened: Arc::clone(kit),
@@ -57,12 +63,7 @@ impl Work {
     /// Keep a refusal separate from a successful save. Merge a newer kit
     /// into the draft for comparison, and leave the disk alone until the
     /// player asks to save again.
-    pub(super) fn save(
-        &mut self,
-        kit: &mut Arc<Kit>,
-        file: &Path,
-        chosen: &mut usize,
-    ) -> Result<(), String> {
+    pub(super) fn save(&mut self, kit: &mut Arc<Kit>, file: &Path) -> Result<(), String> {
         let source = self.source.as_mut().ok_or("not a kit edit")?;
         let instrument = source.instrument;
         let mut next = (*source.opened).clone();
@@ -78,10 +79,10 @@ impl Work {
                     source.opened.sounds(instrument),
                     &self.made.sounds,
                     kit.sounds(instrument),
-                    *chosen,
+                    self.chosen,
                 )?;
                 self.made = kit_instrument(instrument, sounds);
-                *chosen = place;
+                self.chosen = place;
             }
             Err(error) => return Err(error.to_string()),
         }
@@ -89,20 +90,24 @@ impl Work {
         result.map_err(|error| error.to_string())
     }
 
-    pub(super) fn family(&self, chosen: usize) -> Option<Instrument> {
-        self.target().or_else(|| {
-            self.made
-                .sounds
-                .get(chosen)
-                .articulation
-                .map(|s| s.info().instrument)
-        })
+    pub(super) fn selected(&self) -> &MadeSound {
+        self.made.sounds.get(self.chosen)
+    }
+
+    pub(super) fn family(&self) -> Option<Instrument> {
+        self.target()
+            .or_else(|| self.selected().articulation.map(|s| s.info().instrument))
     }
 }
 
 impl From<Arc<MadeInstrument>> for Work {
     fn from(made: Arc<MadeInstrument>) -> Self {
-        Self { made, source: None }
+        Self {
+            made,
+            chosen: 0,
+            touched: false,
+            source: None,
+        }
     }
 }
 
@@ -166,15 +171,15 @@ mod tests {
         tune(&mut kick, 0, 0.847)?;
         let mut other = Work::of_kit(&kit, Snare);
         tune(&mut other, 1, 0.859)?;
-        other.save(&mut Arc::clone(&kit), &file, &mut 1)?;
-        kick.save(&mut kit, &file, &mut 0)?;
+        other.save(&mut Arc::clone(&kit), &file)?;
+        kick.save(&mut kit, &file)?;
         let latest = std::fs::read(&file)?;
         let local = parked.made.sounds.get(0).clone();
-        assert!(parked.save(&mut kit, &file, &mut 0).is_err());
+        assert!(parked.save(&mut kit, &file).is_err());
         assert_eq!(std::fs::read(&file)?, latest);
         assert_eq!(parked.made.sounds.get(0), &local);
         assert_eq!(parked.made.sounds.get(1), other.made.sounds.get(1));
-        parked.save(&mut kit, &file, &mut 0)?;
+        parked.save(&mut kit, &file)?;
         let saved = Kit::open(&file)?;
         assert_eq!(saved.sounds(Snare), &parked.made.sounds);
         assert_eq!(saved.sounds(Kick), &kick.made.sounds);
@@ -227,13 +232,13 @@ mod tests {
                 .ok_or("no space")?;
         }
         let mine = here.made.sounds.get(1).clone();
-        there.save(&mut Arc::clone(&kit), &file, &mut 1)?;
-        let mut selected = 1;
-        assert!(here.save(&mut kit, &file, &mut selected).is_err());
+        there.save(&mut Arc::clone(&kit), &file)?;
+        here.chosen = 1;
+        assert!(here.save(&mut kit, &file).is_err());
         assert_eq!(kit.sounds(Snare), &there.made.sounds);
-        assert_eq!(selected, 2);
-        assert_eq!(here.made.sounds.get(selected), &mine);
-        here.save(&mut kit, &file, &mut selected)?;
+        assert_eq!(here.chosen, 2);
+        assert_eq!(here.made.sounds.get(here.chosen), &mine);
+        here.save(&mut kit, &file)?;
         assert_eq!(
             Kit::open(&file)?.sounds(Snare).names(),
             ["Main", "Fat", "Crack"]

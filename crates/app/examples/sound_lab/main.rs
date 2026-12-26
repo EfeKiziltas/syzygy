@@ -102,12 +102,8 @@ struct Session {
     /// Why one of those cannot be read, if it cannot.
     unreadable: Vec<String>,
     work: Work,
-    /// It is not as it was when it was opened or begun.
-    touched: bool,
-    /// The last instrument that was left with changes that were not saved.
-    left: Option<Work>,
-    /// The sound of it that is changed and heard.
-    chosen: usize,
+    /// Unsaved instruments available under Open for this session.
+    drafts: Vec<Work>,
     in_groove: bool,
     /// The instrument of the kit that it is compared with, and stands in for in the groove.
     rival: Instrument,
@@ -164,9 +160,7 @@ impl Session {
             shelf,
             unreadable,
             work: made.into(),
-            touched: false,
-            left: None,
-            chosen: 0,
+            drafts: Vec::new(),
             in_groove: false,
             rival,
             instead: None,
@@ -179,7 +173,7 @@ impl Session {
     fn heard(&self) -> &MadeSound {
         match self.instead {
             Some(place) => self.kit.sounds(self.rival).get(place),
-            None => self.work.made.sounds.get(self.chosen),
+            None => self.work.selected(),
         }
     }
 
@@ -207,16 +201,14 @@ impl Session {
     /// opened again, as there is no Undo here.
     fn change_to(&mut self, work: Work) {
         // One of the kit plays its own part of the groove.
-        self.rival = work.family(0).unwrap_or(self.rival);
-        let reopened = self.left.as_ref() == Some(&work);
-        if reopened {
-            self.left = None;
-        }
+        self.rival = work.family().unwrap_or(self.rival);
+        self.drafts.retain(|other| other != &work);
         let before = std::mem::replace(&mut self.work, work);
-        if self.touched && !self.is_saved(&before) {
-            self.left = Some(before);
+        if before.touched && !self.is_saved(&before) && !self.drafts.contains(&before) {
+            self.drafts.push(before);
         }
-        (self.touched, self.chosen, self.instead, self.said) = (reopened, 0, None, None);
+        self.instead = None;
+        self.said = None;
     }
 
     /// The list of the instruments that can be changed again, and which one was picked.
@@ -224,12 +216,16 @@ impl Session {
         let list = ComboBox::from_id_salt("open").selected_text("Open");
         let picked = drop_down(ui, list, "Open", |ui| {
             let mut selected = None;
-            if let Some(work) = &self.left
-                && ui
-                    .selectable_label(false, format!("{} (not saved)", work.made.name))
-                    .clicked()
-            {
-                selected = Some(work.clone());
+            for (i, work) in self.drafts.iter().enumerate().rev() {
+                let label = format!(
+                    "Draft {} · {} · {}",
+                    i + 1,
+                    work.made.name,
+                    work.selected().name
+                );
+                if ui.selectable_label(false, label).clicked() {
+                    selected = Some(work.clone());
+                }
             }
             for instrument in Instrument::ALL {
                 let active = self.work.target() == Some(instrument) && self.is_saved(&self.work);
@@ -324,21 +320,29 @@ impl Session {
             ui.strong(format!("Editing {target} in the kit"));
         }
         let made = &self.work.made;
-        let panel = instrument_maker(ui, id, "Lab", made, parts, Some(self.chosen), &self.kit);
-        let original = self.work.family(self.chosen);
-        let before = tone(made.sounds.get(self.chosen));
-        self.touched |= panel.made.is_some() || panel.sound.is_some();
+        let panel = instrument_maker(
+            ui,
+            id,
+            "Lab",
+            made,
+            parts,
+            Some(self.work.chosen),
+            &self.kit,
+        );
+        let original = self.work.family();
+        let before = tone(made.sounds.get(self.work.chosen));
+        self.work.touched |= panel.made.is_some() || panel.sound.is_some();
         if let Some(made) = panel.made {
             self.work.made = Arc::new(made);
         }
         if let Some(edit) = panel.sound {
             let sounds = &mut Arc::make_mut(&mut self.work.made).sounds;
-            self.chosen = edit.apply(sounds, self.chosen, &self.kit);
+            self.work.chosen = edit.apply(sounds, self.work.chosen, &self.kit);
         }
-        if panel.sound.is_some() || tone(self.work.made.sounds.get(self.chosen)) != before {
+        if panel.sound.is_some() || tone(self.work.selected()) != before {
             self.instead = None;
         }
-        let family = self.work.family(self.chosen);
+        let family = self.work.family();
         if family != original {
             self.rival = family.unwrap_or(self.rival);
         }
@@ -373,7 +377,7 @@ impl Session {
         let help = "Writes it into crates/document/assets/kit.json";
         button.on_hover_text(help).clicked().then(|| {
             self.work
-                .save(&mut self.kit, &self.kit_path, &mut self.chosen)
+                .save(&mut self.kit, &self.kit_path)
                 .map(|()| format!("{instrument} is saved in the kit"))
         })
     }
@@ -402,7 +406,7 @@ impl Session {
                 .on_hover_text("For a sound that is no instrument")
                 .clicked()
             {
-                let sound = self.work.made.sounds.get(self.chosen);
+                let sound = self.work.selected();
                 ui.ctx().copy_text(code(sound.design));
             }
         });
@@ -493,7 +497,7 @@ mod tests {
         let kit = Kit::shipped();
         let tom = kit.preset(Articulation::TomHighEdge).ok_or("no high tom")?;
         let work = Work::from(fresh(kit, tom, &Shelf::open(None).0));
-        assert_eq!(work.family(0), Some(Instrument::Tom));
+        assert_eq!(work.family(), Some(Instrument::Tom));
         let mut stage = Audition::new()?;
         let source = work.made.sounds.get(0);
         let (mix, place) = stage.prepare(kit, Instrument::Tom, source, true, 8_000)?;

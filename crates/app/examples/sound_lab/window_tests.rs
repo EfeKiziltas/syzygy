@@ -42,6 +42,11 @@ fn click(window: &mut Window, label: &str) {
     window.run();
 }
 
+fn resume(window: &mut Window, draft: &str) {
+    window.get_by_label_contains(draft).click();
+    window.run();
+}
+
 #[test]
 fn the_lab_stops_offering_play_and_listen_after_device_loss() -> TestResult {
     let mut window = shown()?;
@@ -77,5 +82,50 @@ fn saving_by_screen_reader_keeps_the_number_still_being_typed() -> TestResult {
         .ok_or("no stick")?;
     assert!((*stick.value - 0.4).abs() < 1e-6);
     window.get_by_label("My Ride is saved in the app. Rebuild Syzygy to use these changes.");
+    Ok(())
+}
+
+#[test]
+fn returning_to_a_draft_reopens_the_sound_that_was_being_edited() -> TestResult {
+    let mut window = shown()?;
+    for label in ["Open", "Snare (the kit)", "Lab duplicate sound"] {
+        click(&mut window, label);
+    }
+    let chosen = window.state().lab.work.chosen;
+    assert_ne!(chosen, 0);
+    for label in ["Open", "Hi-hat (the kit)", "Open"] {
+        click(&mut window, label);
+    }
+    resume(&mut window, "Draft 1 · Snare");
+    assert_eq!(window.state().lab.work.chosen, chosen);
+    assert_eq!(window.state().lab.rival, Instrument::Snare);
+    Ok(())
+}
+
+#[test]
+fn two_unsaved_instruments_can_both_be_resumed() -> TestResult {
+    let mut window = shown()?;
+    for label in [
+        "Open",
+        "Ride (the kit)",
+        "Lab duplicate sound",
+        "Open",
+        "Kick (the kit)",
+        "Lab duplicate sound",
+        "Open",
+        "Snare (the kit)",
+        "Open",
+    ] {
+        click(&mut window, label);
+    }
+    assert!(
+        window.query_by_label_contains("Draft 1 · Ride").is_some(),
+        "lost the first draft"
+    );
+    resume(&mut window, "Draft 1 · Ride");
+    assert_eq!(window.state().lab.work.target(), Some(Instrument::Ride));
+    click(&mut window, "Open");
+    resume(&mut window, "Draft 1 · Kick");
+    assert_eq!(window.state().lab.work.target(), Some(Instrument::Kick));
     Ok(())
 }
