@@ -18,20 +18,29 @@ use syzygy::maker_footer::Choice;
 use syzygy::theme;
 use syzygy::widgets::leave_list;
 use syzygy_document::instrument::shelf::Shelf;
-use syzygy_document::instrument::{MadeInstrument, Voice};
-use syzygy_document::model::{Model, OverviewCache, Position, RowId, playhead_step};
+use syzygy_document::instrument::{MadeInstrument, TrackInstrument, Voice};
+use syzygy_document::model::{
+    Model, OverviewCache, Position, RowId, SoundChoice, TrackRow, playhead_step,
+};
 
 /// What the user asked for that the app has to do: it is about files, or there is
 /// something to tell the user about it. It is answered after the edits of the same
 /// frame, so it names a track by its id: its place may be another one by then.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
-    /// Load a WAV file for this track.
-    LoadSound(RowId),
+    /// The WAV takes the stroke, note and stand-in that the player chose.
+    LoadSound(RowId, TrackInstrument, SoundChoice),
     /// Do this only if the track still holds the instrument shown to the user.
     Shelf(RowId, Arc<MadeInstrument>, Choice),
     /// Add a track with a new instrument made from this start.
     NewInstrument(Preset),
+}
+
+impl Request {
+    /// Undo can change the selected sound before the dialog opens.
+    pub fn load_sound(row: &TrackRow) -> Self {
+        Self::LoadSound(row.id, row.instrument.clone(), row.sound.clone())
+    }
 }
 
 /// What the track list says after one frame.

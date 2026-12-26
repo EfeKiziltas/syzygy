@@ -398,8 +398,10 @@ impl DrumApp {
     /// Does what the user asked for in the track list and that the list cannot do.
     fn answer_request(&mut self, request: Request, ctx: &egui::Context) {
         let done = match request {
-            Request::LoadSound(row) => {
-                if let Some(place) = self.model.place_of(row) {
+            Request::LoadSound(id, instrument, sound) => {
+                if let Some(place) = self.model.rows.iter().position(|row| {
+                    row.id == id && row.instrument == instrument && row.sound == sound
+                }) {
                     self.run_sound_dialog(place);
                 }
                 return;

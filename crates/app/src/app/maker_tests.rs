@@ -421,6 +421,20 @@ fn a_new_instrument_that_does_not_fit_is_shown_from_its_top() {
 }
 
 #[test]
+fn undo_cannot_redirect_a_wav_to_a_different_stroke_on_the_same_track() -> TestResult {
+    let host = fake::host([]);
+    let mut harness = shown(with_model(host.clone(), four_tracks()));
+    click(&mut harness, "Track 1 sound");
+    click(&mut harness, "Ride · Bell · Ping");
+    assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 53);
+    click(&mut harness, "Track 1 sound");
+    together(&mut harness, ["Undo", "Load WAV…"]);
+    assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 51);
+    assert_eq!(host.borrow().asked, []);
+    Ok(())
+}
+
+#[test]
 fn undo_cannot_redirect_removal_to_another_instrument_on_the_same_track() -> TestResult {
     let folder = tempfile::tempdir()?;
     let file = folder.path().join("instruments.json");

@@ -83,13 +83,13 @@ impl DrumApp {
     /// the arrangement is built, where a problem falls back to a synthesised
     /// sound and is reported in a notice.
     pub(super) fn set_custom_sound(&mut self, row: usize, path: PathBuf) {
+        let Some(track) = self.model.rows.get_mut(row) else {
+            return;
+        };
         // Picking a file again usually means it changed, so it is read
         // afresh. If it is the same, its sound keeps its buffer, and what is
         // ringing on any track that uses it rings on.
         self.library.reread(&path);
-        let Some(track) = self.model.rows.get_mut(row) else {
-            return;
-        };
         let id = Some(track.id);
         if track.instrument.made().is_none() {
             track.sound.file = Some(path);

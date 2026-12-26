@@ -734,11 +734,12 @@ fn a_request_for_a_track_that_is_gone_does_nothing() -> TestResult {
     let before = harness.state().model.clone();
     let name = syzygy_document::instrument::Name::new("Egg")?;
     // No two tracks have the same id, so this one is not in the pattern.
-    let gone = four_tracks().rows.first().ok_or("no track")?.id;
+    let tracks = four_tracks();
+    let gone = tracks.rows.first().ok_or("no track")?;
     let choices = [Choice::Keep, Choice::KeepAs(name), Choice::Forget];
     let made = before.made_of(0).ok_or("no instrument")?;
-    let requests = choices.map(|choice| Request::Shelf(gone, Arc::clone(&made), choice));
-    for request in requests.into_iter().chain([Request::LoadSound(gone)]) {
+    let requests = choices.map(|choice| Request::Shelf(gone.id, Arc::clone(&made), choice));
+    for request in requests.into_iter().chain([Request::load_sound(gone)]) {
         let ctx = harness.ctx.clone();
         harness.state_mut().answer_request(request, &ctx);
     }

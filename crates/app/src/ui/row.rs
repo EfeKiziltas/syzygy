@@ -243,7 +243,7 @@ fn row_controls(
     }
     match sound_picker(ui, index, row) {
         Some(SoundPick::Choose(sound)) => done.edits.push(RowEdit::SetSound(sound)),
-        Some(SoundPick::LoadFile) => done.request = Some(Request::LoadSound(row.id)),
+        Some(SoundPick::LoadFile) => done.request = Some(Request::load_sound(row)),
         None => {}
     }
     limb_picker(ui, index, row);
