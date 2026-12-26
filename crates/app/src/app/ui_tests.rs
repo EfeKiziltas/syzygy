@@ -1437,7 +1437,40 @@ fn a_narrow_rest_is_shorter_than_a_ghost() -> TestResult {
     let look = |step| theme::step_look(egui::Theme::Dark, Instrument::Ride, step);
     let ghost = height("Track 1 step 1: ghost", look(Step::Ghost).fill).ok_or("no ghost")?;
     let rest = height("Track 1 step 2: rest", look(Step::Rest).outline.color).ok_or("no rest")?;
-    assert!(rest < ghost * 0.5, "{rest} beside {ghost}");
+    assert!(rest > 0.0 && rest < ghost * 0.5, "{rest} beside {ghost}");
+    Ok(())
+}
+
+#[test]
+fn the_marks_on_a_narrow_rest_stay_at_the_edges_of_the_step() -> TestResult {
+    let mut model = sixteenths(&[(Instrument::Ride, ".g")]);
+    model.bpm = Tempo::clamped(40);
+    model.set_own_bpm(0, Some(Tempo::clamped(240)));
+    let (app, output, _) = with_sound_for(model);
+    let theme = egui::Theme::Light;
+    let mut harness = window(app, crate::OPENING_SIZE.x, theme);
+    harness.run();
+    let label = "Track 1 step 1: rest";
+    harness.get_by_label(label).focus();
+    output.borrow_mut().transport = Transport::Playing;
+    harness.run_steps(3);
+
+    let step = harness.get_by_label(label).rect();
+    let (_, boxes) = painted(&harness);
+    let mark = |colour| {
+        boxes
+            .iter()
+            .find(|b| b.fill == colour && step.contains_rect(b.rect))
+    };
+    let play = mark(theme::playhead_ring(theme).color).ok_or("no playhead")?;
+    let focus =
+        mark(harness.ctx.style_of(theme).visuals.selection.stroke.color).ok_or("no focus")?;
+    assert_eq!(play.rect, step.with_max_y(step.top() + 2.0));
+    assert_eq!(focus.rect, step.with_min_y(step.bottom() - 2.0));
+    let rest = theme::step_look(theme, Instrument::Ride, syzygy_engine::Step::Rest);
+    let dash = mark(rest.outline.color).ok_or("no rest")?.rect;
+    assert_eq!(dash.center(), step.center());
+    assert!(dash.is_positive() && dash.height() < step.height() * 0.5);
     Ok(())
 }
 
