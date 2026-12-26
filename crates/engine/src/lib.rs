@@ -79,8 +79,8 @@ macro_rules! all_variants {
     ($name:ident: $first:ident $(, $rest:ident)* $(,)?) => {{
         // Named imports reject duplicates.
         use $name::{$first, $($rest),*};
-        match $first { // Add any missing variant to the list at the call site.
-            $first $(| $rest)* => [$first, $($rest),*],
+        match $first {
+            $first $(| $rest)* => [$first, $($rest),*], // Add missing variants at the call site.
         }
     }};
 }
