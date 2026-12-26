@@ -21,7 +21,7 @@ use crate::focus::{Reminder, by_key};
 use crate::theme;
 use crate::widgets::{drop_down, paint_dot, paint_focus, problem_line, style_sliders};
 use syzygy_document::files::display_name;
-use syzygy_document::instrument::{MadeInstrument, Name, SoundList, Tint};
+use syzygy_document::instrument::{MadeInstrument, Name, SoundId, SoundList, Tint};
 
 /// The room for one knob, with its label in front. All the same, so that the
 /// knobs stand in columns.
@@ -110,8 +110,8 @@ struct Draft {
     made: MadeInstrument,
     /// The name field of the instrument.
     name: NameDraft,
-    /// That of the chosen sound, with its place.
-    sound_name: Option<(usize, NameDraft)>,
+    /// That of the chosen sound, even when a neighbour is removed.
+    sound_name: Option<(SoundId, NameDraft)>,
     /// The last change of a knob by a key, until it counts.
     keyed: Option<Keyed>,
 }
@@ -385,12 +385,13 @@ fn sound_controls(
     }
 
     let sounds = &draft.made.sounds;
+    let slot = sounds.id(place);
     let sound = sounds.get(place);
     let mut name = sound.name.clone();
     let mut text = draft
         .sound_name
         .take()
-        .filter(|(of, _)| *of == place)
+        .filter(|(of, _)| *of == slot)
         .map_or_else(|| NameDraft::new(&name), |(_, text)| text);
     let taken = |wanted: &str| {
         sounds
@@ -407,7 +408,7 @@ fn sound_controls(
     let mut load = None;
     ui.horizontal_wrapped(|ui| {
         let field = NameField {
-            id: id.with(("sound name", place)),
+            id: id.with(("sound name", slot)),
             label: "Sound name",
             accessible: format!("{scope} sound name"),
         };
@@ -448,7 +449,7 @@ fn sound_controls(
         }
     }
     draft.made.sounds.get_mut(place).name = name;
-    draft.sound_name = Some((place, text));
+    draft.sound_name = Some((slot, text));
     edit
 }
 
@@ -461,6 +462,7 @@ fn sound_body(
     place: usize,
 ) -> (bool, bool) {
     let tint = made.tint;
+    let slot = made.sounds.id(place);
     let sound = made.sounds.get_mut(place);
     if let Some(file) = &sound.file {
         if file_line(ui, scope, file) {
@@ -472,7 +474,7 @@ fn sound_body(
     // Each sound has sliders of its own: what is typed into one of them must
     // never reach the next one.
     let dragged = ui
-        .push_id(place, |ui| knobs(ui, scope, tint, &mut sound.design))
+        .push_id(slot, |ui| knobs(ui, scope, tint, &mut sound.design))
         .inner;
     (dragged, sound.design != before)
 }
@@ -1393,6 +1395,27 @@ mod tests {
         assert_ne!(design(&harness), shaker()?.sounds.get(0).design);
         let second = harness.state().made.sounds.get(1).design;
         assert_eq!(second, Kit::shipped().start(Instrument::Tom));
+        Ok(())
+    }
+
+    #[test]
+    fn removing_the_sound_being_typed_in_does_not_change_its_neighbour() -> TestResult {
+        let mut made = shaker()?;
+        made.sounds.add_like(0);
+        let neighbour = made.sounds.get(1).clone();
+        let mut harness = bench(made);
+        click(&mut harness, "Lab stick");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.event(egui::Event::Text("40".to_owned()));
+        harness.run();
+        harness
+            .get_by_label("Lab remove the sound")
+            .click_accesskit();
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().made.sounds.count(), 1);
+        assert_eq!(harness.state().made.sounds.get(0), &neighbour);
         Ok(())
     }
 

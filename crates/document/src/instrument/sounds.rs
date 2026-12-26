@@ -75,7 +75,7 @@ impl MadeSound {
 
 /// A sound keeps its identity across edits and moves in this session.
 /// Copies and replacements get a new one, even if a name is reused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SoundId(u64);
 
 #[derive(Debug, Clone)]

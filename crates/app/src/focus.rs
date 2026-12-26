@@ -9,7 +9,41 @@
 //!   it is given. What is to be shown comes before the control that the keyboard
 //!   came to, since that is a part of it: see [`scroll_list`].
 
-use eframe::egui::{Align, Context, Id, Memory, Rect, Ui};
+use eframe::egui::{self, Align, Context, Id, Memory, Rect, Ui};
+
+/// Takes the keyboard from a text field when the pointer is pressed outside it,
+/// or a screen reader presses something. egui does so for a click, but not when a
+/// slider is dragged: the keys would go on writing in the field. Nor for a screen
+/// reader: a number that is typed would not count for the Save that it presses.
+/// Returns whether it did so.
+pub fn leave_field_on_press(ctx: &Context) -> bool {
+    let pressed = ctx.input(|input| {
+        let pressed = input.pointer.any_pressed();
+        input.pointer.interact_pos().filter(|_| pressed)
+    });
+    let field = ctx
+        .memory(Memory::focused)
+        .filter(|_| ctx.text_edit_focused());
+    let Some(field) = field else {
+        return false;
+    };
+    let by_pointer = pressed.is_some_and(|at| {
+        let response = ctx.read_response(field);
+        !response.is_some_and(|field| field.rect.contains(at))
+    });
+    let by_reader = ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event, egui::Event::AccessKitActionRequest(request)
+                if request.action == egui::accesskit::Action::Click
+                    && request.target_node != field.accesskit_id())
+        })
+    });
+    let leaves = by_pointer || by_reader;
+    if leaves {
+        ctx.memory_mut(|memory| memory.surrender_focus(field));
+    }
+    leaves
+}
 
 /// Whether what is pressed in this frame is pressed by a key or a screen reader,
 /// and not with the mouse.

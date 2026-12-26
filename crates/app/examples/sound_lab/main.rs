@@ -399,6 +399,7 @@ impl eframe::App for Lab {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let status = (!self.player.has_failed()).then(|| self.player.transport());
         let typing = ui.ctx().egui_wants_keyboard_input();
+        syzygy::focus::leave_field_on_press(ui.ctx());
         let space = !typing && ui.input(space_was_pressed);
         let mut changed = false;
         let mut picked = None;
