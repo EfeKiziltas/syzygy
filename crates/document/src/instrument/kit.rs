@@ -91,6 +91,12 @@ pub enum KitError {
     /// Every user would get a sound that is not good enough.
     #[error("not saved: {0} {1}")]
     Flawed(Name, Flaw),
+    /// A sound would lose its playing technique, file or MIDI note.
+    #[error("{0} needs a {1} stroke with its usual note and no WAV file")]
+    Stroke(Name, Instrument),
+    /// The names differ but the presets would sound identical.
+    #[error("{0} and {1} have the same sound. Change the knobs or keep just one")]
+    Duplicate(Name, Name),
     /// The file has other sounds of this instrument than were shown here.
     #[error(
         "not saved: the {0} was changed elsewhere: compare the two, and save again if this one is to stay"
@@ -157,7 +163,11 @@ impl Kit {
     }
 
     fn from_json(text: &[u8]) -> Result<Self, KitError> {
-        Ok(serde_json::from_slice(text)?)
+        let kit: Self = serde_json::from_slice(text)?;
+        for instrument in Instrument::ALL {
+            check_slots(instrument, kit.sounds(instrument))?;
+        }
+        Ok(kit)
     }
 
     fn to_json(&self) -> Result<String, KitError> {
@@ -228,27 +238,50 @@ impl Kit {
         instrument: Instrument,
         sounds: &SoundList,
     ) -> Result<(), KitError> {
-        if let Some((name, flaw)) = sounds.flaw() {
-            return Err(KitError::Flawed(name.clone(), flaw));
-        }
         let mut kit = Self::open(file)?;
         let there = kit.sounds(instrument);
         if there != sounds && there != self.sounds(instrument) {
             *self = kit;
             return Err(KitError::Changed(instrument));
         }
-        let names = sounds.names();
-        let known = kit.sounds(instrument).names().into_iter().enumerate();
-        for (place, name) in known {
-            if names.get(place) != Some(&name) {
-                return Err(KitError::Moved(name.to_owned()));
+        for (place, old) in there.iter().enumerate() {
+            let new = sounds.get(place);
+            if place > sounds.last() || new.name != old.name || new.articulation != old.articulation
+            {
+                return Err(KitError::Moved(old.name.to_string()));
             }
+        }
+        check_slots(instrument, sounds)?;
+        if let Some((name, flaw)) = sounds.flaw() {
+            return Err(KitError::Flawed(name.clone(), flaw));
         }
         kit.sounds_mut(instrument).clone_from(sounds);
         write_atomically(file, kit.to_json()?.as_bytes())?;
         *self = kit;
         Ok(())
     }
+}
+
+/// Shared by the reader and the lab. Only made instruments can override a
+/// stroke's note, use a WAV or be left without a playing technique.
+fn check_slots(instrument: Instrument, sounds: &SoundList) -> Result<(), KitError> {
+    for (place, sound) in sounds.iter().enumerate() {
+        let fits = sound.articulation.is_some_and(|stroke| {
+            let info = stroke.info();
+            info.instrument == instrument && info.key == sound.key
+        });
+        if !fits || sound.file.is_some() {
+            return Err(KitError::Stroke(sound.name.clone(), instrument));
+        }
+        if let Some(same) = sounds
+            .iter()
+            .take(place)
+            .find(|other| other.design == sound.design)
+        {
+            return Err(KitError::Duplicate(same.name.clone(), sound.name.clone()));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -384,13 +417,104 @@ mod tests {
     }
 
     #[test]
+    fn the_lab_refuses_a_second_identical_sound_before_touching_the_file()
+    -> Result<(), Box<dyn Error>> {
+        let (_folder, file) = copy()?;
+        let mut kit = Kit::open(&file)?;
+        let ride = Instrument::Ride;
+        let mut sounds = kit.sounds(ride).clone();
+        sounds.get_mut(0).design = sounds.get(1).design;
+        let message = kit
+            .keep(&file, ride, &sounds)
+            .err()
+            .ok_or("duplicate saved")?
+            .to_string();
+        assert!(
+            message.contains("Bright") && message.contains("Dark"),
+            "{message}"
+        );
+        assert_eq!(kit, *Kit::shipped());
+        assert_eq!(std::fs::read_to_string(&file)?, SHIPPED);
+        Ok(())
+    }
+
+    #[test]
+    fn a_kit_cannot_save_a_missing_or_misplaced_stroke_a_note_override_or_a_file()
+    -> Result<(), Box<dyn Error>> {
+        let (_folder, file) = copy()?;
+        let mut kit = Kit::open(&file)?;
+        for fault in 0..4 {
+            let mut sounds = kit.sounds(Instrument::Kick).clone();
+            let sound = sounds.get_mut(1);
+            match fault {
+                0 => sound.articulation = None,
+                1 => {
+                    sound.articulation = Some(syzygy_engine::Articulation::RideBow);
+                    sound.key = Instrument::Ride.key();
+                }
+                2 => sound.key = Instrument::Snare.key(),
+                _ => sound.file = Some("/a.wav".into()),
+            }
+            assert!(
+                kit.keep(&file, Instrument::Kick, &sounds).is_err(),
+                "fault {fault}"
+            );
+            assert_eq!(kit, *Kit::shipped());
+            assert_eq!(std::fs::read_to_string(&file)?, SHIPPED);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_kit_on_disk_needs_valid_strokes_in_the_right_place() -> Result<(), Box<dyn Error>> {
+        for (field, problem) in [
+            ("", "needs a stroke"),
+            (r#""articulation": "not_real","#, "unknown stroke"),
+            (r#""articulation": "hat_pedal","#, "needs a Kick stroke"),
+            (
+                r#""articulation": "kick", "file": "my.wav","#,
+                "cannot override",
+            ),
+            (
+                r#""articulation": "kick", "midi_key": 37,"#,
+                "cannot override",
+            ),
+        ] {
+            let bad = SHIPPED.replacen(r#""articulation": "kick","#, field, 1);
+            let error = Kit::from_json(bad.as_bytes()).err().ok_or("kit accepted")?;
+            assert!(error.to_string().contains(problem), "{error}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_lab_keeps_the_stroke_even_when_two_strokes_share_a_note() -> Result<(), Box<dyn Error>> {
+        let (_folder, file) = copy()?;
+        let mut kit = Kit::open(&file)?;
+        let mut sounds = kit.sounds(Instrument::Snare).clone();
+        sounds.get_mut(0).articulation = Some(Articulation::SnareRimshot);
+        assert!(matches!(
+            kit.keep(&file, Instrument::Snare, &sounds),
+            Err(KitError::Moved(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&file)?, SHIPPED);
+        Ok(())
+    }
+
+    #[test]
     fn each_instrument_is_saved_in_its_own_place() -> Result<(), Box<dyn Error>> {
         for instrument in Instrument::ALL {
             let (_folder, file) = copy()?;
             let mut kit = Kit::open(&file)?;
             let mut sounds = kit.sounds(instrument).clone();
             let added = sounds.add_like(0).ok_or("no room")?;
-            sounds.get_mut(added).design = Kit::shipped().start(Instrument::Tom);
+            let design = &mut sounds.get_mut(added).design;
+            let knob = design
+                .knobs()
+                .into_iter()
+                .find(|k| k.id == "level")
+                .ok_or("no level")?;
+            *knob.value *= 0.99;
             kit.keep(&file, instrument, &sounds)?;
             assert_eq!(Kit::open(&file)?, kit);
             assert!(std::fs::read_to_string(&file)?.ends_with("}\n"));

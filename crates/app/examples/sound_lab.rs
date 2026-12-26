@@ -465,7 +465,13 @@ mod tests {
         let mut kit = Kit::open(&file)?;
         let ride = Instrument::Ride;
         let mut sounds = kit.sounds(ride).clone();
-        let changed = sounds.get(1).design;
+        let mut changed = sounds.get(1).design;
+        let knob = changed
+            .knobs()
+            .into_iter()
+            .find(|k| k.id == "level")
+            .ok_or("no level")?;
+        *knob.value *= 0.99;
         assert_ne!(changed, Kit::shipped().start(ride));
         sounds.get_mut(0).design = changed;
         kit.keep(&file, ride, &sounds)?;
