@@ -235,6 +235,51 @@ fn a_sound_file_that_is_gone_stops_a_wav_file_even_if_its_sound_is_known() -> Te
 }
 
 #[test]
+fn a_mixed_instrument_names_each_drum_in_both_the_score_and_midi() -> TestResult {
+    use crate::instrument::{MadeInstrument, Name, SoundList, Tint, kit::Kit};
+    use std::sync::Arc;
+    use syzygy_engine::Articulation::{Cowbell, Kick, RideEdge, SnareEdge};
+
+    let kit = Kit::shipped();
+    let mut sounds = Vec::new();
+    for stroke in [SnareEdge, RideEdge, Kick, Cowbell] {
+        sounds.push(
+            kit.preset(stroke)
+                .ok_or("missing preset")?
+                .sound(kit)
+                .clone(),
+        );
+    }
+    let session = Arc::new(MadeInstrument {
+        name: Name::new("Session")?,
+        tint: Tint::Sand,
+        sounds: SoundList::new(sounds)?,
+    });
+    let mut model = sixteenths(&[(Instrument::Ride, "X"); 4]);
+    for i in 0..model.rows.len() {
+        row_mut(&mut model, i)?.set_instrument(Arc::clone(&session));
+        model.set_sound(i, SoundChoice::builtin(i));
+    }
+    let mut midi = Vec::new();
+    MidiFile::of(&model)?.write(&mut midi)?;
+    let svg = page(&OverviewFile::of(&model, "Mixed kit".to_owned())?, 800.0)?;
+    for label in [
+        "Session · Snare · Edge",
+        "Session · Ride · Edge",
+        "Session · Kick",
+        "Session · Cowbell",
+    ] {
+        assert!(svg.contains(label), "{label}");
+        assert!(
+            midi.windows(label.len())
+                .any(|name| name == label.as_bytes()),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn an_svg_marks_only_the_strokes_in_a_limb_conflict() -> TestResult {
     let mut model = sixteenths(&[
         (Instrument::Ride, "Xx"),

@@ -79,7 +79,7 @@ impl TrackInstrument {
         let sound = self.sounds().get(variant);
         let part = match self {
             Self::Kit(instrument) => Part::new(instrument.name(), sound.key),
-            Self::Made(made) => Part::new(made.name.as_str().to_owned(), sound.key),
+            Self::Made(made) => Part::new(made.part_name(sound), sound.key),
         };
         part.with_articulation(sound.articulation)
     }
@@ -133,6 +133,18 @@ pub struct MadeInstrument {
 }
 
 impl MadeInstrument {
+    /// Two strokes in the same instrument can both be called Edge, or have
+    /// no area at all. Name the drum too when the player has mixed families.
+    fn part_name(&self, sound: &MadeSound) -> String {
+        let family = |sound: &MadeSound| sound.articulation.map(|stroke| stroke.info().instrument);
+        if let Some(drum) = family(sound)
+            && self.sounds.iter().any(|other| family(other) != Some(drum))
+        {
+            return format!("{} · {drum}", self.name);
+        }
+        self.name.to_string()
+    }
+
     /// Start with the chosen sound, including its name, stroke and MIDI note.
     /// Both the editor and Sound Lab pass the kit they are listening to.
     #[must_use]
