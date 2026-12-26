@@ -501,7 +501,7 @@ fn undo_brings_a_muted_track_back_to_the_audio() -> TestResult {
 
 #[test]
 fn the_tools_of_a_row_fit_the_narrowest_window() {
-    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+    for theme in crate::theme::THEMES {
         let mut harness = window(quiet(), 820.0, theme);
         harness.run();
         for track in 1..=4 {

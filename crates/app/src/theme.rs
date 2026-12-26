@@ -561,7 +561,8 @@ pub fn style(theme: Theme) -> Style {
     style
 }
 
-const THEMES: [Theme; 2] = syzygy_engine::all_variants!(Theme: Dark, Light);
+/// Every theme installed by the window.
+pub const THEMES: [Theme; 2] = syzygy_engine::all_variants!(Theme: Dark, Light);
 
 /// Gives the window the glass style in both the dark and the light theme.
 ///
