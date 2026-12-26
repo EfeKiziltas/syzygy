@@ -35,10 +35,10 @@ the structural cause and propose the smallest change that prevents it.
 Use typed errors (`thiserror`), `get` or types that rule out the invalid case.
 Fallible tests return `Result<(), Box<dyn Error>>` and use `?` and `ok_or`.
 
-**Make omissions fail to compile.** If all fields matter, destructure by name,
-mark intentional omissions with `_` and leave out `..`. Where new variants need
-a decision, use `match` without a catch-all. Comparing with `Export::Overview`
-constructs it and can hide a missing `Export::ALL` entry from `dead_code`.
+**Make omissions fail to compile.** If all fields matter, destructure by name, mark
+intentional omissions with `_` and leave out `..`. Where new variants need a decision,
+use `match` without a catch-all. Comparing with `Export::Overview` constructs it and can
+hide a missing `Export::ALL` entry from `dead_code`, which skips public library enums.
 
 **Use stable identities.** Carry `RowId` across a delay. A row can move or go
 away before the answer arrives. Use `Model::place_of` to find it again.
@@ -104,8 +104,8 @@ starts silent. Discard old Play requests and previews wherever they are held.
   ring-out and warnings. A refused export must preserve the previous file.
 - **Break each new, changed or moved rule in a copy.** Alter one condition,
   argument or call at a time and restore it. Record the failing assertion.
-  A build error or zero tests tell us nothing about runtime behaviour. Even at
-  100% line coverage, strengthen the test, explain equivalence or report each gap.
+  A build error or zero tests tell us nothing about runtime behaviour. If no test
+  notices, strengthen one, explain equivalence or report the gap, even at 100% coverage.
 - If a line is unreachable, look for duplicate checks before making an exception.
 
 ## Done means
@@ -140,15 +140,15 @@ Check the combined diff again after fixes. For every changed rule, name its
 owner, observable effect and test or lint. Report gaps and partial checks.
 
 1. **Challenge promises** in code, commits, descriptions and this guide. Look for
-   "cannot", "never", "always" and "only". Before weakening a useful promise,
-   try the smallest change that enforces it. Check behaviour in each affected state.
-   When relying on an enum list, try a new variant in a copy. Separately omit
-   each entry in turn and resize the array. Run strict Clippy on the production
-   target. Record which omissions the compiler, lints or tests catch and which pass.
-   For validation changes, limit a temporary setting only in the reader. Save and reopen
-   a pattern and session at the limit. Just over it, check the error and both files byte for byte.
-2. **Exercise the whole task** through real entry points. As an outside caller, try
-   empty input, repeated calls and error recovery in public APIs. Document what callers need.
+   "cannot", "never", "always" and "only". Before weakening a useful promise, try the
+   smallest change that enforces it. Check behaviour in each affected state. When relying
+   on an enum list, try a new variant in a copy. Separately omit each entry in turn and
+   resize the array. Run strict Clippy on the production target. Record which omissions
+   the compiler, lints or tests catch and which pass. For validation changes, limit a
+   temporary setting only in the reader. Save and reopen a pattern and session at the
+   limit. Just over it, check the error and that both earlier files kept every byte.
+2. **Exercise the whole task** through real entry points. As an outside caller, try empty
+   input, repeated calls and error recovery in public APIs. Document what callers need.
 3. **Trace callers** of changed APIs, modes and helpers across the workspace.
    Separate production paths, including Mac-only ones, from examples and tests.
    Check the public contract before removing test-only paths. After a move,
