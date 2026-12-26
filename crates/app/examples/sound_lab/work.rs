@@ -167,6 +167,50 @@ mod tests {
     }
 
     #[test]
+    fn both_save_buttons_reuse_checks_but_reject_a_new_quiet_level() -> TestResult {
+        use syzygy::maker_footer::Choice;
+        use syzygy_document::instrument::kit::KIT_FILE;
+        use syzygy_document::instrument::shelf::Shelf;
+
+        fn twice(mut save: impl FnMut() -> TestResult) -> TestResult {
+            let mut measure = || -> Result<u64, Box<dyn Error>> {
+                let mut result = Ok(());
+                let cost = allocation_counter::measure(|| result = save());
+                result?;
+                Ok(cost.bytes_total)
+            };
+            let first = measure()?;
+            let second = measure()?;
+            // Rewriting the file still allocates. The sample buffers dwarf it.
+            assert!(second < first / 4, "{first} then {second} bytes");
+            Ok(())
+        }
+
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("kit.json");
+        std::fs::copy(KIT_FILE, &file)?;
+        let mut kit = Arc::new(Kit::open(&file)?);
+        let mut checks = SoundChecks::default();
+        let mut work = Work::of_kit(&kit, Kick);
+        tune(&mut work, 0, 0.94)?;
+        twice(|| Ok(work.save(&mut kit, &file, &mut checks)?))?;
+        let saved = work.made.clone();
+        tune(&mut work, 0, 0.1)?;
+        assert!(work.save(&mut kit, &file, &mut checks).is_err());
+        assert_eq!(Kit::open(&file)?.sounds(Kick), &saved.sounds);
+
+        let list = folder.path().join("instruments.json");
+        let mut shelf = Shelf::open_app(list.clone()).0;
+        twice(|| {
+            Choice::Keep.carry_out(&mut shelf, &saved)?;
+            Ok(())
+        })?;
+        assert!(Choice::Keep.carry_out(&mut shelf, &work.made).is_err());
+        assert_eq!(Shelf::open_app(list).0.own(), &[saved]);
+        Ok(())
+    }
+
+    #[test]
     fn saving_a_kick_cannot_approve_someone_elses_snare_over_a_parked_draft() -> TestResult {
         let folder = tempfile::tempdir()?;
         let file = folder.path().join("kit.json");
