@@ -238,7 +238,7 @@ impl DrumApp {
     /// count it would come between the beats.
     fn hear_if_stopped(&mut self, what: Option<Heard>) {
         if let Some(what) = what
-            && self.audio.transport().unwrap_or_default() == Transport::Stopped
+            && self.audio.can_preview()
         {
             self.playback.hear(what);
         }

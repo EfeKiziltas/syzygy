@@ -13,7 +13,7 @@ use syzygy_engine::{BeatsPerBar, Tempo};
 
 use super::DrumApp;
 use super::redraw::MAX_WAIT;
-use super::test_support::{calls, harness_for, quiet, quit, with_sound};
+use super::test_support::{calls, harness_for, mouse_button, quiet, quit, space_bar, with_sound};
 use super::ui_tests::{Painted, painted, repaint_delay, tall};
 use crate::audio_link::RECONNECT_INTERVAL;
 use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
@@ -278,6 +278,46 @@ fn a_click_that_was_refused_is_heard_later() {
     let heard = calls(&output);
     assert_eq!(heard.last(), Some(&Call::Click));
     assert_eq!(heard.len(), 2);
+}
+
+#[test]
+fn picking_a_sound_while_play_waits_adds_no_click_to_the_count() {
+    let (mut harness, output, host) = window();
+    click(&mut harness, "Metronome");
+    click(&mut harness, "Metronome sound");
+    let pos = harness.get_by_label("Beep").rect().center();
+    output.borrow_mut().calls.clear();
+
+    // Press Space with the mouse down on Beep. Play has to wait.
+    output.borrow_mut().queue = Queue::Full(1);
+    harness.input_mut().events.extend([
+        egui::Event::PointerMoved(pos),
+        mouse_button(pos, true),
+        space_bar(),
+    ]);
+    harness.step();
+    assert_eq!(calls(&output), Vec::new());
+    assert!(
+        harness
+            .state()
+            .audio
+            .retry_wait(host.borrow().clock)
+            .is_some()
+    );
+
+    // Let go on Beep. The new setting and Play fit, but a preview would have
+    // to wait until the count is under way.
+    output.borrow_mut().queue = Queue::FullAfter(2);
+    harness.input_mut().events.push(mouse_button(pos, false));
+    harness.step();
+    let mut choice = switched_on();
+    choice.sound = ClickSound::Beep;
+    assert_eq!(calls(&output), [told(choice), Call::Play]);
+    output.borrow_mut().calls.clear();
+    output.borrow_mut().transport = Transport::CountingIn;
+    fake::advance(&host, Duration::from_millis(100));
+    harness.run_steps(3);
+    assert_eq!(calls(&output), Vec::new());
 }
 
 #[test]

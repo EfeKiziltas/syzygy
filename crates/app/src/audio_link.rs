@@ -249,6 +249,14 @@ impl AudioLink {
         self.usable().map(AudioOutput::transport)
     }
 
+    /// Whether a change of sound may be heard on its own. While Play waits for
+    /// room in the queue, the output still says it is stopped. A preview could
+    /// then arrive after Play, between the beats of the count-in or the groove.
+    #[must_use]
+    pub fn can_preview(&self) -> bool {
+        self.waiting.is_none() && self.transport() == Some(Transport::Stopped)
+    }
+
     /// The position the audio thread published for the master and for every
     /// track; `None` without an output that works.
     #[must_use]
