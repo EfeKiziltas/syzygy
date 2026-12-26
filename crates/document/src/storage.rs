@@ -1401,8 +1401,9 @@ mod tests {
     /// A random valid row.
     fn any_row() -> impl proptest::strategy::Strategy<Value = TrackRow> {
         use proptest::prelude::{Strategy, prop_oneof};
+        use proptest::sample::select;
         let step = prop_oneof![
-            4 => proptest::sample::select(StepChoice::PRESETS.to_vec()),
+            4 => select(&StepChoice::PRESETS),
             1 => (TUPLET_RANGE, TUPLET_RANGE)
                 .prop_map(|(strokes, beats)| StepChoice::Tuplet { strokes, beats }),
         ];
@@ -1411,22 +1412,17 @@ mod tests {
             "/[a-z0-9_ -]{1,10}(/[a-z0-9_ -]{1,10}){0,2}\\.wav"
                 .prop_map(|path| SoundChoice::Custom(PathBuf::from(path))),
         ];
-        let kit = (0_usize..Instrument::ALL.len()).prop_filter_map("an instrument", |index| {
-            Instrument::ALL
-                .get(index)
-                .copied()
-                .map(TrackInstrument::from)
-        });
+        let kit = select(&Instrument::ALL).prop_map(TrackInstrument::from);
         let sound = (
             "[A-Za-z0-9éß\"]{1,14}",
-            0_usize..7,
+            select(&Start::ALL),
             0.0..=1.0,
             proptest::option::of("/[a-z0-9_ -]{1,10}\\.wav"),
         )
             .prop_filter_map(
                 "a sound",
-                |(name, start, share, file): (String, usize, f64, Option<String>)| {
-                    let mut design = Start::ALL.get(start)?.design();
+                |(name, start, share, file): (String, Start, f64, Option<String>)| {
+                    let mut design = start.design();
                     for knob in design.knobs() {
                         let (low, high) = (*knob.range.start(), *knob.range.end());
                         *knob.value = (low + (high - low) * share).min(high);
@@ -1440,16 +1436,16 @@ mod tests {
             );
         let made = (
             "[A-Za-z0-9éß\"]{1,14}",
-            0_usize..6,
+            select(&Tint::ALL),
             35_u8..=81,
             proptest::collection::vec(sound, 1..=SoundList::MAX),
         )
             .prop_filter_map(
                 "an instrument",
-                |(name, tint, key, sounds): (String, usize, u8, Vec<MadeSound>)| {
+                |(name, tint, key, sounds): (String, Tint, u8, Vec<MadeSound>)| {
                     Some(TrackInstrument::from(Arc::new(MadeInstrument {
                         name: Name::new(&name).ok()?,
-                        tint: *Tint::ALL.get(tint)?,
+                        tint,
                         key: PercussionKey::new(key)?,
                         sounds: SoundList::new(sounds).ok()?,
                     })))

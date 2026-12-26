@@ -141,9 +141,9 @@ proptest! {
     /// their own, which begins on a whole frame.
     #[test]
     fn a_click_falls_where_a_quarter_note_does(
-        changes in prop::collection::vec((1_usize..5_000, change()), 1..6), count_in in 0_usize..3,
+        changes in prop::collection::vec((1_usize..5_000, change()), 1..6),
+        count_in in prop::sample::select(&CountIn::ALL),
     ) {
-        let count_in = CountIn::ALL.get(count_in).copied().unwrap_or_default();
         let bar = BeatsPerBar::new(3).unwrap_or_default();
         let clicks = Metronome::new(ClickSound::Click, RATE, 1.0, bar, count_in);
         let quarters = || Ok::<_, TestCaseError>(pattern(vec![track("X", StepDuration::QUARTER)?]));
