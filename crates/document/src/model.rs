@@ -292,6 +292,14 @@ impl Model {
         self.grow_instrument(row, |sounds| sounds.add_like(place));
     }
 
+    /// Add a kit sound to a made instrument, leaving the other tracks on
+    /// their chosen sound.
+    pub fn add_preset(&mut self, row: usize, preset: Preset) {
+        self.grow_instrument(row, |sounds| {
+            sounds.add_copy(preset.sound(Kit::shipped()).clone())
+        });
+    }
+
     /// Adds or selects a WAV with the chosen stroke, note and stand-in.
     /// Returns `false` if a new sound would not fit or this is a kit instrument.
     pub fn add_sound_file(&mut self, row: usize, path: &Path) -> bool {

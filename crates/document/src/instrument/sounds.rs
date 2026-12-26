@@ -196,7 +196,15 @@ impl SoundList {
     /// Adds a copy of the sound at `place`, under a name of its own. Returns
     /// where it is, or `None` if there is no room.
     pub fn add_like(&mut self, place: usize) -> Option<usize> {
-        let like = self.get(place).clone();
+        self.add_copy(self.get(place).clone())
+    }
+
+    /// Append a sound, keeping its name if it is free. Returns the new slot
+    /// or `None` if this list is full.
+    pub fn add_copy(&mut self, like: MadeSound) -> Option<usize> {
+        if !self.has(like.name.as_str()) {
+            return self.push(like);
+        }
         let name = Name::free(self.family(like.name.as_str()), |name| self.has(name));
         self.push(MadeSound { name, ..like })
     }

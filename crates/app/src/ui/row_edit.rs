@@ -7,6 +7,7 @@ use syzygy_engine::Tempo;
 
 use super::Section;
 use super::handle::pass_to_handle;
+use syzygy_document::instrument::kit::Preset;
 use syzygy_document::instrument::shelf::Shelf;
 use syzygy_document::instrument::{MadeInstrument, Name};
 use syzygy_document::model::{Model, RowId, SoundChoice};
@@ -34,6 +35,8 @@ pub(super) enum RowEdit {
     },
     /// One more sound for that instrument.
     AddSound,
+    /// A sound to add from the kit.
+    AddPreset(Preset),
     /// The sound to remove. A shared instrument can lose another sound first.
     RemoveSound(Name),
     /// A different sound was chosen from the list.
@@ -91,6 +94,7 @@ fn apply(model: &mut Model, shelf: &Shelf, row: usize, edit: &RowEdit) {
         RowEdit::MakeInstrument => model.make_instrument(row, &|name| shelf.has(name)),
         RowEdit::EditInstrument { before, now } => model.edit_instrument(row, before, now),
         RowEdit::AddSound => model.add_sound(row),
+        RowEdit::AddPreset(preset) => model.add_preset(row, *preset),
         RowEdit::RemoveSound(name) => {
             if let Some(made) = model.made_of(row)
                 && let Some(place) = made.sounds.iter().position(|sound| sound.name == *name)

@@ -152,7 +152,7 @@ fn what_does_not_change_the_sound_of_a_track_is_not_heard() -> TestResult {
     field.type_text("s");
     rig.harness.run();
     rig.click("Track 2 mute");
-    rig.click("Track 1 add a sound");
+    rig.click("Track 1 duplicate sound");
     rig.click("Track 1 instrument");
     rig.click("Make a copy of Shakers…");
     assert_eq!(rig.heard(), Vec::<usize>::new());

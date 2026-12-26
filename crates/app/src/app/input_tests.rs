@@ -196,7 +196,7 @@ fn a_knob_moved_by_a_key_and_the_click_that_follows_both_count() -> TestResult {
 
     // Also when the click adds a sound to that very instrument.
     let before = nudge(&mut harness)?;
-    harness.get_by_label("Track 1 add a sound").click();
+    harness.get_by_label("Track 1 duplicate sound").click();
     steps(&mut harness, 60);
     assert_ne!(design(&harness.state().model)?, before);
     assert_eq!(
@@ -488,7 +488,7 @@ fn what_a_screen_reader_presses_does_not_wait_for_the_keys() -> TestResult {
         "Track 1 done with the instrument",
         "Track 1 edit the instrument",
         "Track 1 save to my instruments",
-        "Track 1 add a sound",
+        "Track 1 duplicate sound",
         "Track 1 colour forest",
         "Remove track 2",
     ] {
@@ -558,7 +558,7 @@ fn a_knob_on_one_track_and_a_click_on_another_of_the_same_instrument_both_count(
     let folder = tempfile::tempdir()?;
     for (knob, turned, other) in [("Track 3 stick", "Dry 3", 1), ("Track 1 stick", "Dry", 3)] {
         for by_mouse in [true, false] {
-            for button in ["add a sound", "remove the sound", "colour forest"] {
+            for button in ["duplicate sound", "remove the sound", "colour forest"] {
                 let mut harness = two_open(folder.path())?;
                 let before = stick_of(&harness, turned)?;
                 slider(&harness, knob).focus();
@@ -577,7 +577,7 @@ fn a_knob_on_one_track_and_a_click_on_another_of_the_same_instrument_both_count(
                 assert!(stick_of(&harness, turned)? > before, "{case}");
                 let names = row(&harness, 0)?.instrument.sounds().names();
                 match button {
-                    "add a sound" => assert_eq!(names.len(), 5, "{case}"),
+                    "duplicate sound" => assert_eq!(names.len(), 5, "{case}"),
                     "remove the sound" => {
                         assert_eq!(names.len(), 3, "{case}");
                         // The track with the knob goes on with its own sound.
@@ -702,7 +702,7 @@ fn an_undo_in_a_name_field_does_not_bring_back_the_name_of_something_else() -> T
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         steps(harness, 5);
     };
-    click(&mut harness, "Track 1 add a sound");
+    click(&mut harness, "Track 1 duplicate sound");
     click(&mut harness, "Track 1 sound Dry");
     rename(&mut harness, "Track 1 sound name", "Wet");
     assert_eq!(
@@ -759,7 +759,7 @@ fn the_press_that_ends_a_wrong_text_reaches_what_was_pressed() -> TestResult {
         harness.step();
     }
     assert!(harness.query_by_label("a name is needed").is_some());
-    click_at(&mut harness, "Track 1 add a sound");
+    click_at(&mut harness, "Track 1 duplicate sound");
     assert_eq!(row(&harness, 0)?.instrument.sounds().names().len(), 2);
 
     // The steps are below the notation and what is wrong with it.

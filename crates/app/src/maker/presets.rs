@@ -57,6 +57,28 @@ pub fn new_instrument_list(ui: &mut egui::Ui, kit: &Kit) -> InnerResponse<Option
     )
 }
 
+/// Add a new sound alongside the selected sound, keeping all its siblings.
+pub(super) fn add_preset(
+    ui: &mut egui::Ui,
+    id: Id,
+    scope: &str,
+    current: Option<&MadeSound>,
+    kit: &Kit,
+) -> Option<Preset> {
+    let list = ComboBox::from_id_salt(id.with("add preset"))
+        .selected_text("Add from kit…")
+        .width(132.0);
+    browser(
+        ui,
+        list,
+        &format!("{scope} add from kit"),
+        kit,
+        current,
+        "Choose a new sound to add to this instrument.",
+    )
+    .inner
+}
+
 /// A preset is copied once. The button stays the same when the knobs turn.
 pub(super) fn load_preset(
     ui: &mut egui::Ui,

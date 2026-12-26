@@ -746,7 +746,7 @@ fn sounds_are_added_and_removed_in_the_window_and_undo_takes_each_back() -> Test
     }
     let mut harness = shown(quiet_for(model.clone()));
     click(&mut harness, "Track 1 edit the instrument");
-    click(&mut harness, "Track 1 add a sound");
+    click(&mut harness, "Track 1 duplicate sound");
     assert_eq!(sound_names(&harness, 1)?, ["Dry", "Dry 2"]);
     // Each track of the instrument has its own choice.
     assert_eq!(row(&harness, 0)?.sound_label(), "Dry 2");
@@ -906,6 +906,28 @@ fn a_new_name_is_free_in_the_pattern_and_in_the_list_of_the_user() -> TestResult
     );
     let added = app.model.rows.last().ok_or("no track")?;
     assert_eq!(added.instrument.name(), "My Ride 2");
+    Ok(())
+}
+
+#[test]
+fn add_from_kit_leaves_the_other_ride_on_the_bow() -> TestResult {
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let bow = model.made_of(0).ok_or("no ride")?;
+    row_mut(&mut model, 1)?.set_instrument(Arc::clone(&bow));
+    let mut harness = shown(quiet_for(model.clone()));
+    click(&mut harness, "Track 1 edit the instrument");
+    click(&mut harness, "Track 1 add from kit");
+    click(&mut harness, "Ride · Bell · Ping");
+    let added = harness.state().model.clone();
+    assert_eq!(sound_names(&harness, 0)?, ["Bright", "Ping"]);
+    assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 53);
+    assert_eq!(row(&harness, 1)?.selected_sound(), bow.sounds.get(0));
+    assert_eq!(added.made_instruments().len(), 1);
+    click(&mut harness, "Undo");
+    assert_eq!(harness.state().model, model);
+    click(&mut harness, "Redo");
+    assert_eq!(harness.state().model, added);
     Ok(())
 }
 

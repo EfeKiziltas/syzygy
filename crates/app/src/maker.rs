@@ -14,7 +14,7 @@ use eframe::egui::{
     WidgetInfo, emath::round_to_decimals, text_edit::TextEditState,
 };
 use syzygy_audio::{Design, Knob, Unit};
-use syzygy_document::instrument::kit::Kit;
+use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_engine::PercussionKey;
 
 use crate::focus::{Reminder, by_key};
@@ -68,7 +68,9 @@ pub enum SoundEdit {
     /// The sound at this place is to be the one that is played.
     Choose(usize),
     /// One more sound, like the chosen one.
-    Add,
+    Duplicate,
+    /// Add and play a new sound from the open kit.
+    AddPreset(Preset),
     /// The sound at this place is to go.
     Remove(usize),
 }
@@ -76,10 +78,11 @@ pub enum SoundEdit {
 impl SoundEdit {
     /// Does it to `sounds`, for one who plays the sound at `chosen`. Returns the
     /// place of the one to play now.
-    pub fn apply(self, sounds: &mut SoundList, chosen: usize) -> usize {
+    pub fn apply(self, sounds: &mut SoundList, chosen: usize, kit: &Kit) -> usize {
         match self {
             Self::Choose(place) => place,
-            Self::Add => sounds.add_like(chosen).unwrap_or(chosen),
+            Self::Duplicate => sounds.add_like(chosen).unwrap_or(chosen),
+            Self::AddPreset(preset) => sounds.add_copy(preset.sound(kit).clone()).unwrap_or(chosen),
             Self::Remove(place) => {
                 sounds.remove(place);
                 chosen.min(sounds.last())
@@ -222,7 +225,7 @@ pub fn instrument_maker(
     }
     let chosen = chosen.map(|place| place.min(draft.made.sounds.last()));
     let mut sound = ui
-        .horizontal_wrapped(|ui| sound_list(ui, id, scope, &draft.made.sounds, chosen))
+        .horizontal_wrapped(|ui| sound_list(ui, id, scope, &draft.made.sounds, chosen, parts, kit))
         .inner;
     let mut dragged = false;
     let mut turned = false;
@@ -272,14 +275,15 @@ pub fn pass_to_chosen_sound(ctx: &egui::Context, id: Id) {
     }
 }
 
-/// The sounds, side by side, with the chosen one marked, and the button that
-/// adds one.
+/// The sounds, side by side, and the two ways to add one.
 fn sound_list(
     ui: &mut egui::Ui,
     id: Id,
     scope: &str,
     sounds: &SoundList,
     chosen: Option<usize>,
+    parts: Parts<'_>,
+    kit: &Kit,
 ) -> Option<SoundEdit> {
     let mut edit = None;
     ui.label("Sounds");
@@ -297,14 +301,23 @@ fn sound_list(
         }
     }
     let full = format!("An instrument has at most {} sounds", SoundList::MAX);
+    let room = sounds.count() < SoundList::MAX;
+    if matches!(parts, Parts::All(_)) {
+        let current = chosen.map(|place| sounds.get(place));
+        let add = ui.add_enabled_ui(room, |ui| presets::add_preset(ui, id, scope, current, kit));
+        add.response.on_disabled_hover_text(&full);
+        if let Some(preset) = add.inner {
+            edit = Some(SoundEdit::AddPreset(preset));
+        }
+    }
     if ui
-        .add_enabled(sounds.count() < SoundList::MAX, Button::new("Add a sound"))
-        .on_hover_text("Another way to play it, such as a rim click or an open hi-hat")
+        .add_enabled(room && chosen.is_some(), Button::new("Duplicate"))
+        .on_hover_text("Make a copy of the chosen sound to change separately")
         .on_disabled_hover_text(full)
-        .accessible_name(format!("{scope} add a sound"))
+        .accessible_name(format!("{scope} duplicate sound"))
         .clicked()
     {
-        edit = Some(SoundEdit::Add);
+        edit = Some(SoundEdit::Duplicate);
     }
     edit
 }
@@ -663,7 +676,7 @@ mod tests {
                 if let Some(edit) = output.sound {
                     bench.asked.push(edit);
                     let place = bench.chosen.unwrap_or(0);
-                    bench.chosen = Some(edit.apply(&mut bench.made.sounds, place));
+                    bench.chosen = Some(edit.apply(&mut bench.made.sounds, place, &bench.kit));
                 }
             },
             Bench {
@@ -703,7 +716,7 @@ mod tests {
             "Lab colour brown",
             "Lab MIDI export note",
             "Lab sound name",
-            "Lab add a sound",
+            "Lab duplicate sound",
             "Lab stick",
         ];
         let shown = |harness: &Harness<'static, Bench>| {
@@ -915,6 +928,27 @@ mod tests {
     }
 
     #[test]
+    fn adding_from_the_open_kit_keeps_every_existing_sound() -> TestResult {
+        let mut harness = bench(two_sounds()?);
+        let original = harness.state().made.clone();
+        let kit = Kit::default();
+        let expected = kit.sounds(Instrument::Ride).get(0).clone();
+        harness.state_mut().kit = kit;
+        for place in [2, 3] {
+            click(&mut harness, "Lab add from kit");
+            click(&mut harness, "Ride presets");
+            click(&mut harness, "Ride · Bow · Main");
+            assert_eq!(harness.state().chosen, Some(place));
+        }
+        let sounds = &harness.state().made.sounds;
+        assert!(sounds.iter().take(2).eq(original.sounds.iter()));
+        assert_eq!(sounds.get(2), &expected);
+        assert_eq!(sounds.get(3).name.as_str(), "Main 2");
+        assert_eq!(sounds.get(3).design, expected.design);
+        Ok(())
+    }
+
+    #[test]
     fn the_panel_takes_its_presets_from_the_open_kit() -> TestResult {
         let mut harness = bench(shaker()?);
         let kit = Kit::default();
@@ -1031,7 +1065,7 @@ mod tests {
         let mut harness = bench(shaker()?);
         // The only one cannot go.
         assert!(harness.query_by_label("Lab remove the sound").is_none());
-        click(&mut harness, "Lab add a sound");
+        click(&mut harness, "Lab duplicate sound");
         assert_eq!(names(&harness), ["Dry", "Dry 2"]);
         assert_eq!(harness.state().chosen, Some(1));
         // A click on the chosen one asks for nothing.
@@ -1040,7 +1074,11 @@ mod tests {
         click(&mut harness, "Lab remove the sound");
         assert_eq!(
             harness.state().asked,
-            [SoundEdit::Add, SoundEdit::Choose(0), SoundEdit::Remove(0)]
+            [
+                SoundEdit::Duplicate,
+                SoundEdit::Choose(0),
+                SoundEdit::Remove(0)
+            ]
         );
         assert_eq!(names(&harness), ["Dry 2"]);
         assert_eq!(harness.state().changes, 0);
@@ -1052,7 +1090,13 @@ mod tests {
         let mut made = shaker()?;
         while made.sounds.add_like(0).is_some() {}
         let mut harness = bench(made);
-        let button = harness.get_by_label("Lab add a sound");
+        assert!(
+            harness
+                .get_by_label("Lab add from kit")
+                .accesskit_node()
+                .is_disabled()
+        );
+        let button = harness.get_by_label("Lab duplicate sound");
         assert!(button.accesskit_node().is_disabled());
         button.hover();
         // The help waits a moment before it shows.
@@ -1079,7 +1123,7 @@ mod tests {
 
     #[test]
     fn what_the_keys_did_stays_with_its_sound_when_another_is_chosen() -> TestResult {
-        for button in ["Lab sound Dry 2", "Lab add a sound"] {
+        for button in ["Lab sound Dry 2", "Lab duplicate sound"] {
             let builder = Harness::builder().with_step_dt(1.0 / 60.0);
             let mut harness = bench_with(builder, two_sounds()?);
             focus_slider(&mut harness, "Lab stick");
@@ -1100,10 +1144,12 @@ mod tests {
     fn a_click_does_not_wait_for_the_keys_to_rest() -> TestResult {
         // The keyboard stays on the slider, as when a screen reader presses.
         let mut harness = after_held_arrow(3)?;
-        harness.get_by_label("Lab add a sound").click_accesskit();
+        harness
+            .get_by_label("Lab duplicate sound")
+            .click_accesskit();
         harness.step();
         assert_eq!(harness.state().changes, 1);
-        assert_eq!(harness.state().asked, [SoundEdit::Add]);
+        assert_eq!(harness.state().asked, [SoundEdit::Duplicate]);
         assert_ne!(design(&harness), shaker()?.sounds.get(0).design);
         Ok(())
     }

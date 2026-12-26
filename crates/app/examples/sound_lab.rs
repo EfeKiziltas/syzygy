@@ -421,7 +421,7 @@ impl eframe::App for Lab {
                 }
                 if let Some(edit) = panel.sound {
                     let sounds = &mut Arc::make_mut(&mut self.work.made).sounds;
-                    self.chosen = edit.apply(sounds, self.chosen);
+                    self.chosen = edit.apply(sounds, self.chosen, &self.kit);
                 }
                 ui.separator();
                 self.finished(ui, id);
