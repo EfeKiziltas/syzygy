@@ -1333,9 +1333,14 @@ fn narrow_steps_keep_their_ink_focus_and_playhead() -> TestResult {
                 .get_by_label(&format!("Track 1 step {}: {name}", index + 1))
                 .rect();
             let look = theme::step_look(theme, Instrument::Ride, step);
+            let ink = if step == Step::Rest {
+                look.outline.color
+            } else {
+                look.fill
+            };
             assert!(
                 boxes.iter().any(|b| square.contains(b.rect.center())
-                    && b.fill == look.fill
+                    && b.fill == ink
                     && b.rect.width() >= 2.0),
                 "{name} at {square:?}"
             );
@@ -1351,12 +1356,14 @@ fn narrow_steps_keep_their_ink_focus_and_playhead() -> TestResult {
             })
             .ok_or("no accent")?
             .rect;
-        for marker in [theme::playhead_ring(theme), focus] {
+        for (marker, band) in [
+            (theme::playhead_ring(theme), first.with_max_y(ink.top())),
+            (focus, first.with_min_y(ink.bottom())),
+        ] {
             assert!(
                 boxes.iter().any(|b| b.fill == marker.color
-                    && first.contains_rect(b.rect)
-                    && b.rect.is_positive()
-                    && (b.rect.bottom() <= ink.top() || b.rect.top() >= ink.bottom())),
+                    && band.contains_rect(b.rect)
+                    && b.rect.is_positive()),
                 "{marker:?}"
             );
         }

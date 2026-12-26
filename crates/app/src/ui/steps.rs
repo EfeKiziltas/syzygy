@@ -96,7 +96,13 @@ fn paint_step(
     // Rings would cover the ink or the next tile. Use the gaps above
     // and below instead, so a focused note still shows its strength.
     if rect.width() <= 4.0 {
-        painter.rect_filled(rect, 0.0, look.fill);
+        // The outline is what makes a rest visible on wider tiles.
+        let ink = if step.is_sounding() {
+            look.fill
+        } else {
+            look.outline.color
+        };
+        painter.rect_filled(rect, 0.0, ink);
         if is_playhead {
             painter.rect_filled(
                 response.rect.with_max_y(rect.top()),
