@@ -237,6 +237,37 @@ fn lanes_are_named_by_track_number_and_instrument() -> Result<(), Box<dyn Error>
 }
 
 #[test]
+fn wide_instrument_names_leave_the_limb_clear_of_the_first_note() -> Result<(), Box<dyn Error>> {
+    use syzygy_engine::Limb;
+    let mut model = sixteenths(&[(Instrument::Cowbell, "X")]);
+    // At 11 points in DejaVu Sans. Leave a gap before the first beat too.
+    for (name, width) in [("WOODEN COWBELL", 146.22), ("WWWWWWWWWWWWWW", 189.16)] {
+        let row = row_mut(&mut model, 0)?;
+        row.set_instrument(Arc::new(MadeInstrument {
+            name: Name::new(name)?,
+            ..shaker()?
+        }));
+        row.limb = Some(Limb::RightHand);
+        let state = OverviewState::of(&model);
+        let sheet = overview_sheet(state.overview().ok_or("no score")?, 800.0, 0.0);
+        let (label, room) = sheet
+            .line_shapes(0)
+            .iter()
+            .find_map(|shape| {
+                if let syzygy_export::Role::LaneLabel { text, .. } = &shape.role {
+                    Some((text, shape.rect.width))
+                } else {
+                    None
+                }
+            })
+            .ok_or("no label")?;
+        assert_eq!(label, &format!("1 {name} · RH"));
+        assert!(room >= width + 4.0, "{label} gets {room}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_long_name_gets_more_room_in_the_overview() -> Result<(), Box<dyn Error>> {
     let mut model = sixteenths(&[(Instrument::Kick, "X")]);
     let grid_left = |model: &Model| {

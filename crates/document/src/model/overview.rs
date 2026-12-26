@@ -1,7 +1,7 @@
 //! What the overview of a pattern shows, and the page it is laid out on.
 
 use syzygy_engine::{Assignment, Conflict, ConflictKind, Limb, Overview, OverviewError, Pattern};
-use syzygy_export::{LayoutOptions, Sheet, layout};
+use syzygy_export::{LayoutOptions, Sheet, layout, look};
 
 use super::{Model, mixed_number, unit};
 
@@ -133,8 +133,22 @@ fn limbs(model: &Model) -> Vec<Option<Limb>> {
 
 /// The least room for the track names at the left of every line of the overview.
 const OVERVIEW_LABEL_WIDTH: f32 = 76.0;
-/// The room for one character of a track name: enough for all but the widest.
-const OVERVIEW_CHARACTER_WIDTH: f32 = 6.3;
+
+/// Estimate the space in ems because SVG viewers choose their own font.
+/// Capitals and wide glyphs need more than the average lower-case letter.
+fn label_width(label: &str) -> f32 {
+    let ems: f32 = label
+        .chars()
+        .map(|c| match c {
+            ' ' | '·' | 'l' | 'i' | 'I' | '-' => 0.38,
+            'm' | 'w' | 'W' | 'M' => 1.0,
+            'A'..='Z' => 0.82,
+            'a'..='z' | '0'..='9' => 0.65,
+            _ => 1.0,
+        })
+        .sum();
+    5.0 + ems * look::LANE_LABEL_SIZE
+}
 
 /// The overview laid out on a page `width` units wide, with `header_height`
 /// units free above it for a title. Each lane is named by its track number and
@@ -154,15 +168,15 @@ pub fn overview_sheet(overview: &Overview, width: f32, header_height: f32) -> Sh
             }
         })
         .collect::<Vec<_>>();
-    let longest = labels.iter().map(|label| label.chars().count()).max();
-    let needed: f32 = (0..longest.unwrap_or(0))
-        .map(|_| OVERVIEW_CHARACTER_WIDTH)
-        .sum();
+    let label_width = labels
+        .iter()
+        .map(|label| label_width(label))
+        .fold(OVERVIEW_LABEL_WIDTH, f32::max);
     layout(
         overview,
         &LayoutOptions {
             width,
-            label_width: OVERVIEW_LABEL_WIDTH.max(needed),
+            label_width,
             header_height,
             labels,
         },
