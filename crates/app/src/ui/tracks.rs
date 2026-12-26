@@ -81,8 +81,11 @@ fn list_ui(
         paint_landing(ui, &rows.cards, drag);
     }
     let dropped = drag.filter(|drag| drag.dropped);
-    rows.edits
-        .extend(dropped.map(|drag| (drag.from, RowEdit::MoveTo(drag.to))));
+    if let Some(drag) = dropped
+        && let Some(row) = model.rows.get(drag.from)
+    {
+        rows.edits.push((row.id, RowEdit::MoveTo(drag.to)));
+    }
     apply_edits(ui, model, shelf, rows.edits);
     let changed = first_changed(model, &rows.touched);
     let new = add_controls(ui, model);
@@ -108,8 +111,8 @@ struct Rows {
     grips: Vec<Grip>,
     /// Where their handles were grabbed, see [`drag_of`].
     grabs: Vec<f32>,
-    /// The changes for the model, each with the place of its row.
-    edits: Vec<(usize, RowEdit)>,
+    /// The changes for the model, each with its row.
+    edits: Vec<(RowId, RowEdit)>,
     /// What the app is asked for, if anything.
     request: Option<Request>,
     /// The track that is to be heard once.
@@ -121,8 +124,8 @@ struct Rows {
 }
 
 impl Rows {
-    /// Takes in what the row at `index`, which is `id`, says.
-    fn add(&mut self, index: usize, id: RowId, output: RowOutput) {
+    /// Takes in what the row says.
+    fn add(&mut self, id: RowId, output: RowOutput) {
         let done = output.done;
         self.cards.push(output.card);
         self.grips.push(done.grip);
@@ -131,7 +134,7 @@ impl Rows {
         self.shown = output.shown.or(self.shown);
         self.request = done.request.or(self.request.take());
         self.edits
-            .extend(done.edits.into_iter().map(|edit| (index, edit)));
+            .extend(done.edits.into_iter().map(|edit| (id, edit)));
     }
 }
 
@@ -164,7 +167,7 @@ fn rows_ui(
         if !output.done.edits.is_empty() || row.voice() != before {
             rows.touched.push((row.id, before));
         }
-        rows.add(index, row.id, output);
+        rows.add(row.id, output);
     }
     rows
 }

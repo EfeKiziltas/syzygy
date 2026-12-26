@@ -57,7 +57,7 @@ pub(super) fn maker_section(
     let sound_edit = panel.sound.map(|edit| match edit {
         SoundEdit::Choose(place) => RowEdit::SetSound(SoundChoice::builtin(place)),
         SoundEdit::Add => RowEdit::AddSound,
-        SoundEdit::Remove(place) => RowEdit::RemoveSound(place),
+        SoundEdit::Remove(place) => RowEdit::RemoveSound(now.sounds.get(place).name.clone()),
     });
     let change = changed.as_ref().map(|now| RowEdit::EditInstrument {
         before: Arc::clone(made),

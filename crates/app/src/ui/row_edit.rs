@@ -7,9 +7,9 @@ use syzygy_engine::Tempo;
 
 use super::Section;
 use super::handle::pass_to_handle;
-use syzygy_document::instrument::MadeInstrument;
 use syzygy_document::instrument::shelf::Shelf;
-use syzygy_document::model::{Model, SoundChoice};
+use syzygy_document::instrument::{MadeInstrument, Name};
+use syzygy_document::model::{Model, RowId, SoundChoice};
 
 /// Something the user did to a row that needs the [`Model`] to act on it.
 pub(super) enum RowEdit {
@@ -34,8 +34,8 @@ pub(super) enum RowEdit {
     },
     /// One more sound for that instrument.
     AddSound,
-    /// The sound at this place is to go from that instrument.
-    RemoveSound(usize),
+    /// The sound to remove. A shared instrument can lose another sound first.
+    RemoveSound(Name),
     /// A different sound was chosen from the list.
     SetSound(SoundChoice),
     /// The remove button.
@@ -45,29 +45,31 @@ pub(super) enum RowEdit {
 }
 
 impl RowEdit {
-    /// When it is made among the edits of one frame, the lowest first. All of
-    /// them go by the places on screen: a change of an instrument needs those of
-    /// its sounds, and every edit needs those of the tracks.
+    /// Finish edits and choices before changing sound positions or track order.
     fn turn(&self) -> u8 {
         match self {
             Self::EditInstrument { .. } => 0,
-            Self::Remove | Self::MoveTo(_) => 2,
+            Self::RemoveSound(_) => 2,
+            Self::Remove | Self::MoveTo(_) => 3,
             _ => 1,
         }
     }
 }
 
-/// Makes the edits of one frame, each with the place of its row, in their turns.
+/// Makes the edits of one frame, each on the row it came from.
 pub(super) fn apply_edits(
     ui: &egui::Ui,
     model: &mut Model,
     shelf: &Shelf,
-    mut edits: Vec<(usize, RowEdit)>,
+    mut edits: Vec<(RowId, RowEdit)>,
 ) {
     // There can be several: a click on one control ends the typing
     // in another, maybe of another track with the same instrument.
     edits.sort_by_key(|(_, edit)| edit.turn());
-    for (index, edit) in edits {
+    for (id, edit) in edits {
+        let Some(index) = model.place_of(id) else {
+            continue;
+        };
         apply(model, shelf, index, &edit);
         // The track that is in that place now, or the last one.
         let Some(row) = model.rows.get(index).or(model.rows.last()) else {
@@ -89,7 +91,13 @@ fn apply(model: &mut Model, shelf: &Shelf, row: usize, edit: &RowEdit) {
         RowEdit::MakeInstrument => model.make_instrument(row, &|name| shelf.has(name)),
         RowEdit::EditInstrument { before, now } => model.edit_instrument(row, before, now),
         RowEdit::AddSound => model.add_sound(row),
-        RowEdit::RemoveSound(place) => model.remove_sound(row, *place),
+        RowEdit::RemoveSound(name) => {
+            if let Some(made) = model.made_of(row)
+                && let Some(place) = made.sounds.iter().position(|sound| sound.name == *name)
+            {
+                model.remove_sound(row, place);
+            }
+        }
         RowEdit::CycleStep(step) => model.cycle_step(row, *step),
         RowEdit::ClearStep(step) => model.clear_step(row, *step),
         RowEdit::SetLength(length) => model.set_length(row, *length),

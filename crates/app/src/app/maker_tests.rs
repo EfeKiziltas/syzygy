@@ -702,6 +702,42 @@ fn undo(harness: &mut Harness<'static, DrumApp>) {
 }
 
 #[test]
+fn simultaneous_removals_only_take_the_sounds_that_were_on_screen() -> TestResult {
+    for (second, kept) in [(0, vec!["Dry 2", "Dry 3"]), (1, vec!["Dry 3"])] {
+        let mut model = four_tracks();
+        let mut made = shaker()?;
+        made.sounds.add_like(0);
+        made.sounds.add_like(0);
+        let shared = Arc::new(made);
+        for index in [0, 1] {
+            row_mut(&mut model, index)?.set_instrument(Arc::clone(&shared));
+        }
+        model.set_sound(1, SoundChoice::builtin(second));
+        let mut harness = shown(quiet_for(model.clone()));
+        click(&mut harness, "Track 1 edit the instrument");
+        click(&mut harness, "Track 2 edit the instrument");
+        together(
+            &mut harness,
+            ["Track 1 remove the sound", "Track 2 remove the sound"],
+        );
+        assert_eq!(sound_names(&harness, 0)?, kept);
+        undo(&mut harness);
+        assert_eq!(harness.state().model, model);
+    }
+    Ok(())
+}
+
+#[test]
+fn simultaneous_removals_only_take_the_tracks_that_were_chosen() {
+    let mut model = four_tracks();
+    let mut harness = shown(quiet_for(model.clone()));
+    together(&mut harness, ["Remove track 1", "Remove track 3"]);
+    model.remove_row(2);
+    model.remove_row(0);
+    assert_eq!(harness.state().model, model);
+}
+
+#[test]
 fn sounds_are_added_and_removed_in_the_window_and_undo_takes_each_back() -> TestResult {
     let mut model = four_tracks();
     let made = Arc::new(shaker()?);
