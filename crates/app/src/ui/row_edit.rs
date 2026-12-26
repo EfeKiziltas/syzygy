@@ -9,7 +9,7 @@ use super::Section;
 use super::handle::pass_to_handle;
 use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_document::instrument::shelf::Shelf;
-use syzygy_document::instrument::{MadeInstrument, Name};
+use syzygy_document::instrument::{MadeInstrument, SoundId};
 use syzygy_document::model::{Model, RowId, SoundChoice};
 
 /// Something the user did to a row that needs the [`Model`] to act on it.
@@ -38,7 +38,7 @@ pub(super) enum RowEdit {
     /// A sound to add from the kit.
     AddPreset(Preset),
     /// The sound to remove. A shared instrument can lose another sound first.
-    RemoveSound(Name),
+    RemoveSound(SoundId),
     /// A different sound was chosen from the list.
     SetSound(SoundChoice),
     /// The remove button.
@@ -95,9 +95,9 @@ fn apply(model: &mut Model, shelf: &Shelf, row: usize, edit: &RowEdit) {
         RowEdit::EditInstrument { before, now } => model.edit_instrument(row, before, now),
         RowEdit::AddSound => model.add_sound(row),
         RowEdit::AddPreset(preset) => model.add_preset(row, Kit::shipped(), *preset),
-        RowEdit::RemoveSound(name) => {
+        RowEdit::RemoveSound(id) => {
             if let Some(made) = model.made_of(row)
-                && let Some(place) = made.sounds.iter().position(|sound| sound.name == *name)
+                && let Some(place) = made.sounds.place_of(*id)
             {
                 model.remove_sound(row, place);
             }

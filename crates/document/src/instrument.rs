@@ -20,7 +20,7 @@ use thiserror::Error;
 use crate::files::is_direction_control;
 use kit::{Kit, Preset};
 
-pub use sounds::{MadeSound, SoundList, SoundListError};
+pub use sounds::{MadeSound, SoundId, SoundList, SoundListError};
 
 /// What a name is made of when nothing of what was wanted can be seen.
 const UNNAMED: &str = "Unnamed";
@@ -187,27 +187,34 @@ impl MadeInstrument {
 
     /// This instrument with everything that differs between `before` and `now`
     /// as it is in `now`. The rest stays, as somebody may have changed it in
-    /// another place since `before`. Edits to a sound belong to the named
-    /// slot the player saw, which may have gone away on another track.
+    /// another place since `before`. Edits follow the sound the player saw,
+    /// even after another track removed a sound or reused its name.
     #[must_use]
     pub fn with_changes(&self, before: &Self, now: &Self) -> Self {
         let mut made = self.clone();
         change(&mut made.name, &before.name, &now.name);
         change(&mut made.tint, &before.tint, &now.tint);
         let changes = before.sounds.iter().zip(now.sounds.iter());
-        for (sound, (before, now)) in made.sounds.iter_mut().zip(changes) {
-            if sound.name != before.name {
+        for (i, (old, now)) in changes.enumerate() {
+            if old == now {
                 continue;
             }
-            change(&mut sound.name, &before.name, &now.name);
-            change(&mut sound.key, &before.key, &now.key);
+            let Some(place) = made.sounds.place_of(before.sounds.id(i)) else {
+                continue;
+            };
+            let rename = old.name != now.name && !made.sounds.has(now.name.as_str());
+            let sound = made.sounds.get_mut(place);
+            if rename {
+                sound.name.clone_from(&now.name);
+            }
+            change(&mut sound.key, &old.key, &now.key);
             change(
                 &mut sound.articulation,
-                &before.articulation,
+                &old.articulation,
                 &now.articulation,
             );
-            change(&mut sound.file, &before.file, &now.file);
-            sound.design = sound.design.with_changes(before.design, now.design);
+            change(&mut sound.file, &old.file, &now.file);
+            sound.design = sound.design.with_changes(old.design, now.design);
         }
         made
     }

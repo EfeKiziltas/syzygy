@@ -1073,6 +1073,56 @@ fn a_change_of_an_instrument_reaches_every_track_that_plays_it() -> Result<(), B
 }
 
 #[test]
+fn replacing_a_sound_under_the_same_name_does_not_inherit_pending_edits()
+-> Result<(), Box<dyn Error>> {
+    let mut model = shared_sounds()?;
+    let before = model.made_of(0).ok_or("no shaker")?;
+    let mut edited = (*before).clone();
+    edited
+        .sounds
+        .get_mut(2)
+        .set_articulation(Some(syzygy_engine::Articulation::HatPedal));
+    model.remove_sound(2, 2);
+    model.add_sound(2);
+    let new = model.made_of(2).ok_or("no shaker")?;
+    assert_eq!(new.sounds.names(), before.sounds.names());
+    assert_ne!(new.sounds.get(2).design, before.sounds.get(2).design);
+    model.edit_instrument(0, &before, &edited);
+    assert_eq!(model.made_of(0), Some(new));
+    Ok(())
+}
+
+#[test]
+fn a_sound_edit_follows_its_slot_when_a_neighbour_is_removed() -> Result<(), Box<dyn Error>> {
+    let mut model = shared_sounds()?;
+    let before = model.made_of(0).ok_or("no shaker")?;
+    let mut edited = (*before).clone();
+    let sound = edited.sounds.get_mut(2);
+    sound.name = Name::new("Pedal")?;
+    sound.set_articulation(Some(syzygy_engine::Articulation::HatPedal));
+    model.remove_sound(2, 0);
+    model.edit_instrument(0, &before, &edited);
+    let made = model.made_of(2).ok_or("no shaker")?;
+    assert_eq!(made.sounds.get(1), edited.sounds.get(2));
+    assert_eq!(made.sounds.get(0), before.sounds.get(1));
+    Ok(())
+}
+
+#[test]
+fn simultaneous_renames_do_not_give_two_sounds_the_same_name() -> Result<(), Box<dyn Error>> {
+    let mut model = shared_sounds()?;
+    let before = model.made_of(0).ok_or("no shaker")?;
+    for (row, place) in [(0, 0), (2, 1)] {
+        let mut edited = (*before).clone();
+        edited.sounds.get_mut(place).name = Name::new("Wet")?;
+        model.edit_instrument(row, &before, &edited);
+    }
+    let made = model.made_of(2).ok_or("no shaker")?;
+    assert_eq!(made.sounds.names(), ["Wet", "Dry 2", "Dry 3"]);
+    Ok(())
+}
+
+#[test]
 fn an_edit_for_a_removed_sound_cannot_put_its_pedal_on_another_pad() -> Result<(), Box<dyn Error>> {
     let mut model = shared_sounds()?;
     let before = model.made_of(0).ok_or("no shaker")?;

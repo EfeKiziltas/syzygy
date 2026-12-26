@@ -58,7 +58,7 @@ pub(super) fn maker_section(
         SoundEdit::Choose(place) => RowEdit::SetSound(SoundChoice::builtin(place)),
         SoundEdit::Duplicate => RowEdit::AddSound,
         SoundEdit::AddPreset(preset) => RowEdit::AddPreset(preset),
-        SoundEdit::Remove(place) => RowEdit::RemoveSound(now.sounds.get(place).name.clone()),
+        SoundEdit::Remove(place) => RowEdit::RemoveSound(now.sounds.id(place)),
     });
     let change = changed.as_ref().map(|now| RowEdit::EditInstrument {
         before: Arc::clone(made),

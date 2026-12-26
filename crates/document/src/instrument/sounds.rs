@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::iter::once;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use syzygy_audio::{Design, Flaw};
 use syzygy_engine::{Articulation, PercussionKey};
@@ -73,14 +74,42 @@ impl MadeSound {
     }
 }
 
+/// A sound keeps its identity across edits and moves in this session.
+/// Copies and replacements get a new one, even if a name is reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoundId(u64);
+
+#[derive(Debug, Clone)]
+struct Slot {
+    id: SoundId,
+    sound: MadeSound,
+}
+
+impl Slot {
+    fn new(sound: MadeSound) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: SoundId(NEXT.fetch_add(1, Ordering::Relaxed)),
+            sound,
+        }
+    }
+}
+
+impl PartialEq for Slot {
+    fn eq(&self, other: &Self) -> bool {
+        // Like RowId, this is editor state, never part of a saved sound.
+        self.sound == other.sound
+    }
+}
+
 /// The sounds of one instrument, in the order a menu shows them: at least one
 /// and at most [`MAX`](Self::MAX).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SoundList {
     /// The one that is always there.
-    first: MadeSound,
+    first: Slot,
     /// Those after it.
-    more: Vec<MadeSound>,
+    more: Vec<Slot>,
 }
 
 /// Why some sounds cannot be the sounds of an instrument.
@@ -100,7 +129,7 @@ pub enum SoundListError {
 impl From<MadeSound> for SoundList {
     fn from(first: MadeSound) -> Self {
         Self {
-            first,
+            first: Slot::new(first),
             more: Vec::new(),
         }
     }
@@ -120,7 +149,7 @@ impl SoundList {
         if sounds.len() > Self::MAX {
             return Err(SoundListError::TooMany);
         }
-        let mut sounds = sounds.into_iter();
+        let mut sounds = sounds.into_iter().map(Slot::new);
         let first = sounds.next().ok_or(SoundListError::Empty)?;
         let list = Self {
             first,
@@ -144,13 +173,37 @@ impl SoundList {
         Ok(())
     }
 
-    /// Every sound, in order.
-    pub fn iter(&self) -> impl Iterator<Item = &MadeSound> {
+    fn slots(&self) -> impl Iterator<Item = &Slot> {
         once(&self.first).chain(&self.more)
     }
 
+    /// The identity of the sound returned by [`get`](Self::get).
+    #[must_use]
+    pub fn id(&self, place: usize) -> SoundId {
+        self.slot(place).id
+    }
+
+    /// Where this sound is now, if still present.
+    #[must_use]
+    pub fn place_of(&self, id: SoundId) -> Option<usize> {
+        self.slots().position(|s| s.id == id)
+    }
+
+    /// Whether a pending edit can still use the same positions.
+    #[must_use]
+    pub fn same_slots(&self, other: &Self) -> bool {
+        self.slots().map(|s| s.id).eq(other.slots().map(|s| s.id))
+    }
+
+    /// Every sound, in order.
+    pub fn iter(&self) -> impl Iterator<Item = &MadeSound> {
+        self.slots().map(|s| &s.sound)
+    }
+
     pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut MadeSound> {
-        once(&mut self.first).chain(&mut self.more)
+        once(&mut self.first)
+            .chain(&mut self.more)
+            .map(|s| &mut s.sound)
     }
 
     /// How many there are.
@@ -168,6 +221,10 @@ impl SoundList {
     /// The sound at `place`. A place past the last one is the last one.
     #[must_use]
     pub fn get(&self, place: usize) -> &MadeSound {
+        &self.slot(place).sound
+    }
+
+    fn slot(&self, place: usize) -> &Slot {
         let after_first = place.min(self.last()).checked_sub(1);
         after_first
             .and_then(|index| self.more.get(index))
@@ -178,8 +235,8 @@ impl SoundList {
     pub fn get_mut(&mut self, place: usize) -> &mut MadeSound {
         let after_first = place.min(self.last()).checked_sub(1);
         match after_first.and_then(|index| self.more.get_mut(index)) {
-            Some(sound) => sound,
-            None => &mut self.first,
+            Some(slot) => &mut slot.sound,
+            None => &mut self.first.sound,
         }
     }
 
@@ -265,7 +322,7 @@ impl SoundList {
             .map_or(name, |(first, _)| first)
     }
 
-    fn has(&self, name: &str) -> bool {
+    pub(super) fn has(&self, name: &str) -> bool {
         self.iter().any(|sound| sound.name.as_str() == name)
     }
 
@@ -273,7 +330,7 @@ impl SoundList {
         if self.count() >= Self::MAX {
             return None;
         }
-        self.more.push(sound);
+        self.more.push(Slot::new(sound));
         Some(self.last())
     }
 }

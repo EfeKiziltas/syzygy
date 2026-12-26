@@ -190,7 +190,7 @@ impl Draft {
     /// The draft for the instrument as it is now, `made`. When something else
     /// changed that meanwhile, only what is still being changed here is kept.
     fn of_now(self, made: &MadeInstrument) -> Self {
-        if self.of == *made {
+        if self.of == *made && self.of.sounds.same_slots(&made.sounds) {
             return self;
         }
         let mut draft = Self::new(made);
