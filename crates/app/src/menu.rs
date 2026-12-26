@@ -22,6 +22,9 @@ pub enum Export {
 
 impl Export {
     /// File menu and top bar, in the same order.
+    ///
+    /// Take an export from here instead of naming it. A new one that is missing
+    /// here is then never constructed, which the compiler reports.
     pub const ALL: [Self; 3] = [Self::Midi, Self::Wav, Self::Overview];
 
     /// The button in the window.

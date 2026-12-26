@@ -19,6 +19,8 @@ use syzygy_audio::{Arrangement, Metronome, StripSettings, Transport};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
 
+use crate::menu::Export;
+
 /// The sound output, as far as the window is concerned.
 ///
 /// The real implementation is `syzygy_player::Player`; see its documentation
@@ -119,12 +121,8 @@ pub enum FileRequest {
     OpenPattern,
     /// Where to save the pattern.
     SavePattern,
-    /// Where to write the MIDI export.
-    ExportMidi,
-    /// Where to write the WAV export.
-    ExportWav,
-    /// Where to write the overview, an SVG file.
-    ExportOverview,
+    /// Where to write an export.
+    Export(Export),
     /// A WAV file to use as a track's sound.
     LoadSound,
 }
@@ -134,9 +132,9 @@ impl FileRequest {
     pub const fn file_type(self) -> (&'static str, &'static str) {
         match self {
             Self::OpenPattern | Self::SavePattern => ("Pattern", "json"),
-            Self::ExportMidi => ("MIDI file", "mid"),
-            Self::ExportWav | Self::LoadSound => ("WAV audio", "wav"),
-            Self::ExportOverview => ("SVG image", "svg"),
+            Self::Export(Export::Midi) => ("MIDI file", "mid"),
+            Self::Export(Export::Wav) | Self::LoadSound => ("WAV audio", "wav"),
+            Self::Export(Export::Overview) => ("SVG image", "svg"),
         }
     }
 
@@ -145,8 +143,8 @@ impl FileRequest {
     pub const fn general_name(self) -> Option<&'static str> {
         match self {
             Self::OpenPattern | Self::LoadSound => None,
-            Self::SavePattern | Self::ExportMidi | Self::ExportWav => Some("pattern"),
-            Self::ExportOverview => Some("overview"),
+            Self::SavePattern | Self::Export(Export::Midi | Export::Wav) => Some("pattern"),
+            Self::Export(Export::Overview) => Some("overview"),
         }
     }
 }
@@ -277,9 +275,9 @@ mod tests {
             (FileRequest::OpenPattern, None),
             (FileRequest::LoadSound, None),
             (FileRequest::SavePattern, Some("pattern.json")),
-            (FileRequest::ExportMidi, Some("pattern.mid")),
-            (FileRequest::ExportWav, Some("pattern.wav")),
-            (FileRequest::ExportOverview, Some("overview.svg")),
+            (FileRequest::Export(Export::Midi), Some("pattern.mid")),
+            (FileRequest::Export(Export::Wav), Some("pattern.wav")),
+            (FileRequest::Export(Export::Overview), Some("overview.svg")),
         ] {
             assert_eq!(proposed(request, None), (name.map(str::to_owned), None));
         }
@@ -291,9 +289,9 @@ mod tests {
             (FileRequest::OpenPattern, None),
             (FileRequest::LoadSound, None),
             (FileRequest::SavePattern, Some("seven.json")),
-            (FileRequest::ExportMidi, Some("seven.mid")),
-            (FileRequest::ExportWav, Some("seven.wav")),
-            (FileRequest::ExportOverview, Some("seven.svg")),
+            (FileRequest::Export(Export::Midi), Some("seven.mid")),
+            (FileRequest::Export(Export::Wav), Some("seven.wav")),
+            (FileRequest::Export(Export::Overview), Some("seven.svg")),
         ] {
             assert_eq!(
                 proposed(request, Some("/music/seven.json")),
@@ -303,7 +301,7 @@ mod tests {
         // A bare file name has no folder to start in. The name is taken as it is,
         // not as the window would show it.
         assert_eq!(
-            proposed(FileRequest::ExportWav, Some("a\u{202e}b.c.json")),
+            proposed(FileRequest::Export(Export::Wav), Some("a\u{202e}b.c.json")),
             (Some("a\u{202e}b.c.wav".to_owned()), None)
         );
     }

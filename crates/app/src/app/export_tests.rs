@@ -124,7 +124,10 @@ fn exporting_the_overview_writes_an_svg_page() -> Result<(), Box<dyn Error>> {
     assert!(text.contains(">4 Kick</text>"));
     assert_eq!(status_text(&app)?, "Exported overview.svg");
     assert_eq!(app.shown().map(|s| s.level), Some(Level::Info));
-    assert_eq!(host.borrow().asked, vec![FileRequest::ExportOverview]);
+    assert_eq!(
+        host.borrow().asked,
+        vec![FileRequest::Export(Export::Overview)]
+    );
     Ok(())
 }
 
@@ -294,7 +297,10 @@ fn cancelling_the_overview_export_changes_nothing() {
         &egui::Context::default(),
         Instant::now(),
     );
-    assert_eq!(host.borrow().asked, vec![FileRequest::ExportOverview]);
+    assert_eq!(
+        host.borrow().asked,
+        vec![FileRequest::Export(Export::Overview)]
+    );
     assert!(host.borrow().jobs.is_empty());
     assert!(app.shown().is_none());
     assert!(app.export.is_none());
@@ -751,11 +757,11 @@ fn an_export_runs_in_the_background_and_reports_when_it_is_done() -> Result<(), 
     harness
         .state_mut()
         .perform(MenuAction::Export(Export::Wav), &ctx, Instant::now());
-    assert_eq!(host.borrow().asked, vec![FileRequest::ExportWav]);
+    assert_eq!(host.borrow().asked, vec![FileRequest::Export(Export::Wav)]);
     harness
         .state_mut()
         .perform(MenuAction::Export(Export::Overview), &ctx, Instant::now());
-    assert_eq!(host.borrow().asked, vec![FileRequest::ExportWav]);
+    assert_eq!(host.borrow().asked, vec![FileRequest::Export(Export::Wav)]);
     assert!(
         harness
             .get_by_label("Export overview…")

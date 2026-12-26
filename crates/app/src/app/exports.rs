@@ -51,16 +51,17 @@ impl DrumApp {
         if self.export.is_some() {
             return;
         }
+        let request = FileRequest::Export(format);
         match format {
-            Export::Midi => self.export_midi(ctx),
-            Export::Wav => self.export_wav(ctx),
-            Export::Overview => self.export_overview(ctx),
+            Export::Midi => self.export_midi(request, ctx),
+            Export::Wav => self.export_wav(request, ctx),
+            Export::Overview => self.export_overview(request, ctx),
         }
     }
 
     /// Asks where to export a MIDI file and starts writing it.
-    fn export_midi(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.pick(ctx, FileRequest::ExportMidi) else {
+    fn export_midi(&mut self, request: FileRequest, ctx: &egui::Context) {
+        let Some(path) = self.pick(ctx, request) else {
             return;
         };
         match MidiFile::of(&self.model) {
@@ -77,8 +78,8 @@ impl DrumApp {
     /// A sound file replaced since it was read is read again, for the export and
     /// for playback, so that both sound the same. One that is gone stops the
     /// export, while playback goes on with the sound it has.
-    fn export_wav(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.pick(ctx, FileRequest::ExportWav) else {
+    fn export_wav(&mut self, request: FileRequest, ctx: &egui::Context) {
+        let Some(path) = self.pick(ctx, request) else {
             return;
         };
         // Only the files that a track still uses.
@@ -109,12 +110,12 @@ impl DrumApp {
     ///
     /// The name of the pattern is its title. When the overview is not shown,
     /// nothing is asked and a notice says why.
-    fn export_overview(&mut self, ctx: &egui::Context) {
+    fn export_overview(&mut self, request: FileRequest, ctx: &egui::Context) {
         let file = match OverviewFile::of(&self.model, self.file_stem()) {
             Ok(file) => file,
             Err(refusal) => return self.refuse_export("the overview", &refusal),
         };
-        let Some(path) = self.pick(ctx, FileRequest::ExportOverview) else {
+        let Some(path) = self.pick(ctx, request) else {
             return;
         };
         // The page is laid out on the export's thread too, like the other files are rendered.

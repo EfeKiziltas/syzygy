@@ -153,9 +153,9 @@ fn menu_choices_ask_for_the_same_files_as_the_buttons() -> Result<(), Box<dyn Er
         vec![
             FileRequest::SavePattern,
             FileRequest::OpenPattern,
-            FileRequest::ExportMidi,
-            FileRequest::ExportWav,
-            FileRequest::ExportOverview
+            FileRequest::Export(Export::Midi),
+            FileRequest::Export(Export::Wav),
+            FileRequest::Export(Export::Overview)
         ]
     );
     Ok(())

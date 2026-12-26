@@ -287,9 +287,9 @@ fn the_file_buttons_ask_for_the_right_file() -> Result<(), Box<dyn Error>> {
         vec![
             FileRequest::SavePattern,
             FileRequest::OpenPattern,
-            FileRequest::ExportMidi,
-            FileRequest::ExportWav,
-            FileRequest::ExportOverview
+            FileRequest::Export(Export::Midi),
+            FileRequest::Export(Export::Wav),
+            FileRequest::Export(Export::Overview)
         ]
     );
     Ok(())
