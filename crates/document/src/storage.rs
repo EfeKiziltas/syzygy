@@ -113,6 +113,11 @@ pub enum StorageError {
     SoundPath(#[from] SoundPathError),
 }
 
+/// A rejected value on write describes the current pattern, not the file on disk.
+fn encoded<T>(result: serde_json::Result<T>) -> Result<T, StorageError> {
+    result.map_err(|error| StorageError::Invalid(error.to_string()))
+}
+
 /// The whole file.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -492,10 +497,10 @@ fn check_version(version: u32) -> Result<(), StorageError> {
 /// # Errors
 ///
 /// Returns [`StorageError::SoundPath`] for a sound file whose path is not
-/// valid UTF-8, and [`StorageError::Json`] if serialisation fails, which plain
-/// data like this does not do in practice.
+/// valid UTF-8, or [`StorageError::Invalid`] for a pattern the reader would
+/// reject, such as an instrument with duplicate sound names.
 fn to_json(model: &Model, dir: &Path) -> Result<String, StorageError> {
-    let mut text = serde_json::to_string_pretty(&pattern_file(model, dir)?)?;
+    let mut text = encoded(serde_json::to_string_pretty(&pattern_file(model, dir)?))?;
     text.push('\n');
     Ok(text)
 }
@@ -1947,8 +1952,14 @@ mod tests {
         let second = made.sounds.add_like(0).ok_or("no second sound")?;
         made.sounds.get_mut(second).name = made.sounds.get(0).name.clone();
         crate::fixtures::row_mut(&mut model, 0)?.set_instrument(Arc::new(made));
-        assert!(save(&pattern, &model).is_err());
-        assert!(session::write(&session, &model, None).is_err());
+        for result in [
+            save(&pattern, &model),
+            session::write(&session, &model, None),
+        ] {
+            assert!(
+                matches!(result, Err(StorageError::Invalid(why)) if why.contains("two sounds"))
+            );
+        }
         assert_eq!(std::fs::read(&pattern)?, saved);
         assert_eq!(std::fs::read(&session)?, resumed);
         Ok(())

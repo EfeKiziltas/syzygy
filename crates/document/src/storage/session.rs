@@ -100,8 +100,9 @@ pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), Stor
             .map(|(index, row)| (index, row.notation.clone()))
             .collect(),
     };
+    let bytes = super::encoded(serde_json::to_vec(&session))?;
     std::fs::create_dir_all(dir)?;
-    super::write_pattern(path, &serde_json::to_vec(&session)?)
+    super::write_pattern(path, &bytes)
 }
 
 #[cfg(test)]
