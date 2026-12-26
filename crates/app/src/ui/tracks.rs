@@ -1,5 +1,7 @@
 //! The list of tracks: its rows, moving them by drag, and adding more.
 
+use std::sync::Arc;
+
 use eframe::egui::{self, Rect, ScrollArea};
 use syzygy_audio::MAX_TRACKS;
 use syzygy_document::instrument::kit::{Kit, Preset};
@@ -15,8 +17,8 @@ use syzygy::maker::new_instrument_list;
 use syzygy::maker_footer::Choice;
 use syzygy::theme;
 use syzygy::widgets::leave_list;
-use syzygy_document::instrument::Voice;
 use syzygy_document::instrument::shelf::Shelf;
+use syzygy_document::instrument::{MadeInstrument, Voice};
 use syzygy_document::model::{Model, OverviewCache, Position, RowId, playhead_step};
 
 /// What the user asked for that the app has to do: it is about files, or there is
@@ -26,8 +28,8 @@ use syzygy_document::model::{Model, OverviewCache, Position, RowId, playhead_ste
 pub enum Request {
     /// Load a WAV file for this track.
     LoadSound(RowId),
-    /// Do this with the instrument of this track and the user's own list.
-    Shelf(RowId, Choice),
+    /// Do this only if the track still holds the instrument shown to the user.
+    Shelf(RowId, Arc<MadeInstrument>, Choice),
     /// Add a track with a new instrument made from this start.
     NewInstrument(Preset),
 }

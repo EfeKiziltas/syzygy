@@ -410,12 +410,14 @@ impl DrumApp {
                 added.for_each(|row| ui::pass_to_handle(ctx, row.id));
                 return;
             }
-            Request::Shelf(row, choice) => {
-                let place = self.model.place_of(row);
-                let made = place.and_then(|place| self.model.made_of(place));
-                let Some((place, before)) = place.zip(made) else {
+            Request::Shelf(row, before, choice) => {
+                let Some(place) = self.model.place_of(row) else {
                     return;
                 };
+                // Undo can put a different instrument on the very same track.
+                if self.model.made_of(place).as_ref() != Some(&before) {
+                    return;
+                }
                 choice
                     .carry_out(&mut self.shelf, &before)
                     .map(|(now, done)| {

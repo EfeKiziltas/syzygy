@@ -735,7 +735,8 @@ fn a_request_for_a_track_that_is_gone_does_nothing() -> TestResult {
     // No two tracks have the same id, so this one is not in the pattern.
     let gone = four_tracks().rows.first().ok_or("no track")?.id;
     let choices = [Choice::Keep, Choice::KeepAs(name), Choice::Forget];
-    let requests = choices.map(|choice| Request::Shelf(gone, choice));
+    let made = before.made_of(0).ok_or("no instrument")?;
+    let requests = choices.map(|choice| Request::Shelf(gone, Arc::clone(&made), choice));
     for request in requests.into_iter().chain([Request::LoadSound(gone)]) {
         let ctx = harness.ctx.clone();
         harness.state_mut().answer_request(request, &ctx);

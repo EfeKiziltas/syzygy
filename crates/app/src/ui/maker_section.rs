@@ -52,16 +52,16 @@ pub(super) fn maker_section(
     );
     // The buttons are about the instrument as it is now: the click on one of them
     // may be what ended the last change.
-    let now = panel.made.clone().map(Arc::new);
-    let now = now.as_ref().unwrap_or(made);
+    let changed = panel.made.map(Arc::new);
+    let now = changed.as_ref().unwrap_or(made);
     let sound_edit = panel.sound.map(|edit| match edit {
         SoundEdit::Choose(place) => RowEdit::SetSound(SoundChoice::builtin(place)),
         SoundEdit::Add => RowEdit::AddSound,
         SoundEdit::Remove(place) => RowEdit::RemoveSound(place),
     });
-    let change = panel.made.map(|now| RowEdit::EditInstrument {
+    let change = changed.as_ref().map(|now| RowEdit::EditInstrument {
         before: Arc::clone(made),
-        now,
+        now: Arc::clone(now),
     });
     let mut output = MakerOutput {
         edits: change.into_iter().chain(sound_edit).collect(),
@@ -71,7 +71,7 @@ pub(super) fn maker_section(
     ui.horizontal_wrapped(|ui| {
         output.listen = listen_button(ui, &scope, audible);
         output.request = shelf_footer(ui, &scope, now, choices.shelf, &taken)
-            .map(|choice| Request::Shelf(row.id, choice));
+            .map(|choice| Request::Shelf(row.id, Arc::clone(now), choice));
         // The button that was pressed is another one now.
         if output.request.is_some() {
             match chosen {

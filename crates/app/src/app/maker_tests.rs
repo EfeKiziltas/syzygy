@@ -48,6 +48,22 @@ fn click(harness: &mut Harness<'static, DrumApp>, label: &str) {
     harness.run();
 }
 
+fn together(harness: &mut Harness<'static, DrumApp>, buttons: [&str; 2]) {
+    // As a screen reader can do it: both are there when the next frame begins.
+    for button in buttons {
+        let node = harness.get_by_label(button).accesskit_node();
+        let request = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: node.locate().1,
+            target_node: node.locate().0,
+            data: None,
+        };
+        let press = egui::Event::AccessKitActionRequest(request);
+        harness.input_mut().events.push(press);
+    }
+    harness.run();
+}
+
 /// Opens the instrument list of the track with this number and clicks on an entry.
 fn choose(harness: &mut Harness<'static, DrumApp>, track: usize, entry: &str) {
     click(harness, &format!("Track {track} instrument"));
@@ -405,6 +421,33 @@ fn a_new_instrument_that_does_not_fit_is_shown_from_its_top() {
 }
 
 #[test]
+fn undo_cannot_redirect_removal_to_another_instrument_on_the_same_track() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("instruments.json");
+    let (mut shelf, _) = Shelf::open(Some(file.clone()));
+    let mut model = four_tracks();
+    for name in ["Egg", "Pod"] {
+        let made = Arc::new(MadeInstrument {
+            name: Name::new(name)?,
+            ..shaker()?
+        });
+        if name == "Egg" {
+            row_mut(&mut model, 0)?.set_instrument(Arc::clone(&made));
+        }
+        shelf.keep(made)?;
+    }
+    let mut harness = shown(app_in(folder.path(), model));
+    choose(&mut harness, 1, "Pod");
+    click(&mut harness, "Track 1 edit the instrument");
+    assert_eq!(row(&harness, 0)?.instrument.name(), "Pod");
+    together(&mut harness, ["Undo", "Track 1 remove from my instruments"]);
+    assert_eq!(row(&harness, 0)?.instrument.name(), "Egg");
+    let (reopened, _) = Shelf::open(Some(file));
+    assert_eq!(reopened.own(), shelf.own());
+    Ok(())
+}
+
+#[test]
 fn saving_an_instrument_is_about_its_track_when_one_above_it_goes_in_the_same_frame() -> TestResult
 {
     let folder = tempfile::tempdir()?;
@@ -418,19 +461,10 @@ fn saving_an_instrument_is_about_its_track_when_one_above_it_goes_in_the_same_fr
     }
     let mut harness = shown(app_in(folder.path(), model));
     click(&mut harness, "Track 2 edit the instrument");
-    // As a screen reader can do it: both are there when the next frame begins.
-    for button in ["Track 2 save to my instruments", "Remove track 1"] {
-        let node = harness.get_by_label(button).accesskit_node();
-        let request = egui::accesskit::ActionRequest {
-            action: egui::accesskit::Action::Click,
-            target_tree: node.locate().1,
-            target_node: node.locate().0,
-            data: None,
-        };
-        let press = egui::Event::AccessKitActionRequest(request);
-        harness.input_mut().events.push(press);
-    }
-    harness.run();
+    together(
+        &mut harness,
+        ["Track 2 save to my instruments", "Remove track 1"],
+    );
     assert_eq!(harness.state().model.rows.len(), 3);
     let kept = harness.state().shelf.own();
     let kept: Vec<_> = kept.iter().map(|made| made.name.as_str()).collect();

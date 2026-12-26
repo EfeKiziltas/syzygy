@@ -30,7 +30,7 @@ pub(super) enum RowEdit {
         /// What it was when this frame began.
         before: Arc<MadeInstrument>,
         /// What it is now.
-        now: MadeInstrument,
+        now: Arc<MadeInstrument>,
     },
     /// One more sound for that instrument.
     AddSound,
