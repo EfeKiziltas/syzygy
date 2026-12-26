@@ -1295,3 +1295,60 @@ fn many_missing_sounds_leave_the_tracks_in_sight() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn narrow_steps_keep_their_ink_focus_and_playhead() -> TestResult {
+    use syzygy_engine::Step;
+    for subdivision in [
+        StepChoice::Sixteenth,
+        StepChoice::Tuplet {
+            strokes: 32,
+            beats: 1,
+        },
+    ] {
+        let mut model = sixteenths(&[(Instrument::Ride, "Xxg.")]);
+        model.bpm = Tempo::clamped(40);
+        model.set_own_bpm(0, Some(Tempo::clamped(240)));
+        syzygy_document::fixtures::row_mut(&mut model, 0)?.step = subdivision;
+        let (app, output, _) = with_sound_for(model);
+        let mut harness = window(app, crate::OPENING_SIZE.x, egui::Theme::Dark);
+        harness.run();
+        let label = "Track 1 step 1: accent";
+        harness.get_by_label(label).focus();
+        output.borrow_mut().transport = Transport::Playing;
+        harness.run_steps(3);
+        let (_, boxes) = painted(&harness);
+        let theme = egui::Theme::Dark;
+        for (index, (step, name)) in [
+            (Step::Accent, "accent"),
+            (Step::Stroke, "stroke"),
+            (Step::Ghost, "ghost"),
+            (Step::Rest, "rest"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let square = harness
+                .get_by_label(&format!("Track 1 step {}: {name}", index + 1))
+                .rect();
+            let look = theme::step_look(theme, Instrument::Ride, step);
+            assert!(
+                boxes.iter().any(|b| square.contains(b.rect.center())
+                    && b.fill == look.fill
+                    && b.rect.width() >= 2.0),
+                "{name} at {square:?}"
+            );
+        }
+        let first = harness.get_by_label(label).rect();
+        let focus = harness.ctx.style_of(theme).visuals.selection.stroke;
+        for stroke in [theme::playhead_ring(theme), focus] {
+            assert!(
+                boxes.iter().any(|b| first.contains(b.rect.center())
+                    && b.stroke == stroke
+                    && b.rect.width() > 0.0),
+                "{stroke:?}"
+            );
+        }
+    }
+    Ok(())
+}

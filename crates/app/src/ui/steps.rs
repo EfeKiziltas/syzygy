@@ -58,9 +58,13 @@ pub(super) fn step_grid(
                         response.scroll_to_me(None);
                     }
                     let is_playhead = playhead == Some(step_index);
-                    let tile = rect.shrink(STEP_GAP);
+                    // Even the fastest independent parts need two points of ink.
+                    let gap = STEP_GAP.min((rect.width() - 2.0) * 0.5);
+                    let tile = rect.shrink2(egui::vec2(gap, STEP_GAP));
                     paint_step(ui, tile, *step, (&row.instrument).into(), is_playhead);
-                    paint_focus(ui, &response, tile, f32::from(theme::TILE_RADIUS));
+                    // The focus ring sits one point inside each edge.
+                    let focus = if tile.width() < 4.0 { rect } else { tile };
+                    paint_focus(ui, &response, focus, f32::from(theme::TILE_RADIUS));
                 }
             });
         });
