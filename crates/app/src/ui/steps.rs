@@ -98,9 +98,9 @@ fn paint_step(
     let theme = theme::theme_of(ui);
     let look = theme::step_look(theme, paint, step);
     let painter = ui.painter();
-    // Rings would cover the ink or the next tile. Use the gaps above
-    // and below instead, so a focused note still shows its strength.
-    if rect.width() <= 4.0 {
+    // Without a symbol, a lit rest can look just like a ghost. Use the
+    // gaps for the markers and keep the height of the stroke visible.
+    if rect.width() < MIN_WIDTH_FOR_SYMBOL {
         // A short dash keeps a rest distinct from even the quietest stroke.
         let (ink, colour) = if step.is_sounding() {
             (rect, look.fill)
@@ -136,7 +136,7 @@ fn paint_step(
     }
     painter.rect_filled(rect, radius, fill);
     painter.rect_stroke(rect, radius, look.outline, StrokeKind::Inside);
-    if rect.width() >= MIN_WIDTH_FOR_SYMBOL && step.is_sounding() {
+    if step.is_sounding() {
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,

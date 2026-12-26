@@ -1695,11 +1695,23 @@ fn a_narrow_rest_is_shorter_than_a_ghost() -> TestResult {
 
 #[test]
 fn the_marks_on_a_narrow_rest_stay_at_the_edges_of_the_step() -> TestResult {
-    let mut model = sixteenths(&[(Instrument::Ride, ".g")]);
-    model.bpm = Tempo::clamped(40);
-    model.set_own_bpm(0, Some(Tempo::clamped(240)));
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let mut fast = sixteenths(&[(Instrument::Ride, ".g")]);
+        fast.bpm = Tempo::clamped(40);
+        fast.set_own_bpm(0, Some(Tempo::clamped(240)));
+        check_narrow_rest(fast, theme)?;
+        let mut thirty_seconds = sixteenths(&[(Instrument::Ride, ".g")]);
+        syzygy_document::fixtures::row_mut(&mut thirty_seconds, 0)?.step = StepChoice::Tuplet {
+            strokes: 8,
+            beats: 1,
+        };
+        check_narrow_rest(thirty_seconds, theme)?;
+    }
+    Ok(())
+}
+
+fn check_narrow_rest(model: syzygy_document::model::Model, theme: egui::Theme) -> TestResult {
     let (app, output, _) = with_sound_for(model);
-    let theme = egui::Theme::Light;
     let mut harness = window(app, crate::OPENING_SIZE.x, theme);
     harness.run();
     let label = "Track 1 step 1: rest";
