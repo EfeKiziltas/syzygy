@@ -1035,7 +1035,7 @@ fn a_waiting_command_asks_for_a_frame_without_busy_looping() {
     let app = quiet();
     let waiting = |wait| Activity {
         retrying: Some(wait),
-        ..activity(false, None)
+        ..activity(Transport::Stopped, None)
     };
     // Due at once: the next frame, which is no sooner than a frame.
     assert_eq!(
@@ -1050,7 +1050,7 @@ fn a_waiting_command_asks_for_a_frame_without_busy_looping() {
     // While playing too, when nothing is drawn for longer than that.
     let playing = |retrying| Activity {
         retrying,
-        ..activity(true, None)
+        ..activity(Transport::Playing, None)
     };
     assert_eq!(app.repaint_wait(playing(None)), Some(MAX_WAIT));
     assert_eq!(

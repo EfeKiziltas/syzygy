@@ -250,9 +250,10 @@ pub(super) fn fresh_sound(path: &Path, rate: u32) -> Result<SoundSet, Box<dyn Er
     Ok(arrangement.sound(0).ok_or("no sound")?.clone())
 }
 
-pub(super) fn activity(running: bool, position: Option<Position>) -> Activity {
+pub(super) fn activity(transport: Transport, position: Option<Position>) -> Activity {
     Activity {
-        running,
+        transport,
+        awaiting_play: false,
         settling: false,
         searching: false,
         retrying: None,

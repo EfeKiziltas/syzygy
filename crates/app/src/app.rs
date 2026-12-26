@@ -214,11 +214,9 @@ impl DrumApp {
             .refresh(&before.pattern, before.has_own_tempo());
         let transport = self.audio.transport().unwrap_or_default();
         let running = transport != Transport::Stopped;
-        // A slow device can outlast the burst of redraws after Play. Check
-        // before retry observes a newer transport than the one drawn here.
-        if !running && self.audio.awaiting_play() {
-            ctx.request_repaint_after(redraw::MAX_WAIT);
-        }
+        // Retry may see a newer transport and clear the pending Play before
+        // the window has drawn the first frame of playback.
+        let awaiting_play = self.audio.awaiting_play();
         let position = self.heard_position();
         let problem = self.audio.notice().map(Notice::error);
         self.notices.follow(Topic::Output, problem, now);
@@ -272,7 +270,7 @@ impl DrumApp {
         self.update_title(&ctx);
         self.keep_copy(&ctx);
         self.keep_settings(&ctx);
-        self.schedule_repaint(&ctx, now, running, position);
+        self.schedule_repaint(&ctx, now, transport, awaiting_play, position);
     }
 
     /// Draws the window. `before` is the pattern as this frame found it, and

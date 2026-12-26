@@ -75,7 +75,27 @@ fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
 #[test]
 fn nothing_is_drawn_while_standing_still() {
     let app = quiet();
-    assert_eq!(app.repaint_wait(activity(false, None)), None);
+    assert_eq!(app.repaint_wait(activity(Transport::Stopped, None)), None);
+}
+
+#[test]
+fn settling_and_retries_take_priority_over_waiting_for_the_first_buffer() {
+    let app = quiet();
+    let waiting = Activity {
+        awaiting_play: true,
+        ..activity(Transport::Stopped, None)
+    };
+    assert_eq!(app.repaint_wait(waiting), Some(MAX_WAIT));
+    let settling = Activity {
+        settling: true,
+        ..waiting
+    };
+    assert_eq!(app.repaint_wait(settling), Some(FRAME_INTERVAL));
+    let retry = Activity {
+        retrying: Some(RETRY_INTERVAL),
+        ..waiting
+    };
+    assert_eq!(app.repaint_wait(retry), Some(RETRY_INTERVAL));
 }
 
 #[test]
@@ -83,7 +103,7 @@ fn playing_waits_for_the_next_visible_change() {
     let app = quiet();
     // At 100 bpm each sixteenth lasts 150 ms.
     assert_eq!(
-        app.repaint_wait(activity(true, Some(steady(0.0)))),
+        app.repaint_wait(activity(Transport::Playing, Some(steady(0.0)))),
         Some(Duration::from_millis(150))
     );
 }
@@ -93,7 +113,7 @@ fn playing_waits_one_buffer_longer_for_the_position_to_be_published() {
     let app = quiet();
     let buffered = Activity {
         buffer: Duration::from_millis(5),
-        ..activity(true, Some(steady(0.0)))
+        ..activity(Transport::Playing, Some(steady(0.0)))
     };
     assert_eq!(app.repaint_wait(buffered), Some(Duration::from_millis(155)));
 }
@@ -104,7 +124,7 @@ fn playing_draws_once_more_when_the_new_order_is_due_even_if_the_next_change_is_
     let due = |look_again| Activity {
         look_again,
         buffer: Duration::from_millis(46),
-        ..activity(true, Some(steady(0.0)))
+        ..activity(Transport::Playing, Some(steady(0.0)))
     };
     let soon = Duration::from_millis(60);
     assert_eq!(app.repaint_wait(due(Some(soon))), Some(soon));
@@ -120,7 +140,7 @@ fn playing_draws_once_more_when_the_new_order_is_due_even_if_the_next_change_is_
     // Not playing, there is nothing to look at again.
     let stopped = Activity {
         look_again: Some(soon),
-        ..activity(false, None)
+        ..activity(Transport::Stopped, None)
     };
     assert_eq!(app.repaint_wait(stopped), None);
 }
@@ -130,12 +150,12 @@ fn playing_never_draws_faster_than_the_frame_interval() {
     let app = quiet();
     // A hair before a step: the wait would be microseconds, but is capped.
     assert_eq!(
-        app.repaint_wait(activity(true, Some(steady(0.249_999)))),
+        app.repaint_wait(activity(Transport::Playing, Some(steady(0.249_999)))),
         Some(FRAME_INTERVAL)
     );
     let settling = Activity {
         settling: true,
-        ..activity(false, None)
+        ..activity(Transport::Stopped, None)
     };
     assert_eq!(
         app.repaint_wait(settling),
@@ -147,9 +167,12 @@ fn playing_never_draws_faster_than_the_frame_interval() {
 #[test]
 fn playing_without_a_known_position_still_polls() {
     let app = quiet();
-    assert_eq!(app.repaint_wait(activity(true, None)), Some(MAX_WAIT));
     assert_eq!(
-        app.repaint_wait(activity(true, Some(steady(f64::NAN)))),
+        app.repaint_wait(activity(Transport::Playing, None)),
+        Some(MAX_WAIT)
+    );
+    assert_eq!(
+        app.repaint_wait(activity(Transport::Playing, Some(steady(f64::NAN)))),
         Some(MAX_WAIT)
     );
 }
@@ -186,7 +209,7 @@ fn play_for(
         let wait = app
             .repaint_wait(Activity {
                 buffer,
-                ..activity(true, Some(heard))
+                ..activity(Transport::Playing, Some(heard))
             })
             .ok_or("no wake-up")?;
         now += wait.as_secs_f64();
@@ -246,10 +269,10 @@ fn without_an_output_a_new_one_is_looked_for_once_a_second_but_standing_still_is
     let app = silent();
     let searching = Activity {
         searching: true,
-        ..activity(false, None)
+        ..activity(Transport::Stopped, None)
     };
     assert_eq!(app.repaint_wait(searching), Some(RECONNECT_INTERVAL));
-    assert_eq!(app.repaint_wait(activity(false, None)), None);
+    assert_eq!(app.repaint_wait(activity(Transport::Stopped, None)), None);
 }
 
 #[test]

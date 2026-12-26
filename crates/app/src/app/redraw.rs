@@ -6,6 +6,7 @@ use eframe::egui;
 
 use super::DrumApp;
 use crate::audio_link::RECONNECT_INTERVAL;
+use syzygy_audio::Transport;
 use syzygy_document::model::{Position, seconds_until_visible_change};
 
 /// The window is never drawn more often than this while playing: 60 frames a second.
@@ -19,8 +20,10 @@ pub(super) const MAX_WAIT: Duration = Duration::from_millis(250);
 /// How the window is being used right now, which says when it must be drawn again.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Activity {
-    /// The sound output is not stopped.
-    pub(super) running: bool,
+    /// What the output had published when this frame began.
+    pub(super) transport: Transport,
+    /// Play was accepted but the first audio buffer has yet to arrive.
+    pub(super) awaiting_play: bool,
     /// Play or Stop was pressed a moment ago and the audio thread has not answered yet.
     pub(super) settling: bool,
     /// There is no sound output and a new one is being looked for.
@@ -39,17 +42,19 @@ pub(super) struct Activity {
 impl DrumApp {
     /// Asks egui to draw the window again when it can look different, if ever:
     /// for playback and the sound output, and when a notice goes away by itself.
-    /// `running` and `position` are what this frame was drawn from.
+    /// The transport, pending Play and position are as seen at the start of the frame.
     pub(super) fn schedule_repaint(
         &mut self,
         ctx: &egui::Context,
         now: Instant,
-        running: bool,
+        transport: Transport,
+        awaiting_play: bool,
         position: Option<Position>,
     ) {
         self.playback.expire(now);
         let activity = Activity {
-            running,
+            transport,
+            awaiting_play,
             settling: self.playback.is_settling(),
             searching: self.audio.searching(),
             retrying: self.audio.retry_wait(now),
@@ -76,12 +81,12 @@ impl DrumApp {
     /// new order and which counts from when the audio accepted that order. So
     /// it is to the moment a Play or Stop that the audio thread did not take
     /// is sent again (`retrying`). While `settling` after Play or Stop it is
-    /// every frame interval.
-    /// While there is no sound output it is [`RECONNECT_INTERVAL`], to try a
-    /// new one. Standing still, nothing is scheduled: input and file actions
-    /// wake the window by themselves.
+    /// every frame interval. If an accepted Play is still waiting for its
+    /// first buffer after that, check again every [`MAX_WAIT`].
+    /// While there is no sound output, try again after [`RECONNECT_INTERVAL`].
+    /// Otherwise a stopped window waits for input or a file action.
     pub(super) fn repaint_wait(&self, activity: Activity) -> Option<Duration> {
-        if activity.running {
+        if activity.transport != Transport::Stopped {
             let wait = activity
                 .position
                 .and_then(|position| {
@@ -98,6 +103,8 @@ impl DrumApp {
             Some(FRAME_INTERVAL)
         } else if let Some(wait) = activity.retrying {
             Some(wait.max(FRAME_INTERVAL))
+        } else if activity.awaiting_play {
+            Some(MAX_WAIT)
         } else if activity.searching {
             Some(RECONNECT_INTERVAL)
         } else {
