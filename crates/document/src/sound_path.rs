@@ -13,6 +13,9 @@ use thiserror::Error;
 /// Why the path of a sound file cannot be written or read.
 #[derive(Debug, Error)]
 pub enum SoundPathError {
+    /// The current folder of a sound already used for playback is unknown.
+    #[error("could not find the folder of a sound file: {0}")]
+    Resolve(#[from] std::io::Error),
     /// It cannot be written as text without losing part of it.
     #[error("the path of a sound file is not text (UTF-8), so it cannot be saved: {}", .0.display())]
     NotText(PathBuf),
@@ -31,7 +34,8 @@ pub enum SoundPathError {
 ///
 /// Returns [`SoundPathError::NotText`] for a path that is not UTF-8,
 /// [`SoundPathError::NotAbsolute`] for a relative one when there is no folder,
-/// and [`SoundPathError::Leaves`] if a relative path leaves that folder.
+/// [`SoundPathError::Leaves`] if a relative path leaves that folder, and
+/// [`SoundPathError::Resolve`] if the working folder is unavailable.
 pub fn to_text(path: &Path, dir: Option<&Path>) -> Result<String, SoundPathError> {
     let not_text = || SoundPathError::NotText(path.to_owned());
     let Some(dir) = dir else {
@@ -40,9 +44,16 @@ pub fn to_text(path: &Path, dir: Option<&Path>) -> Result<String, SoundPathError
             .map(str::to_owned)
             .ok_or_else(not_text);
     };
-    if path.is_relative() {
+    // Playback resolves an in-memory path from the working folder. Only a
+    // relative path *in the saved file* starts at the pattern's folder.
+    let resolved;
+    let path = if path.is_relative() {
         check_relative(path)?;
-    }
+        resolved = std::path::absolute(path)?;
+        resolved.as_path()
+    } else {
+        path
+    };
     let inside = dir
         .is_absolute()
         .then(|| path.strip_prefix(dir).ok())

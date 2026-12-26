@@ -2181,6 +2181,36 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_wav_in_memory_cannot_be_redirected_by_saving_elsewhere()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("practice.json");
+        let session = directory.path().join(session::FILE_NAME);
+        let relative = Path::new("samples").join("chick.wav");
+        let mut model = model_with_sound(relative.clone());
+        model.make_instrument(1, &|_| false);
+        assert!(model.add_sound_file(1, &relative));
+        save(&path, &model)?;
+        session::write(&session, &model, None)?;
+
+        let before = std::path::absolute(relative)?;
+        for read in [
+            load(&path)?,
+            session::read(&session)?.ok_or("no session")?.model,
+        ] {
+            assert_eq!(
+                read.rows.first().and_then(|row| row.sound.file.as_deref()),
+                Some(before.as_path())
+            );
+            let made = read.made_of(1).ok_or("no instrument")?;
+            let file = made.sounds.iter().find_map(|s| s.file.as_deref());
+            assert_eq!(file, Some(before.as_path()));
+        }
+        assert!(!holds_something_else(&path, &model)?);
+        Ok(())
+    }
+
+    #[test]
     fn relative_pattern_paths_keep_sound_paths_stable_and_detect_external_edits()
     -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir_in(".")?;
