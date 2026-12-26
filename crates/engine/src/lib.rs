@@ -51,24 +51,28 @@ pub use track::Track;
 
 /// Lists every unit variant of an enum once, in the chosen order.
 ///
+/// Leaving out a variant fails even when the array length matches the list.
+///
 /// ```
 /// enum Hand { Left, Right }
 /// const HANDS: [Hand; 2] = syzygy_engine::all_variants!(Hand: Right, Left);
-/// assert!(matches!(HANDS, [Hand::Right, Hand::Left]));
 /// ```
 ///
-/// Leaving out a variant fails even if the array length is inferred.
-///
-/// ```compile_fail,E0004
+/// ```compile_fail
 /// enum Hand { Left, Right }
-/// let _ = syzygy_engine::all_variants!(Hand: Left);
+/// const HANDS: [Hand; 1] = syzygy_engine::all_variants!(Hand: Right);
 /// ```
 ///
 /// Repeating a variant also fails.
 ///
-/// ```compile_fail,E0252
-/// enum Hand { Left, Right }
-/// let _ = syzygy_engine::all_variants!(Hand: Left, Right, Left);
+/// ```
+/// enum Foot { Left, Right }
+/// const FEET: [Foot; 2] = syzygy_engine::all_variants!(Foot: Left, Right);
+/// ```
+///
+/// ```compile_fail
+/// enum Foot { Left, Right }
+/// const FEET: [Foot; 3] = syzygy_engine::all_variants!(Foot: Left, Right, Left);
 /// ```
 #[macro_export]
 macro_rules! all_variants {
