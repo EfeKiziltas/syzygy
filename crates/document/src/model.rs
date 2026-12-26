@@ -462,7 +462,7 @@ impl Model {
     /// Chooses the sound a track plays. A place past the last sound becomes the last.
     pub fn set_sound(&mut self, row: usize, sound: SoundChoice) {
         if let Some(row) = self.rows.get_mut(row) {
-            row.sound = sound.within(&row.instrument);
+            row.set_sound(sound);
         }
     }
 

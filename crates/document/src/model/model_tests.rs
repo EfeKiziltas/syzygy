@@ -148,6 +148,41 @@ fn a_custom_sound_is_labelled_with_its_file_name() -> Result<(), Box<dyn Error>>
 }
 
 #[test]
+fn choosing_a_pedal_releases_a_pinned_hand_and_the_reverse() -> Result<(), Box<dyn Error>> {
+    use syzygy_engine::Limb::{LeftFoot, LeftHand, RightFoot, RightHand};
+    let mut model = four_tracks();
+    let before = model.clone();
+    row_mut(&mut model, 1)?.limb = Some(LeftHand);
+    assert_ne!(before, model);
+    assert_eq!(before.pattern(), model.pattern());
+    assert_eq!(Snapshot::of(&before).tracks, Snapshot::of(&model).tracks);
+    model.set_sound(1, SoundChoice::builtin(2));
+    assert_eq!(row(&model, 1)?.limb, Some(LeftHand));
+    let pedal = Kit::shipped()
+        .preset(syzygy_engine::Articulation::HatPedal)
+        .ok_or("no pedal")?;
+    model.set_sound(1, SoundChoice::builtin(pedal.variant()));
+    assert_eq!(row(&model, 1)?.limb, None);
+    assert!(!row(&model, 1)?.can_use(RightHand));
+    row_mut(&mut model, 1)?.limb = Some(RightFoot);
+    model.make_instrument(1, &|_| false);
+    assert_eq!(row(&model, 1)?.limb, Some(RightFoot));
+    let made = model.made_of(1).ok_or("no copy")?;
+    let mut updated = (*made).clone();
+    updated.sounds.get_mut(0).articulation = Some(syzygy_engine::Articulation::HatBowOpen);
+    model.edit_instrument(1, &made, &updated);
+    assert_eq!(row(&model, 1)?.limb, None);
+    assert!(!row(&model, 1)?.can_use(LeftFoot));
+    row_mut(&mut model, 1)?.set_instrument(Arc::new(shaker()?));
+    assert!(
+        syzygy_engine::Limb::ALL
+            .into_iter()
+            .all(|limb| model.rows.get(1).is_some_and(|r| r.can_use(limb)))
+    );
+    Ok(())
+}
+
+#[test]
 fn changing_the_instrument_keeps_the_sound() -> Result<(), Box<dyn Error>> {
     let mut model = sixteenths(&[(Instrument::Kick, "X"), (Instrument::Snare, "x")]);
     model.set_sound(0, SoundChoice::builtin(1));

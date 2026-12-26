@@ -45,7 +45,7 @@
 //! without them load with a flat equalizer and full volume.
 //!
 //! The `"version"` is 1 for the original kit, 2 for newer instruments and
-//! 3 for per-sound strokes, notes, Body or a WAV replacing a later sound.
+//! 3 for a fixed limb, per-sound strokes, notes, Body or a WAV replacing a later sound.
 //!
 //! A track may also have `"muted": true` and `"solo": true`. They are only
 //! written when true, and a file without them loads with both off.
@@ -57,7 +57,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use syzygy_audio::MAX_TRACKS;
-use syzygy_engine::{Cell, Instrument, Step, Tempo};
+use syzygy_engine::{Cell, Instrument, Limb, Step, Tempo};
 use thiserror::Error;
 
 use crate::files::{ReadError, read_limited, real_path, write_atomically};
@@ -70,7 +70,7 @@ use crate::model::{
 use crate::sound_path::{self, SoundPathError};
 use crate::volume::Volume;
 
-/// Version 3 adds strokes, MIDI notes and Body per sound, and WAV replacements by slot.
+/// Version 3 adds fixed limbs, strokes, per-sound notes, Body and WAV replacements by slot.
 const FORMAT_VERSION: u32 = 3;
 /// Version 2 covers made instruments and any newer instrument or sound of
 /// the kit. Its readers can say which instrument or sound they don't know.
@@ -212,6 +212,9 @@ struct TrackDto {
     /// Left out in files from before sounds existed.
     #[serde(default)]
     sound: SoundDto,
+    /// A fixed limb, omitted for automatic sticking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limb: Option<String>,
     /// Left out in files from before track volumes existed.
     #[serde(default = "full_volume")]
     volume: i64,
@@ -390,6 +393,7 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
         step,
         own_bpm,
         sound,
+        limb,
         volume,
         eq,
         muted,
@@ -406,6 +410,16 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
     let mut row = TrackRow::from_cell(current, cell, step);
     row.own_bpm = own_bpm;
     row.sound = sound_choice(sound, instrument, dir)?;
+    if let Some(code) = limb {
+        let limb = Limb::ALL
+            .into_iter()
+            .find(|limb| limb.code() == code)
+            .ok_or_else(|| format!("unknown limb \"{code}\""))?;
+        if !row.can_use(limb) {
+            return Err(format!("{} cannot play the selected stroke", limb.name()));
+        }
+        row.limb = Some(limb);
+    }
     row.strip = strip_choice("track", *volume, *eq)?;
     row.muted = *muted;
     row.solo = *solo;
@@ -447,6 +461,7 @@ fn version_for(model: &Model) -> u32 {
             notation_error: _,
             own_bpm: _,
             sound,
+            limb: _,
             strip:
                 StripChoice {
                     volume: _,
@@ -484,7 +499,8 @@ fn version_for(model: &Model) -> u32 {
     };
     // Built-in sounds are saved by index. Only made instruments carry knobs.
     if rows.iter().any(|row| {
-        (row.sound.file.is_some() && row.sound.variant != 0)
+        row.limb.is_some()
+            || (row.sound.file.is_some() && row.sound.variant != 0)
             || row
                 .instrument
                 .made()
@@ -543,6 +559,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
                 notation_error: _,
                 own_bpm,
                 sound,
+                limb,
                 strip: StripChoice { volume, eq },
                 muted,
                 solo,
@@ -556,6 +573,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
                 step: (*step).into(),
                 own_bpm: own_bpm.map(Tempo::bpm),
                 sound: SoundDto::new(sound, dir)?,
+                limb: limb.map(|limb| limb.code().to_owned()),
                 volume: i64::from(volume.percent()),
                 eq: (*eq).into(),
                 muted: *muted,
@@ -1146,6 +1164,64 @@ mod tests {
         row.set_instrument(Instrument::Ride);
         row.sound = SoundChoice::builtin(3);
         assert_eq!(version(&model)?, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_fixed_limb_follows_the_track_in_files_and_sessions() -> Result<(), Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let session = dir.path().join("last.json");
+        let mut model = four_tracks();
+        let original = to_json(&model, dir.path())?;
+        assert!(!original.contains("\"limb\""));
+        for limb in Limb::ALL {
+            let mut model = model.clone();
+            let index = if limb.is_hand() { 1 } else { 3 };
+            model.rows.get_mut(index).ok_or("missing row")?.limb = Some(limb);
+            model.move_row(index, 0);
+            let text = to_json(&model, dir.path())?;
+            assert!(text.contains("\"version\": 3"));
+            let json: serde_json::Value = serde_json::from_str(&text)?;
+            assert_eq!(
+                json.pointer("/tracks/0/limb")
+                    .and_then(serde_json::Value::as_str),
+                Some(limb.code())
+            );
+            assert_eq!(from_json(&text, dir.path())?, model);
+            model.set_notation(0, "X?");
+            session::write(&session, &model, None)?;
+            assert_eq!(session::read(&session)?.ok_or("no session")?.model, model);
+        }
+        model.rows.first_mut().ok_or("missing ride")?.limb = Some(Limb::LeftHand);
+        let bad = to_json(&model, dir.path())?.replace("\"LH\"", "\"RH2\"");
+        let problem = invalid_message(&bad)?;
+        assert!(
+            problem.contains("track 1") && problem.contains("unknown limb"),
+            "{problem}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_impossible_limb_leaves_both_files_intact() -> Result<(), Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let session = dir.path().join("session.json");
+        let file = dir.path().join("pattern.json");
+        let mut model = four_tracks();
+        save(&file, &model)?;
+        session::write(&session, &model, None)?;
+        let old_file = std::fs::read(&file)?;
+        let old_session = std::fs::read(&session)?;
+        model.rows.first_mut().ok_or("missing ride")?.limb = Some(Limb::LeftFoot);
+        for result in [save(&file, &model), session::write(&session, &model, None)] {
+            let error = result.err().ok_or("accepted a foot on a ride")?.to_string();
+            assert!(
+                error.contains("track 1") && error.contains("Left foot"),
+                "{error}"
+            );
+        }
+        assert_eq!(std::fs::read(&file)?, old_file);
+        assert_eq!(std::fs::read(&session)?, old_session);
         Ok(())
     }
 

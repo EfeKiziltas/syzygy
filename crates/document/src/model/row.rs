@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use syzygy_audio::Design;
-use syzygy_engine::{Cell, Step, StepDuration, Tempo, Track};
+use syzygy_engine::{Cell, Limb, Step, StepDuration, Tempo, Track};
 
 use super::{StripChoice, TUPLET_RANGE};
 use crate::files::display_name;
@@ -145,7 +145,7 @@ impl SoundChoice {
     }
 }
 
-/// One limb in the editor: what the engine needs, plus the text being typed.
+/// One track in the editor: what the engine needs, plus the text being typed.
 #[derive(Debug, Clone)]
 pub struct TrackRow {
     /// Who this row is, whatever its place in the list. Not part of equality.
@@ -164,6 +164,9 @@ pub struct TrackRow {
     pub own_bpm: Option<Tempo>,
     /// The sound this track plays.
     pub sound: SoundChoice,
+    /// A fixed hand or foot. With no assignment the drummer can use either
+    /// hand for a stick stroke and the usual foot for each pedal.
+    pub limb: Option<Limb>,
     /// This track's volume and equalizer.
     pub strip: StripChoice,
     /// The track is silent. Its volume is kept.
@@ -185,6 +188,7 @@ impl PartialEq for TrackRow {
             notation_error,
             own_bpm,
             sound,
+            limb,
             strip,
             muted,
             solo,
@@ -196,6 +200,7 @@ impl PartialEq for TrackRow {
             && *notation_error == other.notation_error
             && *own_bpm == other.own_bpm
             && *sound == other.sound
+            && *limb == other.limb
             && *strip == other.strip
             && *muted == other.muted
             && *solo == other.solo
@@ -226,6 +231,7 @@ impl TrackRow {
             notation_error: None,
             own_bpm: None,
             sound: SoundChoice::default(),
+            limb: None,
             strip: StripChoice::default(),
             muted: false,
             solo: false,
@@ -236,7 +242,23 @@ impl TrackRow {
     /// one has it (see [`SoundChoice`]).
     pub fn set_instrument(&mut self, instrument: impl Into<TrackInstrument>) {
         self.instrument = instrument.into();
-        self.sound = std::mem::take(&mut self.sound).within(&self.instrument);
+        let sound = std::mem::take(&mut self.sound);
+        self.set_sound(sound);
+    }
+
+    /// Keep a chosen hand when moving between stick strokes, but reset it
+    /// when the player switches to a pedal (and vice versa).
+    pub(super) fn set_sound(&mut self, choice: SoundChoice) {
+        self.sound = choice.within(&self.instrument);
+        self.limb = self.limb.filter(|&limb| self.can_use(limb));
+    }
+
+    /// A sound with no known technique can be played from any pad or pedal.
+    #[must_use]
+    pub fn can_use(&self, limb: Limb) -> bool {
+        self.selected_sound()
+            .articulation
+            .is_none_or(|stroke| stroke.info().limb.is_hand() == limb.is_hand())
     }
 
     /// What this row sounds like.
