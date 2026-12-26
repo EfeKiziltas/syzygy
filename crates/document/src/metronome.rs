@@ -105,20 +105,15 @@ mod tests {
     use std::f64::consts::TAU;
     use syzygy_audio::Mixer;
 
-    /// The first two bars with this metronome, and with or without the starter groove.
-    fn two_bars(
-        metronome: Option<Metronome>,
-        model: &Model,
-        rate: u32,
-        frames_per_beat: usize,
-    ) -> Vec<f32> {
+    /// Play the groove or the metronome in isolation.
+    fn render(metronome: Option<Metronome>, model: &Model, rate: u32, frames: usize) -> Vec<f32> {
         let mut mixer = Mixer::new(rate, model.bpm);
         let library = &mut SoundLibrary::new();
         let arrangement = arrange(&Snapshot::of(model), library, rate).0;
         let _ = mixer.sequencer_mut().set_arrangement(arrangement);
         let _ = mixer.sequencer_mut().set_metronome(metronome);
         mixer.sequencer_mut().play();
-        let mut out = vec![0.0; 8 * frames_per_beat];
+        let mut out = vec![0.0; frames];
         mixer.render(&mut out);
         out
     }
@@ -149,7 +144,9 @@ mod tests {
             let frames_per_beat = usize::try_from(rate * 60 / u32::from(starter.bpm.bpm()))?;
             // Listen to the first 40 ms of each beat.
             let start = usize::try_from(rate / 25)?;
-            let groove = two_bars(None, &starter, rate, frames_per_beat);
+            // 7, 4, 8 and 3 sixteenths meet again after 42 beats.
+            // Include the second cycle, with tails across the first downbeat.
+            let groove = render(None, &starter, rate, 84 * frames_per_beat);
             for sound in ClickSound::ALL {
                 let choice = MetronomeChoice {
                     on: true,
@@ -157,27 +154,27 @@ mod tests {
                     count_in: CountIn::Off,
                     ..MetronomeChoice::default()
                 };
-                let clicks = two_bars(choice.to_play(rate), &empty, rate, frames_per_beat);
-                for (beat, (click, drums)) in clicks
-                    .chunks(frames_per_beat)
-                    .zip(groove.chunks(frames_per_beat))
-                    .enumerate()
+                // Either click can land on the loudest beat when the bar length changes.
+                let clicks = render(choice.to_play(rate), &empty, rate, 2 * frames_per_beat);
+                for (kind, click) in ["downbeat", "beat"]
+                    .into_iter()
+                    .zip(clicks.chunks(frames_per_beat))
                 {
                     let click = click.get(..start).ok_or("no beat")?;
-                    let drums = drums.get(..start).ok_or("no beat")?;
-                    // The ear goes by where the click has the most.
-                    let bands =
-                        (0_u8..12).map(|third| 400.0 * 2.0_f64.powf(f64::from(third) / 3.0));
-                    let louder = bands
+                    let (power, hz) = (0_u8..12)
+                        .map(|third| 400.0 * 2.0_f64.powf(f64::from(third) / 3.0))
                         .map(|hz| (in_band(click, hz, rate), hz))
                         .max_by(|a, b| a.0.total_cmp(&b.0))
-                        .map(|(power, hz)| power / in_band(drums, hz, rate))
                         .ok_or("no band")?;
-                    // Four times the power is 6 dB.
-                    assert!(
-                        louder > 4.0,
-                        "{sound:?} at {rate} Hz, beat {beat}: {louder:.1}"
-                    );
+                    for (beat, drums) in groove.chunks(frames_per_beat).enumerate() {
+                        let drums = drums.get(..start).ok_or("no beat")?;
+                        let louder = power / in_band(drums, hz, rate);
+                        // Four times the power is 6 dB.
+                        assert!(
+                            louder > 4.0,
+                            "{sound:?} {kind} at {rate} Hz, beat {beat}: {louder:.1}"
+                        );
+                    }
                 }
             }
         }
