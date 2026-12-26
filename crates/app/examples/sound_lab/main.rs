@@ -11,13 +11,15 @@
 //! ```
 
 mod audition;
+mod playback;
 
 use audition::Audition;
+use playback::Playback;
 
 use std::error::Error;
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ComboBox, Id};
 use syzygy::maker::{
@@ -25,12 +27,13 @@ use syzygy::maker::{
 };
 use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::theme;
+use syzygy::transport::{Command, RETRY_INTERVAL};
 use syzygy::widgets::{drop_down, space_was_pressed};
-use syzygy_audio::{Design, Transport};
+use syzygy_audio::Design;
 use syzygy_document::instrument::kit::{KIT_FILE, Kit, Preset};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
 use syzygy_document::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint};
-use syzygy_engine::{Articulation, Instrument, PercussionKey, Step};
+use syzygy_engine::{Articulation, Instrument, PercussionKey};
 use syzygy_player::Player;
 
 /// What the instrument plays when it is alone: every strength is in it.
@@ -139,12 +142,9 @@ struct Lab {
     rival: Instrument,
     /// A sound of the rival to hear in its place.
     instead: Option<usize>,
-    /// The track that the instrument is heard on.
-    place: usize,
-    /// The instrument is to be heard once, when the mouse is let go of.
-    hear_next: bool,
-    /// What went wrong with the sound output last, if anything.
-    problem: Option<String>,
+    playback: Playback,
+    /// Listen may be what finishes a keyboard edit in the same frame.
+    listen: bool,
     /// How the last change of the list went.
     said: Option<Result<String, String>>,
 }
@@ -164,9 +164,11 @@ impl Lab {
             Kit::shipped().clone()
         });
         let made = fresh(&kit, Preset::first(rival), &shelf);
-        let audition = Audition::new()?;
-        let mut lab = Self {
-            player: Player::new(audition.bpm())?,
+        let mut audition = Audition::new()?;
+        let player = Player::new(audition.bpm())?;
+        let mix = audition.prepare(&kit, rival, made.sounds.get(0), false, player.sample_rate());
+        Ok(Self {
+            player,
             audition,
             kit,
             shelf,
@@ -178,13 +180,10 @@ impl Lab {
             in_groove: false,
             rival,
             instead: None,
-            place: 0,
-            hear_next: false,
-            problem: None,
+            playback: Playback::new(mix),
+            listen: false,
             said: None,
-        };
-        lab.refresh();
-        Ok(lab)
+        })
     }
 
     fn heard(&self) -> &MadeSound {
@@ -194,36 +193,16 @@ impl Lab {
         }
     }
 
-    /// Has the instrument heard once.
-    fn listen(&mut self) {
-        let done = self.player.strike(self.place, Step::Accent);
-        self.problem = done.err().map(|error| error.to_string());
-    }
-
-    fn refresh(&mut self) {
-        self.problem = self.arrange().err().map(|error| error.to_string());
-    }
-
-    fn arrange(&mut self) -> Result<(), Box<dyn Error>> {
+    fn refresh(&mut self, changed: bool) {
         let selected = self.heard().clone();
-        let (mix, place) = self.audition.prepare(
+        let mix = self.audition.prepare(
             &self.kit,
             self.rival,
             &selected,
             self.in_groove,
             self.player.sample_rate(),
-        )?;
-        self.player.set_arrangement(mix)?;
-        self.place = place;
-        Ok(())
-    }
-
-    fn toggle(&mut self) {
-        let done = match self.player.transport() {
-            Transport::Stopped => self.player.play(),
-            Transport::CountingIn | Transport::Playing => self.player.stop(),
-        };
-        self.problem = done.err().map(|error| error.to_string());
+        );
+        self.playback.replace(mix, changed);
     }
 
     /// Whether `work` is in the source code as it is now.
@@ -269,16 +248,18 @@ impl Lab {
 
     /// Draws Play, what is heard and the lists of instruments. Returns whether
     /// the first two changed, and the instrument that was picked.
-    fn listening(&mut self, ui: &mut egui::Ui) -> (bool, Option<Work>) {
+    fn listening(&mut self, ui: &mut egui::Ui, space: bool) -> (bool, Option<Work>) {
         let before = (self.in_groove, self.rival, self.instead);
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
-            let label = match self.player.transport() {
-                Transport::Stopped => "Play",
-                Transport::CountingIn | Transport::Playing => "Stop",
+            let command = self.playback.button(self.player.transport());
+            let label = match command {
+                Command::Play => "Play",
+                Command::Stop => "Stop",
             };
-            if ui.button(label).on_hover_text("Space").clicked() {
-                self.toggle();
+            if ui.button(label).on_hover_text("Space").clicked() || space {
+                self.playback
+                    .press(&mut self.player, command, Instant::now());
             }
             ui.selectable_value(&mut self.in_groove, false, "Alone");
             ui.selectable_value(&mut self.in_groove, true, "In the groove");
@@ -390,9 +371,7 @@ impl Lab {
     fn finished(&mut self, ui: &mut egui::Ui, panel: Id) -> bool {
         let mut reread_kit = false;
         ui.horizontal_wrapped(|ui| {
-            if listen_button(ui, "Lab", true) {
-                self.hear_next = true;
-            }
+            self.listen = listen_button(ui, "Lab", true);
             let done = match self.work.of_kit {
                 Some(instrument) => self.kit_footer(ui, instrument),
                 None => self.list_footer(ui),
@@ -423,8 +402,19 @@ impl Lab {
             }
             None => {}
         }
-        for problem in self.unreadable.iter().chain(&self.problem) {
+        for problem in self
+            .unreadable
+            .iter()
+            .map(String::as_str)
+            .chain(self.playback.problem())
+        {
             ui.colored_label(ui.visuals().error_fg_color, problem);
+        }
+        if self.player.has_failed() {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "Audio output lost. Reopen Sound Lab to reconnect.",
+            );
         }
         reread_kit
     }
@@ -433,16 +423,14 @@ impl Lab {
 impl eframe::App for Lab {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let typing = ui.ctx().egui_wants_keyboard_input();
-        if !typing && ui.input(space_was_pressed) {
-            self.toggle();
-        }
+        let space = !typing && ui.input(space_was_pressed);
         let mut changed = false;
         let mut picked = None;
         let before = tone(self.heard());
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill()))
             .show(ui, |ui| {
-                (changed, picked) = self.listening(ui);
+                (changed, picked) = self.listening(ui, space);
                 ui.separator();
                 let edit = egui::ScrollArea::vertical().show(ui, |ui| self.editor(ui));
                 if picked.is_some() {
@@ -457,19 +445,25 @@ impl eframe::App for Lab {
         }
         let new = is_other || tone(self.heard()) != before;
         if changed || new {
-            self.refresh();
-            // As in the app: another instrument, or a change of how it sounds, is
-            // heard once while stopped.
-            let stopped = self.player.transport() == Transport::Stopped;
-            self.hear_next = (self.hear_next || (new && stopped)) && self.problem.is_none();
+            self.refresh(new);
         }
-        // The press that ends the typing of a number may be on Listen: one stroke.
-        if self.hear_next && !ui.input(|input| input.pointer.any_down()) {
-            self.hear_next = false;
-            self.listen();
+        if self.listen {
+            self.playback.listen();
         }
+        let status = (!self.player.has_failed()).then(|| self.player.transport());
+        self.playback.deliver(
+            &mut self.player,
+            status,
+            Instant::now(),
+            ui.input(|input| input.pointer.any_down()),
+        );
         // The player answers Play and Stop a moment later.
-        ui.ctx().request_repaint_after(Duration::from_millis(100));
+        let delay = if self.playback.busy() {
+            RETRY_INTERVAL
+        } else {
+            Duration::from_millis(100)
+        };
+        ui.ctx().request_repaint_after(delay);
     }
 }
 
