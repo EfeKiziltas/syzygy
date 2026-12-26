@@ -35,18 +35,15 @@ pub(super) fn step_grid(
                 for (step_index, step) in row.cell.steps().iter().enumerate() {
                     let (rect, response) =
                         ui.allocate_exact_size(egui::vec2(width, STEP_HEIGHT), Sense::click());
-                    response.widget_info(|| {
-                        WidgetInfo::labeled(
-                            Role::Button,
-                            true,
-                            format!(
-                                "Track {} step {}: {}",
-                                index + 1,
-                                step_index + 1,
-                                step_name(*step)
-                            ),
+                    let label = || {
+                        format!(
+                            "Track {} step {}: {}",
+                            index + 1,
+                            step_index + 1,
+                            step_name(*step)
                         )
-                    });
+                    };
+                    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label()));
                     if response.clicked() {
                         edit = Some(RowEdit::CycleStep(step_index));
                     }
@@ -74,6 +71,14 @@ pub(super) fn step_grid(
                         (&row.instrument).into(),
                         is_playhead,
                     );
+                    if response.hovered() {
+                        response.on_hover_ui(|ui| {
+                            ui.label(format!(
+                                "{}\nClick to cycle the stroke. Right-click for a rest.",
+                                label()
+                            ));
+                        });
+                    }
                 }
             });
         });

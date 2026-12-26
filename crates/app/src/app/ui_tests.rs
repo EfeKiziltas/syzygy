@@ -966,6 +966,14 @@ fn choosing_a_limb_on_a_pedal_reaches_only_feet() -> TestResult {
 }
 
 #[test]
+fn hovering_a_step_shows_the_track_and_step_used_in_limb_warnings() {
+    let mut harness = tall(quiet_for(syzygy_document::model::Model::default()));
+    harness.get_by_label("Track 3 step 5: accent").hover();
+    harness.run_steps(8);
+    harness.get_by_label_contains("Track 3 step 5: accent\nClick to cycle");
+}
+
+#[test]
 fn the_limb_warning_reaches_the_reason_and_the_exact_steps_at_both_window_sizes() {
     for size in [crate::MIN_SIZE, crate::OPENING_SIZE] {
         let mut model = syzygy_document::model::Model::default();
@@ -981,7 +989,7 @@ fn the_limb_warning_reaches_the_reason_and_the_exact_steps_at_both_window_sizes(
             harness.run();
             for label in [
                 "Beat 2 · Tracks 1, 2, 3 need more than two hands",
-                "1 Ride step 5 · 2 Hi-hat step 1 · 3 Snare step 5",
+                "Track 1 step 5 (Ride · Bow)   /   Track 2 step 1 (Hi-hat · Bow · Open)   /   Track 3 step 5 (Snare · Centre)",
                 "Next conflict",
             ] {
                 assert!(
@@ -1043,7 +1051,7 @@ fn limb_conflicts_can_be_read_one_by_one_without_seeing_the_chart() {
     harness.get_by_label("Next conflict").click();
     harness.run();
     harness.get_by_label("Beat 8 · Tracks 1, 2, 3 need more than two hands");
-    harness.get_by_label("1 Ride step 1 · 2 Hi-hat step 1 · 3 Snare step 5");
+    harness.get_by_label("Track 1 step 1 (Ride · Bow)   /   Track 2 step 1 (Hi-hat · Bow · Open)   /   Track 3 step 5 (Snare · Centre)");
     harness.get_by_label("Previous conflict").click();
     harness.run();
     harness.get_by_label("Beat 2 · Tracks 1, 2, 3 need more than two hands");

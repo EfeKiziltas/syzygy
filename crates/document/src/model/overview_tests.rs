@@ -50,6 +50,31 @@ fn an_open_stick_hat_needs_a_third_hand_only_at_the_nine_triples() -> Result<(),
 }
 
 #[test]
+fn conflicts_name_the_two_playing_areas_even_when_both_tracks_are_toms()
+-> Result<(), Box<dyn Error>> {
+    use crate::instrument::kit::Kit;
+    use crate::model::SoundChoice;
+    use syzygy_engine::{Articulation, Limb};
+    let mut model = sixteenths(&[(Instrument::Tom, "x"), (Instrument::Tom, "g")]);
+    for (row, area) in model
+        .rows
+        .iter_mut()
+        .zip([Articulation::TomHighCentre, Articulation::TomLowEdge])
+    {
+        let preset = Kit::shipped().preset(area).ok_or("no tom")?;
+        row.sound = SoundChoice::builtin(preset.variant());
+        row.limb = Some(Limb::RightHand);
+    }
+    let mut cache = OverviewCache::of(&model);
+    let (_, where_to_edit) = cache.conflict_at(0).ok_or("no conflict")?;
+    assert_eq!(
+        where_to_edit,
+        "Track 1 step 1 (Tom · High · Centre)   /   Track 2 step 1 (Tom · Low · Edge)"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_fixed_hand_changes_the_score_without_changing_the_played_pattern() -> Result<(), Box<dyn Error>>
 {
     use syzygy_engine::Limb::{LeftHand, RightHand};
@@ -78,7 +103,7 @@ fn a_fixed_hand_changes_the_score_without_changing_the_played_pattern() -> Resul
         cache.conflict_at(0),
         Some((
             "Beat 1¼ · Tracks 1, 2 need the same right hand",
-            "1 Ride step 2 · 2 Hi-hat step 2",
+            "Track 1 step 2 (Ride · Bow)   /   Track 2 step 2 (Hi-hat · Bow · Closed)",
         ))
     );
     assert_eq!(cache.conflict_at(1), None);

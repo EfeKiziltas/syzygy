@@ -264,10 +264,14 @@ impl OverviewCache {
                         .steps
                         .partition_point(|step| step.start < conflict.time);
                     let place = at % track.cell.len() + 1;
-                    Some(format!("{} {} step {place}", i + 1, lane.part.name()))
+                    Some(format!(
+                        "Track {} step {place} ({})",
+                        i + 1,
+                        lane.part.label()
+                    ))
                 })
                 .collect();
-            self.conflict = Some((index, conflict_text(conflict), steps.join(" · ")));
+            self.conflict = Some((index, conflict_text(conflict), steps.join("   /   ")));
         }
         let (_, reason, steps) = self.conflict.as_ref()?;
         Some((reason, steps))
