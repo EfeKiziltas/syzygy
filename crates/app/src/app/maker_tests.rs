@@ -977,7 +977,7 @@ fn a_new_instrument_and_a_replacement_can_use_any_kit_sound() -> TestResult {
     let changed = harness.state().model.clone();
     let bell = changed.made_of(4).ok_or("instrument lost")?;
     assert_eq!(bell.name, ride.name);
-    assert_eq!(bell.sounds.names(), ride.sounds.names());
+    assert_eq!(bell.sounds.names(), ["Ping"]);
     assert_eq!(
         bell.sounds.get(0).design,
         Kit::shipped().sounds(Instrument::Ride).get(5).design

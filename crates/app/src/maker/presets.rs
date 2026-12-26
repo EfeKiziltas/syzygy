@@ -99,10 +99,14 @@ pub(super) fn load_preset(
     set_note: bool,
 ) -> Option<Preset> {
     let list = ComboBox::from_id_salt(id.with("preset"))
-        .selected_text("Load preset…")
+        .selected_text(if set_note {
+            "Load preset…"
+        } else {
+            "Load knobs…"
+        })
         .width(132.0);
     let note = if set_note {
-        "Load the stroke, knobs and MIDI note. Keep the sound name."
+        "Load the stroke, knobs and MIDI note. Keep personal names."
     } else {
         "Replace only the knobs of this sound."
     };

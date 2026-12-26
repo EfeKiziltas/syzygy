@@ -407,7 +407,7 @@ impl eframe::App for Lab {
                 let id = Id::NULL.with("sound lab");
                 let (made, chosen) = (&self.work.made, Some(self.chosen));
                 let parts = match self.work.of_kit {
-                    Some(_) => Parts::Sounds,
+                    Some(instrument) => Parts::Kit(instrument),
                     None => Parts::All(&|_| false),
                 };
                 let panel = instrument_maker(ui, id, "Lab", made, parts, chosen, &self.kit);

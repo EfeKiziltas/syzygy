@@ -15,7 +15,7 @@ use eframe::egui::{
 };
 use syzygy_audio::{Design, Knob, Unit};
 use syzygy_document::instrument::kit::{Kit, Preset};
-use syzygy_engine::PercussionKey;
+use syzygy_engine::{Instrument, PercussionKey};
 
 use crate::focus::{Reminder, by_key};
 use crate::theme;
@@ -46,9 +46,9 @@ pub use presets::{kit_sound_list, new_instrument_list};
 pub enum Parts<'a> {
     /// Everything. The function says which names are taken by other instruments.
     All(&'a dyn Fn(&str) -> bool),
-    /// Its sounds alone. The name, the colour and the MIDI note of an instrument of
-    /// the kit are in the code.
-    Sounds,
+    /// Sound Lab can tune a kit slot and append new sounds. Existing slot
+    /// names, techniques and notes are part of saved patterns.
+    Kit(Instrument),
 }
 
 /// What the panel says after one frame.
@@ -239,12 +239,21 @@ pub fn instrument_maker(
             pass_to_chosen_sound(ui.ctx(), id);
         }
         sound = sound.or(remove);
-        if matches!(parts, Parts::All(_)) {
-            let sound = draft.made.sounds.get_mut(place);
-            ui.horizontal_wrapped(|ui| {
-                presets::stroke_picker(ui, id, scope, sound, None);
-                key_picker(ui, id, scope, &mut sound.key);
-            });
+        let sound = draft.made.sounds.get_mut(place);
+        match parts {
+            Parts::All(_) => {
+                ui.horizontal_wrapped(|ui| {
+                    presets::stroke_picker(ui, id, scope, sound, None);
+                    key_picker(ui, id, scope, &mut sound.key);
+                });
+            }
+            Parts::Kit(family) if place >= kit.sounds(family).count() => {
+                ui.horizontal_wrapped(|ui| {
+                    presets::stroke_picker(ui, id, scope, sound, Some(family));
+                    ui.label(format!("MIDI {}", sound.key.number()));
+                });
+            }
+            Parts::Kit(_) => {}
         }
     } else {
         let note = "This track plays a WAV file of its own. Choose a sound to hear the instrument.";
@@ -292,9 +301,13 @@ fn sound_list(
     ui.label("Sounds");
     for (place, sound) in sounds.iter().enumerate() {
         let selected = chosen == Some(place);
-        let button = Button::selectable(selected, sound.name.as_str()).frame_when_inactive(true);
+        let label = match parts {
+            Parts::All(_) => std::borrow::Cow::Borrowed(sound.name.as_str()),
+            Parts::Kit(_) => sound.kit_label(),
+        };
+        let button = Button::selectable(selected, label.as_ref()).frame_when_inactive(true);
         let response = ui.add(button);
-        let name = format!("{scope} sound {}", sound.name);
+        let name = format!("{scope} sound {label}");
         response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, &name));
         if response.clicked() && !selected {
             edit = Some(SoundEdit::Choose(place));
@@ -336,27 +349,45 @@ fn sound_controls(
     kit: &Kit,
     parts: Parts<'_>,
 ) -> Option<SoundEdit> {
-    let mut edit = None;
-    let mut name = draft.made.sounds.get(place).name.clone();
-    // The text of one sound's name is not carried over to another.
+    if let Parts::Kit(instrument) = parts
+        && place < kit.sounds(instrument).count()
+    {
+        draft.sound_name = None;
+        let sound = draft.made.sounds.get_mut(place);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "{} · MIDI {}",
+                sound.kit_label(),
+                sound.key.number()
+            ));
+            if let Some(preset) = load_preset(ui, id, scope, sound, kit, false) {
+                sound.design = preset.sound(kit).design;
+            }
+        });
+        return None;
+    }
+
+    let sounds = &draft.made.sounds;
+    let sound = sounds.get(place);
+    let mut name = sound.name.clone();
     let mut text = draft
         .sound_name
         .take()
         .filter(|(of, _)| *of == place)
         .map_or_else(|| NameDraft::new(&name), |(_, text)| text);
-    let elsewhere: Vec<Name> = draft
-        .made
-        .sounds
-        .iter()
-        .enumerate()
-        .filter(|(other, _)| *other != place)
-        .map(|(_, sound)| sound.name.clone())
-        .collect();
-    let taken = |wanted: &str| elsewhere.iter().any(|name| name.as_str() == wanted);
+    let taken = |wanted: &str| {
+        sounds
+            .iter()
+            .enumerate()
+            .any(|(i, s)| i != place && s.name.as_str() == wanted)
+    };
     let others = Others {
         what: "sound of this instrument",
         taken: &taken,
     };
+    let all = matches!(parts, Parts::All(_));
+    let mut edit = None;
+    let mut load = None;
     ui.horizontal_wrapped(|ui| {
         let field = NameField {
             id: id.with(("sound name", place)),
@@ -364,21 +395,10 @@ fn sound_controls(
             accessible: format!("{scope} sound name"),
         };
         name_field(ui, field, &mut text, &mut name, &others);
-        let only = draft.made.sounds.count() == 1;
-        let sound = draft.made.sounds.get_mut(place);
-        // A lab edit of the shipped kit must keep each slot's playing part.
-        let set_note = matches!(parts, Parts::All(_));
-        if sound.file.is_none()
-            && let Some(preset) = load_preset(ui, id, scope, sound, kit, set_note)
-        {
-            let source = preset.sound(kit);
-            sound.design = source.design;
-            if set_note {
-                sound.key = source.key;
-                sound.articulation = source.articulation;
-            }
+        if sound.file.is_none() {
+            load = load_preset(ui, id, scope, sound, kit, all);
         }
-        if !only
+        if sounds.count() > 1
             && ui
                 .button("Remove this sound")
                 .accessible_name(format!("{scope} remove the sound"))
@@ -388,6 +408,28 @@ fn sound_controls(
         }
     });
     name_problem(ui, &text, &name, &others);
+    if let Some(preset) = load {
+        let source = preset.sound(kit);
+        // Keep personal names. An untouched kit sound can take the name
+        // of the new preset as well as its knobs, including on Undo.
+        if all
+            && text.text == sound.name.as_str()
+            && sound.articulation.is_some_and(|stroke| {
+                kit.sounds(stroke.info().instrument)
+                    .iter()
+                    .any(|s| s == sound)
+            })
+        {
+            name = Name::free(source.name.as_str(), taken);
+            text = NameDraft::new(&name);
+        }
+        let sound = draft.made.sounds.get_mut(place);
+        sound.design = source.design;
+        if all {
+            sound.key = source.key;
+            sound.articulation = source.articulation;
+        }
+    }
     draft.made.sounds.get_mut(place).name = name;
     draft.sound_name = Some((place, text));
     edit
@@ -726,9 +768,54 @@ mod tests {
             labels.map(|label| harness.query_all_by_label(label).next().is_some())
         };
         assert_eq!(shown(&harness), [true; 6]);
-        harness.state_mut().parts = Parts::Sounds;
+        harness.state_mut().parts = Parts::Kit(Instrument::HiHat);
         harness.run();
-        assert_eq!(shown(&harness), [false, false, false, true, true, true]);
+        assert_eq!(shown(&harness), [false, false, false, false, true, true]);
+        Ok(())
+    }
+
+    #[test]
+    fn existing_kit_slots_only_take_knobs_and_new_slots_choose_a_matching_stroke() -> TestResult {
+        let kit = Kit::shipped();
+        let mut ride = shaker()?;
+        ride.sounds = kit.sounds(Instrument::Ride).clone();
+        let mut harness = bench(ride);
+        harness.state_mut().parts = Parts::Kit(Instrument::Ride);
+        harness.run();
+        for field in [
+            "sound name",
+            "remove the sound",
+            "playing technique",
+            "add from kit",
+        ] {
+            assert!(
+                harness.query_by_label(&format!("Lab {field}")).is_none(),
+                "{field}"
+            );
+        }
+        click(&mut harness, "Lab load preset");
+        click(&mut harness, "Kick presets");
+        click(&mut harness, "Kick · Deep");
+        let mut expected = kit.sounds(Instrument::Ride).get(0).clone();
+        expected.design = kit.start(Instrument::Kick);
+        assert_eq!(harness.state().made.sounds.get(0), &expected);
+
+        click(&mut harness, "Lab duplicate sound");
+        harness.get_by_label("Lab sound name");
+        click(&mut harness, "Lab playing technique");
+        assert!(harness.query_by_label("Hi-hat strokes").is_none());
+        click(&mut harness, "Ride · Bell");
+        let added = harness.state().made.sounds.iter().last().ok_or("no copy")?;
+        assert_eq!(added.key.number(), 53);
+        assert_eq!(
+            added.articulation,
+            Some(syzygy_engine::Articulation::RideBell)
+        );
+        click(&mut harness, "Lab remove the sound");
+        assert_eq!(
+            harness.state().made.sounds.count(),
+            kit.sounds(Instrument::Ride).count()
+        );
         Ok(())
     }
 
@@ -1004,6 +1091,7 @@ mod tests {
         assert_eq!(design(&harness), Kit::shipped().start(Instrument::Kick));
         let sounds = &harness.state().made.sounds;
         assert_eq!(sounds.get(0).key.number(), 36);
+        assert_eq!(sounds.get(0).name.as_str(), "Dry");
         assert_eq!(
             sounds.get(0).articulation,
             Some(syzygy_engine::Articulation::Kick)
