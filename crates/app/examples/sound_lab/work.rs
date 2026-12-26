@@ -2,7 +2,9 @@
 
 use std::{path::Path, sync::Arc};
 use syzygy_document::instrument::kit::KitError;
-use syzygy_document::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint, kit::Kit};
+use syzygy_document::instrument::{
+    MadeInstrument, MadeSound, Name, SoundChecks, SoundList, Tint, kit::Kit,
+};
 use syzygy_engine::Instrument;
 
 #[derive(Clone, PartialEq)]
@@ -63,11 +65,16 @@ impl Work {
     /// Keep a refusal separate from a successful save. Merge a newer kit
     /// into the draft for comparison, and leave the disk alone until the
     /// player asks to save again.
-    pub(super) fn save(&mut self, kit: &mut Arc<Kit>, file: &Path) -> Result<(), String> {
+    pub(super) fn save(
+        &mut self,
+        kit: &mut Arc<Kit>,
+        file: &Path,
+        checks: &mut SoundChecks,
+    ) -> Result<(), String> {
         let source = self.source.as_mut().ok_or("not a kit edit")?;
         let instrument = source.instrument;
         let mut next = (*source.opened).clone();
-        let result = next.keep(file, instrument, &self.made.sounds);
+        let result = next.keep_with_checks(file, instrument, &self.made.sounds, checks);
         match result {
             Ok(()) => {
                 *kit = Arc::new(next);
@@ -163,6 +170,7 @@ mod tests {
     fn saving_a_kick_cannot_approve_someone_elses_snare_over_a_parked_draft() -> TestResult {
         let folder = tempfile::tempdir()?;
         let file = folder.path().join("kit.json");
+        let mut checks = SoundChecks::default();
         let mut kit = Arc::new(Kit::shipped().clone());
         std::fs::write(&file, serde_json::to_string(&kit.as_ref())?)?;
         let mut parked = Work::of_kit(&kit, Snare);
@@ -171,15 +179,15 @@ mod tests {
         tune(&mut kick, 0, 0.847)?;
         let mut other = Work::of_kit(&kit, Snare);
         tune(&mut other, 1, 0.859)?;
-        other.save(&mut Arc::clone(&kit), &file)?;
-        kick.save(&mut kit, &file)?;
+        other.save(&mut Arc::clone(&kit), &file, &mut checks)?;
+        kick.save(&mut kit, &file, &mut checks)?;
         let latest = std::fs::read(&file)?;
         let local = parked.made.sounds.get(0).clone();
-        assert!(parked.save(&mut kit, &file).is_err());
+        assert!(parked.save(&mut kit, &file, &mut checks).is_err());
         assert_eq!(std::fs::read(&file)?, latest);
         assert_eq!(parked.made.sounds.get(0), &local);
         assert_eq!(parked.made.sounds.get(1), other.made.sounds.get(1));
-        parked.save(&mut kit, &file)?;
+        parked.save(&mut kit, &file, &mut checks)?;
         let saved = Kit::open(&file)?;
         assert_eq!(saved.sounds(Snare), &parked.made.sounds);
         assert_eq!(saved.sounds(Kick), &kick.made.sounds);
@@ -220,6 +228,7 @@ mod tests {
     fn adding_two_different_sounds_keeps_both_and_follows_the_local_one() -> TestResult {
         let folder = tempfile::tempdir()?;
         let file = folder.path().join("kit.json");
+        let mut checks = SoundChecks::default();
         let mut kit = Arc::new(Kit::default());
         std::fs::write(&file, serde_json::to_string(&kit.as_ref())?)?;
         let mut here = Work::of_kit(&kit, Snare);
@@ -232,13 +241,13 @@ mod tests {
                 .ok_or("no space")?;
         }
         let mine = here.made.sounds.get(1).clone();
-        there.save(&mut Arc::clone(&kit), &file)?;
+        there.save(&mut Arc::clone(&kit), &file, &mut checks)?;
         here.chosen = 1;
-        assert!(here.save(&mut kit, &file).is_err());
+        assert!(here.save(&mut kit, &file, &mut checks).is_err());
         assert_eq!(kit.sounds(Snare), &there.made.sounds);
         assert_eq!(here.chosen, 2);
         assert_eq!(here.made.sounds.get(here.chosen), &mine);
-        here.save(&mut kit, &file)?;
+        here.save(&mut kit, &file, &mut checks)?;
         assert_eq!(
             Kit::open(&file)?.sounds(Snare).names(),
             ["Main", "Fat", "Crack"]

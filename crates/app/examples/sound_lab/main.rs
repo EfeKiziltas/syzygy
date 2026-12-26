@@ -39,7 +39,7 @@ use syzygy::widgets::{drop_down, space_was_pressed};
 use syzygy_audio::{Design, Transport};
 use syzygy_document::instrument::kit::{KIT_FILE, Kit, Preset};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
-use syzygy_document::instrument::{MadeInstrument, MadeSound};
+use syzygy_document::instrument::{MadeInstrument, MadeSound, SoundChecks};
 use syzygy_engine::{Articulation, Instrument, PercussionKey};
 use syzygy_player::Player;
 
@@ -106,6 +106,7 @@ struct Session {
     /// The sounds of the kit, as they are in the source code.
     kit: Arc<Kit>,
     kit_path: PathBuf,
+    checks: SoundChecks,
     /// The other instruments that come with the app.
     shelf: Shelf,
     /// Why one of those cannot be read, if it cannot.
@@ -167,6 +168,7 @@ impl Session {
             audition,
             kit,
             kit_path,
+            checks: SoundChecks::default(),
             shelf,
             unreadable,
             work: made.into(),
@@ -398,7 +400,7 @@ impl Session {
         let help = "Writes it into crates/document/assets/kit.json";
         button.on_hover_text(help).clicked().then(|| {
             self.work
-                .save(&mut self.kit, &self.kit_path)
+                .save(&mut self.kit, &self.kit_path, &mut self.checks)
                 .map(|()| format!("{instrument} is saved in the kit"))
         })
     }

@@ -16,7 +16,7 @@ use syzygy_audio::Flaw;
 use thiserror::Error;
 
 use super::file::MadeInstrumentDto;
-use super::{MadeInstrument, Name};
+use super::{MadeInstrument, Name, SoundChecks};
 use crate::files::{ReadError, lock_changes, read_limited, write_atomically};
 use crate::sound_path::{self, SoundPathError};
 
@@ -167,6 +167,7 @@ fn put(list: &mut Vec<Arc<MadeInstrument>>, made: Arc<MadeInstrument>) {
 /// The instruments to choose from besides the kit.
 #[derive(Debug, Default)]
 pub struct Shelf {
+    checks: SoundChecks,
     shipped: Vec<Arc<MadeInstrument>>,
     own: Vec<Arc<MadeInstrument>>,
     /// Which list `own` is.
@@ -209,6 +210,7 @@ impl Shelf {
             Err(problem) => (Vec::new(), None, Some(problem)),
         };
         let shelf = Self {
+            checks: SoundChecks::default(),
             shipped,
             own,
             list,
@@ -266,7 +268,7 @@ impl Shelf {
         self.list.check_files(&made)?;
         Arc::make_mut(&mut made).sounds.settle();
         if self.list == List::App
-            && let Some((sound, flaw)) = made.sounds.flaw()
+            && let Some((sound, flaw)) = self.checks.flaw(&made.sounds)
         {
             return Err(ShelfError::Flawed(sound.clone(), flaw));
         }

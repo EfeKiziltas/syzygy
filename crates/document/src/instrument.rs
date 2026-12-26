@@ -20,7 +20,7 @@ use thiserror::Error;
 use crate::files::is_direction_control;
 use kit::{Kit, Preset};
 
-pub use sounds::{MadeSound, SoundId, SoundList, SoundListError};
+pub use sounds::{MadeSound, SoundChecks, SoundId, SoundList, SoundListError};
 
 /// What a name is made of when nothing of what was wanted can be seen.
 const UNNAMED: &str = "Unnamed";

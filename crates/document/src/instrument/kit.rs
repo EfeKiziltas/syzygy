@@ -14,7 +14,7 @@ use syzygy_engine::{Articulation, Instrument};
 use thiserror::Error;
 
 use super::file::SoundsDto;
-use super::{MadeSound, Name, SoundList};
+use super::{MadeSound, Name, SoundChecks, SoundList};
 use crate::files::{ReadError, lock_changes, read_limited, write_atomically};
 
 /// The biggest file that is read, in bytes. A sound takes about 300.
@@ -248,6 +248,22 @@ impl Kit {
         instrument: Instrument,
         sounds: &SoundList,
     ) -> Result<(), KitError> {
+        self.keep_with_checks(file, instrument, sounds, &mut SoundChecks::default())
+    }
+
+    /// Like [`Self::keep`], reusing successful sound checks between edits.
+    /// A change to a knob or the design kind always requires a new check.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::keep`]. Every write checks the slots and the file again.
+    pub fn keep_with_checks(
+        &mut self,
+        file: &Path,
+        instrument: Instrument,
+        sounds: &SoundList,
+        checks: &mut SoundChecks,
+    ) -> Result<(), KitError> {
         let original = self.sounds(instrument);
         for (place, old) in original.iter().enumerate() {
             let new = sounds.get(place);
@@ -259,7 +275,7 @@ impl Kit {
         let mut next = sounds.clone();
         next.settle();
         check_slots(instrument, &next)?;
-        if let Some((name, flaw)) = next.flaw() {
+        if let Some((name, flaw)) = checks.flaw(&next) {
             return Err(KitError::Flawed(name.clone(), flaw));
         }
         // Do the expensive listening checks before taking the lock.
@@ -791,6 +807,36 @@ mod tests {
         // What is there already does no harm.
         one.keep(&file, Instrument::Snare, &changed(1))?;
         assert_eq!(one, other);
+        Ok(())
+    }
+
+    #[test]
+    fn a_checked_kit_still_checks_the_level_and_the_current_file() -> Result<(), Box<dyn Error>> {
+        let (_folder, file, mut kit) = one_each()?;
+        let mut checks = SoundChecks::default();
+        let instrument = Instrument::Kick;
+        let saved = kit.sounds(instrument).clone();
+        kit.keep_with_checks(&file, instrument, &saved, &mut checks)?;
+        let before = std::fs::read(&file)?;
+        let mut quiet = saved.clone();
+        let mut knobs = quiet.get_mut(0).design.knobs();
+        *knobs
+            .iter_mut()
+            .find(|knob| knob.id == "level")
+            .ok_or("no level")?
+            .value = 0.1;
+        assert!(matches!(
+            kit.keep_with_checks(&file, instrument, &quiet, &mut checks),
+            Err(KitError::Flawed(_, Flaw::Quiet))
+        ));
+        assert_eq!(std::fs::read(&file)?, before);
+        kit.keep_with_checks(&file, instrument, &saved, &mut checks)?;
+        std::fs::write(&file, "{}")?;
+        assert!(
+            kit.keep_with_checks(&file, instrument, &saved, &mut checks)
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&file)?, "{}");
         Ok(())
     }
 

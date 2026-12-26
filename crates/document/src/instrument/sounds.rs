@@ -111,6 +111,37 @@ pub struct SoundList {
     more: Vec<Slot>,
 }
 
+/// Designs that have passed the six-rate listening checks in the sound lab.
+/// Keep only the settings on one instrument. No audio or file state is cached.
+#[derive(Debug, Default)]
+pub struct SoundChecks {
+    passed: Vec<Design>,
+}
+
+impl SoundChecks {
+    pub(super) fn flaw<'a>(&mut self, sounds: &'a SoundList) -> Option<(&'a Name, Flaw)> {
+        self.check(sounds, |design| Flaw::of(|rate| design.sounds(rate)))
+    }
+
+    fn check<'a>(
+        &mut self,
+        sounds: &'a SoundList,
+        mut listen: impl FnMut(Design) -> Option<Flaw>,
+    ) -> Option<(&'a Name, Flaw)> {
+        self.passed
+            .retain(|d| sounds.iter().any(|sound| sound.design == *d));
+        for sound in sounds.iter() {
+            if !self.passed.contains(&sound.design) {
+                if let Some(flaw) = listen(sound.design) {
+                    return Some((&sound.name, flaw));
+                }
+                self.passed.push(sound.design);
+            }
+        }
+        None
+    }
+}
+
 /// Why some sounds cannot be the sounds of an instrument.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SoundListError {
@@ -274,10 +305,7 @@ impl SoundList {
     /// and which one. A sound file is not looked at.
     #[must_use]
     pub fn flaw(&self) -> Option<(&Name, Flaw)> {
-        self.iter().find_map(|sound| {
-            let flaw = Flaw::of(|rate| sound.design.sounds(rate))?;
-            Some((&sound.name, flaw))
-        })
+        SoundChecks::default().flaw(self)
     }
 
     /// The paths of the sounds that play a file, to change.
@@ -373,6 +401,46 @@ mod tests {
             sounds.add_like(0);
         }
         sounds
+    }
+
+    #[test]
+    fn a_lab_save_rechecks_only_new_or_failed_designs_and_keeps_one_list() {
+        let mut sounds = Kit::shipped().sounds(Instrument::Ride).clone();
+        let mut checks = SoundChecks::default();
+        let mut heard = Vec::new();
+        let mut listen = |design| {
+            heard.push(design);
+            None
+        };
+        assert_eq!(checks.check(&sounds, &mut listen), None);
+        assert_eq!(checks.check(&sounds, &mut listen), None);
+        // A new name and note have no bearing on the samples.
+        let sound = sounds.get_mut(0);
+        sound.name = Name::free("Bright again", |_| false);
+        sound.key = Instrument::Snare.key();
+        assert_eq!(checks.check(&sounds, listen), None);
+        assert_eq!(heard.len(), sounds.count());
+
+        let new = Kit::shipped().start(Instrument::Tom);
+        sounds.get_mut(0).design = new;
+        for _ in 0..2 {
+            assert_eq!(
+                checks.check(&sounds, |d| {
+                    assert_eq!(d, new);
+                    Some(Flaw::Quiet)
+                }),
+                Some((&sounds.get(0).name, Flaw::Quiet))
+            );
+        }
+        let mut heard = Vec::new();
+        let mut listen = |design| {
+            heard.push(design);
+            None
+        };
+        assert_eq!(checks.check(&sounds, &mut listen), None);
+        assert_eq!(checks.check(&deep(1), listen), None);
+        assert_eq!(heard, [new, deep(1).get(0).design]);
+        assert_eq!(checks.passed.len(), 1);
     }
 
     #[test]
