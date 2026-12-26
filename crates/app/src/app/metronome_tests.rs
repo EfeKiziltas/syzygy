@@ -312,8 +312,16 @@ fn a_refused_click_is_not_heard_on_an_immediate_replacement() {
 fn a_refused_click_is_not_heard_when_an_output_returns_later() {
     let (mut harness, output, host) = refused_click();
     output.borrow_mut().failed = true;
+    // Keep the click pending through the frame without an output. Otherwise
+    // that frame alone would drop it, even if reconnect kept every preview.
+    let pos = egui::pos2(1.0, 1.0);
+    harness
+        .input_mut()
+        .events
+        .extend([egui::Event::PointerMoved(pos), mouse_button(pos, true)]);
     harness.step();
     assert!(harness.state().audio.searching());
+    harness.input_mut().events.push(mouse_button(pos, false));
     check_replacement(&mut harness, &host);
 }
 
