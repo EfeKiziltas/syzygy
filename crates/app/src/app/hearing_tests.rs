@@ -208,7 +208,7 @@ fn with_play_in_the_same_moment_the_first_beat_is_struck_once() -> TestResult {
         let mut rig = Rig::new(shared_shaker()?);
         let ctx = rig.harness.ctx.clone();
         let app = rig.harness.state_mut();
-        app.model.set_sound(0, SoundChoice::Builtin(1));
+        app.model.set_sound(0, SoundChoice::builtin(1));
         app.hear_change(app.model.rows.first().map(|row| row.id));
         rig.output.borrow_mut().queue = queue;
         let app = rig.harness.state_mut();
@@ -259,7 +259,7 @@ fn a_change_that_is_undone_at_once_is_not_heard() -> TestResult {
     let mut rig = Rig::new(shared_shaker()?);
     let ctx = rig.harness.ctx.clone();
     let app = rig.harness.state_mut();
-    app.model.set_sound(0, SoundChoice::Builtin(1));
+    app.model.set_sound(0, SoundChoice::builtin(1));
     let changed = app.model.clone();
     app.history.observe(
         &changed,
@@ -391,7 +391,7 @@ fn a_stroke_that_cannot_be_sent_is_given_up() {
         rig.harness
             .state_mut()
             .model
-            .set_sound(0, syzygy_document::model::SoundChoice::Builtin(1));
+            .set_sound(0, syzygy_document::model::SoundChoice::builtin(1));
         break_it(&mut rig);
         rig.harness.step();
         assert_eq!(rig.harness.state_mut().playback.take_heard(), None);

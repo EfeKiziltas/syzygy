@@ -46,7 +46,7 @@ fn the_default_is_the_starter_groove_in_the_order_of_drum_notation() {
     );
     assert_eq!(notations(&model), ["X.x.x..", "X...", "....X...", "X.."]);
     let choices: Vec<_> = model.rows.iter().map(|row| row.sound.clone()).collect();
-    assert_eq!(choices, [0, 2, 0, 0].map(SoundChoice::Builtin));
+    assert_eq!(choices, [0, 2, 0, 0].map(SoundChoice::builtin));
     let sounds: Vec<_> = model.rows.iter().map(TrackRow::sound_label).collect();
     assert_eq!(sounds, ["Bright", "Open", "Crack", "Deep"]);
     // The ride is a little quieter than the rest, and no equalizer is set.
@@ -96,25 +96,25 @@ fn an_added_row_starts_with_the_first_builtin_sound() {
     model.add_row();
     assert_eq!(
         model.rows.first().map(|row| &row.sound),
-        Some(&SoundChoice::Builtin(0))
+        Some(&SoundChoice::builtin(0))
     );
 }
 
 #[test]
 fn set_sound_changes_one_row() -> Result<(), Box<dyn Error>> {
     let mut model = four_tracks();
-    model.set_sound(2, SoundChoice::Builtin(2));
-    assert_eq!(row(&model, 2)?.sound, SoundChoice::Builtin(2));
+    model.set_sound(2, SoundChoice::builtin(2));
+    assert_eq!(row(&model, 2)?.sound, SoundChoice::builtin(2));
     assert_eq!(row(&model, 2)?.sound_label(), "Rim");
-    assert_eq!(row(&model, 0)?.sound, SoundChoice::Builtin(0));
+    assert_eq!(row(&model, 0)?.sound, SoundChoice::builtin(0));
     // Too big a variant is the last one; a missing row is ignored.
-    model.set_sound(2, SoundChoice::Builtin(99));
+    model.set_sound(2, SoundChoice::builtin(99));
     assert_eq!(
         row(&model, 2)?.sound,
-        SoundChoice::Builtin(Kit::shipped().sounds(Instrument::Snare).last())
+        SoundChoice::builtin(Kit::shipped().sounds(Instrument::Snare).last())
     );
     let before = model.clone();
-    model.set_sound(99, SoundChoice::Builtin(1));
+    model.set_sound(99, SoundChoice::builtin(1));
     assert_eq!(model, before);
     Ok(())
 }
@@ -122,14 +122,11 @@ fn set_sound_changes_one_row() -> Result<(), Box<dyn Error>> {
 #[test]
 fn a_custom_sound_is_labelled_with_its_file_name() -> Result<(), Box<dyn Error>> {
     let mut model = sixteenths(&[(Instrument::Kick, "X.x")]);
-    model.set_sound(
-        0,
-        SoundChoice::Custom(PathBuf::from("/samples/big kick.wav")),
-    );
+    model.set_sound(0, SoundChoice::file(PathBuf::from("/samples/big kick.wav")));
     assert_eq!(row(&model, 0)?.sound_label(), "big kick.wav");
     // A path without a file name falls back to the whole path.
     assert_eq!(
-        SoundChoice::Custom(PathBuf::from("/")).label(&Instrument::Kick.into()),
+        SoundChoice::file(PathBuf::from("/")).label(&Instrument::Kick.into()),
         "/"
     );
     Ok(())
@@ -138,13 +135,13 @@ fn a_custom_sound_is_labelled_with_its_file_name() -> Result<(), Box<dyn Error>>
 #[test]
 fn changing_the_instrument_keeps_the_sound() -> Result<(), Box<dyn Error>> {
     let mut model = sixteenths(&[(Instrument::Kick, "X"), (Instrument::Snare, "x")]);
-    model.set_sound(0, SoundChoice::Builtin(1));
-    model.set_sound(1, SoundChoice::Custom(PathBuf::from("/a/snare.wav")));
+    model.set_sound(0, SoundChoice::builtin(1));
+    model.set_sound(1, SoundChoice::file(PathBuf::from("/a/snare.wav")));
     assert_eq!(row(&model, 0)?.sound_label(), "Punchy");
     for row in &mut model.rows {
         row.set_instrument(Instrument::Ride);
     }
-    assert_eq!(row(&model, 0)?.sound, SoundChoice::Builtin(1));
+    assert_eq!(row(&model, 0)?.sound, SoundChoice::builtin(1));
     assert_eq!(row(&model, 0)?.sound_label(), "Dark");
     assert_eq!(row(&model, 1)?.instrument, Instrument::Ride);
     assert_eq!(row(&model, 1)?.sound_label(), "snare.wav");
@@ -156,10 +153,10 @@ fn an_instrument_with_fewer_sounds_gets_its_last_one() -> Result<(), Box<dyn Err
     let mut model = sixteenths(&[(Instrument::Kick, "X")]);
     let row = model.rows.first_mut().ok_or("no row")?;
     // As if the kick had a hundred sounds.
-    row.sound = SoundChoice::Builtin(99);
+    row.sound = SoundChoice::builtin(99);
     row.set_instrument(Instrument::Cowbell);
     let last = Kit::shipped().sounds(Instrument::Cowbell).last();
-    assert_eq!(row.sound, SoundChoice::Builtin(last));
+    assert_eq!(row.sound, SoundChoice::builtin(last));
     Ok(())
 }
 
@@ -638,7 +635,7 @@ fn apply(model: &mut Model, operation: &Operation) {
             model.set_own_bpm(*row, bpm.map(Tempo::clamped));
         }
         Operation::SetSound(row, variant) => {
-            model.set_sound(*row, SoundChoice::Builtin(*variant));
+            model.set_sound(*row, SoundChoice::builtin(*variant));
         }
         Operation::SetNotation(row, text) => model.set_notation(*row, text),
         Operation::SetBpm(bpm) => model.bpm = Tempo::clamped(*bpm),
@@ -891,9 +888,7 @@ proptest::proptest! {
                     prop_assert_eq!(row.notation.clone(), row.cell.to_string());
                     prop_assert!(row.notation.chars().count() <= MAX_CELL_LEN);
                 }
-                                    if let SoundChoice::Builtin(variant) = row.sound {
-                    prop_assert!(variant <= row.instrument.sounds().last());
-                }
+                prop_assert!(row.sound.variant <= row.instrument.sounds().last());
                 let step = row.effective_step(model.bpm);
                 prop_assert!(step.beats() > Beats::from_integer(0));
                 prop_assert!(playhead_step(beats, row) < row.cell.len().get());
@@ -915,7 +910,7 @@ proptest::proptest! {
 fn a_track_gets_an_instrument_of_its_own_that_starts_like_the_one_it_had()
 -> Result<(), Box<dyn Error>> {
     let mut model = four_tracks();
-    model.set_sound(3, SoundChoice::Custom(PathBuf::from("/kick.wav")));
+    model.set_sound(3, SoundChoice::file(PathBuf::from("/kick.wav")));
     for index in 0..4 {
         model.make_instrument(index, &|name| name == "My Kick");
     }
@@ -935,7 +930,7 @@ fn a_track_gets_an_instrument_of_its_own_that_starts_like_the_one_it_had()
     let kicks = Kit::shipped().sounds(Instrument::Kick);
     assert_eq!(sound.design, kicks.get(0).design);
     assert_eq!(row(&model, 3)?.voice(), Voice::File("/kick.wav".into()));
-    assert_eq!(row(&model, 3)?.sound, SoundChoice::Builtin(0));
+    assert_eq!(row(&model, 3)?.sound, SoundChoice::builtin(0));
     Ok(())
 }
 
@@ -945,7 +940,7 @@ fn a_new_instrument_starts_with_the_sound_the_track_played() -> Result<(), Box<d
         for (place, sound) in Kit::shipped().sounds(instrument).iter().enumerate() {
             let mut model = four_tracks();
             row_mut(&mut model, 3)?.set_instrument(instrument);
-            model.set_sound(3, SoundChoice::Builtin(place));
+            model.set_sound(3, SoundChoice::builtin(place));
             let before = row(&model, 3)?.voice();
             model.make_instrument(3, &|_| false);
             let made = row(&model, 3)?.instrument.made().ok_or("not made")?;
@@ -1029,7 +1024,7 @@ fn chosen(model: &Model) -> Result<[String; 2], Box<dyn Error>> {
 fn a_new_sound_is_for_all_who_share_the_instrument_and_chosen_by_one() -> Result<(), Box<dyn Error>>
 {
     let mut model = shared_sounds()?;
-    model.set_sound(2, SoundChoice::Builtin(1));
+    model.set_sound(2, SoundChoice::builtin(1));
     model.add_sound(2);
     assert_eq!(chosen(&model)?, ["Dry", "Dry 4"]);
     let shared = model.made_instruments();
@@ -1077,21 +1072,21 @@ fn every_track_keeps_its_sound_when_one_is_removed() -> Result<(), Box<dyn Error
         (2, ["Dry", "Dry 2"]),
     ] {
         let mut model = shared_sounds()?;
-        model.set_sound(2, SoundChoice::Builtin(2));
+        model.set_sound(2, SoundChoice::builtin(2));
         model.remove_sound(0, place);
         assert_eq!(chosen(&model)?, expected, "{place}");
     }
     // Also with others behind it.
     let mut model = shared_sounds()?;
     model.add_sound(0);
-    model.set_sound(0, SoundChoice::Builtin(1));
-    model.set_sound(2, SoundChoice::Builtin(2));
+    model.set_sound(0, SoundChoice::builtin(1));
+    model.set_sound(2, SoundChoice::builtin(2));
     model.remove_sound(0, 0);
     assert_eq!(chosen(&model)?, ["Dry 2", "Dry 3"]);
     // The one that played the removed one plays what took its place.
     let mut model = shared_sounds()?;
-    model.set_sound(0, SoundChoice::Builtin(1));
-    model.set_sound(2, SoundChoice::Custom("/own.wav".into()));
+    model.set_sound(0, SoundChoice::builtin(1));
+    model.set_sound(2, SoundChoice::file("/own.wav".into()));
     model.remove_sound(0, 1);
     assert_eq!(chosen(&model)?, ["Dry 3", "own.wav"]);
     // Neither the kit, nor a place with no sound, nor the only one.
@@ -1109,7 +1104,7 @@ fn every_track_keeps_its_sound_when_one_is_removed() -> Result<(), Box<dyn Error
 #[test]
 fn a_file_of_the_track_becomes_a_sound_of_a_new_instrument() -> Result<(), Box<dyn Error>> {
     let mut model = shared_sounds()?;
-    model.set_sound(0, SoundChoice::Custom("/sounds/clap.wav".into()));
+    model.set_sound(0, SoundChoice::file("/sounds/clap.wav".into()));
     model.make_instrument(0, &|_| false);
     assert_eq!(chosen(&model)?, ["clap", "Dry"]);
     let made = row(&model, 0)?.instrument.made().ok_or("not made")?;
@@ -1119,7 +1114,7 @@ fn a_file_of_the_track_becomes_a_sound_of_a_new_instrument() -> Result<(), Box<d
     for _ in 3..SoundList::MAX {
         model.add_sound(2);
     }
-    let file = SoundChoice::Custom("/sounds/clap.wav".into());
+    let file = SoundChoice::file("/sounds/clap.wav".into());
     model.set_sound(0, file.clone());
     model.make_instrument(0, &|_| false);
     assert_eq!(row(&model, 0)?.sound, file);

@@ -330,7 +330,7 @@ fn a_warning_built_again_does_not_hide_why_nothing_was_exported() -> Result<(), 
     let (mut app, output, host) = with_sound();
     app.send_changes();
     let missing = directory.path().join("missing.wav");
-    app.model.set_sound(0, SoundChoice::Custom(missing));
+    app.model.set_sound(0, SoundChoice::file(missing));
     output.borrow_mut().queue = Queue::Full(2);
     export(&mut app, &host, Export::Wav, &exported);
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
@@ -653,6 +653,23 @@ fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), B
 }
 
 #[test]
+fn a_track_wav_keeps_the_chosen_sound_across_save_and_reopen() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut app = quiet();
+    app.model.set_sound(0, SoundChoice::builtin(1));
+    let dark = row(&app.model, 0)?.stand_in();
+    let wav = dir.path().join("unplugged.wav");
+    app.set_custom_sound(0, wav.clone());
+    let path = dir.path().join("pattern.json");
+    syzygy_document::storage::save(&path, &app.model)?;
+    let reopened = syzygy_document::storage::load(&path)?;
+    let track = row(&reopened, 0)?;
+    assert_eq!(track.voice(), syzygy_document::instrument::Voice::File(wav));
+    assert_eq!(track.stand_in(), dark);
+    Ok(())
+}
+
+#[test]
 fn exporting_wav_with_a_custom_sound_works() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let sound = write_wav(directory.path(), "hit.wav")?;
@@ -677,7 +694,7 @@ fn an_export_lets_go_of_a_sound_file_that_no_track_uses_any_more() -> Result<(),
     app.set_custom_sound(0, write_wav(directory.path(), "hit.wav")?);
     export(&mut app, &host, Export::Wav, &path);
     assert_eq!(app.library.cached_files(), 1);
-    app.model.set_sound(0, SoundChoice::Builtin(0));
+    app.model.set_sound(0, SoundChoice::builtin(0));
     export(&mut app, &host, Export::Wav, &path);
     assert_eq!(app.library.cached_files(), 0);
     Ok(())

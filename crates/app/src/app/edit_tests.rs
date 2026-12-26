@@ -697,7 +697,7 @@ fn session_save_reopens_the_file_and_another_save_updates_it() -> TestResult {
     snare.own_bpm = Some(Tempo::clamped(95));
     snare.muted = true;
     row_mut(&mut first.model, 0)?.sound =
-        syzygy_document::model::SoundChoice::Custom(directory.path().join("kit/kick.wav"));
+        syzygy_document::model::SoundChoice::file(directory.path().join("kit/kick.wav"));
     first.model.master.set_eq(1, -3, 5);
     first.model.move_row(0, 3);
     first.ask_first(super::Then::Quit, &ctx);

@@ -337,7 +337,7 @@ fn choosing_load_wav_asks_for_a_file_and_uses_it() -> Result<(), Box<dyn Error>>
     harness.run();
     assert_eq!(
         row(&harness.state().model, 1)?.sound,
-        SoundChoice::Custom(sound)
+        SoundChoice::file(sound)
     );
     // The new sounds are sent, and the track is heard once.
     let sent = calls(&output);

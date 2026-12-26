@@ -215,7 +215,7 @@ fn a_wav_file_of_the_track_is_said_to_hide_the_instrument() -> TestResult {
     let mut model = four_tracks();
     let first = row_mut(&mut model, 0)?;
     first.set_instrument(Arc::new(shaker()?));
-    first.sound = SoundChoice::Custom("/kick.wav".into());
+    first.sound = SoundChoice::file("/kick.wav".into());
     let mut harness = shown(quiet_for(model));
     let hides = "This track plays a WAV file of its own. Choose a sound to hear the instrument.";
     click(&mut harness, "Track 1 edit the instrument");
@@ -642,7 +642,7 @@ fn tracks_that_shared_an_instrument_share_it_after_the_file_is_opened() -> TestR
 #[test]
 fn a_wav_file_of_the_track_is_a_sound_of_its_new_instrument() -> TestResult {
     let mut model = four_tracks();
-    let file = SoundChoice::Custom("/sounds/clap.wav".into());
+    let file = SoundChoice::file("/sounds/clap.wav".into());
     row_mut(&mut model, 0)?.sound = file.clone();
     let mut harness = shown(quiet_for(model));
     choose(&mut harness, 1, "Make my own Ride…");
@@ -707,7 +707,7 @@ fn two_tracks_of_one_instrument_play_different_sounds_of_it() -> TestResult {
     for index in [0, 1] {
         row_mut(&mut model, index)?.set_instrument(Arc::clone(&made));
     }
-    model.set_sound(1, SoundChoice::Builtin(1));
+    model.set_sound(1, SoundChoice::builtin(1));
     let (app, output, _) = with_sound_for(model);
     let mut harness = shown(app);
     harness.run();
@@ -732,7 +732,7 @@ fn a_loaded_wav_file_is_a_named_sound_and_is_stood_in_for_when_it_is_gone() -> T
     app.set_custom_sound(0, path.clone());
     let row = app.model.rows.first().ok_or("no track")?;
     assert_eq!(row.instrument.sounds().names(), ["Dry", "clap"]);
-    assert_eq!(row.sound, SoundChoice::Builtin(1));
+    assert_eq!(row.sound, SoundChoice::builtin(1));
     let (heard, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), 44_100);
     assert_eq!(problems, Vec::new());
     assert_ne!(
@@ -747,7 +747,7 @@ fn a_loaded_wav_file_is_a_named_sound_and_is_stood_in_for_when_it_is_gone() -> T
     // A kit track keeps it as a file of its own.
     app.set_custom_sound(1, path.clone());
     let row = app.model.rows.get(1).ok_or("no track")?;
-    assert_eq!(row.sound, SoundChoice::Custom(path.clone()));
+    assert_eq!(row.sound, SoundChoice::file(path.clone()));
 
     std::fs::remove_file(&path)?;
     app.set_custom_sound(0, path.clone());
@@ -787,7 +787,7 @@ fn what_stands_in_for_a_file_is_sent_when_it_changes() -> TestResult {
     made.sounds.add_like(1);
     let mut model = four_tracks();
     row_mut(&mut model, 0)?.set_instrument(Arc::new(made.clone()));
-    model.set_sound(0, SoundChoice::Builtin(1));
+    model.set_sound(0, SoundChoice::builtin(1));
     let (mut app, output, _) = with_sound_for(model);
     app.send_changes();
     // Another design behind the same file.

@@ -331,7 +331,7 @@ fn three_limbs(hat: &str, snare: &str, kick: &str) -> DrumApp {
         (Instrument::Kick, kick),
     ]);
     app.model
-        .set_sound(0, syzygy_document::model::SoundChoice::Builtin(2));
+        .set_sound(0, syzygy_document::model::SoundChoice::builtin(2));
     app
 }
 

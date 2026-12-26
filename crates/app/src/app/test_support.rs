@@ -204,7 +204,7 @@ pub(super) fn refused_export(
 ) -> Result<(DrumApp, SharedOutput, SharedHost), Box<dyn Error>> {
     let (mut app, output, host) = with_sound();
     app.send_changes();
-    app.model.set_sound(0, SoundChoice::Custom(missing));
+    app.model.set_sound(0, SoundChoice::file(missing));
     export(&mut app, &host, Export::Wav, &directory.join("loop.wav"));
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
     Ok((app, output, host))

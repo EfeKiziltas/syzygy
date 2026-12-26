@@ -529,7 +529,7 @@ fn two_open(data: &Path) -> Result<Shown, Box<dyn Error>> {
     for index in [0, 2] {
         row_mut(&mut model, index)?.set_instrument(Arc::clone(&shared));
     }
-    model.set_sound(2, SoundChoice::Builtin(2));
+    model.set_sound(2, SoundChoice::builtin(2));
     let host = fake::host([]);
     host.borrow_mut().data_folder = Some(data.to_owned());
     let mut harness = shown(with_model(host, model));
@@ -627,7 +627,7 @@ fn two_knobs_of_one_sound_turned_on_two_tracks_both_count() -> TestResult {
     harness
         .state_mut()
         .model
-        .set_sound(2, SoundChoice::Builtin(0));
+        .set_sound(2, SoundChoice::builtin(0));
     steps(&mut harness, 5);
     let before = stick_of(&harness, "Dry")?;
     slider(&harness, "Track 3 stick").focus();
@@ -870,7 +870,7 @@ fn a_key_on_one_track_does_not_undo_a_later_drag_on_another() -> TestResult {
     harness
         .state_mut()
         .model
-        .set_sound(2, SoundChoice::Builtin(0));
+        .set_sound(2, SoundChoice::builtin(0));
     steps(&mut harness, 5);
     let before = stick_of(&harness, "Dry")?;
     slider(&harness, "Track 1 stick").focus();

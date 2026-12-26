@@ -24,7 +24,7 @@ use syzygy_audio::{Arrangement, Design, Transport};
 use syzygy_document::instrument::kit::{KIT_FILE, Kit, Preset};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
 use syzygy_document::instrument::{MadeInstrument, Name, Tint, TrackInstrument};
-use syzygy_document::model::{Model, SoundChoice, StepChoice, TrackRow};
+use syzygy_document::model::{Model, StepChoice, TrackRow};
 use syzygy_engine::{Instrument, Step, Tempo};
 use syzygy_player::Player;
 
@@ -212,11 +212,13 @@ impl Lab {
                 self.place = tracks.len();
                 row.set_instrument(Arc::clone(&self.work.made));
                 sound.clone()
-            } else if let (TrackInstrument::Kit(other), SoundChoice::Builtin(place)) =
-                (&row.instrument, &row.sound)
-            {
+            } else if let TrackInstrument::Kit(other) = &row.instrument {
                 // As it is in the file, and not as this program was built with it.
-                self.kit.sounds(*other).get(*place).design.sounds(rate)
+                self.kit
+                    .sounds(*other)
+                    .get(row.sound.variant)
+                    .design
+                    .sounds(rate)
             } else {
                 // The starter groove has none but those of the kit.
                 continue;

@@ -304,7 +304,7 @@ fn the_step_drop_down_offers_presets_and_tuplets() -> TestResult {
 fn a_custom_sound_is_listed_as_chosen_and_can_be_replaced() -> TestResult {
     let mut app = quiet();
     app.model
-        .set_sound(0, SoundChoice::Custom("/music/snap.wav".into()));
+        .set_sound(0, SoundChoice::file("/music/snap.wav".into()));
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
     harness.get_by_label("Track 1 sound").click();
@@ -314,13 +314,13 @@ fn a_custom_sound_is_listed_as_chosen_and_can_be_replaced() -> TestResult {
     file.ok_or("it is not in the list")?.click();
     harness.run();
     assert!(!egui::Popup::is_any_open(&harness.ctx));
-    let kept = SoundChoice::Custom("/music/snap.wav".into());
+    let kept = SoundChoice::file("/music/snap.wav".into());
     assert_eq!(row(&harness, 0)?.sound, kept);
     harness.get_by_label("Track 1 sound").click();
     harness.run();
     harness.get_by_label("Dark").click();
     harness.run();
-    assert_eq!(row(&harness, 0)?.sound, SoundChoice::Builtin(1));
+    assert_eq!(row(&harness, 0)?.sound, SoundChoice::builtin(1));
     Ok(())
 }
 
@@ -1266,7 +1266,7 @@ fn many_missing_sounds_leave_the_tracks_in_sight() -> TestResult {
     }
     for index in 0..MAX_TRACKS {
         let path = directory.path().join(format!("{long}{index}.wav"));
-        model.set_sound(index, SoundChoice::Custom(path));
+        model.set_sound(index, SoundChoice::file(path));
     }
     for size in [
         crate::MIN_SIZE,

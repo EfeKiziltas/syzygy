@@ -400,7 +400,7 @@ fn varied() -> Result<Model, Box<dyn Error>> {
     let mut model = four_tracks();
     let rows = &mut model.rows;
     rows.first_mut().ok_or("row")?.own_bpm = Some(Tempo::new(90)?);
-    rows.get_mut(1).ok_or("row")?.sound = SoundChoice::Builtin(1);
+    rows.get_mut(1).ok_or("row")?.sound = SoundChoice::builtin(1);
     let third = rows.get_mut(2).ok_or("row")?;
     third.strip.volume = Volume::clamped(30);
     third.strip.set_eq(3, -2, 6);

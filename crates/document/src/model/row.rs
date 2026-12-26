@@ -99,45 +99,49 @@ impl StepChoice {
     }
 }
 
-/// Which sound a track plays.
-///
-/// It belongs to the track, not to the instrument: changing a row's
-/// instrument keeps the choice, so "variant 2" simply becomes the new
-/// instrument's third sound and a loaded file stays loaded. An instrument
-/// with fewer sounds gives its last one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SoundChoice {
-    /// One of the instrument's own sounds, by its place in
-    /// [`sounds`](TrackInstrument::sounds), counted from 0.
-    Builtin(usize),
-    /// A WAV file the user picked.
-    Custom(PathBuf),
-}
-
-impl Default for SoundChoice {
-    /// The instrument's first sound.
-    fn default() -> Self {
-        Self::Builtin(0)
-    }
+/// The chosen sound and a WAV that can replace it on this track.
+/// The choice still supplies the playing part and the fallback if the file goes away.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SoundChoice {
+    /// Place in the instrument's [sounds](TrackInstrument::sounds), counted from zero.
+    pub variant: usize,
+    /// The track's own file, if any.
+    pub file: Option<PathBuf>,
 }
 
 impl SoundChoice {
-    /// The text shown for this choice: a sound's name such as "Deep", or a file's name.
+    /// One of the instrument's sounds.
     #[must_use]
-    pub fn label(&self, instrument: &TrackInstrument) -> String {
-        match self {
-            Self::Builtin(variant) => instrument.sounds().get(*variant).name.to_string(),
-            Self::Custom(path) => display_name(path),
+    pub const fn builtin(variant: usize) -> Self {
+        Self {
+            variant,
+            file: None,
         }
     }
 
-    /// This choice for `instrument`: a sound of its own that it does not have
-    /// becomes its last one.
-    pub(super) fn within(self, instrument: &TrackInstrument) -> Self {
-        match self {
-            Self::Builtin(variant) => Self::Builtin(variant.min(instrument.sounds().last())),
-            custom @ Self::Custom(_) => custom,
+    /// A WAV in place of the first sound.
+    #[must_use]
+    pub fn file(path: PathBuf) -> Self {
+        Self {
+            variant: 0,
+            file: Some(path),
         }
+    }
+
+    /// The name of the chosen sound or its replacement.
+    #[must_use]
+    pub fn label(&self, instrument: &TrackInstrument) -> String {
+        self.file.as_deref().map_or_else(
+            || instrument.sounds().get(self.variant).name.to_string(),
+            display_name,
+        )
+    }
+
+    /// Keep a loaded file when changing instruments and use the last sound
+    /// if the new instrument has fewer choices.
+    pub(super) fn within(mut self, instrument: &TrackInstrument) -> Self {
+        self.variant = self.variant.min(instrument.sounds().last());
+        self
     }
 }
 
@@ -238,26 +242,16 @@ impl TrackRow {
     /// What this row sounds like.
     #[must_use]
     pub fn voice(&self) -> Voice {
-        match &self.sound {
-            SoundChoice::Builtin(variant) => self.instrument.voice(*variant),
-            SoundChoice::Custom(path) => Voice::File(path.clone()),
-        }
+        self.sound.file.as_ref().map_or_else(
+            || self.instrument.voice(self.sound.variant),
+            |path| Voice::File(path.clone()),
+        )
     }
 
-    /// The synthesised sound that is heard while a file of this row cannot be
-    /// loaded: that of the chosen sound, or of the first for a file of the track.
+    /// The chosen design plays while a file cannot be loaded.
     #[must_use]
     pub fn stand_in(&self) -> Design {
-        self.instrument.sounds().get(self.own_place()).design
-    }
-
-    /// The place of the instrument's sound that the row goes by: the chosen one,
-    /// or the first when it plays a file of its own.
-    pub(super) fn own_place(&self) -> usize {
-        match self.sound {
-            SoundChoice::Builtin(variant) => variant,
-            SoundChoice::Custom(_) => 0,
-        }
+        self.instrument.sounds().get(self.sound.variant).design
     }
 
     /// The name of this row's sound, as shown in its drop-down.

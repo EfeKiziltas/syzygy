@@ -40,10 +40,7 @@ pub(super) fn maker_section(
         let mut others = choices.pattern.iter().filter(|other| *other != made);
         others.any(|other| other.name.as_str() == name)
     };
-    let chosen = match row.sound {
-        SoundChoice::Builtin(place) => Some(place),
-        SoundChoice::Custom(_) => None,
-    };
+    let chosen = row.sound.file.is_none().then_some(row.sound.variant);
     let panel = instrument_maker(
         ui,
         id,
@@ -58,7 +55,7 @@ pub(super) fn maker_section(
     let now = panel.made.clone().map(Arc::new);
     let now = now.as_ref().unwrap_or(made);
     let sound_edit = panel.sound.map(|edit| match edit {
-        SoundEdit::Choose(place) => RowEdit::SetSound(SoundChoice::Builtin(place)),
+        SoundEdit::Choose(place) => RowEdit::SetSound(SoundChoice::builtin(place)),
         SoundEdit::Add => RowEdit::AddSound,
         SoundEdit::Remove(place) => RowEdit::RemoveSound(place),
     });

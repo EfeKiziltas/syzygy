@@ -54,7 +54,7 @@ fn choosing_a_builtin_sound_changes_the_model_and_sends_it() -> Result<(), Box<d
     harness.get_by_label("Dark").click();
     harness.run();
     let ride = harness.state().model.rows.first().ok_or("no ride row")?;
-    assert_eq!(ride.sound, SoundChoice::Builtin(1));
+    assert_eq!(ride.sound, SoundChoice::builtin(1));
     assert!(
         matches!(
             calls(&output).as_slice(),
@@ -114,7 +114,7 @@ fn a_custom_wav_replaces_the_builtin_sound_of_its_track() -> Result<(), Box<dyn 
     assert!(!has_arrangement(&app));
     assert_eq!(
         app.model.rows.first().map(|row| row.sound.clone()),
-        Some(SoundChoice::Custom(path))
+        Some(SoundChoice::file(path))
     );
     let (after, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     assert_eq!(problems, Vec::new());
@@ -144,7 +144,7 @@ fn sounds_that_no_track_uses_any_more_are_dropped_from_the_cache() -> Result<(),
     assert_eq!(app.library.cached_files(), 2);
 
     // Track 1 goes back to a built-in sound: its file is not needed.
-    app.model.set_sound(1, SoundChoice::Builtin(0));
+    app.model.set_sound(1, SoundChoice::builtin(0));
     let _ = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     assert_eq!(app.library.cached_files(), 1);
 
@@ -319,7 +319,7 @@ fn a_warning_that_was_asked_for_is_shown_beside_a_file_error() -> Result<(), Box
     assert!(app.send_changes());
     app.tell(Err("Could not save loop.json".to_owned()));
     app.model
-        .set_sound(1, SoundChoice::Custom(directory.path().join("lost.wav")));
+        .set_sound(1, SoundChoice::file(directory.path().join("lost.wav")));
     app.send_changes();
     assert!(sound_text(&app)?.starts_with("2 sound files could not be loaded"));
     Ok(())
@@ -331,9 +331,9 @@ fn a_warning_about_another_file_of_the_same_name_is_news() -> Result<(), Box<dyn
     let first = directory.path().join("kit-a").join("kick.wav");
     let second = directory.path().join("kit-b").join("kick.wav");
     let (mut app, output, host) = with_sound();
-    app.model.set_sound(0, SoundChoice::Custom(first.clone()));
+    app.model.set_sound(0, SoundChoice::file(first.clone()));
     app.send_changes();
-    app.model.set_sound(0, SoundChoice::Custom(second));
+    app.model.set_sound(0, SoundChoice::file(second));
     // The audio thread has no room while the export is refused, nor after.
     output.borrow_mut().queue = Queue::Full(2);
     let exported = directory.path().join("loop.wav");
@@ -342,7 +342,7 @@ fn a_warning_about_another_file_of_the_same_name_is_news() -> Result<(), Box<dyn
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
 
     // Undo: the other file, which reads the same in the warning.
-    app.model.set_sound(0, SoundChoice::Custom(first));
+    app.model.set_sound(0, SoundChoice::file(first));
     app.send_changes();
     assert!(sound_text(&app)?.ends_with("using the default sound instead"));
     Ok(())
@@ -776,7 +776,7 @@ fn a_warning_about_a_sound_that_was_refused_and_then_undone_does_not_stay()
     // A file that is not there, as a Redo brings it back: the arrangement
     // with its stand-in is built, and the audio thread has no room for it.
     let missing = directory.path().join("missing.wav");
-    app.model.set_sound(0, SoundChoice::Custom(missing));
+    app.model.set_sound(0, SoundChoice::file(missing));
     output.borrow_mut().queue = Queue::Full(1);
     assert!(app.send_changes());
     assert!(sound_text(&app)?.contains("using the default sound instead"));

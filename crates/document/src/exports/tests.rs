@@ -119,7 +119,7 @@ fn a_wav_file_is_not_made_with_another_sound_than_the_one_chosen() -> TestResult
     let folder = tempfile::tempdir()?;
     let gone = folder.path().join("gone.wav");
     let mut model = four_tracks();
-    model.set_sound(0, SoundChoice::Custom(gone.clone()));
+    model.set_sound(0, SoundChoice::file(gone.clone()));
     let mut library = SoundLibrary::new();
     let refusal = WavFile::of(&model, &mut library).err().ok_or("a file")?;
     assert!(refusal.to_string().starts_with("could not read gone.wav"));
@@ -137,7 +137,7 @@ fn a_sound_file_that_is_gone_stops_a_wav_file_even_if_its_sound_is_known() -> Te
     let hit = folder.path().join("hit.wav");
     let mut model = four_tracks();
     WavFile::of(&model, &mut SoundLibrary::new())?.write(std::fs::File::create(&hit)?)?;
-    model.set_sound(0, SoundChoice::Custom(hit.clone()));
+    model.set_sound(0, SoundChoice::file(hit.clone()));
     let mut library = SoundLibrary::new();
     WavFile::of(&model, &mut library)?;
 

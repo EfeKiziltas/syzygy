@@ -212,7 +212,7 @@ fn ride_and_crowd(crowd: usize) -> Result<Model, Box<dyn Error>> {
     let mut ride =
         TrackRow::from_notation(Instrument::Ride, "X...............", StepChoice::Sixteenth)
             .ok_or("ride")?;
-    ride.sound = SoundChoice::Builtin(2);
+    ride.sound = SoundChoice::builtin(2);
     model.rows.push(ride);
     for _ in 0..crowd {
         let thirty_seconds = StepChoice::Tuplet {
@@ -221,7 +221,7 @@ fn ride_and_crowd(crowd: usize) -> Result<Model, Box<dyn Error>> {
         };
         let mut dense =
             TrackRow::from_notation(Instrument::Ride, "x", thirty_seconds).ok_or("dense")?;
-        dense.sound = SoundChoice::Builtin(2);
+        dense.sound = SoundChoice::builtin(2);
         model.rows.push(dense);
     }
     Ok(model)

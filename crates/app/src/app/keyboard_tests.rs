@@ -409,7 +409,7 @@ fn a_button_that_goes_away_leaves_the_keyboard_near_it() -> TestResult {
     let first = model.rows.first_mut().ok_or("no track")?;
     first.set_instrument(Arc::new(made));
     let id = first.id;
-    model.set_sound(0, SoundChoice::Builtin(2));
+    model.set_sound(0, SoundChoice::builtin(2));
     let host = fake::host([]);
     host.borrow_mut().data_folder = Some(folder.path().to_owned());
     let mut harness = window(with_model(host, model), 1000.0, egui::Theme::Dark);
@@ -432,7 +432,7 @@ fn a_button_that_goes_away_leaves_the_keyboard_near_it() -> TestResult {
     }
     // The track plays a file of its own, so none of the sounds is chosen.
     let model = &mut harness.state_mut().model;
-    model.set_sound(0, SoundChoice::Custom("/own.wav".into()));
+    model.set_sound(0, SoundChoice::file("/own.wav".into()));
     Section::Instrument.set_open(&harness.ctx, id, true);
     harness.run();
     harness
@@ -444,7 +444,7 @@ fn a_button_that_goes_away_leaves_the_keyboard_near_it() -> TestResult {
     harness
         .state_mut()
         .model
-        .set_sound(0, SoundChoice::Builtin(0));
+        .set_sound(0, SoundChoice::builtin(0));
     // The mouse does not move it.
     harness.ctx.memory_mut(egui::Memory::stop_text_input);
     for button in [

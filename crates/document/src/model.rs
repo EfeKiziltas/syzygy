@@ -70,7 +70,7 @@ impl Default for Model {
         .into_iter()
         .filter_map(|(instrument, notation, sound, volume)| {
             let mut row = TrackRow::from_notation(instrument, notation, StepChoice::Sixteenth)?;
-            row.sound = SoundChoice::Builtin(sound);
+            row.sound = SoundChoice::builtin(sound);
             row.strip.volume = volume;
             Some(row)
         })
@@ -267,22 +267,21 @@ impl Model {
         let (key, sounds, chosen) = match &current.instrument {
             TrackInstrument::Kit(kit) => {
                 let sounds = current.instrument.sounds();
-                let sound = match &current.sound {
-                    SoundChoice::Builtin(variant) => sounds.get(*variant).clone(),
-                    SoundChoice::Custom(path) => {
-                        MadeSound::of_file(path.clone(), sounds.get(0).design, |_| false)
-                    }
+                let selected = sounds.get(current.sound.variant);
+                let sound = match &current.sound.file {
+                    None => selected.clone(),
+                    Some(path) => MadeSound::of_file(path.clone(), selected.design, |_| false),
                 };
                 (kit.key(), SoundList::from(sound), SoundChoice::default())
             }
             TrackInstrument::Made(made) => {
                 let mut sounds = made.sounds.clone();
-                let chosen = match &current.sound {
+                let chosen = match &current.sound.file {
                     // With no room for it, the track goes on playing the file.
-                    SoundChoice::Custom(path) => sounds
+                    Some(path) => sounds
                         .add_file(path.clone())
-                        .map_or_else(|| current.sound.clone(), SoundChoice::Builtin),
-                    own @ SoundChoice::Builtin(_) => own.clone(),
+                        .map_or_else(|| current.sound.clone(), SoundChoice::builtin),
+                    None => current.sound.clone(),
                 };
                 (made.key, sounds, chosen)
             }
@@ -333,7 +332,7 @@ impl Model {
     /// Adds a copy of the sound that a track plays to its made instrument, and
     /// has the track play it. Does nothing if there is no room.
     pub fn add_sound(&mut self, row: usize) {
-        let place = self.rows.get(row).map_or(0, TrackRow::own_place);
+        let place = self.rows.get(row).map_or(0, |row| row.sound.variant);
         self.grow_instrument(row, |sounds| sounds.add_like(place));
     }
 
@@ -387,7 +386,7 @@ impl Model {
             return false;
         };
         self.replace_instrument(&before, edited, |chosen| chosen);
-        self.set_sound(row, SoundChoice::Builtin(place));
+        self.set_sound(row, SoundChoice::builtin(place));
         true
     }
 
@@ -409,9 +408,7 @@ impl Model {
                 .made()
                 .is_some_and(|made| Arc::ptr_eq(made, before))
             {
-                if let SoundChoice::Builtin(chosen) = &mut row.sound {
-                    *chosen = moved(*chosen);
-                }
+                row.sound.variant = moved(row.sound.variant);
                 row.set_instrument(Arc::clone(&edited));
             }
         }

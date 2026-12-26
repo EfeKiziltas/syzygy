@@ -152,15 +152,13 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
     let picked = drop_down(ui, list, &control_name(index, "sound"), |ui| {
         let mut picked = None;
         for (variant, name) in row.instrument.sounds().names().into_iter().enumerate() {
-            let selected = row.sound == SoundChoice::Builtin(variant);
+            let selected = row.sound == SoundChoice::builtin(variant);
             if ui.selectable_label(selected, name).clicked() {
-                picked = Some(SoundPick::Choose(SoundChoice::Builtin(variant)));
+                picked = Some(SoundPick::Choose(SoundChoice::builtin(variant)));
             }
         }
         // The current file, shown as chosen; clicking it changes nothing.
-        if matches!(row.sound, SoundChoice::Custom(_))
-            && ui.selectable_label(true, row.sound_label()).clicked()
-        {
+        if row.sound.file.is_some() && ui.selectable_label(true, row.sound_label()).clicked() {
             picked = Some(SoundPick::Choose(row.sound.clone()));
         }
         if ui.selectable_label(false, "Load WAV…").clicked() {

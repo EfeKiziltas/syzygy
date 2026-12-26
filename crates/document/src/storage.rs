@@ -28,8 +28,9 @@
 //! written out in full (see `instrument/file.rs`).
 //!
 //! A track's `"sound"` is `{ "builtin": 1 }` (its place in the instrument's
-//! list of sounds, counted from 0) or
-//! `{ "file": "sounds/kick.wav" }`. A file in the folder of the pattern file,
+//! list of sounds, counted from 0), `{ "file": "sounds/kick.wav" }` for a file
+//! replacing the first sound, or `{ "file_at": { "variant": 1, "file": "bell.wav" } }`
+//! to keep another sound's playing part. A file in the folder of the pattern file,
 //! or below it, is written as a path from that folder (with `/` between the
 //! parts), so a folder with its sounds can be moved or shared; any other file
 //! is written as an absolute path. A path from the folder may not leave it
@@ -44,7 +45,7 @@
 //! without them load with a flat equalizer and full volume.
 //!
 //! The `"version"` is 1 for the original kit, 2 for newer instruments and
-//! 3 for a made instrument with the Body knob turned up.
+//! 3 for a made instrument with Body or a WAV replacing a later sound.
 //!
 //! A track may also have `"muted": true` and `"solo": true`. They are only
 //! written when true, and a file without them loads with both off.
@@ -69,7 +70,7 @@ use crate::model::{
 use crate::sound_path::{self, SoundPathError};
 use crate::volume::Volume;
 
-/// Version 3 adds the Body knob to made sounds.
+/// Version 3 adds Body to made sounds and remembers which sound a WAV replaces.
 const FORMAT_VERSION: u32 = 3;
 /// Version 2 covers made instruments and any newer instrument or sound of
 /// the kit. Its readers can say which instrument or sound they don't know.
@@ -234,12 +235,13 @@ const fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// A track's sound in the file: `{ "builtin": 1 }` or `{ "file": "/a/b.wav" }`.
+/// The track's chosen sound, including the place a file takes.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum SoundDto {
     Builtin(usize),
     File(String),
+    FileAt { variant: usize, file: String },
 }
 
 impl Default for SoundDto {
@@ -251,9 +253,18 @@ impl Default for SoundDto {
 impl SoundDto {
     /// The file's way of saying `sound`, for a pattern file in `dir`.
     fn new(sound: &SoundChoice, dir: &Path) -> Result<Self, StorageError> {
-        Ok(match sound {
-            SoundChoice::Builtin(variant) => Self::Builtin(*variant),
-            SoundChoice::Custom(path) => Self::File(sound_path::to_text(path, Some(dir))?),
+        let SoundChoice { variant, file } = sound;
+        let Some(path) = file else {
+            return Ok(Self::Builtin(*variant));
+        };
+        let file = sound_path::to_text(path, Some(dir))?;
+        Ok(if *variant == 0 {
+            Self::File(file)
+        } else {
+            Self::FileAt {
+                variant: *variant,
+                file,
+            }
         })
     }
 }
@@ -266,18 +277,11 @@ fn sound_choice(
     instrument: &TrackInstrument,
     dir: &Path,
 ) -> Result<SoundChoice, String> {
-    match sound {
-        SoundDto::Builtin(variant) => builtin(*variant, instrument),
-        SoundDto::File(text) => {
-            let path = sound_path::from_written(Path::new(text), Some(dir));
-            path.map(SoundChoice::Custom)
-                .map_err(|error| error.to_string())
-        }
-    }
-}
-
-/// A numbered sound must exist on this particular instrument.
-fn builtin(variant: usize, instrument: &TrackInstrument) -> Result<SoundChoice, String> {
+    let (variant, file) = match sound {
+        SoundDto::Builtin(variant) => (*variant, None),
+        SoundDto::File(path) => (0, Some(path)),
+        SoundDto::FileAt { variant, file } => (*variant, Some(file)),
+    };
     let last = instrument.sounds().last();
     if variant > last {
         return Err(format!(
@@ -285,7 +289,11 @@ fn builtin(variant: usize, instrument: &TrackInstrument) -> Result<SoundChoice, 
             instrument.name()
         ));
     }
-    Ok(SoundChoice::Builtin(variant))
+    let file = file
+        .map(|path| sound_path::from_written(Path::new(path), Some(dir)))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    Ok(SoundChoice { variant, file })
 }
 
 /// `instrument` with the paths of its sound files put through `map`. One of the
@@ -464,18 +472,14 @@ fn version_for(model: &Model) -> u32 {
             Instrument::Ride,
             Instrument::RideBell,
         ];
-        let sound = match sound {
-            SoundChoice::Builtin(variant) => *variant < 3,
-            SoundChoice::Custom(_) => true,
-        };
+        let sound = sound.variant < 3;
         strokes && step && sound && instruments.iter().any(|one| *instrument == *one)
     };
     // Built-in sounds are saved by index. Only made instruments carry knobs.
-    if rows
-        .iter()
-        .filter_map(|row| row.instrument.made())
-        .any(|made| made.uses_body())
-    {
+    if rows.iter().any(|row| {
+        (row.sound.file.is_some() && row.sound.variant != 0)
+            || row.instrument.made().is_some_and(|made| made.uses_body())
+    }) {
         FORMAT_VERSION
     } else if rows.iter().all(known) {
         FIRST_VERSION
@@ -730,7 +734,7 @@ mod tests {
         )
         .ok_or(StorageError::Invalid("bad notation".to_owned()))?;
         bell.own_bpm = Some(Tempo::clamped(133));
-        bell.sound = SoundChoice::Custom(PathBuf::from("/sounds/bell.wav"));
+        bell.sound = SoundChoice::file(PathBuf::from("/sounds/bell.wav"));
         bell.strip = StripChoice::new(25, EqChoice::new(2, -5, 12));
         Ok(Model {
             rows: vec![kick, bell],
@@ -978,7 +982,7 @@ mod tests {
         let model = from_json(&text, Path::new(""))?;
         assert_eq!(
             model.rows.first().ok_or("no row")?.sound,
-            SoundChoice::Builtin(0)
+            SoundChoice::builtin(0)
         );
         Ok(())
     }
@@ -986,7 +990,7 @@ mod tests {
     #[test]
     fn builtin_and_file_sounds_round_trip() -> Result<(), Box<dyn Error>> {
         let mut model = tuplet_model()?;
-        model.rows.first_mut().ok_or("no row")?.sound = SoundChoice::Builtin(2);
+        model.rows.first_mut().ok_or("no row")?.sound = SoundChoice::builtin(2);
         let text = to_json(&model, Path::new(""))?;
         assert!(text.contains(r#""builtin": 2"#), "{text}");
         assert_eq!(from_json(&text, Path::new(""))?, model);
@@ -1086,7 +1090,7 @@ mod tests {
             for sound in 0..3 {
                 let row = model.rows.first_mut().ok_or("no row")?;
                 row.set_instrument(instrument);
-                row.sound = SoundChoice::Builtin(sound);
+                row.sound = SoundChoice::builtin(sound);
                 assert_eq!(version(&model)?, 1, "{instrument} {sound}");
             }
         }
@@ -1100,13 +1104,49 @@ mod tests {
             assert_eq!(version(&model)?, 2);
         }
         // A fourth sound, if the kit ever has one.
-        model.rows.first_mut().ok_or("no row")?.sound = SoundChoice::Builtin(3);
+        model.rows.first_mut().ok_or("no row")?.sound = SoundChoice::builtin(3);
         assert_eq!(version_for(&model), 2);
         Ok(())
     }
 
     #[test]
-    fn only_a_made_sound_with_body_needs_pattern_version_three() -> Result<(), Box<dyn Error>> {
+    fn a_track_file_keeps_its_choice_in_the_pattern_and_session() -> Result<(), Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let session = dir.path().join("last.json");
+        let mut model = four_tracks();
+        for (variant, expected) in [(0, 1), (1, 3)] {
+            model.set_sound(
+                0,
+                SoundChoice {
+                    variant,
+                    file: Some(dir.path().join("my.wav")),
+                },
+            );
+            let text = to_json(&model, dir.path())?;
+            assert_eq!(version_for(&model), expected);
+            assert!(!text.contains(dir.path().to_string_lossy().as_ref()));
+            assert_eq!(from_json(&text, dir.path())?, model);
+            session::write(&session, &model, None)?;
+            assert_eq!(session::read(&session)?.ok_or("no session")?.model, model);
+        }
+        for (sound, problem) in [
+            (
+                r#"{"file_at":{"variant":99,"file":"mine.wav"}}"#,
+                "knows no sound 99",
+            ),
+            (
+                r#"{"file_at":{"variant":1,"file":"../mine.wav"}}"#,
+                "folder",
+            ),
+        ] {
+            let message = invalid_message(&file_with(100, &with_sound(sound)))?;
+            assert!(message.contains(problem), "{message}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_made_sound_with_body_needs_pattern_version_three() -> Result<(), Box<dyn Error>> {
         let dir = tempfile::tempdir()?;
         let session = dir.path().join("last.json");
         for start in Instrument::ALL {
@@ -1357,7 +1397,7 @@ mod tests {
         let row = model.rows.first().ok_or("no track")?;
         assert_eq!(row.strip, StripChoice::default());
         assert!(row.strip.is_neutral());
-        assert_eq!(row.sound, SoundChoice::Builtin(1));
+        assert_eq!(row.sound, SoundChoice::builtin(1));
         Ok(())
     }
 
@@ -1413,9 +1453,7 @@ mod tests {
         prop_assert!(model.rows.len() <= MAX_TRACKS);
         for row in &model.rows {
             prop_assert!(row.cell.len().get() <= MAX_CELL_LEN);
-            if let SoundChoice::Builtin(variant) = row.sound {
-                prop_assert!(variant <= row.instrument.sounds().last());
-            }
+            prop_assert!(row.sound.variant <= row.instrument.sounds().last());
         }
         Ok(())
     }
@@ -1443,9 +1481,9 @@ mod tests {
                 .prop_map(|(strokes, beats)| StepChoice::Tuplet { strokes, beats }),
         ];
         let choice = prop_oneof![
-            (0_usize..100).prop_map(SoundChoice::Builtin),
+            (0_usize..100).prop_map(SoundChoice::builtin),
             "/[a-z0-9_ -]{1,10}(/[a-z0-9_ -]{1,10}){0,2}\\.wav"
-                .prop_map(|path| SoundChoice::Custom(PathBuf::from(path))),
+                .prop_map(|path| SoundChoice::file(PathBuf::from(path))),
         ];
         let kit = select(&Instrument::ALL).prop_map(TrackInstrument::from);
         let sound = (
@@ -1566,7 +1604,7 @@ mod tests {
     /// A model whose first track plays the file at `sound`.
     fn model_with_sound(sound: PathBuf) -> Model {
         let mut model = four_tracks();
-        model.set_sound(0, SoundChoice::Custom(sound));
+        model.set_sound(0, SoundChoice::file(sound));
         model
     }
 
@@ -1684,7 +1722,7 @@ mod tests {
         let moved = from_json(&std::fs::read_to_string(&path)?, &second)?;
         assert_eq!(
             moved.rows.first().map(|row| row.sound.clone()),
-            Some(SoundChoice::Custom(second.join("sounds").join("kick.wav")))
+            Some(SoundChoice::file(second.join("sounds").join("kick.wav")))
         );
         Ok(())
     }
@@ -1692,10 +1730,7 @@ mod tests {
     /// The sound file of the first track, with every link resolved.
     #[cfg(unix)]
     fn first_sound_file(model: &Model) -> Result<PathBuf, Box<dyn Error>> {
-        let path = model.rows.first().and_then(|row| match &row.sound {
-            SoundChoice::Custom(path) => Some(path),
-            SoundChoice::Builtin(_) => None,
-        });
+        let path = model.rows.first().and_then(|row| row.sound.file.as_ref());
         Ok(std::fs::canonicalize(path.ok_or("no sound file")?)?)
     }
 
@@ -1724,7 +1759,7 @@ mod tests {
         let hit = link.with_file_name("kick.wav");
         std::fs::write(&hit, "")?;
         let mut model = four_tracks();
-        model.set_sound(0, SoundChoice::Custom(hit.clone()));
+        model.set_sound(0, SoundChoice::file(hit.clone()));
         save(&link, &model)?;
         assert!(std::fs::symlink_metadata(&link)?.is_symlink());
         let hit = std::fs::canonicalize(hit)?;
@@ -1740,7 +1775,7 @@ mod tests {
         let hit = real.with_file_name("kick.wav");
         std::fs::write(&hit, "")?;
         let mut model = four_tracks();
-        model.set_sound(0, SoundChoice::Custom(hit.clone()));
+        model.set_sound(0, SoundChoice::file(hit.clone()));
         save(&real, &model)?;
         assert_eq!(
             first_sound_file(&load(&link)?)?,
@@ -1785,7 +1820,7 @@ mod tests {
         made.sounds.add_file(file);
         let row = model.rows.first_mut().ok_or("no row")?;
         row.set_instrument(Arc::new(made));
-        row.sound = SoundChoice::Builtin(1);
+        row.sound = SoundChoice::builtin(1);
         Ok(model)
     }
 
@@ -1879,12 +1914,12 @@ mod tests {
         let model = from_json(&with_file("a/b.wav"), Path::new("/music"))?;
         assert_eq!(
             model.rows.first().map(|row| row.sound.clone()),
-            Some(SoundChoice::Custom(PathBuf::from("/music/a/b.wav")))
+            Some(SoundChoice::file(PathBuf::from("/music/a/b.wav")))
         );
         let model = from_json(&with_file("/old/kick.wav"), Path::new("/music"))?;
         assert_eq!(
             model.rows.first().map(|row| row.sound.clone()),
-            Some(SoundChoice::Custom(PathBuf::from("/old/kick.wav")))
+            Some(SoundChoice::file(PathBuf::from("/old/kick.wav")))
         );
         Ok(())
     }
@@ -1919,7 +1954,7 @@ mod tests {
         model.rows.resize(MAX_TRACKS + 1, row);
         refuses(&model)?;
         let mut model = good.clone();
-        model.rows.first_mut().ok_or("missing first track")?.sound = SoundChoice::Builtin(999);
+        model.rows.first_mut().ok_or("missing first track")?.sound = SoundChoice::builtin(999);
         refuses(&model)?;
         let mut model = good.clone();
         crate::fixtures::row_mut(&mut model, 1)?.strip.eq.low = -13;
