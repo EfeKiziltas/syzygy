@@ -214,13 +214,19 @@ impl Model {
     /// the top.
     #[must_use]
     pub fn made_instruments(&self) -> Vec<Arc<MadeInstrument>> {
-        let mut found: Vec<Arc<MadeInstrument>> = Vec::new();
-        for made in self.rows.iter().filter_map(|row| row.instrument.made()) {
-            if !found.contains(made) {
-                found.push(Arc::clone(made));
-            }
-        }
-        found
+        self.made_with_track()
+            .map(|(_, made)| Arc::clone(made))
+            .collect()
+    }
+
+    /// The first track playing each made instrument. Two instruments can have
+    /// the same name and colour but different settings.
+    pub fn made_with_track(&self) -> impl Iterator<Item = (usize, &Arc<MadeInstrument>)> {
+        self.rows.iter().enumerate().filter_map(|(index, row)| {
+            let made = row.instrument.made()?;
+            let mut earlier = self.rows.iter().take(index);
+            (!earlier.any(|row| row.instrument.made() == Some(made))).then_some((index, made))
+        })
     }
 
     /// Has tracks whose made instruments are equal share one, as when a pattern was

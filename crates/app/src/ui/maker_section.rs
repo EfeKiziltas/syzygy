@@ -37,8 +37,10 @@ pub(super) fn maker_section(
     let scope = track_name(index);
     let id = Section::Instrument.id(row.id).with("draft");
     let taken = |name: &str| {
-        let mut others = choices.pattern.iter().filter(|other| *other != made);
-        others.any(|other| other.name.as_str() == name)
+        choices
+            .pattern
+            .iter()
+            .any(|(_, other)| other != made && other.name.as_str() == name)
     };
     let chosen = row.sound.file.is_none().then_some(row.sound.variant);
     let panel = instrument_maker(

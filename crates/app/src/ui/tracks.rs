@@ -202,7 +202,10 @@ fn rows_ui(
 ) -> Rows {
     let audible: Vec<bool> = model.audibility().collect();
     let choices = Choices {
-        pattern: model.made_instruments(),
+        pattern: model
+            .made_with_track()
+            .map(|(i, made)| (i, Arc::clone(made)))
+            .collect(),
         shelf,
     };
     let mut rows = Rows::default();

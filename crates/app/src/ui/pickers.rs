@@ -32,35 +32,9 @@ pub(super) enum SoundPick {
 /// The instruments to choose from besides the kit.
 pub(super) struct Choices<'a> {
     /// Those that the pattern uses.
-    pub(super) pattern: Vec<Arc<MadeInstrument>>,
+    pub(super) pattern: Vec<(usize, Arc<MadeInstrument>)>,
     /// Those that any pattern can use.
     pub(super) shelf: &'a Shelf,
-}
-
-impl Choices<'_> {
-    /// The lists to show, each with its title. An instrument is in the first
-    /// one that has it.
-    fn lists(&self) -> [(&'static str, Vec<&Arc<MadeInstrument>>); 3] {
-        let mut seen: Vec<&Arc<MadeInstrument>> = Vec::new();
-        let sources = [
-            ("In this pattern", self.pattern.as_slice()),
-            ("My instruments", self.shelf.own()),
-            ("More instruments", self.shelf.shipped()),
-        ];
-        sources.map(|(title, source)| {
-            let known = seen.len();
-            seen.extend(
-                source
-                    .iter()
-                    .filter(|made| {
-                        let known = seen.get(..known).unwrap_or_default();
-                        !known.contains(made)
-                    })
-                    .collect::<Vec<_>>(),
-            );
-            (title, seen.get(known..).unwrap_or_default().to_vec())
-        })
-    }
 }
 
 /// What the user did in a row's instrument drop-down.
@@ -116,32 +90,75 @@ fn instrument_entries(
     if ui.selectable_label(false, own).clicked() {
         picked = Some(InstrumentPick::Make);
     }
-    for (title, list) in choices.lists() {
-        if !list.is_empty() {
-            ui.separator();
-            ui.label(RichText::new(title).small().weak());
+    if let Some(chosen) = made_instruments(ui, row, choices) {
+        picked = Some(InstrumentPick::Choose(chosen.into()));
+    }
+    picked
+}
+
+/// Keep sharing an instrument already in the pattern. Taking one off the
+/// shelf starts an independent draft, even if it was saved in this window.
+fn made_instruments(
+    ui: &mut egui::Ui,
+    row: &TrackRow,
+    choices: &Choices<'_>,
+) -> Option<Arc<MadeInstrument>> {
+    let mut picked = None;
+    let mut seen = Vec::new();
+    let heading = |ui: &mut egui::Ui, title| {
+        ui.separator();
+        ui.label(RichText::new(title).small().weak());
+    };
+    if !choices.pattern.is_empty() {
+        heading(ui, "In this pattern");
+    }
+    for (index, made) in &choices.pattern {
+        seen.push(made);
+        let namesake = choices
+            .pattern
+            .iter()
+            .any(|(i, other)| i != index && other.name == made.name);
+        let label = if namesake {
+            format!("{} · Track {}", made.name, index + 1)
+        } else {
+            made.name.to_string()
+        };
+        let selected = row.instrument.made() == Some(made);
+        if made_entry(ui, selected, made, &label).clicked() {
+            picked = Some(Arc::clone(made));
         }
+    }
+    for (title, list) in [
+        ("My instruments", choices.shelf.own()),
+        ("More instruments", choices.shelf.shipped()),
+    ] {
+        let start = seen.len();
         for made in list {
-            let selected = row.instrument.made() == Some(made);
-            if made_entry(ui, selected, made).clicked() {
-                let chosen = if choices.pattern.contains(made) {
-                    Arc::clone(made)
-                } else {
-                    Arc::new(made.independent_copy())
-                };
-                picked = Some(InstrumentPick::Choose(chosen.into()));
+            if seen.contains(&made) {
+                continue;
+            }
+            if seen.len() == start {
+                heading(ui, title);
+            }
+            seen.push(made);
+            if made_entry(ui, false, made, made.name.as_str()).clicked() {
+                picked = Some(Arc::new(made.independent_copy()));
             }
         }
     }
     picked
 }
 
-/// A made instrument in the instrument drop-down, with a dot in its colour: a
-/// pattern can have two of the same name.
-fn made_entry(ui: &mut egui::Ui, selected: bool, made: &MadeInstrument) -> egui::Response {
+/// A made instrument in the drop-down, with a dot in its colour.
+fn made_entry(
+    ui: &mut egui::Ui,
+    selected: bool,
+    made: &MadeInstrument,
+    label: &str,
+) -> egui::Response {
     let dot = IdSalt::new("dot");
     let size = egui::Vec2::splat(ui.text_style_height(&TextStyle::Button));
-    let entry = Button::selectable(selected, (Atom::custom(dot, size), made.name.as_str()));
+    let entry = Button::selectable(selected, (Atom::custom(dot, size), label));
     let entry = entry.atom_ui(ui);
     if let Some(rect) = entry.rect(dot) {
         let colour = theme::instrument_accent(made.tint, theme::theme_of(ui));

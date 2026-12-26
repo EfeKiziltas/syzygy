@@ -476,6 +476,42 @@ fn two_shakers(folder: &Path) -> Result<(DrumApp, Shelf), Box<dyn Error>> {
 }
 
 #[test]
+fn namesakes_show_their_first_track_and_rejoin_the_right_sound_after_a_move() -> TestResult {
+    let mut model = four_tracks();
+    let first = Arc::new(shaker()?);
+    let mut second = shaker()?;
+    second.sounds.get_mut(0).key = Instrument::Ride.key();
+    let second = Arc::new(second);
+    row_mut(&mut model, 0)?.set_instrument(Arc::clone(&first));
+    row_mut(&mut model, 2)?.set_instrument(Arc::clone(&second));
+    let mut harness = shown(quiet_for(model));
+    click(&mut harness, "Track 2 instrument");
+    harness.get_by_label("Shaker · Track 3");
+    click(&mut harness, "Shaker · Track 1");
+    assert_eq!(row(&harness, 1)?.instrument.made(), Some(&first));
+    harness.state_mut().model.move_row(2, 0);
+    harness.run();
+    click(&mut harness, "Track 4 instrument");
+    harness.get_by_label("Shaker · Track 2");
+    assert!(harness.query_by_label("Shaker · Track 3").is_none());
+    click(&mut harness, "Shaker · Track 1");
+    let chosen = row(&harness, 3)?.instrument.made().ok_or("lost shaker")?;
+    assert!(Arc::ptr_eq(chosen, &second));
+    click(&mut harness, "Track 4 edit the instrument");
+    click(&mut harness, "Track 4 colour forest");
+    assert_eq!(
+        row(&harness, 0)?
+            .instrument
+            .made()
+            .ok_or("lost linked shaker")?
+            .tint,
+        Tint::Forest
+    );
+    assert_eq!(row(&harness, 1)?.instrument.made(), Some(&first));
+    Ok(())
+}
+
+#[test]
 fn choosing_another_shaker_cannot_replace_the_saved_one_in_the_same_frame() -> TestResult {
     let folder = tempfile::tempdir()?;
     let file = folder.path().join("instruments.json");
@@ -488,17 +524,13 @@ fn choosing_another_shaker_cannot_replace_the_saved_one_in_the_same_frame() -> T
     let mut harness = shown(app_in(folder.path(), model));
     click(&mut harness, "Track 1 edit the instrument");
     click(&mut harness, "Track 1 instrument");
-    let menu = harness.get_by_label("In this pattern").rect().bottom();
-    harness
-        .get_all_by_label_contains("Shaker")
-        .filter(|node| node.rect().top() > menu)
-        .nth(1)
-        .ok_or("no second shaker")?
-        .click_accesskit();
-    harness
-        .get_by_label("Track 1 replace shaker in my instruments")
-        .click_accesskit();
-    harness.run();
+    together(
+        &mut harness,
+        [
+            "Shaker · Track 2",
+            "Track 1 replace shaker in my instruments",
+        ],
+    );
     assert_eq!(
         row(&harness, 0)?
             .instrument
@@ -514,7 +546,9 @@ fn choosing_another_shaker_cannot_replace_the_saved_one_in_the_same_frame() -> T
 #[test]
 fn a_sound_loaded_from_the_shelf_keeps_edits_separate_from_the_pattern_copy() -> TestResult {
     let folder = tempfile::tempdir()?;
-    let mut harness = shown(app_in(folder.path(), four_tracks()));
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = Some(folder.path().to_owned());
+    let mut harness = shown(with_model(host.clone(), four_tracks()));
     choose(&mut harness, 1, "Make my own Ride…");
     click(&mut harness, "Track 1 save to my instruments");
     click(&mut harness, "Track 1 colour forest");
@@ -533,6 +567,12 @@ fn a_sound_loaded_from_the_shelf_keeps_edits_separate_from_the_pattern_copy() ->
     let saved = row(&harness, 1)?.instrument.made().ok_or("no saved ride")?;
     assert_ne!(played.tint, saved.tint);
     assert_ne!(played.sounds.id(0), saved.sounds.id(0));
+    let saved = Arc::clone(saved);
+    choose(&mut harness, 2, "My Ride · Track 1");
+    click(&mut harness, "Track 2 sound");
+    together(&mut harness, ["Undo", "Load WAV…"]);
+    assert_eq!(row(&harness, 1)?.instrument.made(), Some(&saved));
+    assert_eq!(host.borrow().asked, []);
     Ok(())
 }
 
