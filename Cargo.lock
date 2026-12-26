@@ -4125,7 +4125,7 @@ dependencies = [
 
 [[package]]
 name = "syzygy"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "allocation-counter",
  "criterion",
@@ -4149,7 +4149,7 @@ dependencies = [
 
 [[package]]
 name = "syzygy-audio"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "criterion",
  "hound",
@@ -4161,7 +4161,7 @@ dependencies = [
 
 [[package]]
 name = "syzygy-document"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "hound",
  "proptest",
@@ -4177,7 +4177,7 @@ dependencies = [
 
 [[package]]
 name = "syzygy-engine"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "criterion",
  "num-rational",
@@ -4188,7 +4188,7 @@ dependencies = [
 
 [[package]]
 name = "syzygy-export"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "hound",
  "midly",
@@ -4202,7 +4202,7 @@ dependencies = [
 
 [[package]]
 name = "syzygy-player"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "allocation-counter",
  "cpal",
