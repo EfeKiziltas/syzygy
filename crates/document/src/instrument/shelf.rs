@@ -529,7 +529,7 @@ mod tests {
         assert_eq!(shelf.own(), Shelf::open(Some(file.clone())).0.own());
         let saved = shelf.own().first().cloned().ok_or("no shaker")?;
         shelf.forget(&saved)?;
-        assert!(Shelf::open(Some(file)).0.own().is_empty());
+        assert_eq!(Shelf::open(Some(file)).0.own(), []);
         Ok(())
     }
 
@@ -551,8 +551,8 @@ mod tests {
             here.keep(Arc::clone(&new)),
             Err(ShelfError::Changed(..))
         ));
-        assert!(here.own().is_empty());
-        assert!(Shelf::open(Some(file.clone())).0.own().is_empty());
+        assert_eq!(here.own(), []);
+        assert_eq!(Shelf::open(Some(file.clone())).0.own(), []);
         here.keep(Arc::clone(&new))?;
         there.keep(Arc::clone(&new))?;
         assert_eq!(Shelf::open(Some(file)).0.own(), [new]);

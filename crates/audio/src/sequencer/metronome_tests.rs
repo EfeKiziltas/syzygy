@@ -591,10 +591,10 @@ fn an_unheard_test_click_cannot_leak_across_play_or_stop() -> TestResult {
     let _ = seq.set_metronome(Some(only));
     seq.click();
     seq.play();
-    assert!(frames_of(&render(&mut seq, BEAT)).is_empty());
+    assert_eq!(frames_of(&render(&mut seq, BEAT)), []);
     seq.click();
     seq.stop();
-    assert!(frames_of(&render(&mut seq, BEAT)).is_empty());
+    assert_eq!(frames_of(&render(&mut seq, BEAT)), []);
     Ok(())
 }
 

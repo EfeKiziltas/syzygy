@@ -328,7 +328,7 @@ fn stop_cancels_a_listen_that_the_queue_refused() -> TestResult {
     rig.output.borrow_mut().queue = Queue::Full(1);
     rig.harness.get_by_label("Track 1 listen").click_accesskit();
     rig.harness.step();
-    assert!(calls(&rig.output).is_empty());
+    assert_eq!(calls(&rig.output), []);
     rig.harness.get_by_label("Stop").click_accesskit();
     rig.harness.step();
     rig.harness.step();

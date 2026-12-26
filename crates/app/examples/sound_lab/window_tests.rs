@@ -58,7 +58,7 @@ fn the_lab_stops_offering_play_and_listen_after_device_loss() -> TestResult {
     window.run();
     click(&mut window, "Play");
     click(&mut window, "Lab listen");
-    assert!(window.state().audio.calls.is_empty());
+    assert_eq!(window.state().audio.calls, []);
     window.get_by_label("Audio output lost. Reopen Sound Lab to reconnect.");
     Ok(())
 }
@@ -146,7 +146,7 @@ fn a_new_export_note_does_not_play_or_end_a_comparison() -> TestResult {
         assert_eq!(state.lab.work.made.sounds.get(0).key.number(), 36);
         assert_eq!(state.lab.instead, other);
         if compare {
-            assert!(state.audio.calls.is_empty());
+            assert_eq!(state.audio.calls, []);
         } else {
             assert_eq!(state.audio.calls, [Heard::Accepted]);
             let heard = state
