@@ -817,6 +817,9 @@ mod tests {
         assert!(!link.can_preview());
         output.borrow_mut().transport = Transport::Stopped;
         assert!(link.can_preview());
+        // Only a Play has to be waited for: a Stop that was taken leaves nothing.
+        link.send_transport(Command::Stop, false, now);
+        assert!(link.can_preview());
     }
 
     #[test]
