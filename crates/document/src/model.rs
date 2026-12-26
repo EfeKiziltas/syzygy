@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use syzygy_audio::{MAX_TRACKS, StripSettings};
-use syzygy_engine::{Cell, Instrument, Pattern, Step, Tempo};
+use syzygy_engine::{Articulation, Cell, Instrument, Pattern, Step, Tempo};
 
 use crate::instrument::kit::{Kit, Preset};
 use crate::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint, TrackInstrument};
@@ -61,16 +61,18 @@ impl Default for Model {
     /// 1/16 notes, in the order of drum notation, with the cymbals at the top
     /// and the kick at the bottom. The ride is a little quieter than the rest.
     fn default() -> Self {
+        let kit = Kit::shipped();
         let rows = [
-            (Instrument::Ride, "X.x.x..", 0, Volume::clamped(80)),
-            (Instrument::HiHat, "X...", 2, Volume::FULL),
-            (Instrument::Snare, "....X...", 0, Volume::FULL),
-            (Instrument::Kick, "X..", 0, Volume::FULL),
+            (Articulation::RideBow, "X.x.x..", Volume::clamped(80)),
+            (Articulation::HatPedal, "X...", Volume::FULL),
+            (Articulation::SnareCentre, "....X...", Volume::FULL),
+            (Articulation::Kick, "X..", Volume::FULL),
         ]
         .into_iter()
-        .filter_map(|(instrument, notation, sound, volume)| {
-            let mut row = TrackRow::from_notation(instrument, notation, StepChoice::Sixteenth)?;
-            row.sound = SoundChoice::builtin(sound);
+        .filter_map(|(stroke, notation, volume)| {
+            let mut row =
+                TrackRow::from_notation(stroke.info().instrument, notation, StepChoice::Sixteenth)?;
+            row.sound = SoundChoice::builtin(kit.preset(stroke).map_or(0, Preset::variant));
             row.strip.volume = volume;
             Some(row)
         })

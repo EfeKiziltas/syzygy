@@ -26,6 +26,8 @@ fn notations(model: &Model) -> Vec<String> {
 
 #[test]
 fn the_default_is_the_starter_groove_in_the_order_of_drum_notation() {
+    use syzygy_engine::Articulation::{HatPedal, Kick, RideBow, SnareCentre};
+    use syzygy_engine::Limb::{LeftFoot, LeftHand, RightFoot, RightHand};
     let model = Model::default();
     assert_eq!(model.bpm, tempo(100));
     assert_eq!(model.master, StripChoice::default());
@@ -45,10 +47,23 @@ fn the_default_is_the_starter_groove_in_the_order_of_drum_notation() {
         ]
     );
     assert_eq!(notations(&model), ["X.x.x..", "X...", "....X...", "X.."]);
-    let choices: Vec<_> = model.rows.iter().map(|row| row.sound.clone()).collect();
-    assert_eq!(choices, [0, 2, 0, 0].map(SoundChoice::builtin));
+    let strokes: Vec<_> = model
+        .rows
+        .iter()
+        .filter_map(|row| row.selected_sound().articulation)
+        .collect();
+    assert_eq!(strokes, [RideBow, HatPedal, SnareCentre, Kick]);
+    let limbs: Vec<_> = strokes.iter().map(|stroke| stroke.info().limb).collect();
+    assert_eq!(limbs, [RightHand, LeftFoot, LeftHand, RightFoot]);
+    let keys: Vec<_> = model
+        .pattern()
+        .tracks
+        .iter()
+        .map(|track| track.part.key().number())
+        .collect();
+    assert_eq!(keys, [51, 44, 38, 36]);
     let sounds: Vec<_> = model.rows.iter().map(TrackRow::sound_label).collect();
-    assert_eq!(sounds, ["Bright", "Open", "Crack", "Deep"]);
+    assert_eq!(sounds, ["Bright", "Chick", "Crack", "Deep"]);
     // The ride is a little quieter than the rest, and no equalizer is set.
     let volumes: Vec<_> = model
         .rows

@@ -312,6 +312,86 @@ mod tests {
     }
 
     #[test]
+    fn every_stroke_is_playable_and_the_kit_orders_are_stable() -> Result<(), Box<dyn Error>> {
+        use Articulation::{
+            Cowbell, HatBellClosed, HatBellHalfOpen, HatBellOpen, HatBowClosed, HatBowHalfOpen,
+            HatBowOpen, HatEdgeClosed, HatEdgeHalfOpen, HatEdgeOpen, HatPedal, HatSplash, Kick,
+            RideBell, RideBow, RideEdge, SnareCentre, SnareCrossStick, SnareEdge, SnareRim,
+            SnareRimshot, TomHighCentre, TomHighEdge, TomLowCentre, TomLowEdge, TomMidCentre,
+            TomMidEdge,
+        };
+        let kit = Kit::shipped();
+        let wanted = [
+            (Kick, 36),
+            (Kick, 36),
+            (Kick, 36),
+            (SnareCentre, 38),
+            (SnareCentre, 38),
+            (SnareRim, 38),
+            (SnareRimshot, 38),
+            (SnareEdge, 38),
+            (SnareCrossStick, 37),
+            (HatBowClosed, 42),
+            (HatBowHalfOpen, 46),
+            (HatBowOpen, 46),
+            (HatEdgeClosed, 42),
+            (HatEdgeHalfOpen, 46),
+            (HatEdgeOpen, 46),
+            (HatBellClosed, 42),
+            (HatBellHalfOpen, 46),
+            (HatBellOpen, 46),
+            (HatPedal, 44),
+            (HatSplash, 46),
+            (RideBow, 51),
+            (RideBow, 51),
+            (RideBow, 51),
+            (RideBell, 53),
+            (RideBell, 53),
+            (RideBell, 53),
+            (RideEdge, 51),
+            (Cowbell, 56),
+            (Cowbell, 56),
+            (Cowbell, 56),
+            (TomLowCentre, 45),
+            (TomMidCentre, 47),
+            (TomHighCentre, 50),
+            (TomLowEdge, 45),
+            (TomMidEdge, 47),
+            (TomHighEdge, 50),
+        ];
+        let played: Vec<_> = Instrument::ALL
+            .into_iter()
+            .flat_map(|i| kit.sounds(i).iter())
+            .map(|s| (s.articulation, s.key.number()))
+            .collect();
+        assert_eq!(played, wanted.map(|(stroke, key)| (Some(stroke), key)));
+        for stroke in Articulation::ALL {
+            let preset = kit.preset(stroke).ok_or("missing preset")?;
+            assert_eq!(preset.sound(kit).articulation, Some(stroke));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_crack_has_more_top_than_a_fat_snare_and_the_rim_dies_sooner() {
+        let snares = Kit::shipped().sounds(Instrument::Snare);
+        let [crack, fat, rim] = [0, 1, 2].map(|i| snares.get(i).design.sounds(48_000));
+        for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+            let [crack, fat, rim] = [&crack, &fat, &rim].map(|set| set.of(step));
+            let bite = |x: &[f32]| {
+                let attack = x.get(..1_920).unwrap_or_default();
+                let differences = attack
+                    .array_windows()
+                    .map(|[a, b]| (a - b).powi(2))
+                    .sum::<f32>();
+                differences / attack.iter().map(|v| v * v).sum::<f32>()
+            };
+            assert!(bite(crack) > bite(fat), "{step:?}");
+            assert!(rim.len() * 2 < crack.len().min(fat.len()), "{step:?}");
+        }
+    }
+
+    #[test]
     fn each_start_is_still_playable_on_a_low_rate_device() {
         for instrument in Instrument::ALL {
             let design = Kit::shipped().start(instrument);
