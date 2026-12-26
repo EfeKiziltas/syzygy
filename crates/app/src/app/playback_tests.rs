@@ -243,6 +243,10 @@ fn play_tries_a_sound_file_that_failed_again() -> Result<(), Box<dyn Error>> {
     // The warning about the file is gone with its cause.
     assert_eq!(app.shown(), None);
 
+    // Let the first Play reach the device, then stop it.
+    output.borrow_mut().transport = Transport::Playing;
+    app.toggle_play();
+    assert_eq!(calls(&output).last(), Some(&Call::Stop));
     // With every sound in order, Play sends nothing but itself.
     output.borrow_mut().calls.clear();
     output.borrow_mut().transport = Transport::Stopped;
@@ -957,6 +961,48 @@ fn transport_harness(
     harness.step();
     output.borrow_mut().calls.clear();
     (harness, output, host)
+}
+
+#[test]
+fn a_second_space_stops_even_before_the_first_buffer() {
+    let (mut harness, output, _) = transport_harness(Transport::Stopped);
+    harness.key_press(egui::Key::Space);
+    harness.step();
+    harness.step();
+    assert_eq!(play_button(&harness), Some("Stop"));
+    assert!(harness.query_by_label_contains("Beat 1").is_none());
+    harness.key_press(egui::Key::Space);
+    harness.step();
+    assert_eq!(calls(&output), [Call::Play, Call::Stop]);
+    harness.step();
+    assert_eq!(play_button(&harness), Some("Play"));
+}
+
+#[test]
+fn the_button_can_cancel_a_refused_play_before_the_retry() {
+    let (mut harness, output, _) = transport_harness(Transport::Stopped);
+    output.borrow_mut().queue = Queue::Full(2);
+    harness.key_press(egui::Key::Space);
+    harness.step();
+    harness.step();
+    assert_eq!(play_button(&harness), Some("Stop"));
+    harness.get_by_label("Stop").click_accesskit();
+    harness.step();
+    harness.step();
+    assert_eq!(calls(&output), [Call::Stop]);
+    assert!(harness.state().audio.retry_wait(Instant::now()).is_none());
+}
+
+#[test]
+fn a_refused_stop_still_cancels_the_play_waiting_for_its_first_buffer() {
+    let (mut harness, output, _) = transport_harness(Transport::Stopped);
+    harness.key_press(egui::Key::Space);
+    harness.step();
+    output.borrow_mut().queue = Queue::Full(1);
+    harness.key_press(egui::Key::Space);
+    harness.step();
+    harness.step();
+    assert_eq!(calls(&output), [Call::Play, Call::Stop]);
 }
 
 #[test]

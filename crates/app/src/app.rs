@@ -213,6 +213,7 @@ impl DrumApp {
         let settings_before = self.settings;
         self.overview.refresh(&before.pattern, &self.model);
         let transport = self.audio.transport().unwrap_or_default();
+        let command = self.audio.button(transport);
         let running = transport != Transport::Stopped;
         // Retry may see a newer transport and clear the pending Play before
         // the window has drawn the first frame of playback.
@@ -222,7 +223,7 @@ impl DrumApp {
         self.notices.follow(Topic::Output, problem, now);
         self.notices.expire(now);
 
-        let (top_bar, tracks) = self.draw(ui, &before, position.filter(|_| running));
+        let (top_bar, tracks) = self.draw(ui, &before, command, position.filter(|_| running));
         self.hear_metronome(settings_before);
         if let Some(topic) = top_bar.dismissed {
             self.notices.take(topic);
@@ -241,7 +242,7 @@ impl DrumApp {
         // keeps its place, ahead of a file dialog that was asked for after it.
         let (plays, others): (Vec<_>, Vec<_>) = requests
             .into_iter()
-            .partition(|action| !running && *action == MenuAction::TogglePlay);
+            .partition(|action| command == Command::Play && *action == MenuAction::TogglePlay);
         for action in others {
             self.perform(action, &ctx, now);
         }
@@ -279,6 +280,7 @@ impl DrumApp {
         &mut self,
         ui: &mut egui::Ui,
         before: &Layout,
+        command: Command,
         position: Option<Position>,
     ) -> (TopBarOutput, TrackListOutput) {
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
@@ -286,6 +288,7 @@ impl DrumApp {
         let latency = latency_text(self.audio.latency());
         let place = position.map(|position| place_text(position, self.settings.metronome.bar()));
         let info = TopBarInfo {
+            command,
             place: place.as_deref(),
             realignment: &realignment,
             limbs: self.overview.limb_notice(),

@@ -334,15 +334,18 @@ fn a_play_heard_in_the_middle_of_a_frame_is_drawn_by_the_next() {
     harness.run();
     harness.input_mut().events.push(space_bar());
     harness.run_steps(3);
-    // The fast redraws are over, and this frame is still drawn as stopped.
+    // The fast redraws are over. The pending Play can already be
+    // cancelled, but this frame still has no beat to show.
     fake::advance(&host, Duration::from_millis(300));
     output.borrow_mut().then = Some(Transport::Playing);
     harness.step();
     assert_eq!(output.borrow().transport, Transport::Playing);
-    harness.get_by_label("Play");
+    harness.get_by_label("Stop");
+    assert!(harness.query_by_label_contains("Beat 1").is_none());
     assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
     harness.step();
     harness.get_by_label("Stop");
+    harness.get_by_label_contains("Beat 1");
 }
 
 #[test]

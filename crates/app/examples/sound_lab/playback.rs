@@ -81,20 +81,7 @@ impl Playback {
     }
 
     pub(super) fn button(&self, reported: Transport) -> Command {
-        if reported == Transport::Stopped
-            && !matches!(
-                self.waiting,
-                PendingCommand::PlaySent
-                    | PendingCommand::Retry {
-                        command: Command::Play,
-                        ..
-                    }
-            )
-        {
-            Command::Play
-        } else {
-            Command::Stop
-        }
+        self.waiting.button(reported)
     }
 
     /// Stop is immediate. Play waits for the edits of this frame.
@@ -122,11 +109,12 @@ impl Playback {
             self.waiting = PendingCommand::None;
             return;
         }
-        if self.waiting.due(Command::Stop, now, reported) {
+        let due = self.waiting.due(now, reported);
+        if due == Some(Command::Stop) {
             self.waiting
                 .record(Command::Stop, &output.control(Command::Stop), true, now);
         }
-        let play = self.waiting.due(Command::Play, now, reported);
+        let play = due == Some(Command::Play);
         let Ok(current) = &mut self.selection else {
             self.preview = None;
             if play {

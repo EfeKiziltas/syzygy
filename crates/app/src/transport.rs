@@ -35,6 +35,17 @@ pub enum PendingCommand {
 }
 
 impl PendingCommand {
+    /// What a press means now. A second press cancels even a Play the
+    /// device has not yet accepted or reported.
+    #[must_use]
+    pub fn button(&self, reported: Transport) -> Command {
+        if self.can_preview(Some(reported)) {
+            Command::Play
+        } else {
+            Command::Stop
+        }
+    }
+
     /// An automatic stroke would otherwise fall inside the first beat.
     #[must_use]
     pub fn can_preview(&self, transport: Option<Transport>) -> bool {
@@ -64,26 +75,27 @@ impl PendingCommand {
         }
     }
 
-    /// Whether `command` is waiting and is to be sent again now.
-    ///
-    /// Forget a command once the output reports its effect or is lost.
-    /// An accepted Play is never sent again.
-    pub fn due(&mut self, command: Command, now: Instant, transport: Option<Transport>) -> bool {
-        let next_try = match *self {
-            PendingCommand::Retry {
-                command: wanted,
-                next_try,
-            } if wanted == command => Some(next_try),
-            PendingCommand::PlaySent if command == Command::Play => None,
-            _ => return false,
-        };
-        let heard =
-            transport.is_none_or(|now| (now == Transport::Stopped) == (command == Command::Stop));
-        if heard {
-            *self = PendingCommand::None;
-            return false;
+    /// What is waiting for a retry or the first buffer, if anything.
+    #[must_use]
+    pub const fn command(&self) -> Option<Command> {
+        match *self {
+            Self::None => None,
+            Self::Retry { command, .. } => Some(command),
+            Self::PlaySent => Some(Command::Play),
         }
-        next_try.is_some_and(|at| now >= at)
+    }
+
+    /// Which command should be sent again now, if any.
+    ///
+    /// An accepted Play is never sent again. A refused Stop must reach
+    /// the device even if it still reports Stopped from before a queued Play.
+    pub fn due(&mut self, now: Instant, transport: Option<Transport>) -> Option<Command> {
+        let command = self.command()?;
+        if transport.is_none_or(|state| command == Command::Play && state != Transport::Stopped) {
+            *self = PendingCommand::None;
+            return None;
+        }
+        (self.retry_wait(now)? == Duration::ZERO).then_some(command)
     }
 
     /// How long from `now` until the waiting command is sent again, if one waits.

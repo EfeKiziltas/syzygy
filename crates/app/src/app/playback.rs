@@ -63,9 +63,10 @@ impl DrumApp {
             self.notices.remind(Topic::Output);
             return;
         };
-        let command = match transport {
-            Transport::CountingIn | Transport::Playing => Command::Stop,
-            Transport::Stopped => {
+        let command = self.audio.button(transport);
+        match command {
+            Command::Stop => self.playback.hush(),
+            Command::Play => {
                 self.playback.starts();
                 if matches!(self.sounds, Sounds::StandIn(_)) {
                     self.ask_for_sounds();
@@ -74,9 +75,8 @@ impl DrumApp {
                     self.audio.hold(Command::Play, self.host.now());
                     return;
                 }
-                Command::Play
             }
-        };
+        }
         self.audio.send_transport(command, false, self.host.now());
     }
 

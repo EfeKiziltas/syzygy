@@ -111,6 +111,27 @@ fn opening_a_pattern_reads_a_replaced_sound_file_again() -> Result<(), Box<dyn E
 }
 
 #[test]
+fn cancelling_a_waiting_play_precedes_a_file_dialog() -> Result<(), Box<dyn Error>> {
+    for refused in [false, true] {
+        let (mut harness, menu, output, host) = with_menu();
+        host.borrow_mut().watched = Some(Rc::clone(&output));
+        if refused {
+            output.borrow_mut().queue = Queue::Full(1);
+        }
+        menu.send(MenuAction::TogglePlay)?;
+        harness.step();
+        output.borrow_mut().calls.clear();
+        menu.send(MenuAction::TogglePlay)?;
+        menu.send(MenuAction::SaveAs)?;
+        harness.step();
+        assert_eq!(host.borrow().heard_when_asked, [vec![Call::Stop]]);
+        harness.step();
+        assert_eq!(calls(&output), [Call::Stop]);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_stop_asked_for_before_a_file_dialog_is_sent_before_it_opens() -> Result<(), Box<dyn Error>> {
     for transport in [Transport::CountingIn, Transport::Playing] {
         let (mut harness, menu, output, host) = with_menu();

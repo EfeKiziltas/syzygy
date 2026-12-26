@@ -321,6 +321,22 @@ fn a_silent_track_cannot_be_listened_to() -> TestResult {
 }
 
 #[test]
+fn stop_cancels_a_listen_that_the_queue_refused() -> TestResult {
+    let mut rig = Rig::new(shared_shaker()?);
+    rig.open_panel(1);
+    rig.output.borrow_mut().transport = Transport::Playing;
+    rig.output.borrow_mut().queue = Queue::Full(1);
+    rig.harness.get_by_label("Track 1 listen").click_accesskit();
+    rig.harness.step();
+    assert!(calls(&rig.output).is_empty());
+    rig.harness.get_by_label("Stop").click_accesskit();
+    rig.harness.step();
+    rig.harness.step();
+    assert_eq!(calls(&rig.output), [Call::Stop]);
+    Ok(())
+}
+
+#[test]
 fn a_stroke_waits_for_room_in_the_queue_and_comes_after_the_sounds() -> TestResult {
     let mut rig = Rig::new(shared_shaker()?);
     rig.open_panel(1);

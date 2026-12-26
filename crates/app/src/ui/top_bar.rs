@@ -13,6 +13,7 @@ use super::strip::{StripPart, channel_strip};
 use crate::menu::{Export, MenuAction};
 use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
+use syzygy::transport::Command;
 use syzygy::widgets::{paint_focus, whole_number};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{BPM_RANGE, StripChoice};
@@ -35,6 +36,8 @@ pub enum Exports {
 /// What the top bar shows besides the controls.
 #[derive(Debug, Clone, Copy)]
 pub struct TopBarInfo<'a> {
+    /// Play can be cancelled even before there is a position to show.
+    pub command: Command,
     /// Where playback is, in words; `None` while it is stopped.
     pub place: Option<&'a str>,
     /// How the pattern lines up again, in words.
@@ -115,7 +118,7 @@ fn transport_card(
     glass_card(ui, theme, |ui| {
         let play_clicked = ui
             .horizontal_wrapped(|ui| {
-                let clicked = play_button(ui, theme, info.place.is_some());
+                let clicked = play_button(ui, theme, info.command == Command::Stop);
                 ui.label(RichText::new("BPM").weak());
                 tempo_control(ui, bpm).accessible_name("Tempo in beats per minute");
                 metronome_switch(ui, metronome);

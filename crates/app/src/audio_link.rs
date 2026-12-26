@@ -236,6 +236,11 @@ impl AudioLink {
         self.usable().map(AudioOutput::transport)
     }
 
+    /// The action to offer for the output state drawn this frame.
+    pub fn button(&self, reported: Transport) -> Command {
+        self.waiting.button(reported)
+    }
+
     /// Play was accepted but the output has not published the first buffer.
     #[must_use]
     pub fn awaiting_play(&self) -> bool {
@@ -386,8 +391,7 @@ impl AudioLink {
 
     /// Whether a waiting command needs another attempt on this output.
     pub fn due(&mut self, command: Command, now: Instant) -> bool {
-        !matches!(self.waiting, PendingCommand::None)
-            && self.waiting.due(command, now, self.transport())
+        self.waiting.command() == Some(command) && self.waiting.due(now, self.transport()).is_some()
     }
 
     /// How long until the next attempt to send a command, if any.
