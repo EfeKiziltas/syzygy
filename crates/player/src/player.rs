@@ -424,7 +424,23 @@ impl Player {
     ///
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
     pub fn set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), AudioError> {
-        self.replace(Command::SetArrangement(arrangement))
+        self.try_set_arrangement(arrangement)
+            .or(Err(AudioError::QueueFull))
+    }
+
+    /// Like [`set_arrangement`](Self::set_arrangement), but the caller can
+    /// retry the same prepared mix without rebuilding or cloning it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the original arrangement when the command queue is full.
+    pub fn try_set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), Arrangement> {
+        if let Err(PushError::Full(Command::SetArrangement(refused))) =
+            self.replace(Command::SetArrangement(arrangement))
+        {
+            return Err(refused);
+        }
+        Ok(())
     }
 
     /// Switches the metronome on, changes it, or with `None` switches it off, while
@@ -438,13 +454,14 @@ impl Player {
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
     pub fn set_metronome(&mut self, metronome: Option<Metronome>) -> Result<(), AudioError> {
         self.replace(Command::SetMetronome(metronome))
+            .or(Err(AudioError::QueueFull))
     }
 
     /// Sends a command that replaces something, and drops what earlier ones replaced:
     /// it comes back from the audio thread to be freed here.
-    fn replace(&mut self, command: Command) -> Result<(), AudioError> {
+    fn replace(&mut self, command: Command) -> Result<(), PushError<Command>> {
         while self.retired.pop().is_ok() {}
-        self.send(command)
+        self.offer(command)
     }
 
     /// The current position in beats, for display. While the metronome counts in it
@@ -529,15 +546,19 @@ impl Player {
     }
 
     fn send(&mut self, command: Command) -> Result<(), AudioError> {
+        self.offer(command).or(Err(AudioError::QueueFull))
+    }
+
+    fn offer(&mut self, command: Command) -> Result<(), PushError<Command>> {
         // The last free place is for a Stop alone.
         let kept_free = match command {
             Command::Stop => 0,
             _ => STOP_RESERVE,
         };
         if self.commands.slots() <= kept_free {
-            return Err(AudioError::QueueFull);
+            return Err(PushError::Full(command));
         }
-        self.commands.push(command).or(Err(AudioError::QueueFull))
+        self.commands.push(command)
     }
 }
 
@@ -905,6 +926,32 @@ mod tests {
         ));
         render(&mut callback, 64);
         player.play()?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_arrangement_returns_intact_and_retries_before_the_first_hit() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let mix = arrangement()?;
+        let original = mix.sound(0).ok_or("missing kick")?.clone();
+        let tracks = mix.pattern().tracks.as_ptr();
+        for _ in 0..COMMAND_CAPACITY {
+            player.set_tempo(Tempo::new(100)?)?;
+        }
+        let returned = player
+            .try_set_arrangement(mix)
+            .err()
+            .ok_or("queue had room")?;
+        assert_eq!(returned.pattern().tracks.as_ptr(), tracks);
+        assert!(original.is_same(returned.sound(0).ok_or("lost kick")?));
+        player.stop()?;
+        render(&mut callback, 64);
+        player
+            .try_set_arrangement(returned)
+            .map_err(|_| "still full")?;
+        player.play()?;
+        let first = render(&mut callback, 64);
+        assert!(first.first().is_some_and(|sample| *sample > 0.0));
         Ok(())
     }
 
