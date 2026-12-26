@@ -25,7 +25,7 @@ pub enum ClickSound {
 
 impl ClickSound {
     /// Every sound, in the order a menu shows them.
-    pub const ALL: [Self; 3] = [Self::Click, Self::WoodBlock, Self::Beep];
+    pub const ALL: [Self; 3] = syzygy_engine::all_variants!(ClickSound: Click, WoodBlock, Beep);
 
     /// The human-readable name.
     #[must_use]
@@ -97,7 +97,7 @@ pub enum CountIn {
 
 impl CountIn {
     /// Every length, in the order a menu shows them.
-    pub const ALL: [Self; 3] = [Self::Off, Self::OneBar, Self::TwoBars];
+    pub const ALL: [Self; 3] = syzygy_engine::all_variants!(CountIn: Off, OneBar, TwoBars);
 
     /// The human-readable name.
     #[must_use]

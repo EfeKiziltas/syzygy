@@ -462,15 +462,6 @@ mod tests {
         Ok(())
     }
 
-    fn any_step() -> impl Strategy<Value = Step> {
-        prop_oneof![
-            Just(Step::Rest),
-            Just(Step::Ghost),
-            Just(Step::Stroke),
-            Just(Step::Accent),
-        ]
-    }
-
     /// A step as the app allows it: `strokes` in the space of `beats`, each 1 to 32.
     fn tuplet(strokes: u64, beats: u64) -> Result<StepDuration, TestCaseError> {
         Ok(StepDuration::tuplet(strokes, beats)?)
@@ -483,7 +474,11 @@ mod tests {
     type Spec = (Vec<Step>, u64, u64);
 
     fn cell(length: impl Strategy<Value = usize>) -> impl Strategy<Value = Vec<Step>> {
-        length.prop_flat_map(|length| proptest::collection::vec(any_step(), length..=length))
+        length.prop_flat_map(|length| {
+            // A union keeps the random draws of `prop_oneof!` for saved regression seeds.
+            let step = prop::strategy::Union::new(Step::ALL.map(Just));
+            prop::collection::vec(step, length)
+        })
     }
 
     /// Patterns over the app's whole range: up to 16 tracks, cells of 1 to 32

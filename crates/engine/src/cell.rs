@@ -129,19 +129,14 @@ mod tests {
         Ok(())
     }
 
-    fn any_step() -> impl Strategy<Value = Step> {
-        prop_oneof![
-            Just(Step::Rest),
-            Just(Step::Ghost),
-            Just(Step::Stroke),
-            Just(Step::Accent),
-        ]
+    fn any_steps() -> impl Strategy<Value = Vec<Step>> {
+        prop::collection::vec(prop::sample::select(&Step::ALL), 1..=32)
     }
 
     proptest! {
         #[test]
         fn step_at_matches_modulo(
-            steps in proptest::collection::vec(any_step(), 1..=32),
+            steps in any_steps(),
             position in any::<u64>(),
         ) {
             let cell = Cell::new(steps.clone())?;
@@ -151,7 +146,7 @@ mod tests {
 
         #[test]
         fn parse_display_round_trip(
-            steps in proptest::collection::vec(any_step(), 1..=32),
+            steps in any_steps(),
         ) {
             let cell = Cell::new(steps)?;
             prop_assert_eq!(cell.to_string().parse::<Cell>(), Ok(cell));

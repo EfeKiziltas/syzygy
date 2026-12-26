@@ -26,15 +26,8 @@ pub enum Start {
 
 impl Start {
     /// Every start, in the order a menu shows them.
-    pub const ALL: [Self; 7] = [
-        Self::Kick,
-        Self::Snare,
-        Self::Tom,
-        Self::HiHat,
-        Self::Ride,
-        Self::RideBell,
-        Self::Cowbell,
-    ];
+    pub const ALL: [Self; 7] =
+        syzygy_engine::all_variants!(Start: Kick, Snare, Tom, HiHat, Ride, RideBell, Cowbell);
 
     /// The human-readable name.
     #[must_use]

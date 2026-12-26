@@ -37,8 +37,8 @@ Fallible tests return `Result<(), Box<dyn Error>>` and use `?` and `ok_or`.
 
 **Make omissions fail to compile.** If all fields matter, destructure by name, mark
 intentional omissions with `_` and leave out `..`. Where new variants need a decision,
-use `match` without a catch-all. Comparing with `Export::Overview` constructs it and can
-hide a missing `Export::ALL` entry from `dead_code`, which skips public library enums.
+use `match` without a catch-all. Build complete lists of unit variants with `all_variants!`.
+`dead_code` can miss exported variants and those constructed elsewhere.
 
 **Use stable identities.** Carry `RowId` across a delay. A row can move or go
 away before the answer arrives. Use `Model::place_of` to find it again.
@@ -136,23 +136,23 @@ or scheduled jobs unasked.
 
 ## Before a review
 
-Check the combined diff again after fixes. For every changed rule, name its
-owner, observable effect and test or lint. Report gaps and partial checks.
+Check the full diff again after fixes. Name each changed rule's owner, observable effect
+and test or lint. Run strict Clippy on production code. Report gaps and partial checks.
 
 1. **Challenge promises** in code, commits, descriptions and this guide. Look for
-   "cannot", "never", "always" and "only". Before weakening a useful promise, try the
-   smallest change that enforces it. Check behaviour in each affected state. When relying
-   on an enum list, try a new variant in a copy. Separately omit each entry in turn and
-   resize the array. Run strict Clippy on the production target. Record which omissions
-   the compiler, lints or tests catch and which pass. For validation changes, limit a
-   temporary setting only in the reader. Save and reopen a pattern and session at the
-   limit. Just over it, check the error and that both earlier files kept every byte.
+   "cannot", "never", "always" and "only". Try the smallest fix before weakening one.
+   For a complete enum list, try a new variant in a copy. Check states, loops and
+   generators, including symbols in text. Test promised order independently.
+   Only when changing `all_variants!`, test omissions and repeats with matching lengths.
+   Pair each `compile_fail` with a passing twin. Stable rustdoc ignores error codes.
+   To test validation, limit a setting in a copy, only in the reader. Save and reopen a
+   pattern and session at the limit. Just over it, expect the error and both files unchanged.
 2. **Exercise the whole task** through real entry points. As an outside caller, try empty
    input, repeated calls and error recovery in public APIs. Document what callers need.
 3. **Trace callers** of changed APIs, modes and helpers across the workspace.
    Separate production paths, including Mac-only ones, from examples and tests.
-   Check the public contract before removing test-only paths. After a move,
-   check filters still run tests and `proptest-regressions` files still apply.
+   Check the public contract before removing test-only paths. After moving tests or
+   changing generators, check filters and compare inputs replayed by `proptest-regressions`.
 4. **Measure changed work** on first use, unchanged updates, repeated edits and
    retries. Match workload, build profile and sample rate. Exclude setup. Check
    delivery alongside cost. Test stable counts and benchmark timing. Report the

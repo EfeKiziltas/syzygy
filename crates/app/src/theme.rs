@@ -561,12 +561,16 @@ pub fn style(theme: Theme) -> Style {
     style
 }
 
+/// Every theme installed by the window.
+pub const THEMES: [Theme; 2] = syzygy_engine::all_variants!(Theme: Dark, Light);
+
 /// Gives the window the glass style in both the dark and the light theme.
 ///
 /// egui picks the theme that matches the system's, so the window follows it.
 pub fn install(ctx: &Context) {
-    ctx.set_style_of(Theme::Dark, style(Theme::Dark));
-    ctx.set_style_of(Theme::Light, style(Theme::Light));
+    for theme in THEMES {
+        ctx.set_style_of(theme, style(theme));
+    }
 }
 
 #[cfg(test)]
@@ -575,8 +579,6 @@ mod tests {
     use syzygy_engine::Instrument;
 
     use super::*;
-
-    const THEMES: [Theme; 2] = [Theme::Dark, Theme::Light];
 
     /// Everything that a track can be coloured by.
     fn paints() -> Vec<Paint> {
@@ -662,7 +664,7 @@ mod tests {
 
     #[test]
     fn step_fills_get_stronger_from_rest_to_accent() {
-        let order = [Step::Rest, Step::Ghost, Step::Stroke, Step::Accent];
+        let order = Step::ALL;
         for (weaker, stronger) in order.iter().zip(order.iter().skip(1)) {
             assert!(step_strength(*weaker) < step_strength(*stronger));
         }
@@ -790,9 +792,11 @@ mod tests {
     }
 
     #[test]
-    fn the_style_uses_pills_and_a_transparent_panel() {
+    fn both_installed_styles_use_pills_and_a_transparent_panel() {
+        let ctx = Context::default();
+        install(&ctx);
         for theme in THEMES {
-            let style = style(theme);
+            let style = ctx.style_of(theme);
             assert_eq!(style.visuals.panel_fill, Color32::TRANSPARENT);
             assert_eq!(
                 style.visuals.widgets.inactive.corner_radius,

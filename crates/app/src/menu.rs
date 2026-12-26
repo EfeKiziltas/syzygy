@@ -22,11 +22,7 @@ pub enum Export {
 
 impl Export {
     /// File menu and top bar, in the same order.
-    ///
-    /// Pass the selected format on, and tell formats apart with `match`. Naming
-    /// one in an expression, even to compare it, can hide from Rust's `dead_code`
-    /// lint that it is missing here.
-    pub const ALL: [Self; 3] = [Self::Midi, Self::Wav, Self::Overview];
+    pub const ALL: [Self; 3] = syzygy_engine::all_variants!(Export: Midi, Wav, Overview);
 
     /// The button in the window.
     pub const fn label(self) -> &'static str {

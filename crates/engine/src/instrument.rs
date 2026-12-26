@@ -36,14 +36,8 @@ const fn facts(name: &'static str, id: &'static str, midi_key: u8) -> Facts {
 
 impl Instrument {
     /// Every instrument, in display order.
-    pub const ALL: [Self; 6] = [
-        Self::Kick,
-        Self::Snare,
-        Self::HiHat,
-        Self::Ride,
-        Self::RideBell,
-        Self::Cowbell,
-    ];
+    pub const ALL: [Self; 6] =
+        crate::all_variants!(Instrument: Kick, Snare, HiHat, Ride, RideBell, Cowbell);
 
     /// The name, the id and the MIDI key of each instrument.
     const fn facts(self) -> Facts {
@@ -100,7 +94,8 @@ mod tests {
 
     #[test]
     fn an_instrument_is_shown_by_its_name() {
-        assert_eq!(Instrument::HiHat.name(), "Hi-hat");
+        let names = ["Kick", "Snare", "Hi-hat", "Ride", "Ride bell", "Cowbell"];
+        assert_eq!(Instrument::ALL.map(Instrument::name), names);
         assert_eq!(Instrument::RideBell.to_string(), "Ride bell");
     }
 

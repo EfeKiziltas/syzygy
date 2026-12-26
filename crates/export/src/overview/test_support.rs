@@ -66,17 +66,12 @@ pub(super) fn svg(sheet: &Sheet, style: &SheetStyle) -> Result<String, Box<dyn E
     Ok(String::from_utf8(bytes)?)
 }
 
-fn any_step() -> impl Strategy<Value = Step> {
-    prop_oneof![
-        Just(Step::Rest),
-        Just(Step::Ghost),
-        Just(Step::Stroke),
-        Just(Step::Accent),
-    ]
-}
-
 pub(super) fn cell(length: impl Strategy<Value = usize>) -> impl Strategy<Value = Vec<Step>> {
-    length.prop_flat_map(|length| proptest::collection::vec(any_step(), length..=length))
+    length.prop_flat_map(|length| {
+        // A union keeps the random draws of `prop_oneof!` for saved regression seeds.
+        let step = prop::strategy::Union::new(Step::ALL.map(Just));
+        prop::collection::vec(step, length)
+    })
 }
 
 /// A snare in "3 over 4" (21 strokes, a step of 4/3 beat) against a kick in

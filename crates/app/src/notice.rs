@@ -25,7 +25,7 @@ pub enum Level {
 
 impl Level {
     /// Every level, the mildest first.
-    pub const ALL: [Self; 3] = [Self::Info, Self::Warning, Self::Error];
+    pub const ALL: [Self; 3] = syzygy_engine::all_variants!(Level: Info, Warning, Error);
 
     /// How long a notice of this level stays; `None` until the user dismisses it.
     #[must_use]
@@ -212,6 +212,16 @@ mod tests {
     use super::*;
 
     const MOMENT: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn notice_levels_run_from_the_mildest_to_the_most_serious() {
+        let notices = [
+            Notice::info("Saved"),
+            Notice::warning("Saved, but"),
+            Notice::error("Not saved"),
+        ];
+        assert_eq!(notices.map(|notice| notice.level), Level::ALL);
+    }
 
     #[test]
     fn only_an_error_waits_for_the_user() {

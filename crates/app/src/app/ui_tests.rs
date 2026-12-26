@@ -77,7 +77,7 @@ pub(super) fn row<'a>(
 
 #[test]
 fn the_window_draws_in_both_themes_and_at_every_width() {
-    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+    for theme in theme::THEMES {
         for width in [420.0, 820.0, 1000.0, 1400.0] {
             let mut harness = window(quiet(), width, theme);
             harness.run();
@@ -442,7 +442,7 @@ fn the_playhead_is_drawn_for_every_kind_of_row() {
     }
     model.set_own_bpm(2, Some(Tempo::clamped(133)));
     model.set_notation(0, "Xxg.");
-    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+    for theme in theme::THEMES {
         let mut harness = window(
             with_model(fake::host([Ok(Rc::clone(&output))]), model.clone()),
             1000.0,

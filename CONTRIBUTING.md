@@ -84,6 +84,17 @@ that a file is from a later one instead of calling it broken. Let `version_for` 
 for a knob, kind or colour raise `LIST_VERSION` in
 `crates/document/src/instrument/shelf.rs` as well. Both must still read the older ones.
 
+## List every choice
+
+For an enum of unit variants, use `syzygy_engine::all_variants!` to build its
+complete list. Rust checks that each variant appears once. You choose the order.
+For example, `Instrument::ALL` sets the menu order and tells **Add track** which
+unused instrument to try first.
+
+Sample the list directly in property tests, as in `prop::sample::select(&CountIn::ALL)`.
+Check any promised order independently. Keep deliberate subsets such as
+`StepChoice::PRESETS` separate.
+
 ## Add an instrument to the kit
 
 Make it in the sound lab and **Save to the app** if you can: it needs no code then. The
@@ -105,9 +116,6 @@ There are three places in the code, one for each thing that has to be decided:
 
 Then add it to the list of instruments under "Using it" in `README.md`.
 
-The compiler points out what is missing in the code, with one exception: an
-instrument that is not in `ALL` does not show up in the app.
-
 Leave the list in `version_for` in `crates/document/src/storage.rs` as it is. It has what
 Syzygy 0.5.5 and older know, so that a pattern with anything newer tells them so.
 Later versions say by themselves which instrument or sound they do not know.
@@ -120,11 +128,10 @@ keep what **Copy code** gives as a `const` beside the code that plays it.
 allocates, so it is not for the audio thread. Nothing checks how such a sound turns
 out: test it with `Flaw::of`, as the sounds of the kit are.
 
-For another click of the metronome, add it to `ClickSound` in
-`crates/audio/src/metronome.rs` and follow the compiler. Two things it does not say: the
-click is in the menu, and tested, once it is in `ClickSound::ALL`, and the file of
-settings needs a new version, as [below](#add-a-setting). The same goes for another
-length of the count-in.
+For another click of the metronome or length of the count-in, add a variant to
+`ClickSound` or `CountIn` in `crates/audio/src/metronome.rs` and follow the compiler.
+Choose its place in the menu in `ALL`. The settings file also needs a new version,
+as [below](#add-a-setting).
 
 ## Add a setting
 

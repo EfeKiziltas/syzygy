@@ -16,6 +16,9 @@ pub enum Step {
 }
 
 impl Step {
+    /// Every step, from silence to the strongest stroke.
+    pub const ALL: [Self; 4] = crate::all_variants!(Step: Rest, Ghost, Stroke, Accent);
+
     /// Returns `true` for every step that makes a sound, i.e. all but [`Step::Rest`].
     #[must_use]
     pub const fn is_sounding(self) -> bool {
@@ -66,11 +69,10 @@ impl fmt::Display for Step {
 mod tests {
     use super::*;
 
-    const ALL: [Step; 4] = [Step::Rest, Step::Ghost, Step::Stroke, Step::Accent];
-
     #[test]
     fn char_round_trip() {
-        for step in ALL {
+        assert_eq!(Step::ALL.map(Step::symbol), ['.', 'g', 'x', 'X']);
+        for step in Step::ALL {
             assert_eq!(Step::try_from(step.symbol()), Ok(step));
         }
     }

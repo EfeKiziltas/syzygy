@@ -305,14 +305,8 @@ pub enum Tint {
 
 impl Tint {
     /// Every tint, in the order a menu shows them.
-    pub const ALL: [Self; 6] = [
-        Self::Sand,
-        Self::Indigo,
-        Self::Forest,
-        Self::Crimson,
-        Self::Silver,
-        Self::Brown,
-    ];
+    pub const ALL: [Self; 6] =
+        syzygy_engine::all_variants!(Tint: Sand, Indigo, Forest, Crimson, Silver, Brown);
 
     /// The human-readable name.
     #[must_use]
@@ -495,6 +489,8 @@ mod tests {
 
     #[test]
     fn tints_have_names_of_their_own_and_are_handed_out_in_turn() {
+        let order = ["Sand", "Indigo", "Forest", "Crimson", "Silver", "Brown"];
+        assert_eq!(Tint::ALL.map(Tint::name), order);
         for tint in Tint::ALL {
             assert_eq!(Tint::from_id(tint.id()), Some(tint));
             assert_eq!(tint.name().to_lowercase(), tint.id());
