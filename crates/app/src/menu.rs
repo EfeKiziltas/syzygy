@@ -23,8 +23,9 @@ pub enum Export {
 impl Export {
     /// File menu and top bar, in the same order.
     ///
-    /// Pass the selected format on to the file dialog. Constructing it again
-    /// can hide an omission from Rust's `dead_code` lint.
+    /// Pass the selected format on, and tell formats apart with `match`. Naming
+    /// one in an expression, even to compare it, can hide from Rust's `dead_code`
+    /// lint that it is missing here.
     pub const ALL: [Self; 3] = [Self::Midi, Self::Wav, Self::Overview];
 
     /// The button in the window.
