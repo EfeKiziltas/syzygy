@@ -274,8 +274,15 @@ fn a_delayed_play_wakes_the_window_until_the_transport_catches_up() {
     }
     assert_eq!(calls(&output), [fake::Call::Play]);
     assert_eq!(repaint_delay(&harness), Some(FRAME_INTERVAL));
+    // The device may itself take longer than the burst of fast redraws.
+    fake::advance(&host, Duration::from_millis(300));
+    harness.step();
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
     output.borrow_mut().transport = Transport::Playing;
     harness.step();
     harness.get_by_label("Stop");
     assert_eq!(calls(&output), [fake::Call::Play]);
+    output.borrow_mut().transport = Transport::Stopped;
+    harness.run_steps(3);
+    assert_eq!(repaint_delay(&harness), Some(Duration::MAX));
 }

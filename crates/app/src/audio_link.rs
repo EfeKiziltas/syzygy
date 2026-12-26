@@ -258,6 +258,12 @@ impl AudioLink {
         self.usable().map(AudioOutput::transport)
     }
 
+    /// Play was accepted but the output has not published the first buffer.
+    #[must_use]
+    pub fn awaiting_play(&self) -> bool {
+        matches!(self.waiting, PendingCommand::PlaySent)
+    }
+
     /// Whether a change of sound may be heard on its own. Even after Play
     /// enters the queue, the output says it is stopped until the first buffer.
     /// A preview would then fall between the beats of the count-in or the groove.

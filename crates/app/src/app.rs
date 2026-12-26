@@ -214,6 +214,11 @@ impl DrumApp {
             .refresh(&before.pattern, before.has_own_tempo());
         let transport = self.audio.transport().unwrap_or_default();
         let running = transport != Transport::Stopped;
+        // A slow device can outlast the burst of redraws after Play. Check
+        // before retry observes a newer transport than the one drawn here.
+        if !running && self.audio.awaiting_play() {
+            ctx.request_repaint_after(redraw::MAX_WAIT);
+        }
         let position = self.heard_position();
         let problem = self.audio.notice().map(Notice::error);
         self.notices.follow(Topic::Output, problem, now);

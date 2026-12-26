@@ -124,8 +124,7 @@ impl PlaybackNotes {
         self.look_again = self.look_again.filter(|at| now < *at);
     }
 
-    /// Whether Play or Stop was pressed a moment ago, so that its effect may not
-    /// be seen yet.
+    /// Whether a recent command is still in its fast redraw period.
     pub(super) fn is_settling(&self) -> bool {
         self.settle_until.is_some()
     }
