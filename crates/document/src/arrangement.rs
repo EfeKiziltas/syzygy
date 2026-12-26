@@ -294,7 +294,7 @@ mod tests {
         let wanted = Snapshot::of(&model);
         let mut library = SoundLibrary::new();
 
-        let wav = for_wav(&wanted, &mut library, RATE).map_err(|why| why.text)?;
+        let wav = for_wav(&wanted, &mut library, RATE).map_err(crate::exports::Refusal::Sound)?;
         assert_eq!(library.reads(), 0);
         assert_eq!(wav.sound(0).ok_or("muted track missing")?.frames(), 0);
         assert_eq!(wav.pattern(), &wanted.tracks.layout.pattern);
