@@ -48,3 +48,35 @@ pub use pattern::{Event, Pattern};
 pub use step::{ParseStepError, Step};
 pub use time::{Beats, StepDuration, Tempo, TimeError, frame_at};
 pub use track::Track;
+
+/// Lists every unit variant of an enum once, in the chosen order.
+///
+/// ```
+/// enum Hand { Left, Right }
+/// const HANDS: [Hand; 2] = syzygy_engine::all_variants!(Hand: Right, Left);
+/// assert!(matches!(HANDS, [Hand::Right, Hand::Left]));
+/// ```
+///
+/// Leaving out a variant fails even if the array length is inferred.
+///
+/// ```compile_fail,E0004
+/// enum Hand { Left, Right }
+/// let _ = syzygy_engine::all_variants!(Hand: Left);
+/// ```
+///
+/// Repeating a variant also fails.
+///
+/// ```compile_fail,E0252
+/// enum Hand { Left, Right }
+/// let _ = syzygy_engine::all_variants!(Hand: Left, Right, Left);
+/// ```
+#[macro_export]
+macro_rules! all_variants {
+    ($name:ident: $first:ident $(, $rest:ident)* $(,)?) => {{
+        // The imports reject duplicates. Rust checks the match against the whole enum.
+        use $name::{$first, $($rest),*};
+        match $first {
+            $first $(| $rest)* => [$first, $($rest),*],
+        }
+    }};
+}
