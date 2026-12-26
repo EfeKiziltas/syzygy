@@ -44,6 +44,16 @@ impl Part {
         &self.name
     }
 
+    /// The technique distinguishes tracks even when the drum or note is
+    /// the same. A kick and cowbell each have just one way to play them.
+    #[must_use]
+    pub fn label(&self) -> Cow<'_, str> {
+        match self.articulation {
+            None | Some(Articulation::Kick | Articulation::Cowbell) => Cow::Borrowed(self.name()),
+            Some(stroke) => Cow::Owned(format!("{} · {}", self.name(), stroke.info().label)),
+        }
+    }
+
     /// The key in the General MIDI percussion map.
     #[must_use]
     pub const fn key(&self) -> PercussionKey {
