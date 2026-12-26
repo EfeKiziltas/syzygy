@@ -216,19 +216,10 @@ fn build(
         let sound = if which == Which::HeardTracks && !heard {
             SoundSet::from(Sound::from([]))
         } else {
-            // A file must reflect what is on disk, even when the previous
-            // buffer is still available for playback.
-            let failure = (which == Which::HeardTracks)
-                .then(|| library.failure_of(voice, sample_rate))
-                .flatten()
-                .map(str::to_owned);
-            match failure.map_or_else(|| library.sound_for(voice, sample_rate), Err) {
+            match library.resolve(voice, sample_rate, which == Which::HeardTracks) {
                 Ok(sound) => sound,
-                Err(text) => {
-                    // Only a sound from a file can fail.
-                    if let Voice::File(path) = voice {
-                        missing(path, text)?;
-                    }
+                Err((path, text)) => {
+                    missing(path, text)?;
                     library.own(*stand_in, sample_rate)
                 }
             }
