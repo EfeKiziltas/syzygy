@@ -17,7 +17,7 @@ use super::ui_tests::repaint_delay;
 use crate::audio_link::{RECONNECT_INTERVAL, RETRY_INTERVAL};
 use crate::fake;
 use syzygy_document::arrangement::Layout;
-use syzygy_document::model::{Model, Position};
+use syzygy_document::model::{Model, OverviewState, Position};
 use syzygy_document::volume::Volume;
 
 #[test]
@@ -61,15 +61,22 @@ fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
         delay_after(&|model| model.set_own_bpm(1, Some(Tempo::clamped(133)))),
         Some(Duration::ZERO)
     );
-    // A frame that was asked for asks for one more itself; let that pass too.
+    // Bring back the overview and let any requested redraws pass.
+    delay_after(&|model| model.set_own_bpm(1, None));
     for _ in 0..3 {
         delay_after(&|_| {});
     }
-    // Its own tempo is the master's: the pattern stays as it is, the overview does not.
-    assert_eq!(
-        delay_after(&|model| model.set_own_bpm(0, Some(model.bpm))),
-        Some(Duration::ZERO)
-    );
+    assert_eq!(delay_after(&|_| {}), Some(Duration::MAX));
+
+    // An independent track at the master's tempo changes only the layout.
+    let delay = delay_after(&|model| {
+        let pattern = model.pattern();
+        assert!(matches!(OverviewState::of(model), OverviewState::Shown(_)));
+        model.set_own_bpm(0, Some(model.bpm));
+        assert_eq!(model.pattern(), pattern);
+        assert_eq!(OverviewState::of(model), OverviewState::OwnTempo);
+    });
+    assert_eq!(delay, Some(Duration::ZERO));
 }
 
 #[test]
