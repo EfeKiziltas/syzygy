@@ -130,10 +130,11 @@ impl History {
             }
             None => false,
         };
+        let previous = mem::replace(&mut self.current, model.clone());
         let mut open = (gesture != Gesture::Idle).then_some((gesture, now));
         if !continues {
             self.finish_step();
-            self.undo.push_back(self.current.clone());
+            self.undo.push_back(previous);
             self.redo_before = mem::take(&mut self.redo);
         } else if self
             .undo
@@ -147,7 +148,6 @@ impl History {
             self.redo = mem::take(&mut self.redo_before);
             open = None;
         }
-        self.current = model.clone();
         self.open = open;
         if self.open.is_none() {
             self.finish_step();
