@@ -39,6 +39,11 @@ impl Sounds {
 }
 
 impl DrumApp {
+    pub(super) fn toggle_play(&mut self) {
+        let command = self.audio.transport().map(|state| self.audio.button(state));
+        self.press_transport(command);
+    }
+
     /// Where playback is in what is being heard: the position the audio thread
     /// published for the master and for every track, one output latency ago.
     /// `None` without an output that works.
@@ -57,13 +62,12 @@ impl DrumApp {
     /// looks at the disk while all sounds are in order. Play is not sent ahead
     /// of a change the audio thread has no room for yet (see
     /// [`ready_to_play`](Self::ready_to_play)).
-    pub(super) fn toggle_play(&mut self) {
-        let Some(transport) = self.audio.transport() else {
+    pub(super) fn press_transport(&mut self, command: Option<Command>) {
+        let Some(command) = command else {
             // Nothing can play. The notice says why, unless it was dismissed.
             self.notices.remind(Topic::Output);
             return;
         };
-        let command = self.audio.button(transport);
         match command {
             Command::Stop => self.playback.hush(),
             Command::Play => {

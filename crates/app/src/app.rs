@@ -212,8 +212,10 @@ impl DrumApp {
         let before = Layout::of(&self.model);
         let settings_before = self.settings;
         self.overview.refresh(&before.pattern, &self.model);
-        let transport = self.audio.transport().unwrap_or_default();
-        let command = self.audio.button(transport);
+        let reported = self.audio.transport();
+        let transport = reported.unwrap_or_default();
+        let shown = reported.map(|state| self.audio.button(state));
+        let command = shown.unwrap_or(Command::Play);
         let running = transport != Transport::Stopped;
         // Retry may see a newer transport and clear the pending Play before
         // the window has drawn the first frame of playback.
@@ -230,21 +232,28 @@ impl DrumApp {
         }
         self.hear_tracks(&tracks);
 
-        // The buttons at the top, the keys and the menu bar all end up in `perform`,
-        // and what the track list asks for in `answer_request`.
-        let mut requests = std::mem::take(&mut input.requests);
-        if top_bar.play_clicked || input.space {
-            requests.push(MenuAction::TogglePlay);
-        }
-        requests.extend(top_bar.file_action);
+        let pressed = (top_bar.play_clicked || input.space).then_some(MenuAction::TogglePlay);
+        let requests = input
+            .requests
+            .drain(..)
+            .chain(pressed)
+            .chain(top_bar.file_action);
         // Play waits until this frame's changes are known: a track muted in
         // the same frame as Play must be silent from the first beat. Stop
         // keeps its place, ahead of a file dialog that was asked for after it.
-        let (plays, others): (Vec<_>, Vec<_>) = requests
-            .into_iter()
-            .partition(|action| command == Command::Play && *action == MenuAction::TogglePlay);
-        for action in others {
-            self.perform(action, &ctx, now);
+        let mut transport_requested = false;
+        for action in requests {
+            if action == MenuAction::TogglePlay {
+                // The menu and the button can both ask for the same press.
+                if transport_requested {
+                    continue;
+                }
+                transport_requested = true;
+                if command == Command::Play {
+                    continue;
+                }
+            }
+            self.perform_shown(action, shown, &ctx, now);
         }
         if let Some(request) = tracks.request {
             self.answer_request(request, &ctx);
@@ -260,8 +269,8 @@ impl DrumApp {
             .observe(&self.model, input.gesture(&ctx), self.host.now());
         // A Play that is tried again waits for them as well.
         self.retry(Command::Play, now);
-        for action in plays {
-            self.perform(action, &ctx, now);
+        if transport_requested && command == Command::Play {
+            self.perform_shown(MenuAction::TogglePlay, shown, &ctx, now);
         }
         let refused = self.send_wanted(&after);
         self.send_stroke(refused, &ctx);
@@ -349,18 +358,25 @@ impl DrumApp {
         }
     }
 
-    /// Does what a menu item, a button or a key press asked for.
+    /// Does what a menu item, a button or a key press asked for. Keep the
+    /// command on the button even if the device reports a change meanwhile.
     ///
     /// While a question is on screen (about unsaved changes, or whether to
     /// restore a pattern) only Quit and the project page work: anything else
     /// would change what is being asked about, or act behind the question.
-    pub fn perform(&mut self, action: MenuAction, ctx: &egui::Context, now: Instant) {
+    fn perform_shown(
+        &mut self,
+        action: MenuAction,
+        command: Option<Command>,
+        ctx: &egui::Context,
+        now: Instant,
+    ) {
         if self.is_asking() && !matches!(action, MenuAction::Quit | MenuAction::OpenWebsite) {
             return;
         }
         match action {
             MenuAction::TogglePlay => {
-                self.toggle_play();
+                self.press_transport(command);
                 self.playback.expect_transport_update(now);
             }
             MenuAction::Undo => self.step_back(ctx, now, History::undo),

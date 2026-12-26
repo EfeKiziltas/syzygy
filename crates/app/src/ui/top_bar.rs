@@ -188,7 +188,13 @@ fn file_buttons(ui: &mut egui::Ui, info: TopBarInfo<'_>) -> Option<MenuAction> {
 /// The glyph is drawn as a shape, not text, so it never depends on a font.
 fn play_button(ui: &mut egui::Ui, theme: Theme, playing: bool) -> bool {
     let label = if playing { "Stop" } else { "Play" };
-    let (rect, response) = ui.allocate_exact_size(theme::PLAY_SIZE, Sense::click());
+    // A press on Stop belongs to Stop, even if a replacement device is
+    // ready to play before the press reaches this frame.
+    let (button, rect) = ui.allocate_space(theme::PLAY_SIZE);
+    let response = ui.interact(rect, button.with(playing), Sense::click());
+    if ui.memory(|memory| memory.has_focus(button.with(!playing))) {
+        response.request_focus();
+    }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     let painter = ui.painter();
     let radius = rect.height() / 2.0;

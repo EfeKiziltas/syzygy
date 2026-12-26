@@ -407,6 +407,53 @@ fn a_loaded_file_is_heard_on_a_track_of_either_kind() -> TestResult {
 }
 
 #[test]
+fn keyboard_focus_stays_on_the_transport_when_the_command_changes() {
+    let mut rig = Rig::new(four_tracks());
+    rig.harness.get_by_label("Play").focus();
+    rig.harness.step();
+    for (state, button) in [(Transport::Playing, "Stop"), (Transport::Stopped, "Play")] {
+        rig.output.borrow_mut().transport = state;
+        rig.harness.run_steps(2);
+        assert!(
+            rig.harness
+                .get_by_label(button)
+                .accesskit_node()
+                .is_focused()
+        );
+    }
+}
+
+#[test]
+fn a_press_on_stop_does_not_change_if_the_device_stops_during_the_frame() {
+    let mut rig = Rig::new(four_tracks());
+    rig.output.borrow_mut().transport = Transport::Playing;
+    rig.harness.step();
+    rig.harness.get_by_label("Stop").click_accesskit();
+    rig.output.borrow_mut().then = Some(Transport::Stopped);
+    rig.harness.step();
+    let sent = calls(&rig.output);
+    assert_eq!(sent, [Call::Stop]);
+}
+
+#[test]
+fn a_press_on_stop_cannot_start_the_replacement_output() {
+    let mut rig = Rig::new(four_tracks());
+    rig.output.borrow_mut().transport = Transport::Playing;
+    rig.harness.step();
+    let next = fake::output();
+    rig.host
+        .borrow_mut()
+        .outputs
+        .push_back(Ok(Rc::clone(&next)));
+    rig.harness.get_by_label("Stop").click_accesskit();
+    rig.output.borrow_mut().failed = true;
+    rig.harness.run_steps(3);
+    let received = calls(&next);
+    assert!(received.iter().any(|call| call.arrangement().is_some()));
+    assert!(!received.contains(&Call::Play));
+}
+
+#[test]
 fn a_refused_stroke_is_not_heard_on_a_replacement_output() {
     let mut rig = Rig::new(four_tracks());
     let app = rig.harness.state_mut();

@@ -23,6 +23,14 @@ use syzygy_document::fixtures::{four_tracks, row_mut};
 use syzygy_document::model::{Position, SoundChoice};
 use syzygy_document::volume::Volume;
 
+impl DrumApp {
+    /// Performs an action directly, without drawing a frame first.
+    pub(super) fn perform(&mut self, action: MenuAction, ctx: &egui::Context, now: Instant) {
+        let command = self.audio.transport().map(|state| self.audio.button(state));
+        self.perform_shown(action, command, ctx, now);
+    }
+}
+
 /// Quits `app` as the system does at the end: its process is gone, so the lock
 /// on the recovery copy is free for the next launch.
 pub(super) fn quit(app: &mut DrumApp) {

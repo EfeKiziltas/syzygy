@@ -913,6 +913,19 @@ fn the_play_button_toggles_playback() {
 }
 
 #[test]
+fn two_presses_on_the_same_displayed_command_only_send_it_once() -> Result<(), Box<dyn Error>> {
+    let (mut harness, menu, output, _host) = with_menu();
+    for label in ["Play", "Stop"] {
+        harness.step();
+        menu.send(MenuAction::TogglePlay)?;
+        harness.get_by_label(label).click_accesskit();
+        harness.step();
+    }
+    assert_eq!(calls(&output), [Call::Play, Call::Stop]);
+    Ok(())
+}
+
+#[test]
 fn a_menu_choice_plays_and_stops_like_the_button() -> Result<(), Box<dyn Error>> {
     let (mut harness, menu, output, _host) = with_menu();
     menu.send(MenuAction::TogglePlay)?;
