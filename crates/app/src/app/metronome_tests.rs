@@ -263,21 +263,58 @@ fn another_sound_is_heard_once_while_nothing_plays() {
     }
 }
 
-#[test]
-fn a_click_that_was_refused_is_heard_later() {
+/// The new metronome fits in the queue, but the preview that follows it does not.
+fn refused_click() -> (Harness<'static, DrumApp>, SharedOutput, SharedHost) {
     let (mut harness, output, host) = window();
     click(&mut harness, "Metronome");
     click(&mut harness, "Metronome sound");
     output.borrow_mut().calls.clear();
-    // The new metronome fits in the queue, and the click after it does not.
     output.borrow_mut().queue = Queue::FullAfter(1);
     harness.get_by_label("Beep").click();
-    harness.run_steps(2);
+    harness.step();
+    assert!(matches!(
+        calls(&output).as_slice(),
+        [Call::Metronome(Some(_))]
+    ));
+    (harness, output, host)
+}
+
+#[test]
+fn a_click_that_was_refused_is_heard_later() {
+    let (mut harness, output, host) = refused_click();
     fake::advance(&host, Duration::from_secs(1));
     harness.run();
     let heard = calls(&output);
     assert_eq!(heard.last(), Some(&Call::Click));
     assert_eq!(heard.len(), 2);
+}
+
+/// The replacement gets the same settings, but starts in silence.
+fn check_replacement(harness: &mut Harness<'static, DrumApp>, host: &SharedHost) {
+    let next = fake::output();
+    host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+    fake::advance(host, RECONNECT_INTERVAL);
+    harness.run_steps(4);
+    let received = calls(&next);
+    assert!(received.contains(&told(harness.state().settings.metronome)));
+    assert!(!received.contains(&Call::Play));
+    assert!(!received.contains(&Call::Click));
+}
+
+#[test]
+fn a_refused_click_is_not_heard_on_an_immediate_replacement() {
+    let (mut harness, output, host) = refused_click();
+    output.borrow_mut().failed = true;
+    check_replacement(&mut harness, &host);
+}
+
+#[test]
+fn a_refused_click_is_not_heard_when_an_output_returns_later() {
+    let (mut harness, output, host) = refused_click();
+    output.borrow_mut().failed = true;
+    harness.step();
+    assert!(harness.state().audio.searching());
+    check_replacement(&mut harness, &host);
 }
 
 #[test]

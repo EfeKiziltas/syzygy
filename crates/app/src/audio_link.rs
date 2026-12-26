@@ -223,23 +223,26 @@ impl AudioLink {
     /// waiting is given up, so that sound does not start on another device
     /// without being asked for. Until it works, the old
     /// output stays in place so the notice keeps saying why there is no sound.
-    pub fn reconnect_if_needed(&mut self, host: &mut dyn Host, tempo: Tempo, now: Instant) {
+    /// Returns whether a new output took its place.
+    pub fn reconnect_if_needed(&mut self, host: &mut dyn Host, tempo: Tempo, now: Instant) -> bool {
         if !self.searching() {
-            return;
+            return false;
         }
         let too_soon = self
             .last_reconnect
             .is_some_and(|last| now.saturating_duration_since(last) < RECONNECT_INTERVAL);
         if too_soon {
-            return;
+            return false;
         }
         self.last_reconnect = Some(now);
-        if let Ok(output) = host.open_audio(tempo) {
-            self.output = Some(output);
-            self.error = None;
-            self.waiting = None;
-            self.sent = Sent::default();
-        }
+        let Ok(output) = host.open_audio(tempo) else {
+            return false;
+        };
+        self.output = Some(output);
+        self.error = None;
+        self.waiting = None;
+        self.sent = Sent::default();
+        true
     }
 
     /// What the output is doing; `None` without an output that works. A

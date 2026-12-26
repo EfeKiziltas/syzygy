@@ -2,6 +2,7 @@
 //! groove is stopped, and when the user asks for it.
 
 use std::error::Error;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -16,7 +17,7 @@ use super::DrumApp;
 use super::test_support::{calls, silent_with_host, with_sound_for};
 use super::ui_tests::{repaint_delay, window};
 use crate::audio_link::RETRY_INTERVAL;
-use crate::fake::{Call, Queue, SharedHost, SharedOutput, advance};
+use crate::fake::{self, Call, Queue, SharedHost, SharedOutput, advance};
 use crate::menu::MenuAction;
 use syzygy_document::fixtures::{four_tracks, row_mut, shaker};
 
@@ -351,6 +352,27 @@ fn a_loaded_file_is_heard_on_a_track_of_either_kind() -> TestResult {
         assert_eq!(rig.heard(), [track]);
     }
     Ok(())
+}
+
+#[test]
+fn a_refused_stroke_is_not_heard_on_a_replacement_output() {
+    let mut rig = Rig::new(four_tracks());
+    let app = rig.harness.state_mut();
+    app.hear_change(app.model.rows.first().map(|row| row.id));
+    rig.output.borrow_mut().queue = Queue::Full(1);
+    rig.harness.step();
+    assert_eq!(rig.output.borrow().queue, Queue::Open);
+
+    let next = fake::output();
+    rig.host
+        .borrow_mut()
+        .outputs
+        .push_back(Ok(Rc::clone(&next)));
+    rig.output.borrow_mut().failed = true;
+    rig.harness.run_steps(3);
+    let received = calls(&next);
+    assert!(received.iter().any(|call| call.arrangement().is_some()));
+    assert!(!received.iter().any(|call| matches!(call, Call::Strike(..))));
 }
 
 #[test]
