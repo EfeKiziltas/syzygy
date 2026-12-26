@@ -52,15 +52,28 @@ impl Limb {
     }
 }
 
-/// How far apart the cymbals are, from tightest to loosest.
+/// What the hi-hat does at the stroke, in order of precedence on one pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Hat {
-    /// The cymbals touch.
+    /// The cymbals close and stay together.
     Closed,
+    /// The foot brings them together, then releases them immediately.
+    Splash,
     /// The cymbals rattle together.
     HalfOpen,
     /// The cymbals ring freely.
     Open,
+}
+
+impl Hat {
+    /// The gap for the ringing sound, after the initial contact.
+    #[must_use]
+    pub const fn ringing(self) -> Self {
+        match self {
+            Self::Splash => Self::Open,
+            Self::Closed | Self::HalfOpen | Self::Open => self,
+        }
+    }
 }
 
 /// How a drummer plays a stroke. Several sounds can suit the same stroke.
@@ -187,7 +200,14 @@ impl Articulation {
             Self::HatBellHalfOpen => stick("hat_bell_half_open", "Bell · Half-open", HalfOpen),
             Self::HatBellOpen => stick("hat_bell_open", "Bell · Open", Open),
             Self::HatPedal => stroke("hat_pedal", HiHat, "Pedal", 44, LeftFoot, Some(Closed)),
-            Self::HatSplash => stroke("hat_splash", HiHat, "Foot splash", 46, LeftFoot, Some(Open)),
+            Self::HatSplash => stroke(
+                "hat_splash",
+                HiHat,
+                "Foot splash",
+                46,
+                LeftFoot,
+                Some(Hat::Splash),
+            ),
             Self::RideBow => stroke("ride_bow", Ride, "Bow", 51, RightHand, None),
             Self::RideBell => stroke("ride_bell", Ride, "Bell", 53, RightHand, None),
             Self::RideEdge => stroke("ride_edge", Ride, "Edge", 51, RightHand, None),
@@ -235,7 +255,7 @@ const fn stroke(
 const fn stick(id: &'static str, label: &'static str, position: Hat) -> ArticulationInfo {
     let key = match position {
         Hat::Closed => 42,
-        Hat::HalfOpen | Hat::Open => 46,
+        Hat::HalfOpen | Hat::Open | Hat::Splash => 46,
     };
     stroke(
         id,

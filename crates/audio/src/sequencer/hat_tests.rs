@@ -36,6 +36,10 @@ fn pair(
 fn closing_the_hats_fades_looser_strokes_across_tracks_without_allocating() -> TestResult {
     for (first, next) in [
         (HatBowOpen, HatPedal),
+        (HatBowOpen, HatSplash),
+        (HatBowHalfOpen, HatSplash),
+        (HatSplash, HatSplash),
+        (HatSplash, HatBowHalfOpen),
         (HatSplash, HatEdgeClosed),
         (HatEdgeOpen, HatBellHalfOpen),
         (HatBowHalfOpen, HatBowClosed),
@@ -61,7 +65,15 @@ fn closing_the_hats_fades_looser_strokes_across_tracks_without_allocating() -> T
 
 #[test]
 fn simultaneous_hats_use_the_tighter_position_in_either_track_order() -> TestResult {
-    for (a, b, level) in [(HatBowOpen, HatPedal, 0.1), (HatPedal, HatBowOpen, 0.3)] {
+    for (a, b, level) in [
+        (HatBowOpen, HatPedal, 0.1),
+        (HatPedal, HatBowOpen, 0.3),
+        (HatSplash, HatPedal, 0.1),
+        (HatPedal, HatSplash, 0.3),
+        (HatBowOpen, HatSplash, 0.1),
+        (HatSplash, HatBowOpen, 0.3),
+        (HatEdgeClosed, HatPedal, 0.4),
+    ] {
         let mut seq = pair(a, b, ["X...", "X..."])?;
         seq.play();
         assert_all_close(&render(&mut seq, 400), &[level; 400], 1e-6);
@@ -105,6 +117,7 @@ fn a_muted_close_a_rest_another_open_and_an_unrelated_drum_leave_the_sound_alone
         (HatBowOpen, HatPedal, "....", false, 0.3),
         (HatBowOpen, HatEdgeOpen, ".X..", false, 0.4),
         (HatBowHalfOpen, HatBowOpen, ".X..", false, 0.4),
+        (HatSplash, HatBowOpen, ".X..", false, 0.4),
         (RideBell, HatEdgeClosed, ".X..", false, 0.4),
     ] {
         let mut seq = pair(first, second, ["X...", cell])?;

@@ -89,7 +89,7 @@ impl Strike {
         if self.hat.is_some() && self.hat != tightest {
             return None;
         }
-        start_voice(voices, self.track, self.step, self.hat)
+        start_voice(voices, self.track, self.step, self.hat.map(Hat::ringing))
     }
 }
 
