@@ -4127,6 +4127,7 @@ dependencies = [
 name = "syzygy"
 version = "1.2.0"
 dependencies = [
+ "allocation-counter",
  "criterion",
  "eframe",
  "egui_kittest",

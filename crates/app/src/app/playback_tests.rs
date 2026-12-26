@@ -16,8 +16,8 @@ use super::playback::Sounds;
 use super::redraw::{Activity, FRAME_INTERVAL, MAX_WAIT};
 use super::test_support::{
     Change, activity, age, calls, export, fresh_sound, harness, harness_for, has_arrangement,
-    quiet, quiet_with_host, refused_export, replace_wav, silent, silent_with_host, sound_text,
-    status_text, tempo, with_menu, with_quieter_ride, with_sound, write_wav,
+    mouse_button, quiet, quiet_with_host, refused_export, replace_wav, silent, silent_with_host,
+    sound_text, space_bar, status_text, tempo, with_menu, with_quieter_ride, with_sound, write_wav,
 };
 use crate::audio_link::{Command, RETRY_INTERVAL};
 use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
@@ -1287,27 +1287,6 @@ fn a_held_space_bar_toggles_only_once() {
     harness.key_down(egui::Key::Space);
     harness.step();
     assert_eq!(calls(&output), vec![Call::Play]);
-}
-
-/// Pressing or letting go of the mouse button at `pos`.
-fn mouse_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
-/// Pressing the space bar.
-fn space_bar() -> egui::Event {
-    egui::Event::Key {
-        key: egui::Key::Space,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
 }
 
 /// That the first track was muted, and that the audio output heard of it before Play.

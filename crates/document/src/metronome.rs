@@ -4,7 +4,7 @@
 //! [`settings`](crate::settings) of the app, no pattern file or export has it, and Undo
 //! does not know it.
 
-use syzygy_audio::{ClickSound, CountIn, Metronome};
+use syzygy_audio::{ClickCache, ClickSound, CountIn, Metronome};
 use syzygy_engine::BeatsPerBar;
 
 use crate::volume::Volume;
@@ -33,6 +33,12 @@ impl MetronomeChoice {
     /// This makes its clicks, so it is not for the audio thread.
     #[must_use]
     pub fn to_play(&self, sample_rate: u32) -> Option<Metronome> {
+        self.to_play_with(sample_rate, &mut ClickCache::default())
+    }
+
+    /// Like [`to_play`](Self::to_play), keeping the clicks for the next change of settings.
+    #[must_use]
+    pub fn to_play_with(&self, sample_rate: u32, clicks: &mut ClickCache) -> Option<Metronome> {
         let Self {
             on,
             sound,
@@ -43,7 +49,7 @@ impl MetronomeChoice {
         } = *self;
         on.then(|| {
             let gain = volume.gain();
-            let metronome = Metronome::new(sound, sample_rate, gain, beats_per_bar, count_in);
+            let metronome = clicks.metronome(sound, sample_rate, gain, beats_per_bar, count_in);
             if self.clicks_while_playing() {
                 metronome
             } else {

@@ -39,7 +39,7 @@ pub use arrangement::{Arrangement, ArrangementError, MIN_STEP, TrackId};
 pub use decode::{MAX_SOUND_SECONDS, MAX_SOURCE_SAMPLE_RATE, SoundError, decode_wav};
 pub use eq::{EqSettings, Equalizer, MAX_GAIN_DB};
 pub use limiter::{LIMITER_THRESHOLD, limit};
-pub use metronome::{ClickSound, CountIn, Metronome};
+pub use metronome::{ClickCache, ClickSound, CountIn, Metronome};
 pub use mixer::Mixer;
 pub use sequencer::{MAX_TRACKS, Sequencer};
 pub use sound::{Sound, SoundSet};

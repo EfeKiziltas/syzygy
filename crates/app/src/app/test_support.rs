@@ -116,6 +116,27 @@ pub(super) fn export(app: &mut DrumApp, host: &SharedHost, action: MenuAction, p
     app.collect_export();
 }
 
+/// Pressing or letting go of the mouse button at `pos`.
+pub(super) fn mouse_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// Pressing the space bar.
+pub(super) fn space_bar() -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
 pub(super) fn calls(output: &SharedOutput) -> Vec<Call> {
     output.borrow().calls.clone()
 }

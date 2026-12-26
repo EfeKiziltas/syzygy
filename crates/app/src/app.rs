@@ -197,8 +197,13 @@ impl DrumApp {
         // Only the first time: egui keeps one of a kind.
         ctx.add_plugin(SeenPlaces);
         let now = self.host.now();
-        self.audio
-            .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
+        if self
+            .audio
+            .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now)
+        {
+            // A stroke or click waiting for the old output must not sound on the new one.
+            self.playback.hush();
+        }
         self.collect_export();
         self.retry(Command::Stop, now);
         // Before anything is drawn: a text field reads the keys of this frame as it is drawn.

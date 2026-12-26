@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use syzygy_audio::{Arrangement, StripSettings, Transport};
+use syzygy_audio::{Arrangement, ClickCache, StripSettings, Transport};
 use syzygy_document::arrangement::{Snapshot, Tracks};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{Position, StripChoice};
@@ -86,6 +86,7 @@ impl Sent {
     fn send(
         &mut self,
         output: &mut dyn AudioOutput,
+        clicks: &mut ClickCache,
         wanted: &Wanted,
         arrangement: Option<Arrangement>,
     ) -> Result<(), AudioError> {
@@ -117,7 +118,7 @@ impl Sent {
         }
         let wanted = switched_on(*metronome);
         if self.metronome != wanted {
-            output.set_metronome(metronome.to_play(output.sample_rate()))?;
+            output.set_metronome(metronome.to_play_with(output.sample_rate(), clicks))?;
             self.metronome = wanted;
         }
         Ok(())
@@ -139,13 +140,15 @@ pub enum Command {
     Stop,
 }
 
-/// A Play or Stop the audio thread did not take, which is sent again until it is heard.
+/// What the window is waiting for from the transport.
 #[derive(Debug, Clone, Copy)]
-struct Waiting {
-    /// Which of the two it is.
-    command: Command,
-    /// The earliest moment to send it again.
-    next_try: Instant,
+enum PendingCommand {
+    /// There is nothing to send or to wait for.
+    None,
+    /// The queue did not take this command or the pattern was not ready.
+    Retry { command: Command, next_try: Instant },
+    /// Play is in the queue, but the audio thread has yet to report it.
+    PlaySent,
 }
 
 /// The sound output and everything about the state of the talk with it.
@@ -156,10 +159,12 @@ pub struct AudioLink {
     error: Option<String>,
     /// When a sound output was last tried while there was none.
     last_reconnect: Option<Instant>,
-    /// The last Play or Stop the audio thread did not take, to be sent again.
-    waiting: Option<Waiting>,
+    /// A command to retry or a Play awaiting the first buffer.
+    waiting: PendingCommand,
     /// What the output was last given.
     sent: Sent,
+    /// Prepared clicks can be reused even when the queue refused the command.
+    clicks: ClickCache,
 }
 
 impl AudioLink {
@@ -176,8 +181,9 @@ impl AudioLink {
             output,
             error,
             last_reconnect,
-            waiting: None,
+            waiting: PendingCommand::None,
             sent: Sent::default(),
+            clicks: ClickCache::default(),
         }
     }
 
@@ -223,23 +229,26 @@ impl AudioLink {
     /// waiting is given up, so that sound does not start on another device
     /// without being asked for. Until it works, the old
     /// output stays in place so the notice keeps saying why there is no sound.
-    pub fn reconnect_if_needed(&mut self, host: &mut dyn Host, tempo: Tempo, now: Instant) {
+    /// Returns whether a new output took its place.
+    pub fn reconnect_if_needed(&mut self, host: &mut dyn Host, tempo: Tempo, now: Instant) -> bool {
         if !self.searching() {
-            return;
+            return false;
         }
         let too_soon = self
             .last_reconnect
             .is_some_and(|last| now.saturating_duration_since(last) < RECONNECT_INTERVAL);
         if too_soon {
-            return;
+            return false;
         }
         self.last_reconnect = Some(now);
-        if let Ok(output) = host.open_audio(tempo) {
-            self.output = Some(output);
-            self.error = None;
-            self.waiting = None;
-            self.sent = Sent::default();
-        }
+        let Ok(output) = host.open_audio(tempo) else {
+            return false;
+        };
+        self.output = Some(output);
+        self.error = None;
+        self.waiting = PendingCommand::None;
+        self.sent = Sent::default();
+        true
     }
 
     /// What the output is doing; `None` without an output that works. A
@@ -247,6 +256,14 @@ impl AudioLink {
     #[must_use]
     pub fn transport(&self) -> Option<Transport> {
         self.usable().map(AudioOutput::transport)
+    }
+
+    /// Whether a change of sound may be heard on its own. Even after Play
+    /// enters the queue, the output says it is stopped until the first buffer.
+    /// A preview would then fall between the beats of the count-in or the groove.
+    #[must_use]
+    pub fn can_preview(&self) -> bool {
+        matches!(self.waiting, PendingCommand::None) && self.transport() == Some(Transport::Stopped)
     }
 
     /// The position the audio thread published for the master and for every
@@ -311,7 +328,9 @@ impl AudioLink {
         let Some(output) = self.output.as_mut().filter(|output| !output.has_failed()) else {
             return false;
         };
-        let result = self.sent.send(output.as_mut(), wanted, arrangement);
+        let result = self
+            .sent
+            .send(output.as_mut(), &mut self.clicks, wanted, arrangement);
         let refused = matches!(result, Err(AudioError::QueueFull));
         self.report(result);
         refused
@@ -361,7 +380,7 @@ impl AudioLink {
 
     /// Keeps `command` to be sent at `next_try`, in place of one that was waiting.
     pub fn hold(&mut self, command: Command, next_try: Instant) {
-        self.waiting = Some(Waiting { command, next_try });
+        self.waiting = PendingCommand::Retry { command, next_try };
     }
 
     /// Sends Play or Stop. If the audio thread's queue is full the command is
@@ -375,35 +394,47 @@ impl AudioLink {
             Command::Play => output.play(),
             Command::Stop => output.stop(),
         };
-        // The first retry is on the next frame; after that, every `RETRY_INTERVAL`.
-        let next_try = if retry { now + RETRY_INTERVAL } else { now };
-        self.waiting =
-            matches!(result, Err(AudioError::QueueFull)).then_some(Waiting { command, next_try });
+        match result {
+            Err(AudioError::QueueFull) => {
+                // Retry on the next frame, then at most once per interval.
+                self.hold(command, if retry { now + RETRY_INTERVAL } else { now });
+            }
+            Ok(()) if command == Command::Play => self.waiting = PendingCommand::PlaySent,
+            _ => self.waiting = PendingCommand::None,
+        }
         self.report(result);
     }
 
     /// Whether `command` is waiting and is to be sent again now.
     ///
-    /// It waits until it is heard: that is, until the output says what it asked
-    /// for. It is given up when the output is gone.
+    /// Forget a command once the output reports its effect or is lost.
+    /// An accepted Play is never sent again.
     pub fn due(&mut self, command: Command, now: Instant) -> bool {
-        let Some(waiting) = self.waiting.filter(|waiting| waiting.command == command) else {
-            return false;
+        let next_try = match self.waiting {
+            PendingCommand::Retry {
+                command: wanted,
+                next_try,
+            } if wanted == command => Some(next_try),
+            PendingCommand::PlaySent if command == Command::Play => None,
+            _ => return false,
         };
         let heard = self
             .transport()
             .is_none_or(|now| (now == Transport::Stopped) == (command == Command::Stop));
         if heard {
-            self.waiting = None;
+            self.waiting = PendingCommand::None;
+            return false;
         }
-        !heard && now >= waiting.next_try
+        next_try.is_some_and(|at| now >= at)
     }
 
     /// How long from `now` until the waiting command is sent again, if one waits.
     #[must_use]
     pub fn retry_wait(&self, now: Instant) -> Option<Duration> {
-        self.waiting
-            .map(|waiting| waiting.next_try.saturating_duration_since(now))
+        match self.waiting {
+            PendingCommand::Retry { next_try, .. } => Some(next_try.saturating_duration_since(now)),
+            PendingCommand::PlaySent | PendingCommand::None => None,
+        }
     }
 
     /// Keeps a real audio problem for the notice. A full queue is not one: it clears itself.
@@ -440,9 +471,11 @@ mod tests {
 
     use super::*;
     use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
+    use syzygy_audio::CountIn;
     use syzygy_document::fixtures::four_tracks;
     use syzygy_document::model::Model;
     use syzygy_document::volume::Volume;
+    use syzygy_engine::BeatsPerBar;
 
     /// A link to a fake output that accepts everything.
     fn linked() -> (AudioLink, SharedOutput, SharedHost) {
@@ -517,16 +550,41 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_metronome_settings_reuses_the_clicks() -> Result<(), Box<dyn Error>> {
+        let (mut link, output, _host) = linked();
+        let mut wanted = with_metronome(&four_tracks());
+        send(&mut link, &wanted);
+        // Keep room in the fake output for the next command.
+        output.borrow_mut().calls.clear();
+
+        wanted.metronome.volume = Volume::clamped(30);
+        wanted.metronome.beats_per_bar = BeatsPerBar::new(7).ok_or("no bar of 7")?;
+        wanted.metronome.count_in = CountIn::TwoBars;
+        wanted.metronome.while_playing = false;
+        let used = allocation_counter::measure(|| {
+            send(&mut link, &wanted);
+        });
+        assert_eq!(used.count_total, 0);
+        let given = Call::Metronome(wanted.metronome.to_play(44_100));
+        assert_eq!(output.borrow().calls, [given]);
+        Ok(())
+    }
+
+    #[test]
     fn a_metronome_that_was_refused_is_sent_again() {
         let (mut link, output, _host) = linked();
         let model = four_tracks();
         send(&mut link, &of_model(&model));
-        heard(&output);
+        output.borrow_mut().calls.clear();
         output.borrow_mut().queue = Queue::Full(1);
         let wanted = with_metronome(&model);
         assert!(send(&mut link, &wanted));
         assert!(link.pending(&wanted));
-        assert!(!send(&mut link, &wanted));
+        // A refusal leaves the clicks ready for the next attempt.
+        let used = allocation_counter::measure(|| {
+            assert!(!send(&mut link, &wanted));
+        });
+        assert_eq!(used.count_total, 0);
         assert_eq!(heard(&output), ["metronome"]);
     }
 
@@ -552,10 +610,13 @@ mod tests {
 
         output.borrow_mut().failed = true;
         let next = fake::output();
+        next.borrow_mut().sample_rate = 48_000;
         host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
         let now = host.borrow().clock;
         link.reconnect_if_needed(&mut FakeHost(host), wanted.pattern.bpm, now);
         send(&mut link, &wanted);
+        let at_new_rate = Call::Metronome(wanted.metronome.to_play(48_000));
+        assert!(next.borrow().calls.contains(&at_new_rate));
         assert_eq!(
             heard(&next),
             ["arrangement", "tempo", "master", "metronome"]
@@ -740,6 +801,22 @@ mod tests {
         assert!(!link.searching());
         assert_eq!(link.retry_wait(now), None);
         assert!(!link.due(Command::Play, now));
+    }
+
+    #[test]
+    fn an_accepted_play_blocks_previews_without_being_sent_again() {
+        let (mut link, output, host) = linked();
+        let now = host.borrow().clock;
+        assert!(link.can_preview());
+        link.send_transport(Command::Play, false, now);
+        assert_eq!(link.retry_wait(now), None);
+        assert!(!link.due(Command::Play, now + RETRY_INTERVAL));
+        assert!(!link.can_preview());
+        output.borrow_mut().transport = Transport::Playing;
+        assert!(!link.due(Command::Play, now + RETRY_INTERVAL));
+        assert!(!link.can_preview());
+        output.borrow_mut().transport = Transport::Stopped;
+        assert!(link.can_preview());
     }
 
     #[test]
