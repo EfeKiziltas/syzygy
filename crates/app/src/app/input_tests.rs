@@ -554,6 +554,28 @@ fn stick_of(harness: &Shown, name: &str) -> Result<f64, Box<dyn Error>> {
 }
 
 #[test]
+fn saving_from_either_track_keeps_the_last_knob_edit_on_the_other() -> TestResult {
+    for (number, place, other) in [(1, 0, 3), (3, 2, 1)] {
+        let folder = tempfile::tempdir()?;
+        let mut harness = two_open(folder.path())?;
+        let before = row(&harness, 0)?.instrument.sounds().get(place).design;
+        slider(&harness, &format!("Track {number} stick")).focus();
+        steps(&mut harness, 30);
+        harness.key_press(egui::Key::ArrowRight);
+        harness.step();
+        harness
+            .get_by_label(&format!("Track {other} save to my instruments"))
+            .click_accesskit();
+        harness.step();
+        let now = row(&harness, 0)?.instrument.sounds().get(place).design;
+        assert_ne!(before, now);
+        let kept = harness.state().shelf.own().first().ok_or("lost the save")?;
+        assert_eq!(kept.sounds.get(place).design, now);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_knob_on_one_track_and_a_click_on_another_of_the_same_instrument_both_count() -> TestResult {
     let folder = tempfile::tempdir()?;
     for (knob, turned, other) in [("Track 3 stick", "Dry 3", 1), ("Track 1 stick", "Dry", 3)] {

@@ -41,6 +41,20 @@ impl Request {
     pub fn load_sound(row: &TrackRow) -> Self {
         Self::LoadSound(row.id, row.instrument.clone(), row.sound.clone())
     }
+
+    /// Saving from one track can end a knob edit on another. Take the
+    /// finished sound after all rows have been read, before a possible Undo.
+    /// Removal always requires the exact instrument shown on the button.
+    fn include_edits(&mut self, model: &Model) {
+        if let Self::Shelf(row, shown, Choice::Keep | Choice::KeepAs(_)) = self
+            && let Some(place) = model.place_of(*row)
+            && let Some(finished) = model.made_of(place)
+            && finished.name == shown.name
+            && finished.sounds.same_slots(&shown.sounds)
+        {
+            *shown = finished;
+        }
+    }
 }
 
 /// What the track list says after one frame.
@@ -96,6 +110,9 @@ fn list_ui(
         rows.edits.push((row.id, RowEdit::MoveTo(drag.to)));
     }
     apply_edits(ui, model, shelf, rows.edits);
+    if let Some(request) = &mut rows.request {
+        request.include_edits(model);
+    }
     let changed = first_changed(model, &rows.touched);
     let new = add_controls(ui, model);
     let score = overview_panel(ui, overview, model, position.map(|position| position.beats));

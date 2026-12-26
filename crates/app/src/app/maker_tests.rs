@@ -456,6 +456,14 @@ fn undo_cannot_redirect_removal_to_another_instrument_on_the_same_track() -> Tes
     assert_eq!(row(&harness, 0)?.instrument.name(), "Pod");
     together(&mut harness, ["Undo", "Track 1 remove from my instruments"]);
     assert_eq!(row(&harness, 0)?.instrument.name(), "Egg");
+    assert!(
+        harness
+            .state()
+            .shown()
+            .ok_or("no warning")?
+            .text
+            .contains("list of instruments")
+    );
     let (reopened, _) = Shelf::open(Some(file));
     assert_eq!(reopened.own(), shelf.own());
     Ok(())
