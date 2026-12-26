@@ -1120,7 +1120,8 @@ fn a_new_sound_is_for_all_who_share_the_instrument_and_chosen_by_one() -> Result
 }
 
 #[test]
-fn a_file_is_one_sound_however_often_it_is_added() -> Result<(), Box<dyn Error>> {
+fn reloading_a_file_reuses_it_and_leaves_a_deliberate_copy_selected() -> Result<(), Box<dyn Error>>
+{
     let mut model = shared_sounds()?;
     let path = std::path::Path::new("/sounds/clap.wav");
     assert!(model.add_sound_file(0, path));
@@ -1134,8 +1135,10 @@ fn a_file_is_one_sound_however_often_it_is_added() -> Result<(), Box<dyn Error>>
         model.add_sound(0);
     }
     assert!(!model.add_sound_file(0, std::path::Path::new("/other.wav")));
+    let before = chosen(&model)?;
+    assert_ne!(before, ["clap", "clap"]);
     assert!(model.add_sound_file(0, path));
-    assert_eq!(chosen(&model)?, ["clap", "clap"]);
+    assert_eq!(chosen(&model)?, before);
     Ok(())
 }
 

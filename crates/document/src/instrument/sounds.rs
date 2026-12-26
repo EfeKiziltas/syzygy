@@ -201,14 +201,20 @@ impl SoundList {
         self.push(MadeSound { name, ..like })
     }
 
-    /// Reuses a WAV for the same stroke and note, or adds it with the
-    /// settings of the sound at `place`. Returns its place, or `None` if full.
+    /// Reuses a WAV for the same stroke, note and stand-in, or adds it with
+    /// the settings at `place`. Returns its place, or `None` if full.
     pub fn add_file(&mut self, path: PathBuf, place: usize) -> Option<usize> {
+        let place = place.min(self.last());
         let like = self.get(place);
+        // A duplicate may have a name of its own.
+        if like.file.as_ref() == Some(&path) {
+            return Some(place);
+        }
         let known = self.iter().position(|sound| {
             sound.file.as_ref() == Some(&path)
                 && sound.articulation == like.articulation
                 && sound.key == like.key
+                && sound.design == like.design
         });
         if known.is_some() {
             return known;
@@ -283,6 +289,23 @@ mod tests {
         assert_ne!(third, second);
         assert_eq!(sounds.get(third).key.number(), 51);
         assert_eq!(sounds.add_file("/same.wav".into(), 1), Some(third));
+        Ok(())
+    }
+
+    #[test]
+    fn reloading_a_wav_preserves_its_fallback_and_the_chosen_copy() -> Result<(), Box<dyn Error>> {
+        let mut snares = Kit::shipped().sounds(Instrument::Snare).clone();
+        let path = PathBuf::from("/hit.wav");
+        let crack = snares.add_file(path.clone(), 0).ok_or("no crack")?;
+        let fat = snares.add_file(path.clone(), 1).ok_or("no fat")?;
+        assert_eq!(snares.get(crack).key, snares.get(fat).key);
+        assert_eq!(snares.get(crack).articulation, snares.get(fat).articulation);
+        assert_eq!(snares.get(crack).design, snares.get(0).design);
+        assert_eq!(snares.get(fat).design, snares.get(1).design);
+        assert_ne!(crack, fat);
+        assert_eq!(snares.add_file(path.clone(), 1), Some(fat));
+        let copy = snares.add_like(fat).ok_or("no copy")?;
+        assert_eq!(snares.add_file(path, copy), Some(copy));
         Ok(())
     }
 

@@ -292,9 +292,8 @@ impl Model {
         self.grow_instrument(row, |sounds| sounds.add_like(place));
     }
 
-    /// Has a track of a made instrument play the WAV file at `path` as one of the
-    /// sounds: the one that has it, or a new one. Returns `false` if there is no
-    /// room for a new one, or the instrument is one of the kit.
+    /// Adds or selects a WAV with the chosen stroke, note and stand-in.
+    /// Returns `false` if a new sound would not fit or this is a kit instrument.
     pub fn add_sound_file(&mut self, row: usize, path: &Path) -> bool {
         let place = self.rows.get(row).map_or(0, |row| row.sound.variant);
         self.grow_instrument(row, |sounds| sounds.add_file(path.to_owned(), place))
