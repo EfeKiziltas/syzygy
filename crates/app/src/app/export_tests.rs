@@ -29,6 +29,7 @@ use syzygy::notice::Level;
 use syzygy_document::arrangement::Snapshot;
 use syzygy_document::exports::{EXPORT_SAMPLE_RATE, OVERVIEW_FILE_WIDTH, WavFile};
 use syzygy_document::fixtures::{row, row_mut, shaker};
+use syzygy_document::instrument::MadeInstrument;
 use syzygy_document::model::{Model, OverviewState, SoundChoice, overview_sheet};
 use syzygy_document::save_point::SavePoint;
 use syzygy_document::volume::Volume;
@@ -44,11 +45,25 @@ fn exporting_midi_writes_a_midi_file() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+// A known ring-out keeps status text tests independent of kit tuning.
+fn cymbal(seconds: f64) -> Result<Arc<MadeInstrument>, Box<dyn Error>> {
+    let mut made = shaker()?;
+    made.sounds.get_mut(0).design = Design::Cymbal(Cymbal {
+        seconds,
+        stick: 0.6,
+        wash: 0.9,
+        level: 1.0,
+        ..Cymbal::default()
+    });
+    Ok(Arc::new(made))
+}
+
 #[test]
 fn exporting_wav_writes_a_wav_file() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("groove.wav");
     let (mut app, host) = quiet_with_host();
+    row_mut(&mut app.model, 0)?.set_instrument(cymbal(2.2)?);
     export(&mut app, &host, Export::Wav, &path);
     assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
     assert_eq!(
@@ -626,15 +641,7 @@ fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), B
         app.model.rows.truncate(2);
         let muted = app.model.rows.first_mut().ok_or("no track")?;
         muted.muted = true;
-        let mut made = shaker()?;
-        made.sounds.get_mut(0).design = Design::Cymbal(Cymbal {
-            seconds,
-            stick: 0.6,
-            wash: 0.9,
-            level: 1.0,
-            ..Cymbal::default()
-        });
-        muted.set_instrument(Arc::new(made));
+        muted.set_instrument(cymbal(seconds)?);
         let ring_out = WavFile::of(&app.model, &mut app.library)?.ring_out();
         let (all, _) = app.resolve_arrangement(&Snapshot::of(&app.model), 8_000);
         assert!(all.sound(0).ok_or("no sound")?.frames() > 0);
@@ -729,7 +736,8 @@ fn a_pattern_the_exporter_refuses_shows_the_reason() -> Result<(), Box<dyn Error
 fn an_export_runs_in_the_background_and_reports_when_it_is_done() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("beat.wav");
-    let (app, host) = quiet_with_host();
+    let (mut app, host) = quiet_with_host();
+    row_mut(&mut app.model, 0)?.set_instrument(cymbal(2.2)?);
     let mut harness = harness_for(app);
     harness.run();
     answer(&host, path.clone());
