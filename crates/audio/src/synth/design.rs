@@ -293,6 +293,19 @@ mod tests {
     use syzygy_engine::Step;
 
     #[test]
+    fn a_tiny_nonzero_layer_still_makes_finite_samples() -> Result<(), DesignError> {
+        for layer in ["body", "stick", "wash"] {
+            let design = Design::from_knobs("cymbal", [(layer, 1e-40), ("level", 1.0)])?;
+            let sounds = design.sounds(48_000);
+            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+                let samples = sounds.of(step);
+                assert!(samples.iter().all(|v| v.abs() <= 1.0), "{layer} {step:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn each_factory_can_make_a_good_sound() {
         for start in EXAMPLES {
             assert_unbroken(start);

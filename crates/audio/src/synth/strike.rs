@@ -109,8 +109,16 @@ fn scale_to(sound: &mut [f32], peak: f32) {
         .fold(0.0_f32, |loudest, sample| loudest.max(sample.abs()));
     if loudest > 0.0 {
         let scale = peak / loudest;
-        for sample in sound {
-            *sample *= scale;
+        if scale.is_finite() {
+            for sample in sound {
+                *sample *= scale;
+            }
+        } else {
+            // A tiny layer in a custom sound can make the ratio overflow.
+            // Dividing first keeps even the quietest nonzero layer bounded.
+            for sample in sound {
+                *sample = (*sample / loudest) * peak;
+            }
         }
     }
 }
