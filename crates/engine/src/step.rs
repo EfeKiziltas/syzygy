@@ -66,7 +66,7 @@ impl fmt::Display for Step {
 mod tests {
     use super::*;
 
-    const ALL: [Step; 4] = [Step::Rest, Step::Ghost, Step::Stroke, Step::Accent];
+    const ALL: [Step; 4] = crate::all_variants!(Step: Rest, Ghost, Stroke, Accent);
 
     #[test]
     fn char_round_trip() {

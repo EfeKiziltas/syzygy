@@ -25,7 +25,7 @@ pub enum Level {
 
 impl Level {
     /// Every level, the mildest first.
-    pub const ALL: [Self; 3] = [Self::Info, Self::Warning, Self::Error];
+    pub const ALL: [Self; 3] = syzygy_engine::all_variants!(Level: Info, Warning, Error);
 
     /// How long a notice of this level stays; `None` until the user dismisses it.
     #[must_use]

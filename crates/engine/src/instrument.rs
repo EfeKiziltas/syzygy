@@ -36,14 +36,8 @@ const fn facts(name: &'static str, id: &'static str, midi_key: u8) -> Facts {
 
 impl Instrument {
     /// Every instrument, in display order.
-    pub const ALL: [Self; 6] = [
-        Self::Kick,
-        Self::Snare,
-        Self::HiHat,
-        Self::Ride,
-        Self::RideBell,
-        Self::Cowbell,
-    ];
+    pub const ALL: [Self; 6] =
+        crate::all_variants!(Instrument: Kick, Snare, HiHat, Ride, RideBell, Cowbell);
 
     /// The name, the id and the MIDI key of each instrument.
     const fn facts(self) -> Facts {
