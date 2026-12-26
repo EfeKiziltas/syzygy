@@ -1453,7 +1453,7 @@ mod tests {
             );
         (
             prop_oneof![kit, made],
-            "[.gxX]{1,32}".prop_map(String::from),
+            proptest::collection::vec(select(&Step::ALL), 1..=MAX_CELL_LEN),
             step,
             proptest::option::of((20_u16..=400).prop_map(Tempo::clamped)),
             choice,
@@ -1461,8 +1461,9 @@ mod tests {
         )
             .prop_filter_map(
                 "a valid row",
-                |(instrument, cell, step, own_bpm, sound, strip)| {
-                    let mut row = TrackRow::from_notation(instrument.clone(), &cell, step)?;
+                |(instrument, steps, step, own_bpm, sound, strip)| {
+                    let cell = Cell::new(steps).ok()?;
+                    let mut row = TrackRow::from_cell(instrument.clone(), cell, step);
                     row.own_bpm = own_bpm;
                     row.sound = sound;
                     // Brings a built-in sound into the instrument's range.

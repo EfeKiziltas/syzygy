@@ -577,6 +577,16 @@ enum Operation {
     MoveRow(usize, usize),
 }
 
+fn draft_text(extra: &str) -> impl Strategy<Value = String> {
+    // Keep the character order of the regular expressions used for saved seeds.
+    let mut symbols = Vec::from(Step::ALL.map(Step::symbol));
+    symbols.extend(extra.chars());
+    symbols.sort_unstable();
+    let ranges = symbols.into_iter().map(|symbol| symbol..=symbol).collect();
+    let symbol = prop::char::ranges(ranges);
+    prop::collection::vec(symbol, 0..=45).prop_map(String::from_iter)
+}
+
 fn operation() -> impl Strategy<Value = Operation> {
     use proptest::prelude::{Just, any, prop_oneof};
     let row = 0_usize..20;
@@ -593,7 +603,7 @@ fn operation() -> impl Strategy<Value = Operation> {
         (row.clone(), 0_usize..10).prop_map(|(r, v)| Operation::SetSound(r, v)),
         (
             row.clone(),
-            prop_oneof![3 => "[.gxX]{0,45}", 1 => "[.gxXq ]{0,45}"]
+            prop_oneof![3 => draft_text(""), 1 => draft_text("q ")]
         )
             .prop_map(|(r, t)| Operation::SetNotation(r, t)),
         (20_u16..=400).prop_map(Operation::SetBpm),

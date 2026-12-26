@@ -314,7 +314,7 @@ mod tests {
     use midly::Smf;
     use proptest::prelude::TestCaseError;
     use std::error::Error;
-    use syzygy_engine::{Instrument, StepDuration, Track};
+    use syzygy_engine::{Cell, Instrument, StepDuration, Track};
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -834,14 +834,15 @@ mod tests {
         Ok(())
     }
 
+    type TrackSpec = (Instrument, Vec<Step>, u64, u64, Option<u16>);
+
     /// A random track the way the app can make one: a cell of up to 32 steps,
     /// a tuplet of 1 to 32 over 1 to 32, and optionally an own tempo against the master.
-    fn any_track()
-    -> impl proptest::strategy::Strategy<Value = (usize, String, u64, u64, Option<u16>)> {
+    fn any_track() -> impl proptest::strategy::Strategy<Value = TrackSpec> {
         use proptest::prelude::*;
         (
-            0..Instrument::ALL.len(),
-            "[.gxX]{1,32}".prop_map(String::from),
+            prop::sample::select(&Instrument::ALL),
+            prop::collection::vec(prop::sample::select(&Step::ALL), 1..=32),
             1..=32_u64,
             1..=32_u64,
             proptest::option::of(20..=400_u16),
@@ -849,25 +850,19 @@ mod tests {
     }
 
     /// The pattern of `specs` the way the app would build it under `master`.
-    fn random_pattern(
-        specs: &[(usize, String, u64, u64, Option<u16>)],
-        master: Tempo,
-    ) -> Result<Pattern, TestCaseError> {
+    fn random_pattern(specs: Vec<TrackSpec>, master: Tempo) -> Result<Pattern, TestCaseError> {
         let mut tracks = Vec::new();
-        for (instrument, text, strokes, beats, own) in specs {
-            let plain = StepDuration::tuplet(*strokes, *beats)?;
+        for (instrument, steps, strokes, beats, own) in specs {
+            let plain = StepDuration::tuplet(strokes, beats)?;
             let step = match own {
                 Some(bpm) => plain
-                    .at_tempo(Tempo::new(*bpm)?, master)
+                    .at_tempo(Tempo::new(bpm)?, master)
                     .ok_or(TestCaseError::fail("overflow"))?,
                 None => plain,
             };
-            let instrument = *Instrument::ALL
-                .get(*instrument)
-                .ok_or(TestCaseError::fail("instrument"))?;
             tracks.push(Track {
                 part: instrument.into(),
-                cell: text.parse()?,
+                cell: Cell::new(steps)?,
                 step,
             });
         }
@@ -883,7 +878,7 @@ mod tests {
             span_beats in 1..=16_u64,
         ) {
             let master_tempo = Tempo::new(master)?;
-            let pattern = random_pattern(&specs, master_tempo)?;
+            let pattern = random_pattern(specs, master_tempo)?;
             let span = Beats::from_integer(span_beats);
             let bytes = midi_bytes(&pattern, master_tempo, span)?;
             let smf = midly::Smf::parse(&bytes)?;
