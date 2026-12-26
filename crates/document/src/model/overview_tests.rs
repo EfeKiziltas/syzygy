@@ -73,9 +73,20 @@ fn a_fixed_hand_changes_the_score_without_changing_the_played_pattern() -> Resul
     );
     assert!(state.summary().contains("limbs never meet"));
     assert!(state.summary().ends_with("1 limb conflict"));
+    assert_eq!(cache.limb_notice(), Some("1 limb conflict"));
+    assert_eq!(
+        cache.conflict_at(0),
+        Some((
+            "Beat 1¼ · Tracks 1, 2 need the same right hand",
+            "1 Ride step 2 · 2 Hi-hat step 2",
+        ))
+    );
+    assert_eq!(cache.conflict_at(1), None);
     row_mut(&mut model, 1)?.limb = Some(LeftHand);
     assert!(cache.refresh(&pattern, &model));
     assert_eq!(cache.state().summary(), initial);
+    assert_eq!(cache.conflict_at(0), None);
+    assert_eq!(cache.limb_notice(), None);
     Ok(())
 }
 

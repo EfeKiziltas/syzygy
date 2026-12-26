@@ -1,42 +1,58 @@
 //! The panel with the overview of the pattern.
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind};
-use syzygy_engine::{Conflict, Instrument};
+use syzygy::focus::Reminder;
+use syzygy_engine::Instrument;
 use syzygy_export::{Piece, Role as Mark, Sheet, look};
 
 use super::glass_card;
 use syzygy::theme;
 use syzygy::widgets::paint_focus;
 use syzygy_document::colours::Paint;
-use syzygy_document::model::{Model, OverviewCache, OverviewState, conflict_text};
+use syzygy_document::model::{Model, OverviewCache, OverviewState};
+
+fn reveal() -> Reminder {
+    Reminder::new(egui::Id::NULL, "show the limb check")
+}
+
+/// The transport is visible even when the overview is below the window.
+pub(super) fn limb_link(ui: &mut egui::Ui, label: &str) {
+    let text = RichText::new(label).color(ui.visuals().warn_fg_color);
+    if ui
+        .button(text)
+        .on_hover_text("Show the limb check in the overview")
+        .clicked()
+    {
+        reveal().leave(ui.ctx());
+    }
+}
 
 /// Draws the overview below the rows, or says why there is none.
 ///
 /// The picture is painted from the [`Sheet`] that the SVG file is written
 /// from, only moved to where the panel is. A screen reader cannot see it, so
 /// the heading of the panel says in words what it shows. `beat` is the
-/// playback position in master beats while playing.
+/// playback position in master beats while playing. Returns the part of
+/// the list to show when the player follows the link in the transport.
 pub(super) fn overview_panel(
     ui: &mut egui::Ui,
     cache: &mut OverviewCache,
     model: &Model,
     beat: Option<f64>,
-) {
+) -> Option<Rect> {
     let theme = theme::theme_of(ui);
-    let summary = cache.state().summary();
+    let jump = reveal().take(ui.ctx());
+
     glass_card(ui, theme, |ui| {
-        if matches!(cache.state(), OverviewState::Shown(_)) {
+        let heading = if matches!(cache.state(), OverviewState::Shown(_)) {
             // The picture has its own lines; an indent line beside it would be one too many.
             ui.visuals_mut().indent_has_left_vline = false;
-            let panel = egui::CollapsingHeader::new(RichText::new(summary).strong())
+            let panel = egui::CollapsingHeader::new(RichText::new(cache.summary()).strong())
                 .id_salt("overview")
                 .default_open(true)
+                .open(jump.then_some(true))
                 .show(ui, |ui| {
-                    cache
-                        .state()
-                        .overview()
-                        .into_iter()
-                        .for_each(|overview| show_conflicts(ui, overview.conflicts()));
+                    show_conflicts(ui, cache);
                     let width = ui.available_width();
                     // The panel only gets here when there is an overview, and so a sheet.
                     // (Not an `if let`: its else would be a line that no test can reach.)
@@ -47,34 +63,43 @@ pub(super) fn overview_panel(
                 });
             let heading = panel.header_response;
             paint_focus(ui, &heading, heading.rect, 4.0);
+            heading
         } else {
-            ui.label(RichText::new(summary).small().weak());
-        }
-    });
+            ui.label(RichText::new(cache.summary()).small().weak())
+        };
+        jump.then(|| {
+            heading.request_focus();
+            ui.min_rect()
+        })
+    })
 }
 
-fn show_conflicts(ui: &mut egui::Ui, conflicts: &[Conflict]) {
-    let Some((first, rest)) = conflicts.split_first() else {
+fn show_conflicts(ui: &mut egui::Ui, cache: &mut OverviewCache) {
+    let count = cache.state().overview().map_or(0, |o| o.conflicts().len());
+    let Some(last) = count.checked_sub(1) else {
         return;
     };
     let id = ui.scope_id().with("limb conflict");
     let mut index = ui
         .data(|data| data.get_temp::<usize>(id).unwrap_or_default())
-        .min(rest.len());
+        .min(last);
     ui.horizontal_wrapped(|ui| {
         ui.label("Diamonds mark limb conflicts");
-        if !rest.is_empty() {
+        if count > 1 {
             if ui.button("Previous conflict").clicked() {
-                index = index.checked_sub(1).unwrap_or(rest.len());
+                index = index.checked_sub(1).unwrap_or(last);
             }
             if ui.button("Next conflict").clicked() {
-                index = (index + 1) % conflicts.len();
+                index = (index + 1) % count;
             }
-            ui.label(format!("{} of {}", index + 1, conflicts.len()));
+            ui.label(format!("{} of {count}", index + 1));
         }
     });
-    ui.data_mut(|data| data.insert_temp(id, index));
-    ui.label(RichText::new(conflict_text(conflicts.get(index).unwrap_or(first))).strong());
+    ui.data_mut(|data| *data.get_temp_mut_or_default(id) = index);
+    if let Some((reason, steps)) = cache.conflict_at(index) {
+        ui.label(RichText::new(reason).strong());
+        ui.label(steps);
+    }
 }
 
 /// Paints `sheet` where the next free space is. Only the lines in view are painted.

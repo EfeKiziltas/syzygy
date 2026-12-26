@@ -966,6 +966,75 @@ fn choosing_a_limb_on_a_pedal_reaches_only_feet() -> TestResult {
 }
 
 #[test]
+fn the_limb_warning_reaches_the_reason_and_the_exact_steps_at_both_window_sizes() {
+    for size in [crate::MIN_SIZE, crate::OPENING_SIZE] {
+        let mut model = syzygy_document::model::Model::default();
+        model.set_sound(1, SoundChoice::builtin(2));
+        let heading = OverviewState::of(&model).summary();
+        let mut harness = window(quiet_for(model), size.x, egui::Theme::Dark);
+        harness.set_size(size);
+        harness.run();
+        let warning = "9 limb conflicts";
+        assert!(in_sight(&harness, warning), "{size:?}");
+        for _ in 0..2 {
+            harness.get_by_label(warning).click_accesskit();
+            harness.run();
+            for label in [
+                "Beat 2 · Tracks 1, 2, 3 need more than two hands",
+                "1 Ride step 5 · 2 Hi-hat step 1 · 3 Snare step 5",
+                "Next conflict",
+            ] {
+                assert!(
+                    in_sight(&harness, label),
+                    "{label} at {size:?}, heading {:?}, target {:?}",
+                    harness.get_by_label(&heading).rect(),
+                    harness.query_by_label(label).map(|node| node.rect())
+                );
+            }
+            harness.get_by_label(&heading).click();
+            harness.run();
+            assert!(harness.query_by_label("Next conflict").is_none());
+        }
+    }
+}
+
+#[test]
+fn reading_the_same_limb_check_and_steps_again_needs_no_allocation() {
+    let mut model = syzygy_document::model::Model::default();
+    model.set_sound(1, SoundChoice::builtin(2));
+    let mut cache = syzygy_document::model::OverviewCache::of(&model);
+    assert!(cache.conflict_at(0).is_some());
+    let measured = allocation_counter::measure(|| {
+        std::hint::black_box(cache.summary());
+        std::hint::black_box(cache.limb_notice());
+        std::hint::black_box(cache.conflict_at(0));
+    });
+    assert_eq!(measured.count_total, 0);
+}
+
+#[test]
+fn the_limb_notice_distinguishes_unchecked_from_clear_and_follows_undo() {
+    let mut harness = window(
+        quiet_for(syzygy_document::model::Model::default()),
+        1000.0,
+        egui::Theme::Dark,
+    );
+    harness.run();
+    let text = "Limbs not checked";
+    assert!(harness.query_by_label(text).is_none());
+    harness.get_by_label("Track 1 own tempo").click();
+    harness.run();
+    assert!(in_sight(&harness, text));
+    harness.get_by_label(text).click();
+    harness.run();
+    let reason = OverviewState::OwnTempo.summary();
+    assert!(in_sight(&harness, &reason));
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert!(harness.query_by_label(text).is_none());
+}
+
+#[test]
 fn limb_conflicts_can_be_read_one_by_one_without_seeing_the_chart() {
     let mut model = syzygy_document::model::Model::default();
     model.set_sound(1, syzygy_document::model::SoundChoice::builtin(2));
@@ -974,6 +1043,7 @@ fn limb_conflicts_can_be_read_one_by_one_without_seeing_the_chart() {
     harness.get_by_label("Next conflict").click();
     harness.run();
     harness.get_by_label("Beat 8 · Tracks 1, 2, 3 need more than two hands");
+    harness.get_by_label("1 Ride step 1 · 2 Hi-hat step 1 · 3 Snare step 5");
     harness.get_by_label("Previous conflict").click();
     harness.run();
     harness.get_by_label("Beat 2 · Tracks 1, 2, 3 need more than two hands");

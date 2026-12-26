@@ -63,6 +63,19 @@ impl OverviewState {
         }
     }
 
+    /// One shared description for the transport and overview.
+    fn limb_notice(&self) -> Option<String> {
+        match self {
+            Self::Shown(score) => match score.conflicts().len() {
+                0 => None,
+                1 => Some("1 limb conflict".to_owned()),
+                n => Some(format!("{n} limb conflicts")),
+            },
+            Self::OwnTempo | Self::TooLong => Some("Limbs not checked".to_owned()),
+            Self::Empty => None,
+        }
+    }
+
     /// One sentence for the panel: what the overview holds, or why it is not
     /// shown. It is also what a screen reader reads, since the picture is not.
     #[must_use]
@@ -76,11 +89,9 @@ impl OverviewState {
                     1 => "limbs meet once".to_owned(),
                     many => format!("limbs meet {many} times"),
                 };
-                let conflicts = match overview.conflicts().len() {
-                    0 => String::new(),
-                    1 => " · 1 limb conflict".to_owned(),
-                    n => format!(" · {n} limb conflicts"),
-                };
+                let conflicts = self
+                    .limb_notice()
+                    .map_or_else(String::new, |text| format!(" · {text}"));
                 format!(
                     "Overview: {} {}, {tracks} {}, {meet}{conflicts}",
                     mixed_number(overview.cycle()),
@@ -91,8 +102,9 @@ impl OverviewState {
             Self::Empty => "Overview: add a track to see it".to_owned(),
             Self::OwnTempo | Self::TooLong => {
                 format!(
-                    "Overview hidden: {}. Limbs not checked.",
-                    self.reason().unwrap_or_default()
+                    "Overview hidden: {}. {}.",
+                    self.reason().unwrap_or_default(),
+                    self.limb_notice().unwrap_or_default()
                 )
             }
         }
@@ -166,6 +178,10 @@ pub struct OverviewCache {
     pattern: Pattern,
     limbs: Vec<Option<Limb>>,
     state: OverviewState,
+    summary: String,
+    notice: Option<String>,
+    /// Only the conflict in view needs a description and step numbers.
+    conflict: Option<(usize, String, String)>,
     /// The width the sheet was laid out for, and the sheet.
     sheet: Option<(f32, Sheet)>,
 }
@@ -183,6 +199,9 @@ impl OverviewCache {
         Self {
             pattern,
             limbs,
+            summary: state.summary(),
+            notice: state.limb_notice(),
+            conflict: None,
             state,
             sheet: None,
         }
@@ -214,6 +233,44 @@ impl OverviewCache {
     #[must_use]
     pub const fn state(&self) -> &OverviewState {
         &self.state
+    }
+
+    /// The heading of the overview, including its availability.
+    #[must_use]
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    /// The short limb warning, if the score has one.
+    #[must_use]
+    pub fn limb_notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// The reason and the exact steps to edit for one conflict, if present.
+    /// Both use the same score, even during a frame that changes the tracks.
+    pub fn conflict_at(&mut self, index: usize) -> Option<(&str, &str)> {
+        if self.conflict.as_ref().is_none_or(|(i, _, _)| *i != index) {
+            let overview = self.state.overview()?;
+            let conflict = overview.conflicts().get(index)?;
+            let steps: Vec<_> = conflict
+                .lanes
+                .iter()
+                .filter_map(|&i| {
+                    let lane = overview.lanes().get(i)?;
+                    let track = self.pattern.tracks.get(i)?;
+                    // Each lane can have looped a different number of times.
+                    let at = lane
+                        .steps
+                        .partition_point(|step| step.start < conflict.time);
+                    let place = at % track.cell.len() + 1;
+                    Some(format!("{} {} step {place}", i + 1, lane.part.name()))
+                })
+                .collect();
+            self.conflict = Some((index, conflict_text(conflict), steps.join(" · ")));
+        }
+        let (_, reason, steps) = self.conflict.as_ref()?;
+        Some((reason, steps))
     }
 
     /// The sheet for a panel `width` units wide, if the overview is shown.

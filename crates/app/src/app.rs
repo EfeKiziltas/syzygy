@@ -288,6 +288,7 @@ impl DrumApp {
         let info = TopBarInfo {
             place: place.as_deref(),
             realignment: &realignment,
+            limbs: self.overview.limb_notice(),
             latency: latency.as_deref(),
             exports: self.exports(),
             notices: &self.notices,

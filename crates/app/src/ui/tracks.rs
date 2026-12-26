@@ -89,9 +89,9 @@ fn list_ui(
     apply_edits(ui, model, shelf, rows.edits);
     let changed = first_changed(model, &rows.touched);
     let new = add_controls(ui, model);
-    overview_panel(ui, overview, model, position.map(|position| position.beats));
+    let score = overview_panel(ui, overview, model, position.map(|position| position.beats));
     ui.add_space(theme::GRID);
-    scroll_list(ui, rows.shown);
+    scroll_list(ui, score.or(rows.shown));
     if let Some(drag) = lifted {
         scroll_towards(ui, drag.pointer, &rows.cards);
     }

@@ -39,6 +39,8 @@ pub struct TopBarInfo<'a> {
     pub place: Option<&'a str>,
     /// How the pattern lines up again, in words.
     pub realignment: &'a str,
+    /// A link to the score when limb checks need attention.
+    pub limbs: Option<&'a str>,
     /// The output latency, in words, once known.
     pub latency: Option<&'a str>,
     /// What there is to tell the user.
@@ -121,6 +123,9 @@ fn transport_card(
                     ui.label(RichText::new(place).strong());
                 }
                 ui.label(RichText::new(info.realignment).small().weak());
+                if let Some(label) = info.limbs {
+                    super::overview::limb_link(ui, label);
+                }
                 if let Some(latency) = info.latency {
                     ui.label(RichText::new(latency).small().weak());
                 }
