@@ -848,6 +848,7 @@ fn a_new_instrument_and_a_replacement_can_use_any_kit_sound() -> TestResult {
     let created = harness.state().model.clone();
     let ride = created.made_of(4).ok_or("no new instrument")?;
     assert_eq!(ride.name.as_str(), "My Ride");
+    assert_eq!(ride.sounds.names(), ["Dark"]);
     assert_eq!(
         ride.sounds.get(0).design,
         Kit::shipped().sounds(Instrument::Ride).get(1).design
@@ -888,7 +889,7 @@ fn the_new_instrument_list_adds_a_track_and_opens_its_panel() -> TestResult {
     click(&mut harness, "Snare · Centre · Crack");
     let added = row(&harness, 4)?;
     assert_eq!(added.instrument.name(), "My Snare");
-    assert_eq!(added.instrument.sounds().names(), ["Main"]);
+    assert_eq!(added.instrument.sounds().names(), ["Crack"]);
     assert!(harness.query_by_label("Track 5 instrument name").is_some());
     click(&mut harness, "Undo");
     assert_eq!(harness.state().model, four_tracks());

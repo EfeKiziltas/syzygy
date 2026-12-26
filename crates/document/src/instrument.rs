@@ -18,7 +18,7 @@ use syzygy_engine::{Instrument, Part};
 use thiserror::Error;
 
 use crate::files::is_direction_control;
-use kit::Kit;
+use kit::{Kit, Preset};
 
 pub use sounds::{MadeSound, SoundList, SoundListError};
 
@@ -133,6 +133,41 @@ pub struct MadeInstrument {
 }
 
 impl MadeInstrument {
+    /// Start with the chosen sound, including its name, stroke and MIDI note.
+    /// Both the editor and Sound Lab pass the kit they are listening to.
+    #[must_use]
+    pub fn from_preset(
+        kit: &Kit,
+        start: Preset,
+        in_use: &[Arc<Self>],
+        taken: &dyn Fn(&str) -> bool,
+    ) -> Self {
+        Self::newcomer(
+            &TrackInstrument::Kit(start.instrument),
+            SoundList::from(start.sound(kit).clone()),
+            in_use,
+            taken,
+        )
+    }
+
+    /// Avoid the names on the shelf as well as the names and colours already in play.
+    pub(crate) fn newcomer(
+        source: &TrackInstrument,
+        sounds: SoundList,
+        in_use: &[Arc<Self>],
+        taken: &dyn Fn(&str) -> bool,
+    ) -> Self {
+        let like = match source {
+            TrackInstrument::Kit(instrument) => format!("My {instrument}"),
+            TrackInstrument::Made(made) => made.name.to_string(),
+        };
+        let name = Name::free(&like, |name| {
+            taken(name) || in_use.iter().any(|made| made.name.as_str() == name)
+        });
+        let tint = Tint::free(|tint| in_use.iter().any(|made| made.tint == tint));
+        Self { name, tint, sounds }
+    }
+
     /// The same instrument with the paths of its sound files put through `map`,
     /// as when it is written to a file or read from one.
     ///

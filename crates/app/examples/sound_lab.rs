@@ -66,13 +66,10 @@ fn code(mut design: Design) -> String {
 
 /// A new instrument made from `start`, as the app makes one, under a name that
 /// `shelf` does not have.
-fn fresh(kit: &Kit, start: Preset, shelf: &Shelf) -> Option<Arc<MadeInstrument>> {
-    let mut model = Model {
-        rows: Vec::new(),
-        ..Model::default()
-    };
-    let place = model.add_made(kit, start, &|name| shelf.has(name))?;
-    model.made_of(place)
+fn fresh(kit: &Kit, start: Preset, shelf: &Shelf) -> Arc<MadeInstrument> {
+    Arc::new(MadeInstrument::from_preset(kit, start, &[], &|name| {
+        shelf.has(name)
+    }))
 }
 
 /// What the lab works on.
@@ -144,8 +141,7 @@ impl Lab {
             unreadable.push(problem.to_string());
             Kit::shipped().clone()
         });
-        let made =
-            fresh(&kit, Preset::first(rival), &shelf).ok_or("there is no room for a track")?;
+        let made = fresh(&kit, Preset::first(rival), &shelf);
         let mut lab = Self {
             player: Player::new(Tempo::new(100)?)?,
             kit,
@@ -295,7 +291,7 @@ impl Lab {
             ui.selectable_value(&mut self.in_groove, true, "In the groove");
             ui.separator();
             let new = new_instrument_list(ui, &self.kit).inner;
-            let new = new.and_then(|start| fresh(&self.kit, start, &self.shelf));
+            let new = new.map(|start| fresh(&self.kit, start, &self.shelf));
             picked = self.open_list(ui).or(new.map(Work::from));
         });
         ui.horizontal_wrapped(|ui| {
@@ -477,7 +473,7 @@ mod tests {
         kit.keep(&file, ride, &sounds)?;
 
         let (shelf, _) = Shelf::open(None);
-        let new = fresh(&kit, Preset::first(ride), &shelf).ok_or("no instrument")?;
+        let new = fresh(&kit, Preset::first(ride), &shelf);
         assert_eq!(new.sounds.get(0).design, changed);
         assert_eq!(Work::of_kit(&kit, ride).made.sounds, sounds);
         Ok(())

@@ -1212,15 +1212,8 @@ fn a_new_instrument_is_made_from_each_start_while_there_is_room() -> Result<(), 
             assert_eq!(place, 4);
             let made = model.made_of(place).ok_or("not made")?;
             assert_eq!(made.name.as_str(), format!("My {}", instrument.name()));
-            assert_eq!(made.sounds.get(0).key, expected.key);
-            assert_eq!(made.sounds.get(0).articulation, expected.articulation);
             assert_eq!(made.tint, Tint::Sand);
-            let sounds: Vec<_> = made.sounds.iter().collect();
-            assert_eq!(sounds.len(), 1);
-            for sound in sounds {
-                assert_eq!(sound.name.as_str(), "Main");
-                assert_eq!((sound.design, &sound.file), (expected.design, &None));
-            }
+            assert_eq!(made.sounds.iter().collect::<Vec<_>>(), [expected]);
         }
     }
     let mut model = Model::default();
