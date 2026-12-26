@@ -42,13 +42,19 @@ struct Selection {
     unsent: Option<Arrangement>,
 }
 
+/// A report from the frame of the press may predate even the preceding Play.
+/// Start waiting for a fresh report only after the frame finishes its edits.
+enum StopCheck {
+    Idle,
+    ThisFrame,
+    After(Instant),
+}
+
 pub(super) struct Playback {
     selection: Result<Selection, String>,
     waiting: PendingCommand,
     preview: Option<Preview>,
-    /// The report that came with Stop can predate even the preceding Play.
-    /// Recheck at least once after the next retry interval.
-    check_stop_after: Option<Instant>,
+    stop_check: StopCheck,
 }
 
 impl Playback {
@@ -57,12 +63,12 @@ impl Playback {
             selection: mix.map(Selection::from),
             waiting: PendingCommand::None,
             preview: None,
-            check_stop_after: None,
+            stop_check: StopCheck::Idle,
         }
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.check_stop_after.is_some()
+        !matches!(self.stop_check, StopCheck::Idle)
             || self.selection.as_ref().is_ok_and(|s| s.unsent.is_some())
             || self.preview.is_some()
             || !matches!(self.waiting, PendingCommand::None)
@@ -93,7 +99,7 @@ impl Playback {
         self.preview = None;
         match command {
             Command::Play => {
-                self.check_stop_after = None;
+                self.stop_check = StopCheck::Idle;
                 self.waiting.hold(command, now);
             }
             Command::Stop => self.stop(output, now, false),
@@ -101,7 +107,7 @@ impl Playback {
     }
 
     fn stop(&mut self, output: &mut impl Output, now: Instant, retry: bool) {
-        self.check_stop_after = Some(now + RETRY_INTERVAL);
+        self.stop_check = StopCheck::ThisFrame;
         self.waiting
             .record(Command::Stop, &output.control(Command::Stop), retry, now);
     }
@@ -114,7 +120,7 @@ impl Playback {
         pointer_down: bool,
     ) {
         if reported.is_none() {
-            self.check_stop_after = None;
+            self.stop_check = StopCheck::Idle;
             self.preview = None;
             self.waiting = PendingCommand::None;
             return;
@@ -123,14 +129,17 @@ impl Playback {
         if due == Some(Command::Stop) {
             self.stop(output, now, true);
         }
-        if reported == Some(Transport::Stopped) && self.check_stop_after.is_some_and(|at| now >= at)
-        {
-            self.check_stop_after = None;
+        match self.stop_check {
+            StopCheck::ThisFrame => self.stop_check = StopCheck::After(now + RETRY_INTERVAL),
+            StopCheck::After(at) if reported == Some(Transport::Stopped) && now >= at => {
+                self.stop_check = StopCheck::Idle;
+            }
+            StopCheck::Idle | StopCheck::After(_) => {}
         }
         // A Stop can finish an edit. Drop its automatic preview even when
         // the queue cannot take the new mix until a later frame.
         if self.preview == Some(Preview::OnChange)
-            && (self.check_stop_after.is_some() || !self.waiting.can_preview(reported))
+            && (!matches!(self.stop_check, StopCheck::Idle) || !self.waiting.can_preview(reported))
         {
             self.preview = None;
         }
@@ -212,6 +221,25 @@ mod tests {
                 Heard::Listen(Some(RideBell))
             ]
         );
+        assert!(!lab.busy());
+    }
+
+    #[test]
+    fn a_slow_edit_does_not_make_the_report_from_before_stop_current() {
+        let now = Instant::now();
+        let mut queue = Queue::default();
+        let mut lab = Playback::new(mix(RideBow));
+        lab.press(&mut queue, Command::Play, now);
+        lab.deliver(&mut queue, STOPPED, now, false);
+        queue.calls.clear();
+        lab.press(&mut queue, Command::Stop, now);
+        lab.replace(mix(RideBell), true);
+        // The sound took time to build. The frame still has the old report.
+        let later = now + RETRY_INTERVAL;
+        lab.deliver(&mut queue, STOPPED, later, false);
+        assert_eq!(queue.calls, [Heard::Stop, Heard::Accepted]);
+        assert!(lab.busy());
+        lab.deliver(&mut queue, STOPPED, later + RETRY_INTERVAL, false);
         assert!(!lab.busy());
     }
 
