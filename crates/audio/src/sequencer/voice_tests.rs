@@ -513,8 +513,10 @@ fn a_stroke_by_hand_takes_a_voice_as_any_other_does() -> TestResult {
     };
     // A track that is not there takes none.
     sequencer.strike(1, Step::Accent);
+    render(&mut sequencer, 1);
     assert_eq!(fading(&sequencer), 0);
     sequencer.strike(0, Step::Accent);
+    render(&mut sequencer, 1);
     assert_eq!(fading(&sequencer), 1);
     Ok(())
 }

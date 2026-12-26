@@ -52,6 +52,51 @@ fn sources(old: &Arrangement, new: &Arrangement) -> Sources {
     })
 }
 
+/// A ringing voice or a preview waiting for the next sample survives a
+/// reorder when the same track still plays the very same buffer.
+fn retained_slot(
+    old: &Arrangement,
+    new: &Arrangement,
+    sources: &Sources,
+    track: usize,
+    step: Step,
+) -> Option<usize> {
+    let slot = sources.iter().position(|source| *source == Some(track))?;
+    let before = old.sound(track)?.of(step);
+    let after = new.sound(slot)?.of(step);
+    Arc::ptr_eq(before, after).then_some(slot)
+}
+
+/// Strokes in a single frame share one hi-hat position. Until we know
+/// which of them can sound, none of them may steal another drum's voice.
+#[derive(Debug, Clone, Copy)]
+struct Strike {
+    track: usize,
+    step: Step,
+    hat: Option<Hat>,
+}
+
+impl Strike {
+    fn new(track: usize, step: Step, part: &Part, strip: &ChannelStrip) -> Option<Self> {
+        (step.is_sounding() && !strip.is_silent()).then(|| Self {
+            track,
+            step,
+            hat: hat_of(part),
+        })
+    }
+
+    fn start(self, voices: &mut [Voice], tightest: Option<Hat>) -> Option<Voice> {
+        if self.hat.is_some() && self.hat != tightest {
+            return None;
+        }
+        start_voice(voices, self.track, self.step, self.hat)
+    }
+}
+
+fn hat_of(part: &Part) -> Option<Hat> {
+    part.articulation().and_then(|stroke| stroke.info().hat)
+}
+
 /// Where the sounds of a track are added up: straight in `out` if its strip
 /// does nothing (`direct`), else in the track's own bus, as many frames of it.
 fn input_of<'a>(
@@ -65,27 +110,6 @@ fn input_of<'a>(
         Some(bus) if !is_direct => bus.get_mut(..out.len()).unwrap_or_default(),
         _ => out,
     }
-}
-
-/// Starts the voice of a stroke of `track`, and returns the sound that had to
-/// make room for it. A rest starts nothing, and neither does a silenced track,
-/// so it takes no voice from the sounds that can be heard.
-fn sound_stroke(
-    voices: &mut [Voice],
-    strip: &ChannelStrip,
-    track: usize,
-    step: Step,
-    part: &Part,
-    tightest: &mut Hat,
-) -> Option<Voice> {
-    if !step.is_sounding() || strip.is_silent() {
-        return None;
-    }
-    let hat = part.articulation().and_then(|stroke| stroke.info().hat);
-    if let Some(position) = hat {
-        *tightest = (*tightest).min(position);
-    }
-    start_voice(voices, track, step, hat)
 }
 
 /// Turns an [`Arrangement`] into audio, one block at a time.
@@ -113,8 +137,8 @@ pub struct Sequencer {
     /// The click that is ringing. It belongs to no track.
     click: Voice,
     voices: [Voice; MAX_VOICES],
-    /// Tightest hi-hat stroke due at the next sample, including previews.
-    tightest: Hat,
+    /// Manual strikes due at the next sample.
+    previews: Vec<Strike>,
     /// Sounds that were cut off to make room, fading out. Mixed after `voices`.
     fading: [Voice; MAX_FADING],
     /// Ends of sounds cut short by an edit or by closing the hi-hat.
@@ -154,7 +178,7 @@ impl Sequencer {
             count: 0,
             click: Voice::IDLE,
             voices: [Voice::IDLE; MAX_VOICES],
-            tightest: Hat::Open,
+            previews: Vec::with_capacity(MAX_VOICES),
             fading: [Voice::IDLE; MAX_FADING],
             tails: Tails::new(fade_frames),
             fade_frames,
@@ -228,20 +252,23 @@ impl Sequencer {
     /// Nothing is heard of a rest, of a track that does not exist or of one
     /// that is silenced.
     pub fn strike(&mut self, track: usize, step: Step) {
-        if let Some(strip) = self.strips.get(track)
-            && let Some(row) = self.arrangement.pattern().tracks.get(track)
+        let Some(strip) = self.strips.get(track) else {
+            return;
+        };
+        let Some(row) = self.arrangement.pattern().tracks.get(track) else {
+            return;
+        };
+        let Some(hit) = Strike::new(track, step, &row.part, strip) else {
+            return;
+        };
+        // Reserved in new(). A burst of manual strikes cannot grow the pool,
+        // crowd out a closer hat or use space needed for a scheduled stroke.
+        if self.previews.len() < MAX_VOICES {
+            self.previews.push(hit);
+        } else if let Some(hat) = hit.hat
+            && let Some(looser) = self.previews.iter_mut().find(|h| h.hat > Some(hat))
         {
-            let stolen = sound_stroke(
-                &mut self.voices,
-                strip,
-                track,
-                step,
-                &row.part,
-                &mut self.tightest,
-            );
-            if let Some(stolen) = stolen {
-                fade_out(&mut self.fading, stolen, self.fade_frames);
-            }
+            *looser = hit;
         }
     }
 
@@ -321,29 +348,31 @@ impl Sequencer {
     /// Keeps the sounds that still play the same buffer, on the slot their
     /// track has now, and turns the others into tails.
     fn carry_voices(&mut self, old: &Arrangement, sources: &Sources) {
+        let new = &self.arrangement;
+        self.previews.retain_mut(|hit| {
+            let Some(slot) = retained_slot(old, new, sources, hit.track, hit.step) else {
+                return false;
+            };
+            hit.track = slot;
+            let position = new
+                .pattern()
+                .tracks
+                .get(slot)
+                .and_then(|track| hat_of(&track.part));
+            position == hit.hat && new.strip(slot).gain() > 0.0
+        });
         // A sound that was fading already goes on from where it was.
         for voice in &mut self.voices {
             voice.fade_left = self.fade_frames;
         }
         let voices = self.voices.iter_mut().chain(&mut self.fading);
         for voice in voices.filter(|voice| voice.active) {
-            let now = sources
-                .iter()
-                .position(|source| *source == Some(voice.track));
-            let unchanged = now.is_some_and(|slot| {
-                old.sound(voice.track)
-                    .zip(self.arrangement.sound(slot))
-                    .is_some_and(|(before, after)| {
-                        Arc::ptr_eq(before.of(voice.step), after.of(voice.step))
-                    })
-            });
-            match now {
-                Some(slot) if unchanged => voice.track = slot,
-                _ => {
-                    let end = self.tails.open(voice.track);
-                    add_fading_voice(voice, sound_of(old, voice), end, self.fade_frames);
-                    voice.active = false;
-                }
+            if let Some(slot) = retained_slot(old, new, sources, voice.track, voice.step) {
+                voice.track = slot;
+            } else {
+                let end = self.tails.open(voice.track);
+                add_fading_voice(voice, sound_of(old, voice), end, self.fade_frames);
+                voice.active = false;
             }
         }
         self.tails.carry(sources, &mut self.strips);
@@ -357,6 +386,9 @@ impl Sequencer {
     pub fn set_track_strip(&mut self, track: usize, settings: StripSettings) {
         if let Some(strip) = self.strips.get_mut(track) {
             strip.set(settings);
+            if strip.is_silent() {
+                self.previews.retain(|hit| hit.track != track);
+            }
         }
     }
 
@@ -509,6 +541,7 @@ impl Sequencer {
         }
         // Not playing: what is still ringing rings out.
         if !rest.is_empty() {
+            self.start_previews(None);
             self.mix(rest);
         }
     }
@@ -611,19 +644,15 @@ impl Sequencer {
                 self.start_click(beat);
             }
         }
+        let tightest = self.start_previews(self.scheduled_hat(now));
         let tracks = self.arrangement.pattern().tracks.iter();
         let slots = tracks.zip(&mut self.lanes).zip(&self.strips);
         for (index, ((track, lane), strip)) in slots.enumerate() {
             while lane.is_due(now) {
                 let step = track.cell.step_at(lane.next_index);
-                if let Some(stolen) = sound_stroke(
-                    &mut self.voices,
-                    strip,
-                    index,
-                    step,
-                    &track.part,
-                    &mut self.tightest,
-                ) {
+                if let Some(hit) = Strike::new(index, step, &track.part, strip)
+                    && let Some(stolen) = hit.start(&mut self.voices, tightest)
+                {
                     fade_out(&mut self.fading, stolen, self.fade_frames);
                     #[cfg(test)]
                     self.steals.push(now);
@@ -659,17 +688,45 @@ impl Sequencer {
         }
     }
 
-    /// Apply a close once all strokes on this sample are known, in either
-    /// track order. Earlier hits fade through their own strips. A simultaneous
-    /// open hit has not sounded yet, so it leaves no tail.
-    fn close_hats(&mut self) {
-        let closed_to = mem::replace(&mut self.tightest, Hat::Open);
-        for voice in self
-            .voices
-            .iter_mut()
-            .filter(|v| v.active && v.hat.is_some_and(|position| position > closed_to))
-        {
-            if voice.position > 0 {
+    /// Look ahead only on hat lanes that are due. Other strokes still take
+    /// voices in track order, including when the pool is full.
+    fn scheduled_hat(&self, now: u64) -> Option<Hat> {
+        let tracks = self.arrangement.pattern().tracks.iter();
+        tracks
+            .zip(&self.lanes)
+            .zip(&self.strips)
+            .filter_map(|((track, lane), strip)| {
+                if !lane.is_due(now) || strip.is_silent() {
+                    return None;
+                }
+                let hat = hat_of(&track.part)?;
+                // Several steps can round onto one frame at very low rates.
+                let mut probe = *lane;
+                while probe.is_due(now) {
+                    if track.cell.step_at(probe.next_index).is_sounding() {
+                        return Some(hat);
+                    }
+                    probe.point_at(probe.next_index.checked_add(1));
+                }
+                None
+            })
+            .min()
+    }
+
+    /// Fade looser strokes through their own strips before taking any voices.
+    fn start_previews(&mut self, scheduled: Option<Hat>) -> Option<Hat> {
+        let tightest = self
+            .previews
+            .iter()
+            .filter_map(|hit| hit.hat)
+            .chain(scheduled)
+            .min();
+        if let Some(tightest) = tightest.filter(|hat| *hat != Hat::Open) {
+            for voice in self
+                .voices
+                .iter_mut()
+                .filter(|v| v.active && v.hat.is_some_and(|position| position > tightest))
+            {
                 voice.fade_left = self.fade_frames;
                 let end = self.tails.open(voice.track);
                 add_fading_voice(
@@ -678,9 +735,15 @@ impl Sequencer {
                     end,
                     self.fade_frames,
                 );
+                voice.active = false;
             }
-            voice.active = false;
         }
+        for hit in self.previews.drain(..) {
+            if let Some(stolen) = hit.start(&mut self.voices, tightest) {
+                fade_out(&mut self.fading, stolen, self.fade_frames);
+            }
+        }
+        tightest
     }
 
     /// Adds every active voice to `out`.
@@ -689,9 +752,6 @@ impl Sequencer {
     /// The voices of any other track are first added up in that track's own
     /// bus, which then goes through the strip and into `out`.
     fn mix(&mut self, out: &mut [f32]) {
-        if self.tightest != Hat::Open {
-            self.close_hats();
-        }
         // Only the slots of tracks that exist can have a voice.
         let tracks = self.arrangement.pattern().tracks.len().min(MAX_TRACKS);
         let all_direct = self

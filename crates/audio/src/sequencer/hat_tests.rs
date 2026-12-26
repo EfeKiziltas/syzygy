@@ -70,6 +70,35 @@ fn simultaneous_hats_use_the_tighter_position_in_either_track_order() -> TestRes
 }
 
 #[test]
+fn scheduled_and_manual_hats_share_one_decision_even_at_the_voice_limit() -> TestResult {
+    for (scheduled, manual, level) in [(HatBowOpen, HatPedal, 0.1), (HatPedal, HatBowOpen, 0.3)] {
+        let mut seq = pair(scheduled, manual, ["X...", "...."])?;
+        seq.play();
+        seq.strike(1, Step::Accent);
+        assert_all_close(&render(&mut seq, 5), &[level; 5], 1e-6);
+    }
+
+    let mut seq = pair(HatEdgeOpen, HatPedal, ["....", "...."])?;
+    for _ in 0..super::MAX_VOICES {
+        seq.strike(0, Step::Accent);
+    }
+    seq.strike(1, Step::Accent);
+    assert_all_close(&render(&mut seq, 5), &[0.1; 5], 1e-6);
+    Ok(())
+}
+
+#[test]
+fn a_close_after_a_rest_in_the_same_frame_still_wins() -> TestResult {
+    // At 5 Hz each step is 0.625 frames. Steps 2 and 3 share frame 1.
+    let tracks = pair(HatBowOpen, HatPedal, [".X..", "..X."])?;
+    let mut seq = Sequencer::new(5, Tempo::new(120)?);
+    let _ = seq.set_arrangement(tracks.arrangement);
+    seq.play();
+    assert_all_close(&render(&mut seq, 2), &[0.0, 0.1], 1e-6);
+    Ok(())
+}
+
+#[test]
 fn a_muted_close_a_rest_another_open_and_an_unrelated_drum_leave_the_sound_alone() -> TestResult {
     for (first, second, cell, muted, expected) in [
         (HatBowOpen, HatPedal, ".X..", true, 0.3),
@@ -116,5 +145,124 @@ fn a_manual_close_damps_every_open_voice_through_its_own_strip() -> TestResult {
     let _ = render(&mut seq, 1);
     seq.strike(1, Step::Accent);
     assert_all_close(&render(&mut seq, 5), &[1.9, 1.3, 0.7, 0.1, 0.1], 1e-5);
+    Ok(())
+}
+
+#[test]
+fn an_unheard_pedal_removed_or_muted_before_the_next_buffer_cannot_close_a_hat() -> TestResult {
+    for remove in [true, false] {
+        let mut seq = pair(HatBowOpen, HatPedal, ["....", "...."])?;
+        seq.strike(0, Step::Accent);
+        assert_all_close(&render(&mut seq, 1), &[0.3], 1e-6);
+        seq.strike(1, Step::Accent);
+        if remove {
+            let tracks = seq.arrangement.pattern().tracks.iter().cloned();
+            let sounds = seq.arrangement.sounds().cloned();
+            let kept = Arrangement::from_tracks(tracks.zip(sounds).take(1))?;
+            let _ = seq.set_arrangement(kept);
+        } else {
+            seq.set_track_strip(1, StripSettings::new(0.0, EqSettings::FLAT));
+        }
+        assert_all_close(&render(&mut seq, 5), &[0.3; 5], 1e-6);
+    }
+    Ok(())
+}
+
+#[test]
+fn closing_the_hats_never_steals_a_ride_to_start_a_suppressed_stroke() -> TestResult {
+    for (a, b) in [(HatBowOpen, HatPedal), (HatPedal, HatBowOpen)] {
+        for already_ringing in [true, false] {
+            let mut seq = pair(a, b, ["....", "...."])?;
+            let ride = Track {
+                part: RideBell.into(),
+                cell: ".".parse()?,
+                step: StepDuration::SIXTEENTH,
+            };
+            let mut tracks = seq.arrangement.pattern().tracks.clone();
+            tracks.push(ride);
+            let mut buffers: Vec<_> = seq.arrangement.sounds().cloned().collect();
+            buffers.push(sound(vec![0.01; 600]).into());
+            let _ = seq.set_arrangement(Arrangement::new(pattern(tracks), buffers)?);
+            for _ in 1..super::MAX_VOICES {
+                seq.strike(2, Step::Accent);
+            }
+            let _ = render(&mut seq, 1);
+            let (open, pedal, level) = if a == HatBowOpen {
+                (0, 1, 0.1)
+            } else {
+                (1, 0, 0.3)
+            };
+            if already_ringing {
+                seq.strike(open, Step::Accent);
+                let _ = render(&mut seq, 1);
+                seq.strike(pedal, Step::Accent);
+            } else {
+                seq.strike(0, Step::Accent);
+                seq.strike(1, Step::Accent);
+            }
+            let samples = render(&mut seq, 5);
+            assert_all_close(samples.get(3..).ok_or("short")?, &[0.63 + level; 2], 1e-5);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_queued_hat_follows_its_track_but_not_a_muted_or_reassigned_pad() -> TestResult {
+    let mut seq = pair(HatBowOpen, HatPedal, ["....", "...."])?;
+    let mut rows = seq.arrangement.pattern().tracks.clone();
+    let mut sounds: Vec<_> = seq.arrangement.sounds().cloned().collect();
+    rows.reverse();
+    sounds.reverse();
+    let ids = [seq.arrangement.track_id(1), seq.arrangement.track_id(0)];
+    let swapped =
+        Arrangement::new(pattern(rows.clone()), sounds.clone())?.with_track_ids(ids.to_vec());
+    seq.strike(0, Step::Accent);
+    let mut old = None;
+    let mut out = [0.0; 1];
+    let measured = allocation_counter::measure(|| {
+        old = Some(seq.set_arrangement(swapped));
+        seq.render(&mut out);
+    });
+    assert_eq!((measured.count_total, measured.count_current), (0, 0));
+    assert_all_close(&out, &[0.3], 1e-6);
+    seq.strike(0, Step::Accent);
+    let muted = seq
+        .arrangement
+        .clone()
+        .with_strips(vec![StripSettings::new(0.0, EqSettings::FLAT)]);
+    let _ = seq.set_arrangement(muted);
+    assert_all_close(&render(&mut seq, 5), &[0.3; 5], 1e-6);
+
+    seq.set_track_strip(0, StripSettings::NEUTRAL);
+    seq.strike(0, Step::Accent);
+    // A WAV can remain the same buffer when its playing part changes.
+    rows.first_mut().ok_or("no pedal")?.part = RideBell.into();
+    let reassigned = Arrangement::new(pattern(rows), sounds)?.with_track_ids(ids.to_vec());
+    let _ = seq.set_arrangement(reassigned);
+    assert_all_close(&render(&mut seq, 5), &[0.3; 5], 1e-6);
+    Ok(())
+}
+
+#[test]
+fn a_burst_of_manual_hats_cannot_crowd_out_the_scheduled_close_or_allocate() -> TestResult {
+    let mut seq = pair(HatBowOpen, HatPedal, ["....", "X..."])?;
+    seq.play();
+    let mut out = [0.0; 5];
+    let measured = allocation_counter::measure(|| {
+        for _ in 0..=super::MAX_VOICES {
+            seq.strike(0, Step::Accent);
+        }
+        seq.render(&mut out);
+    });
+    assert_eq!((measured.count_total, measured.count_current), (0, 0));
+    assert_all_close(&out, &[0.1; 5], 1e-6);
+
+    for _ in 0..super::MAX_VOICES {
+        seq.strike(0, Step::Accent);
+    }
+    let heard = render(&mut seq, 10);
+    // The pedal keeps its slot. The busiest track gives up its own voice.
+    assert_all_close(heard.get(3..).ok_or("short")?, &[19.0; 7], 2e-5);
     Ok(())
 }
