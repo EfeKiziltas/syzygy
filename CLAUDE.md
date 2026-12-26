@@ -57,9 +57,9 @@ restrictions in audio, player and engine. Test each new command for allocations.
 comparisons. Compare a whole value such as `Tracks` and derive the result from
 that same value. See the three paths in `ui.rs`.
 
-**Keep lints active.** For a false positive, put `#[expect(…)]` on the smallest
-item with a `reason` unless the preceding line explains it. Comments explain
-current behaviour and intent. Leave change history to commits.
+**Keep lints active.** For a false positive, put `#[expect(…)]` on the smallest item
+with a `reason` unless the preceding line explains it. Comments explain behaviour and
+intent, never what the code already says. Leave change history to commits.
 
 **Separate preparation from delivery.** Trace work on the window thread too.
 Volume changes reuse clicks while the sound and sample rate stay the same.
@@ -119,9 +119,9 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-it
 cargo test --workspace --locked --no-fail-fast
 ```
 
-Also run the [coverage command](COVERAGE.md#command). Before pushing code,
-run Clippy and tests in a copy with `target_os = "macos"` replaced by
-`target_os = "none"` to expose code a Mac build skips.
+Also run the [coverage command](COVERAGE.md#command). CI is Linux and refuses code
+that only the Mac part uses. Before pushing code, run Clippy and tests in a copy with
+`target_os = "macos"` replaced by `target_os = "none"` to find it.
 
 Try visible changes in a real window with `HOME` set to an empty temporary
 folder. With `UPDATE_SNAPSHOTS` unset, run
@@ -141,7 +141,8 @@ or scheduled jobs unasked.
 Check the combined diff again after fixes. For every changed rule, name its
 owner, observable effect and test or lint. Report gaps and partial checks.
 
-1. **Challenge promises** in code, commits, descriptions and this guide.
+1. **Challenge promises** in code, commits, descriptions and this guide. Look for
+   "cannot", "never", "always" and "only".
    For validation changes, give a temporary setting a limit only in the reader.
    Save and reopen a pattern and session at the limit. Just beyond it, check
    the error and the exact bytes of both previous files.
@@ -178,10 +179,10 @@ in the project itself. Choose the views the change needs.
 | Maintainer in five years | Borders, duplicated rules, what one more of each kind costs |
 | Tests | Break each rule, one at a time, old ones that moved too. Which does no test notice? |
 
-**Findings.** Give the location, user impact, evidence from a test or the
-code, and the smallest fix. Say when no issue was found. For design, trace
-two likely additions, count the places to change and identify those the
-compiler misses. Give the cost, size, risk and timing of any recommendation.
+**Findings.** Give the location, user impact, evidence from a test or the code, and
+the smallest fix. If there is no issue, say so and never invent one. For design, trace
+two likely additions, count the places to change and identify those the compiler
+misses. Give the cost, size, risk and timing of any recommendation.
 
 **Follow-up.** Verify findings against the code. Fix defects in the change
 and recurring bugs promptly, starting with a failing test. Recommend what
@@ -193,6 +194,7 @@ replace the weaker check here or add a question about that class of mistake.
 
 **Keep these choices unless there is new evidence.**
 
+- The model is compared instead of sending events, although that looks indirect.
 - The wide `AudioOutput` trait makes the compiler flag affected callers.
 - `sequencer.rs` and `maker.rs` are large but each does one job.
 - Playback and WAV share one mixer. The screen and SVG share one overview layout.
