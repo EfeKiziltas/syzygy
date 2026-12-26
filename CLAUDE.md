@@ -10,15 +10,13 @@ steps short, use plain words and write in British English.
 
 ## Before every change
 
-Identify the base and head, read the whole diff and preserve unrelated work.
-Ask these questions at each step.
+Check base, head and the full diff. Preserve unrelated work. Ask these at each step.
 
 1. **Whose job is it?** One type owns a rule and its state. Trace the decision
    through every caller. Group fields that must stay in step.
 2. **Is it already said somewhere?** Sliders and files both get a knob's name
    and range from the same `knobs` list.
-3. **What happens when somebody adds one more?** Prefer a design in which the
-   compiler lists the places to change.
+3. **One more case?** Prefer code where the compiler flags each place to change.
 4. **Which way does it depend?** engine ← audio ← export ← document ← app, and
    audio ← player ← app. Only the player knows the sound card. Keep sound out
    of the engine and windows out of the document. Question new dependencies.
@@ -37,8 +35,10 @@ the structural cause and propose the smallest change that prevents it.
 Use typed errors (`thiserror`), `get` or types that rule out the invalid case.
 Fallible tests return `Result<(), Box<dyn Error>>` and use `?` and `ok_or`.
 
-**Make omissions fail to compile.** Where every field matters, destructure by
-name, mark intentional omissions with `_` and leave out `..`.
+**Make omissions fail to compile.** If all fields matter, destructure by name, mark
+intentional omissions with `_` and leave out `..`. Where new variants need a decision,
+use `match` without a catch-all. Comparing with `Export::Overview` constructs it and can
+hide a missing `Export::ALL` entry from `dead_code`, which skips public library enums.
 
 **Use stable identities.** Carry `RowId` across a delay. A row can move or go
 away before the answer arrives. Use `Model::place_of` to find it again.
@@ -84,10 +84,9 @@ starts silent. Discard old Play requests and previews wherever they are held.
 
 ## Tests
 
-- Name the observable result and a mistake that would break it. For a refactor,
-  state what must stay the same. For a fix, start with a test that fails for
-  the expected reason. Establish the initial state and derive expectations
-  independently of the code under test.
+- Name the observable result, how to break it and what a refactor must preserve.
+  Set the initial state. For fixes, first see the test fail for the right reason.
+  Derive each expected value (e.g. label and extension) independently of the code under test.
 - Use `tempfile` and fakes. Leave the user's files, devices and folders alone.
   Give invalid test data just one fault so the right check has to refuse it.
 - Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.
@@ -104,10 +103,9 @@ starts silent. Discard old Play requests and previews wherever they are held.
 - Compare playback and WAV for muted, missing and restored sounds. Check timing,
   ring-out and warnings. A refused export must preserve the previous file.
 - **Break each new, changed or moved rule in a copy.** Alter one condition,
-  passed value or call at a time. Restore it between attempts. Record which
-  assertion caught each fault. Compilation failures and zero tests prove nothing.
-  If a fault goes unnoticed, strengthen the test, explain why the result is
-  equivalent or report the gap. This applies even at 100% line coverage.
+  argument or call at a time and restore it. Record the failing assertion.
+  A build error or zero tests tell us nothing about runtime behaviour. If no test
+  notices, strengthen one, explain equivalence or report the gap, even at 100% coverage.
 - If a line is unreachable, look for duplicate checks before making an exception.
 
 ## Done means
@@ -142,13 +140,15 @@ Check the combined diff again after fixes. For every changed rule, name its
 owner, observable effect and test or lint. Report gaps and partial checks.
 
 1. **Challenge promises** in code, commits, descriptions and this guide. Look for
-   "cannot", "never", "always" and "only".
-   For validation changes, give a temporary setting a limit only in the reader.
-   Save and reopen a pattern and session at the limit. Just beyond it, check
-   the error and the exact bytes of both previous files.
-2. **Exercise the whole task** through the real entry points. Try public APIs
-   as an outside caller would, including empty input, repeated calls and recovery
-   after errors. Document what the caller needs to know.
+   "cannot", "never", "always" and "only". Before weakening a useful promise, try the
+   smallest change that enforces it. Check behaviour in each affected state. When relying
+   on an enum list, try a new variant in a copy. Separately omit each entry in turn and
+   resize the array. Run strict Clippy on the production target. Record which omissions
+   the compiler, lints or tests catch and which pass. For validation changes, limit a
+   temporary setting only in the reader. Save and reopen a pattern and session at the
+   limit. Just over it, check the error and that both earlier files kept every byte.
+2. **Exercise the whole task** through real entry points. As an outside caller, try empty
+   input, repeated calls and error recovery in public APIs. Document what callers need.
 3. **Trace callers** of changed APIs, modes and helpers across the workspace.
    Separate production paths, including Mac-only ones, from examples and tests.
    Check the public contract before removing test-only paths. After a move,

@@ -23,8 +23,9 @@ pub enum Export {
 impl Export {
     /// File menu and top bar, in the same order.
     ///
-    /// Take an export from here instead of naming it. A new one that is missing
-    /// here is then never constructed, which the compiler reports.
+    /// Pass the selected format on, and tell formats apart with `match`. Naming
+    /// one in an expression, even to compare it, can hide from Rust's `dead_code`
+    /// lint that it is missing here.
     pub const ALL: [Self; 3] = [Self::Midi, Self::Wav, Self::Overview];
 
     /// The button in the window.

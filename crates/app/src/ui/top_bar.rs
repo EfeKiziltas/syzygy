@@ -154,7 +154,10 @@ fn file_buttons(ui: &mut egui::Ui, info: TopBarInfo<'_>) -> Option<MenuAction> {
     let exports = Export::ALL.map(|format| {
         let enabled = match info.exports {
             Exports::Busy => false,
-            Exports::Ready { overview_shown } => format != Export::Overview || overview_shown,
+            Exports::Ready { overview_shown } => match format {
+                Export::Midi | Export::Wav => true,
+                Export::Overview => overview_shown,
+            },
         };
         (format.label(), MenuAction::Export(format), enabled)
     });

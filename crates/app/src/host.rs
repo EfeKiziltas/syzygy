@@ -270,6 +270,20 @@ mod tests {
     }
 
     #[test]
+    fn each_file_dialog_has_the_right_label_and_extension() {
+        for (request, expected) in [
+            (FileRequest::OpenPattern, ("Pattern", "json")),
+            (FileRequest::SavePattern, ("Pattern", "json")),
+            (FileRequest::LoadSound, ("WAV audio", "wav")),
+            (FileRequest::Export(Export::Midi), ("MIDI file", "mid")),
+            (FileRequest::Export(Export::Wav), ("WAV audio", "wav")),
+            (FileRequest::Export(Export::Overview), ("SVG image", "svg")),
+        ] {
+            assert_eq!(request.file_type(), expected, "{request:?}");
+        }
+    }
+
+    #[test]
     fn with_no_file_the_general_names_are_proposed() {
         for (request, name) in [
             (FileRequest::OpenPattern, None),
