@@ -6,8 +6,8 @@ use syzygy_engine::Tempo;
 use super::handle::{Grip, grab_of, grip_handle, is_held};
 use super::maker_section::{MakerOutput, closes_panel, maker_section};
 use super::pickers::{
-    Choices, SoundPick, instrument_picker, length_buttons, own_tempo_controls, sound_picker,
-    step_picker,
+    Choices, SoundPick, instrument_picker, length_buttons, limb_picker, own_tempo_controls,
+    sound_picker, step_picker,
 };
 use super::row_edit::RowEdit;
 use super::row_tools::{ROW_TOOLS_WIDTH, row_tools};
@@ -246,6 +246,7 @@ fn row_controls(
         Some(SoundPick::LoadFile) => done.request = Some(Request::LoadSound(row.id)),
         None => {}
     }
+    limb_picker(ui, index, row);
     step_picker(ui, index, row);
     let edits = &mut done.edits;
     edits.extend(own_tempo_controls(

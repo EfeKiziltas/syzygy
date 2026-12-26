@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Atom, Button, ComboBox, IdSalt, RichText, TextStyle};
-use syzygy_engine::{Instrument, Tempo};
+use syzygy_engine::{Assignment, Instrument, Limb, Tempo};
 
 use super::control_name;
 use super::row_edit::RowEdit;
@@ -167,6 +167,43 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
         picked
     });
     picked.inner
+}
+
+/// A fixed limb applies to this track. Otherwise each stroke is free to use
+/// either hand, or follows the pedal of the selected sound.
+pub(super) fn limb_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
+    let automatic = Assignment::automatic(row.selected_sound().articulation);
+    let selected = match (row.limb, automatic) {
+        (Some(limb), _) => RichText::new(limb.name()),
+        (None, Assignment::EitherHand) => RichText::new("Either hand"),
+        (None, Assignment::Fixed(foot)) => RichText::new(format!("Auto · {}", foot.code())),
+    };
+    let list = ComboBox::from_id_salt(("limb", row.id))
+        .selected_text(selected)
+        .width(116.0);
+    let picked = drop_down(ui, list, &control_name(index, "limb"), |ui| {
+        let label = match automatic {
+            Assignment::EitherHand => "Either hand".to_owned(),
+            Assignment::Fixed(foot) => format!("Automatic · {}", foot.name()),
+        };
+        let mut picked = ui
+            .selectable_label(row.limb.is_none(), label)
+            .clicked()
+            .then_some(None);
+        for limb in Limb::ALL {
+            if row.can_use(limb)
+                && ui
+                    .selectable_label(row.limb == Some(limb), limb.name())
+                    .clicked()
+            {
+                picked = Some(Some(limb));
+            }
+        }
+        picked
+    });
+    if let Some(limb) = picked.inner {
+        row.limb = limb;
+    }
 }
 
 /// The step-duration drop-down, plus the two numbers when a tuplet is chosen.

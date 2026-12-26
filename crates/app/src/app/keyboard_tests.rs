@@ -64,7 +64,8 @@ fn open(harness: &mut Shown, list: &str) {
     assert!(egui::Popup::is_any_open(&harness.ctx), "{list}");
 }
 
-const LISTS: [(&str, &str); 6] = [
+const LISTS: [(&str, &str); 7] = [
+    ("Track 1 limb", "Right hand"),
     ("Track 1 instrument", "Cowbell"),
     ("Track 1 instrument", "Make my own Ride…"),
     ("Track 1 sound", "Dark"),
@@ -174,8 +175,11 @@ fn a_card_that_is_taller_than_the_list_is_shown_from_its_top() {
     harness.get_by_label(list).focus();
     harness.run();
     // Now the list of the track is just out of sight and its steps are not.
-    scroll_down(&mut harness, 200.0);
+    let past = harness.get_by_label(list).rect().bottom()
+        - harness.get_by_label("Track 1 handle").rect().top();
+    scroll_down(&mut harness, past + 24.0);
     assert!(!in_sight(&harness, list));
+    assert!(in_sight(&harness, "Track 2 step 1: accent"));
     harness.get_by_label(list).click_accesskit();
     harness.run();
     let item = "Make my own Hi-hat…";
