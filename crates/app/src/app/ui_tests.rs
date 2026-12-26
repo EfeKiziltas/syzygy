@@ -1421,6 +1421,27 @@ fn on_narrow_steps_a_mark_is_on_one_step_and_nothing_covers_the_ink() -> TestRes
 }
 
 #[test]
+fn a_narrow_rest_is_shorter_than_a_ghost() -> TestResult {
+    use syzygy_engine::Step;
+    let mut model = sixteenths(&[(Instrument::Ride, "g.")]);
+    model.bpm = Tempo::clamped(40);
+    model.set_own_bpm(0, Some(Tempo::clamped(120)));
+    let harness = window(quiet_for(model), crate::OPENING_SIZE.x, egui::Theme::Dark);
+    let (_, boxes) = painted(&harness);
+    let height = |name: &str, colour: egui::Color32| {
+        let square = harness.get_by_label(name).rect();
+        let mut inks = boxes.iter().filter(|b| b.fill == colour);
+        inks.find(|b| square.contains_rect(b.rect))
+            .map(|b| b.rect.height())
+    };
+    let look = |step| theme::step_look(egui::Theme::Dark, Instrument::Ride, step);
+    let ghost = height("Track 1 step 1: ghost", look(Step::Ghost).fill).ok_or("no ghost")?;
+    let rest = height("Track 1 step 2: rest", look(Step::Rest).outline.color).ok_or("no rest")?;
+    assert!(rest < ghost * 0.5, "{rest} beside {ghost}");
+    Ok(())
+}
+
+#[test]
 fn the_focus_of_a_wide_step_is_painted_over_its_tile() -> TestResult {
     let app = quiet_for(sixteenths(&[(Instrument::Ride, "Xxg.")]));
     let mut harness = window(app, crate::OPENING_SIZE.x, egui::Theme::Dark);
