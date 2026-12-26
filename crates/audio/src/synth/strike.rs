@@ -93,9 +93,18 @@ fn hit(
     if let Some(alternatives) = &mut attacks {
         let work = part.get_mut(..length).unwrap_or_default();
         let original = mix.get(..length).unwrap_or_default();
-        for (alternate, offset) in alternatives.iter_mut().zip([0x3487_f3bb, 0x6da4_2375]) {
+        // Two more repeatable contacts, chosen for an even attack and a
+        // clear difference between the three strengths across the kit.
+        for (alternate, rotation) in alternatives.iter_mut().zip([11, 16]) {
             let contact = Arc::make_mut(alternate);
-            excite(recipe, hardness, seed ^ offset, rate, work, contact);
+            excite(
+                recipe,
+                hardness,
+                seed.rotate_left(rotation),
+                rate,
+                work,
+                contact,
+            );
             join(contact, original, peak);
         }
     }

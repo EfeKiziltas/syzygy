@@ -74,6 +74,13 @@ impl SoundSet {
         }
     }
 
+    /// The extra contacts of this strength, for checking a kit before it ships.
+    pub(crate) fn alternatives(&self, step: Step) -> &[Sound] {
+        self.attacks
+            .as_deref()
+            .map_or(&[], |all| layer(step, all).as_slice())
+    }
+
     pub(crate) fn attack(&self, step: Step, contact: Contact) -> Option<&[f32]> {
         let [second, third] = layer(step, self.attacks.as_deref()?);
         match contact {
