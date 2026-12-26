@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use syzygy::transport::{Command, PendingCommand};
+use syzygy::transport::{Command, PendingCommand, RETRY_INTERVAL};
 use syzygy_audio::{Arrangement, Transport};
 use syzygy_engine::Step;
 use syzygy_player::{AudioError, Player};
@@ -46,8 +46,9 @@ pub(super) struct Playback {
     selection: Result<Selection, String>,
     waiting: PendingCommand,
     preview: Option<Preview>,
-    /// Keep updating the button until the player reports Stop.
-    stopping: bool,
+    /// The report that came with Stop can predate even the preceding Play.
+    /// Recheck at least once after the next retry interval.
+    check_stop_after: Option<Instant>,
 }
 
 impl Playback {
@@ -56,12 +57,12 @@ impl Playback {
             selection: mix.map(Selection::from),
             waiting: PendingCommand::None,
             preview: None,
-            stopping: false,
+            check_stop_after: None,
         }
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.stopping
+        self.check_stop_after.is_some()
             || self.selection.as_ref().is_ok_and(|s| s.unsent.is_some())
             || self.preview.is_some()
             || !matches!(self.waiting, PendingCommand::None)
@@ -73,7 +74,10 @@ impl Playback {
 
     pub(super) fn replace(&mut self, mix: Result<(Arrangement, usize), String>, changed: bool) {
         self.selection = mix.map(Selection::from);
-        self.preview = changed.then_some(Preview::OnChange);
+        // Updating the MIDI note or backing groove leaves this stroke alone.
+        if changed {
+            self.preview = Some(Preview::OnChange);
+        }
     }
 
     pub(super) fn listen(&mut self) {
@@ -87,13 +91,19 @@ impl Playback {
     /// Stop is immediate. Play waits for the edits of this frame.
     pub(super) fn press(&mut self, output: &mut impl Output, command: Command, now: Instant) {
         self.preview = None;
-        self.stopping = command == Command::Stop;
         match command {
-            Command::Play => self.waiting.hold(command, now),
-            Command::Stop => self
-                .waiting
-                .record(command, &output.control(command), false, now),
+            Command::Play => {
+                self.check_stop_after = None;
+                self.waiting.hold(command, now);
+            }
+            Command::Stop => self.stop(output, now, false),
         }
+    }
+
+    fn stop(&mut self, output: &mut impl Output, now: Instant, retry: bool) {
+        self.check_stop_after = Some(now + RETRY_INTERVAL);
+        self.waiting
+            .record(Command::Stop, &output.control(Command::Stop), retry, now);
     }
 
     pub(super) fn deliver(
@@ -103,16 +113,26 @@ impl Playback {
         now: Instant,
         pointer_down: bool,
     ) {
-        self.stopping &= reported.is_some_and(|state| state != Transport::Stopped);
         if reported.is_none() {
+            self.check_stop_after = None;
             self.preview = None;
             self.waiting = PendingCommand::None;
             return;
         }
         let due = self.waiting.due(now, reported);
         if due == Some(Command::Stop) {
-            self.waiting
-                .record(Command::Stop, &output.control(Command::Stop), true, now);
+            self.stop(output, now, true);
+        }
+        if reported == Some(Transport::Stopped) && self.check_stop_after.is_some_and(|at| now >= at)
+        {
+            self.check_stop_after = None;
+        }
+        // A Stop can finish an edit. Drop its automatic preview even when
+        // the queue cannot take the new mix until a later frame.
+        if self.preview == Some(Preview::OnChange)
+            && (self.check_stop_after.is_some() || !self.waiting.can_preview(reported))
+        {
+            self.preview = None;
         }
         let play = due == Some(Command::Play);
         let Ok(current) = &mut self.selection else {
@@ -132,10 +152,6 @@ impl Playback {
             self.preview = None;
             self.waiting
                 .record(Command::Play, &output.control(Command::Play), true, now);
-        }
-        // An automatic preview must not leak into the groove or follow Stop.
-        if self.preview == Some(Preview::OnChange) && !self.waiting.can_preview(reported) {
-            self.preview = None;
         }
         if self.preview.is_some()
             && !pointer_down
@@ -160,7 +176,6 @@ mod tests {
     use super::*;
     use crate::Audition;
     use std::error::Error;
-    use syzygy::transport::RETRY_INTERVAL;
     use syzygy_document::instrument::kit::Kit;
     use syzygy_engine::Articulation::{self, HatPedal, RideBell, RideBow};
 
@@ -174,6 +189,55 @@ mod tests {
         let selected = kit.preset(stroke).ok_or("no stroke")?.sound(kit);
         let mut stage = Audition::new().map_err(|error| error.to_string())?;
         stage.prepare(kit, stroke.info().instrument, selected, true, 8000)
+    }
+
+    #[test]
+    fn a_silent_edit_preserves_a_listen_waiting_for_the_queue() {
+        let now = Instant::now();
+        let mut queue = Queue::default();
+        let mut lab = Playback::new(mix(RideBell));
+        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.listen();
+        queue.refuse = true;
+        lab.deliver(&mut queue, STOPPED, now, false);
+        assert!(lab.busy());
+        lab.replace(mix(RideBell), false);
+        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.deliver(&mut queue, STOPPED, now, false);
+        assert_eq!(
+            queue.calls,
+            [
+                Heard::Accepted,
+                Heard::Accepted,
+                Heard::Listen(Some(RideBell))
+            ]
+        );
+        assert!(!lab.busy());
+    }
+
+    #[test]
+    fn stop_does_not_preview_the_edit_it_finishes() {
+        for (refuse_play, refuse_mix, report) in [
+            (true, false, STOPPED),
+            (false, false, STOPPED),
+            (false, true, Some(Transport::Playing)),
+        ] {
+            let now = Instant::now();
+            let mut queue = Queue::default();
+            let mut lab = Playback::new(mix(RideBow));
+            lab.deliver(&mut queue, STOPPED, now, false);
+            queue.refuse = refuse_play;
+            lab.press(&mut queue, Command::Play, now);
+            lab.deliver(&mut queue, STOPPED, now, false);
+            queue.calls.clear();
+            lab.press(&mut queue, Command::Stop, now);
+            lab.replace(mix(RideBell), true);
+            queue.refuse = refuse_mix;
+            lab.deliver(&mut queue, report, now, false);
+            lab.deliver(&mut queue, STOPPED, now + RETRY_INTERVAL, false);
+            assert_eq!(queue.calls, [Heard::Stop, Heard::Accepted]);
+            assert!(!lab.busy());
+        }
     }
 
     #[test]
@@ -244,6 +308,29 @@ mod tests {
             ]
         );
         assert!(!lab.busy());
+    }
+
+    #[test]
+    fn a_stop_has_to_outlive_the_stale_report_from_before_play() {
+        let now = Instant::now();
+        for refuse in [false, true] {
+            let mut queue = Queue::default();
+            let mut lab = Playback::new(mix(RideBow));
+            lab.press(&mut queue, Command::Play, now);
+            lab.deliver(&mut queue, STOPPED, now, false);
+            assert_eq!(lab.button(Transport::Stopped), Command::Stop);
+            queue.refuse = refuse;
+            lab.press(&mut queue, Command::Stop, now);
+            lab.deliver(&mut queue, STOPPED, now, false);
+            assert!(lab.busy());
+            let next = now + RETRY_INTERVAL;
+            lab.deliver(&mut queue, Some(Transport::Playing), next, false);
+            assert!(lab.busy());
+            lab.deliver(&mut queue, STOPPED, next + RETRY_INTERVAL, false);
+            assert!(!lab.busy());
+            assert_eq!(lab.button(Transport::Stopped), Command::Play);
+            assert_eq!(queue.calls, [Heard::Accepted, Heard::Play, Heard::Stop]);
+        }
     }
 
     #[test]

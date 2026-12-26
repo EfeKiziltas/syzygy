@@ -463,7 +463,7 @@ impl Session {
         // A MIDI edit must update the track but is silent, just as in the app.
         let after = tone(self.heard());
         if changed || is_other || before != after {
-            self.refresh(is_other || before.0 != after.0);
+            self.refresh(is_other || before.0 != after.0 || before.1 != after.1);
             ui.ctx().request_repaint();
         }
         if std::mem::take(&mut self.listen) {
