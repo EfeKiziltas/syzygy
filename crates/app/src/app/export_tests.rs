@@ -136,7 +136,7 @@ fn exporting_the_overview_writes_an_svg_page() -> Result<(), Box<dyn Error>> {
     assert!(text.contains("<title>Untitled</title>"));
     assert!(text.contains("<desc>100 bpm, realigns every 15 beats</desc>"));
     // The four tracks are named by number and instrument.
-    assert!(text.contains(">4 Kick</text>"));
+    assert!(text.contains(">4 Kick · RF</text>"));
     assert_eq!(status_text(&app)?, "Exported overview.svg");
     assert_eq!(app.shown().map(|s| s.level), Some(Level::Info));
     assert_eq!(
@@ -169,7 +169,7 @@ fn the_overview_file_leaves_room_for_its_title_above_the_first_line() -> Result<
     // And the lane labels start below the subtitle, which ends at y = 54.
     let first_label = text
         .lines()
-        .find(|line| line.contains(">1 Ride</text>"))
+        .find(|line| line.contains(">1 Ride · Bow</text>"))
         .ok_or("no label")?;
     let y: f32 = first_label
         .split(r#" y=""#)
@@ -241,7 +241,11 @@ fn the_file_dims_the_lanes_that_are_not_heard_like_the_panel() -> Result<(), Box
     let dimmed: Vec<Vec<String>> = reports.iter().map(|report| report.0.clone()).collect();
     assert_eq!(
         dimmed,
-        [vec![], vec!["1 Snare"], vec!["1 Snare", "3 Hi-hat"]]
+        [
+            vec![],
+            vec!["1 Snare · Centre"],
+            vec!["1 Snare · Centre", "3 Hi-hat · Bow · Closed"]
+        ]
     );
     // Everything is where it was, and the same meetings are marked.
     assert!(

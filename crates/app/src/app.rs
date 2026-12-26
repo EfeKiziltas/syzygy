@@ -211,8 +211,7 @@ impl DrumApp {
         let mut input = self.read_input(&ctx);
         let before = Layout::of(&self.model);
         let settings_before = self.settings;
-        self.overview
-            .refresh(&before.pattern, before.has_own_tempo());
+        self.overview.refresh(&before.pattern, &self.model);
         let transport = self.audio.transport().unwrap_or_default();
         let running = transport != Transport::Stopped;
         // Retry may see a newer transport and clear the pending Play before
@@ -341,7 +340,7 @@ impl DrumApp {
         if transport == Transport::Playing {
             self.playback.changed(before, after);
         }
-        if after != before {
+        if after != before || !self.overview.same_limbs(&self.model) {
             ctx.request_repaint();
         }
     }

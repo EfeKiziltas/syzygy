@@ -1,6 +1,6 @@
 //! What the overview of a pattern shows, and the page it is laid out on.
 
-use syzygy_engine::{Overview, OverviewError, Pattern};
+use syzygy_engine::{Assignment, Conflict, ConflictKind, Limb, Overview, OverviewError, Pattern};
 use syzygy_export::{LayoutOptions, Sheet, layout};
 
 use super::{Model, mixed_number, unit};
@@ -25,16 +25,14 @@ impl OverviewState {
     /// What to show for `model`.
     #[must_use]
     pub fn of(model: &Model) -> Self {
-        Self::new(&model.pattern(), model.has_own_tempo())
+        Self::new(&model.pattern(), model.has_own_tempo(), &limbs(model))
     }
 
-    /// What to show for `pattern`, whose tracks have an own tempo or not.
-    #[must_use]
-    pub fn new(pattern: &Pattern, has_own_tempo: bool) -> Self {
+    fn new(pattern: &Pattern, has_own_tempo: bool, limbs: &[Option<Limb>]) -> Self {
         if has_own_tempo {
             return Self::OwnTempo;
         }
-        match Overview::new(pattern) {
+        match Overview::with_limbs(pattern, limbs) {
             Ok(overview) => Self::Shown(overview),
             Err(OverviewError::Empty) => Self::Empty,
             Err(OverviewError::TooLong) => Self::TooLong,
@@ -72,14 +70,19 @@ impl OverviewState {
         match self {
             Self::Shown(overview) => {
                 let tracks = overview.lanes().len();
-                let meetings = overview.meetings().len();
+                let meetings = overview.limb_meetings();
                 let meet = match meetings {
                     0 => "limbs never meet".to_owned(),
                     1 => "limbs meet once".to_owned(),
                     many => format!("limbs meet {many} times"),
                 };
+                let conflicts = match overview.conflicts().len() {
+                    0 => String::new(),
+                    1 => " · 1 limb conflict".to_owned(),
+                    n => format!(" · {n} limb conflicts"),
+                };
                 format!(
-                    "Overview: {} {}, {tracks} {}, {meet}",
+                    "Overview: {} {}, {tracks} {}, {meet}{conflicts}",
                     mixed_number(overview.cycle()),
                     unit(overview.cycle(), "beat"),
                     if tracks == 1 { "track" } else { "tracks" },
@@ -87,10 +90,33 @@ impl OverviewState {
             }
             Self::Empty => "Overview: add a track to see it".to_owned(),
             Self::OwnTempo | Self::TooLong => {
-                format!("Overview hidden: {}", self.reason().unwrap_or_default())
+                format!(
+                    "Overview hidden: {}. Limbs not checked.",
+                    self.reason().unwrap_or_default()
+                )
             }
         }
     }
+}
+
+/// The first beat of the score is beat one. The engine counts from zero.
+#[must_use]
+pub fn conflict_text(conflict: &Conflict) -> String {
+    let tracks: Vec<_> = conflict
+        .lanes
+        .iter()
+        .map(|n| n.saturating_add(1).to_string())
+        .collect();
+    let reason = match conflict.kind {
+        ConflictKind::DoubleBooked(limb) => format!("need the same {}", limb.name().to_lowercase()),
+        ConflictKind::TooManyHands => "need more than two hands".to_owned(),
+    };
+    let beat = super::wording::beat_number(conflict.time);
+    format!("Beat {beat} · Tracks {} {reason}", tracks.join(", "))
+}
+
+fn limbs(model: &Model) -> Vec<Option<Limb>> {
+    model.rows.iter().map(|row| row.limb).collect()
 }
 
 /// The least room for the track names at the left of every line of the overview.
@@ -107,7 +133,14 @@ pub fn overview_sheet(overview: &Overview, width: f32, header_height: f32) -> Sh
         .lanes()
         .iter()
         .enumerate()
-        .map(|(index, lane)| format!("{} {}", index + 1, lane.part.name()))
+        .map(|(index, lane)| {
+            let name = lane.part.label();
+            let number = index + 1;
+            match lane.assignment {
+                Assignment::EitherHand => format!("{number} {name}"),
+                Assignment::Fixed(limb) => format!("{number} {name} · {}", limb.code()),
+            }
+        })
         .collect::<Vec<_>>();
     let longest = labels.iter().map(|label| label.chars().count()).max();
     let needed: f32 = (0..longest.unwrap_or(0))
@@ -131,7 +164,7 @@ pub fn overview_sheet(overview: &Overview, width: f32, header_height: f32) -> Sh
 #[derive(Debug, Clone)]
 pub struct OverviewCache {
     pattern: Pattern,
-    own_tempo: bool,
+    limbs: Vec<Option<Limb>>,
     state: OverviewState,
     /// The width the sheet was laid out for, and the sheet.
     sheet: Option<(f32, Sheet)>,
@@ -141,26 +174,38 @@ impl OverviewCache {
     /// Builds the initial window overview for `model`.
     #[must_use]
     pub fn of(model: &Model) -> Self {
-        Self::new(&model.pattern(), model.has_own_tempo())
+        Self::new(model.pattern(), model)
     }
 
-    /// Builds the overview of `pattern`; see [`OverviewState::new`].
-    #[must_use]
-    pub fn new(pattern: &Pattern, has_own_tempo: bool) -> Self {
+    fn new(pattern: Pattern, model: &Model) -> Self {
+        let limbs = limbs(model);
+        let state = OverviewState::new(&pattern, model.has_own_tempo(), &limbs);
         Self {
-            pattern: pattern.clone(),
-            own_tempo: has_own_tempo,
-            state: OverviewState::new(pattern, has_own_tempo),
+            pattern,
+            limbs,
+            state,
             sheet: None,
         }
     }
 
-    /// Builds the overview again if `pattern` or `has_own_tempo` is not what
-    /// it was built for. Returns whether it did.
-    pub fn refresh(&mut self, pattern: &Pattern, has_own_tempo: bool) -> bool {
-        let changed = self.pattern != *pattern || self.own_tempo != has_own_tempo;
+    /// The hands and feet are part of the score, separate from the audio.
+    #[must_use]
+    pub fn same_limbs(&self, model: &Model) -> bool {
+        self.limbs
+            .iter()
+            .copied()
+            .eq(model.rows.iter().map(|row| row.limb))
+    }
+
+    /// Reuse the pattern already prepared for playback. Only a change to
+    /// that pattern, the tempo mode or a limb assignment needs a new score.
+    pub fn refresh(&mut self, pattern: &Pattern, model: &Model) -> bool {
+        let own_tempo = matches!(self.state, OverviewState::OwnTempo);
+        let changed = self.pattern != *pattern
+            || own_tempo != model.has_own_tempo()
+            || !self.same_limbs(model);
         if changed {
-            *self = Self::new(pattern, has_own_tempo);
+            *self = Self::new(pattern.clone(), model);
         }
         changed
     }

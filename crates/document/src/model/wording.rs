@@ -77,8 +77,16 @@ pub fn unit(amount: Beats, noun: &str) -> String {
 /// Writes a fraction as a mixed number: `4`, `3¾`, `½` or `2 3/7`.
 #[must_use]
 pub fn mixed_number(value: Beats) -> String {
-    let whole = value.to_integer();
-    let fraction = value.fract();
+    with_fraction(value.to_integer(), value.fract())
+}
+
+/// Add one to the whole part alone. Adding it to a ratio with a large
+/// denominator could overflow, even for a short cycle.
+pub(super) fn beat_number(offset: Beats) -> String {
+    with_fraction(offset.to_integer().saturating_add(1), offset.fract())
+}
+
+fn with_fraction(whole: u64, fraction: Beats) -> String {
     let (numer, denom) = (*fraction.numer(), *fraction.denom());
     if numer == 0 {
         return whole.to_string();

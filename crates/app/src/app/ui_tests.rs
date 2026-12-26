@@ -1077,7 +1077,12 @@ fn the_lanes_are_named_and_the_beats_counted_in_the_picture() {
     let harness = tall(quiet_for(three_lines()));
     let words = texts(&harness);
     // 42 beats on three lines: each lane's name is at the left of each.
-    for name in ["1 Ride", "2 Hi-hat", "3 Snare", "4 Kick"] {
+    for name in [
+        "1 Ride · Bow",
+        "2 Hi-hat · Bow · Closed",
+        "3 Snare · Centre",
+        "4 Kick · RF",
+    ] {
         assert_eq!(
             words.iter().filter(|word| *word == name).count(),
             3,

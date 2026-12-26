@@ -203,7 +203,10 @@ fn lane_labels(harness: &Harness<'static, DrumApp>) -> Vec<String> {
         .into_iter()
         .filter(|text| {
             text.split_once(' ').is_some_and(|(number, name)| {
-                number.parse::<usize>().is_ok() && instruments.contains(&name)
+                number.parse::<usize>().is_ok()
+                    && name
+                        .split_once(" · ")
+                        .is_some_and(|(family, _)| instruments.contains(&family))
             })
         })
         .take(4)
@@ -215,17 +218,32 @@ fn the_lanes_of_the_overview_follow_the_new_order_at_once() {
     let mut harness = tall(quiet());
     assert_eq!(
         lane_labels(&harness),
-        ["1 Ride", "2 Hi-hat", "3 Snare", "4 Kick"]
+        [
+            "1 Ride · Bow",
+            "2 Hi-hat · Bow · Closed",
+            "3 Snare · Centre",
+            "4 Kick · RF"
+        ]
     );
     press_on_handle(&mut harness, 1, egui::Key::ArrowDown);
     assert_eq!(
         lane_labels(&harness),
-        ["1 Hi-hat", "2 Ride", "3 Snare", "4 Kick"]
+        [
+            "1 Hi-hat · Bow · Closed",
+            "2 Ride · Bow",
+            "3 Snare · Centre",
+            "4 Kick · RF"
+        ]
     );
     drag_handle(&mut harness, 1, 4);
     assert_eq!(
         lane_labels(&harness),
-        ["1 Ride", "2 Snare", "3 Kick", "4 Hi-hat"]
+        [
+            "1 Ride · Bow",
+            "2 Snare · Centre",
+            "3 Kick · RF",
+            "4 Hi-hat · Bow · Closed"
+        ]
     );
     harness.get_by_label("Undo").click();
     harness.run();
@@ -233,7 +251,12 @@ fn the_lanes_of_the_overview_follow_the_new_order_at_once() {
     harness.run();
     assert_eq!(
         lane_labels(&harness),
-        ["1 Ride", "2 Hi-hat", "3 Snare", "4 Kick"]
+        [
+            "1 Ride · Bow",
+            "2 Hi-hat · Bow · Closed",
+            "3 Snare · Centre",
+            "4 Kick · RF"
+        ]
     );
 }
 
@@ -815,7 +838,7 @@ fn the_exports_follow_the_order_of_the_rows() -> TestResult {
         MenuAction::Export(Export::Overview),
         "a.svg",
     )?;
-    assert!(String::from_utf8(svg)?.contains(">2 Hi-hat</text>"));
+    assert!(String::from_utf8(svg)?.contains(">2 Hi-hat · Bow · Closed</text>"));
 
     // The snare goes to the top, and the muted hi-hat to the bottom.
     app.model.move_row(2, 0);
@@ -860,7 +883,12 @@ fn the_exports_follow_the_order_of_the_rows() -> TestResult {
     }
     // SVG: the lanes are named in the new order.
     let moved_svg = String::from_utf8(moved_svg)?;
-    let names = ["1 Snare", "2 Ride", "3 Kick", "4 Hi-hat"];
+    let names = [
+        "1 Snare · Centre",
+        "2 Ride · Bow",
+        "3 Kick · RF",
+        "4 Hi-hat · Bow · Closed",
+    ];
     let at = |name: &str| moved_svg.find(&format!(">{name}</text>"));
     let found: Vec<_> = names.iter().map(|name| at(name)).collect();
     assert!(found.iter().all(Option::is_some), "{found:?}");

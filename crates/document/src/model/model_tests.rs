@@ -731,7 +731,7 @@ fn a_pattern_with_few_very_long_steps_is_too_long_too_and_the_reason_fits_both()
     // The reason does not name a count of steps as the cause.
     assert_eq!(
         state.summary(),
-        "Overview hidden: the pattern takes too many steps or beats to realign to draw in full"
+        "Overview hidden: the pattern takes too many steps or beats to realign to draw in full. Limbs not checked."
     );
 }
 
@@ -744,7 +744,7 @@ fn the_window_and_export_agree_when_a_track_has_its_own_tempo_at_the_master_bpm(
     assert_eq!(*cache.state(), OverviewState::of(&model));
 
     model.set_own_bpm(1, None);
-    assert!(cache.refresh(&model.pattern(), model.has_own_tempo()));
+    assert!(cache.refresh(&model.pattern(), &model));
     assert!(cache.state().overview().is_some());
     assert_eq!(*cache.state(), OverviewState::of(&model));
 }
@@ -844,7 +844,7 @@ fn a_reorder_changes_the_pattern_and_the_overview_that_is_built_from_it()
     let first = cache.state().clone();
     model.move_row(0, 3);
     // The cache is built again, because the pattern is not what it was built for.
-    assert!(cache.refresh(&model.pattern(), false));
+    assert!(cache.refresh(&model.pattern(), &model));
     assert_eq!(*cache.state(), OverviewState::of(&model));
     // The same tracks in another order are the same cycle, but the lanes follow the rows.
     assert_eq!(
@@ -861,7 +861,15 @@ fn a_reorder_changes_the_pattern_and_the_overview_that_is_built_from_it()
         })
         .take(4)
         .collect();
-    assert_eq!(labels, ["1 Hi-hat", "2 Snare", "3 Kick", "4 Ride"]);
+    assert_eq!(
+        labels,
+        [
+            "1 Hi-hat · Bow · Closed",
+            "2 Snare · Centre",
+            "3 Kick · RF",
+            "4 Ride · Bow"
+        ]
+    );
     Ok(())
 }
 
