@@ -4,6 +4,8 @@ use std::collections::BinaryHeap;
 use num_traits::CheckedAdd;
 use thiserror::Error;
 
+use crate::Limb;
+use crate::coordination::{Assignment, Conflict, Coordination};
 use crate::part::Part;
 use crate::pattern::Pattern;
 use crate::step::Step;
@@ -54,6 +56,8 @@ pub struct LaneStep {
 pub struct Lane {
     /// What the track plays.
     pub part: Part,
+    /// How to play this track, independently of its sound.
+    pub assignment: Assignment,
     /// Every step of the cycle, in time order, with no gap and no overlap.
     pub steps: Vec<LaneStep>,
 }
@@ -106,6 +110,7 @@ pub struct Overview {
     cycle: Beats,
     lanes: Vec<Lane>,
     meetings: Vec<Meeting>,
+    coordination: Coordination,
 }
 
 impl Overview {
@@ -122,6 +127,16 @@ impl Overview {
     /// [`MAX_OVERVIEW_BEATS`] beats, holds more than [`MAX_OVERVIEW_STEPS`]
     /// steps, or its length does not fit.
     pub fn new(pattern: &Pattern) -> Result<Self, OverviewError> {
+        Self::with_limbs(pattern, &[])
+    }
+
+    /// As [`Self::new`], with optional fixed limbs in track order. Missing
+    /// and unassigned entries follow the part's [`Assignment::automatic`].
+    ///
+    /// # Errors
+    ///
+    /// The same length and size limits apply as for [`Self::new`].
+    pub fn with_limbs(pattern: &Pattern, limbs: &[Option<Limb>]) -> Result<Self, OverviewError> {
         if pattern.tracks.is_empty() {
             return Err(OverviewError::Empty);
         }
@@ -144,16 +159,23 @@ impl Overview {
                     kind: track.cell.step_at(index),
                 });
             }
+            let assignment = limbs.get(lanes.len()).copied().flatten().map_or_else(
+                || Assignment::automatic(track.part.articulation()),
+                Assignment::Fixed,
+            );
             lanes.push(Lane {
                 part: track.part.clone(),
+                assignment,
                 steps,
             });
         }
         let meetings = meetings(&lanes);
+        let coordination = Coordination::of(&lanes, &meetings);
         Ok(Self {
             cycle,
             lanes,
             meetings,
+            coordination,
         })
     }
 
@@ -169,10 +191,22 @@ impl Overview {
         &self.lanes
     }
 
-    /// The meetings, in time order.
+    /// Simultaneous strokes on two or more tracks, including any conflicts.
     #[must_use]
     pub fn meetings(&self) -> &[Meeting] {
         &self.meetings
+    }
+
+    /// How often two or more distinct limbs can play together.
+    #[must_use]
+    pub const fn limb_meetings(&self) -> usize {
+        self.coordination.meetings
+    }
+
+    /// Where the parts ask too much of a hand or foot, in time order.
+    #[must_use]
+    pub fn conflicts(&self) -> &[Conflict] {
+        &self.coordination.conflicts
     }
 }
 

@@ -29,6 +29,7 @@ mod arith;
 mod articulation;
 mod bar;
 mod cell;
+mod coordination;
 mod instrument;
 mod overview;
 mod part;
@@ -41,6 +42,7 @@ pub use arith::lcm;
 pub use articulation::{Articulation, ArticulationInfo, Hat, Limb};
 pub use bar::BeatsPerBar;
 pub use cell::{Cell, CellError};
+pub use coordination::{Assignment, Conflict, ConflictKind};
 pub use instrument::Instrument;
 pub use overview::{
     Lane, LaneStep, MAX_OVERVIEW_BEATS, MAX_OVERVIEW_STEPS, Meeting, Overview, OverviewError,

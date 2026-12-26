@@ -20,6 +20,15 @@ impl Limb {
     /// In the order of the limb selector.
     pub const ALL: [Self; 4] = crate::all_variants!(Limb: RightHand, LeftHand, RightFoot, LeftFoot);
 
+    /// Either hand can move between drums. The feet stay on their pedals.
+    #[must_use]
+    pub const fn is_hand(self) -> bool {
+        match self {
+            Self::RightHand | Self::LeftHand => true,
+            Self::RightFoot | Self::LeftFoot => false,
+        }
+    }
+
     /// The abbreviation for the score and saved patterns.
     #[must_use]
     pub const fn code(self) -> &'static str {
