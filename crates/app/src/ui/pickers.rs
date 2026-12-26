@@ -18,7 +18,7 @@ use syzygy_document::model::{MAX_CELL_LEN, SoundChoice, StepChoice, TUPLET_RANGE
 
 /// How tall the instrument drop-down gets before it scrolls.
 const MENU_HEIGHT: f32 = 420.0;
-/// Room for "32 strokes over 32 beats" with both draggable numbers.
+/// Room for "32 steps over 32 beats" with both draggable numbers.
 const TUPLET_WIDTH: f32 = 216.0;
 
 /// What the user did in a row's sound drop-down.
@@ -287,11 +287,11 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
             ui.end_row();
         }
         whole_number(ui, strokes, TUPLET_RANGE)
-            .accessible_name(control_name(index, "tuplet strokes"));
+            .accessible_name(control_name(index, "tuplet steps"));
         ui.label(if *strokes == 1 {
-            "stroke over"
+            "step over"
         } else {
-            "strokes over"
+            "steps over"
         });
         whole_number(ui, beats, TUPLET_RANGE).accessible_name(control_name(index, "tuplet beats"));
         ui.label(if *beats == 1 { "beat" } else { "beats" });

@@ -271,7 +271,7 @@ fn the_step_drop_down_offers_presets_and_tuplets() -> TestResult {
     harness.run();
     assert_eq!(row(&harness, 0)?.step, StepChoice::DEFAULT_TUPLET);
     harness
-        .get_by_label("Track 1 tuplet strokes")
+        .get_by_label("Track 1 tuplet steps")
         .set_value_accesskit(7.0);
     harness
         .get_by_label("Track 1 tuplet beats")
@@ -629,7 +629,7 @@ fn the_tuplet_wraps_as_one_phrase_clear_of_the_volume_slider() -> TestResult {
             .with_context_setup(theme::install)
             .build_eframe(|_| app);
         harness.run();
-        let strokes = harness.get_by_label("Track 2 tuplet strokes").rect();
+        let strokes = harness.get_by_label("Track 2 tuplet steps").rect();
         let beats = harness.get_by_label("beats").rect();
         // The percentage field and the slider have the same accessible name.
         let slider = harness
@@ -673,7 +673,7 @@ fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult
         harness.set_size(egui::vec2(width, crate::MIN_SIZE.y));
         harness.run();
         // A control that is not found fails the test, or a new name would leave it unchecked.
-        let phrase = ["strokes over", "beats"].map(|text| {
+        let phrase = ["steps over", "beats"].map(|text| {
             let rects: Vec<_> = harness
                 .query_all_by_label(text)
                 .map(|node| node.rect())
@@ -694,7 +694,7 @@ fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult
                 "notation",
             ];
             if matches!(step, StepChoice::Tuplet { .. }) {
-                names.extend(["tuplet strokes", "tuplet beats"]);
+                names.extend(["tuplet steps", "tuplet beats"]);
             }
             if index >= steps.len() {
                 names.push("own tempo BPM");
@@ -1759,10 +1759,11 @@ fn the_focus_of_a_wide_step_is_painted_over_its_tile() -> TestResult {
 #[test]
 fn each_number_of_a_tuplet_has_its_own_word() -> TestResult {
     for (strokes, beats, words) in [
-        (1, 3, ["stroke over", "beats"]),
-        (3, 1, ["strokes over", "beat"]),
+        (1, 3, ["step over", "beats"]),
+        (3, 1, ["steps over", "beat"]),
+        (5, 4, ["steps over", "beats"]),
     ] {
-        let mut model = sixteenths(&[(Instrument::Ride, "Xx")]);
+        let mut model = sixteenths(&[(Instrument::Ride, "X.")]);
         syzygy_document::fixtures::row_mut(&mut model, 0)?.step =
             StepChoice::Tuplet { strokes, beats };
         let harness = small_window(model, crate::MIN_SIZE);
@@ -1774,14 +1775,14 @@ fn each_number_of_a_tuplet_has_its_own_word() -> TestResult {
 }
 
 #[test]
-fn one_stroke_over_one_beat_is_one_step() -> TestResult {
+fn a_one_step_tuplet_and_a_one_step_cell_both_use_the_singular() -> TestResult {
     let mut model = sixteenths(&[(Instrument::Ride, "X")]);
     syzygy_document::fixtures::row_mut(&mut model, 0)?.step = StepChoice::Tuplet {
         strokes: 1,
         beats: 1,
     };
     let harness = small_window(model, crate::MIN_SIZE);
-    for label in ["stroke over", "beat", "1 step"] {
+    for label in ["step over", "beat", "1 step"] {
         harness.get_by_label(label);
     }
     Ok(())

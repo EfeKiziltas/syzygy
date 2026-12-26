@@ -16,7 +16,7 @@ independently, and the app works out the overlap.
 - **Polymetry**: limbs share a pulse but loop cells of different lengths, for
   example 4 against 3 against 5.
 - **Polyrhythm**: a limb can run at a ratio of the master tempo, for example
-  5 strokes in the space of 4 beats, or at a free tempo of its own.
+  5 steps in the space of 4 beats, or at a free tempo of its own.
 - **Free cells**: every step is an accent, a stroke, a ghost stroke or a rest,
   so `X.xx.` is a valid 5-step cell.
 
@@ -188,7 +188,8 @@ screens, scroll down to reach the lower tracks and the overview.
 - **Steps**: left click cycles rest, stroke, accent and ghost. Right click
   clears a step. You can also type a cell such as `X.xx.` (`X` accent, `x`
   stroke, `g` ghost, `.` rest).
-- **Step duration**: pick a note value, or "Tuplet" for N strokes over M beats.
+- **Step duration**: pick a note value, or "Tuplet" for N steps over M beats.
+  Rests count as steps. For example, `X.x..` over four beats gives two hits.
   Step widths follow their duration. At extreme tempo ratios the grid limits
   the width for readability, so the squares may no longer line up across
   tracks. Playback timing stays exact. On narrow steps a mark above shows

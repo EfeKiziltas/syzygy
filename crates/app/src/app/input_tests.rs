@@ -834,7 +834,7 @@ fn the_arrow_keys_change_every_number() -> TestResult {
     for number in [
         TEMPO,
         "Track 2 own tempo BPM",
-        "Track 2 tuplet strokes",
+        "Track 2 tuplet steps",
         "Track 2 tuplet beats",
     ] {
         let before = harness.state().model.clone();
