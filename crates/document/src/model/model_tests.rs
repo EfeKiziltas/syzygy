@@ -1036,6 +1036,19 @@ fn an_instrument_made_from_a_made_one_starts_as_its_copy() -> Result<(), Box<dyn
     assert_eq!(copy.name.as_str(), "Shaker 2");
     assert_ne!(copy.tint, shaker.tint);
     assert_eq!(copy.sounds, shaker.sounds);
+    for i in 0..copy.sounds.count() {
+        assert_eq!(shaker.sounds.place_of(copy.sounds.id(i)), None);
+    }
+    let mut pending = (*shaker).clone();
+    pending.name = Name::new("New name")?;
+    pending
+        .sounds
+        .get_mut(0)
+        .set_articulation(Some(syzygy_engine::Articulation::HatPedal));
+    model.edit_instrument(0, &shaker, &pending);
+    let unchanged = model.made_of(0).ok_or("lost the copy")?;
+    assert_eq!(unchanged.name.as_str(), "Shaker 2");
+    assert_eq!(unchanged.sounds, shaker.sounds);
     Ok(())
 }
 
@@ -1089,6 +1102,28 @@ fn replacing_a_sound_under_the_same_name_does_not_inherit_pending_edits()
     assert_ne!(new.sounds.get(2).design, before.sounds.get(2).design);
     model.edit_instrument(0, &before, &edited);
     assert_eq!(model.made_of(0), Some(new));
+    Ok(())
+}
+
+#[test]
+fn a_stroke_edit_from_a_reordered_draft_follows_the_surviving_sound() -> Result<(), Box<dyn Error>>
+{
+    let mut model = shared_sounds()?;
+    let before = model.made_of(0).ok_or("no shaker")?;
+    let mut edited = (*before).clone();
+    assert!(edited.sounds.remove(0));
+    let mut changed = before.sounds.get(1).clone();
+    changed.set_articulation(Some(syzygy_engine::Articulation::RideBell));
+    *edited.sounds.get_mut(0) = changed.clone();
+    // This is a new copy, even though its name is free again.
+    let mut copy = before.sounds.get(0).clone();
+    copy.set_articulation(Some(syzygy_engine::Articulation::HatPedal));
+    edited.sounds.add_copy(copy).ok_or("full")?;
+    model.edit_instrument(0, &before, &edited);
+    let after = model.made_of(2).ok_or("no shaker")?;
+    assert_eq!(after.sounds.get(0), before.sounds.get(0));
+    assert_eq!(after.sounds.get(1), &changed);
+    assert_eq!(after.sounds.get(2), before.sounds.get(2));
     Ok(())
 }
 

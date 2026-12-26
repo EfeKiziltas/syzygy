@@ -258,7 +258,7 @@ impl Model {
                 (SoundList::from(sound), SoundChoice::default())
             }
             TrackInstrument::Made(made) => {
-                let mut sounds = made.sounds.clone();
+                let mut sounds = made.sounds.independent_copy();
                 let chosen = match &current.sound.file {
                     // With no room for it, the track goes on playing the file.
                     Some(path) => sounds

@@ -176,6 +176,23 @@ impl SoundList {
         once(&self.first).chain(&self.more)
     }
 
+    /// An independent instrument starts with the same sounds, without inheriting
+    /// drafts for the original. Ordinary clones for edits and Undo keep the IDs.
+    pub(crate) fn independent_copy(&self) -> Self {
+        Self {
+            first: Slot::new(self.first.sound.clone()),
+            more: self
+                .more
+                .iter()
+                .map(|s| Slot::new(s.sound.clone()))
+                .collect(),
+        }
+    }
+
+    pub(super) fn identified(&self) -> impl Iterator<Item = (SoundId, &MadeSound)> {
+        self.slots().map(|s| (s.id, &s.sound))
+    }
+
     /// The identity of the sound returned by [`get`](Self::get).
     #[must_use]
     pub fn id(&self, place: usize) -> SoundId {

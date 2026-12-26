@@ -188,20 +188,24 @@ impl MadeInstrument {
     /// This instrument with everything that differs between `before` and `now`
     /// as it is in `now`. The rest stays, as somebody may have changed it in
     /// another place since `before`. Edits follow the sound the player saw,
-    /// even after another track removed a sound or reused its name.
+    /// even after another track removed a sound or reused its name. Adding
+    /// and removing sounds are separate operations on the model.
     #[must_use]
     pub fn with_changes(&self, before: &Self, now: &Self) -> Self {
         let mut made = self.clone();
-        change(&mut made.name, &before.name, &now.name);
-        change(&mut made.tint, &before.tint, &now.tint);
-        let changes = before.sounds.iter().zip(now.sounds.iter());
-        for (i, (old, now)) in changes.enumerate() {
+        let mut related = false;
+        for (id, old) in before.sounds.identified() {
+            let Some(source) = now.sounds.place_of(id) else {
+                continue;
+            };
+            let Some(place) = made.sounds.place_of(id) else {
+                continue;
+            };
+            related = true;
+            let now = now.sounds.get(source);
             if old == now {
                 continue;
             }
-            let Some(place) = made.sounds.place_of(before.sounds.id(i)) else {
-                continue;
-            };
             let rename = old.name != now.name && !made.sounds.has(now.name.as_str());
             let sound = made.sounds.get_mut(place);
             if rename {
@@ -215,6 +219,13 @@ impl MadeInstrument {
             );
             change(&mut sound.file, &old.file, &now.file);
             sound.design = sound.design.with_changes(old.design, now.design);
+        }
+        // A caller can supply a value read back from disk for a name or
+        // colour change. Its sounds have fresh IDs. A different instrument
+        // with no common sound must never inherit either edit.
+        if related || self == before {
+            change(&mut made.name, &before.name, &now.name);
+            change(&mut made.tint, &before.tint, &now.tint);
         }
         made
     }
