@@ -193,7 +193,7 @@ screens, scroll down to reach the lower tracks and the overview.
   the width for readability, so the squares may no longer line up across
   tracks. Playback timing stays exact. On narrow steps a mark above shows
   the playhead and a mark below shows keyboard focus.
-- **Instruments**: kick, snare, hi-hat, ride, ride bell and cowbell, and any
+- **Instruments**: kick, snare, hi-hat, ride, ride bell, cowbell, tom and any
   that you make yourself. While the groove is stopped, you hear a track once
   when it gets another sound or its sound is changed.
 - **Making an instrument**: choose "New instrument" beside "Add track" and pick
@@ -219,7 +219,7 @@ screens, scroll down to reach the lower tracks and the overview.
     "Start from" sets it too.
   - The pattern file has the whole instrument in it, so you can pass the pattern
     on. Syzygy 0.5.5 and older cannot open a pattern with such an instrument, or
-    with a cowbell.
+    with a cowbell. Tom as a kit instrument needs a version after 1.2.4.
   - Two instruments of one pattern cannot be given the same name. A pattern can
     still have two of one name, if you choose one from your own list. The dot in
     the list of instruments shows the colour of each.

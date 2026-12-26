@@ -17,6 +17,8 @@ pub enum Instrument {
     RideBell,
     /// Cowbell.
     Cowbell,
+    /// A tom.
+    Tom,
 }
 
 /// What the rest of the program has to know to name an instrument.
@@ -36,8 +38,8 @@ const fn facts(name: &'static str, id: &'static str, midi_key: u8) -> Facts {
 
 impl Instrument {
     /// Every instrument, in display order.
-    pub const ALL: [Self; 6] =
-        crate::all_variants!(Instrument: Kick, Snare, HiHat, Ride, RideBell, Cowbell);
+    pub const ALL: [Self; 7] =
+        crate::all_variants!(Instrument: Kick, Snare, HiHat, Ride, RideBell, Cowbell, Tom);
 
     /// The name, the id and the MIDI key of each instrument.
     const fn facts(self) -> Facts {
@@ -48,6 +50,7 @@ impl Instrument {
             Self::Ride => facts("Ride", "ride", 51),
             Self::RideBell => facts("Ride bell", "ride_bell", 53),
             Self::Cowbell => facts("Cowbell", "cowbell", 56),
+            Self::Tom => facts("Tom", "tom", 45),
         }
     }
 
@@ -94,7 +97,15 @@ mod tests {
 
     #[test]
     fn an_instrument_is_shown_by_its_name() {
-        let names = ["Kick", "Snare", "Hi-hat", "Ride", "Ride bell", "Cowbell"];
+        let names = [
+            "Kick",
+            "Snare",
+            "Hi-hat",
+            "Ride",
+            "Ride bell",
+            "Cowbell",
+            "Tom",
+        ];
         assert_eq!(Instrument::ALL.map(Instrument::name), names);
         assert_eq!(Instrument::RideBell.to_string(), "Ride bell");
     }
@@ -131,6 +142,8 @@ mod tests {
             (Instrument::HiHat, "hi_hat", 42),
             (Instrument::Ride, "ride", 51),
             (Instrument::RideBell, "ride_bell", 53),
+            (Instrument::Cowbell, "cowbell", 56),
+            (Instrument::Tom, "tom", 45),
         ];
         for (instrument, id, midi_key) in released {
             assert_eq!((instrument.id(), instrument.key().number()), (id, midi_key));

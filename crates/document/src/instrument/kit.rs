@@ -37,6 +37,7 @@ pub struct Kit {
     ride: SoundsDto,
     ride_bell: SoundsDto,
     cowbell: SoundsDto,
+    tom: SoundsDto,
 }
 
 /// Why a kit cannot be read or written.
@@ -116,6 +117,7 @@ impl Kit {
             Instrument::Ride => &self.ride,
             Instrument::RideBell => &self.ride_bell,
             Instrument::Cowbell => &self.cowbell,
+            Instrument::Tom => &self.tom,
         };
         sounds
     }
@@ -128,6 +130,7 @@ impl Kit {
             Instrument::Ride => &mut self.ride,
             Instrument::RideBell => &mut self.ride_bell,
             Instrument::Cowbell => &mut self.cowbell,
+            Instrument::Tom => &mut self.tom,
         };
         sounds
     }
@@ -233,6 +236,8 @@ mod tests {
         assert!(low < clear && clear < ping, "{low} {clear} {ping}");
         let [deep, punchy, tight] = high(Instrument::Kick);
         assert!(deep < punchy && deep < tight, "{deep} {punchy} {tight}");
+        let [low, mid, top] = high(Instrument::Tom);
+        assert!(low < mid && mid < top, "{low} {mid} {top}");
         let [medium, low, high] = high(Instrument::Cowbell);
         assert!(low < medium && medium < high, "{low} {medium} {high}");
     }

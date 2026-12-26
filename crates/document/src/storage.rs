@@ -952,6 +952,7 @@ mod tests {
             (Instrument::Ride, ["Bright", "Dark", "Wash"]),
             (Instrument::RideBell, ["Clear", "Low", "Ping"]),
             (Instrument::Cowbell, ["Medium", "Low", "High"]),
+            (Instrument::Tom, ["Low", "Mid", "High"]),
         ];
         for (instrument, names) in released {
             let sounds = Kit::shipped().sounds(instrument).names();
@@ -1092,6 +1093,7 @@ mod tests {
         }
         for new in [
             TrackInstrument::from(Instrument::Cowbell),
+            TrackInstrument::from(Instrument::Tom),
             Arc::new(crate::fixtures::shaker()?).into(),
         ] {
             let mut model = four_tracks();

@@ -55,6 +55,7 @@ impl Paint {
             Self::Kit(Instrument::Ride) => Shades::hex(0x4c_b4_ff, 0x1f_86_e0),
             Self::Kit(Instrument::RideBell) => Shades::hex(0xc2_80_ff, 0x92_49_dc),
             Self::Kit(Instrument::Cowbell) => Shades::hex(0xff_7a_c8, 0xe2_5a_a8),
+            Self::Kit(Instrument::Tom) => Shades::hex(0x7c_f6_c8, 0x64_ab_80),
             Self::Tint(Tint::Sand) => Shades::hex(0xff_f0_b0, 0xb0_98_68),
             Self::Tint(Tint::Silver) => Shades::hex(0xc8_cf_e0, 0x56_60_78),
             Self::Tint(Tint::Indigo) => Shades::hex(0x6a_74_ff, 0x30_38_c0),

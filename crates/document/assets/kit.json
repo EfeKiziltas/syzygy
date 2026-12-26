@@ -256,5 +256,55 @@
         "stick": 0.35
       }
     }
+  ],
+  "tom": [
+    {
+      "name": "Low",
+      "kind": "drum",
+      "knobs": {
+        "body": 0.83,
+        "brightness": 0.59,
+        "click": 0.92,
+        "drop": 0.2,
+        "level": 1.0,
+        "overtones": 0.43,
+        "pitch_hz": 96.0,
+        "punch": 0.41,
+        "seconds": 0.91,
+        "wires": 0.0
+      }
+    },
+    {
+      "name": "Mid",
+      "kind": "drum",
+      "knobs": {
+        "body": 0.81,
+        "brightness": 0.59,
+        "click": 0.89,
+        "drop": 0.18,
+        "level": 0.97,
+        "overtones": 0.51,
+        "pitch_hz": 132.0,
+        "punch": 0.39,
+        "seconds": 0.82,
+        "wires": 0.0
+      }
+    },
+    {
+      "name": "High",
+      "kind": "drum",
+      "knobs": {
+        "body": 0.78,
+        "brightness": 0.62,
+        "click": 0.91,
+        "drop": 0.16,
+        "level": 0.96,
+        "overtones": 0.54,
+        "pitch_hz": 172.0,
+        "punch": 0.36,
+        "seconds": 0.68,
+        "wires": 0.0
+      }
+    }
   ]
 }

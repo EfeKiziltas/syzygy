@@ -63,7 +63,7 @@ impl Start {
         match self {
             Self::Kick => Instrument::Kick.key(),
             Self::Snare => Instrument::Snare.key(),
-            Self::Tom => PercussionKey::LOW_TOM,
+            Self::Tom => Instrument::Tom.key(),
             Self::HiHat => Instrument::HiHat.key(),
             Self::Ride => Instrument::Ride.key(),
             Self::RideBell => Instrument::RideBell.key(),
