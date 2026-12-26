@@ -46,6 +46,8 @@ pub(super) struct Playback {
     selection: Result<Selection, String>,
     waiting: PendingCommand,
     preview: Option<Preview>,
+    /// Keep updating the button until the player reports Stop.
+    stopping: bool,
 }
 
 impl Playback {
@@ -54,11 +56,13 @@ impl Playback {
             selection: mix.map(Selection::from),
             waiting: PendingCommand::None,
             preview: None,
+            stopping: false,
         }
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.selection.as_ref().is_ok_and(|s| s.unsent.is_some())
+        self.stopping
+            || self.selection.as_ref().is_ok_and(|s| s.unsent.is_some())
             || self.preview.is_some()
             || !matches!(self.waiting, PendingCommand::None)
     }
@@ -96,6 +100,7 @@ impl Playback {
     /// Stop is immediate. Play waits for the edits of this frame.
     pub(super) fn press(&mut self, output: &mut impl Output, command: Command, now: Instant) {
         self.preview = None;
+        self.stopping = command == Command::Stop;
         match command {
             Command::Play => self.waiting.hold(command, now),
             Command::Stop => self
@@ -111,6 +116,7 @@ impl Playback {
         now: Instant,
         pointer_down: bool,
     ) {
+        self.stopping &= reported.is_some_and(|state| state != Transport::Stopped);
         if reported.is_none() {
             self.preview = None;
             self.waiting = PendingCommand::None;
@@ -297,6 +303,25 @@ mod tests {
             ]
         );
         assert!(!lab.busy());
+    }
+
+    #[test]
+    fn a_quiet_lab_needs_no_polling_between_button_updates() {
+        let mut queue = Queue::default();
+        let mut lab = Playback::new(mix(RideBow));
+        let now = Instant::now();
+        lab.deliver(&mut queue, STOPPED, now, false);
+        assert!(!lab.busy());
+        for (command, old, new) in [
+            (Command::Play, STOPPED, Some(Transport::Playing)),
+            (Command::Stop, Some(Transport::Playing), STOPPED),
+        ] {
+            lab.press(&mut queue, command, now);
+            lab.deliver(&mut queue, old, now, false);
+            assert!(lab.busy(), "{command:?}");
+            lab.deliver(&mut queue, new, now + RETRY_INTERVAL, false);
+            assert!(!lab.busy(), "{command:?}");
+        }
     }
 
     #[test]

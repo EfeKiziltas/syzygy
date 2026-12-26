@@ -19,7 +19,7 @@ use playback::Playback;
 use std::error::Error;
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use eframe::egui::{self, ComboBox, Id};
 use syzygy::maker::{
@@ -51,7 +51,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|context| {
             theme::install(&context.egui_ctx);
-            Ok(Box::new(Lab::new()?))
+            Ok(Box::new(Lab::new(context.egui_ctx.clone())?))
         }),
     )
 }
@@ -155,7 +155,7 @@ fn tone(sound: &MadeSound) -> (Design, Option<Articulation>, PercussionKey) {
 }
 
 impl Lab {
-    fn new() -> Result<Self, Box<dyn Error + Send + Sync>> {
+    fn new(ctx: egui::Context) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let rival = Instrument::Ride;
         let (shelf, problem) = Shelf::open_app(SHIPPED_FILE.into());
         let mut unreadable: Vec<_> = problem.iter().map(ToString::to_string).collect();
@@ -165,7 +165,8 @@ impl Lab {
         });
         let made = fresh(&kit, Preset::first(rival), &shelf);
         let mut audition = Audition::new()?;
-        let player = Player::new(audition.bpm())?;
+        let player =
+            Player::with_notifier(audition.bpm(), Arc::new(move || ctx.request_repaint()))?;
         let mix = audition.prepare(&kit, rival, made.sounds.get(0), false, player.sample_rate());
         Ok(Self {
             player,
@@ -260,6 +261,7 @@ impl Lab {
             if ui.button(label).on_hover_text("Space").clicked() || space {
                 self.playback
                     .press(&mut self.player, command, Instant::now());
+                ui.ctx().request_repaint();
             }
             ui.selectable_value(&mut self.in_groove, false, "Alone");
             ui.selectable_value(&mut self.in_groove, true, "In the groove");
@@ -422,6 +424,7 @@ impl Lab {
 
 impl eframe::App for Lab {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let status = (!self.player.has_failed()).then(|| self.player.transport());
         let typing = ui.ctx().egui_wants_keyboard_input();
         let space = !typing && ui.input(space_was_pressed);
         let mut changed = false;
@@ -446,24 +449,21 @@ impl eframe::App for Lab {
         let new = is_other || tone(self.heard()) != before;
         if changed || new {
             self.refresh(new);
+            ui.ctx().request_repaint();
         }
-        if self.listen {
+        if std::mem::take(&mut self.listen) {
             self.playback.listen();
         }
-        let status = (!self.player.has_failed()).then(|| self.player.transport());
         self.playback.deliver(
             &mut self.player,
             status,
             Instant::now(),
             ui.input(|input| input.pointer.any_down()),
         );
-        // The player answers Play and Stop a moment later.
-        let delay = if self.playback.busy() {
-            RETRY_INTERVAL
-        } else {
-            Duration::from_millis(100)
-        };
-        ui.ctx().request_repaint_after(delay);
+        // The device wakes the window on loss. No timer for an idle panel.
+        if status.is_some() && self.playback.busy() {
+            ui.ctx().request_repaint_after(RETRY_INTERVAL);
+        }
     }
 }
 
