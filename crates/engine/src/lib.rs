@@ -26,6 +26,7 @@
 //! ```
 
 mod arith;
+mod articulation;
 mod bar;
 mod cell;
 mod instrument;
@@ -37,6 +38,7 @@ mod time;
 mod track;
 
 pub use arith::lcm;
+pub use articulation::{Articulation, ArticulationInfo, Hat, Limb};
 pub use bar::BeatsPerBar;
 pub use cell::{Cell, CellError};
 pub use instrument::Instrument;
