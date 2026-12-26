@@ -1215,6 +1215,24 @@ fn a_file_of_the_track_becomes_a_sound_of_a_new_instrument() -> Result<(), Box<d
 }
 
 #[test]
+fn a_sound_added_to_an_instrument_comes_from_the_same_open_kit() -> Result<(), Box<dyn Error>> {
+    let kit = Kit::default();
+    let mut model = Model::default();
+    let row = model
+        .add_made(&kit, Preset::first(Instrument::Kick), &|_| false)
+        .ok_or("no room")?;
+    let ride = Preset::first(Instrument::Ride);
+    model.add_preset(row, &kit, ride);
+    let made = model.made_of(row).ok_or("not made")?;
+    assert_eq!(made.sounds.get(1).design, ride.sound(&kit).design);
+    assert_eq!(
+        made.sounds.get(1).articulation,
+        Some(syzygy_engine::Articulation::RideBow)
+    );
+    Ok(())
+}
+
+#[test]
 fn a_new_instrument_is_made_from_each_start_while_there_is_room() -> Result<(), Box<dyn Error>> {
     for instrument in Instrument::ALL {
         for (variant, expected) in Kit::shipped().sounds(instrument).iter().enumerate() {

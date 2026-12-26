@@ -294,10 +294,8 @@ impl Model {
 
     /// Add a kit sound to a made instrument, leaving the other tracks on
     /// their chosen sound.
-    pub fn add_preset(&mut self, row: usize, preset: Preset) {
-        self.grow_instrument(row, |sounds| {
-            sounds.add_copy(preset.sound(Kit::shipped()).clone())
-        });
+    pub fn add_preset(&mut self, row: usize, kit: &Kit, preset: Preset) {
+        self.grow_instrument(row, |sounds| sounds.add_copy(preset.sound(kit).clone()));
     }
 
     /// Adds or selects a WAV with the chosen stroke, note and stand-in.
