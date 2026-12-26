@@ -8,7 +8,7 @@ use syzygy_engine::{Beats, Pattern, Step, StepDuration, Tempo, frame_at};
 
 use super::test_support::{
     TestResult, arrangement_of, assert_all_close, frames_of, impulse_arrangement, impulses,
-    pattern, playing, rate, render, sequencer, sound, specs, track,
+    notation, pattern, playing, rate, render, sequencer, sound, specs, track,
 };
 use super::voice::gain;
 use super::{MAX_TRACKS, Sequencer};
@@ -207,9 +207,12 @@ enum Action {
 }
 
 fn action() -> impl Strategy<Value = Action> {
-    let cell = prop::collection::vec(prop::sample::select(vec!['.', 'g', 'x', 'X']), 1..=32)
-        .prop_map(|chars| chars.into_iter().collect::<String>());
-    let track = (cell, 1..=32_u64, 1..=32_u64, prop::option::of(20..=400_u16));
+    let track = (
+        notation(32),
+        1..=32_u64,
+        1..=32_u64,
+        prop::option::of(20..=400_u16),
+    );
     prop_oneof![
         Just(Action::Play),
         Just(Action::Stop),

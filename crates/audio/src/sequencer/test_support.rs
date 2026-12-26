@@ -3,7 +3,7 @@
 use proptest::prelude::*;
 use std::sync::Arc;
 
-use syzygy_engine::{Cell, Instrument, Pattern, StepDuration, Tempo, Track};
+use syzygy_engine::{Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
 
 use super::Sequencer;
 use crate::arrangement::Arrangement;
@@ -126,10 +126,13 @@ pub(super) fn playing(sounds: SoundSet, notation: &str) -> Result<Sequencer, Tes
     Ok(sequencer)
 }
 
+pub(super) fn notation(max_steps: usize) -> impl Strategy<Value = String> {
+    let symbol = prop::sample::select(&Step::ALL).prop_map(Step::symbol);
+    prop::collection::vec(symbol, 1..=max_steps).prop_map(String::from_iter)
+}
+
 pub(super) fn specs() -> impl Strategy<Value = Vec<(String, usize)>> {
-    let cell = prop::collection::vec(prop::sample::select(vec!['.', 'g', 'x', 'X']), 1..=8)
-        .prop_map(|chars| chars.into_iter().collect::<String>());
-    prop::collection::vec((cell, 0..6_usize), 1..=4)
+    prop::collection::vec((notation(8), 0..6_usize), 1..=4)
 }
 
 pub(super) fn rate() -> impl Strategy<Value = u32> {
