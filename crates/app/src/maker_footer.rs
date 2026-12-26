@@ -112,9 +112,9 @@ pub fn shelf_footer(
     let words = words(shelf.list());
     // `said` is the name for screen readers, which has no line of status before it.
     let button = |ui: &mut egui::Ui, label: &str, said: &str, help: &str| {
-        // Named for what it does: a click that began on one of these buttons must
-        // not end on another that took its place.
-        let button = ui.push_id(label, |ui| {
+        // A click belongs to the action and the instrument the player saw.
+        // Choosing another instrument can leave the very same button in place.
+        let button = ui.push_id((made.name.as_str(), label), |ui| {
             ui.add_enabled(shelf.can_keep(), egui::Button::new(label))
         });
         button

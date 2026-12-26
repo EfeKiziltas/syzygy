@@ -434,11 +434,8 @@ fn undo_cannot_redirect_a_wav_to_a_different_stroke_on_the_same_track() -> TestR
     Ok(())
 }
 
-#[test]
-fn undo_cannot_redirect_removal_to_another_instrument_on_the_same_track() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let file = folder.path().join("instruments.json");
-    let (mut shelf, _) = Shelf::open(Some(file.clone()));
+fn two_shakers(folder: &Path) -> Result<(DrumApp, Shelf), Box<dyn Error>> {
+    let (mut shelf, _) = Shelf::open(Some(folder.join("instruments.json")));
     let mut model = four_tracks();
     for name in ["Egg", "Pod"] {
         let made = Arc::new(MadeInstrument {
@@ -450,7 +447,28 @@ fn undo_cannot_redirect_removal_to_another_instrument_on_the_same_track() -> Tes
         }
         shelf.keep(made)?;
     }
-    let mut harness = shown(app_in(folder.path(), model));
+    Ok((app_in(folder, model), shelf))
+}
+
+#[test]
+fn choosing_another_instrument_cannot_redirect_a_removal_to_it() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (app, shelf) = two_shakers(folder.path())?;
+    let mut harness = shown(app);
+    click(&mut harness, "Track 1 edit the instrument");
+    click(&mut harness, "Track 1 instrument");
+    together(&mut harness, ["Pod", "Track 1 remove from my instruments"]);
+    assert_eq!(row(&harness, 0)?.instrument.name(), "Pod");
+    let (reopened, _) = Shelf::open(Some(folder.path().join("instruments.json")));
+    assert_eq!(reopened.own(), shelf.own());
+    Ok(())
+}
+
+#[test]
+fn undo_cannot_redirect_removal_to_another_instrument_on_the_same_track() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (app, shelf) = two_shakers(folder.path())?;
+    let mut harness = shown(app);
     choose(&mut harness, 1, "Pod");
     click(&mut harness, "Track 1 edit the instrument");
     assert_eq!(row(&harness, 0)?.instrument.name(), "Pod");
@@ -464,7 +482,7 @@ fn undo_cannot_redirect_removal_to_another_instrument_on_the_same_track() -> Tes
             .text
             .contains("list of instruments")
     );
-    let (reopened, _) = Shelf::open(Some(file));
+    let (reopened, _) = Shelf::open(Some(folder.path().join("instruments.json")));
     assert_eq!(reopened.own(), shelf.own());
     Ok(())
 }
