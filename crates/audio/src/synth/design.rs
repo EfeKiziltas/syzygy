@@ -289,6 +289,7 @@ mod testing {
 mod tests {
     use super::testing::{BELL, CYMBAL, DRUM, EXAMPLES, assert_unbroken, energy};
     use super::*;
+    use crate::sound::Contact;
     use crate::synth::{Flaw, flaw};
     use syzygy_engine::Step;
 
@@ -315,6 +316,11 @@ mod tests {
             for step in [Step::Ghost, Step::Stroke, Step::Accent] {
                 let samples = sounds.of(step);
                 assert!(samples.iter().all(|v| v.abs() <= 1.0), "{layer} {step:?}");
+                for contact in [Contact::Second, Contact::Third] {
+                    if let Some(attack) = sounds.attack(step, contact) {
+                        assert!(attack.iter().all(|v| v.abs() <= 1.0), "{layer} {step:?}");
+                    }
+                }
             }
         }
         Ok(())

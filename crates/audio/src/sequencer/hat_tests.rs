@@ -2,6 +2,7 @@
 
 use super::Sequencer;
 use super::test_support::{assert_all_close, pattern, render, render_in_buffers, sound};
+use crate::sound::SoundSet;
 use crate::{Arrangement, EqSettings, StripSettings};
 use std::error::Error;
 use syzygy_engine::Articulation::{
@@ -149,6 +150,34 @@ fn a_muted_close_a_rest_another_open_and_an_unrelated_drum_leave_the_sound_alone
         seq.play();
         let samples = render(&mut seq, 400);
         assert_all_close(samples.get(125..).ok_or("short")?, &[expected; 275], 1e-6);
+    }
+    Ok(())
+}
+
+#[test]
+fn closing_the_pedal_across_a_second_contact_fades_through_the_join() -> TestResult {
+    let open = SoundSet::from_hits(std::array::from_fn(|_| {
+        (
+            sound(vec![0.3; 100]),
+            Some([sound(vec![0.2; 20]), sound(vec![0.4; 20])]),
+        )
+    }));
+    for size in [1, 2, 4] {
+        let mut seq = pair(HatBowOpen, HatPedal, ["XX.", "..."])?;
+        let tracks = seq.arrangement.pattern().clone();
+        let _ = seq.set_arrangement(Arrangement::new(
+            tracks,
+            vec![open.clone(), sound(vec![0.1; 100]).into()],
+        )?);
+        seq.play();
+        // The second contact starts at 125. Close it one frame before the join.
+        render(&mut seq, 144);
+        seq.strike(1, Step::Accent);
+        assert_all_close(
+            &render_in_buffers(&mut seq, 4, size),
+            &[0.3, 0.3, 0.2, 0.1],
+            1e-6,
+        );
     }
     Ok(())
 }

@@ -1,7 +1,8 @@
 //! Musical time in frames, for the whole pattern and for each track.
 
+use crate::sound::Contact;
 use num_traits::{CheckedAdd as _, CheckedSub as _};
-use syzygy_engine::{Beats, StepDuration, Tempo, frame_at};
+use syzygy_engine::{Beats, Step, StepDuration, Tempo, frame_at};
 
 /// Maps musical time to frames since the last anchor.
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +58,9 @@ impl Clock {
 /// speed.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Lane {
+    /// Each strength has its own rotation so that, for example, g x X
+    /// does not keep playing the same three contacts.
+    contacts: [Contact; 3],
     /// Maps the beats of this track to frames since `base`.
     pub(super) clock: Clock,
     /// The frame, counted since playback began, at which the clock's anchor holds.
@@ -81,6 +85,7 @@ impl Lane {
             base: 0,
             due_from: clock.anchor,
             step: StepDuration::QUARTER,
+            contacts: [Contact::First; 3],
             next_index: 0,
             next_frame: None,
         }
@@ -105,6 +110,16 @@ impl Lane {
             lane.point_at(step.first_index_at_or_after(due_from));
         }
         lane
+    }
+
+    pub(super) fn next_contact(&mut self, step: Step) -> Contact {
+        let [ghost, stroke, accent] = &mut self.contacts;
+        match step {
+            Step::Rest | Step::Ghost => ghost,
+            Step::Stroke => stroke,
+            Step::Accent => accent,
+        }
+        .advance()
     }
 
     /// Whether the next step falls on the frame `now`, counted since playback
@@ -150,5 +165,8 @@ pub(super) fn replace_lane(
         let rendered = now.saturating_sub(lane.base);
         lane.clock.unrendered_from(rendered).unwrap_or(clock.anchor)
     };
-    *lane = Lane::start(clock, now, step, due_from);
+    *lane = Lane {
+        contacts: lane.contacts,
+        ..Lane::start(clock, now, step, due_from)
+    };
 }

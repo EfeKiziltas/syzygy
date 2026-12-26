@@ -4,6 +4,7 @@ use syzygy_engine::{Hat, Step};
 
 use super::MAX_TRACKS;
 use crate::arrangement::Arrangement;
+use crate::sound::Contact;
 
 /// One sound currently playing.
 #[derive(Debug, Clone, Copy)]
@@ -14,6 +15,8 @@ pub(super) struct Voice {
     pub(super) track: usize,
     /// How hard the stroke was: which of the track's sounds this is.
     pub(super) step: Step,
+    /// After the first few milliseconds all contacts play the same tail.
+    pub(super) contact: Contact,
     /// Retain the position at the strike, even if a later edit reuses its WAV.
     pub(super) hat: Option<Hat>,
     /// How many samples of the sound have been played; also its age.
@@ -29,6 +32,7 @@ impl Voice {
         active: false,
         track: 0,
         step: Step::Rest,
+        contact: Contact::First,
         hat: None,
         position: 0,
         gain: 0.0,
@@ -36,11 +40,41 @@ impl Voice {
     };
 }
 
-/// The samples that `voice` plays; empty if its track has none.
-pub(super) fn sound_of<'a>(arrangement: &'a Arrangement, voice: &Voice) -> &'a [f32] {
-    arrangement
-        .sound(voice.track)
-        .map_or(&[][..], |sounds| sounds.of(voice.step))
+/// A short alternative contact joins the same long tail. A buffer or
+/// a fade can end before, at, or after the join.
+pub(super) fn mix_voice(
+    voice: &mut Voice,
+    arrangement: &Arrangement,
+    target: &mut [f32],
+    fade: u16,
+) {
+    let Some(sounds) = arrangement.sound(voice.track) else {
+        voice.active = false;
+        return;
+    };
+    let add = |voice: &mut Voice, samples: &[f32], out: &mut [f32]| {
+        if fade == 0 {
+            add_voice(voice, samples, out);
+        } else {
+            add_fading_voice(voice, samples, out, fade);
+        }
+    };
+    let mut tail = target;
+    if voice.contact != Contact::First {
+        if let Some(attack) = sounds.attack(voice.step, voice.contact) {
+            let left = attack.len().saturating_sub(voice.position);
+            let (first, rest) = tail.split_at_mut(left.min(tail.len()));
+            add(voice, attack, first);
+            if first.len() < left {
+                return;
+            }
+            tail = rest;
+        }
+        voice.contact = Contact::First;
+    }
+    // Even an empty remainder advances the active flag from the end of
+    // the contact to the end of the full sound.
+    add(voice, sounds.of(voice.step), tail);
 }
 
 /// How loud a stroke of the given strength is played, from 0.0 (silent) to 1.0.
@@ -105,6 +139,7 @@ pub(super) fn start_voice(
     track: usize,
     step: Step,
     hat: Option<Hat>,
+    contact: Contact,
 ) -> Option<Voice> {
     let any_free = voices.iter().any(|voice| !voice.active);
     let slot = if any_free {
@@ -134,6 +169,7 @@ pub(super) fn start_voice(
         step,
         gain: gain(step),
         hat,
+        contact,
         ..Voice::IDLE
     };
     stolen

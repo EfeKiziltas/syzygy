@@ -11,16 +11,16 @@ mod tail;
 mod voice;
 
 use std::mem;
-use std::sync::Arc;
 
 use clock::{Clock, Lane, replace_lane};
 use num_traits::{CheckedSub as _, ToPrimitive as _};
 use syzygy_engine::{Beats, Hat, Part, Step, StepDuration, Tempo};
 use tail::Tails;
-use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, sound_of, start_voice};
+use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, mix_voice, start_voice};
 
 use crate::arrangement::Arrangement;
 use crate::metronome::Metronome;
+use crate::sound::Contact;
 use crate::strip::{ChannelStrip, StripSettings};
 use crate::transport::Transport;
 
@@ -62,9 +62,9 @@ fn retained_slot(
     step: Step,
 ) -> Option<usize> {
     let slot = sources.iter().position(|source| *source == Some(track))?;
-    let before = old.sound(track)?.of(step);
-    let after = new.sound(slot)?.of(step);
-    Arc::ptr_eq(before, after).then_some(slot)
+    old.sound(track)?
+        .same_hit(new.sound(slot)?, step)
+        .then_some(slot)
 }
 
 /// Strokes in a single frame share one hi-hat position. Until we know
@@ -85,11 +85,25 @@ impl Strike {
         })
     }
 
-    fn start(self, voices: &mut [Voice], tightest: Option<Hat>) -> Option<Voice> {
+    fn start(
+        self,
+        voices: &mut [Voice],
+        tightest: Option<Hat>,
+        lane: Option<&mut Lane>,
+    ) -> Option<Voice> {
         if self.hat.is_some() && self.hat != tightest {
             return None;
         }
-        start_voice(voices, self.track, self.step, self.hat.map(Hat::ringing))
+        // Listen uses the first sound. Only a scheduled stroke that can
+        // actually be heard advances the choice of contact.
+        let contact = lane.map_or(Contact::First, |lane| lane.next_contact(self.step));
+        start_voice(
+            voices,
+            self.track,
+            self.step,
+            self.hat.map(Hat::ringing),
+            contact,
+        )
     }
 }
 
@@ -387,7 +401,7 @@ impl Sequencer {
                 voice.track = slot;
             } else {
                 let end = self.tails.open(voice.track);
-                add_fading_voice(voice, sound_of(old, voice), end, self.fade_frames);
+                mix_voice(voice, old, end, self.fade_frames);
                 voice.active = false;
             }
         }
@@ -668,7 +682,7 @@ impl Sequencer {
             while lane.is_due(now) {
                 let step = track.cell.step_at(lane.next_index);
                 if let Some(hit) = Strike::new(index, step, &track.part, strip)
-                    && let Some(stolen) = hit.start(&mut self.voices, tightest)
+                    && let Some(stolen) = hit.start(&mut self.voices, tightest, Some(lane))
                 {
                     fade_out(&mut self.fading, stolen, self.fade_frames);
                     #[cfg(test)]
@@ -746,17 +760,12 @@ impl Sequencer {
             {
                 voice.fade_left = self.fade_frames;
                 let end = self.tails.open(voice.track);
-                add_fading_voice(
-                    voice,
-                    sound_of(&self.arrangement, voice),
-                    end,
-                    self.fade_frames,
-                );
+                mix_voice(voice, &self.arrangement, end, self.fade_frames);
                 voice.active = false;
             }
         }
         for hit in self.previews.drain(..) {
-            if let Some(stolen) = hit.start(&mut self.voices, tightest) {
+            if let Some(stolen) = hit.start(&mut self.voices, tightest, None) {
                 fade_out(&mut self.fading, stolen, self.fade_frames);
             }
         }
@@ -778,12 +787,10 @@ impl Sequencer {
             .all(ChannelStrip::is_bypassed);
         if all_direct {
             for voice in self.voices.iter_mut().filter(|voice| voice.active) {
-                let sound = sound_of(&self.arrangement, voice);
-                add_voice(voice, sound, out);
+                mix_voice(voice, &self.arrangement, out, 0);
             }
             for voice in self.fading.iter_mut().filter(|voice| voice.active) {
-                let sound = sound_of(&self.arrangement, voice);
-                add_fading_voice(voice, sound, out, self.fade_frames);
+                mix_voice(voice, &self.arrangement, out, self.fade_frames);
             }
             for tail in self.tails.active() {
                 tail.add_to(out);
@@ -831,13 +838,8 @@ impl Sequencer {
         ];
         for (voices, fade_len) in pools {
             for voice in voices.iter_mut().filter(|voice| voice.active) {
-                let sound = sound_of(&self.arrangement, voice);
                 let target = input_of(voice.track, &direct, &mut self.buses, out);
-                if fade_len == 0 {
-                    add_voice(voice, sound, target);
-                } else {
-                    add_fading_voice(voice, sound, target, fade_len);
-                }
+                mix_voice(voice, &self.arrangement, target, fade_len);
             }
         }
         for tail in self.tails.active() {

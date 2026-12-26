@@ -6,14 +6,14 @@ use std::sync::Arc;
 use syzygy_engine::{Step, StepDuration, Tempo, Track};
 
 use super::test_support::{
-    TestResult, arrangement_of, constant_arrangement, pattern, playing, render, render_fresh,
-    render_in_buffers, sample_at, sound, track,
+    TestResult, arrangement_of, assert_all_close, constant_arrangement, pattern, playing, render,
+    render_fresh, render_in_buffers, sample_at, sound, track,
 };
 use super::voice::{Voice, add_fading_voice, gain, start_voice};
 use super::{MAX_FADING, MAX_TRACKS, MAX_VOICES, Sequencer};
 use crate::arrangement::Arrangement;
 use crate::eq::EqSettings;
-use crate::sound::{Sound, SoundSet};
+use crate::sound::{Contact, Sound, SoundSet};
 use crate::strip::StripSettings;
 use crate::transport::Transport;
 
@@ -22,6 +22,71 @@ fn a_harder_stroke_is_played_louder_and_a_rest_not_at_all() {
     assert_eq!(gain(Step::Rest).to_bits(), 0.0_f32.to_bits());
     assert!(gain(Step::Ghost) < gain(Step::Stroke));
     assert!(gain(Step::Stroke) < gain(Step::Accent));
+}
+
+#[test]
+fn repeated_hits_vary_the_contact_but_keep_their_level_and_tail() -> TestResult {
+    let sounds = crate::Design::Drum(crate::Drum {
+        pitch_hz: 180.0,
+        seconds: 0.3,
+        click: 0.9,
+        wires: 0.8,
+        brightness: 0.75,
+        overtones: 0.8,
+        body: 0.7,
+        level: 1.0,
+        ..Default::default()
+    })
+    .sounds(48_000);
+    // At 120 bpm the drum has stopped ringing before the next quarter.
+    // Interleaving strengths catches variation tied to the step index.
+    let mut seq = playing(sounds, "gxX")?;
+    let mut hits = vec![0.0; 24_000 * 3 * 4];
+    let memory = allocation_counter::measure(|| seq.render(&mut hits));
+    assert_eq!((memory.count_total, memory.count_current), (0, 0));
+    let energy = |contact: &[f32]| contact.iter().map(|x| x * x).sum::<f32>();
+    for strength in 0..3 {
+        let mut strokes = hits
+            .as_chunks::<24_000>()
+            .0
+            .iter()
+            .skip(strength)
+            .step_by(3);
+        let first = strokes
+            .next()
+            .ok_or_else(|| TestCaseError::fail("no first stroke"))?;
+        let (contact, tail) = first
+            .split_at_checked(960)
+            .ok_or_else(|| TestCaseError::fail("short stroke"))?;
+        assert!(energy(tail) > 0.0);
+        let mut last = contact;
+        for stroke in strokes.by_ref().take(2) {
+            let (next, ringing) = stroke
+                .split_at_checked(960)
+                .ok_or_else(|| TestCaseError::fail("short repeat"))?;
+            assert!(
+                next != last && next != contact,
+                "identical contact at strength {strength}"
+            );
+            assert_all_close(ringing, tail, 0.0);
+            assert!((0.8..1.25).contains(&(energy(next) / energy(contact))));
+            last = next;
+        }
+        let fourth = strokes
+            .next()
+            .ok_or_else(|| TestCaseError::fail("no fourth stroke"))?;
+        assert_all_close(fourth, first, 0.0);
+    }
+    seq.stop();
+    seq.play();
+    // The device can end a buffer on either side of the join or exactly on it.
+    for size in [127, 960, 1024] {
+        let replay = render_in_buffers(&mut seq, hits.len(), size);
+        assert_all_close(&hits, &replay, 0.0);
+        seq.stop();
+        seq.play();
+    }
+    Ok(())
 }
 
 #[test]
@@ -395,7 +460,7 @@ fn a_full_pool_takes_the_oldest_voice_of_the_track_with_most_voices() {
         voice(0, 100),
         voice(2, 700),
     ];
-    let stolen = start_voice(&mut voices, 2, Step::Accent, None);
+    let stolen = start_voice(&mut voices, 2, Step::Accent, None, Contact::First);
     // The oldest voice of track 0 goes, not the oldest of all.
     assert_eq!(stolen.map(|v| (v.track, v.position)), Some((0, 500)));
     assert_eq!(voices.map(|v| v.track), [1, 2, 0, 0, 2]);
@@ -416,14 +481,14 @@ fn a_tie_goes_to_the_oldest_voice_among_the_tied_tracks() {
         voice(2, 999),
     ];
     // Tracks 0 and 1 hold two each, track 2 one.
-    let stolen = start_voice(&mut voices, 3, Step::Accent, None);
+    let stolen = start_voice(&mut voices, 3, Step::Accent, None, Contact::First);
     assert_eq!(stolen.map(|v| (v.track, v.position)), Some((1, 800)));
 }
 
 #[test]
 fn a_free_voice_is_used_before_any_is_taken() {
     let mut voices = [voice(0, 500), Voice::IDLE, voice(0, 300)];
-    assert!(start_voice(&mut voices, 1, Step::Accent, None).is_none());
+    assert!(start_voice(&mut voices, 1, Step::Accent, None, Contact::First).is_none());
     assert_eq!(voices.map(|v| v.active), [true; 3]);
     assert_eq!(voices.map(|v| v.position), [500, 0, 300]);
 }
@@ -431,7 +496,7 @@ fn a_free_voice_is_used_before_any_is_taken() {
 #[test]
 fn a_voice_that_has_not_sounded_yet_has_nothing_to_fade() {
     let mut voices = [voice(0, 0)];
-    assert!(start_voice(&mut voices, 1, Step::Stroke, None).is_none());
+    assert!(start_voice(&mut voices, 1, Step::Stroke, None, Contact::First).is_none());
 }
 
 #[test]

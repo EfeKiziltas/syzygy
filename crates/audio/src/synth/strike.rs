@@ -29,6 +29,8 @@ const BLOCK: usize = 32;
 const INAUDIBLE: f32 = 1e-5;
 /// The end of a sound is faded over this long, so it does not click.
 const FADE_SECONDS: f64 = 0.01;
+/// Vary the stick or beater for 20 ms, including a 5 ms join to the common tail.
+const CONTACT_SECONDS: f64 = 0.020;
 
 /// The sounds of a ghost stroke, a stroke and an accent on the same instrument.
 pub(super) fn strike(recipe: &Recipe<'_>, sample_rate: u32) -> SoundSet {
@@ -38,9 +40,7 @@ pub(super) fn strike(recipe: &Recipe<'_>, sample_rate: u32) -> SoundSet {
         return SoundSet::from(silence(length));
     }
     let mut part = vec![0.0; length];
-    let [ghost, stroke, accent] =
-        HITS.map(|(hardness, seed)| hit(recipe, hardness, seed, rate, &mut part));
-    SoundSet::new(ghost, stroke, accent)
+    SoundSet::from_hits(HITS.map(|(hardness, seed)| hit(recipe, hardness, seed, rate, &mut part)))
 }
 
 fn silence(length: usize) -> Sound {
@@ -49,7 +49,13 @@ fn silence(length: usize) -> Sound {
 
 /// One hit. Every strength has the same peak, so that how loud a stroke is
 /// depends only on its gain.
-fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64, part: &mut [f32]) -> Sound {
+fn hit(
+    recipe: &Recipe<'_>,
+    hardness: f64,
+    seed: u32,
+    rate: f64,
+    part: &mut [f32],
+) -> (Sound, Option<[Sound; 2]>) {
     // Mix straight into the shared sound. Only this hit owns it until it is ready.
     let mut sound = silence(part.len());
     let mix = Arc::make_mut(&mut sound);
@@ -73,6 +79,68 @@ fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64, part: &mut [f32
         });
     }
 
+    // Keep the head or cymbal fixed and vary just the noise that excites it.
+    // With no stick, wires or wash there is nothing to vary.
+    let length = frames(CONTACT_SECONDS, rate);
+    let mut attacks = mix
+        .get(..length)
+        .filter(|_| recipe.bursts.iter().any(|burst| burst.level > 0.0))
+        .map(|prefix| std::array::from_fn(|_| Arc::<[f32]>::from(prefix)));
+    let peak = PEAK * single(recipe.level);
+    excite(recipe, hardness, seed, rate, part, mix);
+    fade_end(mix, rate);
+    scale_to(mix, peak);
+    if let Some(alternatives) = &mut attacks {
+        let work = part.get_mut(..length).unwrap_or_default();
+        let original = mix.get(..length).unwrap_or_default();
+        for (alternate, offset) in alternatives.iter_mut().zip([0x3487_f3bb, 0x6da4_2375]) {
+            let contact = Arc::make_mut(alternate);
+            excite(recipe, hardness, seed ^ offset, rate, work, contact);
+            join(contact, original, peak);
+        }
+    }
+    (sound, attacks)
+}
+
+/// Join the new attack to the original over its last quarter. Its loudest
+/// sample can fall inside the crossfade, so set the peak of the mix.
+fn join(contact: &mut [f32], original: &[f32], peak: f32) {
+    let fade = count((contact.len() / 4).max(1));
+    let weight = |left| single((count(left) / fade).min(1.0));
+    let mut gain = f32::MAX;
+    for (left, (sample, main)) in contact.iter_mut().zip(original).rev().enumerate() {
+        let w = weight(left);
+        *sample *= w;
+        if *sample != 0.0 {
+            // How much room this sample has before it reaches +peak or -peak.
+            let room = peak - (1.0 - w) * main * sample.signum();
+            gain = gain.min(room / sample.abs());
+        }
+    }
+    for (left, (sample, main)) in contact.iter_mut().zip(original).rev().enumerate() {
+        *sample = *sample * gain + main * (1.0 - weight(left));
+    }
+
+    // Equal peaks can sound uneven. Bring the attacks close in energy with
+    // a cubic curve that fixes zero and both peaks. Limiting its coefficient
+    // to half keeps it increasing. The correction fades out with the attack.
+    let energy = |sound: &[f32]| sound.iter().map(|x| x * x).sum::<f32>();
+    let ratio = (energy(original) / energy(contact).max(f32::MIN_POSITIVE)).sqrt();
+    let change = ((ratio - 1.0) * 1.5).clamp(-0.5, 0.5);
+    for (left, sample) in contact.iter_mut().rev().enumerate() {
+        let height = *sample / peak.max(f32::MIN_POSITIVE);
+        *sample *= 1.0 + weight(left) * change * (1.0 - height * height);
+    }
+}
+
+fn excite(
+    recipe: &Recipe<'_>,
+    hardness: f64,
+    seed: u32,
+    rate: f64,
+    part: &mut [f32],
+    mix: &mut [f32],
+) {
     let mut noise = Noise(seed);
     // Keep the noise position of later bursts if an earlier knob is off.
     // A silent part after the last audible burst needs no work at all.
@@ -90,9 +158,10 @@ fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64, part: &mut [f32
     if recipe.reflections > 0.0 {
         reflect(mix, part, recipe.reflections, rate);
     }
-    finish(mix, recipe.drive * hardness, rate);
-    scale_to(mix, PEAK * single(recipe.level));
-    sound
+    scale_to(mix, single(recipe.drive * hardness));
+    for sample in mix {
+        *sample = sample.tanh();
+    }
 }
 
 /// How much of a tone is left when tones above `edge` are muted.
@@ -155,12 +224,8 @@ fn reflect(mix: &mut [f32], part: &mut [f32], level: f64, rate: f64) {
     }
 }
 
-/// Rounds off the peaks by `drive` and fades the very end.
-fn finish(mix: &mut [f32], drive: f64, rate: f64) {
-    scale_to(mix, single(drive));
-    for sample in mix.iter_mut() {
-        *sample = sample.tanh();
-    }
+/// Only the complete sound fades out. A contact blends into it instead.
+fn fade_end(mix: &mut [f32], rate: f64) {
     let fade = frames(FADE_SECONDS, rate).min(mix.len());
     let step = single(1.0 / count(fade));
     let mut left = 0.0;
@@ -395,6 +460,24 @@ mod tests {
         sound
             .iter()
             .fold(0.0, |peak, sample| peak.max(sample.abs()))
+    }
+
+    #[test]
+    fn a_late_peak_survives_the_join_without_a_jump_at_the_end() {
+        let mut original = [0.2; 20];
+        let mut contact = [0.05; 20];
+        // The loudest new sample falls halfway through the five-sample fade.
+        if let Some(sample) = contact.get_mut(17) {
+            *sample = -1.0;
+        }
+        for sign in [1.0, -1.0] {
+            let mut attack = contact;
+            original.fill(sign * 0.2);
+            join(&mut attack, &original, 0.4);
+            assert!((loudest(&attack) - 0.4).abs() < 1e-6);
+            assert_eq!(attack.last(), original.last());
+            assert!(attack.iter().all(|sample| sample.is_finite()));
+        }
     }
 
     #[test]

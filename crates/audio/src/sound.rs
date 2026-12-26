@@ -8,6 +8,38 @@ use syzygy_engine::Step;
 /// thread plays it, and cloning an `Arc` only counts a reference.
 pub type Sound = Arc<[f32]>;
 
+/// Which contact starts this stroke. All three join the same ringing sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Contact {
+    First,
+    Second,
+    Third,
+}
+
+impl Contact {
+    pub(crate) fn advance(&mut self) -> Self {
+        let current = *self;
+        *self = match current {
+            Self::First => Self::Second,
+            Self::Second => Self::Third,
+            Self::Third => Self::First,
+        };
+        current
+    }
+}
+
+/// A drumhead or cymbal can be excited more than one way. Only the first
+/// few milliseconds differ. Keep the extra samples together across clones.
+type Attacks = [Sound; 2];
+
+const fn layer<T>(step: Step, [ghost, stroke, accent]: &[T; 3]) -> &T {
+    match step {
+        Step::Rest | Step::Ghost => ghost,
+        Step::Stroke => stroke,
+        Step::Accent => accent,
+    }
+}
+
 /// What one track plays: a [`Sound`] for each strength of stroke.
 ///
 /// A drum that is hit harder is not only louder but also brighter, so a
@@ -16,9 +48,8 @@ pub type Sound = Arc<[f32]>;
 /// plays that same sound, and only its volume differs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SoundSet {
-    ghost: Sound,
-    stroke: Sound,
-    accent: Sound,
+    sounds: [Sound; 3],
+    attacks: Option<Arc<[Attacks; 3]>>,
 }
 
 impl SoundSet {
@@ -26,32 +57,49 @@ impl SoundSet {
     #[must_use]
     pub const fn new(ghost: Sound, stroke: Sound, accent: Sound) -> Self {
         Self {
-            ghost,
-            stroke,
-            accent,
+            sounds: [ghost, stroke, accent],
+            attacks: None,
         }
     }
 
-    /// The sound of a stroke of the given strength.
+    pub(crate) fn from_hits(hits: [(Sound, Option<Attacks>); 3]) -> Self {
+        let [(ghost, g), (stroke, s), (accent, a)] = hits;
+        let attacks = match (g, s, a) {
+            (Some(g), Some(s), Some(a)) => Some(Arc::new([g, s, a])),
+            _ => None,
+        };
+        Self {
+            sounds: [ghost, stroke, accent],
+            attacks,
+        }
+    }
+
+    pub(crate) fn attack(&self, step: Step, contact: Contact) -> Option<&[f32]> {
+        let [second, third] = layer(step, self.attacks.as_deref()?);
+        match contact {
+            Contact::First => None,
+            Contact::Second => Some(second),
+            Contact::Third => Some(third),
+        }
+    }
+
+    /// The first hit of the given strength. Further hits can vary the attack.
     ///
     /// A rest starts no sound; it is given the softest one here so that there
     /// is always an answer.
     #[must_use]
     pub const fn of(&self, step: Step) -> &Sound {
-        match step {
-            Step::Rest | Step::Ghost => &self.ghost,
-            Step::Stroke => &self.stroke,
-            Step::Accent => &self.accent,
-        }
+        layer(step, &self.sounds)
     }
 
     /// How many samples the longest of the sounds has.
     #[must_use]
     pub fn frames(&self) -> usize {
-        self.ghost
-            .len()
-            .max(self.stroke.len())
-            .max(self.accent.len())
+        self.sounds
+            .iter()
+            .map(|sound| sound.len())
+            .max()
+            .unwrap_or(0)
     }
 
     /// Whether both sets are the very same sounds in memory, not only equal ones.
@@ -60,9 +108,24 @@ impl SoundSet {
     /// still the same one in this sense.
     #[must_use]
     pub fn is_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.ghost, &other.ghost)
-            && Arc::ptr_eq(&self.stroke, &other.stroke)
-            && Arc::ptr_eq(&self.accent, &other.accent)
+        self.same_attacks(other)
+            && self
+                .sounds
+                .iter()
+                .zip(&other.sounds)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+    }
+
+    pub(crate) fn same_hit(&self, other: &Self, step: Step) -> bool {
+        Arc::ptr_eq(self.of(step), other.of(step)) && self.same_attacks(other)
+    }
+
+    fn same_attacks(&self, other: &Self) -> bool {
+        match (&self.attacks, &other.attacks) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 }
 
@@ -98,7 +161,24 @@ mod tests {
         let set = SoundSet::from(one.clone());
         for step in [Step::Ghost, Step::Stroke, Step::Accent] {
             assert!(Arc::ptr_eq(set.of(step), &one));
+            assert!(set.attack(step, Contact::Second).is_none());
         }
+    }
+
+    #[test]
+    fn a_ringing_voice_needs_the_same_contact_as_well_as_the_same_tail() {
+        let tail = sound(10);
+        let varied = || {
+            SoundSet::from_hits(std::array::from_fn(|_| {
+                (tail.clone(), Some([sound(2), sound(2)]))
+            }))
+        };
+        let set = varied();
+        let step = Step::Stroke;
+        assert!(set.attack(step, Contact::First).is_none());
+        assert!(set.same_hit(&set.clone(), step));
+        assert!(!set.same_hit(&varied(), step));
+        assert!(!set.is_same(&SoundSet::from(tail.clone())));
     }
 
     #[test]
