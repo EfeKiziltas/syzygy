@@ -137,8 +137,7 @@ impl SoundChoice {
         )
     }
 
-    /// Keep a loaded file when changing instruments and use the last sound
-    /// if the new instrument has fewer choices.
+    /// Keep a loaded file and use the last sound if a choice has gone away.
     pub(super) fn within(mut self, instrument: &TrackInstrument) -> Self {
         self.variant = self.variant.min(instrument.sounds().last());
         self
@@ -238,9 +237,18 @@ impl TrackRow {
         }
     }
 
-    /// Changes the instrument and keeps the choice of sound as far as the new
-    /// one has it (see [`SoundChoice`]).
+    /// A different instrument starts on its first sound. Sound positions
+    /// mean nothing across instruments. A track's own WAV stays on the track.
     pub fn set_instrument(&mut self, instrument: impl Into<TrackInstrument>) {
+        let instrument = instrument.into();
+        if self.instrument != instrument {
+            self.sound.variant = 0;
+        }
+        self.revise_instrument(instrument);
+    }
+
+    /// Rebind an edited instrument to the same track and its chosen sound.
+    pub(super) fn revise_instrument(&mut self, instrument: impl Into<TrackInstrument>) {
         self.instrument = instrument.into();
         let sound = std::mem::take(&mut self.sound);
         self.set_sound(sound);

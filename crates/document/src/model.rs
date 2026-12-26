@@ -271,7 +271,7 @@ impl Model {
         };
         let made = MadeInstrument::newcomer(&current.instrument, sounds, &in_use, taken);
         current.sound = chosen;
-        current.set_instrument(Arc::new(made));
+        current.revise_instrument(Arc::new(made));
     }
 
     /// Changes the instrument that somebody made and that a track plays, on every
@@ -365,7 +365,7 @@ impl Model {
                 .is_some_and(|made| Arc::ptr_eq(made, before))
             {
                 row.sound.variant = moved(row.sound.variant);
-                row.set_instrument(Arc::clone(&edited));
+                row.revise_instrument(Arc::clone(&edited));
             }
         }
     }

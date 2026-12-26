@@ -301,6 +301,41 @@ fn the_step_drop_down_offers_presets_and_tuplets() -> TestResult {
 }
 
 #[test]
+fn choosing_another_instrument_cannot_turn_a_chick_into_a_ride_crash() -> TestResult {
+    let mut harness = tall(quiet_for(syzygy_document::model::Model::default()));
+    assert_eq!(row(&harness, 1)?.selected_sound().key.number(), 44);
+    for (instrument, label) in [
+        ("Hi-hat", "Pedal · Chick"),
+        ("Ride", "Bow · Bright"),
+        ("Hi-hat", "Bow · Closed"),
+    ] {
+        harness.get_by_label("Track 2 instrument").click();
+        harness.run();
+        harness.get_by_label(instrument).click();
+        harness.run();
+        assert_eq!(row(&harness, 1)?.sound_label(), label);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_track_wav_shows_which_stroke_and_midi_note_it_plays() -> TestResult {
+    let mut app = quiet_for(syzygy_document::model::Model::default());
+    let mut choice = app.model.rows.get(1).ok_or("no hat")?.sound.clone();
+    choice.file = Some("/music/foot.wav".into());
+    app.model.set_sound(1, choice);
+    let mut harness = tall(app);
+    harness.get_by_label("Track 2 sound").click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_label("Replaces Pedal · Chick (MIDI 44)")
+            .is_some()
+    );
+    Ok(())
+}
+
+#[test]
 fn a_single_ride_offers_bow_bell_and_edge_without_changing_the_other_ride() -> TestResult {
     let mut harness = tall(quiet_for(sixteenths(&[
         (Instrument::Ride, "X."),

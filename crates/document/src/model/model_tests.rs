@@ -186,7 +186,8 @@ fn choosing_a_pedal_releases_a_pinned_hand_and_the_reverse() -> Result<(), Box<d
 }
 
 #[test]
-fn changing_the_instrument_keeps_the_sound() -> Result<(), Box<dyn Error>> {
+fn a_new_instrument_starts_on_its_first_sound_and_keeps_a_track_wav() -> Result<(), Box<dyn Error>>
+{
     let mut model = sixteenths(&[(Instrument::Kick, "X"), (Instrument::Snare, "x")]);
     model.set_sound(0, SoundChoice::builtin(1));
     model.set_sound(1, SoundChoice::file(PathBuf::from("/a/snare.wav")));
@@ -194,22 +195,19 @@ fn changing_the_instrument_keeps_the_sound() -> Result<(), Box<dyn Error>> {
     for row in &mut model.rows {
         row.set_instrument(Instrument::Ride);
     }
-    assert_eq!(row(&model, 0)?.sound, SoundChoice::builtin(1));
-    assert_eq!(row(&model, 0)?.sound_label(), "Bow · Dark");
+    assert_eq!(row(&model, 0)?.sound, SoundChoice::builtin(0));
+    assert_eq!(row(&model, 0)?.sound_label(), "Bow · Bright");
     assert_eq!(row(&model, 1)?.instrument, Instrument::Ride);
     assert_eq!(row(&model, 1)?.sound_label(), "snare.wav");
     Ok(())
 }
 
 #[test]
-fn an_instrument_with_fewer_sounds_gets_its_last_one() -> Result<(), Box<dyn Error>> {
-    let mut model = sixteenths(&[(Instrument::Kick, "X")]);
-    let row = model.rows.first_mut().ok_or("no row")?;
-    // As if the kick had a hundred sounds.
-    row.sound = SoundChoice::builtin(99);
-    row.set_instrument(Instrument::Cowbell);
+fn a_choice_past_the_end_gets_the_last_sound() -> Result<(), Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Cowbell, "X")]);
+    model.set_sound(0, SoundChoice::builtin(99));
     let last = Kit::shipped().sounds(Instrument::Cowbell).last();
-    assert_eq!(row.sound, SoundChoice::builtin(last));
+    assert_eq!(row(&model, 0)?.sound, SoundChoice::builtin(last));
     Ok(())
 }
 

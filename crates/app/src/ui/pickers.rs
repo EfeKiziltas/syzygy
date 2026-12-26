@@ -151,6 +151,7 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
     let list = ComboBox::from_id_salt(("sound", row.id))
         .selected_text(row.sound_label())
         .width(154.0)
+        .height(MENU_HEIGHT)
         .truncate();
     let picked = drop_down(ui, list, &control_name(index, "sound"), |ui| {
         let current = row.sound.file.is_none().then_some(row.sound.variant);
@@ -173,10 +174,19 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
         };
         let mut picked = variant.map(|i| SoundPick::Choose(SoundChoice::builtin(i)));
         // The current file, shown as chosen; clicking it changes nothing.
-        if row.sound.file.is_some() && ui.selectable_label(true, row.sound_label()).clicked() {
-            picked = Some(SoundPick::Choose(row.sound.clone()));
+        if row.sound.file.is_some() {
+            ui.separator();
+            if ui.selectable_label(true, row.sound_label()).clicked() {
+                picked = Some(SoundPick::Choose(row.sound.clone()));
+            }
+            let stroke = row.instrument.sound_label(row.sound.variant);
+            let note = row.selected_sound().key.number();
+            ui.small(format!("Replaces {stroke} (MIDI {note})"));
         }
-        if ui.selectable_label(false, "Load WAV…").clicked() {
+        let load = ui.selectable_label(false, "Load WAV…").on_hover_text(
+            "Choose a sound first. The WAV keeps its playing technique and MIDI note.",
+        );
+        if load.clicked() {
             picked = Some(SoundPick::LoadFile);
         }
         picked
