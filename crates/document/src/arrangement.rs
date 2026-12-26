@@ -100,19 +100,20 @@ impl Snapshot {
     /// What `model` asks for now.
     #[must_use]
     pub fn of(model: &Model) -> Self {
-        let rows = &model.rows;
+        let (heard, strips) = model.mix().unzip();
         Self {
             tracks: Tracks {
                 layout: Layout::of(model),
-                voices: rows
+                voices: model
+                    .rows
                     .iter()
                     .map(|row| (row.voice(), row.stand_in()))
                     .collect(),
             },
-            heard: (0..rows.len()).map(|row| model.is_audible(row)).collect(),
+            heard,
             bpm: model.bpm,
             master: model.master,
-            strips: model.strips(),
+            strips,
         }
     }
 }
@@ -360,6 +361,38 @@ mod tests {
             assert_ne!(before, after, "{from} to {to}");
             assert!(!after.shifts_alignment(&before), "{to} to {from}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_mix_keeps_solo_and_mute_distinct_from_zero_volume() -> TestResult {
+        let mut model = four_tracks();
+        let zero = crate::fixtures::row_mut(&mut model, 0)?;
+        zero.solo = true;
+        zero.strip.volume = crate::volume::Volume::clamped(0);
+        let muted = crate::fixtures::row_mut(&mut model, 1)?;
+        muted.solo = true;
+        muted.muted = true;
+        muted.strip.set_eq(3, -2, 1);
+        let expected_eq = muted.strip.to_settings().eq();
+        let snapshot = Snapshot::of(&model);
+        assert_eq!(snapshot.heard, [true, false, false, false]);
+        assert_eq!(snapshot.strips, model.strips());
+        assert!(
+            snapshot
+                .strips
+                .iter()
+                .all(|strip| strip.gain() < f32::EPSILON)
+        );
+        assert_eq!(
+            snapshot
+                .strips
+                .get(1)
+                .copied()
+                .ok_or("no second strip")?
+                .eq(),
+            expected_eq
+        );
         Ok(())
     }
 }

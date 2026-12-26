@@ -46,10 +46,9 @@ pub enum Refusal {
 
 /// Refuses a pattern of which nothing is heard.
 fn needs_a_heard_track(model: &Model) -> Result<(), Refusal> {
-    let tracks = model.rows.len();
-    if tracks == 0 {
+    if model.rows.is_empty() {
         Err(Refusal::NoTracks)
-    } else if (0..tracks).any(|track| model.is_audible(track)) {
+    } else if model.audibility().any(|heard| heard) {
         Ok(())
     } else {
         Err(Refusal::NothingHeard)
@@ -210,7 +209,7 @@ impl OverviewFile {
             background: Colour::rgb(255, 255, 255),
             text: TEXT.light,
             highlight: MEETING.light,
-            audible: (0..rows.len()).map(|lane| model.is_audible(lane)).collect(),
+            audible: model.audibility().collect(),
             title,
             subtitle,
         };

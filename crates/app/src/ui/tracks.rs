@@ -139,9 +139,7 @@ fn rows_ui(
     shelf: &Shelf,
     position: Option<Position>,
 ) -> Rows {
-    let audible: Vec<bool> = (0..model.rows.len())
-        .map(|index| model.is_audible(index))
-        .collect();
+    let audible: Vec<bool> = model.audibility().collect();
     let choices = Choices {
         pattern: model.made_instruments(),
         shelf,
