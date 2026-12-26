@@ -659,6 +659,11 @@ fn write_pattern(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
 /// `MAX_PATTERN_BYTES`, [`StorageError::NotText`] if it is not UTF-8, or any
 /// error that says what in the text is not a pattern.
 pub fn load(path: &Path) -> Result<Model, StorageError> {
+    load_with_folder(path).map(|(model, _)| model)
+}
+
+/// Keep the folder used to resolve sound names for any subsequent comparison.
+fn load_with_folder(path: &Path) -> Result<(Model, PathBuf), StorageError> {
     // Not `read_to_string`: a pattern is a few kilobytes, so anything bigger,
     // endless (`/dev/zero`) or blocking (a pipe) is refused before it is read.
     let bytes = read_limited(path, MAX_PATTERN_BYTES).map_err(|error| match error {
@@ -668,8 +673,8 @@ pub fn load(path: &Path) -> Result<Model, StorageError> {
     let text = String::from_utf8(bytes).map_err(|_| StorageError::NotText)?;
     // Some editors put a byte order mark before the text.
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
-    let real = real_path(path)?;
-    from_json(text, &sound_folder(&real)?)
+    let dir = sound_folder(&real_path(path)?)?;
+    Ok((from_json(text, &dir)?, dir))
 }
 
 /// Whether the file at `path`, which had the pattern `expected`, has something
@@ -680,9 +685,8 @@ pub fn load(path: &Path) -> Result<Model, StorageError> {
 /// The error of the system if it is there but cannot be looked at.
 pub fn holds_something_else(path: &Path, expected: &Model) -> std::io::Result<bool> {
     // As they are written: the same sound file can have more than one path.
-    match load(path) {
-        Ok(found) => {
-            let dir = sound_folder(path)?;
+    match load_with_folder(path) {
+        Ok((found, dir)) => {
             // When either comparison fails, ask before overwriting.
             Ok(!matches!((to_json(&found, &dir), to_json(expected, &dir)),
                 (Ok(a), Ok(b)) if a == b))
@@ -1722,6 +1726,21 @@ mod tests {
             first_sound_file(&load(&link)?)?,
             std::fs::canonicalize(hit)?
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn comparing_through_a_link_uses_the_target_folder() -> Result<(), Box<dyn Error>> {
+        let (_directory, real, link) = linked_pattern()?;
+        let expected = model_with_sound("kick.wav".into());
+        save(&link, &expected)?;
+        assert!(!holds_something_else(&link, &expected)?);
+
+        // A different file with the same name beside the shortcut.
+        let changed = model_with_sound(link.with_file_name("kick.wav"));
+        save(&real, &changed)?;
+        assert!(holds_something_else(&link, &expected)?);
         Ok(())
     }
 
