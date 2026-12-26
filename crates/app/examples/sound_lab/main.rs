@@ -10,22 +10,27 @@
 //! cargo run -p syzygy --example sound_lab
 //! ```
 
+mod audition;
+
+use audition::Audition;
+
 use std::error::Error;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, ComboBox, Id};
-use syzygy::maker::{Parts, instrument_maker, new_instrument_list, pass_to_chosen_sound};
+use syzygy::maker::{
+    Parts, instrument_maker, kit_sound_list, new_instrument_list, pass_to_chosen_sound,
+};
 use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::theme;
 use syzygy::widgets::{drop_down, space_was_pressed};
-use syzygy_audio::{Arrangement, Design, Transport};
+use syzygy_audio::{Design, Transport};
 use syzygy_document::instrument::kit::{KIT_FILE, Kit, Preset};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
-use syzygy_document::instrument::{MadeInstrument, Name, Tint, TrackInstrument};
-use syzygy_document::model::{Model, StepChoice, TrackRow};
-use syzygy_engine::{Instrument, Step, Tempo};
+use syzygy_document::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint};
+use syzygy_engine::{Articulation, Instrument, PercussionKey, Step};
 use syzygy_player::Player;
 
 /// What the instrument plays when it is alone: every strength is in it.
@@ -80,19 +85,30 @@ struct Work {
     of_kit: Option<Instrument>,
 }
 
+fn kit_instrument(instrument: Instrument, sounds: SoundList) -> Arc<MadeInstrument> {
+    Arc::new(MadeInstrument {
+        name: Name::free(instrument.name(), |_| false),
+        tint: Tint::Sand,
+        sounds,
+    })
+}
+
 impl Work {
-    /// The instrument of `kit`, to change its sounds.
     fn of_kit(kit: &Kit, instrument: Instrument) -> Self {
-        let made = MadeInstrument {
-            name: Name::free(instrument.name(), |_| false),
-            // The colour is not shown, as the one it has is in the code.
-            tint: Tint::Sand,
-            sounds: kit.sounds(instrument).clone(),
-        };
         Self {
-            made: Arc::new(made),
+            made: kit_instrument(instrument, kit.sounds(instrument).clone()),
             of_kit: Some(instrument),
         }
+    }
+
+    fn family(&self, chosen: usize) -> Option<Instrument> {
+        self.of_kit.or_else(|| {
+            self.made
+                .sounds
+                .get(chosen)
+                .articulation
+                .map(|s| s.info().instrument)
+        })
     }
 }
 
@@ -104,6 +120,7 @@ impl From<Arc<MadeInstrument>> for Work {
 
 struct Lab {
     player: Player,
+    audition: Audition,
     /// The sounds of the kit, as they are in the source code.
     kit: Kit,
     /// The other instruments that come with the app.
@@ -132,6 +149,11 @@ struct Lab {
     said: Option<Result<String, String>>,
 }
 
+/// Renaming or recolouring an instrument leaves the player alone.
+fn tone(sound: &MadeSound) -> (Design, Option<Articulation>, PercussionKey) {
+    (sound.design, sound.articulation, sound.key)
+}
+
 impl Lab {
     fn new() -> Result<Self, Box<dyn Error + Send + Sync>> {
         let rival = Instrument::Ride;
@@ -142,8 +164,10 @@ impl Lab {
             Kit::shipped().clone()
         });
         let made = fresh(&kit, Preset::first(rival), &shelf);
+        let audition = Audition::new()?;
         let mut lab = Self {
-            player: Player::new(Tempo::new(100)?)?,
+            player: Player::new(audition.bpm())?,
+            audition,
             kit,
             shelf,
             unreadable,
@@ -163,13 +187,11 @@ impl Lab {
         Ok(lab)
     }
 
-    /// The synthesised sound that is heard in the place of the instrument.
-    fn heard(&self) -> Design {
-        let sound = match self.instead {
+    fn heard(&self) -> &MadeSound {
+        match self.instead {
             Some(place) => self.kit.sounds(self.rival).get(place),
             None => self.work.made.sounds.get(self.chosen),
-        };
-        sound.design
+        }
     }
 
     /// Has the instrument heard once.
@@ -178,51 +200,22 @@ impl Lab {
         self.problem = done.err().map(|error| error.to_string());
     }
 
-    /// Makes the sound again and hands it to the player.
     fn refresh(&mut self) {
         self.problem = self.arrange().err().map(|error| error.to_string());
     }
 
     fn arrange(&mut self) -> Result<(), Box<dyn Error>> {
-        let rate = self.player.sample_rate();
-        let sound = self.heard().sounds(rate);
-        // Alone, or in the place of its rival in the groove that the app starts with.
-        let groove = Model::default();
-        let mut rows = if self.in_groove {
-            groove.rows
-        } else {
-            Vec::new()
-        };
-        if rows.iter().all(|row| row.instrument != self.rival) {
-            rows.extend(TrackRow::from_notation(
-                self.rival,
-                ALONE,
-                StepChoice::Sixteenth,
-            ));
-        }
-        let mut tracks = Vec::new();
-        let mut strips = Vec::new();
-        for mut row in rows {
-            let sounds = if row.instrument == self.rival {
-                self.place = tracks.len();
-                row.set_instrument(Arc::clone(&self.work.made));
-                sound.clone()
-            } else if let TrackInstrument::Kit(other) = &row.instrument {
-                // As it is in the file, and not as this program was built with it.
-                self.kit
-                    .sounds(*other)
-                    .get(row.sound.variant)
-                    .design
-                    .sounds(rate)
-            } else {
-                // The starter groove has none but those of the kit.
-                continue;
-            };
-            strips.push(row.strip.to_settings());
-            tracks.push((row.to_track(groove.bpm), sounds));
-        }
-        let arrangement = Arrangement::from_tracks(tracks)?.with_strips(strips);
-        Ok(self.player.set_arrangement(arrangement)?)
+        let selected = self.heard().clone();
+        let (mix, place) = self.audition.prepare(
+            &self.kit,
+            self.rival,
+            &selected,
+            self.in_groove,
+            self.player.sample_rate(),
+        )?;
+        self.player.set_arrangement(mix)?;
+        self.place = place;
+        Ok(())
     }
 
     fn toggle(&mut self) {
@@ -245,7 +238,7 @@ impl Lab {
     /// opened again, as there is no Undo here.
     fn change_to(&mut self, work: Work) {
         // One of the kit plays its own part of the groove.
-        self.rival = work.of_kit.unwrap_or(self.rival);
+        self.rival = work.family(0).unwrap_or(self.rival);
         let before = std::mem::replace(&mut self.work, work);
         if self.touched && !self.is_saved(&before) {
             self.left = Some(before);
@@ -306,15 +299,58 @@ impl Lab {
                 })
                 .response
                 .accessible_name("Compare with");
-            for (place, name) in self.kit.sounds(self.rival).names().into_iter().enumerate() {
-                ui.selectable_value(&mut self.instead, Some(place), name);
+            if self.rival != before.1 {
+                self.instead = None;
+            }
+            let name = self.instead.map_or_else(
+                || "Kit sound…".into(),
+                |i| self.kit.sounds(self.rival).get(i).kit_label(),
+            );
+            let list = ComboBox::from_id_salt("comparison sound")
+                .selected_text(name.as_ref())
+                .width(168.0)
+                .height(340.0)
+                .truncate();
+            let preset = drop_down(ui, list, "Comparison sound", |ui| {
+                kit_sound_list(ui, &self.kit, self.rival, self.instead)
+            });
+            if let Some(preset) = preset.inner {
+                self.instead = Some(preset.variant());
             }
         });
-        if self.rival != before.1 {
-            self.instead = None;
-        }
         let changed = (self.in_groove, self.rival, self.instead) != before;
         (changed, picked)
+    }
+
+    /// Edit the selected instrument, leaving the comparison on screen until
+    /// the sound itself changes. Return whether the backing band changed.
+    fn editor(&mut self, ui: &mut egui::Ui) -> bool {
+        let id = Id::NULL.with("sound lab");
+        let parts = match self.work.of_kit {
+            Some(instrument) => Parts::Kit(instrument),
+            None => Parts::All(&|_| false),
+        };
+        let made = &self.work.made;
+        let panel = instrument_maker(ui, id, "Lab", made, parts, Some(self.chosen), &self.kit);
+        let original = self.work.family(self.chosen);
+        let before = tone(made.sounds.get(self.chosen));
+        self.touched |= panel.made.is_some() || panel.sound.is_some();
+        if let Some(made) = panel.made {
+            self.work.made = Arc::new(made);
+        }
+        if let Some(edit) = panel.sound {
+            let sounds = &mut Arc::make_mut(&mut self.work.made).sounds;
+            self.chosen = edit.apply(sounds, self.chosen, &self.kit);
+        }
+        if panel.sound.is_some() || tone(self.work.made.sounds.get(self.chosen)) != before {
+            self.instead = None;
+        }
+        let family = self.work.family(self.chosen);
+        if family != original {
+            self.rival = family.unwrap_or(self.rival);
+        }
+        ui.separator();
+        self.finished(ui, id) || family != original
     }
 
     /// Where an instrument stands with the list, and what came of the button that was
@@ -351,7 +387,8 @@ impl Lab {
     }
 
     /// Draws what can be done with the instrument when it is good.
-    fn finished(&mut self, ui: &mut egui::Ui, panel: Id) {
+    fn finished(&mut self, ui: &mut egui::Ui, panel: Id) -> bool {
+        let mut reread_kit = false;
         ui.horizontal_wrapped(|ui| {
             if listen_button(ui, "Lab", true) {
                 self.hear_next = true;
@@ -361,6 +398,8 @@ impl Lab {
                 None => self.list_footer(ui),
             };
             if let Some(done) = done {
+                // Even a refused write can have read a newer kit from disk.
+                reread_kit = self.work.of_kit.is_some();
                 self.said =
                     Some(done.map(|said| format!("{said}. Start Syzygy again to hear it.")));
                 // The button that was pressed is another one now.
@@ -387,6 +426,7 @@ impl Lab {
         for problem in self.unreadable.iter().chain(&self.problem) {
             ui.colored_label(ui.visuals().error_fg_color, problem);
         }
+        reread_kit
     }
 }
 
@@ -398,46 +438,30 @@ impl eframe::App for Lab {
         }
         let mut changed = false;
         let mut picked = None;
-        let before = self.heard();
+        let before = tone(self.heard());
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill()))
             .show(ui, |ui| {
                 (changed, picked) = self.listening(ui);
                 ui.separator();
-                let id = Id::NULL.with("sound lab");
-                let (made, chosen) = (&self.work.made, Some(self.chosen));
-                let parts = match self.work.of_kit {
-                    Some(instrument) => Parts::Kit(instrument),
-                    None => Parts::All(&|_| false),
-                };
-                let panel = instrument_maker(ui, id, "Lab", made, parts, chosen, &self.kit);
-                if panel.made.is_some() || panel.sound.is_some() {
-                    self.instead = None;
-                    self.touched = true;
-                    changed = true;
+                let edit = egui::ScrollArea::vertical().show(ui, |ui| self.editor(ui));
+                if picked.is_some() {
+                    egui::scroll_area::State::default().store(ui.ctx(), edit.id);
                 }
-                if let Some(made) = panel.made {
-                    self.work.made = Arc::new(made);
-                }
-                if let Some(edit) = panel.sound {
-                    let sounds = &mut Arc::make_mut(&mut self.work.made).sounds;
-                    self.chosen = edit.apply(sounds, self.chosen, &self.kit);
-                }
-                ui.separator();
-                self.finished(ui, id);
+                changed |= edit.inner;
             });
         let is_other = picked.is_some();
         if let Some(work) = picked {
             self.change_to(work);
             ui.ctx().request_repaint();
         }
-        if changed || is_other {
+        let new = is_other || tone(self.heard()) != before;
+        if changed || new {
             self.refresh();
             // As in the app: another instrument, or a change of how it sounds, is
             // heard once while stopped.
-            let new = is_other || self.heard() != before;
             let stopped = self.player.transport() == Transport::Stopped;
-            self.hear_next |= new && self.problem.is_none() && stopped;
+            self.hear_next = (self.hear_next || (new && stopped)) && self.problem.is_none();
         }
         // The press that ends the typing of a number may be on Listen: one stroke.
         if self.hear_next && !ui.input(|input| input.pointer.any_down()) {
@@ -452,6 +476,28 @@ impl eframe::App for Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_tom_plays_its_own_part_even_after_a_ride() -> Result<(), Box<dyn Error>> {
+        let kit = Kit::shipped();
+        let tom = kit.preset(Articulation::TomHighEdge).ok_or("no high tom")?;
+        let work = Work::from(fresh(kit, tom, &Shelf::open(None).0));
+        assert_eq!(work.family(0), Some(Instrument::Tom));
+        let mut stage = Audition::new()?;
+        let source = work.made.sounds.get(0);
+        let (mix, place) = stage.prepare(kit, Instrument::Tom, source, true, 8_000)?;
+        assert_eq!(mix.pattern().tracks.len(), 5);
+        let track = mix.pattern().tracks.get(place).ok_or("no tom")?;
+        assert_eq!(track.part.key().number(), 50);
+        let backing = mix
+            .pattern()
+            .tracks
+            .iter()
+            .filter_map(|t| t.part.articulation());
+        assert!(backing.clone().any(|a| a == Articulation::RideBow));
+        assert!(backing.into_iter().any(|a| a == Articulation::HatPedal));
+        Ok(())
+    }
 
     #[test]
     fn a_new_instrument_uses_the_kit_just_saved_in_the_lab() -> Result<(), Box<dyn Error>> {
