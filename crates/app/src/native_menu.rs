@@ -101,7 +101,7 @@ fn app_menu(actions: &mut Actions) -> Result<Submenu> {
 
 /// Opening, saving and exporting.
 fn file_menu(actions: &mut Actions) -> Result<Submenu> {
-    submenu(
+    let menu = submenu(
         "File",
         &[
             &actions.item("Open…", MenuAction::Open, Some((COMMAND, Code::KeyO))),
@@ -112,23 +112,17 @@ fn file_menu(actions: &mut Actions) -> Result<Submenu> {
                 Some((COMMAND_SHIFT, Code::KeyS)),
             ),
             &PredefinedMenuItem::separator(),
-            &actions.item(
-                "Export MIDI…",
-                MenuAction::Export(Export::Midi),
-                Some((COMMAND, Code::KeyE)),
-            ),
-            &actions.item(
-                "Export WAV…",
-                MenuAction::Export(Export::Wav),
-                Some((COMMAND_SHIFT, Code::KeyE)),
-            ),
-            &actions.item(
-                "Export Overview…",
-                MenuAction::Export(Export::Overview),
-                None,
-            ),
         ],
-    )
+    )?;
+    for format in Export::ALL {
+        let (label, shortcut) = match format {
+            Export::Midi => (format.label(), Some((COMMAND, Code::KeyE))),
+            Export::Wav => (format.label(), Some((COMMAND_SHIFT, Code::KeyE))),
+            Export::Overview => ("Export Overview…", None),
+        };
+        menu.append(&actions.item(label, MenuAction::Export(format), shortcut))?;
+    }
+    Ok(menu)
 }
 
 /// Undo, Redo and the new instruments.

@@ -20,6 +20,20 @@ pub enum Export {
     Overview,
 }
 
+impl Export {
+    /// File menu and top bar, in the same order.
+    pub const ALL: [Self; 3] = [Self::Midi, Self::Wav, Self::Overview];
+
+    /// The button in the window.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Midi => "Export MIDI…",
+            Self::Wav => "Export WAV…",
+            Self::Overview => "Export overview…",
+        }
+    }
+}
+
 /// Something the user can ask for from a menu, a button or the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
