@@ -79,13 +79,13 @@ impl Rect {
         self.y + self.height
     }
 
-    /// One conflict mark per affected stroke, even when two constraints
-    /// apply. Keep it inside the ring's width on the fastest subdivisions.
+    /// Simultaneous strokes can have different lengths. Line the diamonds
+    /// up at the start of the rings, inside even the shortest piece.
     #[must_use]
     pub fn diamond(self) -> Self {
         let side = self.width.min(8.0);
         Self {
-            x: self.x + (self.width - side) / 2.0,
+            x: self.x,
             y: self.y - 1.0,
             width: side,
             height: side,

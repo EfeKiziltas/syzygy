@@ -290,6 +290,40 @@ fn the_boxes_of_a_meeting_are_at_exactly_the_same_x() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn simultaneous_conflict_marks_line_up_even_when_the_notes_end_apart() -> TestResult {
+    let mut hands = pattern(&[
+        ("XX", StepDuration::QUARTER),
+        ("X.", StepDuration::EIGHTH),
+        ("X...", StepDuration::SIXTEENTH),
+    ])?;
+    for (track, drum) in
+        hands
+            .tracks
+            .iter_mut()
+            .zip([Instrument::Ride, Instrument::Snare, Instrument::Tom])
+    {
+        track.part = drum.into();
+    }
+    let overview = Overview::new(&hands)?;
+    assert_eq!(overview.conflicts().len(), 2);
+    for (width, lines) in [(1_000.0, 1), (132.0, 2)] {
+        let sheet = layout(&overview, &options(width, 3));
+        assert_eq!(sheet.lines().len(), lines);
+        let mut count = 0;
+        for shape in sheet.shapes() {
+            if let Role::MeetingRing { conflict: true, .. } = shape.role {
+                let mark = shape.rect.diamond();
+                assert_eq!(mark.x.to_bits(), shape.rect.x.to_bits());
+                assert!(mark.right() <= shape.rect.right());
+                count += 1;
+            }
+        }
+        assert_eq!(count, 6);
+    }
+    Ok(())
+}
+
 /// The step boxes of `lane` in the sheet, in the order of the shapes.
 fn boxes_of(sheet: &Sheet, lane: usize) -> Vec<Rect> {
     sheet
