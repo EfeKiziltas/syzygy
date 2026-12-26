@@ -814,6 +814,23 @@ fn the_overview_says_in_words_what_it_shows() {
 }
 
 #[test]
+fn limb_conflicts_can_be_read_one_by_one_without_seeing_the_chart() {
+    let mut model = syzygy_document::model::Model::default();
+    model.set_sound(1, syzygy_document::model::SoundChoice::builtin(2));
+    let mut harness = tall(quiet_for(model));
+    harness.get_by_label("Beat 2 · Tracks 1, 2, 3 need more than two hands");
+    harness.get_by_label("Next conflict").click();
+    harness.run();
+    harness.get_by_label("Beat 8 · Tracks 1, 2, 3 need more than two hands");
+    harness.get_by_label("Previous conflict").click();
+    harness.run();
+    harness.get_by_label("Beat 2 · Tracks 1, 2, 3 need more than two hands");
+    harness.get_by_label("Previous conflict").click();
+    harness.run();
+    harness.get_by_label("Beat 40 · Tracks 1, 2, 3 need more than two hands");
+}
+
+#[test]
 fn the_overview_draws_every_meeting_once_and_follows_the_pattern() -> TestResult {
     let mut harness = tall(quiet());
     assert_eq!(meeting_marks(&harness).len(), 22);

@@ -268,7 +268,7 @@ fn the_boxes_of_a_meeting_are_at_exactly_the_same_x() -> TestResult {
             let rings: Vec<&Shape> = shapes
                 .iter()
                 .filter(|other| {
-                    matches!(other.role, Role::MeetingRing { lane } if lanes.contains(&lane))
+                    matches!(other.role, Role::MeetingRing { lane, .. } if lanes.contains(&lane))
                         && (other.rect.x + RING_PAD - (shape.rect.x + BAND_PAD)).abs() < EPSILON
                 })
                 .collect();
@@ -323,7 +323,7 @@ fn a_meeting_rings_exactly_the_boxes_that_take_part() -> TestResult {
         .shapes
         .iter()
         .filter_map(|shape| match shape.role {
-            Role::MeetingRing { lane } => Some((lane, shape.rect)),
+            Role::MeetingRing { lane, .. } => Some((lane, shape.rect)),
             _ => None,
         })
         .collect();
@@ -863,7 +863,7 @@ fn check_sheet(overview: &Overview, sheet: &Sheet) -> Result<(), TestCaseError> 
         prop_assert!((band.rect.x + BAND_PAD - x).abs() < EPSILON);
         for &lane in &meeting.lanes {
             let ring = sheet.line_shapes(*line).iter().find(|shape| {
-                shape.role == Role::MeetingRing { lane }
+                matches!(shape.role, Role::MeetingRing {lane:of, ..} if of == lane)
                     && (shape.rect.x + RING_PAD - x).abs() < EPSILON
             });
             prop_assert!(ring.is_some(), "no ring for lane {lane} at {x}");
@@ -871,7 +871,7 @@ fn check_sheet(overview: &Overview, sheet: &Sheet) -> Result<(), TestCaseError> 
     }
     // A ring is round a box that is an attack, never a tail.
     for shape in sheet.shapes() {
-        if let Role::MeetingRing { lane } = shape.role {
+        if let Role::MeetingRing { lane, .. } = shape.role {
             let own = pieces.get(lane).ok_or(TestCaseError::fail("lane"))?;
             let round = own.iter().find(|part| {
                 (part.rect.x - RING_PAD - shape.rect.x).abs() < EPSILON
@@ -1082,7 +1082,12 @@ fn a_lane_that_is_not_heard_is_drawn_fainter_in_the_same_places() -> TestResult 
             .map(|node| {
                 let attributes: Vec<String> = node
                     .attributes()
-                    .filter(|attribute| !attribute.name().ends_with("-opacity"))
+                    .filter(|attribute| {
+                        !matches!(
+                            attribute.name(),
+                            "opacity" | "stroke-opacity" | "fill-opacity"
+                        )
+                    })
                     .map(|attribute| format!("{}={}", attribute.name(), attribute.value()))
                     .collect();
                 format!(

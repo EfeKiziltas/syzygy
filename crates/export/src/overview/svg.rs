@@ -134,7 +134,7 @@ fn write_shape<W: Write>(
             );
             write_rect(w, rect, look::BAND_RADIUS, &paint)
         }
-        Role::MeetingRing { lane } => {
+        Role::MeetingRing { lane, conflict } => {
             // The ring is inside of its rectangle, and SVG draws half of a stroke
             // on either side of an edge.
             let half = look::RING_WIDTH / 2.0;
@@ -144,7 +144,21 @@ fn write_shape<W: Write>(
                 number(look::RING_WIDTH),
                 dimmed_attribute(style, *lane, "stroke-opacity"),
             );
-            write_rect(w, rect.grown(-half), look::RING_RADIUS - half, &paint)
+            write_rect(w, rect.grown(-half), look::RING_RADIUS - half, &paint)?;
+            if !conflict {
+                return Ok(());
+            }
+            let diamond = rect.diamond();
+            let half = diamond.width / 2.0;
+            let r = number(half);
+            writeln!(
+                w,
+                r#"<path d="M{} {}l{r} -{r} {r} {r} -{r} {r}Z" fill="{text}" stroke="{}"{}/>"#,
+                number(diamond.x),
+                number(diamond.y + half),
+                style.background.hex(),
+                dimmed_attribute(style, *lane, "opacity"),
+            )
         }
         Role::LineRule => write_line(w, rect, text, look::GRID_WIDTH, 0.25),
         Role::LaneLabel { lane, text: label } => writeln!(

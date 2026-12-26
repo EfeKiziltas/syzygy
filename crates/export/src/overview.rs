@@ -79,6 +79,19 @@ impl Rect {
         self.y + self.height
     }
 
+    /// One conflict mark per affected stroke, even when two constraints
+    /// apply. Keep it inside the ring's width on the fastest subdivisions.
+    #[must_use]
+    pub fn diamond(self) -> Self {
+        let side = self.width.min(8.0);
+        Self {
+            x: self.x + (self.width - side) / 2.0,
+            y: self.y - 1.0,
+            width: side,
+            height: side,
+        }
+    }
+
     /// The rectangle made `pad` larger on every side.
     fn grown(self, pad: f32) -> Self {
         Self {
@@ -245,6 +258,9 @@ pub enum Role {
     MeetingRing {
         /// The lane, counted from 0 in track order.
         lane: usize,
+        /// One or more limb conflicts affect this stroke. Add a diamond
+        /// in [`Rect::diamond`] at the top of its ring.
+        conflict: bool,
     },
     /// Everything is back at its first step here. A line: no width.
     CycleEnd,
@@ -628,32 +644,7 @@ impl Builder<'_> {
             }
         }
         for meeting in self.overview.meetings() {
-            let line = self.line_of(meeting.time);
-            let boxes = self.boxes_meeting(meeting, line);
-            // From the leftmost and topmost box to the lowest, as wide as the narrowest.
-            let (mut left, mut top, mut bottom, mut narrow) =
-                (f32::MAX, f32::MAX, 0.0_f32, f32::MAX);
-            for (_, rect) in &boxes {
-                left = left.min(rect.x);
-                top = top.min(rect.y);
-                bottom = bottom.max(rect.bottom());
-                narrow = narrow.min(rect.width);
-            }
-            let band = Rect {
-                x: left,
-                y: top,
-                width: narrow,
-                height: bottom - top,
-            }
-            .grown(BAND_PAD);
-            let role = Role::Meeting {
-                lanes: meeting.lanes.clone(),
-            };
-            self.add(line, Layer::Band, role, band);
-            for (lane, rect) in boxes {
-                let ring = rect.grown(RING_PAD);
-                self.add(line, Layer::Marks, Role::MeetingRing { lane }, ring);
-            }
+            self.place_meeting(meeting);
         }
         // The cycle ends on the last line, where everything is at its first step again.
         let last = self.line_count.saturating_sub(1);
@@ -709,6 +700,41 @@ impl Builder<'_> {
             y: self.lane_top(number, lane),
             width: full - gap,
             height: LANE_HEIGHT,
+        }
+    }
+
+    fn place_meeting(&mut self, meeting: &Meeting) {
+        let line = self.line_of(meeting.time);
+        let boxes = self.boxes_meeting(meeting, line);
+        // From the leftmost and topmost box to the lowest, as wide as the narrowest.
+        let (mut left, mut top, mut bottom, mut narrow) = (f32::MAX, f32::MAX, 0.0_f32, f32::MAX);
+        for (_, rect) in &boxes {
+            left = left.min(rect.x);
+            top = top.min(rect.y);
+            bottom = bottom.max(rect.bottom());
+            narrow = narrow.min(rect.width);
+        }
+        let band = Rect {
+            x: left,
+            y: top,
+            width: narrow,
+            height: bottom - top,
+        }
+        .grown(BAND_PAD);
+        let role = Role::Meeting {
+            lanes: meeting.lanes.clone(),
+        };
+        self.add(line, Layer::Band, role, band);
+        let conflicts = self.overview.conflicts();
+        let first = conflicts.partition_point(|c| c.time < meeting.time);
+        let here = conflicts
+            .iter()
+            .skip(first)
+            .take_while(|c| c.time == meeting.time);
+        for (lane, rect) in boxes {
+            let conflict = here.clone().any(|c| c.lanes.contains(&lane));
+            let role = Role::MeetingRing { lane, conflict };
+            self.add(line, Layer::Marks, role, rect.grown(RING_PAD));
         }
     }
 

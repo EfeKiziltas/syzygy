@@ -156,6 +156,12 @@ fn the_file_is_a_well_formed_svg_with_a_view_box() -> TestResult {
         .filter(|shape| matches!(shape.role, Role::Meeting { .. }))
         .count();
     assert_eq!(drawn, sheet.shapes.len() + 3);
+    let diamonds = document
+        .descendants()
+        .filter(|n| n.has_tag_name("path"))
+        .count();
+    // Two kick tracks call for the same foot at steps 0, 3 and 9.
+    assert_eq!(diamonds, 6);
     assert!(meetings > 0);
     Ok(())
 }

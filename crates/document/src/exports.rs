@@ -194,12 +194,15 @@ impl OverviewFile {
         let OverviewState::Shown(overview) = state else {
             return Err(Refusal::NoOverview(state.reason().unwrap_or_default()));
         };
-        let subtitle = format!(
+        let mut subtitle = format!(
             "{} bpm, realigns every {} {}",
             model.bpm.bpm(),
             mixed_number(overview.cycle()),
             unit(overview.cycle(), "beat"),
         );
+        if !overview.conflicts().is_empty() {
+            subtitle.push_str(" · Diamonds mark limb conflicts");
+        }
         let rows = &model.rows;
         let style = SheetStyle {
             lanes: rows

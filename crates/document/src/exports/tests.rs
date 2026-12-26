@@ -152,6 +152,28 @@ fn a_sound_file_that_is_gone_stops_a_wav_file_even_if_its_sound_is_known() -> Te
 }
 
 #[test]
+fn an_svg_marks_only_the_strokes_in_a_limb_conflict() -> TestResult {
+    let mut model = sixteenths(&[
+        (Instrument::Ride, "Xx"),
+        (Instrument::Snare, "g."),
+        (Instrument::HiHat, "XX"),
+        (Instrument::Kick, "XX"),
+    ]);
+    row_mut(&mut model, 1)?.muted = true;
+    let svg = page(&OverviewFile::of(&model, "Hands".to_owned())?, 800.0)?;
+    assert!(svg.contains("Diamonds mark limb conflicts"));
+    let diamonds: Vec<_> = svg.lines().filter(|s| s.contains("<path ")).collect();
+    assert_eq!(diamonds.len(), 3);
+    assert_eq!(diamonds.iter().filter(|s| s.contains("opacity")).count(), 1);
+
+    model.set_notation(1, "..");
+    let playable = page(&OverviewFile::of(&model, "Hands".to_owned())?, 800.0)?;
+    assert!(!playable.contains("Diamonds"));
+    assert!(!playable.contains("<path "));
+    Ok(())
+}
+
+#[test]
 fn the_overview_file_is_a_light_page_with_a_title_and_the_colours_of_the_tracks() -> TestResult {
     let mut model = three_over_four()?;
     row_mut(&mut model, 1)?.muted = true;

@@ -1,14 +1,14 @@
 //! The panel with the overview of the pattern.
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind};
-use syzygy_engine::Instrument;
+use syzygy_engine::{Conflict, Instrument};
 use syzygy_export::{Piece, Role as Mark, Sheet, look};
 
 use super::glass_card;
 use syzygy::theme;
 use syzygy::widgets::paint_focus;
 use syzygy_document::colours::Paint;
-use syzygy_document::model::{Model, OverviewCache, OverviewState};
+use syzygy_document::model::{Model, OverviewCache, OverviewState, conflict_text};
 
 /// Draws the overview below the rows, or says why there is none.
 ///
@@ -32,6 +32,11 @@ pub(super) fn overview_panel(
                 .id_salt("overview")
                 .default_open(true)
                 .show(ui, |ui| {
+                    cache
+                        .state()
+                        .overview()
+                        .into_iter()
+                        .for_each(|overview| show_conflicts(ui, overview.conflicts()));
                     let width = ui.available_width();
                     // The panel only gets here when there is an overview, and so a sheet.
                     // (Not an `if let`: its else would be a line that no test can reach.)
@@ -46,6 +51,30 @@ pub(super) fn overview_panel(
             ui.label(RichText::new(summary).small().weak());
         }
     });
+}
+
+fn show_conflicts(ui: &mut egui::Ui, conflicts: &[Conflict]) {
+    let Some((first, rest)) = conflicts.split_first() else {
+        return;
+    };
+    let id = ui.scope_id().with("limb conflict");
+    let mut index = ui
+        .data(|data| data.get_temp::<usize>(id).unwrap_or_default())
+        .min(rest.len());
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Diamonds mark limb conflicts");
+        if !rest.is_empty() {
+            if ui.button("Previous conflict").clicked() {
+                index = index.checked_sub(1).unwrap_or(rest.len());
+            }
+            if ui.button("Next conflict").clicked() {
+                index = (index + 1) % conflicts.len();
+            }
+            ui.label(format!("{} of {}", index + 1, conflicts.len()));
+        }
+    });
+    ui.data_mut(|data| data.insert_temp(id, index));
+    ui.label(RichText::new(conflict_text(conflicts.get(index).unwrap_or(first))).strong());
 }
 
 /// Paints `sheet` where the next free space is. Only the lines in view are painted.
@@ -93,10 +122,26 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
                 Mark::Meeting { .. } => {
                     painter.rect_filled(rect, look::BAND_RADIUS, theme::meeting_band(theme));
                 }
-                Mark::MeetingRing { lane } => {
+                Mark::MeetingRing { lane, conflict } => {
                     let colour = theme::meeting_mark(theme).gamma_multiply(strength(*lane));
                     let stroke = Stroke::new(look::RING_WIDTH, colour);
                     painter.rect_stroke(rect, look::RING_RADIUS, stroke, StrokeKind::Inside);
+                    if *conflict {
+                        let rect = place(shape.rect.diamond());
+                        let ink = colours.warn.gamma_multiply(strength(*lane));
+                        let edge =
+                            theme::readable_ink(colours.warn).gamma_multiply(strength(*lane));
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                rect.center_top(),
+                                rect.right_center(),
+                                rect.center_bottom(),
+                                rect.left_center(),
+                            ],
+                            ink,
+                            Stroke::new(1.0, edge),
+                        ));
+                    }
                 }
                 Mark::CycleEnd => {
                     painter.vline(
