@@ -8,7 +8,7 @@ use syzygy_engine::{Cell, Step, StepDuration, Tempo, Track};
 
 use super::{StripChoice, TUPLET_RANGE};
 use crate::files::display_name;
-use crate::instrument::{TrackInstrument, Voice};
+use crate::instrument::{MadeSound, TrackInstrument, Voice};
 
 /// Names a track row for as long as the app runs.
 ///
@@ -248,10 +248,16 @@ impl TrackRow {
         )
     }
 
+    /// The sound a track has selected, even while a WAV plays in its place.
+    #[must_use]
+    pub fn selected_sound(&self) -> &MadeSound {
+        self.instrument.sounds().get(self.sound.variant)
+    }
+
     /// The chosen design plays while a file cannot be loaded.
     #[must_use]
     pub fn stand_in(&self) -> Design {
-        self.instrument.sounds().get(self.sound.variant).design
+        self.selected_sound().design
     }
 
     /// The name of this row's sound, as shown in its drop-down.
@@ -278,7 +284,7 @@ impl TrackRow {
     #[must_use]
     pub fn to_track(&self, master: Tempo) -> Track {
         Track {
-            part: (&self.instrument).into(),
+            part: self.instrument.part(self.sound.variant),
             cell: self.cell.clone(),
             step: self.effective_step(master),
         }

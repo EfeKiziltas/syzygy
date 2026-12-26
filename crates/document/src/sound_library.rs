@@ -984,7 +984,7 @@ mod tests {
         let mut made = crate::fixtures::shaker()?;
         made.sounds.add_like(0);
         made.sounds.get_mut(1).design = Kit::shipped().start(Instrument::Tom);
-        made.sounds.add_file(path);
+        made.sounds.add_file(path, 0);
         let mut row = row_with(SoundChoice::builtin(0))?;
         row.set_instrument(Arc::new(made));
         let mut library = SoundLibrary::new();

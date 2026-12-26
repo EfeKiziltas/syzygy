@@ -783,7 +783,7 @@ fn a_full_instrument_takes_no_more_files_and_says_so() -> TestResult {
 #[test]
 fn what_stands_in_for_a_file_is_sent_when_it_changes() -> TestResult {
     let mut made = shaker()?;
-    made.sounds.add_file("/nowhere/clap.wav".into());
+    made.sounds.add_file("/nowhere/clap.wav".into(), 0);
     made.sounds.add_like(1);
     let mut model = four_tracks();
     row_mut(&mut model, 0)?.set_instrument(Arc::new(made.clone()));
@@ -850,7 +850,7 @@ fn a_new_instrument_and_a_replacement_can_use_any_kit_sound() -> TestResult {
         ride.sounds.get(0).design,
         Kit::shipped().sounds(Instrument::Ride).get(1).design
     );
-    assert_eq!(ride.key.number(), 51);
+    assert_eq!(ride.sounds.get(0).key.number(), 51);
 
     click(&mut harness, "Track 5 load preset");
     click(&mut harness, "Ride bell · Ping");
@@ -862,7 +862,7 @@ fn a_new_instrument_and_a_replacement_can_use_any_kit_sound() -> TestResult {
         bell.sounds.get(0).design,
         Kit::shipped().sounds(Instrument::RideBell).get(2).design
     );
-    assert_eq!(bell.key.number(), 53);
+    assert_eq!(bell.sounds.get(0).key.number(), 53);
     click(&mut harness, "Undo");
     assert_eq!(harness.state().model, created);
     click(&mut harness, "Redo");

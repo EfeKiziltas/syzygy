@@ -5,6 +5,7 @@ use std::iter::once;
 use std::path::PathBuf;
 
 use syzygy_audio::{Design, Flaw};
+use syzygy_engine::{Articulation, PercussionKey};
 use thiserror::Error;
 
 use super::Name;
@@ -15,6 +16,10 @@ use crate::files::display_stem;
 pub struct MadeSound {
     /// What it is called.
     pub name: Name,
+    /// A known playing technique, or none for an unrelated sound.
+    pub articulation: Option<Articulation>,
+    /// The General MIDI note for this particular sound.
+    pub key: PercussionKey,
     /// Where the knobs stand. With a [`file`](Self::file) it stands in while
     /// that cannot be loaded, and is heard when the file is taken off again.
     pub design: Design,
@@ -25,11 +30,13 @@ pub struct MadeSound {
 impl MadeSound {
     /// One that plays the WAV file at `path`, named after it.
     #[must_use]
-    pub(crate) fn of_file(path: PathBuf, design: Design, taken: impl Fn(&str) -> bool) -> Self {
+    pub(crate) fn of_file(path: PathBuf, like: &Self, taken: impl Fn(&str) -> bool) -> Self {
         Self {
             name: Name::free(&display_stem(&path), taken),
-            design,
+            design: like.design,
             file: Some(path),
+            articulation: like.articulation,
+            key: like.key,
         }
     }
 }
@@ -170,17 +177,20 @@ impl SoundList {
         self.push(MadeSound { name, ..like })
     }
 
-    /// Adds a sound that plays the WAV file at `path`, named after it, with the
-    /// knobs of the first one, unless there is one that plays it. Returns where
-    /// it is, or `None` if there is no room.
-    pub fn add_file(&mut self, path: PathBuf) -> Option<usize> {
-        let known = self
-            .iter()
-            .position(|sound| sound.file.as_ref() == Some(&path));
-        known.or_else(|| {
-            let sound = MadeSound::of_file(path, self.first.design, |name| self.has(name));
-            self.push(sound)
-        })
+    /// Reuses a WAV for the same stroke and note, or adds it with the
+    /// settings of the sound at `place`. Returns its place, or `None` if full.
+    pub fn add_file(&mut self, path: PathBuf, place: usize) -> Option<usize> {
+        let like = self.get(place);
+        let known = self.iter().position(|sound| {
+            sound.file.as_ref() == Some(&path)
+                && sound.articulation == like.articulation
+                && sound.key == like.key
+        });
+        if known.is_some() {
+            return known;
+        }
+        let sound = MadeSound::of_file(path, like, |name| self.has(name));
+        self.push(sound)
     }
 
     /// Takes away the sound at `place`. Says no for a place that has none, and
@@ -228,15 +238,28 @@ mod tests {
 
     /// "Deep", then copies of it.
     fn deep(count: usize) -> SoundList {
-        let mut sounds = SoundList::from(MadeSound {
-            name: Name::free("Deep", |_| false),
-            design: Kit::shipped().start(Instrument::Kick),
-            file: None,
-        });
+        let mut sounds = SoundList::from(Kit::shipped().sounds(Instrument::Kick).get(0).clone());
         for _ in 1..count {
             sounds.add_like(0);
         }
         sounds
+    }
+
+    #[test]
+    fn the_same_wav_can_play_two_strokes_or_two_notes() -> Result<(), Box<dyn Error>> {
+        let mut sounds = deep(2);
+        let first = sounds.add_file("/same.wav".into(), 0).ok_or("no first")?;
+        assert_eq!(sounds.add_file("/same.wav".into(), 1), Some(first));
+        sounds.get_mut(1).articulation = Some(Articulation::RideBow);
+        let second = sounds.add_file("/same.wav".into(), 1).ok_or("no second")?;
+        assert_ne!(first, second);
+        assert_eq!(sounds.get(second).articulation, Some(Articulation::RideBow));
+        sounds.get_mut(1).key = Instrument::Ride.key();
+        let third = sounds.add_file("/same.wav".into(), 1).ok_or("no third")?;
+        assert_ne!(third, second);
+        assert_eq!(sounds.get(third).key.number(), 51);
+        assert_eq!(sounds.add_file("/same.wav".into(), 1), Some(third));
+        Ok(())
     }
 
     #[test]
@@ -246,12 +269,12 @@ mod tests {
         sounds.get_mut(1).design = Kit::shipped().start(Instrument::Ride);
         assert_eq!(sounds.add_like(1), Some(2));
         assert_eq!(sounds.get(2).design, sounds.get(1).design);
-        assert_eq!(sounds.add_file("/sounds/Deep.wav".into()), Some(3));
+        assert_eq!(sounds.add_file("/sounds/Deep.wav".into(), 0), Some(3));
         let file = sounds.get(3);
         assert_eq!(file.name.as_str(), "Deep 4");
         assert_eq!(file.design, sounds.get(0).design);
         // The same file is not there twice.
-        assert_eq!(sounds.add_file("/sounds/Deep.wav".into()), Some(3));
+        assert_eq!(sounds.add_file("/sounds/Deep.wav".into(), 0), Some(3));
         assert_eq!(sounds.names(), ["Deep", "Deep 2", "Deep 3", "Deep 4"]);
         // A number that is part of a name stays.
         sounds.get_mut(3).name = Name::free("Kit 808", |_| false);
@@ -273,7 +296,7 @@ mod tests {
         let mut sounds = deep(SoundList::MAX);
         assert_eq!(sounds.count(), SoundList::MAX);
         assert_eq!(sounds.add_like(0), None);
-        assert_eq!(sounds.add_file("/clap.wav".into()), None);
+        assert_eq!(sounds.add_file("/clap.wav".into(), 0), None);
         assert!(!sounds.remove(SoundList::MAX));
         let mut sounds = deep(3);
         assert!(sounds.remove(1));

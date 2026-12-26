@@ -83,8 +83,9 @@ pub fn shaker() -> Result<MadeInstrument, NameError> {
     Ok(MadeInstrument {
         name: Name::new("Shaker")?,
         tint: Tint::Sand,
-        key: PercussionKey::new(70).unwrap_or(Instrument::HiHat.key()),
         sounds: MadeSound {
+            key: PercussionKey::new(70).unwrap_or(Instrument::HiHat.key()),
+            articulation: None,
             name: Name::new("Dry")?,
             design: Design::Cymbal(Cymbal {
                 seconds: 0.12,

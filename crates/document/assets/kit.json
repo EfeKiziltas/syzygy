@@ -2,6 +2,7 @@
   "kick": [
     {
       "name": "Deep",
+      "articulation": "kick",
       "kind": "drum",
       "knobs": {
         "body": 0.69,
@@ -18,6 +19,7 @@
     },
     {
       "name": "Punchy",
+      "articulation": "kick",
       "kind": "drum",
       "knobs": {
         "body": 0.74,
@@ -34,6 +36,7 @@
     },
     {
       "name": "Tight",
+      "articulation": "kick",
       "kind": "drum",
       "knobs": {
         "body": 0.78,
@@ -52,6 +55,7 @@
   "snare": [
     {
       "name": "Crack",
+      "articulation": "snare_centre",
       "kind": "drum",
       "knobs": {
         "body": 0.73,
@@ -68,6 +72,7 @@
     },
     {
       "name": "Fat",
+      "articulation": "snare_centre",
       "kind": "drum",
       "knobs": {
         "body": 0.81,
@@ -84,6 +89,7 @@
     },
     {
       "name": "Rim",
+      "articulation": "snare_rim",
       "kind": "drum",
       "knobs": {
         "body": 0.92,
@@ -102,6 +108,7 @@
   "hi_hat": [
     {
       "name": "Closed",
+      "articulation": "hat_bow_closed",
       "kind": "cymbal",
       "knobs": {
         "body": 0.34,
@@ -116,6 +123,7 @@
     },
     {
       "name": "Half-open",
+      "articulation": "hat_bow_half_open",
       "kind": "cymbal",
       "knobs": {
         "body": 0.39,
@@ -130,6 +138,7 @@
     },
     {
       "name": "Open",
+      "articulation": "hat_bow_open",
       "kind": "cymbal",
       "knobs": {
         "body": 0.3,
@@ -146,6 +155,7 @@
   "ride": [
     {
       "name": "Bright",
+      "articulation": "ride_bow",
       "kind": "cymbal",
       "knobs": {
         "body": 0.85,
@@ -160,6 +170,7 @@
     },
     {
       "name": "Dark",
+      "articulation": "ride_bow",
       "kind": "cymbal",
       "knobs": {
         "body": 0.89,
@@ -174,6 +185,7 @@
     },
     {
       "name": "Wash",
+      "articulation": "ride_bow",
       "kind": "cymbal",
       "knobs": {
         "body": 0.79,
@@ -190,6 +202,7 @@
   "ride_bell": [
     {
       "name": "Clear",
+      "articulation": "ride_bell",
       "kind": "bell",
       "knobs": {
         "body": 0.92,
@@ -204,6 +217,7 @@
     },
     {
       "name": "Low",
+      "articulation": "ride_bell",
       "kind": "bell",
       "knobs": {
         "body": 0.9,
@@ -218,6 +232,7 @@
     },
     {
       "name": "Ping",
+      "articulation": "ride_bell",
       "kind": "bell",
       "knobs": {
         "body": 0.97,
@@ -234,6 +249,7 @@
   "cowbell": [
     {
       "name": "Medium",
+      "articulation": "cowbell",
       "kind": "bell",
       "knobs": {
         "body": 0.87,
@@ -248,6 +264,7 @@
     },
     {
       "name": "Low",
+      "articulation": "cowbell",
       "kind": "bell",
       "knobs": {
         "body": 0.91,
@@ -262,6 +279,7 @@
     },
     {
       "name": "High",
+      "articulation": "cowbell",
       "kind": "bell",
       "knobs": {
         "body": 0.94,
@@ -278,6 +296,7 @@
   "tom": [
     {
       "name": "Low",
+      "articulation": "tom_low_centre",
       "kind": "drum",
       "knobs": {
         "body": 0.83,
@@ -294,6 +313,7 @@
     },
     {
       "name": "Mid",
+      "articulation": "tom_mid_centre",
       "kind": "drum",
       "knobs": {
         "body": 0.81,
@@ -310,6 +330,7 @@
     },
     {
       "name": "High",
+      "articulation": "tom_high_centre",
       "kind": "drum",
       "knobs": {
         "body": 0.78,

@@ -90,7 +90,6 @@ impl Work {
             name: Name::free(instrument.name(), |_| false),
             // The colour is not shown, as the one it has is in the code.
             tint: Tint::Sand,
-            key: instrument.key(),
             sounds: kit.sounds(instrument).clone(),
         };
         Self {

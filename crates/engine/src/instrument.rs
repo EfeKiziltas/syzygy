@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::part::PercussionKey;
+use crate::{Articulation, PercussionKey};
 
 /// A drum or cymbal that a track plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -25,15 +25,11 @@ pub enum Instrument {
 struct Facts {
     name: &'static str,
     id: &'static str,
-    key: PercussionKey,
+    stroke: Articulation,
 }
 
-const fn facts(name: &'static str, id: &'static str, midi_key: u8) -> Facts {
-    Facts {
-        name,
-        id,
-        key: PercussionKey::of_the_kit(midi_key),
-    }
+const fn facts(name: &'static str, id: &'static str, stroke: Articulation) -> Facts {
+    Facts { name, id, stroke }
 }
 
 impl Instrument {
@@ -41,16 +37,16 @@ impl Instrument {
     pub const ALL: [Self; 7] =
         crate::all_variants!(Instrument: Kick, Snare, HiHat, Ride, RideBell, Cowbell, Tom);
 
-    /// The name, the id and the MIDI key of each instrument.
+    /// The name, id and usual stroke of each instrument.
     const fn facts(self) -> Facts {
         match self {
-            Self::Kick => facts("Kick", "kick", 36),
-            Self::Snare => facts("Snare", "snare", 38),
-            Self::HiHat => facts("Hi-hat", "hi_hat", 42),
-            Self::Ride => facts("Ride", "ride", 51),
-            Self::RideBell => facts("Ride bell", "ride_bell", 53),
-            Self::Cowbell => facts("Cowbell", "cowbell", 56),
-            Self::Tom => facts("Tom", "tom", 45),
+            Self::Kick => facts("Kick", "kick", Articulation::Kick),
+            Self::Snare => facts("Snare", "snare", Articulation::SnareCentre),
+            Self::HiHat => facts("Hi-hat", "hi_hat", Articulation::HatBowClosed),
+            Self::Ride => facts("Ride", "ride", Articulation::RideBow),
+            Self::RideBell => facts("Ride bell", "ride_bell", Articulation::RideBell),
+            Self::Cowbell => facts("Cowbell", "cowbell", Articulation::Cowbell),
+            Self::Tom => facts("Tom", "tom", Articulation::TomLowCentre),
         }
     }
 
@@ -75,11 +71,16 @@ impl Instrument {
             .find(|instrument| instrument.id() == id)
     }
 
-    /// Its key in the General MIDI percussion map, which is how other music
-    /// programs know it.
+    /// The stroke when no other one is chosen.
+    #[must_use]
+    pub const fn default_stroke(self) -> Articulation {
+        self.facts().stroke
+    }
+
+    /// The General MIDI key of its usual stroke.
     #[must_use]
     pub const fn key(self) -> PercussionKey {
-        self.facts().key
+        self.default_stroke().info().key
     }
 }
 

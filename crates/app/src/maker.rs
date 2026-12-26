@@ -238,13 +238,13 @@ pub fn instrument_maker(
             pass_to_chosen_sound(ui.ctx(), id);
         }
         sound = sound.or(remove);
+        if matches!(parts, Parts::All(_)) {
+            let sound = draft.made.sounds.get_mut(place);
+            ui.horizontal_wrapped(|ui| key_picker(ui, id, scope, &mut sound.key));
+        }
     } else {
         let note = "This track plays a WAV file of its own. Choose a sound to hear the instrument.";
         ui.label(RichText::new(note).weak());
-    }
-    // Last, as only other music programs go by it.
-    if matches!(parts, Parts::All(_)) {
-        ui.horizontal_wrapped(|ui| key_picker(ui, id, scope, &mut draft.made.key));
     }
     let busy = keys_are_busy(ui, turned, &mut draft.keyed);
     // What else was asked for does not wait for the keys to rest.
@@ -352,15 +352,16 @@ fn sound_controls(
         name_field(ui, field, &mut text, &mut name, &others);
         let only = draft.made.sounds.count() == 1;
         let sound = draft.made.sounds.get_mut(place);
-        // A file takes the place of the knobs. A note belongs to the whole
-        // instrument, so changing one of several sounds must leave it alone.
-        let set_note = only && matches!(parts, Parts::All(_));
+        // A lab edit of the shipped kit must keep each slot's playing part.
+        let set_note = matches!(parts, Parts::All(_));
         if sound.file.is_none()
             && let Some(preset) = load_preset(ui, id, scope, &sound.design, kit, set_note)
         {
-            sound.design = preset.sound(kit).design;
+            let source = preset.sound(kit);
+            sound.design = source.design;
             if set_note {
-                draft.made.key = preset.instrument.key();
+                sound.key = source.key;
+                sound.articulation = source.articulation;
             }
         }
         if !only
@@ -589,7 +590,7 @@ fn load_preset(
         .width(132.0)
         .height(PRESET_HEIGHT);
     let note = if set_note {
-        "Replace the knobs and MIDI note. Keep the name."
+        "Load the stroke, knobs and MIDI note. Keep the sound name."
     } else {
         "Replace only the knobs of this sound."
     };
@@ -961,7 +962,7 @@ mod tests {
         harness.run();
         harness.get_by_label("36 Bass Drum 1").click();
         harness.run();
-        assert_eq!(harness.state().made.key.number(), 36);
+        assert_eq!(harness.state().made.sounds.get(0).key.number(), 36);
         harness.get_by_label("Lab load preset").click();
         harness.run();
         harness.get_by_label("Tom · Low").click();
@@ -972,7 +973,10 @@ mod tests {
             Kit::shipped().start(Instrument::Tom)
         );
         // With its only sound, the note is the one of what it starts from.
-        assert_eq!((made.name.as_str(), made.key.number()), ("Shaker", 45));
+        assert_eq!(
+            (made.name.as_str(), made.sounds.get(0).key.number()),
+            ("Shaker", 45)
+        );
         // Its knobs are those of a drum now.
         assert!(harness.query_by_label("Lab snare wires").is_some());
         assert!(harness.query_by_label("Lab wash").is_none());
@@ -993,13 +997,19 @@ mod tests {
     }
 
     #[test]
-    fn with_more_sounds_the_note_stays_when_one_starts_again() -> TestResult {
+    fn loading_one_sound_changes_only_its_own_stroke_and_note() -> TestResult {
         let mut harness = bench(two_sounds()?);
-        let key = shaker()?.key;
+        let other = harness.state().made.sounds.get(1).clone();
         click(&mut harness, "Lab load preset");
         click(&mut harness, "Kick · Deep");
         assert_eq!(design(&harness), Kit::shipped().start(Instrument::Kick));
-        assert_eq!(harness.state().made.key, key);
+        let sounds = &harness.state().made.sounds;
+        assert_eq!(sounds.get(0).key.number(), 36);
+        assert_eq!(
+            sounds.get(0).articulation,
+            Some(syzygy_engine::Articulation::Kick)
+        );
+        assert_eq!(sounds.get(1), &other);
         Ok(())
     }
 
@@ -1025,7 +1035,7 @@ mod tests {
                 open(&mut harness);
                 click(&mut harness, &name);
                 assert_eq!(design(&harness), sound.design, "{name}");
-                assert_eq!(harness.state().made.key, instrument.key());
+                assert_eq!(harness.state().made.sounds.get(0).key, sound.key);
                 open(&mut harness);
                 assert!(marked(&harness, &name), "{name}");
                 click(&mut harness, "Lab load preset");

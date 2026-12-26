@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use syzygy_audio::{MAX_TRACKS, StripSettings};
-use syzygy_engine::{Cell, Instrument, Pattern, PercussionKey, Step, Tempo};
+use syzygy_engine::{Cell, Instrument, Pattern, Step, Tempo};
 
 use crate::instrument::kit::{Kit, Preset};
 use crate::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint, TrackInstrument};
@@ -211,11 +211,10 @@ impl Model {
         let place = self.add_row()?;
         let sound = MadeSound {
             name: Name::free("Main", |_| false),
-            design: start.sound(kit).design,
-            file: None,
+            ..start.sound(kit).clone()
         };
         let like = my(start.instrument.name());
-        let made = self.newcomer(&like, start.instrument.key(), SoundList::from(sound), taken);
+        let made = self.newcomer(&like, SoundList::from(sound), taken);
         // It is there: it was just added. (Not an `if let`: its else would be a
         // line that no test can reach.)
         let added = self.rows.get_mut(place).into_iter();
@@ -264,29 +263,28 @@ impl Model {
             TrackInstrument::Kit(kit) => my(kit.name()),
             TrackInstrument::Made(made) => made.name.to_string(),
         };
-        let (key, sounds, chosen) = match &current.instrument {
-            TrackInstrument::Kit(kit) => {
-                let sounds = current.instrument.sounds();
-                let selected = sounds.get(current.sound.variant);
+        let (sounds, chosen) = match &current.instrument {
+            TrackInstrument::Kit(_) => {
+                let selected = current.selected_sound();
                 let sound = match &current.sound.file {
                     None => selected.clone(),
-                    Some(path) => MadeSound::of_file(path.clone(), selected.design, |_| false),
+                    Some(path) => MadeSound::of_file(path.clone(), selected, |_| false),
                 };
-                (kit.key(), SoundList::from(sound), SoundChoice::default())
+                (SoundList::from(sound), SoundChoice::default())
             }
             TrackInstrument::Made(made) => {
                 let mut sounds = made.sounds.clone();
                 let chosen = match &current.sound.file {
                     // With no room for it, the track goes on playing the file.
                     Some(path) => sounds
-                        .add_file(path.clone())
+                        .add_file(path.clone(), current.sound.variant)
                         .map_or_else(|| current.sound.clone(), SoundChoice::builtin),
                     None => current.sound.clone(),
                 };
-                (made.key, sounds, chosen)
+                (sounds, chosen)
             }
         };
-        let made = self.newcomer(&like, key, sounds, taken);
+        let made = self.newcomer(&like, sounds, taken);
         // It is there: it was looked at above.
         let changed = self.rows.get_mut(row).into_iter();
         changed.for_each(|row| {
@@ -301,7 +299,6 @@ impl Model {
     fn newcomer(
         &self,
         like: &str,
-        key: PercussionKey,
         sounds: SoundList,
         taken: &dyn Fn(&str) -> bool,
     ) -> Arc<MadeInstrument> {
@@ -310,12 +307,7 @@ impl Model {
             taken(name) || known.iter().any(|made| made.name.as_str() == name)
         });
         let tint = Tint::free(|tint| known.iter().any(|made| made.tint == tint));
-        Arc::new(MadeInstrument {
-            name,
-            tint,
-            key,
-            sounds,
-        })
+        Arc::new(MadeInstrument { name, tint, sounds })
     }
 
     /// Changes the instrument that somebody made and that a track plays, on every
@@ -340,7 +332,8 @@ impl Model {
     /// sounds: the one that has it, or a new one. Returns `false` if there is no
     /// room for a new one, or the instrument is one of the kit.
     pub fn add_sound_file(&mut self, row: usize, path: &Path) -> bool {
-        self.grow_instrument(row, |sounds| sounds.add_file(path.to_owned()))
+        let place = self.rows.get(row).map_or(0, |row| row.sound.variant);
+        self.grow_instrument(row, |sounds| sounds.add_file(path.to_owned(), place))
     }
 
     /// Takes the sound at `place` from the made instrument that a track plays,

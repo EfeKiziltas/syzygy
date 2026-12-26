@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use crate::instrument::Instrument;
+use crate::{Articulation, Instrument};
 
 /// What a track plays, as far as the music is concerned: what it is called, and
 /// the key that other music programs know it by.
@@ -11,6 +11,7 @@ use crate::instrument::Instrument;
 pub struct Part {
     name: Cow<'static, str>,
     key: PercussionKey,
+    articulation: Option<Articulation>,
 }
 
 impl Part {
@@ -20,7 +21,21 @@ impl Part {
         Self {
             name: name.into(),
             key,
+            articulation: None,
         }
+    }
+
+    /// Describes how to play the part, keeping a possibly custom export note.
+    #[must_use]
+    pub const fn with_articulation(mut self, articulation: Option<Articulation>) -> Self {
+        self.articulation = articulation;
+        self
+    }
+
+    /// The playing technique, if specified.
+    #[must_use]
+    pub const fn articulation(&self) -> Option<Articulation> {
+        self.articulation
     }
 
     /// The human-readable name.
@@ -39,6 +54,14 @@ impl Part {
 impl From<Instrument> for Part {
     fn from(instrument: Instrument) -> Self {
         Self::new(instrument.name(), instrument.key())
+            .with_articulation(Some(instrument.default_stroke()))
+    }
+}
+
+impl From<Articulation> for Part {
+    fn from(stroke: Articulation) -> Self {
+        let info = stroke.info();
+        Self::new(info.instrument.name(), info.key).with_articulation(Some(stroke))
     }
 }
 

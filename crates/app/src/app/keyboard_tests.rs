@@ -285,7 +285,7 @@ fn the_lists_of_an_instrument_close_too() -> TestResult {
         assert_eq!(focused_name(&harness).as_deref(), Some(list));
     }
     let made = row(&harness, 0)?.instrument.made().ok_or("not made")?;
-    assert_eq!(made.key.number(), 56);
+    assert_eq!(made.sounds.get(0).key.number(), 56);
     assert_eq!(made.sounds.get(0).design.kind(), "drum");
     Ok(())
 }
@@ -404,7 +404,7 @@ fn a_button_that_goes_away_leaves_the_keyboard_near_it() -> TestResult {
     let folder = tempfile::tempdir()?;
     let mut made = shaker()?;
     made.sounds.add_like(0);
-    made.sounds.add_file("/nothing.wav".into());
+    made.sounds.add_file("/nothing.wav".into(), 0);
     let mut model = four_tracks();
     let first = model.rows.first_mut().ok_or("no track")?;
     first.set_instrument(Arc::new(made));

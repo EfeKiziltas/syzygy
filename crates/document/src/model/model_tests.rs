@@ -922,7 +922,7 @@ fn a_track_gets_an_instrument_of_its_own_that_starts_like_the_one_it_had()
     let tints: HashSet<_> = made.iter().map(|made| made.tint).collect();
     assert_eq!(tints.len(), 4);
     let kick = made.last().ok_or("no kick")?;
-    assert_eq!(kick.key, Instrument::Kick.key());
+    assert_eq!(kick.sounds.get(0).key, Instrument::Kick.key());
     // One sound, which plays the file that the track played.
     assert_eq!(kick.sounds.count(), 1);
     let sound = kick.sounds.get(0);
@@ -931,6 +931,21 @@ fn a_track_gets_an_instrument_of_its_own_that_starts_like_the_one_it_had()
     assert_eq!(sound.design, kicks.get(0).design);
     assert_eq!(row(&model, 3)?.voice(), Voice::File("/kick.wav".into()));
     assert_eq!(row(&model, 3)?.sound, SoundChoice::builtin(0));
+    Ok(())
+}
+
+#[test]
+fn each_hat_plays_its_own_note_even_when_made_or_replaced_by_a_file() -> Result<(), Box<dyn Error>>
+{
+    let mut model = four_tracks();
+    for (place, key) in [(0, 42), (1, 46), (2, 46)] {
+        row_mut(&mut model, 1)?.set_instrument(Instrument::HiHat);
+        model.set_sound(1, SoundChoice::builtin(place));
+        assert_eq!(row(&model, 1)?.to_track(model.bpm).part.key().number(), key);
+        row_mut(&mut model, 1)?.sound.file = Some("/hat.wav".into());
+        model.make_instrument(1, &|_| false);
+        assert_eq!(row(&model, 1)?.to_track(model.bpm).part.key().number(), key);
+    }
     Ok(())
 }
 
@@ -961,7 +976,7 @@ fn an_instrument_made_from_a_made_one_starts_as_its_copy() -> Result<(), Box<dyn
     let copy = row(&model, 0)?.instrument.made().ok_or("not made")?;
     assert_eq!(copy.name.as_str(), "Shaker 2");
     assert_ne!(copy.tint, shaker.tint);
-    assert_eq!((copy.key, &copy.sounds), (shaker.key, &shaker.sounds));
+    assert_eq!(copy.sounds, shaker.sounds);
     Ok(())
 }
 
@@ -1136,7 +1151,8 @@ fn a_new_instrument_is_made_from_each_start_while_there_is_room() -> Result<(), 
             assert_eq!(place, 4);
             let made = model.made_of(place).ok_or("not made")?;
             assert_eq!(made.name.as_str(), format!("My {}", instrument.name()));
-            assert_eq!(made.key, instrument.key());
+            assert_eq!(made.sounds.get(0).key, expected.key);
+            assert_eq!(made.sounds.get(0).articulation, expected.articulation);
             assert_eq!(made.tint, Tint::Sand);
             let sounds: Vec<_> = made.sounds.iter().collect();
             assert_eq!(sounds.len(), 1);

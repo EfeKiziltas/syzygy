@@ -478,7 +478,10 @@ fn version_for(model: &Model) -> u32 {
     // Built-in sounds are saved by index. Only made instruments carry knobs.
     if rows.iter().any(|row| {
         (row.sound.file.is_some() && row.sound.variant != 0)
-            || row.instrument.made().is_some_and(|made| made.uses_body())
+            || row
+                .instrument
+                .made()
+                .is_some_and(|made| made.needs_new_format())
     }) {
         FORMAT_VERSION
     } else if rows.iter().all(known) {
@@ -1146,6 +1149,37 @@ mod tests {
     }
 
     #[test]
+    fn a_stroke_or_a_second_note_survives_even_on_an_unselected_sound() -> Result<(), Box<dyn Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let session = dir.path().join("last.json");
+        let bell = syzygy_engine::Articulation::RideBell;
+        for (stroke, key) in [(Some(bell), 70), (None, 53), (Some(bell), 60)] {
+            let mut made = crate::fixtures::shaker()?;
+            let second = made.sounds.add_like(0).ok_or("no second sound")?;
+            let sound = made.sounds.get_mut(second);
+            sound.articulation = stroke;
+            sound.key = PercussionKey::new(key).ok_or("not a percussion note")?;
+            let mut model = four_tracks();
+            model
+                .rows
+                .first_mut()
+                .ok_or("no track")?
+                .set_instrument(Arc::new(made));
+            let text = to_json(&model, dir.path())?;
+            assert!(text.contains("\"version\": 3"));
+            let mut read = from_json(&text, dir.path())?;
+            assert_eq!(read, model);
+            session::write(&session, &model, None)?;
+            assert_eq!(session::read(&session)?.ok_or("no session")?.model, model);
+            read.set_sound(0, SoundChoice::builtin(second));
+            let part = read.rows.first().ok_or("no track")?.to_track(read.bpm).part;
+            assert_eq!((part.articulation(), part.key().number()), (stroke, key));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_made_sound_with_body_needs_pattern_version_three() -> Result<(), Box<dyn Error>> {
         let dir = tempfile::tempdir()?;
         let session = dir.path().join("last.json");
@@ -1504,6 +1538,8 @@ mod tests {
                         name: Name::new(&name).ok()?,
                         design,
                         file: file.map(PathBuf::from),
+                        key: start.key(),
+                        articulation: Some(start.default_stroke()),
                     })
                 },
             );
@@ -1515,11 +1551,11 @@ mod tests {
         )
             .prop_filter_map(
                 "an instrument",
-                |(name, tint, key, sounds): (String, Tint, u8, Vec<MadeSound>)| {
+                |(name, tint, key, mut sounds): (String, Tint, u8, Vec<MadeSound>)| {
+                    sounds.first_mut()?.key = PercussionKey::new(key)?;
                     Some(TrackInstrument::from(Arc::new(MadeInstrument {
                         name: Name::new(&name).ok()?,
                         tint,
-                        key: PercussionKey::new(key)?,
                         sounds: SoundList::new(sounds).ok()?,
                     })))
                 },
@@ -1817,7 +1853,7 @@ mod tests {
     fn model_with_named_file(file: PathBuf) -> Result<Model, Box<dyn Error>> {
         let mut model = four_tracks();
         let mut made = crate::fixtures::shaker()?;
-        made.sounds.add_file(file);
+        made.sounds.add_file(file, 0);
         let row = model.rows.first_mut().ok_or("no row")?;
         row.set_instrument(Arc::new(made));
         row.sound = SoundChoice::builtin(1);

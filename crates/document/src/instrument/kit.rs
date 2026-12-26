@@ -28,7 +28,7 @@ pub const KIT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/kit.json
 ///
 /// A saved pattern has a sound by its place in the list. So a new one goes at the
 /// end, and none is ever taken out: [`Kit::keep`] sees to that.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Kit {
     kick: SoundsDto,
@@ -98,10 +98,12 @@ pub enum KitError {
     Moved(String),
 }
 
-impl Default for SoundsDto {
+impl SoundsDto {
     /// One plain sound, as a list is never empty.
-    fn default() -> Self {
+    fn plain(instrument: Instrument) -> Self {
         Self(SoundList::from(MadeSound {
+            key: instrument.key(),
+            articulation: Some(instrument.default_stroke()),
             name: Name::free("Main", |_| false),
             // Shipped presets are still being decoded here. A plain short
             // drum lets playback continue if that file was damaged.
@@ -114,6 +116,20 @@ impl Default for SoundsDto {
             }),
             file: None,
         }))
+    }
+}
+
+impl Default for Kit {
+    fn default() -> Self {
+        Self {
+            kick: SoundsDto::plain(Instrument::Kick),
+            snare: SoundsDto::plain(Instrument::Snare),
+            hi_hat: SoundsDto::plain(Instrument::HiHat),
+            ride: SoundsDto::plain(Instrument::Ride),
+            ride_bell: SoundsDto::plain(Instrument::RideBell),
+            cowbell: SoundsDto::plain(Instrument::Cowbell),
+            tom: SoundsDto::plain(Instrument::Tom),
+        }
     }
 }
 
@@ -386,8 +402,7 @@ mod tests {
         let [mut one, mut other] = [Kit::open(&file)?, Kit::open(&file)?];
         let tom = SoundList::from(MadeSound {
             name: Name::new("Tom")?,
-            design: Kit::shipped().start(Instrument::Tom),
-            file: None,
+            ..Kit::shipped().sounds(Instrument::Tom).get(0).clone()
         });
         let mut kicks = one.sounds(Instrument::Kick).clone();
         kicks.get_mut(0).design = tom.get(0).design;

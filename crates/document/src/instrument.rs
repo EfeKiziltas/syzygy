@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use syzygy_audio::Design;
-use syzygy_engine::{Instrument, Part, PercussionKey};
+use syzygy_engine::{Instrument, Part};
 use thiserror::Error;
 
 use crate::files::is_direction_control;
@@ -63,6 +63,17 @@ impl TrackInstrument {
         file.map_or(Voice::Own(sound.design), Voice::File)
     }
 
+    /// The musical part of this sound, including the stroke behind a WAV.
+    #[must_use]
+    pub fn part(&self, variant: usize) -> Part {
+        let sound = self.sounds().get(variant);
+        let part = match self {
+            Self::Kit(instrument) => Part::new(instrument.name(), sound.key),
+            Self::Made(made) => Part::new(made.name.as_str().to_owned(), sound.key),
+        };
+        part.with_articulation(sound.articulation)
+    }
+
     /// The instrument that somebody made, if it is one.
     #[must_use]
     pub const fn made(&self) -> Option<&Arc<MadeInstrument>> {
@@ -82,15 +93,6 @@ impl From<Instrument> for TrackInstrument {
 impl From<Arc<MadeInstrument>> for TrackInstrument {
     fn from(made: Arc<MadeInstrument>) -> Self {
         Self::Made(made)
-    }
-}
-
-impl From<&TrackInstrument> for Part {
-    fn from(instrument: &TrackInstrument) -> Self {
-        match instrument {
-            TrackInstrument::Kit(instrument) => (*instrument).into(),
-            TrackInstrument::Made(made) => Self::new(made.name.as_str().to_owned(), made.key),
-        }
     }
 }
 
@@ -116,8 +118,6 @@ pub struct MadeInstrument {
     pub name: Name,
     /// The colour its tracks are drawn in.
     pub tint: Tint,
-    /// The key that exported MIDI files play it on.
-    pub key: PercussionKey,
     /// The sounds to choose from.
     pub sounds: SoundList,
 }
@@ -148,11 +148,16 @@ impl MadeInstrument {
         let mut made = self.clone();
         change(&mut made.name, &before.name, &now.name);
         change(&mut made.tint, &before.tint, &now.tint);
-        change(&mut made.key, &before.key, &now.key);
         let changes = before.sounds.iter().zip(now.sounds.iter());
         for (place, (before, now)) in changes.enumerate() {
             let sound = made.sounds.get_mut(place);
             change(&mut sound.name, &before.name, &now.name);
+            change(&mut sound.key, &before.key, &now.key);
+            change(
+                &mut sound.articulation,
+                &before.articulation,
+                &now.articulation,
+            );
             change(&mut sound.file, &before.file, &now.file);
             sound.design = sound.design.with_changes(before.design, now.design);
         }
@@ -359,7 +364,7 @@ mod tests {
             let instrument = TrackInstrument::from(kit);
             assert_eq!(instrument, kit);
             assert_eq!(instrument.name(), kit.name());
-            assert_eq!(Part::from(&instrument), Part::from(kit));
+            assert_eq!(instrument.part(0), Part::from(kit));
             assert_eq!(instrument.sounds(), Kit::shipped().sounds(kit));
             assert!(instrument.made().is_none());
         }
@@ -374,7 +379,7 @@ mod tests {
         assert_eq!(instrument.voice(0), Voice::Own(made.sounds.get(0).design));
         assert_eq!(instrument.made(), Some(&made));
         assert_ne!(instrument, Instrument::Kick);
-        let part = Part::from(&instrument);
+        let part = instrument.part(0);
         assert_eq!((part.name(), part.key().number()), ("Shaker", 70));
         Ok(())
     }
@@ -449,7 +454,7 @@ mod tests {
     fn a_sound_with_a_file_plays_it_and_keeps_its_own_sound_to_stand_in()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut made = shaker()?;
-        made.sounds.add_file("/clap.wav".into());
+        made.sounds.add_file("/clap.wav".into(), 0);
         let instrument = TrackInstrument::from(Arc::new(made));
         assert_eq!(instrument.sounds().names(), ["Dry", "clap"]);
         assert_eq!(instrument.voice(1), Voice::File("/clap.wav".into()));

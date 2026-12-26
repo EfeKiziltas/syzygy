@@ -120,7 +120,7 @@ fn list_to_json(instruments: &[Arc<MadeInstrument>]) -> Result<String, ShelfErro
         Ok::<_, SoundPathError>(MadeInstrumentDto(Arc::new(made)))
     };
     let list = ListDto {
-        version: if instruments.iter().any(|made| made.uses_body()) {
+        version: if instruments.iter().any(|made| made.needs_new_format()) {
             LIST_VERSION
         } else {
             1
@@ -349,7 +349,7 @@ mod tests {
                 brightness: 0.5,
                 ..Cymbal::default()
             }),
-            file: None,
+            ..good.clone()
         };
         let made = Arc::new(MadeInstrument {
             sounds: SoundList::new(vec![good, quiet])?,
@@ -369,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_needs_version_two_only_while_it_holds_body() -> Result<(), Box<dyn Error>> {
+    fn body_and_per_sound_notes_and_strokes_need_version_two() -> Result<(), Box<dyn Error>> {
         let plain = named("Dry")?;
         let mut resonant = named("Full")?;
         Arc::make_mut(&mut resonant).sounds.get_mut(0).design = Design::Cymbal(Cymbal {
@@ -381,7 +381,19 @@ mod tests {
             brightness: 0.5,
             ..Cymbal::default()
         });
-        for (instruments, expected) in [(vec![Arc::clone(&plain), resonant], 2), (vec![plain], 1)] {
+        let mut played = named("Bell")?;
+        Arc::make_mut(&mut played).sounds.get_mut(0).articulation =
+            Some(syzygy_engine::Articulation::RideBell);
+        let mut notes = named("Two")?;
+        let sounds = &mut Arc::make_mut(&mut notes).sounds;
+        let place = sounds.add_like(0).ok_or("no room")?;
+        sounds.get_mut(place).key = syzygy_engine::Instrument::Ride.key();
+        for (instruments, expected) in [
+            (vec![Arc::clone(&plain), resonant], 2),
+            (vec![played], 2),
+            (vec![notes], 2),
+            (vec![plain], 1),
+        ] {
             let text = list_to_json(&instruments)?;
             let json: serde_json::Value = serde_json::from_str(&text)?;
             assert_eq!(
@@ -424,7 +436,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let with_file = |path: PathBuf| -> Result<Arc<MadeInstrument>, Box<dyn Error>> {
             let mut made = shaker()?;
-            made.sounds.add_file(path);
+            made.sounds.add_file(path, 0);
             Ok(Arc::new(made))
         };
         let whole = [with_file(folder.path().join("clap.wav"))?];
