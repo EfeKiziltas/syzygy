@@ -48,6 +48,25 @@ fn resume(window: &mut Window, draft: &str) {
 }
 
 #[test]
+fn choosing_a_comparison_without_a_mouse_closes_the_menu() -> TestResult {
+    for enter in [true, false] {
+        let mut window = shown()?;
+        click(&mut window, "Compare with");
+        if enter {
+            window.get_by_label("Tom").focus();
+            window.run();
+            window.key_press(egui::Key::Enter);
+        } else {
+            window.get_by_label("Tom").click_accesskit();
+        }
+        window.run();
+        assert_eq!(window.state().lab.rival, Instrument::Tom);
+        assert!(!egui::Popup::is_any_open(&window.ctx));
+    }
+    Ok(())
+}
+
+#[test]
 fn the_lab_stops_offering_play_and_listen_after_device_loss() -> TestResult {
     let mut window = shown()?;
     click(&mut window, "Play");

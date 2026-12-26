@@ -279,15 +279,22 @@ impl Session {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.instead, None, "This instrument");
             ui.label("or");
-            ComboBox::from_id_salt("rival")
-                .selected_text(self.rival.name())
-                .show_ui(ui, |ui| {
-                    for instrument in Instrument::ALL {
-                        ui.selectable_value(&mut self.rival, instrument, instrument.name());
+            let rival = ComboBox::from_id_salt("rival").selected_text(self.rival.name());
+            let picked = drop_down(ui, rival, "Compare with", |ui| {
+                let mut picked = None;
+                for instrument in Instrument::ALL {
+                    if ui
+                        .selectable_label(instrument == self.rival, instrument.name())
+                        .clicked()
+                    {
+                        picked = Some(instrument);
                     }
-                })
-                .response
-                .accessible_name("Compare with");
+                }
+                picked
+            });
+            if let Some(instrument) = picked.inner {
+                self.rival = instrument;
+            }
             if self.rival != before.1 {
                 self.instead = None;
             }
