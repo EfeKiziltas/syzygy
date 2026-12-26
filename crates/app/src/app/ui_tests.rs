@@ -1352,3 +1352,17 @@ fn narrow_steps_keep_their_ink_focus_and_playhead() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn one_stroke_over_one_beat_is_one_step() -> TestResult {
+    let mut model = sixteenths(&[(Instrument::Ride, "X")]);
+    syzygy_document::fixtures::row_mut(&mut model, 0)?.step = StepChoice::Tuplet {
+        strokes: 1,
+        beats: 1,
+    };
+    let harness = small_window(model, crate::MIN_SIZE);
+    for label in ["stroke over", "beat", "1 step"] {
+        harness.get_by_label(label);
+    }
+    Ok(())
+}

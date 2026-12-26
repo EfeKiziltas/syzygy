@@ -206,9 +206,13 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
         }
         whole_number(ui, strokes, TUPLET_RANGE)
             .accessible_name(control_name(index, "tuplet strokes"));
-        ui.label("strokes over");
+        ui.label(if *strokes == 1 {
+            "stroke over"
+        } else {
+            "strokes over"
+        });
         whole_number(ui, beats, TUPLET_RANGE).accessible_name(control_name(index, "tuplet beats"));
-        ui.label("beats");
+        ui.label(if *beats == 1 { "beat" } else { "beats" });
     }
 }
 
@@ -245,7 +249,7 @@ pub(super) fn own_tempo_controls(
 
 /// The length with its minus and plus buttons; returns the new length if one was pressed.
 pub(super) fn length_buttons(ui: &mut egui::Ui, index: usize, length: usize) -> Option<usize> {
-    let label = format!("{length} steps");
+    let label = format!("{length} {}", if length == 1 { "step" } else { "steps" });
     // The three parts are one group: if they do not fit in what is left of the
     // line, the whole group moves to the next line instead of being cut in two
     // (a lone "+" at the start of a line).
