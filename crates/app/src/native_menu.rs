@@ -143,16 +143,19 @@ fn edit_menu(actions: &mut Actions) -> Result<Submenu> {
     )
 }
 
-/// One entry for each start of a new instrument.
+/// The same families and sound choices as in the window.
 fn new_instrument_menu(actions: &mut Actions) -> Result<Submenu> {
     let kit = Kit::shipped();
-    let items: Vec<_> = Instrument::ALL
-        .into_iter()
-        .flat_map(|instrument| kit.presets(instrument))
-        .map(|start| actions.item(&start.label(kit), MenuAction::NewInstrument(start), None))
-        .collect();
-    let starts: Vec<_> = items.iter().map(|item| item as &dyn IsMenuItem).collect();
-    submenu("New Instrument", &starts)
+    let menu = submenu("New Instrument", &[])?;
+    for instrument in Instrument::ALL {
+        let family = submenu(instrument.name(), &[])?;
+        for start in kit.presets(instrument) {
+            let label = start.sound(kit).kit_label();
+            family.append(&actions.item(&label, MenuAction::NewInstrument(start), None))?;
+        }
+        menu.append(&family)?;
+    }
+    Ok(menu)
 }
 
 /// Play and Stop.

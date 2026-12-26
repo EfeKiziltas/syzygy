@@ -68,7 +68,7 @@ const LISTS: [(&str, &str); 7] = [
     ("Track 1 limb", "Right hand"),
     ("Track 1 instrument", "Cowbell"),
     ("Track 1 instrument", "Make my own Ride…"),
-    ("Track 1 sound", "Bow · Dark"),
+    ("Track 1 sound", "Ride · Bow · Dark"),
     ("Track 1 step duration", "1/8"),
     ("Track 1 step duration", "Tuplet"),
     ("Track 1 sound", "Load WAV…"),
@@ -100,7 +100,9 @@ fn a_new_instrument_that_was_picked_by_key_has_the_keyboard() -> TestResult {
     let mut harness = shown(four_tracks());
     harness.set_size(MIN_SIZE);
     open(&mut harness, "New instrument");
-    go_to(&mut harness, Key::Tab, "Tom · High")?;
+    go_to(&mut harness, Key::Tab, "Tom presets")?;
+    press(&mut harness, Key::Enter);
+    go_to(&mut harness, Key::Tab, "Tom · High · Centre")?;
     press(&mut harness, Key::Enter);
     let (name, handle) = focused(&harness).ok_or("nowhere")?;
     assert_eq!(name, "Track 5 handle");
@@ -125,7 +127,7 @@ fn scroll_down(harness: &mut Harness<'static, DrumApp>, points: f32) {
 /// The ways to an instrument of one's own: the list, what is picked, and the
 /// track that has it then. The third track plays one that somebody made.
 const MAKERS: [(&str, &str, usize); 3] = [
-    ("New instrument", "Tom · High", 5),
+    ("New instrument", "Tom · High · Centre", 5),
     ("Track 4 instrument", "Make my own Kick…", 4),
     ("Track 3 instrument", "Make a copy of Shaker…", 3),
 ];
@@ -146,6 +148,15 @@ fn an_instrument_that_is_made_without_the_mouse_is_shown_as_far_as_it_fits() -> 
             glide(&harness, 0.4);
             harness.set_size(size);
             open(&mut harness, list);
+            if *list == "New instrument" {
+                if by_screen_reader {
+                    harness.get_by_label("Tom presets").click_accesskit();
+                    harness.run();
+                } else {
+                    go_to(&mut harness, Key::Tab, "Tom presets")?;
+                    press(&mut harness, Key::Enter);
+                }
+            }
             if by_screen_reader {
                 harness.get_by_label(item).click_accesskit();
                 harness.run();
@@ -241,7 +252,7 @@ fn a_new_instrument_that_was_clicked_leaves_the_keyboard_alone() {
     let mut harness = shown(four_tracks());
     harness.set_size(egui::vec2(1000.0, 1200.0));
     harness.run();
-    for label in ["New instrument", "Tom · High"] {
+    for label in ["New instrument", "Tom presets", "Tom · High · Centre"] {
         harness.get_by_label(label).click();
         harness.run();
     }
@@ -279,10 +290,14 @@ fn the_lists_of_an_instrument_close_too() -> TestResult {
     Section::Instrument.set_open(&harness.ctx, id, true);
     harness.run();
     for (list, item) in [
-        ("Track 1 load preset", "Tom · Mid"),
+        ("Track 1 load preset", "Tom · Mid · Centre"),
         ("Track 1 MIDI export note", "56 Cowbell"),
     ] {
         open(&mut harness, list);
+        if list == "Track 1 load preset" {
+            harness.get_by_label("Tom presets").click_accesskit();
+            harness.run();
+        }
         harness.get_by_label(item).click_accesskit();
         harness.run();
         assert!(!egui::Popup::is_any_open(&harness.ctx), "{item}");

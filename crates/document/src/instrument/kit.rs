@@ -68,12 +68,6 @@ impl Preset {
     pub fn sound(self, kit: &Kit) -> &MadeSound {
         kit.sounds(self.instrument).get(self.variant)
     }
-
-    /// The full name, since several instruments can have a sound called "Low".
-    #[must_use]
-    pub fn label(self, kit: &Kit) -> String {
-        format!("{} · {}", self.instrument, self.sound(kit).name)
-    }
 }
 
 /// Why a kit cannot be read or written.

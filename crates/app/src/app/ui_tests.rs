@@ -319,7 +319,7 @@ fn a_single_ride_offers_bow_bell_and_edge_without_changing_the_other_ride() -> T
     ] {
         harness.get_by_label("Track 1 sound").click();
         harness.run();
-        harness.get_by_label(name).click();
+        harness.get_by_label(&format!("Ride · {name}")).click();
         harness.run();
         assert_eq!(row(&harness, 0)?.selected_sound().key.number(), note);
         assert_eq!(row(&harness, 1)?.sound, SoundChoice::builtin(0));
@@ -347,7 +347,7 @@ fn the_hat_menu_includes_all_three_stick_areas_and_both_pedal_strokes() -> TestR
     ] {
         harness.get_by_label("Track 1 sound").click();
         harness.run();
-        harness.get_by_label(label).click();
+        harness.get_by_label(&format!("Hi-hat · {label}")).click();
         harness.run();
         assert_eq!(row(&harness, 0)?.selected_sound().key.number(), note);
         assert_eq!(
@@ -380,7 +380,7 @@ fn a_custom_sound_is_listed_as_chosen_and_can_be_replaced() -> TestResult {
     assert_eq!(row(&harness, 0)?.sound, kept);
     harness.get_by_label("Track 1 sound").click();
     harness.run();
-    harness.get_by_label("Bow · Dark").click();
+    harness.get_by_label("Ride · Bow · Dark").click();
     harness.run();
     assert_eq!(row(&harness, 0)?.sound, SoundChoice::builtin(1));
     Ok(())

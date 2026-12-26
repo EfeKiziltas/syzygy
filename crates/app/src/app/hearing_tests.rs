@@ -94,7 +94,7 @@ fn shared_shaker() -> Result<Model, Box<dyn Error>> {
 fn what_is_picked_for_a_stopped_track_is_heard_once() {
     let mut rig = Rig::new(four_tracks());
     rig.click("Track 1 sound");
-    rig.click("Bow · Dark");
+    rig.click("Ride · Bow · Dark");
     assert_eq!(rig.heard(), [0]);
     rig.click("Track 2 instrument");
     rig.click("Cowbell");
@@ -104,7 +104,8 @@ fn what_is_picked_for_a_stopped_track_is_heard_once() {
     // It starts out with the sound that the track plays already.
     assert_eq!(rig.heard(), Vec::<usize>::new());
     rig.click("New instrument");
-    rig.click("Tom · Mid");
+    rig.click("Tom presets");
+    rig.click("Tom · Mid · Centre");
     assert_eq!(rig.heard(), [4]);
 }
 
@@ -117,6 +118,7 @@ fn what_is_changed_in_the_panel_is_heard_on_that_track_only() -> TestResult {
     rig.set("Track 3 stick", 0.9);
     assert_eq!(rig.heard(), [2]);
     rig.click("Track 3 load preset");
+    rig.click("Cowbell presets");
     rig.click("Cowbell · High");
     assert_eq!(rig.heard(), [2]);
     rig.click("Track 3 sound Dry 2");
@@ -164,7 +166,7 @@ fn neither_undo_nor_an_opened_pattern_is_heard() -> TestResult {
     syzygy_document::storage::save(&path, &shared_shaker()?)?;
     let mut rig = Rig::new(four_tracks());
     rig.click("Track 1 sound");
-    rig.click("Bow · Dark");
+    rig.click("Ride · Bow · Dark");
     rig.output.borrow_mut().calls.clear();
     rig.click("Undo");
     assert_eq!(rig.heard(), Vec::<usize>::new());
@@ -190,11 +192,13 @@ fn while_the_groove_plays_only_listen_asks_for_a_stroke() -> TestResult {
     rig.output.borrow_mut().calls.clear();
     rig.open_panel(1);
     rig.click("Track 1 load preset");
+    rig.click("Cowbell presets");
     rig.click("Cowbell · High");
     rig.click("Track 2 sound");
-    rig.click("Open");
+    rig.click("Hi-hat · Bow · Open");
     rig.click("New instrument");
-    rig.click("Tom · Mid");
+    rig.click("Tom presets");
+    rig.click("Tom · Mid · Centre");
     assert_eq!(rig.heard(), Vec::<usize>::new());
     rig.click("Track 1 listen");
     assert_eq!(rig.heard(), [0]);

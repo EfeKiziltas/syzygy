@@ -10,12 +10,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Button, ComboBox, Id, InnerResponse, Layout, RichText, Role, Sense, Slider,
-    Stroke, TextEdit, WidgetInfo, emath::round_to_decimals, text_edit::TextEditState,
+    self, Align, Button, ComboBox, Id, Layout, RichText, Role, Sense, Slider, Stroke, TextEdit,
+    WidgetInfo, emath::round_to_decimals, text_edit::TextEditState,
 };
 use syzygy_audio::{Design, Knob, Unit};
-use syzygy_document::instrument::kit::{Kit, Preset};
-use syzygy_engine::{Instrument, PercussionKey};
+use syzygy_document::instrument::kit::Kit;
+use syzygy_engine::PercussionKey;
 
 use crate::focus::{Reminder, by_key};
 use crate::theme;
@@ -36,9 +36,10 @@ const SWATCH: f32 = 24.0;
 /// seconds. A held key repeats much faster than this.
 const KEY_REST: f64 = 0.3;
 
-/// Keep room for more kit sounds in the lab without making the picker taller
-/// than the smallest window.
-const PRESET_HEIGHT: f32 = 340.0;
+mod presets;
+
+use presets::load_preset;
+pub use presets::{kit_sound_list, new_instrument_list};
 
 /// What of an instrument the panel can change.
 #[derive(Clone, Copy)]
@@ -355,7 +356,7 @@ fn sound_controls(
         // A lab edit of the shipped kit must keep each slot's playing part.
         let set_note = matches!(parts, Parts::All(_));
         if sound.file.is_none()
-            && let Some(preset) = load_preset(ui, id, scope, &sound.design, kit, set_note)
+            && let Some(preset) = load_preset(ui, id, scope, sound, kit, set_note)
         {
             let source = preset.sound(kit);
             sound.design = source.design;
@@ -566,75 +567,6 @@ fn key_picker(ui: &mut egui::Ui, id: Id, scope: &str, key: &mut PercussionKey) {
     *key = picked.inner.unwrap_or(*key);
 }
 
-/// Start with any sound in the open kit.
-pub fn new_instrument_list(ui: &mut egui::Ui, kit: &Kit) -> InnerResponse<Option<Preset>> {
-    let list = ComboBox::from_id_salt("new instrument")
-        .selected_text("New instrument")
-        .height(PRESET_HEIGHT);
-    drop_down(ui, list, "New instrument", |ui| {
-        preset_list(ui, kit, None, "Choose a sound for your new instrument")
-    })
-}
-
-/// A preset is copied once. The button stays the same when the knobs turn.
-fn load_preset(
-    ui: &mut egui::Ui,
-    id: Id,
-    scope: &str,
-    design: &Design,
-    kit: &Kit,
-    set_note: bool,
-) -> Option<Preset> {
-    let list = ComboBox::from_id_salt(id.with("preset"))
-        .selected_text("Load preset…")
-        .width(132.0)
-        .height(PRESET_HEIGHT);
-    let note = if set_note {
-        "Load the stroke, knobs and MIDI note. Keep the sound name."
-    } else {
-        "Replace only the knobs of this sound."
-    };
-    drop_down(ui, list, &format!("{scope} load preset"), |ui| {
-        preset_list(ui, kit, Some(design), note)
-    })
-    .inner
-}
-
-/// Group the variants by instrument so the whole kit fits in a short list.
-/// Screen readers get both names even when two rows have a "Low".
-fn preset_list(
-    ui: &mut egui::Ui,
-    kit: &Kit,
-    current: Option<&Design>,
-    note: &str,
-) -> Option<Preset> {
-    let mut picked = None;
-    ui.set_width(384.0);
-    ui.label(RichText::new(note).small().weak());
-    for instrument in Instrument::ALL {
-        ui.horizontal_top(|ui| {
-            ui.add_sized(
-                [80.0, theme::CONTROL_HEIGHT],
-                egui::Label::new(instrument.name()),
-            );
-            ui.horizontal_wrapped(|ui| {
-                for preset in kit.presets(instrument) {
-                    let sound = preset.sound(kit);
-                    let selected = current == Some(&sound.design);
-                    let button = Button::selectable(selected, sound.name.as_str())
-                        .frame_when_inactive(true)
-                        .min_size(egui::vec2(88.0, theme::CONTROL_HEIGHT))
-                        .wrap();
-                    if ui.add(button).accessible_name(preset.label(kit)).clicked() {
-                        picked = Some(preset);
-                    }
-                }
-            });
-        });
-    }
-    picked
-}
-
 /// One knob as a slider, with its label in front. Returns whether it is being dragged.
 fn knob_slider(ui: &mut egui::Ui, scope: &str, knob: Knob<'_>) -> bool {
     let slot = egui::vec2(KNOB_WIDTH, theme::CONTROL_HEIGHT);
@@ -690,6 +622,7 @@ mod tests {
     use egui_kittest::{Harness, HarnessBuilder};
     use syzygy_document::fixtures::shaker;
     use syzygy_document::instrument::{MadeSound, NameError};
+    use syzygy_engine::Instrument;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -965,7 +898,8 @@ mod tests {
         assert_eq!(harness.state().made.sounds.get(0).key.number(), 36);
         harness.get_by_label("Lab load preset").click();
         harness.run();
-        harness.get_by_label("Tom · Low").click();
+        click(&mut harness, "Tom presets");
+        harness.get_by_label("Tom · Low · Centre").click();
         harness.run();
         let made = &harness.state().made;
         assert_eq!(
@@ -991,7 +925,8 @@ mod tests {
         assert_ne!(expected, Kit::shipped().start(Instrument::Ride));
         harness.state_mut().kit = kit;
         click(&mut harness, "Lab load preset");
-        click(&mut harness, "Ride · Main");
+        click(&mut harness, "Ride presets");
+        click(&mut harness, "Ride · Bow · Main");
         assert_eq!(design(&harness), expected);
         Ok(())
     }
@@ -1031,8 +966,9 @@ mod tests {
         };
         for instrument in Instrument::ALL {
             for sound in Kit::shipped().sounds(instrument).iter() {
-                let name = format!("{instrument} · {}", sound.name);
+                let name = format!("{instrument} · {}", sound.kit_label());
                 open(&mut harness);
+                click(&mut harness, &format!("{instrument} presets"));
                 click(&mut harness, &name);
                 assert_eq!(design(&harness), sound.design, "{name}");
                 assert_eq!(harness.state().made.sounds.get(0).key, sound.key);
@@ -1045,7 +981,7 @@ mod tests {
         harness.key_press(egui::Key::ArrowRight);
         harness.run_steps(60);
         open(&mut harness);
-        assert!(!marked(&harness, "Tom · High"));
+        assert!(!marked(&harness, "Tom · High · Edge"));
         Ok(())
     }
 

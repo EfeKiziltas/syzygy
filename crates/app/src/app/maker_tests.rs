@@ -111,7 +111,8 @@ fn a_changed_instrument_is_heard() -> TestResult {
     click(&mut harness, "Track 1 edit the instrument");
     // Its colour is not heard, but where a knob stands is.
     click(&mut harness, "Track 1 load preset");
-    click(&mut harness, "Tom · High");
+    click(&mut harness, "Tom presets");
+    click(&mut harness, "Tom · High · Centre");
     let calls = output.borrow().calls.clone();
     let last = calls.iter().rev().find_map(fake::Call::arrangement);
     let arrangement = last.ok_or("no arrangement was sent")?;
@@ -842,7 +843,8 @@ fn a_new_name_is_free_in_the_pattern_and_in_the_list_of_the_user() -> TestResult
 fn a_new_instrument_and_a_replacement_can_use_any_kit_sound() -> TestResult {
     let mut harness = shown(quiet_for(four_tracks()));
     click(&mut harness, "New instrument");
-    click(&mut harness, "Ride · Dark");
+    click(&mut harness, "Ride presets");
+    click(&mut harness, "Ride · Bow · Dark");
     let created = harness.state().model.clone();
     let ride = created.made_of(4).ok_or("no new instrument")?;
     assert_eq!(ride.name.as_str(), "My Ride");
@@ -853,7 +855,8 @@ fn a_new_instrument_and_a_replacement_can_use_any_kit_sound() -> TestResult {
     assert_eq!(ride.sounds.get(0).key.number(), 51);
 
     click(&mut harness, "Track 5 load preset");
-    click(&mut harness, "Ride · Ping");
+    click(&mut harness, "Ride presets");
+    click(&mut harness, "Ride · Bell · Ping");
     let changed = harness.state().model.clone();
     let bell = changed.made_of(4).ok_or("instrument lost")?;
     assert_eq!(bell.name, ride.name);
@@ -875,11 +878,14 @@ fn the_new_instrument_list_adds_a_track_and_opens_its_panel() -> TestResult {
     let mut harness = shown(quiet_for(four_tracks()));
     click(&mut harness, "New instrument");
     for instrument in Instrument::ALL {
-        for name in Kit::shipped().sounds(instrument).names() {
-            harness.get_by_label(&format!("{instrument} · {name}"));
+        click(&mut harness, &format!("{instrument} presets"));
+        for sound in Kit::shipped().sounds(instrument).iter() {
+            let label = sound.kit_label();
+            harness.get_by_label(&format!("{instrument} · {label}"));
         }
     }
-    click(&mut harness, "Snare · Crack");
+    click(&mut harness, "Snare presets");
+    click(&mut harness, "Snare · Centre · Crack");
     let added = row(&harness, 4)?;
     assert_eq!(added.instrument.name(), "My Snare");
     assert_eq!(added.instrument.sounds().names(), ["Main"]);

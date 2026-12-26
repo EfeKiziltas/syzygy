@@ -8,8 +8,10 @@ use syzygy_engine::{Assignment, Instrument, Limb, Tempo};
 use super::control_name;
 use super::row_edit::RowEdit;
 use super::top_bar::tempo_control;
+use syzygy::maker::kit_sound_list;
 use syzygy::theme;
 use syzygy::widgets::{drop_down, paint_dot, whole_number};
+use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_document::instrument::shelf::Shelf;
 use syzygy_document::instrument::{MadeInstrument, TrackInstrument};
 use syzygy_document::model::{MAX_CELL_LEN, SoundChoice, StepChoice, TUPLET_RANGE, TrackRow};
@@ -151,22 +153,25 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
         .width(154.0)
         .truncate();
     let picked = drop_down(ui, list, &control_name(index, "sound"), |ui| {
-        let mut picked = None;
-        let count = row.instrument.sounds().count();
-        ui.horizontal_wrapped(|ui| {
-            if count > 4 {
-                ui.set_width(316.0);
+        let current = row.sound.file.is_none().then_some(row.sound.variant);
+        let variant = match &row.instrument {
+            TrackInstrument::Kit(instrument) => {
+                kit_sound_list(ui, Kit::shipped(), *instrument, current).map(Preset::variant)
             }
-            for variant in 0..count {
-                let selected = row.sound == SoundChoice::builtin(variant);
-                let label = row.instrument.sound_label(variant);
-                let button = Button::selectable(selected, label.as_ref())
-                    .min_size(egui::vec2(154.0, theme::CONTROL_HEIGHT));
-                if ui.add(button).clicked() {
-                    picked = Some(SoundPick::Choose(SoundChoice::builtin(variant)));
+            TrackInstrument::Made(made) => {
+                let mut picked = None;
+                for (i, sound) in made.sounds.iter().enumerate() {
+                    if ui
+                        .selectable_label(current == Some(i), sound.name.as_str())
+                        .clicked()
+                    {
+                        picked = Some(i);
+                    }
                 }
+                picked
             }
-        });
+        };
+        let mut picked = variant.map(|i| SoundPick::Choose(SoundChoice::builtin(i)));
         // The current file, shown as chosen; clicking it changes nothing.
         if row.sound.file.is_some() && ui.selectable_label(true, row.sound_label()).clicked() {
             picked = Some(SoundPick::Choose(row.sound.clone()));
