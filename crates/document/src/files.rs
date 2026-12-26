@@ -123,6 +123,30 @@ pub(crate) fn real_path(path: &Path) -> std::io::Result<PathBuf> {
     })
 }
 
+/// Hold this file from the last read through the atomic replacement of a
+/// shared list. Locking the list itself would lock yesterday's file after
+/// a rename. Keep the empty neighbour so every writer sees the same lock.
+pub(crate) fn lock_changes(path: &Path) -> std::io::Result<File> {
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(real_path(path)?.with_added_extension("lock"))?;
+    lock.try_lock().map_err(lock_error)?;
+    Ok(lock)
+}
+
+fn lock_error(error: fs::TryLockError) -> std::io::Error {
+    match error {
+        fs::TryLockError::WouldBlock => std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "another window is saving changes. Try again in a moment",
+        ),
+        fs::TryLockError::Error(error) => error,
+    }
+}
+
 /// Writes `bytes` to the file at `path`, replacing it if it exists.
 ///
 /// The bytes go to a temporary file in the same folder, which is then moved
@@ -282,6 +306,34 @@ mod tests {
             names.push(entry?.file_name());
         }
         Ok(names)
+    }
+
+    #[test]
+    fn a_lock_error_is_preserved_when_the_file_system_does_not_support_locking() {
+        let error = std::io::Error::from(std::io::ErrorKind::Unsupported);
+        assert_eq!(
+            lock_error(fs::TryLockError::Error(error)).kind(),
+            std::io::ErrorKind::Unsupported
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_link_and_its_target_share_one_lock_even_after_a_rename() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let target = folder.path().join("kit.json");
+        let link = folder.path().join("link.json");
+        fs::write(&target, b"before")?;
+        std::os::unix::fs::symlink(&target, &link)?;
+        let guard = lock_changes(&link)?;
+        write_atomically(&target, b"after")?;
+        let busy = lock_changes(&target).err().ok_or("lost the lock")?;
+        assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);
+        assert!(busy.to_string().contains("Try again"));
+        drop(guard);
+        let _guard = lock_changes(&target)?;
+        assert_eq!(fs::read(&link)?, b"after");
+        Ok(())
     }
 
     #[test]

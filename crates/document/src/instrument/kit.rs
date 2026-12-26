@@ -15,7 +15,7 @@ use thiserror::Error;
 
 use super::file::SoundsDto;
 use super::{MadeSound, Name, SoundList};
-use crate::files::{ReadError, read_limited, write_atomically};
+use crate::files::{ReadError, lock_changes, read_limited, write_atomically};
 
 /// The biggest file that is read, in bytes. A sound takes about 300.
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -248,13 +248,8 @@ impl Kit {
         instrument: Instrument,
         sounds: &SoundList,
     ) -> Result<(), KitError> {
-        let mut kit = Self::open(file)?;
-        let there = kit.sounds(instrument);
-        if there != sounds && there != self.sounds(instrument) {
-            *self = kit;
-            return Err(KitError::Changed(instrument));
-        }
-        for (place, old) in there.iter().enumerate() {
+        let original = self.sounds(instrument);
+        for (place, old) in original.iter().enumerate() {
             let new = sounds.get(place);
             if place > sounds.last() || new.name != old.name || new.articulation != old.articulation
             {
@@ -263,15 +258,23 @@ impl Kit {
         }
         // Compare and keep the values the file will actually contain.
         // Distinct knob inputs can settle on the same end of a slider.
-        let next = kit.sounds_mut(instrument);
-        next.clone_from(sounds);
+        let mut next = sounds.clone();
         for sound in next.iter_mut() {
             sound.design = sound.design.settled();
         }
-        check_slots(instrument, next)?;
+        check_slots(instrument, &next)?;
         if let Some((name, flaw)) = next.flaw() {
             return Err(KitError::Flawed(name.clone(), flaw));
         }
+        // Do the expensive listening checks before taking the lock.
+        let _writer = lock_changes(file)?;
+        let mut kit = Self::open(file)?;
+        let there = kit.sounds(instrument);
+        if there != &next && there != original {
+            *self = kit;
+            return Err(KitError::Changed(instrument));
+        }
+        *kit.sounds_mut(instrument) = next;
         write_atomically(file, kit.to_json()?.as_bytes())?;
         *self = kit;
         Ok(())
@@ -748,6 +751,26 @@ mod tests {
         other.keep(&file, Instrument::Snare, &snares)?;
         assert_eq!(other.sounds(Instrument::Kick), &kicks);
         assert_eq!(Kit::open(&file)?, other);
+        Ok(())
+    }
+
+    #[test]
+    fn another_writer_can_finish_before_a_kit_save_is_retried() -> Result<(), Box<dyn Error>> {
+        let (_folder, file, mut kit) = one_each()?;
+        let mut sounds = kit.sounds(Instrument::Ride).clone();
+        sounds.get_mut(0).design = Kit::shipped().sounds(Instrument::Ride).get(1).design;
+        let writer = std::fs::File::create(file.with_added_extension("lock"))?;
+        writer.try_lock()?;
+        let busy = kit.keep(&file, Instrument::Ride, &sounds);
+        assert!(
+            matches!(busy, Err(KitError::Write(ref e)) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "{busy:?}"
+        );
+        assert_eq!(kit, Kit::open(&file)?);
+        assert_ne!(kit.sounds(Instrument::Ride), &sounds);
+        drop(writer);
+        kit.keep(&file, Instrument::Ride, &sounds)?;
+        assert_eq!(Kit::open(&file)?.sounds(Instrument::Ride), &sounds);
         Ok(())
     }
 

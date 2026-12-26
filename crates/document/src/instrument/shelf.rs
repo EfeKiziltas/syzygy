@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use super::file::MadeInstrumentDto;
 use super::{MadeInstrument, Name};
-use crate::files::{ReadError, read_limited, write_atomically};
+use crate::files::{ReadError, lock_changes, read_limited, write_atomically};
 use crate::sound_path::{self, SoundPathError};
 
 /// The name of the user's own list in the app's own folder.
@@ -284,6 +284,8 @@ impl Shelf {
         edit: impl FnOnce(&mut Vec<Arc<MadeInstrument>>),
     ) -> Result<(), ShelfError> {
         let file = self.file.as_deref().ok_or(ShelfError::NoPlace)?;
+        std::fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
+        let _writer = lock_changes(file)?;
         let mut own = read_list(file, self.list)?;
         let found = own.iter().find(|known| known.name == made.name);
         if found.is_some_and(|found| **found != *made && Some(found) != self.namesake(made)) {
@@ -296,7 +298,6 @@ impl Shelf {
         if text.len() as u64 > MAX_LIST_BYTES {
             return Err(ShelfError::Full(made.name.clone(), self.list));
         }
-        std::fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
         write_atomically(file, text.as_bytes())?;
         self.own = own;
         Ok(())
@@ -550,6 +551,31 @@ mod tests {
                 )
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_busy_list_refuses_both_add_and_remove_without_changing_either_copy()
+    -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        let mut shelf = Shelf::open(Some(file.clone())).0;
+        let one = named("One")?;
+        shelf.keep(Arc::clone(&one))?;
+        let writer = std::fs::File::create(file.with_added_extension("lock"))?;
+        writer.try_lock()?;
+        for result in [shelf.keep(named("Two")?), shelf.forget(&one)] {
+            assert!(
+                matches!(result, Err(ShelfError::Write(ref e)) if e.kind() == std::io::ErrorKind::WouldBlock),
+                "{result:?}"
+            );
+        }
+        assert_eq!(shelf.own(), std::slice::from_ref(&one));
+        assert_eq!(Shelf::open(Some(file.clone())).0.own(), shelf.own());
+        drop(writer);
+        shelf.keep(named("Two")?)?;
+        shelf.forget(&one)?;
+        assert_eq!(Shelf::open(Some(file)).0.own(), [named("Two")?]);
         Ok(())
     }
 
