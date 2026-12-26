@@ -23,8 +23,8 @@ pub enum Export {
 impl Export {
     /// File menu and top bar, in the same order.
     ///
-    /// Take an export from here instead of naming it. A new one that is missing
-    /// here is then never constructed, which the compiler reports.
+    /// Pass the selected format on to the file dialog. Constructing it again
+    /// can hide an omission from Rust's `dead_code` lint.
     pub const ALL: [Self; 3] = [Self::Midi, Self::Wav, Self::Overview];
 
     /// The button in the window.
