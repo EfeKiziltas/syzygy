@@ -595,6 +595,30 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_hat_and_pedal_strokes_both_reach_the_midi_kit() -> TestResult {
+        use Articulation::{HatBowOpen, HatPedal};
+
+        for (first, second, keys) in [
+            (HatBowOpen, HatPedal, [46, 44]),
+            (HatPedal, HatBowOpen, [44, 46]),
+        ] {
+            let pattern = Pattern {
+                tracks: vec![
+                    track(first, "X...", StepDuration::SIXTEENTH)?,
+                    track(second, "X...", StepDuration::SIXTEENTH)?,
+                ],
+            };
+            let file = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(1))?;
+            let parsed = Smf::parse(&file)?;
+            for (index, key) in (1..).zip(keys) {
+                let notes = notes_of(track_at(&parsed, index)?);
+                assert_eq!(ons(&notes), [&(0, key, 120, 9, true)]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn kick_on_every_beat() -> TestResult {
         let pattern = kick("X...", StepDuration::SIXTEENTH)?;
         let bytes = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(4))?;

@@ -21,7 +21,7 @@ pub fn kit_sound_list(
 ) -> Option<Preset> {
     if instrument == Instrument::HiHat {
         ui.set_width(2.0 * SOUND_WIDTH + theme::GRID);
-        ui.small("All tracks share one hi-hat. Closing it cuts off the wash. At the same instant, the tighter stroke wins.");
+        ui.small("All tracks share one hi-hat. Closing it cuts the wash. When strokes coincide the tighter one wins. MIDI sends both.");
     }
     let mut picked = None;
     grid(ui, kit.sounds(instrument).count(), |ui| {
