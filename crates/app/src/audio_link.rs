@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use syzygy_audio::{Arrangement, StripSettings, Transport};
+use syzygy_audio::{Arrangement, ClickCache, StripSettings, Transport};
 use syzygy_document::arrangement::{Snapshot, Tracks};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{Position, StripChoice};
@@ -86,6 +86,7 @@ impl Sent {
     fn send(
         &mut self,
         output: &mut dyn AudioOutput,
+        clicks: &mut ClickCache,
         wanted: &Wanted,
         arrangement: Option<Arrangement>,
     ) -> Result<(), AudioError> {
@@ -117,7 +118,7 @@ impl Sent {
         }
         let wanted = switched_on(*metronome);
         if self.metronome != wanted {
-            output.set_metronome(metronome.to_play(output.sample_rate()))?;
+            output.set_metronome(metronome.to_play_with(output.sample_rate(), clicks))?;
             self.metronome = wanted;
         }
         Ok(())
@@ -160,6 +161,8 @@ pub struct AudioLink {
     waiting: Option<Waiting>,
     /// What the output was last given.
     sent: Sent,
+    /// Prepared clicks can be reused even when the queue refused the command.
+    clicks: ClickCache,
 }
 
 impl AudioLink {
@@ -178,6 +181,7 @@ impl AudioLink {
             last_reconnect,
             waiting: None,
             sent: Sent::default(),
+            clicks: ClickCache::default(),
         }
     }
 
@@ -322,7 +326,9 @@ impl AudioLink {
         let Some(output) = self.output.as_mut().filter(|output| !output.has_failed()) else {
             return false;
         };
-        let result = self.sent.send(output.as_mut(), wanted, arrangement);
+        let result = self
+            .sent
+            .send(output.as_mut(), &mut self.clicks, wanted, arrangement);
         let refused = matches!(result, Err(AudioError::QueueFull));
         self.report(result);
         refused
@@ -451,9 +457,11 @@ mod tests {
 
     use super::*;
     use crate::fake::{self, Call, FakeHost, Queue, SharedHost, SharedOutput};
+    use syzygy_audio::CountIn;
     use syzygy_document::fixtures::four_tracks;
     use syzygy_document::model::Model;
     use syzygy_document::volume::Volume;
+    use syzygy_engine::BeatsPerBar;
 
     /// A link to a fake output that accepts everything.
     fn linked() -> (AudioLink, SharedOutput, SharedHost) {
@@ -528,16 +536,41 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_metronome_settings_reuses_the_clicks() -> Result<(), Box<dyn Error>> {
+        let (mut link, output, _host) = linked();
+        let mut wanted = with_metronome(&four_tracks());
+        send(&mut link, &wanted);
+        // Keep room in the fake output for the next command.
+        output.borrow_mut().calls.clear();
+
+        wanted.metronome.volume = Volume::clamped(30);
+        wanted.metronome.beats_per_bar = BeatsPerBar::new(7).ok_or("no bar of 7")?;
+        wanted.metronome.count_in = CountIn::TwoBars;
+        wanted.metronome.while_playing = false;
+        let used = allocation_counter::measure(|| {
+            send(&mut link, &wanted);
+        });
+        assert_eq!(used.count_total, 0);
+        let given = Call::Metronome(wanted.metronome.to_play(44_100));
+        assert_eq!(output.borrow().calls, [given]);
+        Ok(())
+    }
+
+    #[test]
     fn a_metronome_that_was_refused_is_sent_again() {
         let (mut link, output, _host) = linked();
         let model = four_tracks();
         send(&mut link, &of_model(&model));
-        heard(&output);
+        output.borrow_mut().calls.clear();
         output.borrow_mut().queue = Queue::Full(1);
         let wanted = with_metronome(&model);
         assert!(send(&mut link, &wanted));
         assert!(link.pending(&wanted));
-        assert!(!send(&mut link, &wanted));
+        // A refusal leaves the clicks ready for the next attempt.
+        let used = allocation_counter::measure(|| {
+            assert!(!send(&mut link, &wanted));
+        });
+        assert_eq!(used.count_total, 0);
         assert_eq!(heard(&output), ["metronome"]);
     }
 
@@ -563,10 +596,13 @@ mod tests {
 
         output.borrow_mut().failed = true;
         let next = fake::output();
+        next.borrow_mut().sample_rate = 48_000;
         host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
         let now = host.borrow().clock;
         link.reconnect_if_needed(&mut FakeHost(host), wanted.pattern.bpm, now);
         send(&mut link, &wanted);
+        let at_new_rate = Call::Metronome(wanted.metronome.to_play(48_000));
+        assert!(next.borrow().calls.contains(&at_new_rate));
         assert_eq!(
             heard(&next),
             ["arrangement", "tempo", "master", "metronome"]

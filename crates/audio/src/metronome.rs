@@ -118,6 +118,48 @@ impl CountIn {
     }
 }
 
+/// The last pair of clicks made for playback. Only the sound and the sample
+/// rate affect the samples. A volume slider can send many settings in a row.
+#[derive(Debug, Default)]
+pub struct ClickCache {
+    pair: Option<(ClickSound, u32, [Sound; 2])>,
+}
+
+impl ClickCache {
+    /// Like [`Metronome::new`], sharing both buffers while the sound and rate
+    /// stay the same. A new pair takes time and memory, so call this off the
+    /// audio thread.
+    #[must_use]
+    pub fn metronome(
+        &mut self,
+        sound: ClickSound,
+        sample_rate: u32,
+        gain: f32,
+        beats_per_bar: BeatsPerBar,
+        count_in: CountIn,
+    ) -> Metronome {
+        let [first, others] = match &self.pair {
+            Some((known, rate, pair)) if *known == sound && *rate == sample_rate => pair.clone(),
+            _ => {
+                let pair = sound
+                    .designs()
+                    .map(|design| Arc::clone(design.sounds(sample_rate).of(Step::Accent)));
+                self.pair = Some((sound, sample_rate, pair.clone()));
+                pair
+            }
+        };
+        Metronome {
+            sound,
+            first,
+            others,
+            gain,
+            beats_per_bar,
+            count_in,
+            while_playing: true,
+        }
+    }
+}
+
 /// A metronome that is switched on, with its clicks made.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Metronome {
@@ -146,18 +188,7 @@ impl Metronome {
         beats_per_bar: BeatsPerBar,
         count_in: CountIn,
     ) -> Self {
-        let [first, others] = sound
-            .designs()
-            .map(|design| Arc::clone(design.sounds(sample_rate).of(Step::Accent)));
-        Self {
-            sound,
-            first,
-            others,
-            gain,
-            beats_per_bar,
-            count_in,
-            while_playing: true,
-        }
+        ClickCache::default().metronome(sound, sample_rate, gain, beats_per_bar, count_in)
     }
 
     /// The same metronome, but silent once the tracks play: it only counts in.

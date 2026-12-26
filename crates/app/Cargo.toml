@@ -20,6 +20,7 @@ eframe.workspace = true
 rfd.workspace = true
 
 [dev-dependencies]
+allocation-counter.workspace = true
 criterion.workspace = true
 egui_kittest.workspace = true
 hound.workspace = true
