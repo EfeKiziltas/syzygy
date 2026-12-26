@@ -61,8 +61,8 @@ pub fn read(path: &Path) -> Result<Option<Snapshot>, StorageError> {
         return Err(StorageError::UnsupportedVersion(session.version));
     }
     check_version(session.pattern.version)?;
-    let dir = path.parent().unwrap_or(Path::new(""));
-    let mut model = checked_pattern(&session.pattern, dir)?;
+    let dir = super::sound_folder(path)?;
+    let mut model = checked_pattern(&session.pattern, &dir)?;
     let file = session
         .file
         .filter(|file| file.is_absolute() && session.drafts.is_empty());
@@ -87,10 +87,10 @@ pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), Stor
     // A user may have saved a pattern here and since opened another file,
     // or opened this one under a different name. Recheck before replacing it.
     read(path)?;
-    let dir = path.parent().unwrap_or(Path::new(""));
+    let dir = super::sound_folder(path)?;
     let session = Session {
         version: SESSION_VERSION,
-        pattern: pattern_file(model, dir)?,
+        pattern: pattern_file(model, &dir)?,
         file: file.map(Path::to_owned),
         drafts: model
             .rows

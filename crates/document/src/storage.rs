@@ -612,6 +612,14 @@ fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
     Ok(model)
 }
 
+/// Relative sound names are resolved exactly once, even when the caller
+/// asks for a pattern such as `./band/groove.json`.
+fn sound_folder(path: &Path) -> std::io::Result<PathBuf> {
+    let mut folder = std::path::absolute(path)?;
+    folder.pop();
+    Ok(folder)
+}
+
 /// Saves `model` to the file at `path`, replacing it if it exists.
 ///
 /// The text is written to a temporary file next to `path` and moved over it,
@@ -626,8 +634,7 @@ fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
 /// why the pattern cannot be written as text.
 pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
     let real = real_path(path)?;
-    let dir = real.parent().unwrap_or(Path::new(""));
-    let text = to_json(model, dir)?;
+    let text = to_json(model, &sound_folder(&real)?)?;
     write_pattern(&real, text.as_bytes())
 }
 
@@ -662,7 +669,7 @@ pub fn load(path: &Path) -> Result<Model, StorageError> {
     // Some editors put a byte order mark before the text.
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
     let real = real_path(path)?;
-    from_json(text, real.parent().unwrap_or(Path::new("")))
+    from_json(text, &sound_folder(&real)?)
 }
 
 /// Whether the file at `path`, which had the pattern `expected`, has something
@@ -673,9 +680,13 @@ pub fn load(path: &Path) -> Result<Model, StorageError> {
 /// The error of the system if it is there but cannot be looked at.
 pub fn holds_something_else(path: &Path, expected: &Model) -> std::io::Result<bool> {
     // As they are written: the same sound file can have more than one path.
-    let dir = path.parent().unwrap_or(Path::new(""));
     match load(path) {
-        Ok(found) => Ok(to_json(&found, dir).ok() != to_json(expected, dir).ok()),
+        Ok(found) => {
+            let dir = sound_folder(path)?;
+            // When either comparison fails, ask before overwriting.
+            Ok(!matches!((to_json(&found, &dir), to_json(expected, &dir)),
+                (Ok(a), Ok(b)) if a == b))
+        }
         Err(StorageError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(StorageError::Io(error)) => Err(error),
         Err(_) => Ok(true),
@@ -1921,6 +1932,38 @@ mod tests {
         assert!(session::write(&session, &model, None).is_err());
         assert_eq!(std::fs::read(&pattern)?, saved);
         assert_eq!(std::fs::read(&session)?, resumed);
+        Ok(())
+    }
+
+    #[test]
+    fn relative_pattern_paths_keep_sound_paths_stable_and_detect_external_edits()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir_in(".")?;
+        let folder = directory.path().file_name().ok_or("no directory name")?;
+        let path = Path::new(".").join(folder).join("practice.json");
+        let text = file_with(
+            100,
+            r#"{"instrument":"kick","cell":"X","step":"sixteenth","sound":{"file":"kick.wav"}}"#,
+        );
+        std::fs::write(&path, &text)?;
+        let expected = load(&path)?;
+        assert!(!holds_something_else(&path, &expected)?);
+        std::fs::write(&path, text.replace("100", "120"))?;
+        assert!(holds_something_else(&path, &expected)?);
+
+        save(&path, &expected)?;
+        let plain = Path::new(folder).join("practice.json");
+        assert_eq!(load(&plain)?, expected);
+        save(&plain, &expected)?;
+        let base = std::path::absolute(folder)?;
+        assert_eq!(file_text(&load(&plain)?, &base)?, "kick.wav");
+
+        let session = Path::new(".").join(folder).join(session::FILE_NAME);
+        session::write(&session, &expected, None)?;
+        assert_eq!(
+            session::read(&session)?.ok_or("no session")?.model,
+            expected
+        );
         Ok(())
     }
 }
