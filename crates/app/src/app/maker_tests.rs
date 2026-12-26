@@ -910,6 +910,30 @@ fn a_new_name_is_free_in_the_pattern_and_in_the_list_of_the_user() -> TestResult
 }
 
 #[test]
+fn turning_a_stick_hat_into_a_pedal_releases_the_hand_on_all_its_tracks() -> TestResult {
+    use syzygy_engine::Limb::{LeftHand, RightHand};
+    let mut model = four_tracks();
+    model.make_instrument(1, &|_| false);
+    let hat = model.made_of(1).ok_or("no hat")?;
+    row_mut(&mut model, 0)?.set_instrument(Arc::clone(&hat));
+    row_mut(&mut model, 0)?.limb = Some(LeftHand);
+    row_mut(&mut model, 1)?.limb = Some(RightHand);
+    let mut harness = shown(quiet_for(model.clone()));
+    click(&mut harness, "Track 1 edit the instrument");
+    click(&mut harness, "Track 1 playing technique");
+    click(&mut harness, "Hi-hat · Pedal");
+    for index in [0, 1] {
+        let track = row(&harness, index)?;
+        assert_eq!(track.limb, None);
+        assert_eq!(track.selected_sound().key.number(), 44);
+        assert_eq!(track.selected_sound().design, hat.sounds.get(0).design);
+    }
+    undo(&mut harness);
+    assert_eq!(harness.state().model, model);
+    Ok(())
+}
+
+#[test]
 fn add_from_kit_leaves_the_other_ride_on_the_bow() -> TestResult {
     let mut model = four_tracks();
     model.make_instrument(0, &|_| false);

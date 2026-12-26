@@ -29,6 +29,17 @@ pub struct MadeSound {
 }
 
 impl MadeSound {
+    /// Choose a playing technique and start on its usual MIDI note. Selecting
+    /// the same technique again or clearing it keeps a note chosen by hand.
+    pub fn set_articulation(&mut self, next: Option<Articulation>) {
+        if next != self.articulation
+            && let Some(stroke) = next
+        {
+            self.key = stroke.info().key;
+        }
+        self.articulation = next;
+    }
+
     /// Name the playing area as well as the tone. A kit name such as
     /// "Edge closed" already says everything in "Edge · Closed".
     #[must_use]

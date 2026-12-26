@@ -3,7 +3,7 @@
 use eframe::egui::{self, Button, ComboBox, Id, InnerResponse, PopupCloseBehavior, RichText};
 use syzygy_document::instrument::MadeSound;
 use syzygy_document::instrument::kit::{Kit, Preset};
-use syzygy_engine::Instrument;
+use syzygy_engine::{Articulation, Instrument, Part};
 
 use crate::theme;
 use crate::widgets::drop_down;
@@ -19,29 +19,39 @@ pub fn kit_sound_list(
     instrument: Instrument,
     current: Option<usize>,
 ) -> Option<Preset> {
-    let count = kit.sounds(instrument).count();
-    let width = if count > 4 {
-        2.0 * SOUND_WIDTH + theme::GRID
-    } else {
-        SOUND_WIDTH
-    };
     let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.set_width(width);
+    grid(ui, kit.sounds(instrument).count(), |ui| {
         for preset in kit.presets(instrument) {
             let sound = preset.sound(kit);
             let name = sound.kit_label();
-            let button = Button::selectable(current == Some(preset.variant()), name.as_ref())
-                .frame_when_inactive(true)
-                .min_size(egui::vec2(SOUND_WIDTH, theme::CONTROL_HEIGHT))
-                .wrap();
-            let label = format!("{instrument} · {name}");
-            if ui.add(button).accessible_name(label).clicked() {
+            if choice(ui, instrument, &name, current == Some(preset.variant())) {
                 picked = Some(preset);
             }
         }
     });
     picked
+}
+
+fn grid(ui: &mut egui::Ui, count: usize, buttons: impl FnOnce(&mut egui::Ui)) {
+    let width = if count > 4 {
+        2.0 * SOUND_WIDTH + theme::GRID
+    } else {
+        SOUND_WIDTH
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.set_width(width);
+        buttons(ui);
+    });
+}
+
+fn choice(ui: &mut egui::Ui, instrument: Instrument, name: &str, selected: bool) -> bool {
+    let button = Button::selectable(selected, name)
+        .frame_when_inactive(true)
+        .min_size(egui::vec2(SOUND_WIDTH, theme::CONTROL_HEIGHT))
+        .wrap();
+    ui.add(button)
+        .accessible_name(format!("{instrument} · {name}"))
+        .clicked()
 }
 
 /// Start with any sound in the open kit.
@@ -115,14 +125,101 @@ fn browser(
     current: Option<&MadeSound>,
     note: &str,
 ) -> InnerResponse<Option<Preset>> {
+    let start = current.and_then(|sound| sound.articulation);
+    browse(ui, list, name, start, "presets", note, |ui, family| {
+        let selected = current.and_then(|sound| {
+            kit.sounds(family)
+                .iter()
+                .position(|s| s.design == sound.design)
+        });
+        kit_sound_list(ui, kit, family, selected)
+    })
+}
+
+/// The playing technique controls the available limbs and how the hats
+/// close. It also suggests a MIDI note. It never replaces a file or knobs.
+pub(super) fn stroke_picker(
+    ui: &mut egui::Ui,
+    id: Id,
+    scope: &str,
+    sound: &mut MadeSound,
+    kit_family: Option<Instrument>,
+) {
+    let current = sound.articulation;
+    let label = current.map_or_else(
+        || "Other".to_owned(),
+        |stroke| Part::from(stroke).label().into_owned(),
+    );
+    let list = ComboBox::from_id_salt(id.with("stroke"))
+        .selected_text(label)
+        .width(212.0);
+    let name = format!("{scope} playing technique");
+    ui.label("Played as");
+    let picked = if let Some(instrument) = kit_family {
+        drop_down(ui, list, &name, |ui| {
+            strokes(ui, instrument, current).map(Some)
+        })
+    } else {
+        browse(
+            ui,
+            list,
+            &name,
+            current,
+            "strokes",
+            "Choose a technique for limbs, hi-hat closing and the suggested MIDI note.",
+            |ui, family| {
+                let stroke = strokes(ui, family, current);
+                if ui
+                    .selectable_label(current.is_none(), "Other (keep MIDI note)")
+                    .clicked()
+                {
+                    Some(None)
+                } else {
+                    stroke.map(Some)
+                }
+            },
+        )
+    };
+    if let Some(next) = picked.inner {
+        sound.set_articulation(next);
+    }
+}
+
+fn strokes(
+    ui: &mut egui::Ui,
+    instrument: Instrument,
+    current: Option<Articulation>,
+) -> Option<Articulation> {
+    let available = Articulation::ALL
+        .into_iter()
+        .filter(|s| s.info().instrument == instrument);
+    let mut picked = None;
+    grid(ui, available.clone().count(), |ui| {
+        for stroke in available {
+            if choice(ui, instrument, stroke.info().label, Some(stroke) == current) {
+                picked = Some(stroke);
+            }
+        }
+    });
+    picked
+}
+
+/// The same keyboard and pointer navigation for new sounds and strokes.
+fn browse<T>(
+    ui: &mut egui::Ui,
+    list: ComboBox,
+    name: &str,
+    stroke: Option<Articulation>,
+    kind: &str,
+    note: &str,
+    contents: impl FnOnce(&mut egui::Ui, Instrument) -> Option<T>,
+) -> InnerResponse<Option<T>> {
     let list = list
         .height(340.0)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     drop_down(ui, list, name, |ui| {
-        let start = current
-            .and_then(|s| s.articulation)
-            .map_or(Instrument::Kick, |s| s.info().instrument);
-        let id = ui.scope_id().with(("family", start));
+        let start = stroke.map_or(Instrument::Kick, |s| s.info().instrument);
+        let id = ui.scope_id().with((kind, start));
         let mut family = ui.data(|data| data.get_temp(id)).unwrap_or(start);
         ui.set_width(FAMILY_WIDTH + 2.0 * SOUND_WIDTH + 2.0 * theme::GRID);
         ui.label(RichText::new(note).small().weak());
@@ -134,7 +231,7 @@ fn browser(
                         .min_size(egui::vec2(FAMILY_WIDTH, theme::CONTROL_HEIGHT));
                     if ui
                         .add(button)
-                        .accessible_name(format!("{instrument} presets"))
+                        .accessible_name(format!("{instrument} {kind}"))
                         .clicked()
                     {
                         family = instrument;
@@ -142,13 +239,7 @@ fn browser(
                     }
                 }
             });
-            let selected = current.and_then(|sound| {
-                kit.sounds(family)
-                    .iter()
-                    .position(|s| s.design == sound.design)
-            });
-            ui.vertical(|ui| kit_sound_list(ui, kit, family, selected))
-                .inner
+            ui.vertical(|ui| contents(ui, family)).inner
         })
         .inner
     })

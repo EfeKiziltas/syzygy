@@ -241,7 +241,10 @@ pub fn instrument_maker(
         sound = sound.or(remove);
         if matches!(parts, Parts::All(_)) {
             let sound = draft.made.sounds.get_mut(place);
-            ui.horizontal_wrapped(|ui| key_picker(ui, id, scope, &mut sound.key));
+            ui.horizontal_wrapped(|ui| {
+                presets::stroke_picker(ui, id, scope, sound, None);
+                key_picker(ui, id, scope, &mut sound.key);
+            });
         }
     } else {
         let note = "This track plays a WAV file of its own. Choose a sound to hear the instrument.";
@@ -924,6 +927,36 @@ mod tests {
         // Its knobs are those of a drum now.
         assert!(harness.query_by_label("Lab snare wires").is_some());
         assert!(harness.query_by_label("Lab wash").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_wav_can_change_stroke_without_losing_its_name_file_or_knobs() -> TestResult {
+        use syzygy_engine::Articulation::{HatPedal, RideBell};
+        let mut made = two_sounds()?;
+        let original = made.sounds.get(1).clone();
+        let first = made.sounds.get_mut(0);
+        first.file = Some("/music/a.wav".into());
+        let mut expected = first.clone();
+        let mut harness = bench(made);
+        for (family, label, stroke) in [("Ride", "Bell", RideBell), ("Hi-hat", "Pedal", HatPedal)] {
+            click(&mut harness, "Lab playing technique");
+            click(&mut harness, &format!("{family} strokes"));
+            click(&mut harness, &format!("{family} · {label}"));
+            expected.articulation = Some(stroke);
+            expected.key = stroke.info().key;
+            let sounds = &harness.state().made.sounds;
+            assert_eq!(sounds.get(0), &expected);
+            assert_eq!(sounds.get(1), &original);
+        }
+        click(&mut harness, "Lab MIDI export note");
+        click(&mut harness, "36 Bass Drum 1");
+        for choice in ["Hi-hat · Pedal", "Other (keep MIDI note)"] {
+            click(&mut harness, "Lab playing technique");
+            click(&mut harness, choice);
+            assert_eq!(harness.state().made.sounds.get(0).key.number(), 36);
+        }
+        assert_eq!(harness.state().made.sounds.get(0).articulation, None);
         Ok(())
     }
 
