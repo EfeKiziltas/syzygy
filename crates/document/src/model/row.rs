@@ -132,7 +132,7 @@ impl SoundChoice {
     #[must_use]
     pub fn label(&self, instrument: &TrackInstrument) -> String {
         self.file.as_deref().map_or_else(
-            || instrument.sounds().get(self.variant).name.to_string(),
+            || instrument.sound_label(self.variant).into_owned(),
             display_name,
         )
     }

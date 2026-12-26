@@ -94,7 +94,7 @@ fn shared_shaker() -> Result<Model, Box<dyn Error>> {
 fn what_is_picked_for_a_stopped_track_is_heard_once() {
     let mut rig = Rig::new(four_tracks());
     rig.click("Track 1 sound");
-    rig.click("Dark");
+    rig.click("Bow · Dark");
     assert_eq!(rig.heard(), [0]);
     rig.click("Track 2 instrument");
     rig.click("Cowbell");
@@ -164,7 +164,7 @@ fn neither_undo_nor_an_opened_pattern_is_heard() -> TestResult {
     syzygy_document::storage::save(&path, &shared_shaker()?)?;
     let mut rig = Rig::new(four_tracks());
     rig.click("Track 1 sound");
-    rig.click("Dark");
+    rig.click("Bow · Dark");
     rig.output.borrow_mut().calls.clear();
     rig.click("Undo");
     assert_eq!(rig.heard(), Vec::<usize>::new());

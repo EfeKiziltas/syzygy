@@ -68,7 +68,7 @@ const LISTS: [(&str, &str); 7] = [
     ("Track 1 limb", "Right hand"),
     ("Track 1 instrument", "Cowbell"),
     ("Track 1 instrument", "Make my own Ride…"),
-    ("Track 1 sound", "Dark"),
+    ("Track 1 sound", "Bow · Dark"),
     ("Track 1 step duration", "1/8"),
     ("Track 1 step duration", "Tuplet"),
     ("Track 1 sound", "Load WAV…"),

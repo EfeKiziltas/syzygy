@@ -54,6 +54,16 @@ impl TrackInstrument {
         }
     }
 
+    /// The kit spells out where to strike. A player's own names are shown verbatim.
+    #[must_use]
+    pub fn sound_label(&self, variant: usize) -> std::borrow::Cow<'_, str> {
+        let sound = self.sounds().get(variant);
+        match self {
+            Self::Kit(_) => sound.kit_label(),
+            Self::Made(_) => std::borrow::Cow::Borrowed(sound.name.as_str()),
+        }
+    }
+
     /// What the sound at `variant` plays: its file if it has one. A `variant` past
     /// the last one is the last one.
     #[must_use]

@@ -63,7 +63,10 @@ fn the_default_is_the_starter_groove_in_the_order_of_drum_notation() {
         .collect();
     assert_eq!(keys, [51, 44, 38, 36]);
     let sounds: Vec<_> = model.rows.iter().map(TrackRow::sound_label).collect();
-    assert_eq!(sounds, ["Bright", "Chick", "Crack", "Deep"]);
+    assert_eq!(
+        sounds,
+        ["Bow · Bright", "Pedal · Chick", "Centre · Crack", "Deep"]
+    );
     // The ride is a little quieter than the rest, and no equalizer is set.
     let volumes: Vec<_> = model
         .rows
@@ -192,7 +195,7 @@ fn changing_the_instrument_keeps_the_sound() -> Result<(), Box<dyn Error>> {
         row.set_instrument(Instrument::Ride);
     }
     assert_eq!(row(&model, 0)?.sound, SoundChoice::builtin(1));
-    assert_eq!(row(&model, 0)?.sound_label(), "Dark");
+    assert_eq!(row(&model, 0)?.sound_label(), "Bow · Dark");
     assert_eq!(row(&model, 1)?.instrument, Instrument::Ride);
     assert_eq!(row(&model, 1)?.sound_label(), "snare.wav");
     Ok(())

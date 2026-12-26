@@ -301,6 +301,68 @@ fn the_step_drop_down_offers_presets_and_tuplets() -> TestResult {
 }
 
 #[test]
+fn a_single_ride_offers_bow_bell_and_edge_without_changing_the_other_ride() -> TestResult {
+    let mut harness = tall(quiet_for(sixteenths(&[
+        (Instrument::Ride, "X."),
+        (Instrument::Ride, ".x"),
+    ])));
+    harness.get_by_label("Track 1 instrument").click();
+    harness.run();
+    assert_eq!(harness.get_all_by_label("Ride").count(), 1);
+    assert!(harness.query_by_label("Ride bell").is_none());
+    harness.get_by_label("Ride").click();
+    harness.run();
+    for (name, note) in [
+        ("Bell · Clear", 53),
+        ("Edge · Crash", 51),
+        ("Bow · Dark", 51),
+    ] {
+        harness.get_by_label("Track 1 sound").click();
+        harness.run();
+        harness.get_by_label(name).click();
+        harness.run();
+        assert_eq!(row(&harness, 0)?.selected_sound().key.number(), note);
+        assert_eq!(row(&harness, 1)?.sound, SoundChoice::builtin(0));
+        assert_eq!(
+            harness
+                .get_by_label("Track 1 sound")
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some(name)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_hat_menu_includes_all_three_stick_areas_and_both_pedal_strokes() -> TestResult {
+    let mut harness = tall(quiet_for(sixteenths(&[(Instrument::HiHat, "X")])));
+    for (label, note) in [
+        ("Bow · Closed", 42),
+        ("Edge · Half-open", 46),
+        ("Bell · Open", 46),
+        ("Pedal · Chick", 44),
+        ("Foot splash", 46),
+    ] {
+        harness.get_by_label("Track 1 sound").click();
+        harness.run();
+        harness.get_by_label(label).click();
+        harness.run();
+        assert_eq!(row(&harness, 0)?.selected_sound().key.number(), note);
+        assert_eq!(
+            harness
+                .get_by_label("Track 1 sound")
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some(label)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_custom_sound_is_listed_as_chosen_and_can_be_replaced() -> TestResult {
     let mut app = quiet();
     app.model
@@ -318,7 +380,7 @@ fn a_custom_sound_is_listed_as_chosen_and_can_be_replaced() -> TestResult {
     assert_eq!(row(&harness, 0)?.sound, kept);
     harness.get_by_label("Track 1 sound").click();
     harness.run();
-    harness.get_by_label("Dark").click();
+    harness.get_by_label("Bow · Dark").click();
     harness.run();
     assert_eq!(row(&harness, 0)?.sound, SoundChoice::builtin(1));
     Ok(())

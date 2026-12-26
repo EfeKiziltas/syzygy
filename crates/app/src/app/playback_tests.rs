@@ -51,7 +51,7 @@ fn choosing_a_builtin_sound_changes_the_model_and_sends_it() -> Result<(), Box<d
     output.borrow_mut().calls.clear();
     harness.get_by_label("Track 1 sound").click();
     harness.run();
-    harness.get_by_label("Dark").click();
+    harness.get_by_label("Bow · Dark").click();
     harness.run();
     let ride = harness.state().model.rows.first().ok_or("no ride row")?;
     assert_eq!(ride.sound, SoundChoice::builtin(1));

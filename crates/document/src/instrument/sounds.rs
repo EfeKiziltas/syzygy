@@ -1,6 +1,7 @@
 //! The sounds of a made instrument. Each has a name of its own, and there is
 //! always at least one.
 
+use std::borrow::Cow;
 use std::iter::once;
 use std::path::PathBuf;
 
@@ -28,6 +29,26 @@ pub struct MadeSound {
 }
 
 impl MadeSound {
+    /// Name the playing area as well as the tone. A kit name such as
+    /// "Edge closed" already says everything in "Edge · Closed".
+    #[must_use]
+    pub fn kit_label(&self) -> Cow<'_, str> {
+        let name = self.name.as_str();
+        let area = match self.articulation {
+            None | Some(Articulation::Kick | Articulation::Cowbell) => return Cow::Borrowed(name),
+            Some(stroke) => stroke.info().label,
+        };
+        let repeats_area = name.split_whitespace().all(|word| {
+            area.split_whitespace()
+                .any(|part| part.eq_ignore_ascii_case(word))
+        });
+        if repeats_area {
+            Cow::Borrowed(area)
+        } else {
+            Cow::Owned(format!("{area} · {name}"))
+        }
+    }
+
     /// One that plays the WAV file at `path`, named after it.
     #[must_use]
     pub(crate) fn of_file(path: PathBuf, like: &Self, taken: impl Fn(&str) -> bool) -> Self {

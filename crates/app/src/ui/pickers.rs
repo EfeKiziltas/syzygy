@@ -148,15 +148,25 @@ fn made_entry(ui: &mut egui::Ui, selected: bool, made: &MadeInstrument) -> egui:
 pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<SoundPick> {
     let list = ComboBox::from_id_salt(("sound", row.id))
         .selected_text(row.sound_label())
-        .width(100.0);
+        .width(154.0)
+        .truncate();
     let picked = drop_down(ui, list, &control_name(index, "sound"), |ui| {
         let mut picked = None;
-        for (variant, name) in row.instrument.sounds().names().into_iter().enumerate() {
-            let selected = row.sound == SoundChoice::builtin(variant);
-            if ui.selectable_label(selected, name).clicked() {
-                picked = Some(SoundPick::Choose(SoundChoice::builtin(variant)));
+        let count = row.instrument.sounds().count();
+        ui.horizontal_wrapped(|ui| {
+            if count > 4 {
+                ui.set_width(316.0);
             }
-        }
+            for variant in 0..count {
+                let selected = row.sound == SoundChoice::builtin(variant);
+                let label = row.instrument.sound_label(variant);
+                let button = Button::selectable(selected, label.as_ref())
+                    .min_size(egui::vec2(154.0, theme::CONTROL_HEIGHT));
+                if ui.add(button).clicked() {
+                    picked = Some(SoundPick::Choose(SoundChoice::builtin(variant)));
+                }
+            }
+        });
         // The current file, shown as chosen; clicking it changes nothing.
         if row.sound.file.is_some() && ui.selectable_label(true, row.sound_label()).clicked() {
             picked = Some(SoundPick::Choose(row.sound.clone()));
