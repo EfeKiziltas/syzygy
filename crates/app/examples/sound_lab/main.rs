@@ -492,9 +492,9 @@ impl Session {
     fn show(&mut self, ui: &mut egui::Ui, player: &mut impl Output, status: Option<Transport>) {
         let typing = ui.ctx().egui_wants_keyboard_input();
         let close = ui.input(|input| input.viewport().close_requested());
-        // The last number being typed counts before deciding whether to ask.
-        if close && let Some(field) = ui.memory(egui::Memory::focused) {
-            ui.memory_mut(|memory| memory.surrender_focus(field));
+        // Include the last typed or dragged value before deciding whether to ask.
+        if close {
+            syzygy::focus::finish_edit(ui.ctx());
         }
         syzygy::focus::leave_field_on_press(ui.ctx());
         let space = self.closing == Closing::Editing && !typing && ui.input(space_was_pressed);

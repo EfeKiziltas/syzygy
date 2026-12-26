@@ -11,6 +11,17 @@
 
 use eframe::egui::{self, Align, Context, Id, Memory, Rect, Ui};
 
+/// Takes the keyboard from the control that has it, so that a number that is
+/// still being typed, or a knob that the keys are moving, counts in this frame.
+/// So does a knob that the mouse still holds, which is let go of.
+/// Returns that control, to give the keyboard back afterwards.
+pub fn finish_edit(ctx: &Context) -> Option<Id> {
+    ctx.stop_dragging();
+    let focused = ctx.memory(Memory::focused)?;
+    ctx.memory_mut(|memory| memory.surrender_focus(focused));
+    Some(focused)
+}
+
 /// Takes the keyboard from a text field when the pointer is pressed outside it,
 /// or a screen reader presses something. egui does so for a click, but not when a
 /// slider is dragged: the keys would go on writing in the field. Nor for a screen

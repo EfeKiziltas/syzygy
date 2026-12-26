@@ -44,7 +44,7 @@ impl DrumApp {
         let closing = ctx.input(|input| input.viewport().close_requested());
         // With a question open, nothing is typed: its buttons have the keyboard.
         let interrupted = (!self.is_asking() && (closing || !requests.is_empty()))
-            .then(|| finish_typing(ctx))
+            .then(|| syzygy::focus::finish_edit(ctx))
             .flatten();
         let space = ctx.input(space_was_pressed) && !ctx.egui_wants_keyboard_input();
         Input {
@@ -117,17 +117,6 @@ fn is_typed(event: &egui::Event) -> bool {
         event,
         egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }
     )
-}
-
-/// Takes the keyboard from the control that has it, so that a number that is
-/// still being typed, or a knob that the keys are moving, counts in this frame.
-/// So does a knob that the mouse still holds, which is let go of.
-/// Returns that control, to give the keyboard back afterwards.
-fn finish_typing(ctx: &egui::Context) -> Option<egui::Id> {
-    ctx.stop_dragging();
-    let focused = ctx.memory(egui::Memory::focused)?;
-    ctx.memory_mut(|memory| memory.surrender_focus(focused));
-    Some(focused)
 }
 
 /// What the user is doing that decides how changes to the pattern are grouped into undo steps.

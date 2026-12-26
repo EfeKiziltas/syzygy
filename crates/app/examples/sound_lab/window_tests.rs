@@ -67,6 +67,25 @@ fn sent(window: &Window, command: &egui::ViewportCommand) -> bool {
 }
 
 #[test]
+fn closing_during_a_slider_drag_keeps_the_change_and_asks() -> TestResult {
+    let mut window = shown()?;
+    let before = window.state().lab.work.selected().design;
+    let from = window.get_by_label("Lab stick").rect().left_center() + egui::vec2(12., 0.);
+    window.drag_at(from);
+    window.run();
+    let to = from + egui::vec2(36., 0.);
+    window.hover_at(to);
+    window.run();
+    close_requested(&mut window);
+    assert!(sent(&window, &egui::ViewportCommand::CancelClose));
+    window.drop_at(to);
+    window.run();
+    click(&mut window, "Keep editing");
+    assert_ne!(before, window.state().lab.work.selected().design);
+    Ok(())
+}
+
+#[test]
 fn closing_warns_about_the_last_typed_value_and_parked_drafts() -> TestResult {
     let mut window = shown()?;
     click(&mut window, "Lab stick");
