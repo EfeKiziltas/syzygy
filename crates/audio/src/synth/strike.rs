@@ -228,9 +228,20 @@ impl Ringing {
         self.height.iter().fold(0.0, |sum, height| sum + height)
     }
 
-    fn is_inaudible(&self) -> bool {
-        let points = self.across.iter().chain(&self.height);
-        points.into_iter().all(|side| side.abs() < INAUDIBLE)
+    /// Stops spent tones and tells whether the whole group can stop.
+    fn finish_block(&mut self) -> bool {
+        let mut silent = true;
+        for (x, y) in self.across.iter_mut().zip(&mut self.height) {
+            let level = x.abs().max(y.abs());
+            silent &= level < INAUDIBLE;
+            // A short tone can enter subnormal arithmetic while its neighbours
+            // are still ringing. Stop it well after it can affect the sum.
+            if level < 1e-30 {
+                *x = 0.0;
+                *y = 0.0;
+            }
+        }
+        silent
     }
 }
 
@@ -273,7 +284,7 @@ fn ring(
                 *sample += ringing.next() * (1.0 - missing);
                 missing *= rise;
             }
-            if ringing.is_inaudible() {
+            if ringing.finish_block() {
                 break;
             }
         }
@@ -376,6 +387,22 @@ mod tests {
         sound
             .iter()
             .fold(0.0, |peak, sample| peak.max(sample.abs()))
+    }
+
+    #[test]
+    fn a_fast_decay_stops_before_it_becomes_subnormal() {
+        let mut ringing = Ringing {
+            across: [1e-32, 1e-32, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0],
+            height: [1e-32, 0.3, 1e-32, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ..Ringing::default()
+        };
+        assert!(!ringing.finish_block());
+        // A point crossing an axis is still moving on the other one.
+        let [gone, crossing, audible, ..] = ringing.across;
+        let [gone_y, audible_y, crossing_y, ..] = ringing.height;
+        assert_eq!([gone, gone_y].map(f32::to_bits), [0, 0]);
+        assert!(crossing > 0.0 && crossing_y > 0.0);
+        assert!(audible > 0.2 && audible_y > 0.2);
     }
 
     #[test]

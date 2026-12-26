@@ -113,6 +113,10 @@ fn benches(criterion: &mut Criterion) -> Result<(), Box<dyn Error>> {
     criterion.bench_function("prepare_cymbal_2s_three_strengths", |bencher| {
         bencher.iter(|| black_box(cymbal).sounds(RATE));
     });
+    let ride = Kit::shipped().start(Instrument::Ride);
+    criterion.bench_function("prepare_kit_ride_three_strengths", |bencher| {
+        bencher.iter(|| black_box(ride).sounds(RATE));
+    });
 
     for count in [4, 16] {
         let mut sequencer = Sequencer::new(RATE, Tempo::new(120)?);
