@@ -395,7 +395,7 @@ fn a_full_pool_takes_the_oldest_voice_of_the_track_with_most_voices() {
         voice(0, 100),
         voice(2, 700),
     ];
-    let stolen = start_voice(&mut voices, 2, Step::Accent);
+    let stolen = start_voice(&mut voices, 2, Step::Accent, None);
     // The oldest voice of track 0 goes, not the oldest of all.
     assert_eq!(stolen.map(|v| (v.track, v.position)), Some((0, 500)));
     assert_eq!(voices.map(|v| v.track), [1, 2, 0, 0, 2]);
@@ -416,14 +416,14 @@ fn a_tie_goes_to_the_oldest_voice_among_the_tied_tracks() {
         voice(2, 999),
     ];
     // Tracks 0 and 1 hold two each, track 2 one.
-    let stolen = start_voice(&mut voices, 3, Step::Accent);
+    let stolen = start_voice(&mut voices, 3, Step::Accent, None);
     assert_eq!(stolen.map(|v| (v.track, v.position)), Some((1, 800)));
 }
 
 #[test]
 fn a_free_voice_is_used_before_any_is_taken() {
     let mut voices = [voice(0, 500), Voice::IDLE, voice(0, 300)];
-    assert!(start_voice(&mut voices, 1, Step::Accent).is_none());
+    assert!(start_voice(&mut voices, 1, Step::Accent, None).is_none());
     assert_eq!(voices.map(|v| v.active), [true; 3]);
     assert_eq!(voices.map(|v| v.position), [500, 0, 300]);
 }
@@ -431,7 +431,7 @@ fn a_free_voice_is_used_before_any_is_taken() {
 #[test]
 fn a_voice_that_has_not_sounded_yet_has_nothing_to_fade() {
     let mut voices = [voice(0, 0)];
-    assert!(start_voice(&mut voices, 1, Step::Stroke).is_none());
+    assert!(start_voice(&mut voices, 1, Step::Stroke, None).is_none());
 }
 
 #[test]

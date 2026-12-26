@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use clock::{Clock, Lane, replace_lane};
 use num_traits::{CheckedSub as _, ToPrimitive as _};
-use syzygy_engine::{Beats, Step, StepDuration, Tempo};
+use syzygy_engine::{Beats, Hat, Part, Step, StepDuration, Tempo};
 use tail::Tails;
 use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, sound_of, start_voice};
 
@@ -75,12 +75,17 @@ fn sound_stroke(
     strip: &ChannelStrip,
     track: usize,
     step: Step,
+    part: &Part,
+    tightest: &mut Hat,
 ) -> Option<Voice> {
-    if step.is_sounding() && !strip.is_silent() {
-        start_voice(voices, track, step)
-    } else {
-        None
+    if !step.is_sounding() || strip.is_silent() {
+        return None;
     }
+    let hat = part.articulation().and_then(|stroke| stroke.info().hat);
+    if let Some(position) = hat {
+        *tightest = (*tightest).min(position);
+    }
+    start_voice(voices, track, step, hat)
 }
 
 /// Turns an [`Arrangement`] into audio, one block at a time.
@@ -108,9 +113,11 @@ pub struct Sequencer {
     /// The click that is ringing. It belongs to no track.
     click: Voice,
     voices: [Voice; MAX_VOICES],
+    /// Tightest hi-hat stroke due at the next sample, including previews.
+    tightest: Hat,
     /// Sounds that were cut off to make room, fading out. Mixed after `voices`.
     fading: [Voice; MAX_FADING],
-    /// Ends of sounds whose buffers left with an old arrangement.
+    /// Ends of sounds cut short by an edit or by closing the hi-hat.
     tails: Tails,
     /// How long a sound fades out, in frames; 0 cuts it off at once.
     fade_frames: u16,
@@ -147,6 +154,7 @@ impl Sequencer {
             count: 0,
             click: Voice::IDLE,
             voices: [Voice::IDLE; MAX_VOICES],
+            tightest: Hat::Open,
             fading: [Voice::IDLE; MAX_FADING],
             tails: Tails::new(fade_frames),
             fade_frames,
@@ -220,11 +228,17 @@ impl Sequencer {
     /// Nothing is heard of a rest, of a track that does not exist or of one
     /// that is silenced.
     pub fn strike(&mut self, track: usize, step: Step) {
-        let tracks = self.arrangement.pattern().tracks.len();
         if let Some(strip) = self.strips.get(track)
-            && track < tracks
+            && let Some(row) = self.arrangement.pattern().tracks.get(track)
         {
-            let stolen = sound_stroke(&mut self.voices, strip, track, step);
+            let stolen = sound_stroke(
+                &mut self.voices,
+                strip,
+                track,
+                step,
+                &row.part,
+                &mut self.tightest,
+            );
             if let Some(stolen) = stolen {
                 fade_out(&mut self.fading, stolen, self.fade_frames);
             }
@@ -602,7 +616,14 @@ impl Sequencer {
         for (index, ((track, lane), strip)) in slots.enumerate() {
             while lane.is_due(now) {
                 let step = track.cell.step_at(lane.next_index);
-                if let Some(stolen) = sound_stroke(&mut self.voices, strip, index, step) {
+                if let Some(stolen) = sound_stroke(
+                    &mut self.voices,
+                    strip,
+                    index,
+                    step,
+                    &track.part,
+                    &mut self.tightest,
+                ) {
                     fade_out(&mut self.fading, stolen, self.fade_frames);
                     #[cfg(test)]
                     self.steals.push(now);
@@ -638,12 +659,39 @@ impl Sequencer {
         }
     }
 
+    /// Apply a close once all strokes on this sample are known, in either
+    /// track order. Earlier hits fade through their own strips. A simultaneous
+    /// open hit has not sounded yet, so it leaves no tail.
+    fn close_hats(&mut self) {
+        let closed_to = mem::replace(&mut self.tightest, Hat::Open);
+        for voice in self
+            .voices
+            .iter_mut()
+            .filter(|v| v.active && v.hat.is_some_and(|position| position > closed_to))
+        {
+            if voice.position > 0 {
+                voice.fade_left = self.fade_frames;
+                let end = self.tails.open(voice.track);
+                add_fading_voice(
+                    voice,
+                    sound_of(&self.arrangement, voice),
+                    end,
+                    self.fade_frames,
+                );
+            }
+            voice.active = false;
+        }
+    }
+
     /// Adds every active voice to `out`.
     ///
     /// A voice of a track whose strip does nothing goes straight into `out`.
     /// The voices of any other track are first added up in that track's own
     /// bus, which then goes through the strip and into `out`.
     fn mix(&mut self, out: &mut [f32]) {
+        if self.tightest != Hat::Open {
+            self.close_hats();
+        }
         // Only the slots of tracks that exist can have a voice.
         let tracks = self.arrangement.pattern().tracks.len().min(MAX_TRACKS);
         let all_direct = self
@@ -729,6 +777,9 @@ impl Sequencer {
         }
     }
 }
+
+#[cfg(test)]
+mod hat_tests;
 
 #[cfg(test)]
 mod metronome_tests;

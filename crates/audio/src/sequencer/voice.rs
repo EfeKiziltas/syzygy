@@ -1,6 +1,6 @@
 //! The sounds that are ringing.
 
-use syzygy_engine::Step;
+use syzygy_engine::{Hat, Step};
 
 use super::MAX_TRACKS;
 use crate::arrangement::Arrangement;
@@ -14,6 +14,8 @@ pub(super) struct Voice {
     pub(super) track: usize,
     /// How hard the stroke was: which of the track's sounds this is.
     pub(super) step: Step,
+    /// Retain the position at the strike, even if a later edit reuses its WAV.
+    pub(super) hat: Option<Hat>,
     /// How many samples of the sound have been played; also its age.
     pub(super) position: usize,
     pub(super) gain: f32,
@@ -27,6 +29,7 @@ impl Voice {
         active: false,
         track: 0,
         step: Step::Rest,
+        hat: None,
         position: 0,
         gain: 0.0,
         fade_left: 0,
@@ -97,7 +100,12 @@ pub(super) fn add_fading_voice(
 ///
 /// Returns the sound that was taken over, if it was still ringing, so it can
 /// fade out instead of stopping with a click.
-pub(super) fn start_voice(voices: &mut [Voice], track: usize, step: Step) -> Option<Voice> {
+pub(super) fn start_voice(
+    voices: &mut [Voice],
+    track: usize,
+    step: Step,
+    hat: Option<Hat>,
+) -> Option<Voice> {
     let any_free = voices.iter().any(|voice| !voice.active);
     let slot = if any_free {
         voices.iter_mut().find(|voice| !voice.active)
@@ -125,6 +133,7 @@ pub(super) fn start_voice(voices: &mut [Voice], track: usize, step: Step) -> Opt
         track,
         step,
         gain: gain(step),
+        hat,
         ..Voice::IDLE
     };
     stolen

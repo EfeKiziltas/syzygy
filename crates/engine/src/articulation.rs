@@ -43,8 +43,8 @@ impl Limb {
     }
 }
 
-/// How far apart the two cymbals are after a hi-hat stroke.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// How far apart the cymbals are, from tightest to loosest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Hat {
     /// The cymbals touch.
     Closed,
