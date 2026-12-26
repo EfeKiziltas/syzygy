@@ -91,6 +91,9 @@ pub enum KitError {
     /// The names differ but the presets would sound identical.
     #[error("{0} and {1} have the same sound. Change the knobs or keep just one")]
     Duplicate(Name, Name),
+    /// The same button label would describe two different presets.
+    #[error("Two sounds would be called {0}. Choose a different name")]
+    Ambiguous(String),
     /// The file has other sounds of this instrument than were shown here.
     #[error(
         "not saved: the {0} was changed elsewhere: compare the two, and save again if this one is to stay"
@@ -265,6 +268,7 @@ impl Kit {
 /// Shared by the reader and the lab. Only made instruments can override a
 /// stroke's note, use a WAV or be left without a playing technique.
 fn check_slots(instrument: Instrument, sounds: &SoundList) -> Result<(), KitError> {
+    let mut labels = Vec::with_capacity(sounds.count());
     for (place, sound) in sounds.iter().enumerate() {
         let fits = sound.articulation.is_some_and(|stroke| {
             let info = stroke.info();
@@ -280,6 +284,11 @@ fn check_slots(instrument: Instrument, sounds: &SoundList) -> Result<(), KitErro
         {
             return Err(KitError::Duplicate(same.name.clone(), sound.name.clone()));
         }
+        let label = sound.kit_label();
+        if labels.contains(&label) {
+            return Err(KitError::Ambiguous(label.into_owned()));
+        }
+        labels.push(label);
     }
     Ok(())
 }
@@ -321,50 +330,86 @@ mod tests {
             TomMidEdge,
         };
         let kit = Kit::shipped();
-        let wanted = [
-            (Kick, 36),
-            (Kick, 36),
-            (Kick, 36),
-            (SnareCentre, 38),
-            (SnareCentre, 38),
-            (SnareRim, 38),
-            (SnareRimshot, 38),
-            (SnareEdge, 38),
-            (SnareCrossStick, 37),
-            (HatBowClosed, 42),
-            (HatBowHalfOpen, 46),
-            (HatBowOpen, 46),
-            (HatEdgeClosed, 42),
-            (HatEdgeHalfOpen, 46),
-            (HatEdgeOpen, 46),
-            (HatBellClosed, 42),
-            (HatBellHalfOpen, 46),
-            (HatBellOpen, 46),
-            (HatPedal, 44),
-            (HatSplash, 46),
-            (RideBow, 51),
-            (RideBow, 51),
-            (RideBow, 51),
-            (RideBell, 53),
-            (RideBell, 53),
-            (RideBell, 53),
-            (RideEdge, 51),
-            (Cowbell, 56),
-            (Cowbell, 56),
-            (Cowbell, 56),
-            (TomLowCentre, 45),
-            (TomMidCentre, 47),
-            (TomHighCentre, 50),
-            (TomLowEdge, 45),
-            (TomMidEdge, 47),
-            (TomHighEdge, 50),
-        ];
-        let played: Vec<_> = Instrument::ALL
-            .into_iter()
-            .flat_map(|i| kit.sounds(i).iter())
-            .map(|s| (s.articulation, s.key.number()))
-            .collect();
-        assert_eq!(played, wanted.map(|(stroke, key)| (Some(stroke), key)));
+        // A lab addition may follow the sounds used by existing patterns.
+        // Inserting, renaming or moving one would change a saved choice.
+        let original = |instrument, slots: &[(&str, Articulation, u8)]| {
+            let actual: Vec<_> = kit
+                .sounds(instrument)
+                .iter()
+                .map(|s| (s.name.as_str(), s.articulation, s.key.number()))
+                .collect();
+            let wanted: Vec<_> = slots
+                .iter()
+                .map(|&(name, stroke, note)| (name, Some(stroke), note))
+                .collect();
+            assert!(actual.starts_with(&wanted), "{instrument}: {actual:?}");
+        };
+        original(
+            Instrument::Kick,
+            &[
+                ("Deep", Kick, 36),
+                ("Punchy", Kick, 36),
+                ("Tight", Kick, 36),
+            ],
+        );
+        original(
+            Instrument::Snare,
+            &[
+                ("Crack", SnareCentre, 38),
+                ("Fat", SnareCentre, 38),
+                ("Rim", SnareRim, 38),
+                ("Rimshot", SnareRimshot, 38),
+                ("Edge", SnareEdge, 38),
+                ("Cross-stick", SnareCrossStick, 37),
+            ],
+        );
+        original(
+            Instrument::HiHat,
+            &[
+                ("Closed", HatBowClosed, 42),
+                ("Half-open", HatBowHalfOpen, 46),
+                ("Open", HatBowOpen, 46),
+                ("Edge closed", HatEdgeClosed, 42),
+                ("Edge half-open", HatEdgeHalfOpen, 46),
+                ("Edge open", HatEdgeOpen, 46),
+                ("Bell closed", HatBellClosed, 42),
+                ("Bell half-open", HatBellHalfOpen, 46),
+                ("Bell open", HatBellOpen, 46),
+                ("Chick", HatPedal, 44),
+                ("Splash", HatSplash, 46),
+            ],
+        );
+        original(
+            Instrument::Ride,
+            &[
+                ("Bright", RideBow, 51),
+                ("Dark", RideBow, 51),
+                ("Wash", RideBow, 51),
+                ("Clear", RideBell, 53),
+                ("Low", RideBell, 53),
+                ("Ping", RideBell, 53),
+                ("Crash", RideEdge, 51),
+            ],
+        );
+        original(
+            Instrument::Cowbell,
+            &[
+                ("Medium", Cowbell, 56),
+                ("Low", Cowbell, 56),
+                ("High", Cowbell, 56),
+            ],
+        );
+        original(
+            Instrument::Tom,
+            &[
+                ("Low", TomLowCentre, 45),
+                ("Mid", TomMidCentre, 47),
+                ("High", TomHighCentre, 50),
+                ("Low edge", TomLowEdge, 45),
+                ("Mid edge", TomMidEdge, 47),
+                ("High edge", TomHighEdge, 50),
+            ],
+        );
         for stroke in Articulation::ALL {
             let preset = kit.preset(stroke).ok_or("missing preset")?;
             assert_eq!(preset.sound(kit).articulation, Some(stroke));
@@ -521,6 +566,25 @@ mod tests {
         drum.pitch_hz += 1.0;
         kit.keep(&file, Instrument::Kick, &kicks)?;
         assert_eq!(Kit::open(&file)?, kit);
+        Ok(())
+    }
+
+    #[test]
+    fn kit_buttons_must_be_distinguishable_after_the_zone_is_shown() -> Result<(), Box<dyn Error>> {
+        let (_folder, file) = copy()?;
+        let mut kit = Kit::open(&file)?;
+        let mut hats = kit.sounds(Instrument::HiHat).clone();
+        let added = hats.add_like(0).ok_or("no room")?;
+        let other = kit.sounds(Instrument::Ride).get(0).design;
+        hats.get_mut(added).design = other;
+        hats.get_mut(added).name = Name::new("Bow")?;
+        assert_eq!(hats.get(added).kit_label(), hats.get(0).kit_label());
+        let error = kit
+            .keep(&file, Instrument::HiHat, &hats)
+            .err()
+            .ok_or("same label twice")?;
+        assert!(error.to_string().contains("Bow · Closed"));
+        assert_eq!(std::fs::read_to_string(&file)?, SHIPPED);
         Ok(())
     }
 
