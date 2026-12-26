@@ -77,9 +77,9 @@ pub use track::Track;
 #[macro_export]
 macro_rules! all_variants {
     ($name:ident: $first:ident $(, $rest:ident)* $(,)?) => {{
-        // The imports reject duplicates. Rust checks the match against the whole enum.
+        // Named imports reject duplicates.
         use $name::{$first, $($rest),*};
-        match $first {
+        match $first { // Add any missing variant to the list at the call site.
             $first $(| $rest)* => [$first, $($rest),*],
         }
     }};

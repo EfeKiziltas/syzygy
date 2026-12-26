@@ -136,17 +136,17 @@ or scheduled jobs unasked.
 
 ## Before a review
 
-Check the combined diff again after fixes. For every changed rule, name its
-owner, observable effect and test or lint. Report gaps and partial checks.
+Check the full diff again after fixes. Name each changed rule's owner, observable effect
+and test or lint. Run strict Clippy on production code. Report gaps and partial checks.
 
 1. **Challenge promises** in code, commits, descriptions and this guide. Look for
-   "cannot", "never", "always" and "only". Before weakening a useful promise, try the
-   smallest change that enforces it. Try a new variant in a copy. Check each state,
-   loop and generator. Omit and duplicate each entry separately and resize the array.
-   Run strict Clippy on production code and record misses. Pair each `compile_fail`
-   with a passing twin. Stable rustdoc ignores error codes. For validation changes, limit a
-   temporary setting only in the reader. Save and reopen a pattern and session at the
-   limit. Just over it, check the error and that both earlier files kept every byte.
+   "cannot", "never", "always" and "only". Try the smallest fix before weakening one.
+   For a complete enum list, try a new variant in a copy. Check states, loops and
+   generators, including symbols in text. Test promised order independently.
+   Only when changing `all_variants!`, test omissions and repeats with matching lengths.
+   Pair each `compile_fail` with a passing twin. Stable rustdoc ignores error codes.
+   For validation, limit a setting only in the reader. Save and reopen a pattern and
+   session at the limit. Just over it, check the error and that both files kept every byte.
 2. **Exercise the whole task** through real entry points. As an outside caller, try empty
    input, repeated calls and error recovery in public APIs. Document what callers need.
 3. **Trace callers** of changed APIs, modes and helpers across the workspace.
