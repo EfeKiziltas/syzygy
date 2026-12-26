@@ -293,6 +293,21 @@ mod tests {
     use syzygy_engine::Step;
 
     #[test]
+    fn zero_level_shares_one_silent_tail_at_all_strengths() -> Result<(), DesignError> {
+        for level in [0.0, -0.0] {
+            let cymbal = Design::from_knobs("cymbal", [("level", level), ("seconds", 6.0)])?;
+            let set = cymbal.sounds(48_000);
+            assert_eq!(set.frames(), 288_000);
+            let one = set.of(Step::Accent);
+            assert!(one.iter().all(|v| v.abs() <= f32::EPSILON));
+            for step in [Step::Ghost, Step::Stroke] {
+                assert!(std::sync::Arc::ptr_eq(one, set.of(step)));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_tiny_nonzero_layer_still_makes_finite_samples() -> Result<(), DesignError> {
         for layer in ["body", "stick", "wash"] {
             let design = Design::from_knobs("cymbal", [(layer, 1e-40), ("level", 1.0)])?;

@@ -33,17 +33,25 @@ const FADE_SECONDS: f64 = 0.01;
 /// The sounds of a ghost stroke, a stroke and an accent on the same instrument.
 pub(super) fn strike(recipe: &Recipe<'_>, sample_rate: u32) -> SoundSet {
     let rate = f64::from(sample_rate.max(1));
-    let mut part = vec![0.0; frames(recipe.seconds, rate)];
+    let length = frames(recipe.seconds, rate);
+    if recipe.level <= 0.0 {
+        return SoundSet::from(silence(length));
+    }
+    let mut part = vec![0.0; length];
     let [ghost, stroke, accent] =
         HITS.map(|(hardness, seed)| hit(recipe, hardness, seed, rate, &mut part));
     SoundSet::new(ghost, stroke, accent)
+}
+
+fn silence(length: usize) -> Sound {
+    std::iter::repeat_n(0.0, length).collect()
 }
 
 /// One hit. Every strength has the same peak, so that how loud a stroke is
 /// depends only on its gain.
 fn hit(recipe: &Recipe<'_>, hardness: f64, seed: u32, rate: f64, part: &mut [f32]) -> Sound {
     // Mix straight into the shared sound. Only this hit owns it until it is ready.
-    let mut sound: Sound = std::iter::repeat_n(0.0, part.len()).collect();
+    let mut sound = silence(part.len());
     let mix = Arc::make_mut(&mut sound);
     let edge = recipe.edge_hz * hardness;
     for group in recipe.resonances.iter().filter(|group| group.level > 0.0) {
