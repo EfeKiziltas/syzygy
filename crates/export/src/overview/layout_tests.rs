@@ -214,7 +214,7 @@ fn a_step_is_whole_or_cut_into_a_first_piece_a_last_piece_and_those_between() ->
     assert_eq!(pieces(0), [cut, cut].concat());
     assert_eq!(pieces(1), vec![Piece::Whole; 10]);
     // Only a piece that continues a step from the line before is a tail.
-    let all = [Piece::Whole, Piece::First, Piece::Middle, Piece::Last];
+    let all = syzygy_engine::all_variants!(Piece: Whole, First, Middle, Last);
     assert_eq!(all.map(Piece::is_tail), [false, false, true, true]);
     Ok(())
 }
