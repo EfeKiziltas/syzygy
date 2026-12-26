@@ -117,6 +117,9 @@ impl History {
                 Gesture::Nudging(_) => gesture == *open || gesture == Gesture::Idle,
                 Gesture::Dragging | Gesture::Idle => gesture != Gesture::Idle,
             });
+            if self.open.is_none() {
+                self.finish_step();
+            }
             return;
         }
         let continues = match self.open {
@@ -129,10 +132,8 @@ impl History {
         };
         let mut open = (gesture != Gesture::Idle).then_some((gesture, now));
         if !continues {
+            self.finish_step();
             self.undo.push_back(self.current.clone());
-            if self.undo.len() > MAX_STEPS {
-                self.undo.pop_front();
-            }
             self.redo_before = mem::take(&mut self.redo);
         } else if self
             .undo
@@ -148,11 +149,25 @@ impl History {
         }
         self.current = model.clone();
         self.open = open;
+        if self.open.is_none() {
+            self.finish_step();
+        }
+    }
+
+    /// A gesture may still return to its starting point. Keep the oldest
+    /// step and the old redo branch until this one is definite.
+    fn finish_step(&mut self) {
+        if self.undo.len() > MAX_STEPS {
+            self.undo.pop_front();
+        }
+        self.redo_before.clear();
     }
 
     /// Puts `model` back to what it was before the last step. Returns whether there was one.
     pub fn undo(&mut self, model: &mut Model, now: Instant) -> bool {
         self.observe(model, Gesture::Idle, now);
+        // Undo also ends a series of nudges, even between two key presses.
+        self.finish_step();
         let Some(previous) = self.undo.pop_back() else {
             return false;
         };
@@ -516,6 +531,41 @@ mod tests {
         assert!(history.can_undo());
         model.move_row(0, 1);
         history.observe(&model, Gesture::Dragging, now);
+        assert!(!history.can_undo());
+    }
+
+    #[test]
+    fn cancelling_at_the_history_limit_keeps_the_oldest_step() {
+        let now = Instant::now();
+        for gesture in [Gesture::Dragging, TYPING, Gesture::Nudging(Field(1))] {
+            let mut history = History::new(&at(100));
+            for bpm in 101..=200 {
+                history.observe(&at(bpm), Gesture::Idle, now);
+            }
+            history.observe(&at(205), gesture, now);
+            history.observe(&at(200), gesture, now);
+            let mut model = at(200);
+            for expected in (100..200).rev() {
+                assert!(history.undo(&mut model, now));
+                assert_eq!(model, at(expected));
+            }
+            assert!(!history.can_undo());
+        }
+    }
+
+    #[test]
+    fn undo_during_a_nudge_keeps_only_the_last_hundred_edits() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        for bpm in 101..=200 {
+            history.observe(&at(bpm), Gesture::Idle, now);
+        }
+        let mut model = at(201);
+        history.observe(&model, Gesture::Nudging(Field(1)), now);
+        for _ in 0..MAX_STEPS {
+            assert!(history.undo(&mut model, now));
+        }
+        assert_eq!(model, at(101));
         assert!(!history.can_undo());
     }
 }
