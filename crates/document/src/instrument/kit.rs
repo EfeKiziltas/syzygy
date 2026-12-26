@@ -29,8 +29,13 @@ pub const KIT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/kit.json
 /// A saved pattern has a sound by its place in the list. So a new one goes at the
 /// end, and none is ever taken out: [`Kit::keep`] sees to that.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "KitFile")]
+pub struct Kit(KitFile);
+
+/// The slots in the file, before checking that each stroke is on its instrument.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Kit {
+struct KitFile {
     kick: SoundsDto,
     snare: SoundsDto,
     hi_hat: SoundsDto,
@@ -129,14 +134,26 @@ impl SoundsDto {
 
 impl Default for Kit {
     fn default() -> Self {
-        Self {
+        Self(KitFile {
             kick: SoundsDto::plain(Instrument::Kick),
             snare: SoundsDto::plain(Instrument::Snare),
             hi_hat: SoundsDto::plain(Instrument::HiHat),
             ride: SoundsDto::plain(Instrument::Ride),
             cowbell: SoundsDto::plain(Instrument::Cowbell),
             tom: SoundsDto::plain(Instrument::Tom),
+        })
+    }
+}
+
+impl TryFrom<KitFile> for Kit {
+    type Error = KitError;
+
+    fn try_from(file: KitFile) -> Result<Self, KitError> {
+        let kit = Self(file);
+        for instrument in Instrument::ALL {
+            check_slots(instrument, kit.sounds(instrument))?;
         }
+        Ok(kit)
     }
 }
 
@@ -160,11 +177,7 @@ impl Kit {
     }
 
     fn from_json(text: &[u8]) -> Result<Self, KitError> {
-        let kit: Self = serde_json::from_slice(text)?;
-        for instrument in Instrument::ALL {
-            check_slots(instrument, kit.sounds(instrument))?;
-        }
-        Ok(kit)
+        Self::try_from(serde_json::from_slice::<KitFile>(text)?)
     }
 
     fn to_json(&self) -> Result<String, KitError> {
@@ -177,12 +190,12 @@ impl Kit {
     #[must_use]
     pub const fn sounds(&self, instrument: Instrument) -> &SoundList {
         let SoundsDto(sounds) = match instrument {
-            Instrument::Kick => &self.kick,
-            Instrument::Snare => &self.snare,
-            Instrument::HiHat => &self.hi_hat,
-            Instrument::Ride => &self.ride,
-            Instrument::Cowbell => &self.cowbell,
-            Instrument::Tom => &self.tom,
+            Instrument::Kick => &self.0.kick,
+            Instrument::Snare => &self.0.snare,
+            Instrument::HiHat => &self.0.hi_hat,
+            Instrument::Ride => &self.0.ride,
+            Instrument::Cowbell => &self.0.cowbell,
+            Instrument::Tom => &self.0.tom,
         };
         sounds
     }
@@ -210,12 +223,12 @@ impl Kit {
 
     const fn sounds_mut(&mut self, instrument: Instrument) -> &mut SoundList {
         let SoundsDto(sounds) = match instrument {
-            Instrument::Kick => &mut self.kick,
-            Instrument::Snare => &mut self.snare,
-            Instrument::HiHat => &mut self.hi_hat,
-            Instrument::Ride => &mut self.ride,
-            Instrument::Cowbell => &mut self.cowbell,
-            Instrument::Tom => &mut self.tom,
+            Instrument::Kick => &mut self.0.kick,
+            Instrument::Snare => &mut self.0.snare,
+            Instrument::HiHat => &mut self.0.hi_hat,
+            Instrument::Ride => &mut self.0.ride,
+            Instrument::Cowbell => &mut self.0.cowbell,
+            Instrument::Tom => &mut self.0.tom,
         };
         sounds
     }
@@ -541,12 +554,28 @@ mod tests {
         Ok((folder, file))
     }
 
+    /// Leave space to add a sound even when a shipped instrument is full.
+    fn one_each() -> Result<(tempfile::TempDir, std::path::PathBuf, Kit), Box<dyn Error>> {
+        let (folder, file) = copy()?;
+        let mut kit = Kit::shipped().clone();
+        for instrument in Instrument::ALL {
+            let first = kit.sounds(instrument).get(0).clone();
+            *kit.sounds_mut(instrument) = SoundList::from(first);
+        }
+        std::fs::write(&file, kit.to_json()?)?;
+        Ok((folder, file, kit))
+    }
+
     #[test]
     fn a_duplicate_after_the_knobs_are_limited_must_not_break_the_kit() -> Result<(), Box<dyn Error>>
     {
-        let (_folder, file) = copy()?;
-        let mut kit = Kit::open(&file)?;
+        let (_folder, file, mut kit) = one_each()?;
+        let before = kit.clone();
         let mut kicks = kit.sounds(Instrument::Kick).clone();
+        let Design::Drum(drum) = &mut kicks.get_mut(0).design else {
+            return Err("expected a kick".into());
+        };
+        drum.level = 1.0;
         let place = kicks.add_like(0).ok_or("no spare slot")?;
         let Design::Drum(drum) = &mut kicks.get_mut(place).design else {
             return Err("expected a kick".into());
@@ -557,8 +586,8 @@ mod tests {
             kit.keep(&file, Instrument::Kick, &kicks),
             Err(KitError::Duplicate(..))
         ));
-        assert_eq!(kit, *Kit::shipped());
-        assert_eq!(std::fs::read_to_string(&file)?, SHIPPED);
+        assert_eq!(kit, before);
+        assert_eq!(std::fs::read_to_string(&file)?, before.to_json()?);
         assert_eq!(Kit::open(&file)?, kit);
         let Design::Drum(drum) = &mut kicks.get_mut(place).design else {
             return Err("expected a kick".into());
@@ -571,8 +600,8 @@ mod tests {
 
     #[test]
     fn kit_buttons_must_be_distinguishable_after_the_zone_is_shown() -> Result<(), Box<dyn Error>> {
-        let (_folder, file) = copy()?;
-        let mut kit = Kit::open(&file)?;
+        let (_folder, file, mut kit) = one_each()?;
+        let before = kit.clone();
         let mut hats = kit.sounds(Instrument::HiHat).clone();
         let added = hats.add_like(0).ok_or("no room")?;
         let other = kit.sounds(Instrument::Ride).get(0).design;
@@ -584,7 +613,7 @@ mod tests {
             .err()
             .ok_or("same label twice")?;
         assert!(error.to_string().contains("Bow · Closed"));
-        assert_eq!(std::fs::read_to_string(&file)?, SHIPPED);
+        assert_eq!(std::fs::read_to_string(&file)?, before.to_json()?);
         Ok(())
     }
 
@@ -655,6 +684,7 @@ mod tests {
             let bad = SHIPPED.replacen(r#""articulation": "kick","#, field, 1);
             let error = Kit::from_json(bad.as_bytes()).err().ok_or("kit accepted")?;
             assert!(error.to_string().contains(problem), "{error}");
+            assert!(serde_json::from_str::<Kit>(&bad).is_err(), "{field}");
         }
         Ok(())
     }
@@ -676,8 +706,8 @@ mod tests {
     #[test]
     fn each_instrument_is_saved_in_its_own_place() -> Result<(), Box<dyn Error>> {
         for instrument in Instrument::ALL {
-            let (_folder, file) = copy()?;
-            let mut kit = Kit::open(&file)?;
+            let (_folder, file, mut kit) = one_each()?;
+            let before = kit.clone();
             let mut sounds = kit.sounds(instrument).clone();
             let added = sounds.add_like(0).ok_or("no room")?;
             let design = &mut sounds.get_mut(added).design;
@@ -694,7 +724,7 @@ mod tests {
                 let expected = if other == instrument {
                     &sounds
                 } else {
-                    Kit::shipped().sounds(other)
+                    before.sounds(other)
                 };
                 assert_eq!(kit.sounds(other), expected, "{other} after {instrument}");
             }
