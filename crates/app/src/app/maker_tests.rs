@@ -12,7 +12,7 @@ use syzygy::notice::Level;
 use syzygy::theme::instrument_accent;
 use syzygy_audio::MAX_TRACKS;
 use syzygy_document::arrangement::Snapshot;
-use syzygy_document::instrument::kit::Kit;
+use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_document::instrument::shelf::Shelf;
 use syzygy_document::instrument::{MadeInstrument, Name, Tint};
 use syzygy_document::model::{Model, SoundChoice};
@@ -110,8 +110,8 @@ fn a_changed_instrument_is_heard() -> TestResult {
     output.borrow_mut().calls.clear();
     click(&mut harness, "Track 1 edit the instrument");
     // Its colour is not heard, but where a knob stands is.
-    click(&mut harness, "Track 1 start from");
-    click(&mut harness, "Tom");
+    click(&mut harness, "Track 1 load preset");
+    click(&mut harness, "Tom · High");
     let calls = output.borrow().calls.clone();
     let last = calls.iter().rev().find_map(fake::Call::arrangement);
     let arrangement = last.ok_or("no arrangement was sent")?;
@@ -231,7 +231,7 @@ fn the_menu_adds_a_track_with_a_new_instrument_while_there_is_room() -> TestResu
     let ctx = harness.ctx.clone();
     let app = harness.state_mut();
     app.perform(
-        MenuAction::NewInstrument(Instrument::Snare),
+        MenuAction::NewInstrument(Preset::first(Instrument::Snare)),
         &ctx,
         Instant::now(),
     );
@@ -242,7 +242,7 @@ fn the_menu_adds_a_track_with_a_new_instrument_while_there_is_room() -> TestResu
     let app = harness.state_mut();
     for _ in 0..=MAX_TRACKS {
         app.perform(
-            MenuAction::NewInstrument(Instrument::Snare),
+            MenuAction::NewInstrument(Preset::first(Instrument::Snare)),
             &ctx,
             Instant::now(),
         );
@@ -367,7 +367,7 @@ fn a_panel_that_is_opened_is_scrolled_to() -> TestResult {
 /// Adds an instrument as the menu bar does.
 fn add_instrument(harness: &mut Harness<'static, DrumApp>, start: Instrument) {
     let ctx = harness.ctx.clone();
-    let action = MenuAction::NewInstrument(start);
+    let action = MenuAction::NewInstrument(Preset::first(start));
     harness.state_mut().perform(action, &ctx, Instant::now());
     harness.run();
 }
@@ -829,7 +829,7 @@ fn a_new_name_is_free_in_the_pattern_and_in_the_list_of_the_user() -> TestResult
     let ctx = harness.ctx.clone();
     let mut app = app_in(folder.path(), four_tracks());
     app.perform(
-        MenuAction::NewInstrument(Instrument::RideBell),
+        MenuAction::NewInstrument(Preset::first(Instrument::RideBell)),
         &ctx,
         Instant::now(),
     );
@@ -839,14 +839,47 @@ fn a_new_name_is_free_in_the_pattern_and_in_the_list_of_the_user() -> TestResult
 }
 
 #[test]
+fn a_new_instrument_and_a_replacement_can_use_any_kit_sound() -> TestResult {
+    let mut harness = shown(quiet_for(four_tracks()));
+    click(&mut harness, "New instrument");
+    click(&mut harness, "Ride · Dark");
+    let created = harness.state().model.clone();
+    let ride = created.made_of(4).ok_or("no new instrument")?;
+    assert_eq!(ride.name.as_str(), "My Ride");
+    assert_eq!(
+        ride.sounds.get(0).design,
+        Kit::shipped().sounds(Instrument::Ride).get(1).design
+    );
+    assert_eq!(ride.key.number(), 51);
+
+    click(&mut harness, "Track 5 load preset");
+    click(&mut harness, "Ride bell · Ping");
+    let changed = harness.state().model.clone();
+    let bell = changed.made_of(4).ok_or("instrument lost")?;
+    assert_eq!(bell.name, ride.name);
+    assert_eq!(bell.sounds.names(), ride.sounds.names());
+    assert_eq!(
+        bell.sounds.get(0).design,
+        Kit::shipped().sounds(Instrument::RideBell).get(2).design
+    );
+    assert_eq!(bell.key.number(), 53);
+    click(&mut harness, "Undo");
+    assert_eq!(harness.state().model, created);
+    click(&mut harness, "Redo");
+    assert_eq!(harness.state().model, changed);
+    Ok(())
+}
+
+#[test]
 fn the_new_instrument_list_adds_a_track_and_opens_its_panel() -> TestResult {
     let mut harness = shown(quiet_for(four_tracks()));
     click(&mut harness, "New instrument");
-    assert!(harness.query_by_label("Start from a").is_some());
-    for start in Instrument::ALL {
-        assert!(harness.query_by_label(start.name()).is_some());
+    for instrument in Instrument::ALL {
+        for name in Kit::shipped().sounds(instrument).names() {
+            harness.get_by_label(&format!("{instrument} · {name}"));
+        }
     }
-    click(&mut harness, "Snare");
+    click(&mut harness, "Snare · Crack");
     let added = row(&harness, 4)?;
     assert_eq!(added.instrument.name(), "My Snare");
     assert_eq!(added.instrument.sounds().names(), ["Main"]);

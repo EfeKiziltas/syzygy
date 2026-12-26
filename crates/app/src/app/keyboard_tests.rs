@@ -99,7 +99,7 @@ fn a_new_instrument_that_was_picked_by_key_has_the_keyboard() -> TestResult {
     let mut harness = shown(four_tracks());
     harness.set_size(MIN_SIZE);
     open(&mut harness, "New instrument");
-    go_to(&mut harness, Key::Tab, "Tom")?;
+    go_to(&mut harness, Key::Tab, "Tom · High")?;
     press(&mut harness, Key::Enter);
     let (name, handle) = focused(&harness).ok_or("nowhere")?;
     assert_eq!(name, "Track 5 handle");
@@ -124,7 +124,7 @@ fn scroll_down(harness: &mut Harness<'static, DrumApp>, points: f32) {
 /// The ways to an instrument of one's own: the list, what is picked, and the
 /// track that has it then. The third track plays one that somebody made.
 const MAKERS: [(&str, &str, usize); 3] = [
-    ("New instrument", "Tom", 5),
+    ("New instrument", "Tom · High", 5),
     ("Track 4 instrument", "Make my own Kick…", 4),
     ("Track 3 instrument", "Make a copy of Shaker…", 3),
 ];
@@ -237,7 +237,7 @@ fn a_new_instrument_that_was_clicked_leaves_the_keyboard_alone() {
     let mut harness = shown(four_tracks());
     harness.set_size(egui::vec2(1000.0, 1200.0));
     harness.run();
-    for label in ["New instrument", "Tom"] {
+    for label in ["New instrument", "Tom · High"] {
         harness.get_by_label(label).click();
         harness.run();
     }
@@ -275,7 +275,7 @@ fn the_lists_of_an_instrument_close_too() -> TestResult {
     Section::Instrument.set_open(&harness.ctx, id, true);
     harness.run();
     for (list, item) in [
-        ("Track 1 start from", "Tom"),
+        ("Track 1 load preset", "Tom · Mid"),
         ("Track 1 MIDI export note", "56 Cowbell"),
     ] {
         open(&mut harness, list);

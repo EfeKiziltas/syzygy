@@ -16,7 +16,7 @@ use std::sync::Arc;
 use syzygy_audio::{MAX_TRACKS, StripSettings};
 use syzygy_engine::{Cell, Instrument, Pattern, PercussionKey, Step, Tempo};
 
-use crate::instrument::kit::Kit;
+use crate::instrument::kit::{Kit, Preset};
 use crate::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint, TrackInstrument};
 use crate::volume::Volume;
 
@@ -205,17 +205,17 @@ impl Model {
     pub fn add_made(
         &mut self,
         kit: &Kit,
-        start: Instrument,
+        start: Preset,
         taken: &dyn Fn(&str) -> bool,
     ) -> Option<usize> {
         let place = self.add_row()?;
         let sound = MadeSound {
             name: Name::free("Main", |_| false),
-            design: kit.start(start),
+            design: start.sound(kit).design,
             file: None,
         };
-        let like = my(start.name());
-        let made = self.newcomer(&like, start.key(), SoundList::from(sound), taken);
+        let like = my(start.instrument.name());
+        let made = self.newcomer(&like, start.instrument.key(), SoundList::from(sound), taken);
         // It is there: it was just added. (Not an `if let`: its else would be a
         // line that no test can reach.)
         let added = self.rows.get_mut(place).into_iter();

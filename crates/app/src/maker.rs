@@ -14,7 +14,7 @@ use eframe::egui::{
     Stroke, TextEdit, WidgetInfo, emath::round_to_decimals, text_edit::TextEditState,
 };
 use syzygy_audio::{Design, Knob, Unit};
-use syzygy_document::instrument::kit::Kit;
+use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_engine::{Instrument, PercussionKey};
 
 use crate::focus::{Reminder, by_key};
@@ -36,8 +36,9 @@ const SWATCH: f32 = 24.0;
 /// seconds. A held key repeats much faster than this.
 const KEY_REST: f64 = 0.3;
 
-/// How tall the list of a new instrument gets before it scrolls: all of it shows.
-const NEW_LIST_HEIGHT: f32 = 420.0;
+/// Keep room for more kit sounds in the lab without making the picker taller
+/// than the smallest window.
+const PRESET_HEIGHT: f32 = 340.0;
 
 /// What of an instrument the panel can change.
 #[derive(Clone, Copy)]
@@ -228,7 +229,7 @@ pub fn instrument_maker(
     let mut dragged = false;
     let mut turned = false;
     if let Some(place) = chosen {
-        let remove = sound_controls(ui, id, scope, &mut draft, place, kit);
+        let remove = sound_controls(ui, id, scope, &mut draft, place, kit, parts);
         let before = draft.made.sounds.get(place).file.is_some();
         (dragged, turned) = sound_body(ui, scope, &mut draft.made, place);
         let after = draft.made.sounds.get(place).file.is_some();
@@ -310,7 +311,7 @@ fn sound_list(
     edit
 }
 
-/// The name of the chosen sound, what to start its knobs from, and the button
+/// The name of the chosen sound, a preset for its knobs and the button
 /// that removes it.
 fn sound_controls(
     ui: &mut egui::Ui,
@@ -319,6 +320,7 @@ fn sound_controls(
     draft: &mut Draft,
     place: usize,
     kit: &Kit,
+    parts: Parts<'_>,
 ) -> Option<SoundEdit> {
     let mut edit = None;
     let mut name = draft.made.sounds.get(place).name.clone();
@@ -350,14 +352,15 @@ fn sound_controls(
         name_field(ui, field, &mut text, &mut name, &others);
         let only = draft.made.sounds.count() == 1;
         let sound = draft.made.sounds.get_mut(place);
-        // With a file, nobody would hear what it did.
+        // A file takes the place of the knobs. A note belongs to the whole
+        // instrument, so changing one of several sounds must leave it alone.
+        let set_note = only && matches!(parts, Parts::All(_));
         if sound.file.is_none()
-            && let Some(start) = start_picker(ui, id, scope, &sound.design, kit)
+            && let Some(preset) = load_preset(ui, id, scope, &sound.design, kit, set_note)
         {
-            sound.design = kit.start(start);
-            // With more sounds, the note is that of the instrument, not of this one.
-            if only {
-                draft.made.key = start.key();
+            sound.design = preset.sound(kit).design;
+            if set_note {
+                draft.made.key = preset.instrument.key();
             }
         }
         if !only
@@ -562,42 +565,73 @@ fn key_picker(ui: &mut egui::Ui, id: Id, scope: &str, key: &mut PercussionKey) {
     *key = picked.inner.unwrap_or(*key);
 }
 
-/// The list of what a new instrument can start from, and which one was picked.
-pub fn new_instrument_list(ui: &mut egui::Ui) -> InnerResponse<Option<Instrument>> {
+/// Start with any sound in the open kit.
+pub fn new_instrument_list(ui: &mut egui::Ui, kit: &Kit) -> InnerResponse<Option<Preset>> {
     let list = ComboBox::from_id_salt("new instrument")
         .selected_text("New instrument")
-        .height(NEW_LIST_HEIGHT);
+        .height(PRESET_HEIGHT);
     drop_down(ui, list, "New instrument", |ui| {
-        ui.label(RichText::new("Start from a").small().weak());
-        let clicked = |start: &Instrument| ui.selectable_label(false, start.name()).clicked();
-        Instrument::ALL.into_iter().filter(clicked).last()
+        preset_list(ui, kit, None, "Choose a sound for your new instrument")
     })
 }
 
-/// The known instruments to start a sound again from, and which one was picked.
-/// The list shows the one that the sound is like, until a knob is turned.
-fn start_picker(
+/// A preset is copied once. The button stays the same when the knobs turn.
+fn load_preset(
     ui: &mut egui::Ui,
     id: Id,
     scope: &str,
     design: &Design,
     kit: &Kit,
-) -> Option<Instrument> {
-    ui.label("Start from");
-    let like = Instrument::ALL
-        .into_iter()
-        .find(|i| kit.start(*i) == *design);
-    let list = ComboBox::from_id_salt(id.with("start"))
-        .selected_text(like.map_or("Choose…", Instrument::name))
-        .width(98.0);
-    let picked = drop_down(ui, list, &format!("{scope} start from"), |ui| {
-        let chosen = |start: &Instrument| {
-            ui.selectable_label(like == Some(*start), start.name())
-                .clicked()
-        };
-        Instrument::ALL.into_iter().filter(chosen).last()
-    });
-    picked.inner
+    set_note: bool,
+) -> Option<Preset> {
+    let list = ComboBox::from_id_salt(id.with("preset"))
+        .selected_text("Load preset…")
+        .width(132.0)
+        .height(PRESET_HEIGHT);
+    let note = if set_note {
+        "Replace the knobs and MIDI note. Keep the name."
+    } else {
+        "Replace only the knobs of this sound."
+    };
+    drop_down(ui, list, &format!("{scope} load preset"), |ui| {
+        preset_list(ui, kit, Some(design), note)
+    })
+    .inner
+}
+
+/// Group the variants by instrument so the whole kit fits in a short list.
+/// Screen readers get both names even when two rows have a "Low".
+fn preset_list(
+    ui: &mut egui::Ui,
+    kit: &Kit,
+    current: Option<&Design>,
+    note: &str,
+) -> Option<Preset> {
+    let mut picked = None;
+    ui.set_width(384.0);
+    ui.label(RichText::new(note).small().weak());
+    for instrument in Instrument::ALL {
+        ui.horizontal_top(|ui| {
+            ui.add_sized(
+                [80.0, theme::CONTROL_HEIGHT],
+                egui::Label::new(instrument.name()),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for preset in kit.presets(instrument) {
+                    let sound = preset.sound(kit);
+                    let selected = current == Some(&sound.design);
+                    let button = Button::selectable(selected, sound.name.as_str())
+                        .frame_when_inactive(true)
+                        .min_size(egui::vec2(88.0, theme::CONTROL_HEIGHT))
+                        .wrap();
+                    if ui.add(button).accessible_name(preset.label(kit)).clicked() {
+                        picked = Some(preset);
+                    }
+                }
+            });
+        });
+    }
+    picked
 }
 
 /// One knob as a slider, with its label in front. Returns whether it is being dragged.
@@ -928,9 +962,9 @@ mod tests {
         harness.get_by_label("36 Bass Drum 1").click();
         harness.run();
         assert_eq!(harness.state().made.key.number(), 36);
-        harness.get_by_label("Lab start from").click();
+        harness.get_by_label("Lab load preset").click();
         harness.run();
-        harness.get_by_label("Tom").click();
+        harness.get_by_label("Tom · Low").click();
         harness.run();
         let made = &harness.state().made;
         assert_eq!(
@@ -952,8 +986,8 @@ mod tests {
         let expected = kit.sounds(Instrument::Ride).get(0).design;
         assert_ne!(expected, Kit::shipped().start(Instrument::Ride));
         harness.state_mut().kit = kit;
-        click(&mut harness, "Lab start from");
-        click(&mut harness, "Ride");
+        click(&mut harness, "Lab load preset");
+        click(&mut harness, "Ride · Main");
         assert_eq!(design(&harness), expected);
         Ok(())
     }
@@ -962,43 +996,46 @@ mod tests {
     fn with_more_sounds_the_note_stays_when_one_starts_again() -> TestResult {
         let mut harness = bench(two_sounds()?);
         let key = shaker()?.key;
-        click(&mut harness, "Lab start from");
-        click(&mut harness, "Kick");
+        click(&mut harness, "Lab load preset");
+        click(&mut harness, "Kick · Deep");
         assert_eq!(design(&harness), Kit::shipped().start(Instrument::Kick));
         assert_eq!(harness.state().made.key, key);
         Ok(())
     }
 
     #[test]
-    fn the_start_is_shown_until_a_knob_is_turned() -> TestResult {
+    fn every_preset_loads_its_knobs_and_the_mark_leaves_when_one_turns() -> TestResult {
         let mut harness = bench(shaker()?);
-        let shown = |harness: &Harness<'static, Bench>| {
-            let list = harness.get_by_label("Lab start from");
-            list.accesskit_node().value()
-        };
-        assert_eq!(shown(&harness).as_deref(), Some("Choose…"));
         let marked = |harness: &Harness<'static, Bench>, name: &str| {
-            let entry = harness.get_by(|node| {
-                node.role() == Role::Button && node.label().as_deref() == Some(name)
-            });
-            entry.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+            harness.get_by_label(name).accesskit_node().toggled()
+                == Some(egui::accesskit::Toggled::True)
         };
-        for name in Instrument::ALL.map(Instrument::name) {
-            click(&mut harness, "Lab start from");
-            assert!(!marked(&harness, name));
-            harness
-                .get_by(|node| node.role() == Role::Button && node.label().as_deref() == Some(name))
-                .click();
+        let open = |harness: &mut Harness<'static, Bench>| {
+            let list = harness.get_by_label("Lab load preset");
+            assert_eq!(
+                list.accesskit_node().value().as_deref(),
+                Some("Load preset…")
+            );
+            list.click();
             harness.run();
-            assert_eq!(shown(&harness).as_deref(), Some(name));
-            click(&mut harness, "Lab start from");
-            assert!(marked(&harness, name));
-            click(&mut harness, "Lab start from");
+        };
+        for instrument in Instrument::ALL {
+            for sound in Kit::shipped().sounds(instrument).iter() {
+                let name = format!("{instrument} · {}", sound.name);
+                open(&mut harness);
+                click(&mut harness, &name);
+                assert_eq!(design(&harness), sound.design, "{name}");
+                assert_eq!(harness.state().made.key, instrument.key());
+                open(&mut harness);
+                assert!(marked(&harness, &name), "{name}");
+                click(&mut harness, "Lab load preset");
+            }
         }
         focus_slider(&mut harness, "Lab length");
         harness.key_press(egui::Key::ArrowRight);
         harness.run_steps(60);
-        assert_eq!(shown(&harness).as_deref(), Some("Choose…"));
+        open(&mut harness);
+        assert!(!marked(&harness, "Tom · High"));
         Ok(())
     }
 
@@ -1089,8 +1126,8 @@ mod tests {
         assert!(harness.query_by_label("Lab snare wires").is_some());
         assert!(harness.query_by_label("Lab wash").is_none());
         // Starting again changes that sound only.
-        click(&mut harness, "Lab start from");
-        click(&mut harness, "Kick");
+        click(&mut harness, "Lab load preset");
+        click(&mut harness, "Kick · Deep");
         assert_eq!(design(&harness), shaker()?.sounds.get(0).design);
         let second = harness.state().made.sounds.get(1).design;
         assert_eq!(second, Kit::shipped().start(Instrument::Kick));
@@ -1207,9 +1244,9 @@ mod tests {
         let mut harness = bench(made);
         assert!(harness.query_by_label("Plays clap.wav").is_some());
         assert!(harness.query_by_label("Lab wash").is_none());
-        assert!(harness.query_by_label("Lab start from").is_none());
+        assert!(harness.query_by_label("Lab load preset").is_none());
         click(&mut harness, "Lab use the knobs instead");
-        assert!(harness.query_by_label("Lab start from").is_some());
+        assert!(harness.query_by_label("Lab load preset").is_some());
         assert_eq!(harness.state().made, shaker()?);
         assert!(harness.query_by_label("Lab wash").is_some());
         Ok(())

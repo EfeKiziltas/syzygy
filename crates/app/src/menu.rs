@@ -4,7 +4,7 @@
 //! same path through [`DrumApp::perform`](crate::app::DrumApp). The native menu
 //! itself lives in `native_menu.rs` and only maps its items to this enum.
 
-use syzygy_engine::Instrument;
+use syzygy_document::instrument::kit::Preset;
 
 /// Where the "Syzygy on GitHub" help item points.
 pub const WEBSITE: &str = "https://github.com/EfeKiziltas/syzygy";
@@ -54,7 +54,7 @@ pub enum MenuAction {
     /// "Redo": do again what Undo took back.
     Redo,
     /// "New Instrument": add a track with an instrument of its own, made from this start.
-    NewInstrument(Instrument),
+    NewInstrument(Preset),
     /// Play when stopped, Stop when playing.
     TogglePlay,
     /// Open the project page in the default browser.

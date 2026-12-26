@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Rect, ScrollArea};
 use syzygy_audio::MAX_TRACKS;
-use syzygy_engine::Instrument;
+use syzygy_document::instrument::kit::{Kit, Preset};
 
 use super::handle::{Drag, Grip, drag_of, paint_drop_line, scroll_towards};
 use super::overview::overview_panel;
@@ -29,7 +29,7 @@ pub enum Request {
     /// Do this with the instrument of this track and the user's own list.
     Shelf(RowId, Choice),
     /// Add a track with a new instrument made from this start.
-    NewInstrument(Instrument),
+    NewInstrument(Preset),
 }
 
 /// What the track list says after one frame.
@@ -191,7 +191,7 @@ fn no_room() -> String {
 
 /// The button that adds a track, and the list that adds one with a new
 /// instrument. Returns the start that was picked for such a one.
-fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Instrument> {
+fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Preset> {
     let has_room = model.rows.len() < MAX_TRACKS;
     ui.horizontal(|ui| {
         ui.add_space(f32::from(theme::SIDE_MARGIN));
@@ -202,7 +202,9 @@ fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Instrument> {
         {
             model.add_row();
         }
-        let list = ui.add_enabled_ui(has_room, new_instrument_list).inner;
+        let list = ui
+            .add_enabled_ui(has_room, |ui| new_instrument_list(ui, Kit::shipped()))
+            .inner;
         // The track that it adds gets the keyboard.
         if list.inner.is_some() {
             leave_list(ui, &list.response);

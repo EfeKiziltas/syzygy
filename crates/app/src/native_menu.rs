@@ -13,6 +13,7 @@ use muda::{
     AboutMetadata, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Result,
     Submenu,
 };
+use syzygy_document::instrument::kit::Kit;
 use syzygy_engine::Instrument;
 
 use crate::menu::{Export, MenuAction};
@@ -144,9 +145,13 @@ fn edit_menu(actions: &mut Actions) -> Result<Submenu> {
 
 /// One entry for each start of a new instrument.
 fn new_instrument_menu(actions: &mut Actions) -> Result<Submenu> {
-    let starts = Instrument::ALL
-        .map(|start| actions.item(start.name(), MenuAction::NewInstrument(start), None));
-    let starts = starts.each_ref().map(|start| start as &dyn IsMenuItem);
+    let kit = Kit::shipped();
+    let items: Vec<_> = Instrument::ALL
+        .into_iter()
+        .flat_map(|instrument| kit.presets(instrument))
+        .map(|start| actions.item(&start.label(kit), MenuAction::NewInstrument(start), None))
+        .collect();
+    let starts: Vec<_> = items.iter().map(|item| item as &dyn IsMenuItem).collect();
     submenu("New Instrument", &starts)
 }
 

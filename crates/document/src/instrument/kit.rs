@@ -40,6 +40,37 @@ pub struct Kit {
     tom: SoundsDto,
 }
 
+/// One sound in the kit. The menus pass its place, just as a track does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preset {
+    /// Whose name and MIDI note a new instrument takes.
+    pub instrument: Instrument,
+    variant: usize,
+}
+
+impl Preset {
+    /// Where to start when only the instrument is known.
+    #[must_use]
+    pub const fn first(instrument: Instrument) -> Self {
+        Self {
+            instrument,
+            variant: 0,
+        }
+    }
+
+    /// The sound as it is in the open kit.
+    #[must_use]
+    pub fn sound(self, kit: &Kit) -> &MadeSound {
+        kit.sounds(self.instrument).get(self.variant)
+    }
+
+    /// The full name, since several instruments can have a sound called "Low".
+    #[must_use]
+    pub fn label(self, kit: &Kit) -> String {
+        format!("{} · {}", self.instrument, self.sound(kit).name)
+    }
+}
+
 /// Why a kit cannot be read or written.
 #[derive(Debug, Error)]
 pub enum KitError {
@@ -130,10 +161,18 @@ impl Kit {
         sounds
     }
 
-    /// New instruments start with the first sound in the same kit as the editor.
+    /// All its sounds in menu order, including any added in the sound lab.
+    pub fn presets(&self, instrument: Instrument) -> impl Iterator<Item = Preset> {
+        (0..self.sounds(instrument).count()).map(move |variant| Preset {
+            instrument,
+            variant,
+        })
+    }
+
+    /// The default sound when only the instrument is known.
     #[must_use]
     pub fn start(&self, instrument: Instrument) -> Design {
-        self.sounds(instrument).get(0).design
+        Preset::first(instrument).sound(self).design
     }
 
     const fn sounds_mut(&mut self, instrument: Instrument) -> &mut SoundList {

@@ -21,7 +21,7 @@ use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::theme;
 use syzygy::widgets::{drop_down, space_was_pressed};
 use syzygy_audio::{Arrangement, Design, Transport};
-use syzygy_document::instrument::kit::{KIT_FILE, Kit};
+use syzygy_document::instrument::kit::{KIT_FILE, Kit, Preset};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
 use syzygy_document::instrument::{MadeInstrument, Name, Tint, TrackInstrument};
 use syzygy_document::model::{Model, SoundChoice, StepChoice, TrackRow};
@@ -66,7 +66,7 @@ fn code(mut design: Design) -> String {
 
 /// A new instrument made from `start`, as the app makes one, under a name that
 /// `shelf` does not have.
-fn fresh(kit: &Kit, start: Instrument, shelf: &Shelf) -> Option<Arc<MadeInstrument>> {
+fn fresh(kit: &Kit, start: Preset, shelf: &Shelf) -> Option<Arc<MadeInstrument>> {
     let mut model = Model {
         rows: Vec::new(),
         ..Model::default()
@@ -145,7 +145,8 @@ impl Lab {
             unreadable.push(problem.to_string());
             Kit::shipped().clone()
         });
-        let made = fresh(&kit, rival, &shelf).ok_or("there is no room for a track")?;
+        let made =
+            fresh(&kit, Preset::first(rival), &shelf).ok_or("there is no room for a track")?;
         let mut lab = Self {
             player: Player::new(Tempo::new(100)?)?,
             kit,
@@ -292,7 +293,7 @@ impl Lab {
             ui.selectable_value(&mut self.in_groove, false, "Alone");
             ui.selectable_value(&mut self.in_groove, true, "In the groove");
             ui.separator();
-            let new = new_instrument_list(ui).inner;
+            let new = new_instrument_list(ui, &self.kit).inner;
             let new = new.and_then(|start| fresh(&self.kit, start, &self.shelf));
             picked = self.open_list(ui).or(new.map(Work::from));
         });
@@ -469,7 +470,7 @@ mod tests {
         kit.keep(&file, ride, &sounds)?;
 
         let (shelf, _) = Shelf::open(None);
-        let new = fresh(&kit, ride, &shelf).ok_or("no instrument")?;
+        let new = fresh(&kit, Preset::first(ride), &shelf).ok_or("no instrument")?;
         assert_eq!(new.sounds.get(0).design, changed);
         assert_eq!(Work::of_kit(&kit, ride).made.sounds, sounds);
         Ok(())

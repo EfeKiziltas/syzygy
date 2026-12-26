@@ -17,7 +17,7 @@ use super::{
 };
 use crate::arrangement::Snapshot;
 use crate::fixtures::{four_tracks, row, row_mut, shaker, sixteenths};
-use crate::instrument::kit::Kit;
+use crate::instrument::kit::{Kit, Preset};
 use crate::instrument::{MadeInstrument, Name, SoundList, Tint, Voice};
 
 fn notations(model: &Model) -> Vec<String> {
@@ -1128,34 +1128,39 @@ fn a_file_of_the_track_becomes_a_sound_of_a_new_instrument() -> Result<(), Box<d
 
 #[test]
 fn a_new_instrument_is_made_from_each_start_while_there_is_room() -> Result<(), Box<dyn Error>> {
-    for start in Instrument::ALL {
-        let mut model = Model::default();
-        let place = model
-            .add_made(Kit::shipped(), start, &|_| false)
-            .ok_or("no room")?;
-        assert_eq!(place, 4);
-        let made = model.made_of(place).ok_or("not made")?;
-        assert_eq!(made.name.as_str(), format!("My {}", start.name()));
-        assert_eq!(made.key, start.key());
-        assert_eq!(made.tint, Tint::Sand);
-        let sounds: Vec<_> = made.sounds.iter().collect();
-        assert_eq!(sounds.len(), 1);
-        for sound in sounds {
-            assert_eq!(sound.name.as_str(), "Main");
-            let preset = Kit::shipped().sounds(start).get(0);
-            assert_eq!((sound.design, &sound.file), (preset.design, &None));
+    for instrument in Instrument::ALL {
+        for (variant, expected) in Kit::shipped().sounds(instrument).iter().enumerate() {
+            let start = Kit::shipped()
+                .presets(instrument)
+                .nth(variant)
+                .ok_or("missing preset")?;
+            let mut model = Model::default();
+            let place = model
+                .add_made(Kit::shipped(), start, &|_| false)
+                .ok_or("no room")?;
+            assert_eq!(place, 4);
+            let made = model.made_of(place).ok_or("not made")?;
+            assert_eq!(made.name.as_str(), format!("My {}", instrument.name()));
+            assert_eq!(made.key, instrument.key());
+            assert_eq!(made.tint, Tint::Sand);
+            let sounds: Vec<_> = made.sounds.iter().collect();
+            assert_eq!(sounds.len(), 1);
+            for sound in sounds {
+                assert_eq!(sound.name.as_str(), "Main");
+                assert_eq!((sound.design, &sound.file), (expected.design, &None));
+            }
         }
     }
     let mut model = Model::default();
     let taken = |name: &str| name == "My Tom";
-    model.add_made(Kit::shipped(), Instrument::Tom, &taken);
-    model.add_made(Kit::shipped(), Instrument::Tom, &taken);
+    model.add_made(Kit::shipped(), Preset::first(Instrument::Tom), &taken);
+    model.add_made(Kit::shipped(), Preset::first(Instrument::Tom), &taken);
     let names: Vec<_> = model.made_instruments();
     let names: Vec<_> = names.iter().map(|made| made.name.as_str()).collect();
     assert_eq!(names, ["My Tom 2", "My Tom 3"]);
     while model.add_row().is_some() {}
     assert_eq!(
-        model.add_made(Kit::shipped(), Instrument::Kick, &|_| false),
+        model.add_made(Kit::shipped(), Preset::first(Instrument::Kick), &|_| false),
         None
     );
     Ok(())
