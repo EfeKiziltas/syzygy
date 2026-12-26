@@ -94,7 +94,8 @@ mod tests {
 
     #[test]
     fn an_instrument_is_shown_by_its_name() {
-        assert_eq!(Instrument::HiHat.name(), "Hi-hat");
+        let names = ["Kick", "Snare", "Hi-hat", "Ride", "Ride bell", "Cowbell"];
+        assert_eq!(Instrument::ALL.map(Instrument::name), names);
         assert_eq!(Instrument::RideBell.to_string(), "Ride bell");
     }
 

@@ -489,6 +489,8 @@ mod tests {
 
     #[test]
     fn tints_have_names_of_their_own_and_are_handed_out_in_turn() {
+        let order = ["Sand", "Indigo", "Forest", "Crimson", "Silver", "Brown"];
+        assert_eq!(Tint::ALL.map(Tint::name), order);
         for tint in Tint::ALL {
             assert_eq!(Tint::from_id(tint.id()), Some(tint));
             assert_eq!(tint.name().to_lowercase(), tint.id());

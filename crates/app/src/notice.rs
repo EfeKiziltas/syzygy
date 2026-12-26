@@ -214,6 +214,16 @@ mod tests {
     const MOMENT: Duration = Duration::from_millis(1);
 
     #[test]
+    fn notice_levels_run_from_the_mildest_to_the_most_serious() {
+        let notices = [
+            Notice::info("Saved"),
+            Notice::warning("Saved, but"),
+            Notice::error("Not saved"),
+        ];
+        assert_eq!(notices.map(|notice| notice.level), Level::ALL);
+    }
+
+    #[test]
     fn only_an_error_waits_for_the_user() {
         let start = Instant::now();
         for (notice, stays) in [
