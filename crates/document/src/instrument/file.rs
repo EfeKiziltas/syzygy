@@ -43,8 +43,8 @@ pub struct InstrumentDto(pub TrackInstrument);
 pub struct MadeInstrumentDto(pub Arc<MadeInstrument>);
 
 /// The sounds of an instrument, as a file has them.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "Vec<SoundDto>", into = "Vec<SoundDto>")]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(try_from = "Vec<SoundDto>")]
 pub struct SoundsDto(pub SoundList);
 
 /// What is written for an [`InstrumentDto`].
@@ -108,9 +108,10 @@ impl TryFrom<SoundDto> for MadeSound {
     }
 }
 
-impl From<SoundsDto> for Vec<SoundDto> {
-    fn from(SoundsDto(sounds): SoundsDto) -> Self {
-        sounds.iter().map(SoundDto::from).collect()
+impl Serialize for SoundsDto {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.check_names().map_err(serde::ser::Error::custom)?;
+        serializer.collect_seq(self.0.iter().map(SoundDto::from))
     }
 }
 

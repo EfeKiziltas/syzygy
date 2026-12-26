@@ -81,8 +81,20 @@ impl SoundList {
         if sounds.len() > Self::MAX {
             return Err(SoundListError::TooMany);
         }
-        for (place, sound) in sounds.iter().enumerate() {
-            if sounds
+        let mut sounds = sounds.into_iter();
+        let first = sounds.next().ok_or(SoundListError::Empty)?;
+        let list = Self {
+            first,
+            more: sounds.collect(),
+        };
+        list.check_names()?;
+        Ok(list)
+    }
+
+    /// The public editing API can change names after construction.
+    pub(super) fn check_names(&self) -> Result<(), SoundListError> {
+        for (place, sound) in self.iter().enumerate() {
+            if self
                 .iter()
                 .take(place)
                 .any(|other| other.name == sound.name)
@@ -90,12 +102,7 @@ impl SoundList {
                 return Err(SoundListError::Twice(sound.name.clone()));
             }
         }
-        let mut sounds = sounds.into_iter();
-        let first = sounds.next().ok_or(SoundListError::Empty)?;
-        Ok(Self {
-            first,
-            more: sounds.collect(),
-        })
+        Ok(())
     }
 
     /// Every sound, in order.

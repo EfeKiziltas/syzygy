@@ -1900,4 +1900,27 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn duplicate_sound_names_cannot_replace_a_pattern_or_session() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let pattern = directory.path().join("practice.json");
+        let session = directory.path().join(session::FILE_NAME);
+        let mut model = four_tracks();
+        save(&pattern, &model)?;
+        session::write(&session, &model, None)?;
+        let saved = std::fs::read(&pattern)?;
+        let resumed = std::fs::read(&session)?;
+
+        // Two separate edits can both have chosen a name that was free.
+        let mut made = crate::fixtures::shaker()?;
+        let second = made.sounds.add_like(0).ok_or("no second sound")?;
+        made.sounds.get_mut(second).name = made.sounds.get(0).name.clone();
+        crate::fixtures::row_mut(&mut model, 0)?.set_instrument(Arc::new(made));
+        assert!(save(&pattern, &model).is_err());
+        assert!(session::write(&session, &model, None).is_err());
+        assert_eq!(std::fs::read(&pattern)?, saved);
+        assert_eq!(std::fs::read(&session)?, resumed);
+        Ok(())
+    }
 }
