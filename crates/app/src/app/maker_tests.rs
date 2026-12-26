@@ -10,8 +10,9 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
 use syzygy::notice::Level;
 use syzygy::theme::instrument_accent;
-use syzygy_audio::{MAX_TRACKS, Start};
+use syzygy_audio::MAX_TRACKS;
 use syzygy_document::arrangement::Snapshot;
+use syzygy_document::instrument::kit::Kit;
 use syzygy_document::instrument::shelf::Shelf;
 use syzygy_document::instrument::{MadeInstrument, Name, Tint};
 use syzygy_document::model::{Model, SoundChoice};
@@ -230,7 +231,7 @@ fn the_menu_adds_a_track_with_a_new_instrument_while_there_is_room() -> TestResu
     let ctx = harness.ctx.clone();
     let app = harness.state_mut();
     app.perform(
-        MenuAction::NewInstrument(Start::Snare),
+        MenuAction::NewInstrument(Instrument::Snare),
         &ctx,
         Instant::now(),
     );
@@ -241,7 +242,7 @@ fn the_menu_adds_a_track_with_a_new_instrument_while_there_is_room() -> TestResu
     let app = harness.state_mut();
     for _ in 0..=MAX_TRACKS {
         app.perform(
-            MenuAction::NewInstrument(Start::Snare),
+            MenuAction::NewInstrument(Instrument::Snare),
             &ctx,
             Instant::now(),
         );
@@ -364,7 +365,7 @@ fn a_panel_that_is_opened_is_scrolled_to() -> TestResult {
 }
 
 /// Adds an instrument as the menu bar does.
-fn add_instrument(harness: &mut Harness<'static, DrumApp>, start: Start) {
+fn add_instrument(harness: &mut Harness<'static, DrumApp>, start: Instrument) {
     let ctx = harness.ctx.clone();
     let action = MenuAction::NewInstrument(start);
     harness.state_mut().perform(action, &ctx, Instant::now());
@@ -374,7 +375,7 @@ fn add_instrument(harness: &mut Harness<'static, DrumApp>, start: Start) {
 #[test]
 fn a_new_instrument_is_scrolled_to() {
     let mut harness = sized(four_tracks(), OPENING_SIZE);
-    add_instrument(&mut harness, Start::Snare);
+    add_instrument(&mut harness, Instrument::Snare);
     let screen = harness.ctx.content_rect();
     assert!(in_sight(&harness, "Track 5 instrument name"));
     assert!(in_sight(&harness, "Track 5 done with the instrument"));
@@ -397,7 +398,7 @@ fn a_new_instrument_is_scrolled_to() {
 #[test]
 fn a_new_instrument_that_does_not_fit_is_shown_from_its_top() {
     let mut harness = sized(four_tracks(), MIN_SIZE);
-    add_instrument(&mut harness, Start::Tom);
+    add_instrument(&mut harness, Instrument::Tom);
     assert!(in_sight(&harness, "Track 5 handle"));
     assert!(!in_sight(&harness, "Track 5 done with the instrument"));
 }
@@ -699,7 +700,7 @@ fn sounds_are_added_and_removed_in_the_window_and_undo_takes_each_back() -> Test
 fn two_tracks_of_one_instrument_play_different_sounds_of_it() -> TestResult {
     let mut made = shaker()?;
     made.sounds.add_like(0);
-    let tom = syzygy_audio::Design::Drum(syzygy_audio::Drum::TOM);
+    let tom = Kit::shipped().start(Instrument::Tom);
     made.sounds.get_mut(1).design = tom;
     let made = Arc::new(made);
     let mut model = four_tracks();
@@ -791,7 +792,7 @@ fn what_stands_in_for_a_file_is_sent_when_it_changes() -> TestResult {
     app.send_changes();
     // Another design behind the same file.
     let before = made.clone();
-    made.sounds.get_mut(1).design = syzygy_audio::Design::Drum(syzygy_audio::Drum::TOM);
+    made.sounds.get_mut(1).design = Kit::shipped().start(Instrument::Tom);
     app.model.edit_instrument(0, &before, &made);
     output.borrow_mut().calls.clear();
     app.send_changes();
@@ -828,7 +829,7 @@ fn a_new_name_is_free_in_the_pattern_and_in_the_list_of_the_user() -> TestResult
     let ctx = harness.ctx.clone();
     let mut app = app_in(folder.path(), four_tracks());
     app.perform(
-        MenuAction::NewInstrument(Start::RideBell),
+        MenuAction::NewInstrument(Instrument::RideBell),
         &ctx,
         Instant::now(),
     );
@@ -842,7 +843,7 @@ fn the_new_instrument_list_adds_a_track_and_opens_its_panel() -> TestResult {
     let mut harness = shown(quiet_for(four_tracks()));
     click(&mut harness, "New instrument");
     assert!(harness.query_by_label("Start from a").is_some());
-    for start in Start::ALL {
+    for start in Instrument::ALL {
         assert!(harness.query_by_label(start.name()).is_some());
     }
     click(&mut harness, "Snare");

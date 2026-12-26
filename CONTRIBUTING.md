@@ -63,8 +63,8 @@ all of it is in one folder, `crates/audio/src/synth/design/`:
    is the shortest one to copy. The `knobs` list is the only place that says
    what a knob is called, what it does and how far it goes: the sliders and the
    saved files go by it.
-2. In `design.rs`, a variant of `Design` and a line in `factory` and `factory_mut`,
-   and in `start.rs` at least one `Start` that uses it.
+2. In `design.rs`, a variant of `Design`, a blank design in `from_knobs` and an
+   arm in each match. Add a fixed example for the knob tests.
 3. The name of the struct in the `pub use` lines of `design.rs` and, one folder
    up, of `synth.rs`.
 
@@ -109,7 +109,8 @@ There are three places in the code, one for each thing that has to be decided:
 2. **How it sounds**, in `crates/document/src/instrument/kit.rs`: a field of `Kit`
    named after the id, and what the compiler asks for then. The file needs it too: copy
    the sounds of another instrument in `crates/document/assets/kit.json` to its id, and
-   make them its own in the sound lab.
+   make them its own in the sound lab. The first sound also starts a new
+   instrument in both editors. Keep the preset settings in this file alone.
 3. **Its colour**, in `shades` in `crates/document/src/colours.rs`: one for the
    dark theme and one for the light one, which the overview file has too. The tests
    say which colour it is too close to. Bright green is taken: it marks where tracks meet.

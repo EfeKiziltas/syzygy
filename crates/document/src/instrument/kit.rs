@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
-use syzygy_audio::{Flaw, Start};
+use syzygy_audio::{Design, Drum, Flaw};
 use syzygy_engine::Instrument;
 use thiserror::Error;
 
@@ -72,7 +72,15 @@ impl Default for SoundsDto {
     fn default() -> Self {
         Self(SoundList::from(MadeSound {
             name: Name::free("Main", |_| false),
-            design: Start::Tom.design(),
+            // Shipped presets are still being decoded here. A plain short
+            // drum lets playback continue if that file was damaged.
+            design: Design::Drum(Drum {
+                pitch_hz: 120.0,
+                seconds: 0.3,
+                click: 0.6,
+                level: 0.8,
+                ..Drum::default()
+            }),
             file: None,
         }))
     }
@@ -120,6 +128,12 @@ impl Kit {
             Instrument::Tom => &self.tom,
         };
         sounds
+    }
+
+    /// New instruments start with the first sound in the same kit as the editor.
+    #[must_use]
+    pub fn start(&self, instrument: Instrument) -> Design {
+        self.sounds(instrument).get(0).design
     }
 
     const fn sounds_mut(&mut self, instrument: Instrument) -> &mut SoundList {
@@ -177,7 +191,6 @@ impl Kit {
 mod tests {
     use std::error::Error;
 
-    use syzygy_audio::{Design, Drum};
     use syzygy_engine::Step;
 
     use super::*;
@@ -199,6 +212,27 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn each_start_is_still_playable_on_a_low_rate_device() {
+        for instrument in Instrument::ALL {
+            let design = Kit::shipped().start(instrument);
+            assert_eq!(design, design.settled());
+            for rate in [0, 8_000] {
+                let sounds = design.sounds(rate);
+                for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+                    let samples = sounds.of(step);
+                    assert!(samples.iter().all(|sample| sample.abs() <= 1.0));
+                    if rate > 0 {
+                        assert!(
+                            samples.iter().any(|sample| sample.abs() > 0.1),
+                            "{instrument}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -265,7 +299,7 @@ mod tests {
             let mut kit = Kit::open(&file)?;
             let mut sounds = kit.sounds(instrument).clone();
             let added = sounds.add_like(0).ok_or("no room")?;
-            sounds.get_mut(added).design = Design::Drum(Drum::TOM);
+            sounds.get_mut(added).design = Kit::shipped().start(Instrument::Tom);
             kit.keep(&file, instrument, &sounds)?;
             assert_eq!(Kit::open(&file)?, kit);
             assert!(std::fs::read_to_string(&file)?.ends_with("}\n"));
@@ -287,7 +321,7 @@ mod tests {
         let [mut one, mut other] = [Kit::open(&file)?, Kit::open(&file)?];
         let tom = SoundList::from(MadeSound {
             name: Name::new("Tom")?,
-            design: Design::Drum(Drum::TOM),
+            design: Kit::shipped().start(Instrument::Tom),
             file: None,
         });
         let mut kicks = one.sounds(Instrument::Kick).clone();
@@ -308,7 +342,7 @@ mod tests {
         let [mut one, mut other] = [Kit::open(&file)?, Kit::open(&file)?];
         let changed = |place| {
             let mut snares = Kit::shipped().sounds(Instrument::Snare).clone();
-            snares.get_mut(place).design = Design::Drum(Drum::TOM);
+            snares.get_mut(place).design = Kit::shipped().start(Instrument::Tom);
             snares
         };
         one.keep(&file, Instrument::Snare, &changed(0))?;
@@ -350,7 +384,10 @@ mod tests {
         let mut sounds = kit.sounds(Instrument::Kick).clone();
         sounds.get_mut(1).design = Design::Drum(Drum {
             level: 0.1,
-            ..Drum::KICK
+            pitch_hz: 50.0,
+            seconds: 0.3,
+            click: 0.6,
+            ..Drum::default()
         });
         assert_eq!(
             said(kit.keep(&file, Instrument::Kick, &sounds)),

@@ -6,7 +6,7 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use syzygy_audio::{MAX_TRACKS, Start};
+use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::{Beats, BeatsPerBar, Cell, Instrument, Overview, Step, StepDuration, Tempo};
 
 use super::test_support::{heard, ride_and_hat, tempo};
@@ -941,16 +941,19 @@ fn a_track_gets_an_instrument_of_its_own_that_starts_like_the_one_it_had()
 
 #[test]
 fn a_new_instrument_starts_with_the_sound_the_track_played() -> Result<(), Box<dyn Error>> {
-    let mut model = four_tracks();
-    model.set_sound(3, SoundChoice::Builtin(1));
-    let before = row(&model, 3)?.voice();
-    model.make_instrument(3, &|_| false);
-    let made = row(&model, 3)?.instrument.made().ok_or("not made")?;
-    let punchy = Kit::shipped().sounds(Instrument::Kick).get(1);
-    assert_eq!(made.sounds, SoundList::from(punchy.clone()));
-    // Nothing is heard of it yet.
-    assert_eq!(row(&model, 3)?.voice(), before);
-    assert_eq!(before, Voice::Own(punchy.design));
+    for instrument in Instrument::ALL {
+        for (place, sound) in Kit::shipped().sounds(instrument).iter().enumerate() {
+            let mut model = four_tracks();
+            row_mut(&mut model, 3)?.set_instrument(instrument);
+            model.set_sound(3, SoundChoice::Builtin(place));
+            let before = row(&model, 3)?.voice();
+            model.make_instrument(3, &|_| false);
+            let made = row(&model, 3)?.instrument.made().ok_or("not made")?;
+            assert_eq!(made.sounds, SoundList::from(sound.clone()));
+            assert_eq!(row(&model, 3)?.voice(), before);
+            assert_eq!(before, Voice::Own(sound.design));
+        }
+    }
     Ok(())
 }
 
@@ -1007,8 +1010,8 @@ fn shared_sounds() -> Result<Model, Box<dyn Error>> {
     made.sounds.add_like(0);
     made.sounds.add_like(0);
     // Each sounds different.
-    made.sounds.get_mut(1).design = Start::Ride.design();
-    made.sounds.get_mut(2).design = Start::Kick.design();
+    made.sounds.get_mut(1).design = Kit::shipped().start(Instrument::Ride);
+    made.sounds.get_mut(2).design = Kit::shipped().start(Instrument::Kick);
     let made = Arc::new(made);
     let mut model = four_tracks();
     for index in [0, 2] {
@@ -1125,9 +1128,11 @@ fn a_file_of_the_track_becomes_a_sound_of_a_new_instrument() -> Result<(), Box<d
 
 #[test]
 fn a_new_instrument_is_made_from_each_start_while_there_is_room() -> Result<(), Box<dyn Error>> {
-    for start in Start::ALL {
+    for start in Instrument::ALL {
         let mut model = Model::default();
-        let place = model.add_made(start, &|_| false).ok_or("no room")?;
+        let place = model
+            .add_made(Kit::shipped(), start, &|_| false)
+            .ok_or("no room")?;
         assert_eq!(place, 4);
         let made = model.made_of(place).ok_or("not made")?;
         assert_eq!(made.name.as_str(), format!("My {}", start.name()));
@@ -1137,17 +1142,21 @@ fn a_new_instrument_is_made_from_each_start_while_there_is_room() -> Result<(), 
         assert_eq!(sounds.len(), 1);
         for sound in sounds {
             assert_eq!(sound.name.as_str(), "Main");
-            assert_eq!((sound.design, &sound.file), (start.design(), &None));
+            let preset = Kit::shipped().sounds(start).get(0);
+            assert_eq!((sound.design, &sound.file), (preset.design, &None));
         }
     }
     let mut model = Model::default();
     let taken = |name: &str| name == "My Tom";
-    model.add_made(Start::Tom, &taken);
-    model.add_made(Start::Tom, &taken);
+    model.add_made(Kit::shipped(), Instrument::Tom, &taken);
+    model.add_made(Kit::shipped(), Instrument::Tom, &taken);
     let names: Vec<_> = model.made_instruments();
     let names: Vec<_> = names.iter().map(|made| made.name.as_str()).collect();
     assert_eq!(names, ["My Tom 2", "My Tom 3"]);
     while model.add_row().is_some() {}
-    assert_eq!(model.add_made(Start::Kick, &|_| false), None);
+    assert_eq!(
+        model.add_made(Kit::shipped(), Instrument::Kick, &|_| false),
+        None
+    );
     Ok(())
 }

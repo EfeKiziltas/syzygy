@@ -222,14 +222,15 @@ impl SoundList {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instrument::kit::Kit;
     use std::error::Error;
-    use syzygy_audio::Start;
+    use syzygy_engine::Instrument;
 
     /// "Deep", then copies of it.
     fn deep(count: usize) -> SoundList {
         let mut sounds = SoundList::from(MadeSound {
             name: Name::free("Deep", |_| false),
-            design: Start::Kick.design(),
+            design: Kit::shipped().start(Instrument::Kick),
             file: None,
         });
         for _ in 1..count {
@@ -242,7 +243,7 @@ mod tests {
     fn a_copy_and_a_file_get_names_of_their_own() {
         let mut sounds = deep(2);
         assert_eq!(sounds.names(), ["Deep", "Deep 2"]);
-        sounds.get_mut(1).design = Start::Ride.design();
+        sounds.get_mut(1).design = Kit::shipped().start(Instrument::Ride);
         assert_eq!(sounds.add_like(1), Some(2));
         assert_eq!(sounds.get(2).design, sounds.get(1).design);
         assert_eq!(sounds.add_file("/sounds/Deep.wav".into()), Some(3));

@@ -21,7 +21,7 @@ const BOW: [(f64, f64, f64); 8] = [
 /// `stick`, `ping`, `wash`, `ring` and the bow are mixed together.
 /// How far each knob goes is in
 /// [`Design::knobs`](super::Design::knobs).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Cymbal {
     /// How long it rings, in seconds.
     pub seconds: f64,
@@ -40,31 +40,6 @@ pub struct Cymbal {
     pub body: f64,
     /// How loud it is next to the rest of the kit.
     pub level: f64,
-}
-
-impl Cymbal {
-    /// A ride cymbal, to start from.
-    pub const RIDE: Self = Self {
-        seconds: 2.0,
-        brightness: 0.5,
-        stick: 0.8,
-        ping: 0.4,
-        wash: 0.4,
-        ring: 0.0,
-        body: 0.0,
-        level: 0.95,
-    };
-    /// A closed hi-hat, to start from.
-    pub const HI_HAT: Self = Self {
-        seconds: 0.17,
-        brightness: 0.6,
-        stick: 0.6,
-        ping: 0.0,
-        wash: 0.8,
-        ring: 0.0,
-        body: 0.0,
-        level: 0.85,
-    };
 }
 
 impl Factory for Cymbal {
@@ -184,7 +159,7 @@ impl Factory for Cymbal {
 #[cfg(test)]
 mod tests {
     use super::super::Design;
-    use super::super::testing::{assert_unbroken, brightness, energy, tail};
+    use super::super::testing::{CYMBAL, assert_unbroken, brightness, energy, tail};
     use super::*;
     use syzygy_engine::Step;
 
@@ -193,7 +168,7 @@ mod tests {
         let with = |change: fn(&mut Cymbal)| {
             let mut cymbal = Cymbal {
                 seconds: 0.6,
-                ..Cymbal::RIDE
+                ..CYMBAL
             };
             change(&mut cymbal);
             Design::Cymbal(cymbal).sounds(48_000)

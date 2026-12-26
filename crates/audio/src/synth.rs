@@ -13,7 +13,7 @@ mod flaw;
 mod recipe;
 mod strike;
 
-pub use design::{Bell, Cymbal, Design, DesignError, Drum, Knob, Start, Unit};
+pub use design::{Bell, Cymbal, Design, DesignError, Drum, Knob, Unit};
 pub use flaw::Flaw;
 
 /// The loudest sample of the loudest sounds. Below 1.0 to leave room for

@@ -213,8 +213,8 @@ impl TryFrom<MadeDto> for MadeInstrumentDto {
 mod tests {
     use super::*;
     use crate::fixtures::shaker;
+    use crate::instrument::kit::Kit;
     use std::error::Error;
-    use syzygy_audio::Start;
 
     fn read(text: &str) -> Result<TrackInstrument, serde_json::Error> {
         serde_json::from_str(text).map(|InstrumentDto(instrument)| instrument)
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn any_place_of_a_knob_is_read_back_as_the_same_number() -> Result<(), Box<dyn Error>> {
-        for mut design in Start::ALL.map(Start::design) {
+        for mut design in Instrument::ALL.map(|i| Kit::shipped().start(i)) {
             for knob in design.knobs() {
                 let (low, high) = (*knob.range.start(), *knob.range.end());
                 *knob.value = low + (high - low) / 3.0;

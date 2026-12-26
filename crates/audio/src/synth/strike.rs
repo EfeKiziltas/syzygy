@@ -333,7 +333,11 @@ mod tests {
             seconds: 1.0,
             ping: 0.6,
             ring: 0.4,
-            ..crate::Cymbal::RIDE
+            level: 1.0,
+            stick: 0.8,
+            wash: 0.4,
+            brightness: 0.5,
+            body: 0.9,
         });
         let used = allocation_counter::measure(|| {
             std::hint::black_box(cymbal.sounds(48_000));

@@ -11,6 +11,7 @@ use super::{Request, Section, track_name};
 use syzygy::maker::{Parts, SoundEdit, instrument_maker, pass_to_chosen_sound};
 use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy_document::instrument::MadeInstrument;
+use syzygy_document::instrument::kit::Kit;
 use syzygy_document::model::{SoundChoice, TrackRow};
 
 /// What the user did in the section of a made instrument.
@@ -43,7 +44,15 @@ pub(super) fn maker_section(
         SoundChoice::Builtin(place) => Some(place),
         SoundChoice::Custom(_) => None,
     };
-    let panel = instrument_maker(ui, id, &scope, made, Parts::All, chosen, &taken);
+    let panel = instrument_maker(
+        ui,
+        id,
+        &scope,
+        made,
+        Parts::All(&taken),
+        chosen,
+        Kit::shipped(),
+    );
     // The buttons are about the instrument as it is now: the click on one of them
     // may be what ended the last change.
     let now = panel.made.clone().map(Arc::new);

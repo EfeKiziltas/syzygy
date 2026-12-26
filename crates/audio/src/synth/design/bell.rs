@@ -31,7 +31,7 @@ const BODY: [([f64; 3], [f64; 3]); 8] = [
 /// A bell, described by what one hears.
 ///
 /// How far each knob goes is in [`Design::knobs`](super::Design::knobs).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Bell {
     /// Its lowest tone, in Hz.
     pub pitch_hz: f64,
@@ -49,31 +49,6 @@ pub struct Bell {
     pub body: f64,
     /// How loud it is next to the rest of the kit.
     pub level: f64,
-}
-
-impl Bell {
-    /// A cowbell, to start from.
-    pub const COWBELL: Self = Self {
-        pitch_hz: 562.0,
-        seconds: 0.35,
-        clank: 1.0,
-        overtones: 0.8,
-        stick: 0.35,
-        brightness: 0.5,
-        body: 0.0,
-        level: 0.7,
-    };
-    /// The bell of a ride cymbal, to start from.
-    pub const RIDE_BELL: Self = Self {
-        pitch_hz: 612.0,
-        seconds: 1.5,
-        clank: 0.0,
-        overtones: 1.0,
-        stick: 0.3,
-        brightness: 0.45,
-        body: 0.0,
-        level: 0.75,
-    };
 }
 
 impl Factory for Bell {
@@ -173,7 +148,7 @@ impl Factory for Bell {
 #[cfg(test)]
 mod tests {
     use super::super::Design;
-    use super::super::testing::{assert_unbroken, brightness, energy};
+    use super::super::testing::{BELL, assert_unbroken, brightness, energy};
     use super::*;
     use syzygy_engine::Step;
 
@@ -182,7 +157,7 @@ mod tests {
         let with = |change: fn(&mut Bell)| {
             let mut bell = Bell {
                 seconds: 0.5,
-                ..Bell::RIDE_BELL
+                ..BELL
             };
             change(&mut bell);
             Design::Bell(bell).sounds(48_000)
@@ -206,7 +181,7 @@ mod tests {
             seconds: 0.5,
             overtones: 0.0,
             stick: 0.0,
-            ..Bell::RIDE_BELL
+            ..BELL
         });
         let sounds = pure.sounds(48_000);
         // Half a turn is 24 samples, and it is no shorter right after the hit.

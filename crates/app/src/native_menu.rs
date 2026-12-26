@@ -13,7 +13,7 @@ use muda::{
     AboutMetadata, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Result,
     Submenu,
 };
-use syzygy_audio::Start;
+use syzygy_engine::Instrument;
 
 use crate::menu::{Export, MenuAction};
 
@@ -144,8 +144,8 @@ fn edit_menu(actions: &mut Actions) -> Result<Submenu> {
 
 /// One entry for each start of a new instrument.
 fn new_instrument_menu(actions: &mut Actions) -> Result<Submenu> {
-    let starts =
-        Start::ALL.map(|start| actions.item(start.name(), MenuAction::NewInstrument(start), None));
+    let starts = Instrument::ALL
+        .map(|start| actions.item(start.name(), MenuAction::NewInstrument(start), None));
     let starts = starts.each_ref().map(|start| start as &dyn IsMenuItem);
     submenu("New Instrument", &starts)
 }

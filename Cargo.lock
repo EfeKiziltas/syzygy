@@ -4152,7 +4152,6 @@ name = "syzygy-audio"
 version = "1.2.4"
 dependencies = [
  "allocation-counter",
- "criterion",
  "hound",
  "num-traits",
  "proptest",
@@ -4164,6 +4163,7 @@ dependencies = [
 name = "syzygy-document"
 version = "1.2.4"
 dependencies = [
+ "criterion",
  "hound",
  "proptest",
  "roxmltree",

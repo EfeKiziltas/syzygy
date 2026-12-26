@@ -13,9 +13,10 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
-use syzygy_audio::{MAX_TRACKS, Start, StripSettings};
+use syzygy_audio::{MAX_TRACKS, StripSettings};
 use syzygy_engine::{Cell, Instrument, Pattern, PercussionKey, Step, Tempo};
 
+use crate::instrument::kit::Kit;
 use crate::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint, TrackInstrument};
 use crate::volume::Volume;
 
@@ -201,11 +202,16 @@ impl Model {
     /// sound. It is named and coloured as that of
     /// [`make_instrument`](Self::make_instrument) is. Returns the place of the
     /// track, or `None` when there is no room.
-    pub fn add_made(&mut self, start: Start, taken: &dyn Fn(&str) -> bool) -> Option<usize> {
+    pub fn add_made(
+        &mut self,
+        kit: &Kit,
+        start: Instrument,
+        taken: &dyn Fn(&str) -> bool,
+    ) -> Option<usize> {
         let place = self.add_row()?;
         let sound = MadeSound {
             name: Name::free("Main", |_| false),
-            design: start.design(),
+            design: kit.start(start),
             file: None,
         };
         let like = my(start.name());

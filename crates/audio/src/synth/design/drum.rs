@@ -32,7 +32,7 @@ const SHELL: [(f64, f64, f64); 8] = [
 /// A drum, described by what one hears.
 ///
 /// How far each knob goes is in [`Design::knobs`](super::Design::knobs).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Drum {
     /// Its lowest tone, in Hz. A kick is near 50, a snare near 190.
     pub pitch_hz: f64,
@@ -54,48 +54,6 @@ pub struct Drum {
     pub body: f64,
     /// How loud it is next to the rest of the kit.
     pub level: f64,
-}
-
-impl Drum {
-    /// A bass drum, to start from.
-    pub const KICK: Self = Self {
-        pitch_hz: 50.0,
-        seconds: 0.6,
-        drop: 0.45,
-        overtones: 0.5,
-        click: 0.3,
-        wires: 0.0,
-        brightness: 0.25,
-        punch: 0.5,
-        body: 0.0,
-        level: 1.0,
-    };
-    /// A snare drum, to start from.
-    pub const SNARE: Self = Self {
-        pitch_hz: 190.0,
-        seconds: 0.2,
-        drop: 0.12,
-        overtones: 0.9,
-        click: 0.7,
-        wires: 0.7,
-        brightness: 0.55,
-        punch: 0.6,
-        body: 0.0,
-        level: 1.0,
-    };
-    /// A tom, to start from.
-    pub const TOM: Self = Self {
-        pitch_hz: 110.0,
-        seconds: 0.7,
-        drop: 0.2,
-        overtones: 0.7,
-        click: 0.25,
-        wires: 0.0,
-        brightness: 0.35,
-        punch: 0.3,
-        body: 0.0,
-        level: 1.0,
-    };
 }
 
 impl Factory for Drum {
@@ -199,14 +157,14 @@ impl Factory for Drum {
 #[cfg(test)]
 mod tests {
     use super::super::Design;
-    use super::super::testing::{assert_unbroken, brightness, energy, tail};
+    use super::super::testing::{DRUM, assert_unbroken, brightness, energy, tail};
     use super::*;
     use syzygy_engine::Step;
 
     #[test]
     fn each_knob_does_what_it_says() {
         let with = |change: fn(&mut Drum)| {
-            let mut drum = Drum::TOM;
+            let mut drum = DRUM;
             change(&mut drum);
             Design::Drum(drum).sounds(48_000)
         };

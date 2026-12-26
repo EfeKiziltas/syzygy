@@ -26,9 +26,10 @@ use crate::ui::{self, Request, Section, TopBarInfo, TopBarOutput, TrackListOutpu
 use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::seen::SeenPlaces;
 use syzygy::theme;
-use syzygy_audio::{Start, Transport};
+use syzygy_audio::Transport;
 use syzygy_document::arrangement::Layout;
 use syzygy_document::history::History;
+use syzygy_document::instrument::kit::Kit;
 use syzygy_document::instrument::shelf::{self, Shelf};
 use syzygy_document::model::{
     Model, OverviewCache, Position, latency_text, place_text, realignment_after_play_text,
@@ -39,6 +40,7 @@ use syzygy_document::save_point::{Opening, SavePoint};
 use syzygy_document::settings::{self, Settings, SettingsFile};
 use syzygy_document::sound_library::SoundLibrary;
 use syzygy_document::storage;
+use syzygy_engine::Instrument;
 
 /// The Syzygy window.
 pub struct DrumApp {
@@ -376,8 +378,11 @@ impl DrumApp {
     }
 
     /// Adds a track with a new instrument made from `start`, ready to be changed.
-    fn new_instrument(&mut self, start: Start, ctx: &egui::Context) {
-        let Some(place) = self.model.add_made(start, &|name| self.shelf.has(name)) else {
+    fn new_instrument(&mut self, start: Instrument, ctx: &egui::Context) {
+        let Some(place) = self
+            .model
+            .add_made(Kit::shipped(), start, &|name| self.shelf.has(name))
+        else {
             self.tell(Notice::warning(
                 "There is no room for another track; make the instrument on one that is there, in its instrument list",
             ));

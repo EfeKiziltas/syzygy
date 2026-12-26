@@ -352,7 +352,6 @@ impl Tint {
 mod tests {
     use super::*;
     use crate::fixtures::shaker;
-    use syzygy_audio::Drum;
 
     #[test]
     fn a_kit_instrument_answers_for_the_kit() {
@@ -394,10 +393,13 @@ mod tests {
             ..made.clone()
         };
         let mut other = made.clone();
-        other.sounds.get_mut(0).design = Design::Drum(Drum::TOM);
+        other.sounds.get_mut(0).design = Kit::shipped().start(Instrument::Tom);
         let voice = |made: &MadeInstrument| TrackInstrument::from(Arc::new(made.clone())).voice(0);
         assert_eq!(voice(&made), voice(&renamed));
-        assert_eq!(voice(&other), Voice::Own(Design::Drum(Drum::TOM)));
+        assert_eq!(
+            voice(&other),
+            Voice::Own(Kit::shipped().start(Instrument::Tom))
+        );
         // The file is heard, and not the knobs that stand in for it.
         other.sounds.get_mut(0).file = Some("clap.wav".into());
         assert_eq!(voice(&other), Voice::File("clap.wav".into()));

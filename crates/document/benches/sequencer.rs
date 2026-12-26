@@ -1,9 +1,4 @@
 //! Benchmarks for sound preparation and the audio path.
-#![expect(
-    clippy::disallowed_macros,
-    clippy::disallowed_methods,
-    reason = "a program for the terminal: nothing plays here"
-)]
 
 use std::error::Error;
 use std::hint::black_box;
@@ -11,9 +6,10 @@ use std::io::Cursor;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use syzygy_audio::{
-    Arrangement, Cymbal, Design, EqSettings, Equalizer, Sequencer, Sound, SoundSet, Start,
-    StripSettings, decode_wav,
+    Arrangement, Cymbal, Design, EqSettings, Equalizer, Sequencer, Sound, SoundSet, StripSettings,
+    decode_wav,
 };
+use syzygy_document::instrument::kit::Kit;
 use syzygy_engine::{Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
 
 const RATE: u32 = 48_000;
@@ -28,14 +24,17 @@ fn arrangement(count: usize) -> Result<Arrangement, Box<dyn Error>> {
     let mut tracks = Vec::new();
     let mut sounds: Vec<SoundSet> = Vec::new();
     // Cells and sounds repeat when there are more tracks than of either.
-    let parts = cells.iter().cycle().zip(Start::ALL.iter().cycle());
+    let parts = cells
+        .iter()
+        .cycle()
+        .zip(Instrument::ALL.into_iter().cycle());
     for (cell, start) in parts.take(count) {
         tracks.push(Track {
-            part: Instrument::Kick.into(),
+            part: start.into(),
             cell: cell.parse::<Cell>()?,
             step: StepDuration::SIXTEENTH,
         });
-        sounds.push(start.design().sounds(RATE));
+        sounds.push(Kit::shipped().start(start).sounds(RATE));
     }
     Ok(Arrangement::new(Pattern { tracks }, sounds)?)
 }
@@ -60,14 +59,14 @@ fn crowd(
     step: impl Fn(u16) -> Option<StepDuration>,
 ) -> Result<Arrangement, Box<dyn Error>> {
     let mut tracks = Vec::new();
-    for (index, start) in (0..16).zip(Start::ALL.iter().cycle()) {
+    for (index, start) in (0..16).zip(Instrument::ALL.into_iter().cycle()) {
         let track = Track {
-            part: Instrument::Kick.into(),
+            part: start.into(),
             cell: "Xxgx".parse::<Cell>()?,
             step: step(index).ok_or("no such step")?,
         };
-        let long: Sound = start
-            .design()
+        let long: Sound = Kit::shipped()
+            .start(start)
             .sounds(RATE)
             .of(Step::Accent)
             .iter()
@@ -105,7 +104,11 @@ fn benches(criterion: &mut Criterion) -> Result<(), Box<dyn Error>> {
         seconds: 2.0,
         ping: 0.4,
         ring: 0.3,
-        ..Cymbal::RIDE
+        brightness: 0.5,
+        stick: 0.8,
+        wash: 0.4,
+        body: 0.0,
+        level: 0.95,
     });
     criterion.bench_function("prepare_cymbal_2s_three_strengths", |bencher| {
         bencher.iter(|| black_box(cymbal).sounds(RATE));

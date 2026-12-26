@@ -10,8 +10,9 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy_audio::Transport;
+use syzygy_document::instrument::kit::Kit;
 use syzygy_document::model::{Model, SoundChoice};
-use syzygy_engine::Step;
+use syzygy_engine::{Instrument, Step};
 
 use super::DrumApp;
 use super::test_support::{calls, silent_with_host, with_sound_for};
@@ -80,7 +81,7 @@ impl Rig {
 fn shared_shaker() -> Result<Model, Box<dyn Error>> {
     let mut made = shaker()?;
     made.sounds.add_like(0);
-    made.sounds.get_mut(1).design = syzygy_audio::Start::Tom.design();
+    made.sounds.get_mut(1).design = Kit::shipped().start(Instrument::Tom);
     let made = Arc::new(made);
     let mut model = four_tracks();
     for index in [0, 2] {

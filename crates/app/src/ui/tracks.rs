@@ -1,7 +1,8 @@
 //! The list of tracks: its rows, moving them by drag, and adding more.
 
 use eframe::egui::{self, Rect, ScrollArea};
-use syzygy_audio::{MAX_TRACKS, Start};
+use syzygy_audio::MAX_TRACKS;
+use syzygy_engine::Instrument;
 
 use super::handle::{Drag, Grip, drag_of, paint_drop_line, scroll_towards};
 use super::overview::overview_panel;
@@ -28,7 +29,7 @@ pub enum Request {
     /// Do this with the instrument of this track and the user's own list.
     Shelf(RowId, Choice),
     /// Add a track with a new instrument made from this start.
-    NewInstrument(Start),
+    NewInstrument(Instrument),
 }
 
 /// What the track list says after one frame.
@@ -190,7 +191,7 @@ fn no_room() -> String {
 
 /// The button that adds a track, and the list that adds one with a new
 /// instrument. Returns the start that was picked for such a one.
-fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Start> {
+fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Instrument> {
     let has_room = model.rows.len() < MAX_TRACKS;
     ui.horizontal(|ui| {
         ui.add_space(f32::from(theme::SIDE_MARGIN));

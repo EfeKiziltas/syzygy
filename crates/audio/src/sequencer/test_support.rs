@@ -138,3 +138,17 @@ pub(super) fn specs() -> impl Strategy<Value = Vec<(String, usize)>> {
 pub(super) fn rate() -> impl Strategy<Value = u32> {
     prop_oneof![Just(44_100), Just(48_000)]
 }
+
+/// Fixed low drum for timing and discontinuity tests.
+pub(super) const DRUM: crate::Drum = crate::Drum {
+    pitch_hz: 50.0,
+    seconds: 0.6,
+    drop: 0.45,
+    overtones: 0.5,
+    click: 0.3,
+    wires: 0.0,
+    brightness: 0.25,
+    punch: 0.5,
+    body: 0.0,
+    level: 1.0,
+};

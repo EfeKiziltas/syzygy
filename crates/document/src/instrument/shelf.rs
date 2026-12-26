@@ -343,7 +343,11 @@ mod tests {
             name: Name::new("Hushed")?,
             design: Design::Cymbal(Cymbal {
                 level: 0.1,
-                ..Cymbal::RIDE
+                seconds: 0.25,
+                stick: 0.7,
+                wash: 0.4,
+                brightness: 0.5,
+                ..Cymbal::default()
             }),
             file: None,
         };
@@ -370,7 +374,12 @@ mod tests {
         let mut resonant = named("Full")?;
         Arc::make_mut(&mut resonant).sounds.get_mut(0).design = Design::Cymbal(Cymbal {
             body: 0.6,
-            ..Cymbal::RIDE
+            level: 0.8,
+            seconds: 0.25,
+            stick: 0.7,
+            wash: 0.4,
+            brightness: 0.5,
+            ..Cymbal::default()
         });
         for (instruments, expected) in [(vec![Arc::clone(&plain), resonant], 2), (vec![plain], 1)] {
             let text = list_to_json(&instruments)?;

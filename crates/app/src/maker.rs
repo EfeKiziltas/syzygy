@@ -13,8 +13,9 @@ use eframe::egui::{
     self, Align, Button, ComboBox, Id, InnerResponse, Layout, RichText, Role, Sense, Slider,
     Stroke, TextEdit, WidgetInfo, emath::round_to_decimals, text_edit::TextEditState,
 };
-use syzygy_audio::{Design, Knob, Start, Unit};
-use syzygy_engine::PercussionKey;
+use syzygy_audio::{Design, Knob, Unit};
+use syzygy_document::instrument::kit::Kit;
+use syzygy_engine::{Instrument, PercussionKey};
 
 use crate::focus::{Reminder, by_key};
 use crate::theme;
@@ -39,10 +40,10 @@ const KEY_REST: f64 = 0.3;
 const NEW_LIST_HEIGHT: f32 = 420.0;
 
 /// What of an instrument the panel can change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Parts {
-    /// Everything.
-    All,
+#[derive(Clone, Copy)]
+pub enum Parts<'a> {
+    /// Everything. The function says which names are taken by other instruments.
+    All(&'a dyn Fn(&str) -> bool),
     /// Its sounds alone. The name, the colour and the MIDI note of an instrument of
     /// the kit are in the code.
     Sounds,
@@ -189,26 +190,26 @@ impl Draft {
 /// says that what is heard is a file that is no sound of the instrument.
 ///
 /// `scope` says whose controls they are ("Track 3") and names them for screen
-/// readers. `taken` says which names belong to another instrument beside this one.
-/// It cannot get one of those, not even in the middle of typing: two that are
-/// equal in everything are one instrument, and would stay so.
+/// readers. The sound lab passes its working kit so a saved edit is available
+/// immediately, even before the next build.
 pub fn instrument_maker(
     ui: &mut egui::Ui,
     id: Id,
     scope: &str,
     made: &MadeInstrument,
-    parts: Parts,
+    parts: Parts<'_>,
     chosen: Option<usize>,
-    taken: &dyn Fn(&str) -> bool,
+    kit: &Kit,
 ) -> PanelOutput {
     let mut draft = ui
         .data(|data| data.get_temp::<Draft>(id))
         .map_or_else(|| Draft::new(made), |draft| draft.of_now(made));
-    let others = Others {
-        what: "instrument of this pattern",
-        taken,
-    };
-    if parts == Parts::All {
+    if let Parts::All(taken) = parts {
+        // Equal instruments merge, so a name must be free even while typing.
+        let others = Others {
+            what: "instrument of this pattern",
+            taken,
+        };
         ui.horizontal_wrapped(|ui| {
             let field = NameField {
                 id: id.with("name"),
@@ -227,7 +228,7 @@ pub fn instrument_maker(
     let mut dragged = false;
     let mut turned = false;
     if let Some(place) = chosen {
-        let remove = sound_controls(ui, id, scope, &mut draft, place);
+        let remove = sound_controls(ui, id, scope, &mut draft, place, kit);
         let before = draft.made.sounds.get(place).file.is_some();
         (dragged, turned) = sound_body(ui, scope, &mut draft.made, place);
         let after = draft.made.sounds.get(place).file.is_some();
@@ -241,7 +242,7 @@ pub fn instrument_maker(
         ui.label(RichText::new(note).weak());
     }
     // Last, as only other music programs go by it.
-    if parts == Parts::All {
+    if matches!(parts, Parts::All(_)) {
         ui.horizontal_wrapped(|ui| key_picker(ui, id, scope, &mut draft.made.key));
     }
     let busy = keys_are_busy(ui, turned, &mut draft.keyed);
@@ -317,6 +318,7 @@ fn sound_controls(
     scope: &str,
     draft: &mut Draft,
     place: usize,
+    kit: &Kit,
 ) -> Option<SoundEdit> {
     let mut edit = None;
     let mut name = draft.made.sounds.get(place).name.clone();
@@ -350,9 +352,9 @@ fn sound_controls(
         let sound = draft.made.sounds.get_mut(place);
         // With a file, nobody would hear what it did.
         if sound.file.is_none()
-            && let Some(start) = start_picker(ui, id, scope, &sound.design)
+            && let Some(start) = start_picker(ui, id, scope, &sound.design, kit)
         {
-            sound.design = start.design();
+            sound.design = kit.start(start);
             // With more sounds, the note is that of the instrument, not of this one.
             if only {
                 draft.made.key = start.key();
@@ -561,31 +563,39 @@ fn key_picker(ui: &mut egui::Ui, id: Id, scope: &str, key: &mut PercussionKey) {
 }
 
 /// The list of what a new instrument can start from, and which one was picked.
-pub fn new_instrument_list(ui: &mut egui::Ui) -> InnerResponse<Option<Start>> {
+pub fn new_instrument_list(ui: &mut egui::Ui) -> InnerResponse<Option<Instrument>> {
     let list = ComboBox::from_id_salt("new instrument")
         .selected_text("New instrument")
         .height(NEW_LIST_HEIGHT);
     drop_down(ui, list, "New instrument", |ui| {
         ui.label(RichText::new("Start from a").small().weak());
-        let clicked = |start: &Start| ui.selectable_label(false, start.name()).clicked();
-        Start::ALL.into_iter().filter(clicked).last()
+        let clicked = |start: &Instrument| ui.selectable_label(false, start.name()).clicked();
+        Instrument::ALL.into_iter().filter(clicked).last()
     })
 }
 
 /// The known instruments to start a sound again from, and which one was picked.
 /// The list shows the one that the sound is like, until a knob is turned.
-fn start_picker(ui: &mut egui::Ui, id: Id, scope: &str, design: &Design) -> Option<Start> {
+fn start_picker(
+    ui: &mut egui::Ui,
+    id: Id,
+    scope: &str,
+    design: &Design,
+    kit: &Kit,
+) -> Option<Instrument> {
     ui.label("Start from");
-    let like = Start::of(design);
+    let like = Instrument::ALL
+        .into_iter()
+        .find(|i| kit.start(*i) == *design);
     let list = ComboBox::from_id_salt(id.with("start"))
-        .selected_text(like.map_or("Choose…", Start::name))
+        .selected_text(like.map_or("Choose…", Instrument::name))
         .width(98.0);
     let picked = drop_down(ui, list, &format!("{scope} start from"), |ui| {
-        let chosen = |start: &Start| {
+        let chosen = |start: &Instrument| {
             ui.selectable_label(like == Some(*start), start.name())
                 .clicked()
         };
-        Start::ALL.into_iter().filter(chosen).last()
+        Instrument::ALL.into_iter().filter(chosen).last()
     });
     picked.inner
 }
@@ -643,7 +653,6 @@ mod tests {
     use super::*;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use egui_kittest::{Harness, HarnessBuilder};
-    use syzygy_audio::Drum;
     use syzygy_document::fixtures::shaker;
     use syzygy_document::instrument::{MadeSound, NameError};
 
@@ -652,7 +661,8 @@ mod tests {
     /// A window with only the panel in it, which does what the panel says.
     struct Bench {
         made: MadeInstrument,
-        parts: Parts,
+        parts: Parts<'static>,
+        kit: Kit,
         /// The chosen sound; `None` for a track with a file of its own.
         chosen: Option<usize>,
         /// How many times the instrument changed.
@@ -678,9 +688,8 @@ mod tests {
         builder.with_size([900.0, 400.0]).build_ui_state(
             |ui, bench: &mut Bench| {
                 let id = Id::NULL.with("maker");
-                let taken = |name: &str| name == "Maraca";
                 let (made, chosen) = (&bench.made, bench.chosen);
-                let output = instrument_maker(ui, id, "Lab", made, bench.parts, chosen, &taken);
+                let output = instrument_maker(ui, id, "Lab", made, bench.parts, chosen, &bench.kit);
                 if let Some(made) = output.made {
                     bench.made = made;
                     bench.changes += 1;
@@ -694,7 +703,8 @@ mod tests {
             },
             Bench {
                 made,
-                parts: Parts::All,
+                parts: Parts::All(&|name| name == "Maraca"),
+                kit: Kit::shipped().clone(),
                 chosen: Some(0),
                 changes: 0,
                 asked: Vec::new(),
@@ -705,9 +715,9 @@ mod tests {
     #[test]
     fn showing_an_instrument_does_not_change_it() -> TestResult {
         let mut made = shaker()?;
-        for start in Start::ALL {
+        for start in Instrument::ALL {
             let design = &mut made.sounds.get_mut(0).design;
-            *design = start.design();
+            *design = Kit::shipped().start(start);
             // Finer than a slider shows.
             for knob in design.knobs() {
                 *knob.value = knob.range.start() + (knob.range.end() - knob.range.start()) / 3.0;
@@ -923,7 +933,10 @@ mod tests {
         harness.get_by_label("Tom").click();
         harness.run();
         let made = &harness.state().made;
-        assert_eq!(made.sounds.get(0).design, Design::Drum(Drum::TOM));
+        assert_eq!(
+            made.sounds.get(0).design,
+            Kit::shipped().start(Instrument::Tom)
+        );
         // With its only sound, the note is the one of what it starts from.
         assert_eq!((made.name.as_str(), made.key.number()), ("Shaker", 45));
         // Its knobs are those of a drum now.
@@ -933,12 +946,25 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_takes_its_presets_from_the_open_kit() -> TestResult {
+        let mut harness = bench(shaker()?);
+        let kit = Kit::default();
+        let expected = kit.sounds(Instrument::Ride).get(0).design;
+        assert_ne!(expected, Kit::shipped().start(Instrument::Ride));
+        harness.state_mut().kit = kit;
+        click(&mut harness, "Lab start from");
+        click(&mut harness, "Ride");
+        assert_eq!(design(&harness), expected);
+        Ok(())
+    }
+
+    #[test]
     fn with_more_sounds_the_note_stays_when_one_starts_again() -> TestResult {
         let mut harness = bench(two_sounds()?);
         let key = shaker()?.key;
         click(&mut harness, "Lab start from");
         click(&mut harness, "Kick");
-        assert_eq!(design(&harness), Start::Kick.design());
+        assert_eq!(design(&harness), Kit::shipped().start(Instrument::Kick));
         assert_eq!(harness.state().made.key, key);
         Ok(())
     }
@@ -957,7 +983,7 @@ mod tests {
             });
             entry.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
         };
-        for name in Start::ALL.map(Start::name) {
+        for name in Instrument::ALL.map(Instrument::name) {
             click(&mut harness, "Lab start from");
             assert!(!marked(&harness, name));
             harness
@@ -1006,7 +1032,7 @@ mod tests {
     fn two_sounds() -> Result<MadeInstrument, NameError> {
         let mut made = shaker()?;
         made.sounds.add_like(0);
-        made.sounds.get_mut(1).design = Design::Drum(Drum::TOM);
+        made.sounds.get_mut(1).design = Kit::shipped().start(Instrument::Tom);
         Ok(made)
     }
 
@@ -1067,7 +1093,7 @@ mod tests {
         click(&mut harness, "Kick");
         assert_eq!(design(&harness), shaker()?.sounds.get(0).design);
         let second = harness.state().made.sounds.get(1).design;
-        assert_eq!(second, Design::Drum(Drum::KICK));
+        assert_eq!(second, Kit::shipped().start(Instrument::Kick));
         Ok(())
     }
 
@@ -1085,7 +1111,7 @@ mod tests {
             assert_eq!(harness.state().changes, 1, "{button}");
             assert_ne!(design(&harness), shaker()?.sounds.get(0).design);
             let second = harness.state().made.sounds.get(1).design;
-            assert_eq!(second, Design::Drum(Drum::TOM), "{button}");
+            assert_eq!(second, Kit::shipped().start(Instrument::Tom), "{button}");
         }
         Ok(())
     }
@@ -1113,7 +1139,7 @@ mod tests {
         click(&mut harness, "Lab sound Dry 2");
         assert_ne!(design(&harness), shaker()?.sounds.get(0).design);
         let second = harness.state().made.sounds.get(1).design;
-        assert_eq!(second, Design::Drum(Drum::TOM));
+        assert_eq!(second, Kit::shipped().start(Instrument::Tom));
         Ok(())
     }
 
@@ -1208,7 +1234,7 @@ mod tests {
     fn a_change_that_is_held_does_not_land_on_another_sound() -> TestResult {
         let made = two_sounds()?;
         let mut draft = Draft::new(&made);
-        draft.made.sounds.get_mut(0).design = Design::Drum(Drum::KICK);
+        draft.made.sounds.get_mut(0).design = Kit::shipped().start(Instrument::Kick);
         // The sound is removed on another track meanwhile.
         let mut now = made.clone();
         now.sounds.remove(0);

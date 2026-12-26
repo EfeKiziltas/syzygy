@@ -20,7 +20,7 @@ use syzygy::maker::{Parts, instrument_maker, new_instrument_list, pass_to_chosen
 use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy::theme;
 use syzygy::widgets::{drop_down, space_was_pressed};
-use syzygy_audio::{Arrangement, Design, Start, Transport};
+use syzygy_audio::{Arrangement, Design, Transport};
 use syzygy_document::instrument::kit::{KIT_FILE, Kit};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
 use syzygy_document::instrument::{MadeInstrument, Name, Tint, TrackInstrument};
@@ -66,12 +66,12 @@ fn code(mut design: Design) -> String {
 
 /// A new instrument made from `start`, as the app makes one, under a name that
 /// `shelf` does not have.
-fn fresh(start: Start, shelf: &Shelf) -> Option<Arc<MadeInstrument>> {
+fn fresh(kit: &Kit, start: Instrument, shelf: &Shelf) -> Option<Arc<MadeInstrument>> {
     let mut model = Model {
         rows: Vec::new(),
         ..Model::default()
     };
-    let place = model.add_made(start, &|name| shelf.has(name))?;
+    let place = model.add_made(kit, start, &|name| shelf.has(name))?;
     model.made_of(place)
 }
 
@@ -145,7 +145,7 @@ impl Lab {
             unreadable.push(problem.to_string());
             Kit::shipped().clone()
         });
-        let made = fresh(Start::Ride, &shelf).ok_or("there is no room for a track")?;
+        let made = fresh(&kit, rival, &shelf).ok_or("there is no room for a track")?;
         let mut lab = Self {
             player: Player::new(Tempo::new(100)?)?,
             kit,
@@ -293,7 +293,7 @@ impl Lab {
             ui.selectable_value(&mut self.in_groove, true, "In the groove");
             ui.separator();
             let new = new_instrument_list(ui).inner;
-            let new = new.and_then(|start| fresh(start, &self.shelf));
+            let new = new.and_then(|start| fresh(&self.kit, start, &self.shelf));
             picked = self.open_list(ui).or(new.map(Work::from));
         });
         ui.horizontal_wrapped(|ui| {
@@ -410,9 +410,9 @@ impl eframe::App for Lab {
                 let (made, chosen) = (&self.work.made, Some(self.chosen));
                 let parts = match self.work.of_kit {
                     Some(_) => Parts::Sounds,
-                    None => Parts::All,
+                    None => Parts::All(&|_| false),
                 };
-                let panel = instrument_maker(ui, id, "Lab", made, parts, chosen, &|_| false);
+                let panel = instrument_maker(ui, id, "Lab", made, parts, chosen, &self.kit);
                 if panel.made.is_some() || panel.sound.is_some() {
                     self.instead = None;
                     self.touched = true;
@@ -454,6 +454,26 @@ impl eframe::App for Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_instrument_uses_the_kit_just_saved_in_the_lab() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("kit.json");
+        std::fs::copy(KIT_FILE, &file)?;
+        let mut kit = Kit::open(&file)?;
+        let ride = Instrument::Ride;
+        let mut sounds = kit.sounds(ride).clone();
+        let changed = sounds.get(1).design;
+        assert_ne!(changed, Kit::shipped().start(ride));
+        sounds.get_mut(0).design = changed;
+        kit.keep(&file, ride, &sounds)?;
+
+        let (shelf, _) = Shelf::open(None);
+        let new = fresh(&kit, ride, &shelf).ok_or("no instrument")?;
+        assert_eq!(new.sounds.get(0).design, changed);
+        assert_eq!(Work::of_kit(&kit, ride).made.sounds, sounds);
+        Ok(())
+    }
 
     #[test]
     fn the_code_is_the_design_as_rust_has_it() -> Result<(), Box<dyn Error>> {

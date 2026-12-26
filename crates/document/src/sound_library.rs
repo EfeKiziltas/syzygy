@@ -986,7 +986,7 @@ mod tests {
         let path = write_wav(directory.path(), "hit.wav")?;
         let mut made = crate::fixtures::shaker()?;
         made.sounds.add_like(0);
-        made.sounds.get_mut(1).design = syzygy_audio::Design::Drum(syzygy_audio::Drum::TOM);
+        made.sounds.get_mut(1).design = Kit::shipped().start(Instrument::Tom);
         made.sounds.add_file(path);
         let mut row = row_with(SoundChoice::Builtin(0))?;
         row.set_instrument(Arc::new(made));

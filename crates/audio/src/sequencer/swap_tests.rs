@@ -82,8 +82,9 @@ fn volume(gain: f32) -> StripSettings {
 #[test]
 fn a_replaced_or_removed_kick_does_not_click() -> TestResult {
     let kick = |place| {
-        let kicks = [Drum::KICK, Drum::TOM];
-        Design::Drum(*kicks.get(place).unwrap_or(&Drum::KICK)).sounds(RATE)
+        let drum = super::test_support::DRUM;
+        let pitch_hz = if place == 1 { 110.0 } else { drum.pitch_hz };
+        Design::Drum(Drum { pitch_hz, ..drum }).sounds(RATE)
     };
     let whole = render(&mut playing(kick(0), "X.")?, 6_000);
     // The loudest moment once the attack is over: the worst place to cut.

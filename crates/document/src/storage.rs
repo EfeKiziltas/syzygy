@@ -695,7 +695,6 @@ mod tests {
     use crate::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint};
     use std::error::Error;
     use std::io::ErrorKind;
-    use syzygy_audio::Start;
     use syzygy_engine::Instrument;
     use syzygy_engine::PercussionKey;
 
@@ -1110,10 +1109,10 @@ mod tests {
     fn only_a_made_sound_with_body_needs_pattern_version_three() -> Result<(), Box<dyn Error>> {
         let dir = tempfile::tempdir()?;
         let session = dir.path().join("last.json");
-        for start in Start::ALL {
+        for start in Instrument::ALL {
             for (body, expected) in [(0.0, 2), (0.01, 3)] {
                 let mut made = crate::fixtures::shaker()?;
-                let mut design = start.design();
+                let mut design = Kit::shipped().start(start);
                 let knob = design
                     .knobs()
                     .into_iter()
@@ -1451,14 +1450,14 @@ mod tests {
         let kit = select(&Instrument::ALL).prop_map(TrackInstrument::from);
         let sound = (
             "[A-Za-z0-9éß\"]{1,14}",
-            select(&Start::ALL),
+            select(&Instrument::ALL),
             0.0..=1.0,
             proptest::option::of("/[a-z0-9_ -]{1,10}\\.wav"),
         )
             .prop_filter_map(
                 "a sound",
-                |(name, start, share, file): (String, Start, f64, Option<String>)| {
-                    let mut design = start.design();
+                |(name, start, share, file): (String, Instrument, f64, Option<String>)| {
+                    let mut design = Kit::shipped().start(start);
                     for knob in design.knobs() {
                         let (low, high) = (*knob.range.start(), *knob.range.end());
                         *knob.value = (low + (high - low) * share).min(high);

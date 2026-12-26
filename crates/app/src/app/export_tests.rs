@@ -629,7 +629,10 @@ fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), B
         let mut made = shaker()?;
         made.sounds.get_mut(0).design = Design::Cymbal(Cymbal {
             seconds,
-            ..Cymbal::RIDE
+            stick: 0.6,
+            wash: 0.9,
+            level: 1.0,
+            ..Cymbal::default()
         });
         muted.set_instrument(Arc::new(made));
         let ring_out = WavFile::of(&app.model, &mut app.library)?.ring_out();

@@ -18,9 +18,4 @@ thiserror.workspace = true
 
 [dev-dependencies]
 allocation-counter.workspace = true
-criterion.workspace = true
 proptest.workspace = true
-
-[[bench]]
-name = "sequencer"
-harness = false

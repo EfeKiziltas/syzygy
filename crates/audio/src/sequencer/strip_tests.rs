@@ -13,7 +13,7 @@ use crate::arrangement::{Arrangement, TrackId};
 use crate::eq::{EqSettings, Equalizer};
 use crate::sound::Sound;
 use crate::strip::{ChannelStrip, StripSettings};
-use crate::synth::{Design, Drum};
+use crate::synth::Design;
 
 /// Two tracks that play different, quiet, 2000-sample sounds, so they sound
 /// apart and together stay inside full scale.
@@ -285,7 +285,7 @@ fn a_strip_with_nothing_to_do_is_skipped_and_the_sound_stays_the_same() -> TestR
 /// The largest step from one sample to the next in the 10 ms around a change
 /// of the equalizer, 25 ms into a kick.
 fn largest_step(before: EqSettings, after: EqSettings) -> Result<f32, TestCaseError> {
-    let kick = Design::Drum(Drum::KICK).sounds(48_000);
+    let kick = Design::Drum(super::test_support::DRUM).sounds(48_000);
     let arrangement = Arrangement::from_tracks([(track("X", StepDuration::QUARTER)?, kick)])?;
     let strips = vec![StripSettings::new(1.0, before)];
     let mut sequencer = Sequencer::new(48_000, Tempo::new(60)?);

@@ -23,7 +23,12 @@ syzygy-export.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 hound.workspace = true
 proptest.workspace = true
 roxmltree.workspace = true
 tempfile.workspace = true
+
+[[bench]]
+name = "sequencer"
+harness = false
