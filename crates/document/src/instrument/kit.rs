@@ -445,20 +445,25 @@ mod tests {
         Ok(())
     }
 
+    fn energy(samples: &[f32]) -> f32 {
+        samples.iter().map(|sample| sample * sample).sum()
+    }
+
+    fn brightness(samples: &[f32]) -> f32 {
+        let differences = samples
+            .array_windows()
+            .map(|[a, b]| (a - b).powi(2))
+            .sum::<f32>();
+        differences / energy(samples)
+    }
+
     #[test]
     fn a_crack_has_more_top_than_a_fat_snare_and_the_rim_dies_sooner() {
         let snares = Kit::shipped().sounds(Instrument::Snare);
         let [crack, fat, rim] = [0, 1, 2].map(|i| snares.get(i).design.sounds(48_000));
         for step in [Step::Ghost, Step::Stroke, Step::Accent] {
             let [crack, fat, rim] = [&crack, &fat, &rim].map(|set| set.of(step));
-            let bite = |x: &[f32]| {
-                let attack = x.get(..1_920).unwrap_or_default();
-                let differences = attack
-                    .array_windows()
-                    .map(|[a, b]| (a - b).powi(2))
-                    .sum::<f32>();
-                differences / attack.iter().map(|v| v * v).sum::<f32>()
-            };
+            let bite = |x: &[f32]| brightness(x.get(..1_920).unwrap_or_default());
             assert!(bite(crack) > bite(fat), "{step:?}");
             assert!(rim.len() * 2 < crack.len().min(fat.len()), "{step:?}");
         }
@@ -531,26 +536,100 @@ mod tests {
     }
 
     #[test]
-    fn the_ride_settles_into_a_lower_wash_after_the_stick_lands() {
-        let energy = |sound: &[f32]| sound.iter().map(|v| v * v).sum::<f32>();
+    fn a_tom_edge_keeps_the_same_tuning_with_a_brighter_ring() -> Result<(), Box<dyn Error>> {
+        use Articulation::{
+            TomHighCentre, TomHighEdge, TomLowCentre, TomLowEdge, TomMidCentre, TomMidEdge,
+        };
+
+        let kit = Kit::shipped();
+        for (middle, edge) in [
+            (TomLowCentre, TomLowEdge),
+            (TomMidCentre, TomMidEdge),
+            (TomHighCentre, TomHighEdge),
+        ] {
+            let centre = kit.preset(middle).ok_or("no centre")?.sound(kit).design;
+            let rim = kit.preset(edge).ok_or("no edge")?.sound(kit).design;
+            assert!(
+                matches!((centre, rim), (Design::Drum(head), Design::Drum(side))
+                    if head.pitch_hz.to_bits() == side.pitch_hz.to_bits()),
+                "{middle:?} and {edge:?} should be the same drum"
+            );
+            for rate in [44_100, 48_000] {
+                let [centre, rim] = [centre, rim].map(|d| d.sounds(rate));
+                let after_stick = usize::try_from(rate / 20)?;
+                for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+                    let [round, bright] = [&centre, &rim]
+                        .map(|s| brightness(s.of(step).get(after_stick..).unwrap_or_default()));
+                    assert!(bright > round, "{middle:?} {step:?} {rate}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_edge_of_a_closed_hat_splashes_longer_than_the_tip_on_the_bow()
+    -> Result<(), Box<dyn Error>> {
+        let kit = Kit::shipped();
+        let bow = kit
+            .preset(Articulation::HatBowClosed)
+            .ok_or("no bow")?
+            .sound(kit);
+        let edge = kit
+            .preset(Articulation::HatEdgeClosed)
+            .ok_or("no edge")?
+            .sound(kit);
+        for rate in [44_100, 48_000] {
+            let [bow, edge] = [bow, edge].map(|s| s.design.sounds(rate));
+            let after_stick = usize::try_from(rate / 40)?;
+            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+                let [tip, splash] = [&bow, &edge].map(|s| {
+                    let hit = s.of(step);
+                    energy(hit.get(after_stick..).unwrap_or_default()) / energy(hit)
+                });
+                // More than 3 dB of separation after the first 25 ms.
+                assert!(splash > 2.0 * tip, "{rate} {step:?} {tip} {splash}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_ride_settles_into_a_lower_wash_after_the_stick_lands() -> Result<(), Box<dyn Error>> {
         let rides = Kit::shipped().sounds(Instrument::Ride);
-        let [bright, dark, wash] = [0, 1, 2].map(|i| rides.get(i).design.sounds(48_000));
-        for step in [Step::Ghost, Step::Stroke, Step::Accent] {
-            let [(high, bright_tail), (low, dark_tail), (_, wash_tail)] = [&bright, &dark, &wash]
-                .map(|set| {
+        for rate in [44_100, 48_000] {
+            let quarter = usize::try_from(rate / 4)?;
+            let contact = usize::try_from(rate / 50)?;
+            let [bright, dark, wash] = [0, 1, 2].map(|i| rides.get(i).design.sounds(rate));
+            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+                let [
+                    (high, bright_tail, tip),
+                    (low, dark_tail, dark_tip),
+                    (_, wash_tail, soft),
+                ] = [&bright, &dark, &wash].map(|set| {
                     let sound = set.of(step);
+                    let total = energy(sound);
+                    let stick = energy(sound.get(..contact).unwrap_or_default()) / total;
                     // A quarter of a second after the stroke the short ping is over.
-                    let tail = sound.get(12_000..).unwrap_or_default();
-                    let share = energy(tail) / energy(sound);
-                    let turns = crossings(tail.get(..12_000).unwrap_or_default());
+                    let tail = sound.get(quarter..).unwrap_or_default();
+                    let share = energy(tail) / total;
+                    let turns = crossings(tail.get(..quarter).unwrap_or_default());
                     assert!(share > 0.03, "{step:?} {share}");
                     // The wash still has pitch, below the hiss of a 7 kHz band.
                     assert!((1..3_500).contains(&turns), "{step:?} {turns}");
-                    (turns, share)
+                    (turns, share, stick)
                 });
-            assert!(low < high, "{step:?}");
-            assert!(wash_tail > bright_tail.max(dark_tail), "{step:?}");
+                assert!(low < high, "{step:?}");
+                assert!(wash_tail > bright_tail.max(dark_tail), "{step:?}");
+                // Both timekeeping sounds put at least a fifth of the energy
+                // into the first 20 ms, even on ghost strokes.
+                assert!(
+                    tip.min(dark_tip) > 0.2 && soft < tip.min(dark_tip),
+                    "{step:?} {rate}"
+                );
+            }
         }
+        Ok(())
     }
 
     #[test]

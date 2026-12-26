@@ -5,14 +5,14 @@
       "articulation": "kick",
       "kind": "drum",
       "knobs": {
-        "body": 0.69,
-        "brightness": 0.6,
-        "click": 0.52,
+        "body": 0.71,
+        "brightness": 0.63,
+        "click": 0.44,
         "drop": 0.18,
         "level": 1.0,
         "overtones": 0.65,
-        "pitch_hz": 49.0,
-        "punch": 0.36,
+        "pitch_hz": 52,
+        "punch": 0.4,
         "seconds": 0.57,
         "wires": 0.0
       }
@@ -22,15 +22,15 @@
       "articulation": "kick",
       "kind": "drum",
       "knobs": {
-        "body": 0.74,
-        "brightness": 0.63,
-        "click": 0.96,
-        "drop": 0.37,
+        "body": 0.93,
+        "brightness": 0.5,
+        "click": 0.9,
+        "drop": 0.42,
         "level": 1.0,
-        "overtones": 0.87,
-        "pitch_hz": 60.0,
-        "punch": 0.43,
-        "seconds": 0.37,
+        "overtones": 0.75,
+        "pitch_hz": 66.0,
+        "punch": 0.48,
+        "seconds": 0.35,
         "wires": 0.0
       }
     },
@@ -39,15 +39,15 @@
       "articulation": "kick",
       "kind": "drum",
       "knobs": {
-        "body": 0.78,
-        "brightness": 0.58,
-        "click": 0.92,
-        "drop": 0.27,
-        "level": 0.97,
-        "overtones": 0.87,
-        "pitch_hz": 73.0,
-        "punch": 0.32,
-        "seconds": 0.23,
+        "body": 0.92,
+        "brightness": 0.44,
+        "click": 0.78,
+        "drop": 0.26,
+        "level": 0.95,
+        "overtones": 0.79,
+        "pitch_hz": 76.0,
+        "punch": 0.42,
+        "seconds": 0.25,
         "wires": 0.0
       }
     }
@@ -58,16 +58,16 @@
       "articulation": "snare_centre",
       "kind": "drum",
       "knobs": {
-        "body": 0.73,
-        "brightness": 0.88,
-        "click": 0.94,
-        "drop": 0.13,
-        "level": 0.85,
-        "overtones": 0.81,
-        "pitch_hz": 183.0,
-        "punch": 0.32,
-        "seconds": 0.37,
-        "wires": 0.9
+        "body": 0.62,
+        "brightness": 0.81,
+        "click": 0.79,
+        "drop": 0.07,
+        "level": 0.79,
+        "overtones": 0.89,
+        "pitch_hz": 185,
+        "punch": 0.22,
+        "seconds": 0.39,
+        "wires": 0.83
       }
     },
     {
@@ -75,16 +75,16 @@
       "articulation": "snare_centre",
       "kind": "drum",
       "knobs": {
-        "body": 0.81,
-        "brightness": 0.56,
-        "click": 0.89,
-        "drop": 0.12,
-        "level": 0.9,
-        "overtones": 0.92,
-        "pitch_hz": 151.0,
-        "punch": 0.4,
-        "seconds": 0.45,
-        "wires": 0.91
+        "body": 0.91,
+        "brightness": 0.59,
+        "click": 0.79,
+        "drop": 0.13,
+        "level": 0.89,
+        "overtones": 0.97,
+        "pitch_hz": 158.0,
+        "punch": 0.37,
+        "seconds": 0.51,
+        "wires": 0.89
       }
     },
     {
@@ -93,15 +93,15 @@
       "kind": "drum",
       "knobs": {
         "body": 0.92,
-        "brightness": 0.59,
-        "click": 0.94,
-        "drop": 0.04,
-        "level": 0.83,
-        "overtones": 0.98,
-        "pitch_hz": 414.0,
-        "punch": 0.22,
-        "seconds": 0.16,
-        "wires": 0.13
+        "brightness": 0.9,
+        "click": 0.91,
+        "drop": 0.08,
+        "level": 0.84,
+        "overtones": 0.99,
+        "pitch_hz": 478.0,
+        "punch": 0.44,
+        "seconds": 0.19,
+        "wires": 0.16
       }
     },
     {
@@ -109,16 +109,16 @@
       "articulation": "snare_rimshot",
       "kind": "drum",
       "knobs": {
-        "body": 0.8,
-        "brightness": 0.97,
-        "click": 1.0,
-        "drop": 0.06,
-        "level": 0.99,
-        "overtones": 0.99,
-        "pitch_hz": 206.0,
-        "punch": 0.53,
-        "seconds": 0.32,
-        "wires": 0.79
+        "body": 0.84,
+        "brightness": 0.9,
+        "click": 0.98,
+        "drop": 0.09,
+        "level": 1.0,
+        "overtones": 1.0,
+        "pitch_hz": 196.0,
+        "punch": 0.43,
+        "seconds": 0.37,
+        "wires": 0.87
       }
     },
     {
@@ -126,16 +126,16 @@
       "articulation": "snare_edge",
       "kind": "drum",
       "knobs": {
-        "body": 0.87,
-        "brightness": 0.81,
-        "click": 0.94,
-        "drop": 0.07,
-        "level": 0.76,
-        "overtones": 0.96,
-        "pitch_hz": 231.0,
-        "punch": 0.14,
-        "seconds": 0.49,
-        "wires": 0.59
+        "body": 0.91,
+        "brightness": 0.8,
+        "click": 0.86,
+        "drop": 0.05,
+        "level": 0.79,
+        "overtones": 0.94,
+        "pitch_hz": 223.0,
+        "punch": 0.24,
+        "seconds": 0.47,
+        "wires": 0.68
       }
     },
     {
@@ -143,16 +143,16 @@
       "articulation": "snare_cross_stick",
       "kind": "drum",
       "knobs": {
-        "body": 0.77,
-        "brightness": 0.51,
-        "click": 0.91,
-        "drop": 0.02,
-        "level": 0.8,
-        "overtones": 0.52,
-        "pitch_hz": 573.0,
-        "punch": 0.1,
-        "seconds": 0.13,
-        "wires": 0.06
+        "body": 0.78,
+        "brightness": 0.59,
+        "click": 0.94,
+        "drop": 0.04,
+        "level": 0.82,
+        "overtones": 0.72,
+        "pitch_hz": 309.0,
+        "punch": 0.2,
+        "seconds": 0.16,
+        "wires": 0.1
       }
     }
   ],
@@ -162,14 +162,14 @@
       "articulation": "hat_bow_closed",
       "kind": "cymbal",
       "knobs": {
-        "body": 0.34,
-        "brightness": 0.64,
+        "body": 0.49,
+        "brightness": 0.57,
         "level": 0.73,
         "ping": 0.0,
         "ring": 0.0,
         "seconds": 0.15,
-        "stick": 0.92,
-        "wash": 0.65
+        "stick": 0.89,
+        "wash": 0.68
       }
     },
     {
@@ -177,14 +177,14 @@
       "articulation": "hat_bow_half_open",
       "kind": "cymbal",
       "knobs": {
-        "body": 0.39,
-        "brightness": 0.62,
+        "body": 0.46,
+        "brightness": 0.57,
         "level": 0.77,
         "ping": 0.0,
         "ring": 0.0,
         "seconds": 0.48,
-        "stick": 0.86,
-        "wash": 0.64
+        "stick": 0.89,
+        "wash": 0.63
       }
     },
     {
@@ -192,14 +192,14 @@
       "articulation": "hat_bow_open",
       "kind": "cymbal",
       "knobs": {
-        "body": 0.3,
-        "brightness": 0.65,
+        "body": 0.51,
+        "brightness": 0.61,
         "level": 0.67,
         "ping": 0.0,
         "ring": 0.0,
-        "seconds": 1.16,
-        "stick": 0.75,
-        "wash": 0.67
+        "seconds": 1.14,
+        "stick": 0.78,
+        "wash": 0.71
       }
     },
     {
@@ -207,14 +207,14 @@
       "articulation": "hat_edge_closed",
       "kind": "cymbal",
       "knobs": {
-        "body": 0.43,
-        "brightness": 0.79,
-        "level": 0.74,
+        "body": 0.58,
+        "brightness": 0.68,
+        "level": 0.65,
         "ping": 0.0,
         "ring": 0.0,
-        "seconds": 0.19,
-        "stick": 0.74,
-        "wash": 0.78
+        "seconds": 0.23,
+        "stick": 0.55,
+        "wash": 0.87
       }
     },
     {
@@ -222,14 +222,14 @@
       "articulation": "hat_edge_half_open",
       "kind": "cymbal",
       "knobs": {
-        "body": 0.43,
-        "brightness": 0.78,
+        "body": 0.55,
+        "brightness": 0.7,
         "level": 0.71,
         "ping": 0.0,
         "ring": 0.0,
-        "seconds": 0.56,
-        "stick": 0.68,
-        "wash": 0.86
+        "seconds": 0.57,
+        "stick": 0.65,
+        "wash": 0.83
       }
     },
     {
@@ -237,14 +237,14 @@
       "articulation": "hat_edge_open",
       "kind": "cymbal",
       "knobs": {
-        "body": 0.43,
-        "brightness": 0.76,
+        "body": 0.55,
+        "brightness": 0.68,
         "level": 0.62,
         "ping": 0.0,
         "ring": 0.0,
-        "seconds": 1.31,
+        "seconds": 1.33,
         "stick": 0.53,
-        "wash": 0.93
+        "wash": 0.96
       }
     },
     {
@@ -252,14 +252,14 @@
       "articulation": "hat_bell_closed",
       "kind": "cymbal",
       "knobs": {
-        "body": 0.84,
-        "brightness": 0.94,
+        "body": 0.86,
+        "brightness": 0.97,
         "level": 0.77,
         "ping": 0.0,
         "ring": 0.0,
         "seconds": 0.21,
-        "stick": 0.97,
-        "wash": 0.18
+        "stick": 0.94,
+        "wash": 0.19
       }
     },
     {
@@ -282,14 +282,14 @@
       "articulation": "hat_bell_open",
       "kind": "cymbal",
       "knobs": {
-        "body": 0.84,
-        "brightness": 0.94,
+        "body": 0.86,
+        "brightness": 0.91,
         "level": 0.71,
         "ping": 0.0,
         "ring": 0.0,
-        "seconds": 1.29,
-        "stick": 0.87,
-        "wash": 0.29
+        "seconds": 1.26,
+        "stick": 0.85,
+        "wash": 0.25
       }
     },
     {
@@ -297,14 +297,14 @@
       "articulation": "hat_pedal",
       "kind": "cymbal",
       "knobs": {
-        "body": 0.4,
-        "brightness": 0.51,
-        "level": 0.69,
+        "body": 0.41,
+        "brightness": 0.53,
+        "level": 0.61,
         "ping": 0.0,
         "ring": 0.0,
-        "seconds": 0.15,
-        "stick": 0.06,
-        "wash": 0.87
+        "seconds": 0.17,
+        "stick": 0.2,
+        "wash": 0.94
       }
     },
     {
@@ -313,13 +313,13 @@
       "kind": "cymbal",
       "knobs": {
         "body": 0.48,
-        "brightness": 0.59,
+        "brightness": 0.6,
         "level": 0.62,
         "ping": 0.0,
         "ring": 0.0,
-        "seconds": 0.79,
-        "stick": 0.09,
-        "wash": 0.92
+        "seconds": 0.81,
+        "stick": 0.05,
+        "wash": 0.94
       }
     }
   ],
@@ -329,14 +329,14 @@
       "articulation": "ride_bow",
       "kind": "cymbal",
       "knobs": {
-        "body": 0.85,
-        "brightness": 0.57,
-        "level": 0.83,
+        "body": 0.9,
+        "brightness": 0.51,
+        "level": 0.79,
         "ping": 0.0,
         "ring": 0.0,
-        "seconds": 2.55,
+        "seconds": 3.31,
         "stick": 0.96,
-        "wash": 0.17
+        "wash": 0.165
       }
     },
     {
@@ -344,14 +344,14 @@
       "articulation": "ride_bow",
       "kind": "cymbal",
       "knobs": {
-        "body": 0.89,
-        "brightness": 0.3,
-        "level": 0.73,
+        "body": 0.88,
+        "brightness": 0.33,
+        "level": 0.74,
         "ping": 0.0,
         "ring": 0.0,
-        "seconds": 2.92,
-        "stick": 0.94,
-        "wash": 0.19
+        "seconds": 3.01,
+        "stick": 0.97,
+        "wash": 0.15
       }
     },
     {
@@ -359,13 +359,13 @@
       "articulation": "ride_bow",
       "kind": "cymbal",
       "knobs": {
-        "body": 0.79,
-        "brightness": 0.43,
-        "level": 0.51,
+        "body": 0.76,
+        "brightness": 0.42,
+        "level": 0.54,
         "ping": 0.0,
         "ring": 0.0,
-        "seconds": 3.12,
-        "stick": 0.69,
+        "seconds": 3.31,
+        "stick": 0.71,
         "wash": 0.35
       }
     },
@@ -374,14 +374,14 @@
       "articulation": "ride_bell",
       "kind": "bell",
       "knobs": {
-        "body": 0.92,
-        "brightness": 0.8,
-        "clank": 0.02,
-        "level": 0.68,
-        "overtones": 1.0,
-        "pitch_hz": 658.0,
-        "seconds": 2.1,
-        "stick": 0.89
+        "body": 0.94,
+        "brightness": 0.82,
+        "clank": 0.0,
+        "level": 0.71,
+        "overtones": 0.94,
+        "pitch_hz": 661.0,
+        "seconds": 2.48,
+        "stick": 1.0
       }
     },
     {
@@ -389,14 +389,14 @@
       "articulation": "ride_bell",
       "kind": "bell",
       "knobs": {
-        "body": 0.9,
-        "brightness": 0.71,
-        "clank": 0.06,
-        "level": 0.65,
-        "overtones": 0.94,
-        "pitch_hz": 483.0,
-        "seconds": 2.15,
-        "stick": 0.75
+        "body": 0.89,
+        "brightness": 0.76,
+        "clank": 0.024,
+        "level": 0.72,
+        "overtones": 0.92,
+        "pitch_hz": 491.0,
+        "seconds": 2.66,
+        "stick": 0.94
       }
     },
     {
@@ -404,14 +404,14 @@
       "articulation": "ride_bell",
       "kind": "bell",
       "knobs": {
-        "body": 0.97,
-        "brightness": 0.84,
-        "clank": 0.05,
-        "level": 0.71,
-        "overtones": 0.96,
-        "pitch_hz": 884.0,
-        "seconds": 1.35,
-        "stick": 0.96
+        "body": 0.95,
+        "brightness": 0.88,
+        "clank": 0.01,
+        "level": 0.74,
+        "overtones": 0.98,
+        "pitch_hz": 807.0,
+        "seconds": 2.05,
+        "stick": 1.0
       }
     },
     {
@@ -419,14 +419,14 @@
       "articulation": "ride_edge",
       "kind": "cymbal",
       "knobs": {
-        "body": 0.82,
-        "brightness": 0.6,
+        "body": 0.8,
+        "brightness": 0.57,
         "level": 0.56,
         "ping": 0.0,
         "ring": 0.0,
         "seconds": 3.62,
-        "stick": 0.51,
-        "wash": 0.61
+        "stick": 0.48,
+        "wash": 0.58
       }
     }
   ],
@@ -436,14 +436,14 @@
       "articulation": "cowbell",
       "kind": "bell",
       "knobs": {
-        "body": 0.87,
-        "brightness": 0.66,
-        "clank": 0.93,
-        "level": 0.96,
-        "overtones": 0.87,
-        "pitch_hz": 432.0,
-        "seconds": 0.4,
-        "stick": 0.85
+        "body": 0.81,
+        "brightness": 0.75,
+        "clank": 0.97,
+        "level": 0.92,
+        "overtones": 0.85,
+        "pitch_hz": 474.0,
+        "seconds": 0.36,
+        "stick": 0.74
       }
     },
     {
@@ -451,14 +451,14 @@
       "articulation": "cowbell",
       "kind": "bell",
       "knobs": {
-        "body": 0.91,
-        "brightness": 0.55,
+        "body": 0.84,
+        "brightness": 0.61,
         "clank": 0.97,
-        "level": 0.94,
-        "overtones": 0.82,
-        "pitch_hz": 325.0,
-        "seconds": 0.46,
-        "stick": 0.87
+        "level": 0.93,
+        "overtones": 0.85,
+        "pitch_hz": 366.0,
+        "seconds": 0.41,
+        "stick": 0.7
       }
     },
     {
@@ -466,14 +466,14 @@
       "articulation": "cowbell",
       "kind": "bell",
       "knobs": {
-        "body": 0.94,
-        "brightness": 0.74,
-        "clank": 0.94,
-        "level": 0.98,
-        "overtones": 0.92,
-        "pitch_hz": 619.0,
-        "seconds": 0.29,
-        "stick": 0.98
+        "body": 0.89,
+        "brightness": 0.84,
+        "clank": 0.96,
+        "level": 0.97,
+        "overtones": 0.98,
+        "pitch_hz": 726,
+        "seconds": 0.27,
+        "stick": 0.83
       }
     }
   ],
@@ -534,15 +534,15 @@
       "articulation": "tom_low_edge",
       "kind": "drum",
       "knobs": {
-        "body": 0.92,
-        "brightness": 0.76,
-        "click": 0.99,
-        "drop": 0.09,
-        "level": 0.92,
-        "overtones": 0.88,
-        "pitch_hz": 109.0,
+        "body": 0.82,
+        "brightness": 0.89,
+        "click": 1.0,
+        "drop": 0.04,
+        "level": 0.88,
+        "overtones": 0.97,
+        "pitch_hz": 96.0,
         "punch": 0.22,
-        "seconds": 1.0,
+        "seconds": 0.98,
         "wires": 0.0
       }
     },
@@ -551,13 +551,13 @@
       "articulation": "tom_mid_edge",
       "kind": "drum",
       "knobs": {
-        "body": 0.92,
-        "brightness": 0.76,
+        "body": 0.82,
+        "brightness": 0.91,
         "click": 0.99,
-        "drop": 0.09,
-        "level": 0.91,
-        "overtones": 0.88,
-        "pitch_hz": 147.0,
+        "drop": 0.04,
+        "level": 0.86,
+        "overtones": 0.98,
+        "pitch_hz": 132.0,
         "punch": 0.22,
         "seconds": 0.87,
         "wires": 0.0
@@ -568,13 +568,13 @@
       "articulation": "tom_high_edge",
       "kind": "drum",
       "knobs": {
-        "body": 0.92,
-        "brightness": 0.76,
+        "body": 0.82,
+        "brightness": 0.91,
         "click": 0.99,
-        "drop": 0.09,
-        "level": 0.9,
-        "overtones": 0.88,
-        "pitch_hz": 189.0,
+        "drop": 0.04,
+        "level": 0.81,
+        "overtones": 0.98,
+        "pitch_hz": 172.0,
         "punch": 0.22,
         "seconds": 0.74,
         "wires": 0.0
