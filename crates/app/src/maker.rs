@@ -166,6 +166,17 @@ impl Keyed {
 }
 
 impl Draft {
+    // Take the draft out for this frame. Cloning it would copy every sound
+    // and name twice, even while the user is only listening.
+    fn resume(ctx: &egui::Context, id: Id, made: &MadeInstrument) -> Self {
+        ctx.data_mut(|data| data.get_temp_mut_or_default::<Option<Self>>(id).take())
+            .map_or_else(|| Self::new(made), |draft| draft.of_now(made))
+    }
+
+    fn leave(self, ctx: &egui::Context, id: Id) {
+        ctx.data_mut(|data| *data.get_temp_mut_or_default(id) = Some(self));
+    }
+
     fn new(made: &MadeInstrument) -> Self {
         Self {
             of: made.clone(),
@@ -203,9 +214,7 @@ pub fn instrument_maker(
     chosen: Option<usize>,
     kit: &Kit,
 ) -> PanelOutput {
-    let mut draft = ui
-        .data(|data| data.get_temp::<Draft>(id))
-        .map_or_else(|| Draft::new(made), |draft| draft.of_now(made));
+    let mut draft = Draft::resume(ui.ctx(), id, made);
     if let Parts::All(taken) = parts {
         // Equal instruments merge, so a name must be free even while typing.
         let others = Others {
@@ -266,7 +275,7 @@ pub fn instrument_maker(
     if let Some(changed) = &changed {
         draft.of = changed.clone();
     }
-    ui.data_mut(|data| data.insert_temp(id, draft));
+    draft.leave(ui.ctx(), id);
     PanelOutput {
         made: changed,
         sound,
@@ -733,6 +742,20 @@ mod tests {
                 asked: Vec::new(),
             },
         )
+    }
+
+    #[test]
+    fn idle_frames_do_not_copy_the_instrument_in_and_out_of_the_draft() -> TestResult {
+        let mut made = shaker()?;
+        while made.sounds.add_like(0).is_some() {}
+        let ctx = egui::Context::default();
+        let id = Id::NULL.with("draft");
+        Draft::new(&made).leave(&ctx, id);
+        let measured = allocation_counter::measure(|| {
+            Draft::resume(&ctx, id, &made).leave(&ctx, id);
+        });
+        assert_eq!((measured.count_total, measured.bytes_total), (0, 0));
+        Ok(())
     }
 
     #[test]
