@@ -1044,7 +1044,7 @@ mod tests {
         assert!(matches!(WavFile::of(&model, &mut library),
             Err(Refusal::Sound(problem)) if problem.file == Some(gone)));
         assert_eq!(library.reads(), 1);
-        assert!(library.made.is_empty());
+        assert_eq!(library.made, []);
         Ok(())
     }
 }
