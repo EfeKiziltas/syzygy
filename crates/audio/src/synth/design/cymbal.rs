@@ -3,25 +3,38 @@ use crate::sound::SoundSet;
 use crate::synth::recipe::{Recipe, Shimmer, burst, mode, resonance};
 use crate::synth::strike::strike;
 
+/// The stick and first contact with the metal, in Hz, relative level and
+/// seconds. A longer cymbal wash should not lengthen the stick sound.
+const TIP: [(f64, f64, f64); 8] = [
+    (242.0, 1.15, 0.058),
+    (637.0, 0.52, 0.064),
+    (3_871.0, 0.81, 0.094),
+    (3_932.0, 0.66, 0.077),
+    (4_810.0, 0.73, 0.11),
+    (4_862.0, 0.65, 0.13),
+    (6_570.0, 0.9, 0.03),
+    (6_901.0, 0.99, 0.043),
+];
+
 /// Bow resonances in Hz, relative strength and share of the decay time.
 /// Close pairs beat against each other. The lower tones outlast the ping.
 const BOW: [(f64, f64, f64); 16] = [
-    (342.0, 0.28, 0.07),
-    (435.0, 0.32, 0.11),
-    (580.0, 0.18, 0.06),
-    (923.0, 0.11, 0.08),
-    (1_616.0, 0.09, 0.98),
-    (1_653.0, 0.06, 0.96),
-    (2_127.0, 0.10, 0.85),
-    (2_177.0, 0.10, 0.94),
-    (2_654.0, 0.23, 0.86),
-    (2_660.0, 0.12, 0.89),
-    (2_752.0, 0.19, 0.90),
-    (2_785.0, 0.09, 0.73),
-    (3_877.0, 0.13, 0.68),
-    (3_916.0, 0.17, 0.54),
-    (4_772.0, 0.34, 0.40),
-    (4_864.0, 0.40, 0.36),
+    (353.0, 0.19, 0.51),
+    (623.0, 0.15, 0.25),
+    (1_221.0, 0.08, 0.51),
+    (1_590.0, 0.12, 1.04),
+    (1_624.0, 0.19, 1.12),
+    (2_011.0, 0.08, 0.93),
+    (2_108.0, 0.14, 0.83),
+    (2_651.0, 0.44, 0.98),
+    (2_694.0, 0.21, 0.92),
+    (3_277.0, 0.19, 0.69),
+    (3_866.0, 0.23, 0.54),
+    (3_912.0, 0.25, 0.49),
+    (3_965.0, 0.26, 0.44),
+    (4_823.0, 0.36, 0.33),
+    (4_917.0, 0.38, 0.32),
+    (5_913.0, 0.29, 0.26),
 ];
 
 /// The softer ring between the distinct pitches of the bow. It builds
@@ -29,11 +42,11 @@ const BOW: [(f64, f64, f64); 16] = [
 pub(super) fn bow_wash(level: f64, up: f64, seconds: f64) -> Shimmer {
     Shimmer {
         level,
-        count: 24,
-        low_hz: 1_550.0 * up,
-        high_hz: 6_620.0 * up,
-        low_seconds: seconds * 1.12,
-        high_seconds: seconds * 0.68,
+        count: 32,
+        low_hz: 1_240.0 * up,
+        high_hz: 6_700.0 * up,
+        low_seconds: seconds * 1.72,
+        high_seconds: seconds * 0.52,
         rise_seconds: 0.013,
     }
 }
@@ -49,11 +62,11 @@ pub struct Cymbal {
     pub seconds: f64,
     /// How high it sounds: 0 is dark, 1 is crisp.
     pub brightness: f64,
-    /// The stick landing: a short, noisy tick.
+    /// The stick landing, from a tick to a woody tap as the body comes forward.
     pub stick: f64,
     /// The "ting" right after it: high tones that are gone at once.
     pub ping: f64,
-    /// The hiss that stays: noise, so it never sounds like metal.
+    /// The hiss that lingers behind the stick and the ringing metal.
     pub wash: f64,
     /// Tones that keep ringing. A little gives it a pitch; much of it sounds
     /// metallic.
@@ -81,7 +94,7 @@ impl Factory for Cymbal {
             Knob::share(
                 "stick",
                 "Stick",
-                "The stick landing: a noisy tick",
+                "The sound of the stick landing",
                 &mut self.stick,
             ),
             Knob::share("ping", "Ping", "The ting right after it", &mut self.ping),
@@ -106,6 +119,7 @@ impl Factory for Cymbal {
         // From three quarters of an octave down to as much up.
         let up = (1.5 * (self.brightness - 0.5)).exp2();
         let body = self.body;
+        let tip = TIP.map(|(hz, level, length)| mode(hz * up, level, length));
         let bow = BOW.map(|(hz, level, length)| mode(hz * up, level, seconds * length));
         // As the bow comes forward the stick has more wood and the wash
         // darkens. Shift the noise bands down by octaves.
@@ -136,18 +150,21 @@ impl Factory for Cymbal {
             &Recipe {
                 seconds,
                 level: self.level,
-                resonances: &[resonance(&bow, 0.37 * body, 0.0008)],
-                shimmer: &[ping_tones, ring_tones, bow_wash(body * 0.3, up, seconds)],
+                resonances: &[
+                    resonance(&tip, 0.98 * body * stick, 0.009),
+                    resonance(&bow, 0.33 * body, 0.0011),
+                ],
+                shimmer: &[ping_tones, ring_tones, bow_wash(body * 0.23, up, seconds)],
                 bursts: &[
                     burst(
                         stick,
-                        band(4_000.0, 13_000.0, 1.3),
-                        0.05 - 0.032 * body,
+                        band(4_000.0, 13_000.0, 1.24),
+                        0.05 - 0.037 * body,
                         0.8 - 0.3 * body,
                     ),
                     burst(
                         stick * (0.4 - 0.15 * body),
-                        band(3_500.0, 11_000.0, 0.84),
+                        band(3_500.0, 11_000.0, 0.87),
                         0.3 - 0.23 * body,
                         -0.3 + 0.82 * body,
                     ),
@@ -167,7 +184,7 @@ impl Factory for Cymbal {
                     .rising(0.019 * body),
                 ],
                 edge_hz: 14_000.0 * up,
-                reflections: 0.0,
+                reflections: 0.13 * body,
                 drive: 1.2,
             },
             sample_rate,

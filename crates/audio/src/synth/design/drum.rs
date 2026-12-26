@@ -128,15 +128,15 @@ impl Factory for Drum {
         };
         // The shell colours the contact more than the wires, which keep
         // rattling a little after the head.
-        let beater = up * (-1.9 * body).exp2();
-        let wires = up * (-0.74 * body).exp2();
+        let beater = up * (-(1.9 + 0.5 * self.wires) * body).exp2();
+        let wires = up * (-1.25 * body).exp2();
         let air = up * (-2.8 * body).exp2();
         let rattle = seconds * 1.2;
         strike(
             &Recipe {
                 seconds: rattle,
                 level: self.level,
-                resonances: &[head, resonance(&shell, body * overtones * 1.45, 0.0025)],
+                resonances: &[head, resonance(&shell, body * overtones * 1.7, 0.0025)],
                 shimmer: &[],
                 bursts: &[
                     burst(
@@ -148,20 +148,29 @@ impl Factory for Drum {
                     burst(
                         self.wires,
                         (600.0 * wires, 3_000.0 * wires),
-                        rattle * (1.0 - 0.32 * body),
+                        rattle * (1.0 - 0.25 * body),
                         0.7 + 0.12 * body,
                     )
-                    .rising(0.004 * body),
+                    .rising(0.007 * body),
                     burst(
-                        body * (0.2 * self.wires + 0.11 * self.click),
+                        body * (0.32 * self.wires + 0.11 * self.click),
                         (370.0 * air, 1_000.0 * air),
                         seconds * 0.7,
                         0.9,
                     )
                     .rising(0.005),
+                    // The lower buzz of the snare bed builds after the first
+                    // snap of the wires. A drum with no wires adds neither.
+                    burst(
+                        body * 0.42 * self.wires,
+                        (310.0 * wires, 1_300.0 * wires),
+                        rattle * 0.92,
+                        0.5,
+                    )
+                    .rising(0.028),
                 ],
                 edge_hz: 500.0 * (5.0 * bright).exp2(),
-                reflections: 0.2 * body,
+                reflections: 0.34 * body,
                 drive: 1.0 + 2.0 * self.punch,
             },
             sample_rate,

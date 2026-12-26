@@ -18,14 +18,14 @@ const TONES: [(f64, f64, f64); 7] = [
 /// Sympathetic vibration of the cymbal around the cup or the two sides
 /// of a cowbell. Each entry gives pitch ratio, weight and decay for both.
 const BODY: [([f64; 3], [f64; 3]); 8] = [
-    ([2.42, 0.51, 0.93], [1.05, 0.48, 0.65]),
-    ([2.93, 0.44, 0.77], [1.54, 0.82, 0.59]),
-    ([4.47, 0.72, 0.68], [2.42, 0.31, 0.52]),
-    ([4.55, 0.76, 0.53], [3.86, 0.42, 0.45]),
-    ([5.72, 0.92, 0.50], [4.82, 0.81, 0.45]),
-    ([6.96, 0.68, 0.44], [6.06, 0.87, 0.39]),
-    ([7.20, 0.85, 0.39], [6.21, 0.66, 0.36]),
-    ([9.26, 0.57, 0.29], [7.20, 0.39, 0.27]),
+    ([2.0, 0.38, 1.52], [1.05, 0.95, 0.81]),
+    ([2.49, 0.24, 1.11], [1.54, 0.56, 0.47]),
+    ([4.38, 0.49, 0.61], [2.42, 0.24, 0.35]),
+    ([4.48, 0.57, 0.53], [3.86, 0.22, 0.33]),
+    ([5.62, 0.72, 0.48], [4.87, 0.29, 0.45]),
+    ([5.69, 0.51, 0.51], [6.06, 0.87, 0.39]),
+    ([6.96, 0.68, 0.44], [6.21, 0.66, 0.31]),
+    ([7.13, 0.53, 0.42], [7.54, 0.57, 0.26]),
 ];
 
 /// A bell, described by what one hears.
@@ -113,34 +113,36 @@ impl Factory for Bell {
         );
         let body = self.body;
         let ringing = body * self.overtones;
-        let up = (2.0 * (bright - 0.5) - 0.65 * body).exp2();
+        // The cup shares its energy with the bow. At the cowbell end,
+        // only the folded sides answer.
+        let bow = ringing * (1.0 - clank);
+        let up = (2.0 * (bright - 0.5) - 0.32 * body).exp2();
         strike(
             &Recipe {
                 seconds,
                 level: self.level,
                 resonances: &[
-                    resonance(&modes, 1.0, 0.0),
-                    resonance(&side, ringing * blend(2.84, 1.63), 0.0007),
+                    resonance(&modes, 1.0 - 0.29 * bow, 0.0),
+                    resonance(&side, ringing * blend(2.1, 1.49), 0.004),
                 ],
-                // Striking the cup also excites the rest of the cymbal.
-                shimmer: &[bow_wash(ringing * (1.0 - clank) * 1.4, hz / 660.0, seconds)],
+                shimmer: &[bow_wash(bow * 1.95, hz / 660.0, seconds)],
                 bursts: &[
                     burst(
-                        self.stick * (1.0 + 0.55 * body),
+                        self.stick * (1.0 + 1.6 * body),
                         (2_000.0 * up, 9_000.0 * up),
-                        0.01 + 0.045 * body,
+                        0.01 + 0.076 * body,
                         0.9,
                     ),
                     burst(
-                        ringing * blend(0.95, 0.25),
+                        ringing * blend(1.26, 0.22),
                         (1_800.0, 6_800.0),
-                        seconds * 0.65,
+                        seconds * 0.89,
                         0.62,
                     )
                     .rising(0.01),
                 ],
                 edge_hz: 1_500.0 * (3.0 * bright).exp2(),
-                reflections: 0.0,
+                reflections: 0.27 * body,
                 drive: 1.0,
             },
             sample_rate,
