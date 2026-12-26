@@ -58,12 +58,12 @@ fn close_requested(window: &mut Window) {
     window.step();
 }
 
-fn sent(window: &Window, command: egui::ViewportCommand) -> bool {
+fn sent(window: &Window, command: &egui::ViewportCommand) -> bool {
     window
         .output()
         .viewport_output
         .get(&egui::ViewportId::ROOT)
-        .is_some_and(|output| output.commands.contains(&command))
+        .is_some_and(|output| output.commands.contains(command))
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn closing_warns_about_the_last_typed_value_and_parked_drafts() -> TestResult {
     window.event(egui::Event::Text("40".to_owned()));
     window.run();
     close_requested(&mut window);
-    assert!(sent(&window, egui::ViewportCommand::CancelClose));
+    assert!(sent(&window, &egui::ViewportCommand::CancelClose));
     window.run();
     click(&mut window, "Keep editing");
     for label in ["Open", "Kick (the kit)"] {
@@ -82,13 +82,13 @@ fn closing_warns_about_the_last_typed_value_and_parked_drafts() -> TestResult {
     }
     assert_eq!(window.state().lab.drafts.len(), 1);
     close_requested(&mut window);
-    assert!(sent(&window, egui::ViewportCommand::CancelClose));
+    assert!(sent(&window, &egui::ViewportCommand::CancelClose));
     window.run();
     window.get_by_label("Discard and close").click_accesskit();
     window.step();
-    assert!(sent(&window, egui::ViewportCommand::Close));
+    assert!(sent(&window, &egui::ViewportCommand::Close));
     close_requested(&mut window);
-    assert!(!sent(&window, egui::ViewportCommand::CancelClose));
+    assert!(!sent(&window, &egui::ViewportCommand::CancelClose));
     Ok(())
 }
 
@@ -96,10 +96,10 @@ fn closing_warns_about_the_last_typed_value_and_parked_drafts() -> TestResult {
 fn a_fresh_or_saved_lab_can_close_and_later_edits_clear_the_success_message() -> TestResult {
     let mut window = shown()?;
     close_requested(&mut window);
-    assert!(!sent(&window, egui::ViewportCommand::CancelClose));
+    assert!(!sent(&window, &egui::ViewportCommand::CancelClose));
     click(&mut window, "Lab save to the app");
     close_requested(&mut window);
-    assert!(!sent(&window, egui::ViewportCommand::CancelClose));
+    assert!(!sent(&window, &egui::ViewportCommand::CancelClose));
     let message = "My Ride is saved in the app. Rebuild Syzygy to use these changes.";
     window.get_by_label(message);
     click(&mut window, "Lab duplicate sound");
