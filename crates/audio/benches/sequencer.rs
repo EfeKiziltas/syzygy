@@ -1,4 +1,4 @@
-//! Benchmarks for the audio path: sequencer, channel strips, equalizer and WAV decoding.
+//! Benchmarks for sound preparation and the audio path.
 #![expect(
     clippy::disallowed_macros,
     clippy::disallowed_methods,
@@ -11,8 +11,8 @@ use std::io::Cursor;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use syzygy_audio::{
-    Arrangement, EqSettings, Equalizer, Sequencer, Sound, SoundSet, Start, StripSettings,
-    decode_wav,
+    Arrangement, Cymbal, Design, EqSettings, Equalizer, Sequencer, Sound, SoundSet, Start,
+    StripSettings, decode_wav,
 };
 use syzygy_engine::{Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
 
@@ -100,6 +100,17 @@ fn wav_file() -> Result<Vec<u8>, Box<dyn Error>> {
 }
 
 fn benches(criterion: &mut Criterion) -> Result<(), Box<dyn Error>> {
+    // Both banks of tones have an attack that ends long before the sound does.
+    let cymbal = Design::Cymbal(Cymbal {
+        seconds: 2.0,
+        ping: 0.4,
+        ring: 0.3,
+        ..Cymbal::RIDE
+    });
+    criterion.bench_function("prepare_cymbal_2s_three_strengths", |bencher| {
+        bencher.iter(|| black_box(cymbal).sounds(RATE));
+    });
+
     for count in [4, 16] {
         let mut sequencer = Sequencer::new(RATE, Tempo::new(120)?);
         let _ = sequencer.set_arrangement(arrangement(count)?);

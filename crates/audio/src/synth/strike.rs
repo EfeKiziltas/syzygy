@@ -228,12 +228,17 @@ fn ring(out: &mut [f32], tones: impl Iterator<Item = Tone>, motion: Motion, rate
         ringing.tune(tones, 1.0, rate);
         let mut above = motion.glide;
         let settle = decay(motion.glide_seconds, rate / count(BLOCK));
-        let mut missing = if motion.rise_seconds > 0.0 { 1.0 } else { 0.0 };
+        let mut missing: f32 = if motion.rise_seconds > 0.0 { 1.0 } else { 0.0 };
         let rise = single((-1.0 / (motion.rise_seconds.max(1e-9) * rate)).exp());
         for block in out.chunks_mut(BLOCK) {
             if above > 1e-4 {
                 ringing.tune(tones, 1.0 + above, rate);
                 above *= settle;
+            }
+            // A subnormal fraction is far too small to affect 1 - missing.
+            // Repeatedly multiplying it can cost more than ringing the tones.
+            if missing.is_subnormal() {
+                missing = 0.0;
             }
             for sample in block {
                 *sample += ringing.next() * (1.0 - missing);
@@ -420,6 +425,22 @@ mod tests {
         let start = |sound: &[f32]| loudest(sound.get(..100).unwrap_or_default());
         assert!(start(&slowly) < start(&at_once) / 5.0);
         assert!(loudest(&slowly) > 0.9);
+    }
+
+    #[test]
+    fn a_short_rise_reaches_full_level_without_changing_the_decay() {
+        let rise = Motion {
+            rise_seconds: 0.001,
+            ..STILL
+        };
+        let plain = tone(1.0, STILL);
+        let heard = tone(1.0, rise);
+        let mut missing = 1.0_f32;
+        let factor = single((-1.0 / (rise.rise_seconds * RATE)).exp());
+        for (sample, full) in heard.iter().zip(plain) {
+            assert_eq!(sample.to_bits(), (full * (1.0 - missing)).to_bits());
+            missing *= factor;
+        }
     }
 
     #[test]
