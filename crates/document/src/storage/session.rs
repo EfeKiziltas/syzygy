@@ -254,6 +254,15 @@ mod tests {
     }
 
     #[test]
+    fn the_folder_of_a_session_is_made_if_it_is_not_there() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("Syzygy").join(FILE_NAME);
+        write(&path, &Model::default(), None)?;
+        assert_eq!(read(&path)?.ok_or("no session")?.model, Model::default());
+        Ok(())
+    }
+
+    #[test]
     fn an_oversized_session_leaves_the_previous_one_intact() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join(FILE_NAME);

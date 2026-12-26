@@ -12,7 +12,7 @@ use syzygy_document::model::{MAX_CELL_LEN, OverviewState, SoundChoice, StepChoic
 use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
-use super::test_support::{quiet, quiet_for, with_model, with_sound, with_sound_for};
+use super::test_support::{is_off, quiet, quiet_for, with_model, with_sound, with_sound_for};
 use crate::fake::{self, Call, SharedOutput};
 use crate::menu::MenuAction;
 use crate::theme;
@@ -948,6 +948,10 @@ fn a_track_with_its_own_tempo_hides_the_overview_and_the_export_says_why() {
             .accesskit_node()
             .is_disabled()
     );
+    // The other files need no overview.
+    for label in ["Export MIDI…", "Export WAV…"] {
+        assert!(!is_off(&harness, label), "{label}");
+    }
 }
 
 #[test]
@@ -1366,6 +1370,86 @@ fn narrow_steps_keep_their_ink_focus_and_playhead() -> TestResult {
                     && b.rect.is_positive()),
                 "{marker:?}"
             );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn on_narrow_steps_a_mark_is_on_one_step_and_nothing_covers_the_ink() -> TestResult {
+    use syzygy_engine::Step;
+    let mut model = sixteenths(&[(Instrument::Ride, "Xxg.")]);
+    model.bpm = Tempo::clamped(40);
+    model.set_own_bpm(0, Some(Tempo::clamped(240)));
+    let (app, output, _) = with_sound_for(model);
+    let mut harness = window(app, crate::OPENING_SIZE.x, egui::Theme::Dark);
+    harness.run();
+    let square = |harness: &Harness<'static, DrumApp>, step: &str| {
+        harness.get_by_label(&format!("Track 1 step {step}")).rect()
+    };
+    harness.get_by_label("Track 1 step 2: stroke").focus();
+    output.borrow_mut().transport = Transport::Playing;
+    harness.run_steps(3);
+    let (_, boxes) = painted(&harness);
+    let theme = egui::Theme::Dark;
+    for (name, step) in [
+        ("1: accent", Step::Accent),
+        ("2: stroke", Step::Stroke),
+        ("3: ghost", Step::Ghost),
+    ] {
+        let middle = square(&harness, name).center();
+        let top = boxes.iter().rev().find(|b| b.rect.contains(middle));
+        let ink = theme::step_look(theme, Instrument::Ride, step).fill;
+        assert_eq!(top.ok_or("nothing painted")?.fill, ink, "{name}");
+    }
+    // As high as the gap above and below the ink.
+    let steps = square(&harness, "1: accent").union(square(&harness, "4: rest"));
+    let focus = harness.ctx.style_of(theme).visuals.selection.stroke.color;
+    for (mark, on) in [
+        (theme::playhead_ring(theme).color, "1: accent"),
+        (focus, "2: stroke"),
+    ] {
+        let marked = boxes
+            .iter()
+            .filter(|b| b.fill == mark && steps.contains(b.rect.center()));
+        let places: Vec<_> = marked
+            .map(|b| (b.rect.x_range(), b.rect.height()))
+            .collect();
+        assert_eq!(places, [(square(&harness, on).x_range(), 2.0)], "{on}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_focus_of_a_wide_step_is_painted_over_its_tile() -> TestResult {
+    let app = quiet_for(sixteenths(&[(Instrument::Ride, "Xxg.")]));
+    let mut harness = window(app, crate::OPENING_SIZE.x, egui::Theme::Dark);
+    harness.run();
+    harness.get_by_label("Track 1 step 1: accent").focus();
+    harness.run();
+    let square = harness.get_by_label("Track 1 step 1: accent").rect();
+    let (_, boxes) = painted(&harness);
+    let top = boxes.iter().rev().find(|b| square.contains_rect(b.rect));
+    let top = top.ok_or("nothing painted")?;
+    let style = harness.ctx.style_of(egui::Theme::Dark);
+    assert_eq!(top.stroke, style.visuals.selection.stroke);
+    // Inside the tile, which has a gap around it.
+    assert_eq!(top.rect, square.shrink(3.0));
+    Ok(())
+}
+
+#[test]
+fn each_number_of_a_tuplet_has_its_own_word() -> TestResult {
+    for (strokes, beats, words) in [
+        (1, 3, ["stroke over", "beats"]),
+        (3, 1, ["strokes over", "beat"]),
+    ] {
+        let mut model = sixteenths(&[(Instrument::Ride, "Xx")]);
+        syzygy_document::fixtures::row_mut(&mut model, 0)?.step =
+            StepChoice::Tuplet { strokes, beats };
+        let harness = small_window(model, crate::MIN_SIZE);
+        for label in words.into_iter().chain(["2 steps"]) {
+            harness.get_by_label(label);
         }
     }
     Ok(())

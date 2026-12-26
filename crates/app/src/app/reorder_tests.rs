@@ -534,6 +534,24 @@ fn a_move_while_playing_does_not_lose_the_alignment() -> TestResult {
 }
 
 #[test]
+fn removing_a_track_with_its_own_tempo_while_playing_does_not_lose_the_alignment() -> TestResult {
+    let mut model = four_tracks();
+    model.set_own_bpm(0, Some(Tempo::new(80)?));
+    model.set_own_bpm(2, Some(Tempo::new(130)?));
+    let (app, output, _host) = with_sound_for(model);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    start_playing(&output);
+    harness.run();
+    harness.get_by_label("Remove track 1").click();
+    harness.run();
+    assert_eq!(harness.state().model.rows.len(), 3);
+    let text = harness.query_by_label_contains("after the next Play");
+    assert!(text.is_none());
+    Ok(())
+}
+
+#[test]
 fn another_pattern_does_not_take_over_what_was_said_of_the_tempo() -> TestResult {
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("own tempo.json");

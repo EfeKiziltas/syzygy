@@ -14,7 +14,7 @@ use super::test_support::{
     activity, harness_for, quiet, quiet_with_host, silent, steady, with_sound,
 };
 use super::ui_tests::repaint_delay;
-use crate::audio_link::RECONNECT_INTERVAL;
+use crate::audio_link::{RECONNECT_INTERVAL, RETRY_INTERVAL};
 use crate::fake;
 use syzygy_document::arrangement::Layout;
 use syzygy_document::model::{Model, Position};
@@ -59,6 +59,15 @@ fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
     );
     assert_eq!(
         delay_after(&|model| model.set_own_bpm(1, Some(Tempo::clamped(133)))),
+        Some(Duration::ZERO)
+    );
+    // A frame that was asked for asks for one more itself; let that pass too.
+    for _ in 0..3 {
+        delay_after(&|_| {});
+    }
+    // Its own tempo is the master's: the pattern stays as it is, the overview does not.
+    assert_eq!(
+        delay_after(&|model| model.set_own_bpm(0, Some(model.bpm))),
         Some(Duration::ZERO)
     );
 }
@@ -285,4 +294,59 @@ fn a_delayed_play_wakes_the_window_until_the_transport_catches_up() {
     output.borrow_mut().transport = Transport::Stopped;
     harness.run_steps(3);
     assert_eq!(repaint_delay(&harness), Some(Duration::MAX));
+}
+
+#[test]
+fn a_play_heard_in_the_middle_of_a_frame_is_drawn_by_the_next() {
+    use super::test_support::space_bar;
+    let (app, output, host) = with_sound();
+    let mut harness = harness_for(app);
+    harness.run();
+    harness.input_mut().events.push(space_bar());
+    harness.run_steps(3);
+    // The fast redraws are over, and this frame is still drawn as stopped.
+    fake::advance(&host, Duration::from_millis(300));
+    output.borrow_mut().then = Some(Transport::Playing);
+    harness.step();
+    assert_eq!(output.borrow().transport, Transport::Playing);
+    harness.get_by_label("Play");
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    harness.step();
+    harness.get_by_label("Stop");
+}
+
+#[test]
+fn a_play_that_is_refused_again_and_again_is_drawn_only_when_it_is_tried() {
+    use super::test_support::space_bar;
+    let (app, output, host) = with_sound();
+    let mut harness = harness_for(app);
+    harness.run();
+    output.borrow_mut().queue = fake::Queue::Full(20);
+    harness.input_mut().events.push(space_bar());
+    harness.step();
+    // For longer than the fast redraws after the key.
+    for _ in 0..8 {
+        fake::advance(&host, RETRY_INTERVAL);
+        harness.step();
+    }
+    assert_ne!(output.borrow().queue, fake::Queue::Open);
+    assert_eq!(repaint_delay(&harness), Some(RETRY_INTERVAL));
+}
+
+#[test]
+fn a_restored_pattern_is_sent_in_the_frame_of_the_answer() -> Result<(), Box<dyn Error>> {
+    use super::test_support::calls;
+    let (mut app, output, _host) = with_sound();
+    let mut lost = app.model.clone();
+    lost.set_notation(0, "Xx.x");
+    app.recovered = Some(lost.clone());
+    let mut harness = harness_for(app);
+    harness.run();
+    output.borrow_mut().calls.clear();
+    harness.get_by_label("Restore it").click();
+    harness.step();
+    let sent = calls(&output);
+    let sent = sent.iter().find_map(fake::Call::arrangement);
+    assert_eq!(sent.ok_or("nothing sent")?.pattern(), &lost.pattern());
+    Ok(())
 }

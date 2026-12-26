@@ -290,6 +290,11 @@ mod tests {
         let first = sounds.first().ok_or("no sound")?.clone();
         let twice = SoundList::new(vec![first.clone(), first.clone()]);
         assert_eq!(twice, Err(SoundListError::Twice(first.name.clone())));
+        // Each is compared with all before it, and it is that name which is told.
+        let last = sounds.last().ok_or("no sound")?.clone();
+        let mut later = sounds.clone();
+        later.push(last.clone());
+        assert_eq!(SoundList::new(later), Err(SoundListError::Twice(last.name)));
         let many = SoundList::new(vec![first; SoundList::MAX + 1]);
         assert_eq!(many, Err(SoundListError::TooMany));
         Ok(())

@@ -129,7 +129,10 @@ mod tests {
     fn a_path_may_not_leave_the_folder() {
         for written in ["../kick.wav", "a/../../kick.wav", "./kick.wav", ""] {
             let read = from_written(Path::new(written), Some(&at("songs")));
-            assert!(matches!(read, Err(SoundPathError::Leaves(_))), "{written}");
+            assert!(
+                matches!(&read, Err(SoundPathError::Leaves(path)) if path == Path::new(written)),
+                "{read:?}"
+            );
         }
     }
 

@@ -828,6 +828,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_command_that_the_output_took_counts_as_accepted() {
+        let (mut link, output, host) = linked();
+        let now = host.borrow().clock;
+        for (queue, accepted) in [
+            (Queue::Open, true),
+            (Queue::Full(1), false),
+            (Queue::Broken, false),
+        ] {
+            output.borrow_mut().queue = queue;
+            let answer = link.send_transport(Command::Play, false, now);
+            assert_eq!(answer, accepted, "{queue:?}");
+        }
+        // Only the last is a problem to tell, and without an output nobody took it.
+        assert!(link.error().is_some());
+        let mut silent = AudioLink::new(&mut FakeHost(fake::host([])), Tempo::clamped(100));
+        assert!(!silent.send_transport(Command::Play, false, now));
+    }
+
+    #[test]
     fn a_dropped_command_is_due_at_once_and_then_every_interval() {
         let (mut link, output, host) = linked();
         let now = host.borrow().clock;

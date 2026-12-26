@@ -554,6 +554,40 @@ mod tests {
     }
 
     #[test]
+    fn a_gesture_that_rests_on_its_way_back_leaves_the_redo_history() {
+        let now = Instant::now();
+        for gesture in [Gesture::Dragging, TYPING, Gesture::Nudging(Field(1))] {
+            let mut history = History::new(&at(100));
+            history.observe(&at(110), Gesture::Idle, now);
+            let mut model = at(110);
+            assert!(history.undo(&mut model, now));
+            // In the second frame nothing changes.
+            for bpm in [105, 105, 100] {
+                history.observe(&at(bpm), gesture, now);
+            }
+            assert!(history.redo(&mut model, now));
+            assert_eq!(model, at(110));
+        }
+    }
+
+    #[test]
+    fn from_slider_to_slider_only_the_newest_steps_are_kept() {
+        let now = Instant::now();
+        let mut history = History::new(&at(100));
+        // No frame without a change comes between two steps.
+        for bpm in 101..=250 {
+            let slider = Field(u64::from(bpm % 2));
+            history.observe(&at(bpm), Gesture::Nudging(slider), now);
+        }
+        let mut model = at(250);
+        for _ in 0..MAX_STEPS {
+            assert!(history.undo(&mut model, now));
+        }
+        assert_eq!(model, at(150));
+        assert!(!history.can_undo());
+    }
+
+    #[test]
     fn undo_during_a_nudge_keeps_only_the_last_hundred_edits() {
         let now = Instant::now();
         let mut history = History::new(&at(100));

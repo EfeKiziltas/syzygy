@@ -1937,6 +1937,17 @@ mod tests {
     }
 
     #[test]
+    fn a_file_may_be_as_long_as_the_reader_takes() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("practice.json");
+        let longest = " ".repeat(usize::try_from(MAX_PATTERN_BYTES)?);
+        write_pattern(&path, longest.as_bytes())?;
+        // It is read, and only then found to be no pattern.
+        assert!(matches!(load(&path), Err(StorageError::Json(_))));
+        Ok(())
+    }
+
+    #[test]
     fn duplicate_sound_names_cannot_replace_a_pattern_or_session() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let pattern = directory.path().join("practice.json");
