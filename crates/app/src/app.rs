@@ -347,7 +347,7 @@ impl DrumApp {
         match action {
             MenuAction::TogglePlay => {
                 self.toggle_play();
-                self.playback.pressed(now);
+                self.playback.expect_transport_update(now);
             }
             MenuAction::Undo => self.step_back(ctx, now, History::undo),
             MenuAction::Redo => self.step_back(ctx, now, History::redo),

@@ -93,8 +93,11 @@ impl DrumApp {
         }
         if command == Command::Play && !self.ready_to_play() {
             self.audio.hold(command, now + RETRY_INTERVAL);
-        } else {
-            self.audio.send_transport(command, true, self.host.now());
+        } else if self.audio.send_transport(command, true, self.host.now())
+            && command == Command::Play
+        {
+            // The first buffer may arrive after the original press has stopped waking the window.
+            self.playback.expect_transport_update(self.host.now());
         }
     }
 

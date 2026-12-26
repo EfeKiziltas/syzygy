@@ -252,3 +252,25 @@ fn the_buffer_length_reaches_the_schedule_of_the_next_frame() {
     let wait = Some(Duration::from_millis(155));
     assert_eq!(repaint_delay(&harness), wait);
 }
+
+#[test]
+fn a_delayed_play_wakes_the_window_until_the_transport_catches_up() {
+    use super::test_support::{calls, space_bar};
+    let (app, output, host) = with_sound();
+    let mut harness = harness_for(app);
+    harness.run();
+    output.borrow_mut().calls.clear();
+    output.borrow_mut().queue = fake::Queue::Full(6);
+    harness.input_mut().events.push(space_bar());
+    harness.step();
+    for _ in 0..6 {
+        fake::advance(&host, Duration::from_millis(50));
+        harness.step();
+    }
+    assert_eq!(calls(&output), [fake::Call::Play]);
+    assert_eq!(repaint_delay(&harness), Some(FRAME_INTERVAL));
+    output.borrow_mut().transport = Transport::Playing;
+    harness.step();
+    harness.get_by_label("Stop");
+    assert_eq!(calls(&output), [fake::Call::Play]);
+}

@@ -63,8 +63,8 @@ pub(super) struct PlaybackNotes {
 }
 
 impl PlaybackNotes {
-    /// Play or Stop was pressed.
-    pub(super) fn pressed(&mut self, now: Instant) {
+    /// Keep drawing briefly while the output publishes its new transport.
+    pub(super) fn expect_transport_update(&mut self, now: Instant) {
         self.settle_until = Some(now + SETTLE_TIME);
     }
 
@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn stop_does_not_line_the_tracks_up() -> TestResult {
         let mut notes = out_of_line()?;
-        notes.pressed(Instant::now());
+        notes.expect_transport_update(Instant::now());
         assert!(notes.has_lost_alignment());
         Ok(())
     }

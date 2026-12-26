@@ -385,10 +385,10 @@ impl AudioLink {
 
     /// Sends Play or Stop. If the audio thread's queue is full the command is
     /// dropped, and held to be sent again. `retry` says whether this already is
-    /// a second try.
-    pub fn send_transport(&mut self, command: Command, retry: bool, now: Instant) {
+    /// a second try. Returns whether the output accepted the command.
+    pub fn send_transport(&mut self, command: Command, retry: bool, now: Instant) -> bool {
         let Some(output) = self.output.as_mut() else {
-            return;
+            return false;
         };
         let result = match command {
             Command::Play => output.play(),
@@ -402,7 +402,9 @@ impl AudioLink {
             Ok(()) if command == Command::Play => self.waiting = PendingCommand::PlaySent,
             _ => self.waiting = PendingCommand::None,
         }
+        let accepted = result.is_ok();
         self.report(result);
+        accepted
     }
 
     /// Whether `command` is waiting and is to be sent again now.
