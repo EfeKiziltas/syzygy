@@ -50,6 +50,20 @@ pub fn row_mut(model: &mut Model, index: usize) -> Result<&mut TrackRow, &'stati
     model.rows.get_mut(index).ok_or("row missing")
 }
 
+/// One required knob, before the editor or writer limits its value.
+///
+/// # Errors
+///
+/// When the design has no such knob.
+pub fn knob<'a>(design: &'a mut Design, id: &str) -> Result<&'a mut f64, &'static str> {
+    let knob = design
+        .knobs()
+        .into_iter()
+        .find(|knob| knob.id == id)
+        .ok_or("knob missing")?;
+    Ok(knob.value)
+}
+
 /// Four distinct rows with neutral strips. The 5, 4, 4 and 3 steps span
 /// 60 sixteenths (15 beats), short enough for repeated WAV exports.
 #[must_use]

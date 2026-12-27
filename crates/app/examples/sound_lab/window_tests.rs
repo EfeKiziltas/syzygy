@@ -330,12 +330,8 @@ fn saving_by_screen_reader_keeps_the_number_still_being_typed() -> TestResult {
     let lab = &window.state().lab;
     let kept = lab.files.shelf.own().first().ok_or("lost the save")?;
     let mut design = kept.sounds.get(0).design;
-    let stick = design
-        .knobs()
-        .into_iter()
-        .find(|k| k.id == "stick")
-        .ok_or("no stick")?;
-    assert!((*stick.value - 0.4).abs() < 1e-6);
+    let stick = syzygy_document::fixtures::knob(&mut design, "stick")?;
+    assert!((*stick - 0.4).abs() < 1e-6);
     window.get_by_label("My Ride is saved in the app. Rebuild Syzygy to use these changes.");
     assert!(
         window

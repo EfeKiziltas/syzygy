@@ -332,7 +332,7 @@ fn read_list(path: &Path, list: List) -> Result<Vec<Arc<MadeInstrument>>, ShelfE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::shaker;
+    use crate::fixtures::{knob, shaker};
     use crate::instrument::{MadeSound, Name, SoundList, Tint};
     use std::error::Error;
     use syzygy_audio::{Cymbal, Design};
@@ -523,10 +523,7 @@ mod tests {
         let file = folder.path().join("instruments.json");
         let (mut shelf, _) = Shelf::open(Some(file.clone()));
         let mut shaker = shaker()?;
-        let Design::Cymbal(cymbal) = &mut shaker.sounds.get_mut(0).design else {
-            return Err("wrong shaker".into());
-        };
-        cymbal.level = 2.0;
+        *knob(&mut shaker.sounds.get_mut(0).design, "level")? = 2.0;
         shelf.keep(Arc::new(shaker))?;
         assert_eq!(shelf.own(), Shelf::open(Some(file.clone())).0.own());
         let saved = shelf.own().first().cloned().ok_or("no shaker")?;

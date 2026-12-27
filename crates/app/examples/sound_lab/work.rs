@@ -199,17 +199,12 @@ fn combine(
 mod tests {
     use super::*;
     use std::error::Error;
+    use syzygy_document::fixtures::knob;
     use syzygy_engine::Instrument::{Kick, Snare};
     type TestResult = Result<(), Box<dyn Error>>;
     fn tune(work: &mut Work, slot: usize, level: f64) -> TestResult {
         let sound = Arc::make_mut(&mut work.made).sounds.get_mut(slot);
-        let knob = sound
-            .design
-            .knobs()
-            .into_iter()
-            .find(|k| k.id == "level")
-            .ok_or("no level")?;
-        *knob.value = level;
+        *knob(&mut sound.design, "level")? = level;
         Ok(())
     }
 

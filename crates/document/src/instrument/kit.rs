@@ -329,6 +329,7 @@ mod tests {
     use syzygy_engine::Step;
 
     use super::*;
+    use crate::fixtures::knob;
 
     #[test]
     fn the_kit_that_comes_with_the_app_can_be_read_and_is_good() -> Result<(), Box<dyn Error>> {
@@ -729,15 +730,9 @@ mod tests {
         let (_folder, file, mut kit) = one_each()?;
         let before = kit.clone();
         let mut kicks = kit.sounds(Instrument::Kick).clone();
-        let Design::Drum(drum) = &mut kicks.get_mut(0).design else {
-            return Err("expected a kick".into());
-        };
-        drum.level = 1.0;
+        *knob(&mut kicks.get_mut(0).design, "level")? = 1.0;
         let place = kicks.add_like(0).ok_or("no spare slot")?;
-        let Design::Drum(drum) = &mut kicks.get_mut(place).design else {
-            return Err("expected a kick".into());
-        };
-        drum.level = 1.1;
+        *knob(&mut kicks.get_mut(place).design, "level")? = 1.1;
         assert_ne!(kicks.get(0).design, kicks.get(place).design);
         assert!(matches!(
             kit.keep(&file, Instrument::Kick, &kicks),
@@ -746,10 +741,7 @@ mod tests {
         assert_eq!(kit, before);
         assert_eq!(std::fs::read_to_string(&file)?, before.to_json()?);
         assert_eq!(Kit::open(&file)?, kit);
-        let Design::Drum(drum) = &mut kicks.get_mut(place).design else {
-            return Err("expected a kick".into());
-        };
-        drum.pitch_hz += 1.0;
+        *knob(&mut kicks.get_mut(place).design, "pitch_hz")? += 1.0;
         kit.keep(&file, Instrument::Kick, &kicks)?;
         assert_eq!(Kit::open(&file)?, kit);
         Ok(())
@@ -867,13 +859,7 @@ mod tests {
             let before = kit.clone();
             let mut sounds = kit.sounds(instrument).clone();
             let added = sounds.add_like(0).ok_or("no room")?;
-            let design = &mut sounds.get_mut(added).design;
-            let knob = design
-                .knobs()
-                .into_iter()
-                .find(|k| k.id == "level")
-                .ok_or("no level")?;
-            *knob.value *= 0.99;
+            *knob(&mut sounds.get_mut(added).design, "level")? *= 0.99;
             kit.keep(&file, instrument, &sounds)?;
             assert_eq!(Kit::open(&file)?, kit);
             assert!(std::fs::read_to_string(&file)?.ends_with("}\n"));
@@ -961,12 +947,7 @@ mod tests {
         kit.keep_with_checks(&file, instrument, &saved, &mut checks)?;
         let before = std::fs::read(&file)?;
         let mut quiet = saved.clone();
-        let mut knobs = quiet.get_mut(0).design.knobs();
-        *knobs
-            .iter_mut()
-            .find(|knob| knob.id == "level")
-            .ok_or("no level")?
-            .value = 0.1;
+        *knob(&mut quiet.get_mut(0).design, "level")? = 0.1;
         assert!(matches!(
             kit.keep_with_checks(&file, instrument, &quiet, &mut checks),
             Err(KitError::Flawed(_, Flaw::Quiet))
