@@ -871,6 +871,7 @@ pub(super) struct Painted {
 pub(super) struct Boxed {
     rect: egui::Rect,
     corners: egui::CornerRadius,
+    stroke_kind: egui::StrokeKind,
     fill: egui::Color32,
     pub(super) stroke: egui::Stroke,
 }
@@ -890,6 +891,7 @@ fn collect(shape: &egui::Shape, lines: &mut Vec<Painted>, boxes: &mut Vec<Boxed>
         egui::Shape::Rect(rect) => boxes.push(Boxed {
             rect: rect.rect,
             corners: rect.corner_radius,
+            stroke_kind: rect.stroke_kind,
             fill: rect.fill,
             stroke: rect.stroke,
         }),
@@ -2029,4 +2031,57 @@ fn the_reason_limbs_cannot_be_checked_receives_keyboard_focus() {
     harness.run();
     let reason = OverviewState::OwnTempo.summary();
     assert!(harness.get_by_label(&reason).accesskit_node().is_focused());
+}
+
+#[test]
+fn the_playhead_surrounds_a_quintuplet_hit_and_leaves_a_rest_short() -> TestResult {
+    use syzygy_engine::Step;
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        for (symbol, name, step) in [
+            ("X", "accent", Step::Accent),
+            ("g", "ghost", Step::Ghost),
+            (".", "rest", Step::Rest),
+        ] {
+            let text = format!("{symbol}X...");
+            let mut model = sixteenths(&[(Instrument::Ride, &text)]);
+            syzygy_document::fixtures::row_mut(&mut model, 0)?.step = StepChoice::Tuplet {
+                strokes: 5,
+                beats: 1,
+            };
+            let (app, output, _) = with_sound_for(model);
+            let mut harness = window(app, crate::OPENING_SIZE.x, theme);
+            harness.run();
+            output.borrow_mut().transport = Transport::Playing;
+            harness.run_steps(3);
+            let (_, boxes) = painted(&harness);
+            let square = harness
+                .get_by_label(&format!("Track 1 step 1: {name}"))
+                .rect();
+            let ring = theme::playhead_ring(theme);
+            let outline = boxes
+                .iter()
+                .find(|b| square.contains(b.rect.center()) && b.stroke == ring);
+            if step == Step::Rest {
+                assert!(outline.is_none());
+                assert!(boxes.iter().any(|b| b.fill == ring.color
+                    && square.contains_rect(b.rect)
+                    && b.rect.bottom() < square.center().y));
+            } else {
+                let outline = outline.ok_or("no ring around the quintuplet hit")?;
+                assert_eq!(outline.stroke_kind, egui::StrokeKind::Outside);
+                assert!(
+                    square
+                        .expand(0.01)
+                        .contains_rect(outline.rect.expand(ring.width))
+                );
+                let ink = theme::step_look(theme, Instrument::Ride, step).fill;
+                assert!(
+                    boxes
+                        .iter()
+                        .any(|b| b.rect == outline.rect && b.fill == ink)
+                );
+            }
+        }
+    }
+    Ok(())
 }

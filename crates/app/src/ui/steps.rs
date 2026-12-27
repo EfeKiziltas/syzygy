@@ -110,11 +110,12 @@ fn paint_step(
         };
         painter.rect_filled(ink, ink.width() * 0.25, colour);
         if is_playhead {
-            painter.rect_filled(
-                response.rect.with_max_y(rect.top()),
-                0.0,
-                theme::playhead_ring(theme).color,
-            );
+            let ring = theme::playhead_ring(theme);
+            if step.is_sounding() && ink.width() > 2.0 * ring.width {
+                painter.rect_stroke(ink, ink.width() * 0.25, ring, StrokeKind::Outside);
+            } else {
+                painter.rect_filled(response.rect.with_max_y(rect.top()), 0.0, ring.color);
+            }
         }
         if response.has_focus() {
             painter.rect_filled(
