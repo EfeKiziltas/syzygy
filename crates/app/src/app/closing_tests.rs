@@ -6,12 +6,13 @@ use std::time::Instant;
 
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
 use super::DrumApp;
 use super::closing::{Answer, Then, Window};
 use super::test_support::{
-    answer, harness, harness_for, quiet, quiet_with_host, status_text, window_commands, with_sound,
+    answer, harness, harness_for, key_down, quiet, quiet_with_host, status_text, window_commands,
+    with_sound,
 };
 use crate::fake::{self, SharedHost};
 use crate::host::FileRequest;
@@ -270,13 +271,18 @@ fn hidden_again_while_quit_waits_for_an_export() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-#[test]
-fn covered_controls_cannot_edit_the_pattern_behind_discard() {
+fn asking_to_quit() -> Harness<'static, DrumApp> {
     let mut harness = harness();
     harness.state_mut().model.cycle_step(0, 1);
     press_close(&mut harness);
     harness.run();
     harness.get_by_label("Unsaved changes");
+    harness
+}
+
+#[test]
+fn covered_controls_cannot_edit_the_pattern_behind_discard() {
+    let mut harness = asking_to_quit();
     let before = harness.state().model.clone();
     harness.get_by_label("Track 1 mute").click_accesskit();
     harness.run();
@@ -286,6 +292,67 @@ fn covered_controls_cannot_edit_the_pattern_behind_discard() {
         .set_text_value_accesskit("Xx.g");
     harness.run();
     assert_eq!(harness.state().model, before);
+}
+
+#[test]
+fn covered_numbers_ignore_direct_edits_and_both_arrow_actions() {
+    use egui::accesskit::{Action, ActionRequest};
+    let mut harness = asking_to_quit();
+    let before = harness.state().model.clone();
+    let label = "Tempo in beats per minute";
+    harness.get_by_label(label).set_value_accesskit(93.0);
+    harness.run();
+    assert_eq!(harness.state().model, before);
+    for action in [Action::Increment, Action::Decrement] {
+        let (target_node, target_tree) = harness.get_by_label(label).accesskit_node().locate();
+        harness.event(egui::Event::AccessKitActionRequest(ActionRequest {
+            action,
+            target_node,
+            target_tree,
+            data: None,
+        }));
+        harness.run();
+        assert_eq!(harness.state().model, before, "{action:?}");
+    }
+    harness
+        .get_by_label("Master equalizer low")
+        .set_value_accesskit(6.0);
+    harness.run();
+    assert_eq!(harness.state().model, before);
+}
+
+#[test]
+fn an_open_list_cannot_change_a_track_under_the_discard_question() {
+    let mut harness = harness();
+    harness.state_mut().model.cycle_step(0, 1);
+    harness.get_by_label("Track 1 instrument").click();
+    harness.run();
+    let (target_node, target_tree) = harness.get_by_label("Cowbell").accesskit_node().locate();
+    let before = harness.state().model.clone();
+    press_close(&mut harness);
+    harness.run();
+    harness.get_by_label("Unsaved changes");
+    harness.event(egui::Event::AccessKitActionRequest(
+        egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_node,
+            target_tree,
+            data: None,
+        },
+    ));
+    harness.run();
+    assert_eq!(harness.state().model, before);
+}
+
+#[test]
+fn a_repeated_close_cannot_outlive_escape_on_the_quit_question() {
+    let mut harness = asking_to_quit();
+    harness.input_mut().events.push(key_down(egui::Key::Escape));
+    press_close(&mut harness);
+    assert!(window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
+    harness.run();
+    assert!(harness.state().pending_action().is_none());
+    assert_eq!(harness.state().window, Window::Open);
 }
 
 #[test]

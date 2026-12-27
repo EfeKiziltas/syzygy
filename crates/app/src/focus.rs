@@ -117,6 +117,21 @@ pub fn keep_error_visible(ctx: &Context) {
     ctx.plugin_or_default::<WindowEvents>().lock().keep_open = true;
 }
 
+/// Disable the editor behind a question or a pending save. Lists live in
+/// their own areas, and egui's numeric widgets read accessibility actions
+/// even while disabled. Leave clicks for the question and transport.
+pub fn disable_editor(ui: &mut Ui) {
+    use egui::accesskit::Action;
+    ui.disable();
+    egui::Popup::close_all(ui.ctx());
+    ui.input_mut(|input| {
+        input.events.retain(|event| {
+            !matches!(event, egui::Event::AccessKitActionRequest(request)
+                if matches!(request.action, Action::Increment | Action::Decrement | Action::SetValue))
+        });
+    });
+}
+
 /// Takes the keyboard from the control that has it, so that a number that is
 /// still being typed, or a knob that the keys are moving, counts in this frame.
 /// So does a knob that the mouse still holds, which is let go of.

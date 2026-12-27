@@ -315,7 +315,7 @@ impl DrumApp {
         position: Option<Position>,
     ) -> (TopBarOutput, TrackListOutput) {
         if self.is_asking() {
-            ui.disable();
+            syzygy::focus::disable_editor(ui);
         }
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
         let realignment = self.realignment(before);

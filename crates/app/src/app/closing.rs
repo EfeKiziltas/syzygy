@@ -111,7 +111,6 @@ impl DrumApp {
     }
 
     /// The action waiting for an answer to the unsaved-changes dialog.
-    #[cfg(test)]
     pub(super) fn pending_action(&self) -> Option<Then> {
         self.confirm.map(|question| question.then)
     }
@@ -213,10 +212,7 @@ impl DrumApp {
     pub(super) fn cancel_quit_after_export_error(&mut self) {
         self.pending_actions
             .retain(|action| *action != MenuAction::Quit);
-        if self
-            .confirm
-            .is_some_and(|request| request.then == Then::Quit)
-        {
+        if self.pending_action() == Some(Then::Quit) {
             self.confirm = None;
         }
         if matches!(self.window, Window::ClosingAfterExport(_)) {

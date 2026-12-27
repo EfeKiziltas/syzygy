@@ -277,7 +277,7 @@ impl Session {
             }
             if self.saving.is_some() {
                 ui.label("Checking and saving…");
-                ui.disable();
+                syzygy::focus::disable_editor(ui);
             }
             ui.selectable_value(&mut self.in_groove, false, "Alone");
             ui.selectable_value(&mut self.in_groove, true, "In the groove");
@@ -407,7 +407,8 @@ impl Session {
                     .inner;
                 // Committing a knob can put Save where Copy code was.
                 // Keep both buttons' identities stable across that edit.
-                let save = ui.push_id("saving", |ui| self.save_controls(ui)).inner;
+                let target = ("saving", self.work.target(), ui.is_enabled());
+                let save = ui.push_id(target, |ui| self.save_controls(ui)).inner;
                 if save.is_some() {
                     pass_to_chosen_sound(ui.ctx(), panel);
                 }
@@ -546,7 +547,7 @@ impl Session {
             .frame(egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill()))
             .show(ui, |ui| {
                 if self.closing == Closing::Confirm {
-                    ui.disable();
+                    syzygy::focus::disable_editor(ui);
                 }
                 (changed, picked) = self.listening(ui, space, player, status);
                 ui.separator();
@@ -565,11 +566,7 @@ impl Session {
         let save_failed = report.as_ref().is_some_and(Result::is_err);
         if report.is_some() {
             self.said = report;
-            ui.ctx()
-                .request_discard("Show the save result with the editor active again");
-            if !ui.ctx().will_discard() {
-                ui.ctx().request_repaint();
-            }
+            background::show_result(ui.ctx());
         }
         // Do not open a different draft under a save from the same frame.
         let mut job = None;

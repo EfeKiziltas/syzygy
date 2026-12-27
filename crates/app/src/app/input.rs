@@ -114,7 +114,9 @@ impl DrumApp {
         // A key such as Escape can dismiss the question in this very
         // pass. An action it blocked must not outlive it.
         if self.is_asking() {
-            self.pending_actions.retain(|a| a.allowed_during_question());
+            let quitting = self.pending_action() == Some(super::Then::Quit);
+            self.pending_actions
+                .retain(|a| a.allowed_during_question() && !(quitting && *a == MenuAction::Quit));
         }
 
         // Consume a shortcut before looking for a key that still has to

@@ -13,6 +13,16 @@ pub fn spawn(job: Job) {
     let _ = std::thread::Builder::new().spawn(job);
 }
 
+/// Process input against the controls the player saw, then show the
+/// result with the controls enabled. If this frame has used all its
+/// passes, the next frame must do it.
+pub fn show_result(ctx: &egui::Context) {
+    ctx.request_discard("Show the finished job and restore the controls");
+    if !ctx.will_discard() {
+        ctx.request_repaint();
+    }
+}
+
 struct Wake(egui::Context);
 
 impl Drop for Wake {
@@ -144,6 +154,7 @@ mod tests {
         assert!(restored(&mut slot));
         assert!(!restored(&mut slot));
         assert_eq!(collect(&mut slot), Some(Ok(23)));
+        assert!(!restored(&mut slot));
         assert_eq!(collect(&mut slot), None);
     }
 }

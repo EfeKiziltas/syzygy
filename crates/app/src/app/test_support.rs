@@ -136,8 +136,13 @@ pub(super) fn mouse_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
 
 /// Pressing the space bar.
 pub(super) fn space_bar() -> egui::Event {
+    key_down(egui::Key::Space)
+}
+
+/// A press in this input pass, without queuing a release in another.
+pub(super) fn key_down(key: egui::Key) -> egui::Event {
     egui::Event::Key {
-        key: egui::Key::Space,
+        key,
         physical_key: None,
         pressed: true,
         repeat: false,

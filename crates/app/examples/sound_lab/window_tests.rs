@@ -481,6 +481,66 @@ fn a_refused_kit_save_keeps_the_edit_and_a_retry_still_asks_about_the_other_draf
     Ok(())
 }
 
+fn delayed_click(node: egui_kittest::Node<'_>) -> egui::Event {
+    let (target_node, target_tree) = node.accesskit_node().locate();
+    egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Click,
+        target_node,
+        target_tree,
+        data: None,
+    })
+}
+
+#[test]
+fn a_press_on_save_kick_cannot_save_the_ride_draft_opened_in_the_meantime() -> TestResult {
+    let mut window = shown()?;
+    for label in [
+        "Open",
+        "Ride (the kit)",
+        "Lab duplicate sound",
+        "Open",
+        "Kick (the kit)",
+        "Lab duplicate sound",
+        "Open",
+    ] {
+        click(&mut window, label);
+    }
+    let press = delayed_click(window.get_by_label("Save Kick to the kit"));
+    resume(&mut window, "Draft 1 · Ride");
+    window.get_by_label("Save Ride to the kit");
+    window.event(press);
+    window.run();
+    assert!(window.state().job.is_none());
+    Ok(())
+}
+
+#[test]
+fn an_open_list_cannot_lose_a_parked_draft_during_a_save() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab duplicate sound");
+    let ride = Arc::clone(&window.state().lab.work.made);
+    for label in ["New instrument", "Kick · Deep", "Open"] {
+        click(&mut window, label);
+    }
+    let press = delayed_click(window.get_by_label_contains("Draft 1 · My Ride"));
+    window.get_by_label("Lab save to the app").click_accesskit();
+    window.run();
+    assert!(window.state().job.is_some());
+    window.event(press);
+    window.run();
+    complete_save(&mut window)?;
+    window.run();
+    assert!(
+        window
+            .state()
+            .lab
+            .drafts
+            .iter()
+            .any(|work| work.made == ride)
+    );
+    Ok(())
+}
+
 #[test]
 fn replacing_an_instrument_checks_the_version_the_draft_started_from() -> TestResult {
     use syzygy_document::instrument::Tint;
@@ -507,6 +567,11 @@ fn replacing_an_instrument_checks_the_version_the_draft_started_from() -> TestRe
             window.run();
             click(&mut window, "Open");
             resume(&mut window, "Draft 1 · My Ride");
+            // With a single pass the disabled button is still on screen
+            // when the worker finishes. Try it once more before the redraw.
+            window
+                .ctx
+                .options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
         }
         let before = std::fs::read(&path)?;
         for retry in [false, true] {
@@ -516,6 +581,11 @@ fn replacing_an_instrument_checks_the_version_the_draft_started_from() -> TestRe
                 .get_by_label("Lab replace my ride in the app")
                 .click_accesskit();
             complete_save(&mut window)?;
+            if parked {
+                window
+                    .get_by_label("Lab replace my ride in the app")
+                    .click_accesskit();
+            }
             window.run();
             assert!(
                 window.state().job.is_none(),
@@ -566,7 +636,16 @@ fn a_fresh_or_saved_lab_can_close_without_a_question() -> TestResult {
 #[test]
 fn a_save_result_reaches_the_next_frame_if_egui_cannot_draw_a_second_pass() -> TestResult {
     let mut window = shown()?;
-    click(&mut window, "Lab save to the app");
+    // Let the worker wake a different window so it cannot hide a missed repaint here.
+    let lab = &window.state().lab;
+    let (job, reply) = Save::List(syzygy::maker_footer::Choice::Keep).prepare(
+        &egui::Context::default(),
+        &lab.files,
+        &lab.work,
+    );
+    window.state_mut().job = Some(job);
+    window.state_mut().lab.saving = Some(reply);
+    window.run();
     window
         .ctx
         .options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
