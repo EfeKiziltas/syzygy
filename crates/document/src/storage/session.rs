@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::files::{can_write_beside, read_limited};
+use crate::files::{self, read_limited};
 use crate::model::Model;
 use serde::{Deserialize, Serialize};
 
@@ -75,7 +75,7 @@ pub fn read(path: &Path) -> Result<Option<Snapshot>, StorageError> {
 /// Whether [`write()`] would work as things are now.
 #[must_use]
 pub fn can_be_written(path: &Path) -> bool {
-    read(path).is_ok() && can_write_beside(path)
+    read(path).is_ok() && files::can_be_written(path)
 }
 
 /// Keeps the final state in one atomic write. Discard passes no file name.

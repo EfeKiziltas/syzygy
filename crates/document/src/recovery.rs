@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::files::{FileLock, can_write_beside, real_path};
+use crate::files::{self, FileLock};
 use crate::model::Model;
 
 use crate::storage::{self, StorageError};
@@ -95,6 +95,10 @@ pub struct RecoveryCopy {
 }
 
 impl RecoveryCopy {
+    fn needs_write(&self, wanted: &Model) -> bool {
+        self.holds.as_ref() != Some(wanted)
+    }
+
     /// Takes note of what the copy has to hold now: `None` when no copy is
     /// needed, which removes it at once. Anything else is written
     /// [`COPY_DELAY`] after the copy first fell behind, however many changes
@@ -103,7 +107,7 @@ impl RecoveryCopy {
         if self.path.is_none() {
             return;
         }
-        let behind = wanted.is_some() && wanted != self.holds.as_ref();
+        let behind = wanted.is_some_and(|model| self.needs_write(model));
         if behind && now < *self.due.get_or_insert(now + COPY_DELAY) {
             return;
         }
@@ -119,7 +123,7 @@ impl RecoveryCopy {
             return;
         };
         match wanted {
-            Some(model) if self.holds.as_ref() != Some(model) => match write(path, model) {
+            Some(model) if self.needs_write(model) => match write(path, model) {
                 Ok(()) => self.holds = Some(model.clone()),
                 Err(_) => self.failing = true,
             },
@@ -147,10 +151,19 @@ impl RecoveryCopy {
     /// Whether this run keeps a copy and it could be written as things are now.
     #[must_use]
     pub fn can_be_written(&self) -> bool {
-        self.path
-            .as_deref()
-            .and_then(|path| real_path(path).ok())
-            .is_some_and(|path| !path.is_dir() && can_write_beside(&path))
+        self.path.as_deref().is_some_and(files::can_be_written)
+    }
+
+    /// Whether Quit can leave these playable edits for the next launch.
+    /// When no write will take place, check the file itself. Someone may
+    /// have moved or replaced it since the last successful copy.
+    #[must_use]
+    pub fn can_offer(&self, wanted: &Model) -> bool {
+        (self.needs_write(wanted) && self.can_be_written())
+            || self
+                .path
+                .as_deref()
+                .is_some_and(|path| matches!(storage::file_matches(path, wanted), Ok(true)))
     }
 
     /// Whether `path` is a file that the app keeps for the copy, also when it is
@@ -357,6 +370,26 @@ mod tests {
         copy.write_now(Some(&model));
         assert!(path.is_symlink());
         assert_eq!(storage::load(&target)?, model);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cached_copy_is_not_an_offer_if_the_file_changed_or_disappeared()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let mut copy = prepare(Some(path.clone())).copy;
+        let mut wanted = crate::fixtures::four_tracks();
+        wanted.rows.first_mut().ok_or("no track")?.sound.file = Some("kick.wav".into());
+        copy.write_now(Some(&wanted));
+        assert!(copy.can_offer(&wanted));
+
+        let mut other = wanted.clone();
+        other.set_notation(0, "Xxx");
+        write(&path, &other)?;
+        assert!(!copy.can_offer(&wanted));
+        std::fs::remove_file(&path)?;
+        assert!(!copy.can_offer(&wanted));
         Ok(())
     }
 

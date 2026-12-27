@@ -145,7 +145,11 @@ impl DrumApp {
         let session = self.session_path.as_deref();
         if session.is_some_and(storage::session::can_be_written) {
             "If you discard, Syzygy will try to reopen this draft as Untitled."
-        } else if self.copy.can_be_written() && self.save_point.to_recover(&self.model).is_some() {
+        } else if self
+            .save_point
+            .to_recover(&self.model)
+            .is_some_and(|wanted| self.copy.can_offer(&wanted))
+        {
             if self.model.invalid_notation_rows().is_empty() {
                 "Session storage is unavailable. If you discard, Syzygy can offer these changes next time."
             } else {

@@ -737,6 +737,15 @@ fn load_with_folder(path: &Path) -> Result<(Model, PathBuf), StorageError> {
     Ok((from_json(text, &dir)?, dir))
 }
 
+/// Compare as written, since a WAV can have more than one path. A missing
+/// file is safe to save over but cannot be offered for recovery.
+pub(crate) fn file_matches(path: &Path, expected: &Model) -> Result<bool, StorageError> {
+    let (found, dir) = load_with_folder(path)?;
+    Ok(found == *expected
+        || matches!((to_json(&found, &dir), to_json(expected, &dir)),
+            (Ok(a), Ok(b)) if a == b))
+}
+
 /// Whether the file at `path`, which had the pattern `expected`, has something
 /// else by now. A file that is gone has nothing that could be lost.
 ///
@@ -744,13 +753,8 @@ fn load_with_folder(path: &Path) -> Result<(Model, PathBuf), StorageError> {
 ///
 /// The error of the system if it is there but cannot be looked at.
 pub fn holds_something_else(path: &Path, expected: &Model) -> std::io::Result<bool> {
-    // As they are written: the same sound file can have more than one path.
-    match load_with_folder(path) {
-        Ok((found, dir)) => {
-            // When either comparison fails, ask before overwriting.
-            Ok(!matches!((to_json(&found, &dir), to_json(expected, &dir)),
-                (Ok(a), Ok(b)) if a == b))
-        }
+    match file_matches(path, expected) {
+        Ok(same) => Ok(!same),
         Err(StorageError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(StorageError::Io(error)) => Err(error),
         Err(_) => Ok(true),
