@@ -511,8 +511,16 @@ fn replacing_an_instrument_checks_the_version_the_draft_started_from() -> TestRe
         let before = std::fs::read(&path)?;
         for retry in [false, true] {
             click(&mut window, "Lab replace my ride in the app");
+            // The button was disabled when this second request was made.
+            window
+                .get_by_label("Lab replace my ride in the app")
+                .click_accesskit();
             complete_save(&mut window)?;
             window.run();
+            assert!(
+                window.state().job.is_none(),
+                "retried without showing the result"
+            );
             let lab = &window.state().lab;
             assert_eq!(lab.work.made, mine);
             let saved = Shelf::open_app(path.clone()).0;
@@ -552,6 +560,26 @@ fn a_fresh_or_saved_lab_can_close_without_a_question() -> TestResult {
     click(&mut window, "Lab save to the app");
     complete_save(&mut window)?;
     closes_without_a_question(window, "Lab duplicate sound");
+    Ok(())
+}
+
+#[test]
+fn a_save_result_reaches_the_next_frame_if_egui_cannot_draw_a_second_pass() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab save to the app");
+    window
+        .ctx
+        .options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    complete_save(&mut window)?;
+    let root = window
+        .output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .ok_or("no root window")?;
+    assert!(root.repaint_delay.is_zero());
+    window.step();
+    window.get_by_label("My Ride is saved in the app. Rebuild Syzygy to use these changes.");
+    assert!(window.state().job.is_none());
     Ok(())
 }
 

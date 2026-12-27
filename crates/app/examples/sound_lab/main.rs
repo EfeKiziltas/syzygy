@@ -542,12 +542,6 @@ impl Session {
         let mut save = None;
         let before = stroke(self.heard());
         let key = self.heard().key;
-        let report = self.collect_save();
-        let reread = report.is_some() && self.work.target().is_some();
-        let save_failed = report.as_ref().is_some_and(Result::is_err);
-        if report.is_some() {
-            self.said = report;
-        }
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill()))
             .show(ui, |ui| {
@@ -564,6 +558,19 @@ impl Session {
                 changed |= edit.inner.0;
                 save = edit.inner.1;
             });
+        // A press that arrived while Replace was disabled cannot be
+        // permission to retry against a version the player hasn't seen.
+        let report = self.collect_save();
+        let reread = report.is_some() && self.work.target().is_some();
+        let save_failed = report.as_ref().is_some_and(Result::is_err);
+        if report.is_some() {
+            self.said = report;
+            ui.ctx()
+                .request_discard("Show the save result with the editor active again");
+            if !ui.ctx().will_discard() {
+                ui.ctx().request_repaint();
+            }
+        }
         // Do not open a different draft under a save from the same frame.
         let mut job = None;
         if let Some(save) = save
