@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::files::can_write_beside;
+use crate::files::{FileLock, can_write_beside};
 use crate::model::Model;
 
 use crate::storage::{self, StorageError};
@@ -85,7 +85,7 @@ pub struct RecoveryCopy {
     own: Vec<PathBuf>,
     /// Locked for as long as this lives. The system lets go of the lock when the
     /// app ends in any way.
-    _lock: Option<File>,
+    _lock: Option<FileLock>,
     /// What the copy on disk holds.
     holds: Option<Model>,
     /// The last try to write it did not work.
@@ -181,15 +181,15 @@ struct Taken;
 
 /// Locks the file at `path`, making it and its folder first. Where that cannot
 /// be done, such as on a file system without locks, the app goes on without.
-fn claim(path: &Path) -> Result<Option<File>, Taken> {
+fn claim(path: &Path) -> Result<Option<FileLock>, Taken> {
     // A folder that cannot be made shows when the file is opened.
     let _ = path.parent().map(std::fs::create_dir_all);
     let Ok(file) = File::options().create(true).append(true).open(path) else {
         return Ok(None);
     };
-    match file.try_lock() {
+    match FileLock::acquire(file) {
         Err(TryLockError::WouldBlock) => Err(Taken),
-        Ok(()) | Err(TryLockError::Error(_)) => Ok(Some(file)),
+        result => Ok(result.ok()),
     }
 }
 
@@ -572,6 +572,8 @@ mod tests {
         assert!(first.owns(&directory.path().join("Recovery-Session.json")));
         assert!(!first.owns(&directory.path().join("groove.json")));
         assert!(!first.owns(Path::new(FILE_NAME)));
+        let RecoveryCopy { _lock: held, .. } = &first;
+        let _inherited = held.as_ref().ok_or("lock missing")?.inherited_handle()?;
         drop(first);
         assert!(lock.exists());
         let third = prepare(Some(path));

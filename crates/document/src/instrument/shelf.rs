@@ -638,6 +638,33 @@ mod tests {
     }
 
     #[test]
+    fn an_unusable_lock_is_named_and_nothing_is_written() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        let mut shelf = Shelf::open(Some(file.clone())).0;
+        let one = named("One")?;
+        shelf.keep(Arc::clone(&one))?;
+        let original = std::fs::read(&file)?;
+        let lock = file.with_added_extension("lock");
+        std::fs::remove_file(&lock)?;
+        std::fs::create_dir(&lock)?;
+        let error = shelf
+            .keep(named("Two")?)
+            .err()
+            .ok_or("saved without a lock")?;
+        assert_eq!(std::fs::read(&file)?, original);
+        assert_eq!(shelf.own(), std::slice::from_ref(&one));
+        assert!(
+            error.to_string().contains("instruments.json.lock"),
+            "{error}"
+        );
+        std::fs::remove_dir(&lock)?;
+        shelf.keep(named("Two")?)?;
+        assert_eq!(Shelf::open(Some(file)).0.own(), [one, named("Two")?]);
+        Ok(())
+    }
+
+    #[test]
     fn a_busy_list_refuses_both_add_and_remove_without_changing_either_copy()
     -> Result<(), Box<dyn Error>> {
         let folder = tempfile::tempdir()?;
@@ -655,7 +682,7 @@ mod tests {
         }
         assert_eq!(shelf.own(), std::slice::from_ref(&one));
         assert_eq!(Shelf::open(Some(file.clone())).0.own(), shelf.own());
-        drop(writer);
+        writer.unlock()?;
         shelf.keep(named("Two")?)?;
         shelf.forget(&one)?;
         assert_eq!(Shelf::open(Some(file)).0.own(), [named("Two")?]);

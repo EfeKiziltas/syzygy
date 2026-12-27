@@ -932,7 +932,7 @@ mod tests {
         );
         assert_eq!(kit, Kit::open(&file)?);
         assert_ne!(kit.sounds(Instrument::Ride), &sounds);
-        drop(writer);
+        writer.unlock()?;
         kit.keep(&file, Instrument::Ride, &sounds)?;
         assert_eq!(Kit::open(&file)?.sounds(Instrument::Ride), &sounds);
         Ok(())
