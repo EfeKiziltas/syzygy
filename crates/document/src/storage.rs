@@ -659,9 +659,10 @@ fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
     for (index, dto) in file.tracks.iter().enumerate() {
         let mut row =
             row_from_dto(dto, dir, file.version).map_err(|problem| track_error(index, &problem))?;
+        // After a move, different paths in the file may resolve to the same WAV.
         if row.instrument.made().is_some()
-            && let Some((earlier, _)) = rows.iter().zip(&file.tracks).find(|(earlier, saved)| {
-                saved.instrument_copy == dto.instrument_copy && earlier.instrument == row.instrument
+            && let Some((earlier, _)) = rows.iter().zip(&file.tracks).find(|(_, saved)| {
+                saved.instrument_copy == dto.instrument_copy && saved.instrument == dto.instrument
             })
         {
             row.instrument = earlier.instrument.clone();
@@ -845,6 +846,52 @@ mod tests {
             for row in &opened.rows {
                 assert_eq!(row.instrument.sounds().count(), 2);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn moving_a_pattern_can_make_two_wav_paths_match_without_linking_edits()
+    -> Result<(), Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        std::fs::create_dir(&old)?;
+        std::fs::create_dir(&new)?;
+        let shaker = |folder: &Path| -> Result<_, Box<dyn Error>> {
+            let mut made = crate::fixtures::shaker()?;
+            made.sounds.get_mut(0).file = Some(folder.join("kick.wav"));
+            Ok(Arc::new(made))
+        };
+        let first = shaker(&old)?;
+        let second = shaker(&new)?;
+        let mut model = four_tracks();
+        for (row, made) in model.rows.iter_mut().zip([&first, &second, &first]) {
+            row.set_instrument(Arc::clone(made));
+        }
+
+        // Only the first instrument's WAV is relative to the pattern.
+        let path = new.join("groove.json");
+        save(&old.join("groove.json"), &model)?;
+        std::fs::rename(old.join("groove.json"), &path)?;
+        let moved = load(&path)?;
+        assert_eq!(moved.made_of(0), moved.made_of(1));
+        assert!(!holds_something_else(&path, &moved)?);
+
+        // Both WAVs are now relative. Only tracks 1 and 3 share edits.
+        save(&path, &moved)?;
+        let session_path = new.join("last-session.json");
+        session::write(&session_path, &moved, None)?;
+        let resumed = session::read(&session_path)?.ok_or("no session")?.model;
+        for mut opened in [moved, load(&path)?, resumed] {
+            opened.add_sound(0);
+            let counts: Vec<_> = opened
+                .rows
+                .iter()
+                .take(3)
+                .map(|row| row.instrument.sounds().count())
+                .collect();
+            assert_eq!(counts, [2, 1, 2]);
         }
         Ok(())
     }
