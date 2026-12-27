@@ -291,7 +291,7 @@ mod tests {
         for part in Articulation::ALL {
             let info = part.info();
             assert_eq!(Articulation::from_id(info.id), Some(part));
-            assert!(names.insert((info.instrument, info.label)));
+            assert!(names.insert(crate::Part::from(part).label().into_owned()));
             assert_eq!(PercussionKey::new(info.key.number()), Some(info.key));
             assert_eq!(info.hat.is_some(), info.instrument == Instrument::HiHat);
         }
