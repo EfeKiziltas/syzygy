@@ -1,6 +1,6 @@
 use super::{Factory, Knob};
 use crate::sound::SoundSet;
-use crate::synth::recipe::{Recipe, Shimmer, burst, mode, resonance};
+use crate::synth::recipe::{Motion, Recipe, Resonance, Shimmer, burst, mode, resonance};
 use crate::synth::strike::strike;
 
 /// The stick and first contact with the metal, in Hz, relative level and
@@ -37,6 +37,16 @@ const BOW: [(f64, f64, f64); 16] = [
     (5_913.0, 0.29, 0.26),
 ];
 
+/// The bow bends at impact. A slight rise in pitch that settles over
+/// half a second keeps its strongest tones from locking to the beat.
+const fn flex(rise_seconds: f64) -> Motion {
+    Motion::Glide {
+        amount: 0.007,
+        seconds: 3.45, // 60 dB down after 6.9 time constants.
+        rise_seconds,
+    }
+}
+
 /// The softer ring between the distinct pitches of the bow. It builds
 /// after the strike, and the highest tones die away first.
 pub(super) fn bow_wash(level: f64, up: f64, seconds: f64) -> Shimmer {
@@ -47,7 +57,7 @@ pub(super) fn bow_wash(level: f64, up: f64, seconds: f64) -> Shimmer {
         high_hz: 6_700.0 * up,
         low_seconds: seconds * 1.72,
         high_seconds: seconds * 0.52,
-        rise_seconds: 0.013,
+        motion: flex(0.013),
     }
 }
 
@@ -135,7 +145,7 @@ impl Factory for Cymbal {
             high_hz: 9_000.0 * up,
             low_seconds: 0.35,
             high_seconds: 0.25,
-            rise_seconds: 0.001,
+            motion: Motion::Rise(0.001),
         };
         let ring_tones = Shimmer {
             level: self.ring,
@@ -144,7 +154,7 @@ impl Factory for Cymbal {
             high_hz: 10_000.0 * up,
             low_seconds: seconds,
             high_seconds: seconds * 0.6,
-            rise_seconds: 0.003,
+            motion: Motion::Rise(0.003),
         };
         strike(
             &Recipe {
@@ -152,7 +162,11 @@ impl Factory for Cymbal {
                 level: self.level,
                 resonances: &[
                     resonance(&tip, 0.98 * body * stick, 0.009),
-                    resonance(&bow, 0.33 * body, 0.0011),
+                    Resonance {
+                        modes: &bow,
+                        level: 0.33 * body,
+                        motion: flex(0.0011),
+                    },
                 ],
                 shimmer: &[ping_tones, ring_tones, bow_wash(body * 0.23, up, seconds)],
                 bursts: &[

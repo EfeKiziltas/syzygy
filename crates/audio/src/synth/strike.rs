@@ -23,7 +23,7 @@ const CYMBAL_SEED: u32 = 0xC2B2_AE35;
 
 /// How many tones are worked out together, which the compiler turns into SIMD.
 const LANES: usize = 8;
-/// How many samples pass before a gliding pitch is worked out again.
+/// How many samples pass before a fast pitch drop is worked out again.
 const BLOCK: usize = 32;
 /// A group of tones is given up once all of them are weaker than this.
 const INAUDIBLE: f32 = 1e-5;
@@ -73,9 +73,8 @@ fn hit(
     // A knob at its lowest leaves a shimmer silent, and working out hundreds of
     // tones that nobody hears is most of the work.
     for shimmer in recipe.shimmer.iter().filter(|part| part.level > 0.0) {
-        let motion = Motion::Rise(shimmer.rise_seconds);
         add_part(mix, part, shimmer.level, |part| {
-            ring(part, tones(shimmer, edge), motion, hardness, rate);
+            ring(part, tones(shimmer, edge), shimmer.motion, hardness, rate);
         });
     }
 
@@ -335,11 +334,23 @@ fn ring(
     hardness: f64,
     rate: f64,
 ) {
-    let (glide, settle, rise_seconds) = match motion {
-        Motion::Glide { amount, seconds } => {
-            (amount * hardness, decay(seconds, rate / count(BLOCK)), 0.0)
+    let (glide, settle, rise_seconds, block_size) = match motion {
+        Motion::Glide {
+            amount,
+            seconds,
+            rise_seconds,
+        } => {
+            // A cymbal settles much more slowly than a drum head. At 48 kHz
+            // its pitch moves less than 0.14 cent in the first 256 samples.
+            let size = if seconds > 1.0 { 8 * BLOCK } else { BLOCK };
+            (
+                amount * hardness,
+                decay(seconds, rate / count(size)),
+                rise_seconds,
+                size,
+            )
         }
-        Motion::Rise(seconds) => (0.0, 0.0, seconds),
+        Motion::Rise(seconds) => (0.0, 0.0, seconds, BLOCK),
     };
     let rise = single((-1.0 / (rise_seconds.max(1e-9) * rate)).exp());
     let highest = rate * 0.45 / (1.0 + glide);
@@ -352,7 +363,7 @@ fn ring(
         ringing.tune(tones, 1.0, rate);
         let mut above = glide;
         let mut missing = f32::from(rise_seconds > 0.0);
-        for block in out.chunks_mut(BLOCK) {
+        for block in out.chunks_mut(block_size) {
             if above > 1e-4 {
                 ringing.tune(tones, 1.0 + above, rate);
                 above *= settle;
@@ -536,7 +547,7 @@ mod tests {
             // Had it been, this would spoil every sample.
             low_seconds: f64::NAN,
             high_seconds: f64::NAN,
-            rise_seconds: 0.0,
+            motion: STILL,
         }];
         let modes = [super::super::recipe::mode(480.0, 1.0, 0.1)];
         let plain = Recipe {
@@ -581,6 +592,7 @@ mod tests {
         let glide = Motion::Glide {
             amount: 1.0,
             seconds: 0.07,
+            rise_seconds: 0.0,
         };
         let sound = tone(10.0, glide);
         let (first, rest) = sound.split_at(480);
@@ -595,6 +607,7 @@ mod tests {
         let glide = Motion::Glide {
             amount: 1.0,
             seconds: 0.01,
+            rise_seconds: 0.0,
         };
         // 60 dB down after a hundredth of a second, and inaudible soon after that.
         let sound = tone(0.01, glide);

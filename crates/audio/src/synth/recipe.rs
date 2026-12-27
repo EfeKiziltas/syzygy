@@ -45,8 +45,12 @@ pub(super) struct Resonance<'a> {
 /// What a group of tones does besides dying away.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Motion {
-    /// A stretched head starts high and relaxes after the hit.
-    Glide { amount: f64, seconds: f64 },
+    /// A head or a bow starts high and relaxes as the note rings out.
+    Glide {
+        amount: f64,
+        seconds: f64,
+        rise_seconds: f64,
+    },
     /// A fixed pitch builds up over this many seconds. Zero starts at once.
     Rise(f64),
 }
@@ -62,8 +66,7 @@ pub(super) struct Shimmer {
     pub low_seconds: f64,
     /// ...and the highest.
     pub high_seconds: f64,
-    /// How long the ringing takes to spread through the metal after the hit.
-    pub rise_seconds: f64,
+    pub motion: Motion,
 }
 
 /// Noise between two frequencies that dies away.

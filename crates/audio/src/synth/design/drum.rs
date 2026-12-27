@@ -124,6 +124,7 @@ impl Factory for Drum {
             motion: Motion::Glide {
                 amount: self.drop * 1.5,
                 seconds: seconds * 0.25,
+                rise_seconds: 0.0,
             },
         };
         // The shell colours the contact more than the wires, which keep

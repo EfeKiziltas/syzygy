@@ -595,11 +595,20 @@ mod tests {
         Ok(())
     }
 
+    /// What is still ringing from all earlier strokes over one sixteenth.
+    fn rolling_wash(tail: &[f32], sixteenth: usize) -> Vec<f32> {
+        let mut wash = vec![0.0; sixteenth];
+        for previous in tail.chunks(sixteenth) {
+            for (sum, sample) in wash.iter_mut().zip(previous) {
+                *sum += sample;
+            }
+        }
+        wash
+    }
+
     #[test]
     fn repeated_sixteenths_on_the_ride_do_not_build_up_a_whistle() -> Result<(), Box<dyn Error>> {
-        // At 140 bpm the earlier bow rang in step with the pulse. At 44.1 kHz
-        // each sixteenth is exactly 4,725 samples, so we can lay the tails of
-        // every previous stroke over one another without rounding.
+        // At 140 bpm each sixteenth is exactly 4,725 samples at 44.1 kHz.
         const SIXTEENTH: usize = 44_100 * 60 / (140 * 4);
         let rides = Kit::shipped().sounds(Instrument::Ride);
         for sound in rides
@@ -609,15 +618,40 @@ mod tests {
             let set = sound.design.sounds(44_100);
             for step in [Step::Ghost, Step::Stroke, Step::Accent] {
                 let tail = set.of(step).get(SIXTEENTH..).ok_or("no wash")?;
-                let mut wash = vec![0.0; SIXTEENTH];
-                for previous in tail.chunks(SIXTEENTH) {
-                    for (sum, sample) in wash.iter_mut().zip(previous) {
-                        *sum += sample;
-                    }
-                }
+                let wash = rolling_wash(tail, SIXTEENTH);
                 // Allow up to 3 dB of reinforcement over the separate tails.
                 let gain = energy(&wash) / energy(tail);
                 assert!(gain < 2.0, "{} {step:?} {gain}", sound.name);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_single_pitch_cannot_take_over_the_bright_ride_at_practice_tempos()
+    -> Result<(), Box<dyn Error>> {
+        let bright = Kit::shipped()
+            .sounds(Instrument::Ride)
+            .get(0)
+            .design
+            .sounds(44_100);
+        // Around 140 and 188 bpm, 2,679 and 1,704 Hz respectively locked
+        // to the pulse even when the total energy of the wash stayed level.
+        for (frames, cycles) in [(4_725, 287.0), (3_519, 136.0)] {
+            let length = f64::from(u32::try_from(frames)?);
+            let turn = std::f64::consts::TAU * cycles / length;
+            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+                let tail = bright.of(step).get(frames..).ok_or("no wash")?;
+                let wash = rolling_wash(tail, frames);
+                // Project onto both phases of the tone to measure its energy.
+                let (mut x, mut y) = (0.0, 0.0);
+                for (i, &sample) in (0_u32..).zip(&wash) {
+                    let (sin, cos) = (turn * f64::from(i)).sin_cos();
+                    x += f64::from(sample) * cos;
+                    y += f64::from(sample) * sin;
+                }
+                let share = 2.0 * (x * x + y * y) / (length * f64::from(energy(&wash)));
+                assert!(share < 0.25, "{frames} {step:?} {share}");
             }
         }
         Ok(())
