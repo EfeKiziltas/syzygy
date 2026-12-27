@@ -170,7 +170,7 @@ mod tests {
                 let (mix, place) =
                     stage.prepare(kit, Comparison::Own(rival), source, true, 8_000)?;
                 let sheet = syzygy_engine::Overview::new(mix.pattern())?;
-                assert!(sheet.conflicts().is_empty(), "{rival} with {stroke:?}");
+                assert_eq!(sheet.conflicts(), [], "{rival} with {stroke:?}");
                 let track = mix.pattern().tracks.get(place).ok_or("missing part")?;
                 assert_eq!(track.part.articulation(), stroke);
                 if stroke.is_some_and(|s| s.info().hat.is_some()) {
@@ -192,7 +192,7 @@ mod tests {
                     assert_eq!(place, there);
                     let a = mix.pattern();
                     let b = other.pattern();
-                    assert!(syzygy_engine::Overview::new(b)?.conflicts().is_empty());
+                    assert_eq!(syzygy_engine::Overview::new(b)?.conflicts(), []);
                     assert_eq!(a.tracks.len(), b.tracks.len());
                     for (i, (one, two)) in a.tracks.iter().zip(&b.tracks).enumerate() {
                         assert_eq!(mix.track_id(i), other.track_id(i));
