@@ -19,7 +19,7 @@ use syzygy::maker_footer::Choice;
 use syzygy::theme;
 use syzygy::widgets::leave_list;
 use syzygy_document::instrument::shelf::Shelf;
-use syzygy_document::instrument::{MadeInstrument, TrackInstrument, Voice};
+use syzygy_document::instrument::{MadeInstrument, MadeSound, TrackInstrument, Voice};
 use syzygy_document::model::{
     Model, OverviewCache, Position, RowId, SoundChoice, TrackRow, playhead_step,
 };
@@ -53,11 +53,16 @@ impl SoundTarget {
     /// A change of name, colour or MIDI note leaves the audible stroke alone.
     pub fn place_in(&self, model: &Model) -> Option<usize> {
         let place = self.still_selected(model)?;
-        let before = self.instrument.sounds().get(self.sound.variant);
+        let MadeSound {
+            file,
+            design,
+            articulation,
+            name: _,
+            use_preset_name: _,
+            key: _,
+        } = self.instrument.sounds().get(self.sound.variant);
         let now = model.rows.get(place)?.selected_sound();
-        (before.file == now.file
-            && before.design == now.design
-            && before.articulation == now.articulation)
+        (file == &now.file && *design == now.design && *articulation == now.articulation)
             .then_some(place)
     }
 

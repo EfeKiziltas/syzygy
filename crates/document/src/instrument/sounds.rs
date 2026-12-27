@@ -258,28 +258,27 @@ impl SoundList {
             let rename = old.name != now.name && !self.has(now.name.as_str());
             let slot = self.slot_mut(place);
             slot.sound_id = source.sound_id;
-            let sound = &mut slot.sound;
+            let MadeSound {
+                name: sound_name,
+                use_preset_name,
+                articulation,
+                key,
+                design,
+                file,
+            } = &mut slot.sound;
             if rename {
-                sound.name.clone_from(&now.name);
-                sound.use_preset_name = now.use_preset_name;
-            } else if old.name == now.name && sound.name == old.name {
-                change(
-                    &mut sound.use_preset_name,
-                    &old.use_preset_name,
-                    &now.use_preset_name,
-                );
+                sound_name.clone_from(&now.name);
+                *use_preset_name = now.use_preset_name;
+            } else if old.name == now.name && *sound_name == old.name {
+                change(use_preset_name, &old.use_preset_name, &now.use_preset_name);
             }
-            change(&mut sound.key, &old.key, &now.key);
-            change(
-                &mut sound.articulation,
-                &old.articulation,
-                &now.articulation,
-            );
-            change(&mut sound.file, &old.file, &now.file);
-            sound.design = if replaced {
+            change(key, &old.key, &now.key);
+            change(articulation, &old.articulation, &now.articulation);
+            change(file, &old.file, &now.file);
+            *design = if replaced {
                 now.design
             } else {
-                sound.design.with_changes(old.design, now.design)
+                design.with_changes(old.design, now.design)
             };
         }
         related

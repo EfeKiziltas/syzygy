@@ -216,13 +216,14 @@ impl MadeInstrument {
     #[must_use]
     pub fn with_changes(&self, before: &Self, now: &Self) -> Self {
         let mut made = self.clone();
-        let related = made.sounds.merge_edits(&before.sounds, &now.sounds);
+        let Self { name, tint, sounds } = &mut made;
+        let related = sounds.merge_edits(&before.sounds, &now.sounds);
         // A caller can supply a value read back from disk for a name or
         // colour change. Its sounds have fresh IDs. A different instrument
         // with no common sound must never inherit either edit.
         if related || self == before {
-            change(&mut made.name, &before.name, &now.name);
-            change(&mut made.tint, &before.tint, &now.tint);
+            change(name, &before.name, &now.name);
+            change(tint, &before.tint, &now.tint);
         }
         made
     }

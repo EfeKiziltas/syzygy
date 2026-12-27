@@ -104,10 +104,15 @@ impl MadeInstrument {
     pub(crate) fn needs_new_format(&self) -> bool {
         let base = self.sounds.get(0).key;
         self.sounds.iter().any(|sound| {
-            sound.design.uses_body()
-                || sound.articulation.is_some()
-                || sound.key != base
-                || sound.use_preset_name
+            let MadeSound {
+                name: _,
+                file: _,
+                design,
+                articulation,
+                key,
+                use_preset_name,
+            } = sound;
+            design.uses_body() || articulation.is_some() || *key != base || *use_preset_name
         })
     }
 }
@@ -116,8 +121,16 @@ impl SoundDto {
     // The kit takes its note from the stroke. A made instrument keeps the
     // first note at the top level, where older files have their only note.
     fn of(sound: &MadeSound, base: Option<PercussionKey>) -> Self {
+        let MadeSound {
+            name,
+            use_preset_name,
+            articulation,
+            key,
+            design,
+            file,
+        } = sound;
         // A knob outside its range sounds like the nearest end, so that is what is written.
-        let mut design = sound.design.settled();
+        let mut design = design.settled();
         // Older readers reject an unknown knob even at its minimum.
         let uses_body = design.uses_body();
         let knobs = design
@@ -126,15 +139,13 @@ impl SoundDto {
             .filter(|knob| knob.id != Knob::BODY || uses_body)
             .map(|knob| (knob.id.to_owned(), *knob.value));
         Self {
-            name: sound.name.to_string(),
-            use_preset_name: base.is_some() && sound.use_preset_name,
-            articulation: sound.articulation.map(|part| part.info().id.to_owned()),
-            midi_key: base
-                .filter(|key| *key != sound.key)
-                .map(|_| sound.key.number()),
+            name: name.to_string(),
+            use_preset_name: base.is_some() && *use_preset_name,
+            articulation: articulation.map(|part| part.info().id.to_owned()),
+            midi_key: base.filter(|base| base != key).map(|_| key.number()),
             knobs: knobs.collect(),
-            kind: sound.design.kind().to_owned(),
-            file: sound.file.clone(),
+            kind: design.kind().to_owned(),
+            file: file.clone(),
         }
     }
 
@@ -238,17 +249,14 @@ impl TryFrom<Value> for InstrumentDto {
 
 impl Serialize for MadeInstrumentDto {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let made = &self.0;
-        made.sounds
-            .check_names()
-            .map_err(serde::ser::Error::custom)?;
-        let base = made.sounds.get(0).key;
+        let MadeInstrument { name, tint, sounds } = self.0.as_ref();
+        sounds.check_names().map_err(serde::ser::Error::custom)?;
+        let base = sounds.get(0).key;
         MadeDto {
-            name: made.name.to_string(),
-            colour: made.tint.id().to_owned(),
+            name: name.to_string(),
+            colour: tint.id().to_owned(),
             midi_key: base.number(),
-            sounds: made
-                .sounds
+            sounds: sounds
                 .iter()
                 .map(|sound| SoundDto::of(sound, Some(base)))
                 .collect(),
