@@ -296,6 +296,34 @@ fn saving_by_screen_reader_keeps_the_number_still_being_typed() -> TestResult {
 }
 
 #[test]
+fn stop_takes_precedence_over_a_simultaneous_listen_only_for_that_frame() -> TestResult {
+    let mut window = shown()?;
+    window.state_mut().status = Some(Transport::Playing);
+    window.step();
+    window.get_by_label("Stop");
+    window.state_mut().audio.calls.clear();
+    window.get_by_label("Lab listen").click_accesskit();
+    window.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    window.step();
+    window.state_mut().status = Some(Transport::Stopped);
+    window.step();
+    assert_eq!(window.state().audio.calls, [Heard::Stop]);
+    window.get_by_label("Lab listen").click_accesskit();
+    window.step();
+    assert_eq!(
+        window.state().audio.calls,
+        [Heard::Stop, Heard::Listen(Some(Articulation::RideBow))]
+    );
+    Ok(())
+}
+
+#[test]
 fn space_can_still_stop_while_the_lab_waits_for_a_save_before_closing() -> TestResult {
     let mut window = shown()?;
     window.state_mut().status = Some(Transport::Playing);

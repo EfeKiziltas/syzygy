@@ -130,7 +130,11 @@ impl Playback {
             self.stop(output, now, true);
         }
         match self.stop_check {
-            StopCheck::ThisFrame => self.stop_check = StopCheck::After(now + RETRY_INTERVAL),
+            StopCheck::ThisFrame => {
+                // Listen can arrive after Stop in the same frame.
+                self.preview = None;
+                self.stop_check = StopCheck::After(now + RETRY_INTERVAL);
+            }
             StopCheck::After(at) if reported == Some(Transport::Stopped) && now >= at => {
                 self.stop_check = StopCheck::Idle;
             }
