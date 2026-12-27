@@ -111,6 +111,8 @@ struct Session {
     audition: Audition,
     files: Files,
     saving: Option<Reply<Report>>,
+    /// A delayed write must still refer to the same draft and disk version.
+    save_revision: u64,
     /// Why one of those cannot be read, if it cannot.
     unreadable: Vec<String>,
     work: Work,
@@ -176,6 +178,7 @@ impl Session {
             audition,
             files,
             saving: None,
+            save_revision: 0,
             unreadable,
             work: made.into(),
             drafts: Vec::new(),
@@ -407,7 +410,7 @@ impl Session {
                     .inner;
                 // Committing a knob can put Save where Copy code was.
                 // Keep both buttons' identities stable across that edit.
-                let target = ("saving", self.work.target(), ui.is_enabled());
+                let target = ("saving", self.save_revision, ui.is_enabled());
                 let save = ui.push_id(target, |ui| self.save_controls(ui)).inner;
                 if save.is_some() {
                     pass_to_chosen_sound(ui.ctx(), panel);
@@ -564,9 +567,18 @@ impl Session {
         let report = self.collect_save();
         let reread = report.is_some() && self.work.target().is_some();
         let save_failed = report.as_ref().is_some_and(Result::is_err);
+        // Even a refused replacement may have read a newer copy. Only a
+        // fresh press on that version may ask to replace it again.
+        if report.is_some() || picked.is_some() {
+            self.save_revision = self.save_revision.wrapping_add(1);
+        }
         if report.is_some() {
             self.said = report;
-            background::show_result(ui.ctx());
+            ui.ctx()
+                .request_discard("Show the save result with the editor active again");
+            if !ui.ctx().will_discard() {
+                ui.ctx().request_repaint();
+            }
         }
         // Do not open a different draft under a save from the same frame.
         let mut job = None;

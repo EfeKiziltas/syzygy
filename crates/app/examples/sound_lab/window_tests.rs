@@ -492,25 +492,31 @@ fn delayed_click(node: egui_kittest::Node<'_>) -> egui::Event {
 }
 
 #[test]
-fn a_press_on_save_kick_cannot_save_the_ride_draft_opened_in_the_meantime() -> TestResult {
-    let mut window = shown()?;
-    for label in [
-        "Open",
-        "Ride (the kit)",
-        "Lab duplicate sound",
-        "Open",
-        "Kick (the kit)",
-        "Lab duplicate sound",
-        "Open",
-    ] {
-        click(&mut window, label);
+fn a_press_on_save_belongs_to_the_draft_the_player_saw() -> TestResult {
+    for instrument in ["Kick", "Ride"] {
+        let mut window = shown()?;
+        for label in [
+            "Open",
+            "Ride (the kit)",
+            "Lab duplicate sound",
+            "Open",
+            &format!("{instrument} (the kit)"),
+            "Lab duplicate sound",
+            "Lab duplicate sound",
+            "Open",
+        ] {
+            click(&mut window, label);
+        }
+        let press = delayed_click(window.get_by_label(&format!("Save {instrument} to the kit")));
+        resume(&mut window, "Draft 1 · Ride");
+        window.get_by_label("Save Ride to the kit");
+        window.event(press);
+        window.run();
+        assert!(
+            window.state().job.is_none(),
+            "started a write for {instrument}"
+        );
     }
-    let press = delayed_click(window.get_by_label("Save Kick to the kit"));
-    resume(&mut window, "Draft 1 · Ride");
-    window.get_by_label("Save Ride to the kit");
-    window.event(press);
-    window.run();
-    assert!(window.state().job.is_none());
     Ok(())
 }
 
@@ -575,16 +581,16 @@ fn replacing_an_instrument_checks_the_version_the_draft_started_from() -> TestRe
         }
         let before = std::fs::read(&path)?;
         for retry in [false, true] {
-            click(&mut window, "Lab replace my ride in the app");
+            let replace = "Lab replace my ride in the app";
+            let press = delayed_click(window.get_by_label(replace));
+            click(&mut window, replace);
             // The button was disabled when this second request was made.
-            window
-                .get_by_label("Lab replace my ride in the app")
-                .click_accesskit();
+            window.get_by_label(replace).click_accesskit();
             complete_save(&mut window)?;
             if parked {
-                window
-                    .get_by_label("Lab replace my ride in the app")
-                    .click_accesskit();
+                window.get_by_label(replace).click_accesskit();
+            } else {
+                window.event(press);
             }
             window.run();
             assert!(
