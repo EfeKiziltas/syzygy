@@ -94,8 +94,8 @@ starts silent. Discard old Play requests and previews wherever they are held.
   At the narrowest step a rest must still show and be less prominent than a ghost stroke.
 - `harness.run()` settles each event. Use `step()` and `fake::advance` for the
   next frame and idle wake time. Drive several events in one frame directly.
-  Switch items and act on the old one. Commit text as a button appears.
-  Try covered or disabled controls as a dialog closes or a write finishes.
+  Switch items and act on the old one. Commit text as a button appears. Capture clicks
+  before and during a drag, dialog or write. Replay them afterwards, then try a fresh press.
 - **Test the gaps between events.** Act while a command waits and again after
   acceptance but before the first buffer. With an action pending, compare the
   original queue recovering with immediate and delayed device replacement.
