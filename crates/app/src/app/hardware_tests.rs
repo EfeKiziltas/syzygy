@@ -39,7 +39,7 @@ impl Host for RealSound {
     fn data_folder(&self) -> Option<PathBuf> {
         None
     }
-    fn spawn(&mut self, job: Box<dyn FnOnce() + Send>) {
+    fn spawn(&mut self, job: syzygy::background::Job) {
         self.0.spawn(job);
     }
 }

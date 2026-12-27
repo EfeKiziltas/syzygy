@@ -5,6 +5,7 @@
 //! panel that instruments are made in. What the user works on is in
 //! `syzygy-document`.
 
+pub mod background;
 pub mod focus;
 pub mod maker;
 pub mod maker_footer;

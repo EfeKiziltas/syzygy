@@ -116,8 +116,8 @@ impl Host for NativeHost {
         )
     }
 
-    fn spawn(&mut self, job: Box<dyn FnOnce() + Send>) {
-        std::thread::spawn(job);
+    fn spawn(&mut self, job: syzygy::background::Job) {
+        syzygy::background::spawn(job);
     }
 }
 

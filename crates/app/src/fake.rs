@@ -217,7 +217,7 @@ pub struct HostState {
     pub data_folder: Option<PathBuf>,
     /// The jobs that were handed over to run on another thread, oldest first.
     /// A test runs them when it wants to, or never.
-    pub jobs: Vec<Box<dyn FnOnce() + Send>>,
+    pub jobs: Vec<syzygy::background::Job>,
 }
 
 /// A fake host that is shared with the test.
@@ -287,7 +287,7 @@ impl Host for FakeHost {
         self.0.borrow().data_folder.clone()
     }
 
-    fn spawn(&mut self, job: Box<dyn FnOnce() + Send>) {
+    fn spawn(&mut self, job: syzygy::background::Job) {
         self.0.borrow_mut().jobs.push(job);
     }
 }

@@ -4,7 +4,7 @@ use std::fmt::Display;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui;
 use syzygy_engine::Beats;
@@ -23,16 +23,6 @@ use syzygy_document::sound_library::Lost;
 
 /// The outcome of an export that ran on another thread: what to tell the user, or the problem.
 pub(super) type ExportResult = Result<String, String>;
-
-/// Wakes the window when it is dropped, which an export does when it ends,
-/// whether it finished or the thread stopped on the way.
-struct Wake(egui::Context);
-
-impl Drop for Wake {
-    fn drop(&mut self) {
-        self.0.request_repaint();
-    }
-}
 
 impl DrumApp {
     /// Which export buttons can be pressed: none while a file is being written.
@@ -138,13 +128,9 @@ impl DrumApp {
         length: Option<String>,
         render: impl FnOnce(&mut BufWriter<File>) -> Result<(), ExportError> + Send + 'static,
     ) {
-        let (sender, receiver) = mpsc::channel();
-        let wake = Wake(ctx.clone());
-        self.host.spawn(Box::new(move || {
-            // The window may be gone by now; nobody is left to tell then.
-            let _ = sender.send(export_file(&path, length, render));
-            drop(wake);
-        }));
+        let (job, receiver) =
+            syzygy::background::for_window(ctx, move || export_file(&path, length, render));
+        self.host.spawn(job);
         self.export = Some(receiver);
         self.tell_about_export(Notice::info("Exporting…").until_replaced());
     }
