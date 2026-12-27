@@ -113,7 +113,7 @@ pub struct SoundList {
 
 /// Designs that have passed the six-rate listening checks in the sound lab.
 /// Keep only the settings on one instrument. No audio or file state is cached.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SoundChecks {
     passed: Vec<Design>,
 }

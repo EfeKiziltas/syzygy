@@ -340,7 +340,7 @@ fn sound_list(
         if response.clicked() && !selected {
             edit = Some(SoundEdit::Choose(place));
         }
-        if selected && keyboard_to_sound(id).take(ui.ctx()) {
+        if selected && ui.is_enabled() && keyboard_to_sound(id).take(ui.ctx()) {
             response.request_focus();
         }
     }

@@ -3,16 +3,17 @@
 use super::*;
 use crate::fake::{Heard, Queue};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
 type TestResult = Result<(), Box<dyn Error>>;
 type Window = Harness<'static, Bench>;
 
 struct Bench {
     lab: Session,
+    job: Option<Job>,
     audio: Queue,
     status: Option<Transport>,
-    _folder: tempfile::TempDir,
+    folder: tempfile::TempDir,
 }
 
 fn shown() -> Result<Window, Box<dyn Error>> {
@@ -27,14 +28,26 @@ fn shown() -> Result<Window, Box<dyn Error>> {
     );
     let state = Bench {
         lab,
+        job: None,
         audio: Queue::default(),
         status: Some(Transport::Stopped),
-        _folder: folder,
+        folder,
     };
     Ok(Harness::builder().with_size([900.0, 520.0]).build_ui_state(
-        |ui, state: &mut Bench| state.lab.show(ui, &mut state.audio, state.status),
+        |ui, state: &mut Bench| {
+            if let Some(job) = state.lab.show(ui, &mut state.audio, state.status) {
+                assert!(state.job.replace(job).is_none());
+            }
+        },
         state,
     ))
+}
+
+fn complete_save(window: &mut Window) -> TestResult {
+    let job = window.state_mut().job.take().ok_or("no save requested")?;
+    job();
+    window.step();
+    Ok(())
 }
 
 fn click(window: &mut Window, label: &str) {
@@ -112,11 +125,103 @@ fn closing_warns_about_the_last_typed_value_and_parked_drafts() -> TestResult {
 }
 
 #[test]
+fn a_save_keeps_stop_available_and_waits_for_the_write_before_closing() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Play");
+    window.state_mut().status = Some(Transport::Playing);
+    click(&mut window, "Lab save to the app");
+    assert!(
+        window.state().lab.files.shelf.own().is_empty(),
+        "the window performed the write"
+    );
+    window.get_by_label("Checking and saving…");
+    let before = Arc::clone(&window.state().lab.work.made);
+    for label in ["Lab duplicate sound", "Open", "Lab save to the app"] {
+        window.get_by_label(label).click_accesskit();
+        window.run();
+        assert!(!egui::Popup::is_any_open(&window.ctx));
+        assert_eq!(window.state().lab.work.made, before);
+    }
+    click(&mut window, "Stop");
+    assert_eq!(window.state().audio.calls.last(), Some(&Heard::Stop));
+    close_requested(&mut window);
+    assert!(sent(&window, &egui::ViewportCommand::CancelClose));
+    complete_save(&mut window)?;
+    assert!(sent(&window, &egui::ViewportCommand::Close));
+    assert_eq!(window.state().lab.files.shelf.own().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn losing_the_worker_leaves_the_lab_open_even_if_close_arrives_with_the_error() -> TestResult {
+    for close_first in [false, true] {
+        let mut window = shown()?;
+        click(&mut window, "Lab save to the app");
+        if close_first {
+            close_requested(&mut window);
+        }
+        drop(window.state_mut().job.take().ok_or("lost the save")?);
+        if close_first {
+            window.step();
+        } else {
+            close_requested(&mut window);
+            assert!(sent(&window, &egui::ViewportCommand::CancelClose));
+        }
+        assert!(!sent(&window, &egui::ViewportCommand::Close));
+        window.run();
+        window.get_by_label_contains("Saving stopped");
+        assert_eq!(window.state().lab.files.shelf.own(), []);
+        click(&mut window, "Lab save to the app");
+        complete_save(&mut window)?;
+        assert_eq!(window.state().lab.files.shelf.own().len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refused_kit_save_keeps_the_edit_and_a_retry_still_asks_about_the_other_draft() -> TestResult {
+    let mut window = shown()?;
+    let path = window.state().folder.path().join("kit.json");
+    let previous = std::fs::read(&path)?;
+    for label in ["Lab duplicate sound", "Open", "Kick (the kit)", "Lab level"] {
+        click(&mut window, label);
+    }
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.event(egui::Event::Text("65".to_owned()));
+    window.key_press(egui::Key::Enter);
+    window.run();
+    let edited = Arc::clone(&window.state().lab.work.made);
+    click(&mut window, "Save Kick to the kit");
+    std::fs::write(&path, b"{")?;
+    close_requested(&mut window);
+    complete_save(&mut window)?;
+    assert!(!sent(&window, &egui::ViewportCommand::Close));
+    assert_eq!(std::fs::read(&path)?, b"{");
+    assert_eq!(window.state().lab.work.made, edited);
+    assert!(window.state().lab.said.as_ref().is_some_and(Result::is_err));
+
+    std::fs::write(&path, previous)?;
+    window.run();
+    click(&mut window, "Save Kick to the kit");
+    close_requested(&mut window);
+    complete_save(&mut window)?;
+    assert!(!sent(&window, &egui::ViewportCommand::Close));
+    assert_eq!(Kit::open(&path)?.sounds(Instrument::Kick), &edited.sounds);
+    window.run();
+    click(&mut window, "Keep editing");
+    click(&mut window, "Open");
+    resume(&mut window, "Draft 1 · My Ride");
+    assert_eq!(window.state().lab.work.made.sounds.count(), 2);
+    Ok(())
+}
+
+#[test]
 fn a_fresh_or_saved_lab_can_close_and_later_edits_clear_the_success_message() -> TestResult {
     let mut window = shown()?;
     close_requested(&mut window);
     assert!(!sent(&window, &egui::ViewportCommand::CancelClose));
     click(&mut window, "Lab save to the app");
+    complete_save(&mut window)?;
     close_requested(&mut window);
     assert!(!sent(&window, &egui::ViewportCommand::CancelClose));
     let message = "My Ride is saved in the app. Rebuild Syzygy to use these changes.";
@@ -170,8 +275,9 @@ fn saving_by_screen_reader_keeps_the_number_still_being_typed() -> TestResult {
     window.run();
     window.get_by_label("Lab save to the app").click_accesskit();
     window.run();
+    complete_save(&mut window)?;
     let lab = &window.state().lab;
-    let kept = lab.shelf.own().first().ok_or("lost the save")?;
+    let kept = lab.files.shelf.own().first().ok_or("lost the save")?;
     let mut design = kept.sounds.get(0).design;
     let stick = design
         .knobs()
@@ -180,6 +286,24 @@ fn saving_by_screen_reader_keeps_the_number_still_being_typed() -> TestResult {
         .ok_or("no stick")?;
     assert!((*stick.value - 0.4).abs() < 1e-6);
     window.get_by_label("My Ride is saved in the app. Rebuild Syzygy to use these changes.");
+    assert!(
+        window
+            .get_by_label("Lab sound Bright")
+            .accesskit_node()
+            .is_focused()
+    );
+    Ok(())
+}
+
+#[test]
+fn space_can_still_stop_while_the_lab_waits_for_a_save_before_closing() -> TestResult {
+    let mut window = shown()?;
+    window.state_mut().status = Some(Transport::Playing);
+    click(&mut window, "Lab save to the app");
+    close_requested(&mut window);
+    window.key_press(egui::Key::Space);
+    window.step();
+    assert_eq!(window.state().audio.calls.last(), Some(&Heard::Stop));
     Ok(())
 }
 

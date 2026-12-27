@@ -14,21 +14,27 @@ mod audition;
 #[cfg(test)]
 mod fake;
 mod playback;
+mod saving;
 #[cfg(test)]
 mod window_tests;
 mod work;
 
 use audition::{Audition, Comparison};
 use playback::{Output, Playback};
+use saving::{Files, Report, Save};
 use work::{Work, kit_instrument};
 
 use std::error::Error;
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, TryRecvError},
+};
 use std::time::Instant;
 
 use eframe::egui::{self, ComboBox, Id};
+use syzygy::background::{self, Job};
 use syzygy::maker::{
     SoundEdit, instrument_maker, kit_sound_list, new_instrument_list, pass_to_chosen_sound,
 };
@@ -39,7 +45,7 @@ use syzygy::widgets::{drop_down, space_was_pressed};
 use syzygy_audio::{Design, Transport};
 use syzygy_document::instrument::kit::{KIT_FILE, Kit, Preset};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
-use syzygy_document::instrument::{MadeInstrument, MadeSound, SoundChecks};
+use syzygy_document::instrument::{MadeInstrument, MadeSound};
 use syzygy_engine::{Articulation, Instrument};
 use syzygy_player::Player;
 
@@ -95,6 +101,7 @@ struct Lab {
 #[derive(PartialEq)]
 enum Closing {
     Editing,
+    AfterSave,
     Confirm,
     Discard,
 }
@@ -103,12 +110,8 @@ enum Closing {
 struct Session {
     sample_rate: u32,
     audition: Audition,
-    /// The sounds of the kit, as they are in the source code.
-    kit: Arc<Kit>,
-    kit_path: PathBuf,
-    checks: SoundChecks,
-    /// The other instruments that come with the app.
-    shelf: Shelf,
+    files: Files,
+    saving: Option<Receiver<Report>>,
     /// Why one of those cannot be read, if it cannot.
     unreadable: Vec<String>,
     work: Work,
@@ -151,23 +154,22 @@ impl Session {
         kit_path: PathBuf,
         shelf_path: PathBuf,
     ) -> Self {
-        let (shelf, problem) = Shelf::open_app(shelf_path);
-        let mut unreadable: Vec<_> = problem.iter().map(ToString::to_string).collect();
-        let kit = Arc::new(Kit::open(&kit_path).unwrap_or_else(|problem| {
-            unreadable.push(problem.to_string());
-            Kit::shipped().clone()
-        }));
+        let (files, unreadable) = Files::open(kit_path, shelf_path);
         let rival = Instrument::Ride;
-        let made = fresh(&kit, Preset::first(rival), &shelf);
+        let made = fresh(&files.kit, Preset::first(rival), &files.shelf);
         let comparison = Comparison::Own(rival);
-        let mix = audition.prepare(&kit, comparison, made.sounds.get(0), false, sample_rate);
+        let mix = audition.prepare(
+            &files.kit,
+            comparison,
+            made.sounds.get(0),
+            false,
+            sample_rate,
+        );
         Self {
             sample_rate,
             audition,
-            kit,
-            kit_path,
-            checks: SoundChecks::default(),
-            shelf,
+            files,
+            saving: None,
             unreadable,
             work: made.into(),
             drafts: Vec::new(),
@@ -181,26 +183,18 @@ impl Session {
     }
 
     fn heard(&self) -> &MadeSound {
-        self.comparison.heard(&self.kit, self.work.selected())
+        self.comparison.heard(&self.files.kit, self.work.selected())
     }
 
     fn refresh(&mut self, changed: bool) {
         let mix = self.audition.prepare(
-            &self.kit,
+            &self.files.kit,
             self.comparison,
             self.work.selected(),
             self.in_groove,
             self.sample_rate,
         );
         self.playback.replace(mix, changed);
-    }
-
-    /// Whether `work` is in the source code as it is now.
-    fn is_saved(&self, work: &Work) -> bool {
-        match work.target() {
-            Some(instrument) => *self.kit.sounds(instrument) == work.made.sounds,
-            None => self.shelf.own().contains(&work.made),
-        }
     }
 
     /// Goes on with `work`. An instrument with changes that were not saved can be
@@ -210,7 +204,7 @@ impl Session {
         self.comparison = Comparison::Own(work.family().unwrap_or(self.comparison.instrument()));
         self.drafts.retain(|other| other != &work);
         let before = std::mem::replace(&mut self.work, work);
-        if before.touched && !self.is_saved(&before) && !self.drafts.contains(&before) {
+        if before.touched && !self.files.is_saved(&before) && !self.drafts.contains(&before) {
             self.drafts.push(before);
         }
         self.said = None;
@@ -233,15 +227,16 @@ impl Session {
                 }
             }
             for instrument in Instrument::ALL {
-                let active = self.work.target() == Some(instrument) && self.is_saved(&self.work);
+                let active =
+                    self.work.target() == Some(instrument) && self.files.is_saved(&self.work);
                 if ui
                     .selectable_label(active, format!("{instrument} (the kit)"))
                     .clicked()
                 {
-                    selected = Some(Work::of_kit(&self.kit, instrument));
+                    selected = Some(Work::of_kit(&self.files.kit, instrument));
                 }
             }
-            for made in self.shelf.own() {
+            for made in self.files.shelf.own() {
                 let active = self.work.target().is_none() && *made == self.work.made;
                 if ui.selectable_label(active, made.name.as_str()).clicked() {
                     selected = Some(Work::from(Arc::new(made.independent_copy())));
@@ -274,13 +269,20 @@ impl Session {
                 self.playback.press(player, command, Instant::now());
                 ui.ctx().request_repaint();
             }
+            if self.saving.is_some() {
+                ui.label("Checking and saving…");
+                ui.disable();
+            }
             ui.selectable_value(&mut self.in_groove, false, "Alone");
             ui.selectable_value(&mut self.in_groove, true, "In the groove");
             ui.separator();
-            let new = new_instrument_list(ui, &self.kit).inner;
-            let new = new.map(|start| fresh(&self.kit, start, &self.shelf));
+            let new = new_instrument_list(ui, &self.files.kit).inner;
+            let new = new.map(|start| fresh(&self.files.kit, start, &self.files.shelf));
             picked = self.open_list(ui).or(new.map(Work::from));
         });
+        if self.saving.is_some() {
+            ui.disable();
+        }
         ui.horizontal_wrapped(|ui| {
             let instrument = self.comparison.instrument();
             ui.selectable_value(
@@ -312,9 +314,10 @@ impl Session {
             }
             let (name, variant) = match self.comparison {
                 Comparison::Own(_) => ("Kit sound…".into(), None),
-                Comparison::Kit(preset) => {
-                    (preset.sound(&self.kit).kit_label(), Some(preset.variant()))
-                }
+                Comparison::Kit(preset) => (
+                    preset.sound(&self.files.kit).kit_label(),
+                    Some(preset.variant()),
+                ),
             };
             let list = ComboBox::from_id_salt("comparison sound")
                 .selected_text(name.as_ref())
@@ -322,7 +325,7 @@ impl Session {
                 .height(340.0)
                 .truncate();
             let preset = drop_down(ui, list, "Comparison sound", |ui| {
-                kit_sound_list(ui, &self.kit, self.comparison.instrument(), variant)
+                kit_sound_list(ui, &self.files.kit, self.comparison.instrument(), variant)
             });
             if let Some(preset) = preset.inner {
                 self.comparison = Comparison::Kit(preset);
@@ -334,7 +337,7 @@ impl Session {
 
     /// Edit the selected instrument, leaving the comparison on screen until
     /// the sound itself changes. Return whether the backing band changed.
-    fn editor(&mut self, ui: &mut egui::Ui, online: bool) -> bool {
+    fn editor(&mut self, ui: &mut egui::Ui, online: bool) -> (bool, Option<Save>) {
         let id = Id::NULL.with("sound lab");
         let parts = self.work.parts();
         if let Some(target) = self.work.target() {
@@ -348,7 +351,7 @@ impl Session {
             made,
             parts,
             Some(self.work.chosen),
-            &self.kit,
+            &self.files.kit,
         );
         let original = self.work.family();
         let before = stroke(self.work.selected());
@@ -361,7 +364,7 @@ impl Session {
         }
         if let Some(edit) = panel.sound {
             let sounds = &mut Arc::make_mut(&mut self.work.made).sounds;
-            self.work.chosen = edit.apply(sounds, self.work.chosen, &self.kit);
+            self.work.chosen = edit.apply(sounds, self.work.chosen, &self.files.kit);
         }
         let family = self.work.family();
         if family != original {
@@ -370,69 +373,46 @@ impl Session {
             self.comparison = Comparison::Own(self.comparison.instrument());
         }
         ui.separator();
-        self.finished(ui, id, online) || family != original
+        (family != original, self.finished(ui, id, online))
     }
 
-    /// Where an instrument stands with the list, and what came of the button that was
-    /// pressed.
-    fn list_footer(&mut self, ui: &mut egui::Ui) -> Option<Result<String, String>> {
-        let choice = shelf_footer(ui, "Lab", &self.work.made, &self.shelf, &|_| false)?;
-        let done = choice.carry_out(&mut self.shelf, &self.work.made);
-        let done = done.map(|(made, said)| {
-            self.work.made = made;
-            said
-        });
-        Some(done.map_err(|error| error.to_string()))
-    }
-
-    /// The same for `instrument`, which is one of the kit.
-    fn kit_footer(
-        &mut self,
-        ui: &mut egui::Ui,
-        instrument: Instrument,
-    ) -> Option<Result<String, String>> {
-        if self.is_saved(&self.work) {
+    fn save_controls(&self, ui: &mut egui::Ui) -> Option<Save> {
+        let Some(instrument) = self.work.target() else {
+            return shelf_footer(ui, "Lab", &self.work.made, &self.files.shelf, &|_| false)
+                .map(Save::List);
+        };
+        if self.files.is_saved(&self.work) {
             ui.weak("As in the kit");
             return None;
         }
         ui.weak("Not as in the kit");
-        let button = ui.button(format!("Save {instrument} to the kit"));
-        let help = "Writes it into crates/document/assets/kit.json";
-        button.on_hover_text(help).clicked().then(|| {
-            self.work
-                .save(&mut self.kit, &self.kit_path, &mut self.checks)
-                .map(|()| format!("{instrument} is saved in the kit"))
-        })
+        ui.button(format!("Save {instrument} to the kit"))
+            .on_hover_text("Writes it into crates/document/assets/kit.json")
+            .clicked()
+            .then_some(Save::Kit)
     }
 
-    /// Draws what can be done with the instrument when it is good.
-    fn finished(&mut self, ui: &mut egui::Ui, panel: Id, online: bool) -> bool {
-        let mut reread_kit = false;
-        ui.horizontal_wrapped(|ui| {
-            self.listen = ui
-                .add_enabled_ui(online, |ui| listen_button(ui, "Lab", true))
-                .inner;
-            let done = match self.work.target() {
-                Some(instrument) => self.kit_footer(ui, instrument),
-                None => self.list_footer(ui),
-            };
-            if let Some(done) = done {
-                // Even a refused write can have read a newer kit from disk.
-                reread_kit = self.work.target().is_some();
-                self.said =
-                    Some(done.map(|said| format!("{said}. Rebuild Syzygy to use these changes.")));
-                // The button that was pressed is another one now.
-                pass_to_chosen_sound(ui.ctx(), panel);
-            }
-            if ui
-                .button("Copy code")
-                .on_hover_text("For a sound that is no instrument")
-                .clicked()
-            {
-                let sound = self.work.selected();
-                ui.ctx().copy_text(code(sound.design));
-            }
-        });
+    /// The editor is read-only while the snapshot is being checked and saved.
+    fn finished(&mut self, ui: &mut egui::Ui, panel: Id, online: bool) -> Option<Save> {
+        let save = ui
+            .horizontal_wrapped(|ui| {
+                self.listen = ui
+                    .add_enabled_ui(online, |ui| listen_button(ui, "Lab", true))
+                    .inner;
+                let save = self.save_controls(ui);
+                if save.is_some() {
+                    pass_to_chosen_sound(ui.ctx(), panel);
+                }
+                if ui
+                    .button("Copy code")
+                    .on_hover_text("For a sound that is no instrument")
+                    .clicked()
+                {
+                    ui.ctx().copy_text(code(self.work.selected().design));
+                }
+                save
+            })
+            .inner;
         match &self.said {
             Some(Ok(done)) => {
                 ui.label(done);
@@ -456,19 +436,52 @@ impl Session {
                 "Audio output lost. Reopen Sound Lab to reconnect.",
             );
         }
-        reread_kit
+        save
+    }
+
+    /// A refused write can bring back newer sounds too.
+    fn collect_save(&mut self) -> Option<Result<String, String>> {
+        let result = match self.saving.as_ref()?.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => {
+                Err("Saving stopped before it finished. Check the file and try again.".to_owned())
+            }
+            Ok(report) => {
+                self.files = report.files;
+                self.work = report.work;
+                report.result
+            }
+        };
+        self.saving = None;
+        Some(result)
     }
 
     /// Drafts in Open live only until the window closes.
-    fn check_close(&mut self, ctx: &egui::Context, requested: bool) {
-        if requested
+    fn check_close(&mut self, ctx: &egui::Context, requested: bool, save_failed: bool) {
+        if save_failed {
+            self.closing = Closing::Editing;
+            if requested {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            return;
+        }
+        if requested && self.saving.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing = Closing::AfterSave;
+            return;
+        }
+        let waited = self.closing == Closing::AfterSave && self.saving.is_none();
+        if (requested || waited)
             && self.closing != Closing::Discard
             && std::iter::once(&self.work)
                 .chain(&self.drafts)
-                .any(|work| work.touched && !self.is_saved(work))
+                .any(|work| work.touched && !self.files.is_saved(work))
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.closing = Closing::Confirm;
+        } else if waited {
+            self.closing = Closing::Editing;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if self.closing == Closing::Confirm {
             egui::Modal::new(Id::unique("discard lab drafts")).show(ctx, |ui| {
@@ -489,7 +502,12 @@ impl Session {
         }
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, player: &mut impl Output, status: Option<Transport>) {
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        player: &mut impl Output,
+        status: Option<Transport>,
+    ) -> Option<Job> {
         let typing = ui.ctx().egui_wants_keyboard_input();
         let close = ui.input(|input| input.viewport().close_requested());
         // Include the last typed or dragged value before deciding whether to ask.
@@ -497,11 +515,20 @@ impl Session {
             syzygy::focus::finish_edit(ui.ctx());
         }
         syzygy::focus::leave_field_on_press(ui.ctx());
-        let space = self.closing == Closing::Editing && !typing && ui.input(space_was_pressed);
+        let space = matches!(self.closing, Closing::Editing | Closing::AfterSave)
+            && !typing
+            && ui.input(space_was_pressed);
         let mut changed = false;
         let mut picked = None;
+        let mut save = None;
         let before = stroke(self.heard());
         let key = self.heard().key;
+        let report = self.collect_save();
+        let reread = report.is_some() && self.work.target().is_some();
+        let save_failed = report.as_ref().is_some_and(Result::is_err);
+        if report.is_some() {
+            self.said = report;
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill()))
             .show(ui, |ui| {
@@ -512,8 +539,21 @@ impl Session {
                 if picked.is_some() {
                     egui::scroll_area::State::default().store(ui.ctx(), edit.id);
                 }
-                changed |= edit.inner;
+                changed |= edit.inner.0;
+                save = edit.inner.1;
             });
+        // Do not open a different draft under a save from the same frame.
+        let mut job = None;
+        if let Some(save) = save
+            && self.saving.is_none()
+        {
+            let (write, result) = save.prepare(ui.ctx(), &self.files, &self.work);
+            self.saving = Some(result);
+            self.said = None;
+            ui.ctx().request_repaint();
+            job = Some(write);
+            picked = None;
+        }
         let is_other = picked.is_some();
         if let Some(work) = picked {
             self.change_to(work);
@@ -521,7 +561,7 @@ impl Session {
         }
         // A MIDI edit must update the track but is silent, just as in the app.
         let listen = is_other || before != stroke(self.heard());
-        if changed || listen || self.heard().key != key {
+        if changed || reread || listen || self.heard().key != key {
             self.refresh(listen);
             ui.ctx().request_repaint();
         }
@@ -538,14 +578,17 @@ impl Session {
         if status.is_some() && self.playback.busy() {
             ui.ctx().request_repaint_after(RETRY_INTERVAL);
         }
-        self.check_close(ui.ctx(), close);
+        self.check_close(ui.ctx(), close, save_failed);
+        job
     }
 }
 
 impl eframe::App for Lab {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let status = (!self.player.has_failed()).then(|| self.player.transport());
-        self.session.show(ui, &mut self.player, status);
+        if let Some(job) = self.session.show(ui, &mut self.player, status) {
+            background::spawn(job);
+        }
     }
 }
 

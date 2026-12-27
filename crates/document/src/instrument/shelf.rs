@@ -165,7 +165,7 @@ fn put(list: &mut Vec<Arc<MadeInstrument>>, made: Arc<MadeInstrument>) {
 }
 
 /// The instruments to choose from besides the kit.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Shelf {
     checks: SoundChecks,
     shipped: Vec<Arc<MadeInstrument>>,
