@@ -169,7 +169,7 @@ fn excite(
         .map_or(0, |last| last + 1);
     for burst in recipe.bursts.iter().take(bursts) {
         if burst.level <= 0.0 {
-            noise.skip(part.len());
+            noise.skip(part.len().div_ceil(noise_stride(rate)));
             continue;
         }
         let level = burst.level * hardness.powf(burst.bite);
@@ -398,6 +398,18 @@ fn ring(
     }
 }
 
+/// Keep the force of the stick and wash against the ringing tones. Faster
+/// devices typically double or quadruple 44.1 or 48 kHz. Take a new noise
+/// value at that base rate and run the filters at the full output rate.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "The output rate is positive and fits in a u32."
+)]
+fn noise_stride(rate: f64) -> usize {
+    ((rate / 48_000.0).round() as usize).max(1)
+}
+
 /// Adds a burst of noise to `out`; a softer hit makes a duller one.
 fn rattle(out: &mut [f32], burst: &Burst, hardness: f64, noise: &mut Noise, rate: f64) {
     let smoothing = |hz: f64| 1.0 - (-TAU * hz.min(rate * 0.45) / rate).exp();
@@ -411,22 +423,26 @@ fn rattle(out: &mut [f32], burst: &Burst, hardness: f64, noise: &mut Noise, rate
     let mut bottom = [0.0; 2];
     // At 16 decay times even the largest value the filters can return
     // rounds to zero in f32. The stick can be that short beside a cymbal.
-    let active = frames(16.0 * burst.seconds, rate);
-    for sample in out.iter_mut().take(active) {
-        let mut value = noise.next();
-        for memory in &mut top {
-            *memory += high * (value - *memory);
-            value = *memory;
+    let stride = noise_stride(rate);
+    let active = frames(16.0 * burst.seconds, rate).div_ceil(stride);
+    for chunk in out.chunks_mut(stride).take(active) {
+        let draw = noise.next();
+        for sample in chunk {
+            let mut value = draw;
+            for memory in &mut top {
+                *memory += high * (value - *memory);
+                value = *memory;
+            }
+            for memory in &mut bottom {
+                *memory += low * (value - *memory);
+                value -= *memory;
+            }
+            *sample += single(value * level);
+            level *= shrink;
         }
-        for memory in &mut bottom {
-            *memory += low * (value - *memory);
-            value -= *memory;
-        }
-        *sample += single(value * level);
-        level *= shrink;
     }
     // The following wash must start at the same place in the noise.
-    noise.skip(out.len().saturating_sub(active));
+    noise.skip(out.len().div_ceil(stride).saturating_sub(active));
     // A stick lands at once. The wires and the surrounding air take a
     // few milliseconds to answer, without delaying the stroke itself.
     if burst.rise_seconds > 0.0 {
@@ -653,7 +669,7 @@ mod tests {
         use super::super::recipe::burst;
         let silent = burst(0.0, (500.0, 2_500.0), 0.1, 0.4);
         let wash = burst(0.7, (200.0, 1_300.0), 0.05, 0.5);
-        let play = |bursts: &[Burst], seed| {
+        let play = |bursts: &[Burst], seed, rate| {
             let recipe = Recipe {
                 seconds: 0.002,
                 level: 1.0,
@@ -665,16 +681,33 @@ mod tests {
                 drive: 1.5,
             };
             let mut out = [0.0; 96];
-            excite(&recipe, 1.0, seed, RATE, &mut [0.0; 96], &mut out);
+            excite(&recipe, 1.0, seed, rate, &mut [0.0; 96], &mut out);
             out
         };
-        let combined = play(&[silent, wash], 17);
-        let mut later = Noise(17);
-        for _ in &combined {
-            later.next();
+        for (rate, expected) in [(RATE, 96), (88_200.0, 48), (192_000.0, 24)] {
+            let combined = play(&[silent, wash], 17, rate);
+            let mut later = Noise(17);
+            for _ in 0..expected {
+                later.next();
+            }
+            assert!(combined.iter().any(|sample| sample.is_normal()));
+            assert_eq!(combined, play(&[wash], later.0, rate));
         }
-        assert!(combined.iter().any(|sample| sample.is_normal()));
-        assert_eq!(combined, play(&[wash], later.0));
+    }
+
+    #[test]
+    fn a_burst_ending_between_noise_draws_keeps_the_next_one_in_step() {
+        for seconds in [0.0009, 0.1] {
+            let tick = super::super::recipe::burst(1.0, (500.0, 3_000.0), seconds, 0.7);
+            // End between draws, once during the burst and once past its end.
+            let mut noise = Noise(17);
+            rattle(&mut [0.0; 1_599], &tick, 1.0, &mut noise, 88_200.0);
+            let mut full = Noise(17);
+            for _ in 0..800 {
+                full.next();
+            }
+            assert_eq!(noise.next().to_bits(), full.next().to_bits());
+        }
     }
 
     #[test]

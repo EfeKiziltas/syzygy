@@ -596,6 +596,30 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn the_balance_of_ride_and_pedal_survives_a_change_of_output_rate() -> Result<(), Box<dyn Error>>
+    {
+        let kit = Kit::shipped();
+        let ride = kit.preset(Articulation::RideBow).ok_or("no bow")?;
+        let pedal = kit.preset(Articulation::HatPedal).ok_or("no pedal")?;
+        let balance = |rate| {
+            let [stick, foot] = [ride, pedal].map(|preset| {
+                let sound = preset.sound(kit).design.sounds(rate);
+                energy(sound.of(Step::Accent))
+            });
+            10.0 * (stick / foot).log10()
+        };
+        let reference = balance(48_000);
+        for rate in [44_100, 88_200, 96_000, 176_400, 192_000] {
+            let change = balance(rate) - reference;
+            assert!(
+                change.abs() < 1.5,
+                "{rate} Hz changed the balance by {change} dB"
+            );
+        }
+        Ok(())
+    }
+
     /// What is still ringing from all earlier strokes over one sixteenth.
     fn rolling_wash(tail: &[f32], sixteenth: usize) -> Vec<f32> {
         let mut wash = vec![0.0; sixteenth];
