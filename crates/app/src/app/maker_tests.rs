@@ -320,6 +320,35 @@ fn an_instrument_is_listed_once_where_it_is_found_first() -> TestResult {
 }
 
 #[test]
+fn a_refused_replace_requires_a_fresh_press_for_the_other_windows_version() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("instruments.json");
+    let mut harness = shown(app_in(folder.path(), four_tracks()));
+    choose(&mut harness, 4, "Make my own Kick…");
+    click(&mut harness, "Track 4 save to my instruments");
+    click(&mut harness, "Track 4 colour forest");
+    let label = "Track 4 replace my kick in my instruments";
+    let stale = delayed_click(harness.get_by_label(label));
+
+    let mut second = Shelf::open(Some(file.clone())).0;
+    let mut theirs = Arc::clone(second.own().first().ok_or("no saved Kick")?);
+    Arc::make_mut(&mut theirs).tint = Tint::Brown;
+    second.keep(theirs)?;
+    let latest = std::fs::read(&file)?;
+    click(&mut harness, label);
+    let (text, is_error) = status(&harness).ok_or("no warning")?;
+    assert!(is_error && text.contains("changed elsewhere"), "{text}");
+    assert_eq!(std::fs::read(&file)?, latest);
+    harness.event(stale);
+    harness.run();
+    assert_eq!(std::fs::read(&file)?, latest);
+    click(&mut harness, label);
+    let saved = Shelf::open(Some(file)).0;
+    assert_eq!(saved.own().first().ok_or("lost Kick")?.tint, Tint::Forest);
+    Ok(())
+}
+
+#[test]
 fn an_instrument_of_the_same_name_is_only_replaced_by_a_button_that_says_so() -> TestResult {
     let folder = tempfile::tempdir()?;
     let file = folder.path().join("instruments.json");

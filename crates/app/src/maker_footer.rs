@@ -127,11 +127,14 @@ pub fn shelf_footer(
     let mut choice = None;
     let list = shelf.list().name();
     let words = words(shelf.list());
+    let namesake = shelf.namesake(made);
+    // A refused Replace reloads the other window's version with fresh slot IDs.
+    // A second click queued before the refusal cannot authorise replacing that version.
+    let saved = namesake.map(|item| item.sounds.id(0));
     // `said` is the name for screen readers, which has no line of status before it.
     let button = |ui: &mut egui::Ui, label: &str, said: &str, help: &str| {
-        // A click belongs to the action and the instrument the player saw.
-        // Choosing another instrument can leave the very same button in place.
-        let button = ui.push_id((made.sounds.id(0), made.name.as_str(), label), |ui| {
+        let target = (made.sounds.id(0), made.name.as_str(), saved, label);
+        let button = ui.push_id(target, |ui| {
             write_button(ui, label, (!shelf.can_keep()).then_some(words.unusable))
         });
         button
@@ -141,7 +144,7 @@ pub fn shelf_footer(
             .clicked()
     };
     let status = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).weak());
-    match shelf.namesake(made) {
+    match namesake {
         None => {
             status(ui, words.elsewhere.to_owned());
             let label = format!("Save to {list}");
