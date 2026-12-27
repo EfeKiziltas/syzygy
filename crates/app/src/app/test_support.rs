@@ -1,6 +1,10 @@
 //! Windows for behaviour tests. Startup and session tests use `DrumApp::new`
 //! directly so they exercise the real first launch or restored document.
 
+#[path = "../../tests/support/reader.rs"]
+mod reader;
+
+pub(super) use reader::delayed_click;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;

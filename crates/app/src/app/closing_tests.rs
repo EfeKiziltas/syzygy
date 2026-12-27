@@ -11,8 +11,8 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use super::DrumApp;
 use super::closing::{Answer, Then, Window};
 use super::test_support::{
-    answer, harness, harness_for, key_down, quiet, quiet_with_host, status_text, window_commands,
-    with_sound,
+    answer, delayed_click, harness, harness_for, key_down, quiet, quiet_with_host, status_text,
+    window_commands, with_sound,
 };
 use crate::fake::{self, SharedHost};
 use crate::host::FileRequest;
@@ -327,19 +327,12 @@ fn an_open_list_cannot_change_a_track_under_the_discard_question() {
     harness.state_mut().model.cycle_step(0, 1);
     harness.get_by_label("Track 1 instrument").click();
     harness.run();
-    let (target_node, target_tree) = harness.get_by_label("Cowbell").accesskit_node().locate();
+    let press = delayed_click(harness.get_by_label("Cowbell"));
     let before = harness.state().model.clone();
     press_close(&mut harness);
     harness.run();
     harness.get_by_label("Unsaved changes");
-    harness.event(egui::Event::AccessKitActionRequest(
-        egui::accesskit::ActionRequest {
-            action: egui::accesskit::Action::Click,
-            target_node,
-            target_tree,
-            data: None,
-        },
-    ));
+    harness.event(press);
     harness.run();
     assert_eq!(harness.state().model, before);
 }

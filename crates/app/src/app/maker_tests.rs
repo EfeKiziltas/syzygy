@@ -19,7 +19,9 @@ use syzygy_document::model::{Model, SoundChoice};
 use syzygy_engine::Instrument;
 
 use super::DrumApp;
-use super::test_support::{quiet_for, sound_text, with_model, with_sound_for, write_wav};
+use super::test_support::{
+    delayed_click, quiet_for, sound_text, with_model, with_sound_for, write_wav,
+};
 use super::ui_tests::{in_sight, row, window};
 use crate::fake;
 use crate::host::FileRequest;
@@ -52,14 +54,7 @@ fn click(harness: &mut Harness<'static, DrumApp>, label: &str) {
 fn together(harness: &mut Harness<'static, DrumApp>, buttons: [&str; 2]) {
     // As a screen reader can do it: both are there when the next frame begins.
     for button in buttons {
-        let node = harness.get_by_label(button).accesskit_node();
-        let request = egui::accesskit::ActionRequest {
-            action: egui::accesskit::Action::Click,
-            target_tree: node.locate().1,
-            target_node: node.locate().0,
-            data: None,
-        };
-        let press = egui::Event::AccessKitActionRequest(request);
+        let press = delayed_click(harness.get_by_label(button));
         harness.input_mut().events.push(press);
     }
     harness.run();

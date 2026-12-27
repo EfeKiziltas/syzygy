@@ -1,9 +1,13 @@
 //! Test the actual lab controls with a private kit and a recording output.
 
+#[path = "../../tests/support/reader.rs"]
+mod reader;
+
 use super::*;
 use crate::fake::{Heard, Queue};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use reader::delayed_click;
 
 type TestResult = Result<(), Box<dyn Error>>;
 type Window = Harness<'static, Bench>;
@@ -479,16 +483,6 @@ fn a_refused_kit_save_keeps_the_edit_and_a_retry_still_asks_about_the_other_draf
     resume(&mut window, "Draft 1 · My Ride");
     assert_eq!(window.state().lab.work.made.sounds.count(), 2);
     Ok(())
-}
-
-fn delayed_click(node: egui_kittest::Node<'_>) -> egui::Event {
-    let (target_node, target_tree) = node.accesskit_node().locate();
-    egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
-        action: egui::accesskit::Action::Click,
-        target_node,
-        target_tree,
-        data: None,
-    })
 }
 
 #[test]
