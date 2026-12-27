@@ -1914,6 +1914,26 @@ fn actions_survive_undo_and_redo_when_the_saved_buttons_change() -> TestResult {
 }
 
 #[test]
+fn undoing_a_wav_duplicate_keeps_focus_but_rejects_a_late_click_on_the_copy() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut model = shared_ride(1)?;
+    assert!(model.add_sound_file(0, &write_wav(folder.path(), "clap.wav")?));
+    let mut harness = shown(app_in(folder.path(), model.clone()));
+    click(&mut harness, "Track 1 edit the instrument");
+    let knobs = "Track 1 use the knobs instead";
+    assert!(instrument_actions(&harness, 1)?.contains(knobs));
+    check_surviving_actions(&mut harness, &["Track 1 duplicate sound"])?;
+    assert!(instrument_actions(&harness, 1)?.contains(knobs));
+
+    let late = delayed_click(harness.get_by_label(knobs));
+    undo(&mut harness);
+    harness.event(late);
+    harness.run();
+    assert_eq!(harness.state().model, model);
+    Ok(())
+}
+
+#[test]
 fn the_keyboard_follows_a_sound_through_a_preset_rename() -> TestResult {
     let folder = tempfile::tempdir()?;
     let mut harness = shown(app_in(folder.path(), shared_ride(1)?));

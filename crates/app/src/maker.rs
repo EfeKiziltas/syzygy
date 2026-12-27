@@ -305,7 +305,7 @@ pub fn instrument_maker(
         ui.push_id(slot, |ui| {
             let action = sound_controls(ui, (id, version), scope, &mut draft, place, kit, parts);
             let before = draft.made.sounds.get(place).file.is_some();
-            (dragged, turned) = sound_body(ui, scope, &mut draft.made, place);
+            (dragged, turned) = sound_body(ui, id, scope, &mut draft.made, place);
             let after = draft.made.sounds.get(place).file.is_some();
             // The buttons that go away when they are pressed.
             if matches!(action, Some(SoundAction::Remove)) || before != after {
@@ -545,6 +545,7 @@ fn sound_controls(
 /// is being dragged, and whether one was turned.
 fn sound_body(
     ui: &mut egui::Ui,
+    id: Id,
     scope: &str,
     made: &mut MadeInstrument,
     place: usize,
@@ -552,7 +553,7 @@ fn sound_body(
     let tint = made.tint;
     let sound = made.sounds.get_mut(place);
     if let Some(file) = &sound.file {
-        if file_line(ui, scope, file) {
+        if file_line(ui, id, scope, file) {
             sound.file = None;
         }
         return (false, false);
@@ -563,9 +564,10 @@ fn sound_body(
 }
 
 /// The file that a sound plays. Returns whether the knobs are wanted instead.
-fn file_line(ui: &mut egui::Ui, scope: &str, file: &Path) -> bool {
+fn file_line(ui: &mut egui::Ui, id: Id, scope: &str, file: &Path) -> bool {
     ui.horizontal_wrapped(|ui| {
         ui.label(format!("Plays {}", display_name(file)));
+        keep_button_focus(ui, id.with("use knobs"));
         ui.button("Use the knobs instead")
             .accessible_name(format!("{scope} use the knobs instead"))
             .clicked()
