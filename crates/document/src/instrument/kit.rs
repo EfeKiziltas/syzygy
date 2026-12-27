@@ -608,7 +608,7 @@ mod tests {
             let set = sound.design.sounds(44_100);
             for step in [Step::Ghost, Step::Stroke, Step::Accent] {
                 let tail = set.of(step).get(SIXTEENTH..).ok_or("no wash")?;
-                let mut wash = [0.0; SIXTEENTH];
+                let mut wash = vec![0.0; SIXTEENTH];
                 for previous in tail.chunks(SIXTEENTH) {
                     for (sum, sample) in wash.iter_mut().zip(previous) {
                         *sum += sample;
