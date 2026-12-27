@@ -1147,11 +1147,13 @@ fn open_does_not_redirect_a_simultaneous_listen_in_the_lab() -> TestResult {
 fn replacing_a_saved_instrument_needs_a_press_on_the_current_draft() -> TestResult {
     let mut window = shown()?;
     let path = window.state().folder.path().join("instruments.json");
-    click(&mut window, "Lab save to the app");
+    for label in ["New instrument", "Kick · Tight", "Lab save to the app"] {
+        click(&mut window, label);
+    }
     complete_save(&mut window)?;
     window.run();
     click(&mut window, "Lab colour brown");
-    let replace = "Lab replace my ride in the app";
+    let replace = "Lab replace my kick in the app";
     let stale = delayed_click(window.get_by_label(replace));
     let before = std::fs::read(&path)?;
     click(&mut window, "Lab colour forest");
@@ -1164,7 +1166,7 @@ fn replacing_a_saved_instrument_needs_a_press_on_the_current_draft() -> TestResu
     window.run();
     let shelf = Shelf::open_app(path).0;
     assert_eq!(
-        shelf.own().first().ok_or("lost Ride")?.tint,
+        shelf.own().first().ok_or("lost Kick")?.tint,
         syzygy_document::instrument::Tint::Forest
     );
     Ok(())
@@ -1196,37 +1198,53 @@ fn an_old_listen_cannot_follow_a_preset_change_in_the_same_sound() -> TestResult
 
 #[test]
 fn a_sound_list_change_cannot_reach_a_simultaneous_replace() -> TestResult {
-    for (action, count) in [
-        ("Lab remove the sound", 1),
-        ("Lab duplicate sound", 3),
-        ("Ride · Bell · Ping", 3),
+    let centre = Some(Articulation::TomHighCentre);
+    let edge = Some(Articulation::TomHighEdge);
+    for (menu, action, expected) in [
+        (None, "Lab remove the sound", vec![centre]),
+        (None, "Lab duplicate sound", vec![centre; 3]),
+        (
+            Some("Lab add from kit"),
+            "Tom · High · Edge",
+            vec![centre, centre, edge],
+        ),
     ] {
         let mut window = shown()?;
         let path = window.state().folder.path().join("instruments.json");
-        click(&mut window, "Lab duplicate sound");
-        click(&mut window, "Lab save to the app");
+        for label in [
+            "New instrument",
+            "Tom presets",
+            "Tom · High · Centre",
+            "Lab duplicate sound",
+            "Lab save to the app",
+        ] {
+            click(&mut window, label);
+        }
         complete_save(&mut window)?;
         window.run();
         click(&mut window, "Lab colour brown");
-        let replace = "Lab replace my ride in the app";
+        let replace = "Lab replace my tom in the app";
         let before = std::fs::read(&path)?;
-        if action.starts_with("Ride") {
-            click(&mut window, "Lab add from kit");
+        if let Some(label) = menu {
+            click(&mut window, label);
         }
         let actions = [action, replace].map(|label| delayed_click(window.get_by_label(label)));
         window.input_mut().events.extend(actions);
         window.run();
-        assert_eq!(window.state().lab.work.made.sounds.count(), count);
+        assert_eq!(window.state().lab.work.made.sounds.count(), expected.len());
         assert!(window.state().job.is_none(), "{action}");
         assert!(std::fs::read(&path)? == before);
         click(&mut window, replace);
         complete_save(&mut window)?;
         window.run();
         let shelf = Shelf::open_app(path).0;
-        assert_eq!(
-            shelf.own().first().ok_or("lost Ride")?.sounds.count(),
-            count
-        );
+        let saved = shelf.own().first().ok_or("lost Tom")?;
+        let strokes: Vec<_> = saved
+            .sounds
+            .iter()
+            .map(|sound| sound.articulation)
+            .collect();
+        assert_eq!(strokes, expected, "{action}");
     }
     Ok(())
 }
