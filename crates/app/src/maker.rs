@@ -111,7 +111,7 @@ struct Draft {
     /// The name field of the instrument.
     name: NameDraft,
     /// That of the chosen sound, even when a neighbour is removed.
-    sound_name: Option<(SoundId, NameDraft)>,
+    sound_name: Option<SoundNameDraft>,
     /// The last change of a knob by a key, until it counts.
     keyed: Option<Keyed>,
 }
@@ -124,6 +124,14 @@ struct NameDraft {
     /// The name there was before anything was typed, which there is again while
     /// the text cannot be the name.
     before: Name,
+}
+
+/// Reverting an unfinished name must restore its link to the preset too.
+#[derive(Debug, Clone)]
+struct SoundNameDraft {
+    slot: SoundId,
+    field: NameDraft,
+    followed_preset: bool,
 }
 
 /// The names that a name field cannot give.
@@ -399,11 +407,15 @@ fn sound_controls(
     let slot = sounds.id(place);
     let sound = sounds.get(place);
     let mut name = sound.name.clone();
-    let mut text = draft
+    let mut edit_name = draft
         .sound_name
         .take()
-        .filter(|(of, _)| *of == slot)
-        .map_or_else(|| NameDraft::new(&name), |(_, text)| text);
+        .filter(|edit| edit.slot == slot)
+        .unwrap_or_else(|| SoundNameDraft {
+            slot,
+            field: NameDraft::new(&name),
+            followed_preset: sound.use_preset_name,
+        });
     let taken = |wanted: &str| {
         sounds
             .iter()
@@ -423,7 +435,9 @@ fn sound_controls(
             label: "Sound name",
             accessible: format!("{scope} sound name"),
         };
-        name_field(ui, field, &mut text, &mut name, &others);
+        if name_field(ui, field, &mut edit_name.field, &mut name, &others) {
+            edit_name.followed_preset = sound.use_preset_name;
+        }
         if sound.file.is_none() {
             load = load_preset(ui, id, scope, sound, kit, all);
         }
@@ -436,13 +450,13 @@ fn sound_controls(
             edit = Some(SoundEdit::Remove(place));
         }
     });
-    name_problem(ui, &text, &name, &others);
-    let follow = sound.use_preset_name && (!all || name == sound.name);
+    name_problem(ui, &edit_name.field, &name, &others);
+    let follow = edit_name.followed_preset && (!all || name == edit_name.field.before);
     if let Some(preset) = load {
         let source = preset.sound(kit);
-        if all && follow && text.text == sound.name.as_str() {
+        if all && follow && edit_name.field.text == name.as_str() {
             name = Name::free(source.name.as_str(), taken);
-            text = NameDraft::new(&name);
+            edit_name.field = NameDraft::new(&name);
         }
         let sound = draft.made.sounds.get_mut(place);
         sound.design = source.design;
@@ -454,7 +468,7 @@ fn sound_controls(
     let sound = draft.made.sounds.get_mut(place);
     sound.name = name;
     sound.use_preset_name = follow;
-    draft.sound_name = Some((slot, text));
+    draft.sound_name = Some(edit_name);
     edit
 }
 
@@ -558,14 +572,15 @@ struct NameField {
 }
 
 /// A name. Text that cannot be one is kept while it is being typed. The old name
-/// stays meanwhile, which the field shows once it is left.
+/// stays meanwhile, which the field shows once it is left. Returns whether
+/// this frame began a new edit.
 fn name_field(
     ui: &mut egui::Ui,
     field: NameField,
     draft: &mut NameDraft,
     name: &mut Name,
     others: &Others<'_>,
-) {
+) -> bool {
     let label = ui.label(field.label);
     let response = ui
         .add(
@@ -576,7 +591,8 @@ fn name_field(
                 .desired_width(112.0),
         )
         .labelled_by(label.id);
-    if response.gained_focus() {
+    let started = response.gained_focus();
+    if started {
         draft.before = name.clone();
         // What was typed here before may have been the name of something else, so
         // an undo in the field must not bring it back.
@@ -592,6 +608,7 @@ fn name_field(
         draft.text = name.to_string();
     }
     response.accessible_name(field.accessible);
+    started
 }
 
 /// Says why the text in a name field is not the name, if it is not.
@@ -1014,8 +1031,8 @@ mod tests {
     }
 
     /// Goes into the name field and takes `letters` off its end.
-    fn erase(harness: &mut Harness<'static, Bench>, letters: usize) {
-        harness.get_by_label("Lab instrument name").focus();
+    fn erase(harness: &mut Harness<'static, Bench>, field: &str, letters: usize) {
+        harness.get_by_label(field).focus();
         harness.run();
         harness.key_press(egui::Key::End);
         for _ in 0..letters {
@@ -1027,7 +1044,7 @@ mod tests {
     #[test]
     fn a_name_that_is_erased_and_left_is_the_old_one_again() -> TestResult {
         let mut harness = bench(shaker()?);
-        erase(&mut harness, "Shaker".len());
+        erase(&mut harness, "Lab instrument name", "Shaker".len());
         // Already now, in case the pattern is saved at this moment.
         assert_eq!(harness.state().made.name.as_str(), "Shaker");
         harness.key_press(egui::Key::Enter);
@@ -1044,7 +1061,7 @@ mod tests {
         made.name = Name::new("Maraca 2")?;
         let mut harness = bench(made);
         let problem = "another instrument of this pattern is called Maraca";
-        erase(&mut harness, 1);
+        erase(&mut harness, "Lab instrument name", 1);
         assert_eq!(harness.state().made.name.as_str(), "Maraca 2");
         assert!(harness.query_by_label(problem).is_some());
         harness.get_by_label("Lab instrument name").type_text("B");
@@ -1208,6 +1225,30 @@ mod tests {
         harness.get_by_label("Lab sound name").type_text(name);
         harness.key_press(egui::Key::Enter);
         harness.run();
+    }
+
+    #[test]
+    fn abandoning_a_rename_preserves_whether_the_sound_follows_the_preset() -> TestResult {
+        let kit = Kit::shipped();
+        let start = kit
+            .preset(syzygy_engine::Articulation::HatBowOpen)
+            .ok_or("no Open")?;
+        for (original, loaded) in [("Open", "Chick"), ("My hats", "My hats")] {
+            let mut harness = bench(MadeInstrument::from_preset(kit, start, &[], &|_| false));
+            if original != "Open" {
+                name_sound(&mut harness, original);
+            }
+            let before = harness.state().made.clone();
+            erase(&mut harness, "Lab sound name", original.len());
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            assert_eq!(names(&harness), [original]);
+            assert_eq!(harness.state().made, before);
+            click(&mut harness, "Lab load preset");
+            click(&mut harness, "Hi-hat · Pedal · Chick");
+            assert_eq!(names(&harness), [loaded]);
+        }
+        Ok(())
     }
 
     #[test]
@@ -1510,16 +1551,7 @@ mod tests {
         let mut harness = bench(two_sounds()?);
         click(&mut harness, "Lab sound Dry 2");
         let problem = "another sound of this instrument is called Dry";
-        let erase = |harness: &mut Harness<'static, Bench>, letters: usize| {
-            harness.get_by_label("Lab sound name").focus();
-            harness.run();
-            harness.key_press(egui::Key::End);
-            for _ in 0..letters {
-                harness.key_press(egui::Key::Backspace);
-                harness.run();
-            }
-        };
-        erase(&mut harness, 2);
+        erase(&mut harness, "Lab sound name", 2);
         assert_eq!(names(&harness), ["Dry", "Dry 2"]);
         assert!(harness.query_by_label(problem).is_some());
         click(&mut harness, "Lab sound Dry");
@@ -1530,7 +1562,7 @@ mod tests {
         assert_eq!(value(&harness).as_deref(), Some("Dry"));
         assert!(harness.query_by_label(problem).is_none());
         click(&mut harness, "Lab sound Dry 2");
-        erase(&mut harness, 5);
+        erase(&mut harness, "Lab sound name", 5);
         harness.get_by_label("Lab sound name").type_text("Wet");
         harness.run();
         assert_eq!(names(&harness), ["Dry", "Wet"]);
