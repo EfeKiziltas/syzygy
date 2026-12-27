@@ -1615,7 +1615,7 @@ fn many_missing_sounds_leave_the_tracks_in_sight() -> TestResult {
         let harness = small_window(model.clone(), size);
         let status = harness.state().shown().ok_or("no status")?;
         let start = format!(
-            "16 sound files could not be loaded; using the default sounds instead (first: could not read {long}0.wav"
+            "16 sound files could not be loaded; using synthesised sounds instead (first: could not read {long}0.wav"
         );
         assert!(status.text.starts_with(&start), "{}", status.text);
         assert!(!status.text.contains(&format!("{long}1.wav")));

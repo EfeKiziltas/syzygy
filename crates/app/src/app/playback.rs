@@ -23,7 +23,7 @@ use syzygy_document::sound_library::Lost;
 pub(super) enum Sounds {
     /// Every track has the sound it asks for.
     AsChosen,
-    /// A default sound stands in for a file that could not be loaded. Holds
+    /// A synthesised sound stands in for a file that could not be loaded. Holds
     /// what was wrong, to tell whether the next arrangement has the same to say.
     StandIn(Vec<Problem>),
 }
@@ -172,9 +172,9 @@ impl DrumApp {
         let (arrangement, problems) = self.resolve_arrangement(wanted, sample_rate);
         let warning = match problems.as_slice() {
             [] => None,
-            [one] => Some(format!("{}; using the default sound instead", one.text)),
+            [one] => Some(format!("{}; using a synthesised sound instead", one.text)),
             [first, ..] => Some(format!(
-                "{} sound files could not be loaded; using the default sounds instead (first: {})",
+                "{} sound files could not be loaded; using synthesised sounds instead (first: {})",
                 problems.len(),
                 first.text
             )),

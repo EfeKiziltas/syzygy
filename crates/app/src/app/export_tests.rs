@@ -349,7 +349,7 @@ fn a_warning_built_again_does_not_hide_why_nothing_was_exported() -> Result<(), 
     // again at the next Play, which then reports it.
     assert!(matches!(app.sounds, Sounds::StandIn(_)));
     app.toggle_play();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     Ok(())
 }
 
@@ -373,7 +373,7 @@ fn a_new_output_does_not_hide_why_nothing_was_exported() -> Result<(), Box<dyn E
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
     // Play asks about the sound again, and is told.
     app.toggle_play();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     Ok(())
 }
 
@@ -388,7 +388,7 @@ fn an_output_that_comes_back_after_a_refused_export_does_not_hide_why() -> Resul
     let (mut app, output, host) = with_sound();
     app.set_custom_sound(0, broken);
     app.send_changes();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     // The device goes away, and nothing takes its place yet.
     output.borrow_mut().failed = true;
     let exported = directory.path().join("loop.wav");
@@ -408,7 +408,7 @@ fn an_output_that_comes_back_after_a_refused_export_does_not_hide_why() -> Resul
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
     // Play asks about the sound, and is told.
     app.toggle_play();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     Ok(())
 }
 

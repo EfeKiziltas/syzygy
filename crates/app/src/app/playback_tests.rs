@@ -208,12 +208,18 @@ fn changing_the_master_tempo_does_not_disturb_a_track_with_its_own_tempo()
 fn a_missing_custom_sound_falls_back_and_says_so() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let mut app = quiet();
+    app.model.set_sound(0, SoundChoice::builtin(1));
+    let dark = Kit::shipped().sounds(Instrument::Ride).get(1);
+    assert_eq!(dark.name.as_str(), "Dark");
     app.set_custom_sound(0, directory.path().join("gone.wav"));
     let arrangement = app.build_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
-    // Playback still works, with the instrument's first built-in sound.
-    assert_eq!(arrangement.sound(0), Some(&ride(EXPORT_SAMPLE_RATE)));
+    assert_eq!(
+        arrangement.sound(0),
+        Some(&dark.design.sounds(EXPORT_SAMPLE_RATE))
+    );
     assert_eq!(arrangement.sounds().len(), 4);
     assert!(sound_text(&app)?.starts_with("could not read gone.wav"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     assert_eq!(app.shown().map(|s| s.level), Some(Level::Warning));
     Ok(())
 }
@@ -225,7 +231,7 @@ fn play_tries_a_sound_file_that_failed_again() -> Result<(), Box<dyn Error>> {
     app.set_custom_sound(0, directory.path().join("hit.wav"));
     app.send_changes();
     assert!(matches!(app.sounds, Sounds::StandIn(_)));
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     write_wav(directory.path(), "hit.wav")?;
     output.borrow_mut().calls.clear();
 
@@ -296,7 +302,7 @@ fn a_dismissed_warning_about_a_sound_comes_back_only_when_it_is_asked_for()
         assert!(sound_text(&app).is_err());
         ask(&mut app);
         app.send_changes();
-        assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+        assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     }
     Ok(())
 }
@@ -310,12 +316,12 @@ fn a_warning_that_was_asked_for_is_shown_beside_a_file_error() -> Result<(), Box
     // Play tries the file again: the same warning, and it is shown.
     app.tell(Err("Could not save loop.json".to_owned()));
     app.toggle_play();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     // So is the same warning about a file that was picked.
     app.tell(Err("Could not save loop.json".to_owned()));
     app.set_custom_sound(0, directory.path().join("gone.wav"));
     app.send_changes();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
 
     // And a refused arrangement that has more to say when it is built again.
     output.borrow_mut().queue = Queue::Full(1);
@@ -348,7 +354,7 @@ fn a_warning_about_another_file_of_the_same_name_is_news() -> Result<(), Box<dyn
     // Undo: the other file, which reads the same in the warning.
     app.model.set_sound(0, SoundChoice::file(first));
     app.send_changes();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     Ok(())
 }
 
@@ -581,7 +587,10 @@ fn a_missing_file_on_two_tracks_is_one_problem() -> Result<(), Box<dyn Error>> {
     let _ = app.build_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     let one = status_text(&app)?.to_owned();
     assert!(one.starts_with("could not read gone.wav"), "{one}");
-    assert!(one.ends_with("; using the default sound instead"), "{one}");
+    assert!(
+        one.ends_with("; using a synthesised sound instead"),
+        "{one}"
+    );
 
     // A file of the same name in another folder is another file, although
     // what is said about it reads the same.
@@ -783,7 +792,7 @@ fn a_warning_about_a_sound_that_was_refused_and_then_undone_does_not_stay()
     app.model.set_sound(0, SoundChoice::file(missing));
     output.borrow_mut().queue = Queue::Full(1);
     assert!(app.send_changes());
-    assert!(sound_text(&app)?.contains("using the default sound instead"));
+    assert!(sound_text(&app)?.contains("using a synthesised sound instead"));
     assert!(matches!(app.sounds, Sounds::StandIn(_)));
 
     // Undone before it was taken: the model is what the audio thread has.

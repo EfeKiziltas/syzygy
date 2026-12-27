@@ -261,7 +261,7 @@ fn snapshot_of_a_busy_light_ui() {
 fn snapshot_of_notices(theme: egui::Theme, name: &str) {
     let mut app = silent();
     let now = app.host.now();
-    let sounds = "could not read ride.wav: file not found; using the default sound instead";
+    let sounds = "could not read ride.wav: file not found; using a synthesised sound instead";
     app.notices
         .post(Topic::Sounds, Notice::warning(sounds), now);
     app.tell(Notice::info("Saved pattern.json"));
