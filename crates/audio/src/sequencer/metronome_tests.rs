@@ -608,7 +608,11 @@ fn a_click_can_be_heard_without_playing() -> TestResult {
     sequencer.click();
     assert_eq!(frames_of(&render(&mut sequencer, BEAT)), []);
     let clicks = metronome(CountIn::OneBar, 4)?;
+    // Installing a metronome before the next buffer must not make an
+    // earlier request audible.
+    sequencer.click();
     let _ = sequencer.set_metronome(Some(clicks.clone()));
+    assert_eq!(frames_of(&render(&mut sequencer, BEAT)), []);
     sequencer.click();
     let out = render(&mut sequencer, 2 * BEAT);
     assert_eq!(out, clicks_at(&clicks, &[(0, Step::Accent)], 2 * BEAT));

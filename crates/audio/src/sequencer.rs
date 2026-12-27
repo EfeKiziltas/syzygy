@@ -425,7 +425,7 @@ impl Sequencer {
     /// [`strike`](Self::strike), this lasts only until the next Play or Stop
     /// if the click has not sounded yet.
     pub fn click(&mut self) {
-        self.preview_click = self.metronome.is_some();
+        self.preview_click = true;
     }
 
     /// Puts another metronome in place of the one there is, or none.
