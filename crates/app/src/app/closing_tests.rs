@@ -281,6 +281,36 @@ fn covered_controls_cannot_edit_the_pattern_behind_discard() {
     harness.get_by_label("Track 1 mute").click_accesskit();
     harness.run();
     assert_eq!(harness.state().model, before);
+    harness
+        .get_by_label("Track 1 notation")
+        .set_text_value_accesskit("Xx.g");
+    harness.run();
+    assert_eq!(harness.state().model, before);
+}
+
+#[test]
+fn an_export_failure_dismissing_quit_keeps_covered_controls_inactive() -> Result<(), Box<dyn Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let (mut harness, host) = exporting(directory.path(), "fail.mid");
+    harness.state_mut().model.cycle_step(0, 1);
+    press_close(&mut harness);
+    harness.run();
+    harness.get_by_label("Unsaved changes");
+    let before = harness.state().model.clone();
+    let asked = host.borrow().asked.len();
+    harness.state_mut().pending_actions.push(MenuAction::SaveAs);
+    harness.get_by_label("Track 1 mute").click_accesskit();
+    host.borrow_mut().jobs.clear();
+    harness.run();
+    assert_eq!(host.borrow().asked.len(), asked);
+    assert_eq!(harness.state().model, before);
+    assert!(harness.state().pending_action().is_none());
+    assert_eq!(
+        status_text(harness.state())?,
+        "The export stopped before it was finished"
+    );
+    Ok(())
 }
 
 #[test]

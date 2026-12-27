@@ -286,6 +286,7 @@ fn notation_field(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<Str
     let response = ui.add(
         TextEdit::singleline(&mut draft)
             .id(egui::Id::NULL.with(("notation", row.id)))
+            .interactive(ui.is_enabled())
             .font(TextStyle::Monospace)
             .desired_width(128.0),
     );

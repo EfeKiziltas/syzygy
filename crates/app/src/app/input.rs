@@ -57,7 +57,8 @@ impl DrumApp {
         let interrupted = (!self.is_asking() && finish)
             .then(|| syzygy::focus::finish_edit(ctx))
             .flatten();
-        let space = ctx.input(space_was_pressed) && !ctx.egui_wants_keyboard_input();
+        let space =
+            !self.is_asking() && ctx.input(space_was_pressed) && !ctx.egui_wants_keyboard_input();
         Input {
             requests,
             space,

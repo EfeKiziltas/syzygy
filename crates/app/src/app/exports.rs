@@ -146,9 +146,6 @@ impl DrumApp {
             outcome.unwrap_or_else(|_| Err("The export stopped before it was finished".to_owned()));
         let failed = result.is_err();
         self.tell_about_export(result);
-        if failed {
-            self.cancel_quit_after_export_error();
-        }
         failed
     }
 }

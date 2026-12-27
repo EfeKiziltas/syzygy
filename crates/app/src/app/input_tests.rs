@@ -524,16 +524,21 @@ fn save_and_the_last_digit_can_arrive_in_the_same_frame() -> TestResult {
 
 #[test]
 fn a_menu_choice_behind_discard_cannot_wait_for_escape() -> TestResult {
-    let (mut harness, menu, _out, host) = with_menu();
+    let (mut harness, menu, output, host) = with_menu();
     harness.state_mut().model.cycle_step(0, 1);
     press_close(&mut harness);
     harness.run();
     harness.get_by_label("Unsaved changes");
     menu.send(MenuAction::SaveAs)?;
+    harness
+        .input_mut()
+        .events
+        .push(super::test_support::space_bar());
     harness.key_press(egui::Key::Escape);
     harness.run();
     assert_eq!(harness.state().pending_action(), None);
     assert_eq!(host.borrow().asked, []);
+    assert!(!calls(&output).contains(&Call::Play));
     Ok(())
 }
 

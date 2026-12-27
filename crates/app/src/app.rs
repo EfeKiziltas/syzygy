@@ -208,9 +208,7 @@ impl DrumApp {
         let replaced = self
             .audio
             .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
-        if self.collect_export() {
-            syzygy::focus::keep_error_visible(&ctx);
-        }
+        let export_failed = self.collect_export();
         self.retry(Command::Stop, now);
         let reported = self.audio.transport();
         let shown = reported.map(|state| self.audio.button(state));
@@ -270,7 +268,12 @@ impl DrumApp {
         if let Some(request) = tracks.request {
             self.answer_request(request, &ctx);
         }
-        if quit {
+        // Keep the controls behind the question inactive through this
+        // frame's input, even when an export error dismisses the question.
+        if export_failed {
+            self.cancel_quit_after_export_error();
+            syzygy::focus::keep_error_visible(&ctx);
+        } else if quit {
             self.perform_shown(MenuAction::Quit, shown, &ctx, now);
         }
         self.interrupted = input.interrupted.or(self.interrupted);
