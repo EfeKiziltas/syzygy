@@ -90,6 +90,8 @@ pub struct DrumApp {
     title: String,
     /// Where the result of an export that is running arrives.
     export: Option<syzygy::background::Reply<ExportResult>>,
+    /// Each export retires the buttons that could start it.
+    export_revision: u64,
     /// The overview of the pattern, built again only when the pattern changes.
     overview: OverviewCache,
 }
@@ -152,6 +154,7 @@ impl DrumApp {
             window: Window::Open,
             title: String::new(),
             export: None,
+            export_revision: 0,
         };
         let warnings = [
             recovery.warning.as_deref(),

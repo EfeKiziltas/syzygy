@@ -21,16 +21,15 @@ use syzygy_document::model::{BPM_RANGE, StripChoice};
 /// The master card puts everything on one line when it is at least this wide.
 const WIDE_MASTER_CARD: f32 = 910.0;
 
-/// Which of the export buttons can be pressed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Exports {
-    /// A file is being exported, so none of them can.
-    Busy,
-    /// MIDI and WAV can. The overview can only while it is shown.
-    Ready {
-        /// The overview is shown.
-        overview_shown: bool,
-    },
+/// The current set of export buttons.
+#[derive(Debug, Clone, Copy)]
+pub struct Exports {
+    /// A click from before the last export cannot start a second one.
+    pub revision: u64,
+    /// A file is being written.
+    pub busy: bool,
+    /// Only the overview needs a drawing.
+    pub overview_shown: bool,
 }
 
 /// What the top bar shows besides the controls.
@@ -160,26 +159,31 @@ fn file_buttons(ui: &mut egui::Ui, info: TopBarInfo<'_>) -> Option<MenuAction> {
         ("Save as…", MenuAction::SaveAs, true),
     ];
     let exports = Export::ALL.map(|format| {
-        let enabled = match info.exports {
-            Exports::Busy => false,
-            Exports::Ready { overview_shown } => match format {
-                Export::Midi | Export::Wav => true,
-                Export::Overview => overview_shown,
-            },
+        let available = match format {
+            Export::Midi | Export::Wav => true,
+            Export::Overview => info.exports.overview_shown,
         };
-        (format.label(), MenuAction::Export(format), enabled)
+        (
+            format.label(),
+            MenuAction::Export(format),
+            available && !info.exports.busy,
+        )
     });
     let history = [
         ("Undo", MenuAction::Undo, info.can_undo),
         ("Redo", MenuAction::Redo, info.can_redo),
     ];
-    let buttons = files.into_iter().chain(exports).chain(history);
     let mut action = None;
-    for (label, file_action, enabled) in buttons {
-        if action_button(ui, label, enabled).clicked() {
-            action = Some(file_action);
+    let mut draw = |ui: &mut egui::Ui, buttons: &[(&str, MenuAction, bool)]| {
+        for &(label, file_action, enabled) in buttons {
+            if action_button(ui, label, enabled).clicked() {
+                action = Some(file_action);
+            }
         }
-    }
+    };
+    draw(ui, &files);
+    ui.push_id(("exports", info.exports.revision), |ui| draw(ui, &exports));
+    draw(ui, &history);
     action
 }
 

@@ -12,7 +12,7 @@ use super::DrumApp;
 use super::closing::{Answer, Then, Window};
 use super::test_support::{
     answer, delayed_click, harness, harness_for, key_down, quiet, quiet_with_host, status_text,
-    window_commands, with_sound,
+    window_commands, with_menu, with_sound,
 };
 use crate::fake::{self, SharedHost};
 use crate::host::FileRequest;
@@ -356,6 +356,13 @@ fn failing_export_with(
     press(&mut harness);
     host.borrow_mut().jobs.clear();
     harness.run();
+    check_failed_export(&harness, &host)
+}
+
+fn check_failed_export(
+    harness: &Harness<'static, DrumApp>,
+    host: &SharedHost,
+) -> Result<(), Box<dyn Error>> {
     assert_eq!(host.borrow().asked.len(), 1);
     assert_eq!(
         status_text(harness.state())?,
@@ -366,17 +373,21 @@ fn failing_export_with(
     Ok(())
 }
 
+// A click following a digit reaches the next pass.
+fn type_before_click(harness: &mut Harness<'static, DrumApp>) {
+    harness.get_by_label("Tempo in beats per minute").click();
+    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("93".into()));
+}
+
 fn click_while_exporting(label: &str) -> Result<(), Box<dyn Error>> {
     for typing in [false, true] {
         failing_export_with(|harness| {
             if typing {
-                // A click following a digit reaches the next pass.
-                harness.get_by_label("Tempo in beats per minute").click();
-                harness.run();
-                harness
-                    .input_mut()
-                    .events
-                    .push(egui::Event::Text("93".into()));
+                type_before_click(harness);
             }
             harness.get_by_label(label).click_accesskit();
         })?;
@@ -396,6 +407,32 @@ fn a_menu_export_cannot_retry_when_the_failure_arrives() -> Result<(), Box<dyn E
     failing_export_with(|harness| {
         harness.state_mut().menu_events = Some(receiver);
     })
+}
+
+#[test]
+fn an_earlier_press_on_export_cannot_retry_before_the_result_is_shown() -> Result<(), Box<dyn Error>>
+{
+    let directory = tempfile::tempdir()?;
+    for typing in [true, false] {
+        let (mut harness, menu, _output, host) = with_menu();
+        let button = "Export MIDI…";
+        let press = delayed_click(harness.get_by_label(button));
+        answer(&host, directory.path().join("fail.mid"));
+        menu.send(MenuAction::Export(Export::Midi))?;
+        harness.step();
+        assert_eq!(host.borrow().jobs.len(), 1);
+        if typing {
+            type_before_click(&mut harness);
+        }
+        host.borrow_mut().jobs.clear();
+        harness.input_mut().events.push(press);
+        harness.run();
+        check_failed_export(&harness, &host)?;
+        harness.get_by_label(button).click_accesskit();
+        harness.run();
+        assert_eq!(host.borrow().asked.len(), 2);
+    }
+    Ok(())
 }
 
 #[test]

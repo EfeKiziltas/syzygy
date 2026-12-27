@@ -25,12 +25,10 @@ pub(super) type ExportResult = Result<String, String>;
 impl DrumApp {
     /// Which export buttons can be pressed: none while a file is being written.
     pub(super) fn exports(&self) -> Exports {
-        if self.export.is_some() {
-            Exports::Busy
-        } else {
-            Exports::Ready {
-                overview_shown: self.overview.state().overview().is_some(),
-            }
+        Exports {
+            revision: self.export_revision,
+            busy: self.export.is_some(),
+            overview_shown: self.overview.state().overview().is_some(),
         }
     }
 
@@ -130,6 +128,7 @@ impl DrumApp {
             syzygy::background::for_window(ctx, move || export_file(&path, length, render));
         self.host.spawn(job);
         self.export = Some(receiver);
+        self.export_revision = self.export_revision.wrapping_add(1);
         self.tell_about_export(Notice::info("Exporting…").until_replaced());
     }
 

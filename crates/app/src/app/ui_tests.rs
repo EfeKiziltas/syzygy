@@ -12,9 +12,12 @@ use syzygy_document::model::{MAX_CELL_LEN, OverviewState, SoundChoice, StepChoic
 use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
-use super::test_support::{is_off, quiet, quiet_for, with_model, with_sound, with_sound_for};
+use super::test_support::{
+    delayed_click, is_off, quiet, quiet_for, with_menu, with_model, with_sound, with_sound_for,
+};
 use crate::fake::{self, Call, SharedOutput};
-use crate::menu::MenuAction;
+use crate::host::FileRequest;
+use crate::menu::{Export, MenuAction};
 use crate::theme;
 use syzygy_document::fixtures::{four_tracks, sixteenths};
 use syzygy_document::volume::Volume;
@@ -1285,6 +1288,21 @@ fn a_track_with_its_own_tempo_hides_the_overview_and_the_export_says_why() {
     // The other files need no overview.
     for label in ["Export MIDI…", "Export WAV…"] {
         assert!(!is_off(&harness, label), "{label}");
+    }
+}
+
+#[test]
+fn losing_the_overview_cannot_cancel_a_press_on_another_export() {
+    for format in [Export::Midi, Export::Wav] {
+        let (mut harness, _menu, _output, host) = with_menu();
+        let press = delayed_click(harness.get_by_label(format.label()));
+        harness
+            .state_mut()
+            .model
+            .set_own_bpm(1, Some(Tempo::clamped(133)));
+        harness.event(press);
+        harness.run();
+        assert_eq!(host.borrow().asked, [FileRequest::Export(format)]);
     }
 }
 
