@@ -130,7 +130,7 @@ fn transport_card(
                     super::overview::limb_link(ui, label);
                 }
                 if let Some(latency) = info.latency {
-                    ui.label(RichText::new(latency).small().weak());
+                    ui.add(egui::Label::new(RichText::new(latency).small().weak()).extend());
                 }
                 clicked
             })

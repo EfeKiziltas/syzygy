@@ -412,6 +412,27 @@ fn all_three_hi_hat_positions_sit_on_one_line_per_stick_area() {
 }
 
 #[test]
+fn the_latency_value_stays_with_its_label_beside_a_limb_warning() {
+    let mut model = syzygy_document::model::Model::default();
+    model.set_sound(1, SoundChoice::builtin(2));
+    let (app, output, _) = with_sound_for(model);
+    output.borrow_mut().latency = Some(std::time::Duration::from_micros(5_300));
+    let mut harness = window(app, crate::OPENING_SIZE.x, egui::Theme::Dark);
+    harness.run();
+    let label = "Output latency 5.3 ms";
+    let normal = harness.get_by_label(label).rect();
+    harness.set_size(crate::MIN_SIZE);
+    harness.run();
+    harness.get_by_label("9 limb conflicts");
+    let narrow = harness.get_by_label(label).rect();
+    assert!(in_sight(&harness, label));
+    assert!(
+        narrow.height() <= normal.height() + 1.0,
+        "{normal:?} {narrow:?}"
+    );
+}
+
+#[test]
 fn the_hat_menu_includes_all_three_stick_areas_and_both_pedal_strokes() -> TestResult {
     let mut harness = tall(quiet_for(sixteenths(&[(Instrument::HiHat, "X")])));
     for (label, note) in [
