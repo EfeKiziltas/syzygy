@@ -26,6 +26,13 @@ const PEAK: f32 = 0.45;
 struct Noise(u32);
 
 impl Noise {
+    /// Skip the unused part of a burst without changing later bursts.
+    fn skip(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.next();
+        }
+    }
+
     /// The next value, in `[-1.0, 1.0)`.
     fn next(&mut self) -> f64 {
         self.0 ^= self.0 << 13;

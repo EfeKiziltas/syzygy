@@ -158,6 +158,10 @@ fn excite(
         .rposition(|b| b.level > 0.0)
         .map_or(0, |last| last + 1);
     for burst in recipe.bursts.iter().take(bursts) {
+        if burst.level <= 0.0 {
+            noise.skip(part.len());
+            continue;
+        }
         let level = burst.level * hardness.powf(burst.bite);
         add_part(mix, part, level, |part| {
             rattle(part, burst, hardness, &mut noise, rate);
@@ -412,9 +416,7 @@ fn rattle(out: &mut [f32], burst: &Burst, hardness: f64, noise: &mut Noise, rate
         level *= shrink;
     }
     // The following wash must start at the same place in the noise.
-    for _ in active..out.len() {
-        noise.next();
-    }
+    noise.skip(out.len().saturating_sub(active));
     // A stick lands at once. The wires and the surrounding air take a
     // few milliseconds to answer, without delaying the stroke itself.
     if burst.rise_seconds > 0.0 {
@@ -634,6 +636,35 @@ mod tests {
             assert_eq!(sample.to_bits(), (full * (1.0 - missing)).to_bits());
             missing *= factor;
         }
+    }
+
+    #[test]
+    fn turning_down_an_earlier_burst_does_not_change_the_next_one() {
+        use super::super::recipe::burst;
+        let silent = burst(0.0, (500.0, 2_500.0), 0.1, 0.4);
+        let wash = burst(0.7, (200.0, 1_300.0), 0.05, 0.5);
+        let play = |bursts: &[Burst], seed| {
+            let recipe = Recipe {
+                seconds: 0.002,
+                level: 1.0,
+                resonances: &[],
+                shimmer: &[],
+                bursts,
+                edge_hz: 5_000.0,
+                reflections: 0.0,
+                drive: 1.5,
+            };
+            let mut out = [0.0; 96];
+            excite(&recipe, 1.0, seed, RATE, &mut [0.0; 96], &mut out);
+            out
+        };
+        let combined = play(&[silent, wash], 17);
+        let mut later = Noise(17);
+        for _ in &combined {
+            later.next();
+        }
+        assert!(combined.iter().any(|sample| sample.is_normal()));
+        assert_eq!(combined, play(&[wash], later.0));
     }
 
     #[test]
