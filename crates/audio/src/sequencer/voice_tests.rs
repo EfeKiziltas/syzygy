@@ -9,11 +9,11 @@ use super::test_support::{
     TestResult, arrangement_of, assert_all_close, constant_arrangement, pattern, playing, render,
     render_fresh, render_in_buffers, sample_at, sound, track,
 };
-use super::voice::{Voice, add_fading_voice, gain, start_voice};
+use super::voice::{Voice, add_fading_voice, gain, mix_voice, start_voice};
 use super::{MAX_FADING, MAX_TRACKS, MAX_VOICES, Sequencer};
 use crate::arrangement::Arrangement;
 use crate::eq::EqSettings;
-use crate::sound::{Sound, SoundSet};
+use crate::sound::{Contact, Sound, SoundSet};
 use crate::strip::StripSettings;
 use crate::transport::Transport;
 
@@ -523,6 +523,38 @@ fn a_free_voice_is_used_before_any_is_taken() {
     assert!(start_voice(&mut voices, 1, Step::Accent, None, None).is_none());
     assert_eq!(voices.map(|v| v.active), [true; 3]);
     assert_eq!(voices.map(|v| v.position), [500, 0, 300]);
+}
+
+#[test]
+fn a_preview_cannot_borrow_the_last_slot_from_a_stroke_due_now() {
+    let mut voices = [Voice {
+        scheduled: Some(Contact::Second),
+        step: Step::Accent,
+        ..voice(0, 0)
+    }];
+    assert!(start_voice(&mut voices, 1, Step::Ghost, None, None).is_none());
+    let [still_due] = voices;
+    assert_eq!(still_due.track, 0);
+    assert_eq!(still_due.step, Step::Accent);
+    assert_eq!(still_due.scheduled, Some(Contact::Second));
+}
+
+#[test]
+fn a_voice_without_its_track_retires_without_touching_the_mix() -> TestResult {
+    let mix = constant_arrangement(&Arc::from([1.0; 8]))?;
+    for fade in [0, 4] {
+        let mut missing = Voice {
+            step: Step::Accent,
+            gain: 1.0,
+            fade_left: fade,
+            ..voice(1, 1)
+        };
+        let mut out = [0.25; 4];
+        mix_voice(&mut missing, &mix, &mut out, fade);
+        assert!(!missing.active);
+        assert_eq!(out.map(f32::to_bits), [0.25_f32.to_bits(); 4]);
+    }
+    Ok(())
 }
 
 #[test]

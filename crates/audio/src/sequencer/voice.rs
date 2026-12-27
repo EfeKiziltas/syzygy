@@ -142,9 +142,8 @@ pub(super) fn start_voice(
     hat: Option<Hat>,
     lane: Option<&mut Lane>,
 ) -> Option<Voice> {
-    let any_free = voices.iter().any(|voice| !voice.active);
-    let slot = if any_free {
-        voices.iter_mut().find(|voice| !voice.active)
+    let slot = if let Some(free) = voices.iter_mut().find(|voice| !voice.active) {
+        free
     } else {
         // An accent and a burst of previews can be equally new. The
         // previews can give up a slot before their first sample, but
@@ -161,8 +160,8 @@ pub(super) fn start_voice(
             .iter_mut()
             .filter(|v| available(v))
             .filter(|voice| held.get(voice.track).is_some_and(|&count| count == most))
-            .max_by_key(|voice| voice.position)
-    }?;
+            .max_by_key(|voice| voice.position)?
+    };
     // A sound that has not made a sound yet has nothing to fade.
     let stolen = (slot.active && slot.position > 0).then_some(*slot);
     *slot = Voice {
