@@ -243,6 +243,26 @@ fn typing_in_the_next_field_at_once_is_a_step_of_its_own() -> TestResult {
 }
 
 #[test]
+fn menu_undo_in_the_same_frame_as_typing_goes_to_the_field() -> TestResult {
+    let (mut harness, menu) = with_menu(quiet());
+    let before = notation(&harness)?;
+    harness.get_by_label("Track 1 notation").click();
+    harness.run();
+    harness.event(egui::Event::Text("xx".into()));
+    menu.send(MenuAction::Undo)?;
+    harness.run();
+    assert_eq!(notation(&harness)?, before);
+    assert!(harness.ctx.text_edit_focused());
+    assert!(!harness.state().history.can_undo());
+
+    menu.send(MenuAction::Redo)?;
+    harness.run();
+    assert_eq!(notation(&harness)?.len(), before.len() + 2);
+    assert!(!harness.state().history.can_redo());
+    Ok(())
+}
+
+#[test]
 fn undo_from_the_menu_goes_to_the_text_field_that_has_the_keyboard() -> TestResult {
     let (mut harness, menu) = with_menu(quiet());
     let before = notation(&harness)?;

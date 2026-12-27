@@ -89,44 +89,43 @@ impl DrumApp {
     /// no text field wants it, it is Undo or Redo of the pattern.
     fn early_requests(&mut self, ctx: &egui::Context, can_play: bool) -> (Vec<MenuAction>, bool) {
         let typing = ctx.text_edit_focused();
-        let mut requests = Vec::new();
         if !typing {
             // The longer shortcut first: ⌘Z also matches a press with Shift.
             let command_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
             if ctx.input_mut(|input| input.consume_key(command_shift, egui::Key::Z)) {
-                requests.push(MenuAction::Redo);
+                self.pending_actions.push(MenuAction::Redo);
             } else if ctx
                 .input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
             {
-                requests.push(MenuAction::Undo);
+                self.pending_actions.push(MenuAction::Undo);
             }
         }
-        // A consumed Undo or Redo no longer belongs to the field being edited.
-        let typed = ctx.input(syzygy::focus::has_input_for_field);
-        // Only Play can wait for an edit. It must still be Play on the same
-        // output when the field commits. A Stop is always immediate.
+        // A Play held back for an edit must still be Play on the same output.
         if !can_play {
             self.pending_actions
                 .retain(|a| *a != MenuAction::TogglePlay);
         }
         let incoming = self.menu_events.iter().flat_map(|events| events.try_iter());
-        if typed {
-            for action in incoming {
-                if action == MenuAction::TogglePlay && !can_play {
-                    requests.push(action);
-                } else {
-                    self.pending_actions.push(action);
-                }
+        self.pending_actions.extend(incoming);
+
+        // Consume a shortcut before looking for a key that still has to
+        // reach a field. Forwarding Undo to the field adds such a key.
+        let mut typed = ctx.input(syzygy::focus::has_input_for_field);
+        let mut requests = Vec::new();
+        self.pending_actions.retain(|&action| {
+            if !typed && typing && requests.is_empty() && forward_text_undo(ctx, action) {
+                typed = true;
+                return false;
             }
-            if !self.pending_actions.is_empty() {
-                ctx.request_repaint();
+            let stop = action == MenuAction::TogglePlay && !can_play;
+            if typed && !stop {
+                return true;
             }
-            return (requests, typed);
-        }
-        for action in self.pending_actions.drain(..).chain(incoming) {
-            if !(typing && forward_text_undo(ctx, action)) {
-                requests.push(action);
-            }
+            requests.push(action);
+            false
+        });
+        if !self.pending_actions.is_empty() {
+            ctx.request_repaint();
         }
         (requests, typed)
     }

@@ -192,21 +192,41 @@ fn a_nudge_held_across_an_output_change_commits_silently_until_a_fresh_key() -> 
 
 #[test]
 fn keyboard_undo_takes_back_an_unsettled_knob_before_the_previous_edit() -> TestResult {
-    let (mut harness, _menu, _host) = with_maker(None)?;
-    harness.get_by_label("Track 3 step 1: rest").click();
-    steps(&mut harness, 5);
-    let before = nudge(&mut harness)?;
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-    steps(&mut harness, 30);
-    assert_eq!(design(&harness.state().model)?, before);
-    harness.get_by_label("Track 3 step 1: stroke");
-    harness.key_press_modifiers(
-        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-        egui::Key::Z,
-    );
-    steps(&mut harness, 30);
-    assert_ne!(design(&harness.state().model)?, before);
-    harness.get_by_label("Track 3 step 1: stroke");
+    let press = |key, modifiers| egui::Event::Key {
+        key,
+        modifiers,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+    };
+    for frames_between in [0, 1] {
+        let (mut harness, _menu, _host) = with_maker(None)?;
+        harness.get_by_label("Track 3 step 1: rest").click();
+        steps(&mut harness, 5);
+        slider(&harness, "Track 1 stick").focus();
+        steps(&mut harness, 30);
+        let before = design(&harness.state().model)?;
+        harness
+            .input_mut()
+            .events
+            .push(press(egui::Key::ArrowRight, egui::Modifiers::NONE));
+        steps(&mut harness, frames_between);
+        assert_eq!(design(&harness.state().model)?, before);
+        harness
+            .input_mut()
+            .events
+            .push(press(egui::Key::Z, egui::Modifiers::COMMAND));
+        steps(&mut harness, 30);
+        assert_eq!(design(&harness.state().model)?, before);
+        harness.get_by_label("Track 3 step 1: stroke");
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::Z,
+        );
+        steps(&mut harness, 30);
+        assert_ne!(design(&harness.state().model)?, before);
+        harness.get_by_label("Track 3 step 1: stroke");
+    }
     Ok(())
 }
 
@@ -1059,14 +1079,21 @@ fn a_letter_typed_in_the_frame_of_a_menu_item_counts_first() -> TestResult {
 #[test]
 fn quitting_in_the_same_frame_as_the_last_digit_includes_it() -> TestResult {
     for digit in [
-        egui::Event::Text("3".into()),
-        egui::Event::Paste("3".into()),
+        Some(egui::Event::Text("3".into())),
+        Some(egui::Event::Paste("3".into())),
+        None,
     ] {
         let (mut harness, _menu, _host) = with_maker(None)?;
         harness.get_by_label(TEMPO).click();
         steps(&mut harness, 5);
         type_text(&mut harness, "9");
-        harness.event(digit);
+        if let Some(event) = digit {
+            harness.event(event);
+        } else {
+            harness
+                .get_by_label(TEMPO)
+                .replace_selected_text_accesskit("3");
+        }
         press_close(&mut harness);
         assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
         harness.run();

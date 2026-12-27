@@ -39,6 +39,7 @@ pub fn hold_close(ctx: &Context) -> bool {
 #[must_use]
 pub fn has_input_for_field(input: &egui::InputState) -> bool {
     use egui::Event;
+    use egui::accesskit::{ActionData, ActionRequest};
     input.events.iter().any(|event| {
         matches!(
             event,
@@ -47,6 +48,10 @@ pub fn has_input_for_field(input: &egui::InputState) -> bool {
                 | Event::Paste(_)
                 | Event::Ime(egui::ImeEvent::Commit(_))
                 | Event::Key { pressed: true, .. }
+                | Event::AccessKitActionRequest(ActionRequest {
+                    data: Some(ActionData::Value(_)),
+                    ..
+                })
         )
     })
 }
