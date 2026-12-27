@@ -424,9 +424,7 @@ fn sound_list(
         }
     }
     let can_duplicate = room && chosen.is_some();
-    if can_duplicate {
-        keep_button_focus(ui, id.with("duplicate"));
-    }
+    keep_button_focus(ui, id.with("duplicate"));
     if ui
         .add_enabled(can_duplicate, Button::new("Duplicate"))
         .on_hover_text("Make a copy of the chosen sound to change separately")

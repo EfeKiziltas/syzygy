@@ -1786,6 +1786,38 @@ fn replacing_a_saved_instrument_cannot_take_a_preset_chosen_at_the_same_time() -
 }
 
 #[test]
+fn tab_immediately_after_undo_at_the_sound_limit_reaches_the_name() -> TestResult {
+    let mut model = four_tracks();
+    model.rows.truncate(1);
+    let mut made = shaker()?;
+    while made.sounds.add_like(0).is_some() {}
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(made));
+    let mut harness = shown(quiet_for(model));
+    click(&mut harness, "Track 1 edit the instrument");
+    let duplicate = "Track 1 duplicate sound";
+    let button = harness.get_by_label(duplicate);
+    assert!(button.accesskit_node().is_disabled());
+
+    click(&mut harness, "Track 1 remove the sound");
+    harness.get_by_label(duplicate).focus();
+    harness.run();
+    let button = harness.get_by_label(duplicate);
+    assert!(button.accesskit_node().is_focused());
+    harness
+        .input_mut()
+        .events
+        .extend(super::test_support::history_keys(egui::Modifiers::COMMAND));
+    harness.step();
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    let button = harness.get_by_label(duplicate);
+    assert!(button.accesskit_node().is_disabled());
+    let name = harness.get_by_label("Track 1 sound name");
+    assert!(name.accesskit_node().is_focused());
+    Ok(())
+}
+
+#[test]
 fn undoing_a_loaded_preset_keeps_the_keyboard_when_the_saved_buttons_change() -> TestResult {
     let folder = tempfile::tempdir()?;
     let mut harness = shown(app_in(folder.path(), shared_ride(1)?));
