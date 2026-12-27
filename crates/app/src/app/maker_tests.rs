@@ -1584,3 +1584,34 @@ fn undo_cannot_turn_an_old_replace_into_an_unasked_for_sound() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn undoing_a_preset_expires_the_old_copy_duplicate_and_remove_buttons() -> TestResult {
+    for action in [
+        "Make a copy of My Ride…",
+        "Track 1 duplicate sound",
+        "Track 1 remove the sound",
+    ] {
+        let mut harness = shown(quiet_for(four_tracks()));
+        choose(&mut harness, 1, "Make my own Ride…");
+        click(&mut harness, "Track 1 duplicate sound");
+        click(&mut harness, "Track 1 load preset");
+        click(&mut harness, "Ride · Bell · Ping");
+        assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 53);
+        if action.starts_with("Make") {
+            click(&mut harness, "Track 1 instrument");
+        }
+        let old = delayed_click(harness.get_by_label(action));
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 51);
+        let before = row(&harness, 0)?.clone();
+        harness.event(old);
+        harness.run();
+        assert_eq!(row(&harness, 0)?, &before, "{action}");
+        harness.get_by_label(action).click_accesskit();
+        harness.run();
+        assert_ne!(row(&harness, 0)?, &before, "{action}");
+    }
+    Ok(())
+}

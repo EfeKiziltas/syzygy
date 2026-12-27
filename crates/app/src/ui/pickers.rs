@@ -88,7 +88,7 @@ fn instrument_entries(
         || format!("Make my own {}…", row.instrument.name()),
         |made| format!("Make a copy of {}…", made.name),
     );
-    if list_choice(ui, ("copy", row.sound.source(&row.instrument)), false, own).clicked() {
+    if list_choice(ui, ("copy", sound_target(ui, row)), false, own).clicked() {
         picked = Some(InstrumentPick::Make);
     }
     if let Some(chosen) = made_instruments(ui, row, choices) {
@@ -187,6 +187,15 @@ fn made_entry(
     entry.response
 }
 
+/// A delayed copy or WAV choice must still have the same sound underneath.
+fn sound_target(ui: &egui::Ui, row: &TrackRow) -> egui::Id {
+    let draft = row
+        .instrument
+        .made()
+        .map(|made| syzygy::maker::DraftId::of(ui.ctx(), made));
+    egui::Id::NULL.with((draft, row.sound.source(&row.instrument)))
+}
+
 /// The sound drop-down: the instrument's own sounds, the track's own file if it
 /// has one, and "Load WAV…".
 pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<SoundPick> {
@@ -229,11 +238,7 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
             let note = row.selected_sound().key.number();
             ui.small(format!("Replaces {stroke} (MIDI {note})"));
         }
-        let draft = row
-            .instrument
-            .made()
-            .map(|made| syzygy::maker::DraftId::of(ui.ctx(), made));
-        let target = (draft, row.sound.source(&row.instrument));
+        let target = sound_target(ui, row);
         let load = list_choice(ui, ("load", target), false, "Load WAV…").on_hover_text(
             "Choose a sound first. The WAV keeps its playing technique and MIDI note.",
         );

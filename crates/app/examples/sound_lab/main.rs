@@ -362,7 +362,6 @@ impl Session {
             ui.strong(format!("Editing {target} in the kit"));
         }
         let made = &self.work.made;
-        let draft = DraftId::of(ui.ctx(), made);
         let panel = instrument_maker(
             ui,
             id,
@@ -393,7 +392,7 @@ impl Session {
             self.comparison = Comparison::Own(self.comparison.instrument());
         }
         ui.separator();
-        let (save, listen) = self.finished(ui, id, draft, online);
+        let (save, listen) = self.finished(ui, id, panel.draft, online);
         EditorOutput {
             family_changed: family != original,
             save,

@@ -7,6 +7,7 @@
 //! draws the knobs that a [`Design`] says it has.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
@@ -61,6 +62,8 @@ pub enum Parts<'a> {
 /// What the panel says after one frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PanelOutput {
+    /// What the action buttons below this panel were shown for.
+    pub draft: DraftId,
     /// The instrument as it is now, if it was changed.
     pub made: Option<MadeInstrument>,
     /// What else was asked. It can come with a change, when a click ends one
@@ -224,11 +227,12 @@ pub fn instrument_maker(
     ui: &mut egui::Ui,
     id: Id,
     scope: &str,
-    made: &MadeInstrument,
+    made: &Arc<MadeInstrument>,
     parts: Parts<'_>,
     chosen: Option<usize>,
     kit: &Kit,
 ) -> PanelOutput {
+    let version = DraftId::of(ui.ctx(), made);
     let mut draft = Draft::resume(ui.ctx(), id, made);
     // A queued click belongs to the instrument and sound that were on
     // screen, even when a picker or Undo changes them in the same frame.
@@ -256,9 +260,10 @@ pub fn instrument_maker(
             let sounds = &draft.made.sounds;
             // Keep the single wrapping layout. A press on a slot or on Duplicate
             // must expire if the list changes or the source moves underneath it.
-            let choices = (0..sounds.count()).fold(id.with(("sounds", chosen)), |key, place| {
-                key.with(sounds.id(place))
-            });
+            let choices = (0..sounds.count())
+                .fold(id.with(("sounds", chosen, version)), |key, place| {
+                    key.with(sounds.id(place))
+                });
             ui.scope_builder(egui::UiBuilder::new().scope_id(choices), |ui| {
                 ui.horizontal_wrapped(|ui| sound_list(ui, id, scope, sounds, chosen, parts, kit))
                     .inner
@@ -271,7 +276,7 @@ pub fn instrument_maker(
     if let Some(place) = chosen {
         let slot = draft.made.sounds.id(place);
         ui.push_id(slot, |ui| {
-            let remove = sound_controls(ui, id, scope, &mut draft, place, kit, parts);
+            let remove = sound_controls(ui, (id, version), scope, &mut draft, place, kit, parts);
             let before = draft.made.sounds.get(place).file.is_some();
             (dragged, turned) = sound_body(ui, scope, &mut draft.made, place);
             let after = draft.made.sounds.get(place).file.is_some();
@@ -307,12 +312,13 @@ pub fn instrument_maker(
     let busy = keys_are_busy(ui, turned, &mut draft.keyed);
     // What else was asked for does not wait for the keys to rest.
     let held = sound.is_none() && (dragged || busy);
-    let changed = (!held && draft.made != *made).then(|| draft.made.clone());
+    let changed = (!held && draft.made != **made).then(|| draft.made.clone());
     if let Some(changed) = &changed {
         draft.of = changed.clone();
     }
     draft.leave(ui.ctx(), id);
     PanelOutput {
+        draft: version,
         made: changed,
         sound,
     }
@@ -390,7 +396,7 @@ fn sound_list(
 /// that removes it.
 fn sound_controls(
     ui: &mut egui::Ui,
-    id: Id,
+    (id, version): (Id, DraftId),
     scope: &str,
     draft: &mut Draft,
     place: usize,
@@ -455,7 +461,8 @@ fn sound_controls(
         }
         if sounds.count() > 1
             && ui
-                .button("Remove this sound")
+                .push_id(version, |ui| ui.button("Remove this sound"))
+                .inner
                 .accessible_name(format!("{scope} remove the sound"))
                 .clicked()
         {
@@ -734,7 +741,7 @@ mod tests {
 
     /// A window with only the panel in it, which does what the panel says.
     struct Bench {
-        made: MadeInstrument,
+        made: Arc<MadeInstrument>,
         parts: Parts<'static>,
         kit: Kit,
         /// The chosen sound; `None` for a track with a file of its own.
@@ -765,18 +772,23 @@ mod tests {
                 let (made, chosen) = (&bench.made, bench.chosen);
                 let output = instrument_maker(ui, id, "Lab", made, bench.parts, chosen, &bench.kit);
                 if let Some(made) = output.made {
-                    bench.made = made;
+                    bench.made = Arc::new(made);
+                    DraftId::finish_press(ui.ctx(), &bench.made);
                     bench.changes += 1;
                 }
                 // What a track does: the change first, then the sounds.
                 if let Some(edit) = output.sound {
                     bench.asked.push(edit);
                     let place = bench.chosen.unwrap_or(0);
-                    bench.chosen = Some(edit.apply(&mut bench.made.sounds, place, &bench.kit));
+                    bench.chosen = Some(edit.apply(
+                        &mut Arc::make_mut(&mut bench.made).sounds,
+                        place,
+                        &bench.kit,
+                    ));
                 }
             },
             Bench {
-                made,
+                made: Arc::new(made),
                 parts: Parts::All(&|name| name == "Maraca"),
                 kit: Kit::shipped().clone(),
                 chosen: Some(0),
@@ -813,7 +825,7 @@ mod tests {
             let mut harness = bench(made.clone());
             harness.run();
             assert_eq!(harness.state().changes, 0);
-            assert_eq!(harness.state().made, made);
+            assert_eq!(*harness.state().made, made);
         }
         Ok(())
     }
@@ -1006,9 +1018,9 @@ mod tests {
         harness.run();
         assert_eq!(harness.state().made.tint, Tint::Brown);
         // As Undo does.
-        harness.state_mut().made = shaker()?;
+        harness.state_mut().made = Arc::new(shaker()?);
         harness.run();
-        assert_eq!(harness.state().made, shaker()?);
+        assert_eq!(*harness.state().made, shaker()?);
         assert_eq!(harness.state().changes, 1);
         Ok(())
     }
@@ -1063,7 +1075,7 @@ mod tests {
         harness.run();
         let field = harness.get_by_label("Lab instrument name");
         assert_eq!(field.accesskit_node().value().as_deref(), Some("Shaker"));
-        assert_eq!(harness.state().made, shaker()?);
+        assert_eq!(*harness.state().made, shaker()?);
         Ok(())
     }
 
@@ -1250,7 +1262,7 @@ mod tests {
             if original != "Open" {
                 name_sound(&mut harness, original);
             }
-            let before = harness.state().made.clone();
+            let before = Arc::clone(&harness.state().made);
             erase(&mut harness, "Lab sound name", original.len());
             harness.key_press(egui::Key::Enter);
             harness.run();
@@ -1596,7 +1608,7 @@ mod tests {
         assert!(harness.query_by_label("Lab load preset").is_none());
         click(&mut harness, "Lab use the knobs instead");
         assert!(harness.query_by_label("Lab load preset").is_some());
-        assert_eq!(harness.state().made, shaker()?);
+        assert_eq!(*harness.state().made, shaker()?);
         assert!(harness.query_by_label("Lab wash").is_some());
         Ok(())
     }
