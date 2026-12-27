@@ -25,6 +25,11 @@ impl Step {
         !matches!(self, Self::Rest)
     }
 
+    /// Every sounding step from the quietest to the strongest.
+    pub fn strengths() -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(|step| step.is_sounding())
+    }
+
     /// Returns the notation character for this step.
     #[must_use]
     pub const fn symbol(self) -> char {
@@ -81,6 +86,11 @@ mod tests {
     fn unknown_char_errors() {
         assert_eq!(Step::try_from('q'), Err(ParseStepError('q')));
         assert_eq!(ParseStepError('q').to_string(), "unknown step symbol 'q'");
+    }
+
+    #[test]
+    fn strengths_run_from_ghost_to_accent() {
+        assert!(Step::strengths().eq([Step::Ghost, Step::Stroke, Step::Accent]));
     }
 
     #[test]

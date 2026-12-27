@@ -166,7 +166,7 @@ mod tests {
     fn one_sound_serves_every_strength() {
         let one = sound(4);
         let set = SoundSet::from(one.clone());
-        for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+        for step in Step::strengths() {
             assert!(Arc::ptr_eq(set.of(step), &one));
             assert!(set.attack(step, Contact::Second).is_none());
         }

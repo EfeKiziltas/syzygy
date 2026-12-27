@@ -289,7 +289,7 @@ mod tests {
         for (index, (first, second)) in bow.sounds().zip(bell.sounds()).enumerate() {
             assert_eq!(bow.track_id(index), bell.track_id(index));
             assert_eq!(first.is_same(second), index != place);
-            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+            for step in Step::strengths() {
                 assert_eq!(Arc::ptr_eq(first.of(step), second.of(step)), index != place);
             }
         }

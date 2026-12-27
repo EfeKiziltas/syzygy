@@ -274,7 +274,7 @@ mod testing {
     pub fn assert_unbroken(design: Design) {
         for rate in [0, 8_000] {
             let sounds = design.sounds(rate);
-            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+            for step in Step::strengths() {
                 let mut samples = sounds.of(step).iter();
                 assert!(
                     samples.all(|sample| sample.abs() <= 1.0),
@@ -313,7 +313,7 @@ mod tests {
         for layer in ["body", "stick", "wash"] {
             let design = Design::from_knobs("cymbal", [(layer, 1e-40), ("level", 1.0)])?;
             let sounds = design.sounds(48_000);
-            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+            for step in Step::strengths() {
                 let samples = sounds.of(step);
                 assert!(samples.iter().all(|v| v.abs() <= 1.0), "{layer} {step:?}");
                 for contact in [Contact::Second, Contact::Third] {
@@ -407,7 +407,7 @@ mod tests {
             let mut full = plain;
             set_body(&mut full, 1.0)?;
             let (before, after) = (plain.sounds(48_000), full.sounds(48_000));
-            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+            for step in Step::strengths() {
                 let (dry, resonant) = (before.of(step), after.of(step));
                 assert_eq!(dry.len(), resonant.len(), "{name}");
                 let peak = |s: &[f32]| s.iter().fold(0.0_f32, |p, v| p.max(v.abs()));

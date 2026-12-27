@@ -723,7 +723,7 @@ mod tests {
         for theme in THEMES {
             let surface = card_surface(theme);
             for paint in paints() {
-                for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+                for step in Step::strengths() {
                     let look = step_look(theme, paint, step);
                     let shown = surface.blend(look.fill);
                     assert!(

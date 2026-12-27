@@ -75,7 +75,7 @@ impl Flaw {
         let wait = usize::try_from(sample_rate / WAITS_PER_SECOND).unwrap_or(usize::MAX);
         // Even the dullest hit must be brighter than the brightest softer hit.
         let mut previous = f32::NEG_INFINITY;
-        for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+        for step in Step::strengths() {
             let sound = sounds.of(step);
             let others = sounds.alternatives(step);
             let length = others.first().map_or(sound.len(), |attack| attack.len());

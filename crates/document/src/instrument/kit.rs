@@ -463,7 +463,7 @@ mod tests {
     fn a_crack_has_more_top_than_a_fat_snare_and_the_rim_dies_sooner() {
         let snares = Kit::shipped().sounds(Instrument::Snare);
         let [crack, fat, rim] = [0, 1, 2].map(|i| snares.get(i).design.sounds(48_000));
-        for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+        for step in Step::strengths() {
             let [crack, fat, rim] = [&crack, &fat, &rim].map(|set| set.of(step));
             let bite = |x: &[f32]| brightness(x.get(..1_920).unwrap_or_default());
             assert!(bite(crack) > bite(fat), "{step:?}");
@@ -478,7 +478,7 @@ mod tests {
             assert_eq!(design, design.settled());
             for rate in [0, 8_000] {
                 let sounds = design.sounds(rate);
-                for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+                for step in Step::strengths() {
                     let samples = sounds.of(step);
                     assert!(samples.iter().all(|sample| sample.abs() <= 1.0));
                     if rate > 0 {
@@ -559,7 +559,7 @@ mod tests {
             for rate in [44_100, 48_000] {
                 let [centre, rim] = [centre, rim].map(|d| d.sounds(rate));
                 let after_stick = usize::try_from(rate / 20)?;
-                for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+                for step in Step::strengths() {
                     let [round, bright] = [&centre, &rim]
                         .map(|s| brightness(s.of(step).get(after_stick..).unwrap_or_default()));
                     assert!(bright > round, "{middle:?} {step:?} {rate}");
@@ -584,7 +584,7 @@ mod tests {
         for rate in [44_100, 48_000] {
             let [bow, edge] = [bow, edge].map(|s| s.design.sounds(rate));
             let after_stick = usize::try_from(rate / 40)?;
-            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+            for step in Step::strengths() {
                 let [tip, splash] = [&bow, &edge].map(|s| {
                     let hit = s.of(step);
                     energy(hit.get(after_stick..).unwrap_or_default()) / energy(hit)
@@ -604,17 +604,13 @@ mod tests {
         let pedal = kit.preset(Articulation::HatPedal).ok_or("no pedal")?;
         let balance = |rate| {
             let [stick, foot] = [ride, pedal].map(|preset| preset.sound(kit).design.sounds(rate));
-            [Step::Ghost, Step::Stroke, Step::Accent].map(|step| {
-                (
-                    step,
-                    10.0 * (energy(stick.of(step)) / energy(foot.of(step))).log10(),
-                )
-            })
+            move |step| 10.0 * (energy(stick.of(step)) / energy(foot.of(step))).log10()
         };
         let reference = balance(48_000);
         for rate in [44_100, 88_200, 96_000, 176_400, 192_000] {
-            for ((step, level), (_, original)) in balance(rate).into_iter().zip(reference) {
-                let change = level - original;
+            let at_rate = balance(rate);
+            for step in Step::strengths() {
+                let change = at_rate(step) - reference(step);
                 assert!(
                     change.abs() < 1.5,
                     "{step:?} at {rate} Hz changed the balance by {change} dB"
@@ -645,7 +641,7 @@ mod tests {
             .filter(|s| s.articulation == Some(Articulation::RideBow))
         {
             let set = sound.design.sounds(44_100);
-            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+            for step in Step::strengths() {
                 let tail = set.of(step).get(SIXTEENTH..).ok_or("no wash")?;
                 let wash = rolling_wash(tail, SIXTEENTH);
                 // Allow up to 3 dB of reinforcement over the separate tails.
@@ -669,7 +665,7 @@ mod tests {
         for (frames, cycles) in [(4_725, 287.0), (3_519, 136.0)] {
             let length = f64::from(u32::try_from(frames)?);
             let turn = std::f64::consts::TAU * cycles / length;
-            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+            for step in Step::strengths() {
                 let tail = bright.of(step).get(frames..).ok_or("no wash")?;
                 let wash = rolling_wash(tail, frames);
                 // Project onto both phases of the tone to measure its energy.
@@ -693,7 +689,7 @@ mod tests {
             let quarter = usize::try_from(rate / 4)?;
             let contact = usize::try_from(rate / 50)?;
             let [bright, dark, wash] = [0, 1, 2].map(|i| rides.get(i).design.sounds(rate));
-            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+            for step in Step::strengths() {
                 let [
                     (high, bright_tail, tip),
                     (low, dark_tail, dark_tip),
