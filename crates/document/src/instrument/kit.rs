@@ -595,6 +595,34 @@ mod tests {
     }
 
     #[test]
+    fn repeated_sixteenths_on_the_ride_do_not_build_up_a_whistle() -> Result<(), Box<dyn Error>> {
+        // At 140 bpm the earlier bow rang in step with the pulse. At 44.1 kHz
+        // each sixteenth is exactly 4,725 samples, so we can lay the tails of
+        // every previous stroke over one another without rounding.
+        const SIXTEENTH: usize = 44_100 * 60 / (140 * 4);
+        let rides = Kit::shipped().sounds(Instrument::Ride);
+        for sound in rides
+            .iter()
+            .filter(|s| s.articulation == Some(Articulation::RideBow))
+        {
+            let set = sound.design.sounds(44_100);
+            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+                let tail = set.of(step).get(SIXTEENTH..).ok_or("no wash")?;
+                let mut wash = [0.0; SIXTEENTH];
+                for previous in tail.chunks(SIXTEENTH) {
+                    for (sum, sample) in wash.iter_mut().zip(previous) {
+                        *sum += sample;
+                    }
+                }
+                // Allow up to 3 dB of reinforcement over the separate tails.
+                let gain = energy(&wash) / energy(tail);
+                assert!(gain < 2.0, "{} {step:?} {gain}", sound.name);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn the_ride_settles_into_a_lower_wash_after_the_stick_lands() -> Result<(), Box<dyn Error>> {
         let rides = Kit::shipped().sounds(Instrument::Ride);
         for rate in [44_100, 48_000] {
