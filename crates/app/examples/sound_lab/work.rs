@@ -109,24 +109,24 @@ impl Work {
 
     pub(super) fn save_to_app(
         &mut self,
-        shelf: &mut Shelf,
+        list: &mut Shelf,
         choice: Choice,
     ) -> Result<String, String> {
         let Source::List(opened) = &mut self.source else {
             return Err("not a list edit".into());
         };
-        // The shelf checks the file against the latest list. For a resumed
+        // The list checks the file against the latest list. For a resumed
         // draft, first check that list against what the player actually saw.
         if choice == Choice::Keep
             && opened.name == self.made.name
-            && let Some(current) = shelf.namesake(&self.made)
+            && let Some(current) = list.namesake(&self.made)
             && current != opened
             && current != &self.made
         {
             *opened = Arc::clone(current);
-            return Err(ShelfError::Changed(current.name.clone(), shelf.list()).to_string());
+            return Err(ShelfError::Changed(current.name.clone(), list.list()).to_string());
         }
-        match choice.carry_out(shelf, &self.made) {
+        match choice.carry_out(list, &self.made) {
             Ok((made, said)) => {
                 *opened = Arc::clone(&made);
                 self.made = made;
@@ -135,7 +135,7 @@ impl Work {
             Err(error) => {
                 if let ShelfError::Changed(name, _) = &error
                     && *name == self.made.name
-                    && let Some(current) = shelf.namesake(&self.made)
+                    && let Some(current) = list.namesake(&self.made)
                 {
                     *opened = Arc::clone(current);
                 }
