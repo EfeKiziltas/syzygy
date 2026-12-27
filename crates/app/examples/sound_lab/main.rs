@@ -410,7 +410,7 @@ impl Session {
                     .inner;
                 // Committing a knob can put Save where Copy code was.
                 // Keep both buttons' identities stable across that edit.
-                let target = ("saving", self.save_revision, ui.is_enabled());
+                let target = ("saving", self.save_revision);
                 let save = ui.push_id(target, |ui| self.save_controls(ui)).inner;
                 if save.is_some() {
                     pass_to_chosen_sound(ui.ctx(), panel);

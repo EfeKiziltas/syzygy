@@ -20,6 +20,16 @@ const SLIDER_RADIUS: u8 = 11;
 /// range, so that it can stop at each when there are few.
 const SHORTEST_DRAG: f64 = 160.0;
 
+/// Give a disabled button a separate identity. A screen-reader click
+/// addressed to it can arrive after the action becomes available.
+pub fn action_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> Response {
+    if enabled && ui.is_enabled() {
+        ui.button(label)
+    } else {
+        ui.add_enabled_ui(false, |ui| ui.button(label)).inner
+    }
+}
+
 /// A small dot in the colour of an instrument, in front of its controls.
 pub fn instrument_dot(ui: &mut egui::Ui, theme: Theme, paint: impl Into<Paint>) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, theme::CONTROL_HEIGHT), Sense::hover());

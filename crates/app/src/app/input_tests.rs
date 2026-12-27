@@ -18,7 +18,8 @@ use syzygy_document::model::{Model, SoundChoice, StepChoice};
 use super::closing::Then;
 use super::closing_tests::press_close;
 use super::test_support::{
-    answer, calls, quiet_for, window_commands, with_menu, with_model, with_sound, with_sound_for,
+    answer, calls, delayed_click, quiet_for, window_commands, with_menu, with_model, with_sound,
+    with_sound_for,
 };
 use super::ui_tests::row;
 use super::{DrumApp, Window};
@@ -701,6 +702,7 @@ fn saving_a_shared_instrument_waits_until_its_other_track_lets_go() -> TestResul
     harness.event(egui::Event::PointerMoved(end));
     steps(&mut harness, 3);
     let button = "Track 3 save to my instruments";
+    let press = delayed_click(harness.get_by_label(button));
     harness.get_by_label(button).click_accesskit();
     harness.step();
     assert_eq!(harness.state().shelf.own().len(), 0);
@@ -708,6 +710,9 @@ fn saving_a_shared_instrument_waits_until_its_other_track_lets_go() -> TestResul
     steps(&mut harness, 3);
     let after = design(&harness.state().model)?;
     assert_ne!(before, after);
+    harness.event(press);
+    harness.run();
+    assert_eq!(harness.state().shelf.own().len(), 0);
     harness.get_by_label(button).click_accesskit();
     harness.step();
     let kept = harness.state().shelf.own().first().ok_or("lost the save")?;

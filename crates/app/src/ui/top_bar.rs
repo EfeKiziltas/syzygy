@@ -14,7 +14,7 @@ use crate::menu::{Export, MenuAction};
 use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
 use syzygy::transport::Command;
-use syzygy::widgets::{paint_focus, whole_number};
+use syzygy::widgets::{action_button, paint_focus, whole_number};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{BPM_RANGE, StripChoice};
 
@@ -176,11 +176,7 @@ fn file_buttons(ui: &mut egui::Ui, info: TopBarInfo<'_>) -> Option<MenuAction> {
     let buttons = files.into_iter().chain(exports).chain(history);
     let mut action = None;
     for (label, file_action, enabled) in buttons {
-        if !enabled {
-            // Give the inactive button its own identity so a delayed press
-            // cannot trigger it just as it becomes available.
-            ui.add_enabled_ui(false, |ui| ui.button(label));
-        } else if ui.button(label).clicked() {
+        if action_button(ui, label, enabled).clicked() {
             action = Some(file_action);
         }
     }

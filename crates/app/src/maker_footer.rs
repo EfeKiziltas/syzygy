@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
 
+use crate::widgets::action_button;
 use syzygy_document::instrument::shelf::{List, Shelf, ShelfError};
 use syzygy_document::instrument::{MadeInstrument, Name};
 
@@ -102,7 +103,7 @@ pub fn write_button(ui: &mut egui::Ui, label: &str, unavailable: Option<&str>) -
             .dragged_id()
             .map(|_| "Finish dragging before saving changes.")
     });
-    let button = ui.add_enabled(reason.is_none(), egui::Button::new(label));
+    let button = action_button(ui, label, reason.is_none());
     match reason {
         Some(why) => button.on_disabled_hover_text(why),
         None => button,

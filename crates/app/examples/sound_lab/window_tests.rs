@@ -148,6 +148,7 @@ fn a_kit_save_waits_for_the_held_knob_too() -> TestResult {
     let before = window.state().lab.work.selected().design;
     let to = drag_stick(&mut window);
     let button = "Save Ride to the kit";
+    let press = delayed_click(window.get_by_label(button));
     window.get_by_label(button).click_accesskit();
     window.run();
     assert!(window.state().job.is_none());
@@ -155,6 +156,9 @@ fn a_kit_save_waits_for_the_held_knob_too() -> TestResult {
     window.run();
     let after = window.state().lab.work.selected().design;
     assert_ne!(before, after);
+    window.event(press);
+    window.run();
+    assert!(window.state().job.is_none());
     click(&mut window, button);
     complete_save(&mut window)?;
     let lab = &window.state().lab;
