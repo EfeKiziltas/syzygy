@@ -94,7 +94,7 @@ pub fn listen_button(
     audible: bool,
 ) -> bool {
     let output = crate::focus::output_revision(ui.ctx());
-    let place = ui.scope_id().with(("listen", output));
+    let place = ui.scope_id().with("listen");
     let button = ui
         .push_id((output, sound), |ui| {
             if audible {
@@ -212,6 +212,38 @@ mod tests {
     use syzygy_document::instrument::Tint;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn disabled_actions_do_not_inherit_the_keyboard_when_the_draft_changes() {
+        fn check(label: &str, draw: impl Fn(&mut egui::Ui, bool)) {
+            let mut harness = Harness::builder()
+                .build_ui_state(|ui, disabled: &mut bool| draw(ui, *disabled), false);
+            harness.run();
+            harness.get_by_label(label).focus();
+            harness.run();
+            assert!(harness.get_by_label(label).accesskit_node().is_focused());
+            *harness.state_mut() = true;
+            harness.step();
+            assert!(harness.get_by_label(label).accesskit_node().is_disabled());
+            assert!(!harness.ctx.egui_wants_keyboard_input());
+        }
+
+        check("Lab listen", |ui, silent| {
+            listen_button(ui, "Lab", silent, !silent);
+        });
+        check("Lab listen", |ui, disabled| {
+            if disabled {
+                ui.disable();
+            }
+            listen_button(ui, "Lab", disabled, true);
+        });
+        check("Save", |ui, blocked| {
+            let place = ui.scope_id().with("save");
+            ui.push_id(blocked, |ui| {
+                write_button(ui, place, "Save", blocked.then_some("Wait"));
+            });
+        });
+    }
 
     /// A window with only the footer in it, which does what is chosen there.
     struct Bench {

@@ -301,6 +301,7 @@ struct ButtonPlace(Id);
 type VisibleButtons = egui::cache::FramePublisher<Id, ButtonPlace>;
 
 /// Hand over before egui checks the next button for Space or Enter.
+/// Skip disabled Listen and Save actions: `action_button` gives them a child ID.
 pub(crate) fn keep_button_focus(ui: &Ui, place: Id) {
     keep_focus(ui, place, ui.next_auto_id());
 }

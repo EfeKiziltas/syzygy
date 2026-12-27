@@ -1229,6 +1229,68 @@ fn makes_sound(call: &Call) -> bool {
     matches!(call, Call::Play | Call::Strike(..) | Call::Click)
 }
 
+/// Leave the first frame with the new device to the caller.
+fn replace_output(
+    harness: &mut Shown,
+    old: &fake::SharedOutput,
+    host: &SharedHost,
+    delayed: bool,
+) -> fake::SharedOutput {
+    old.borrow_mut().failed = true;
+    if delayed {
+        host.borrow_mut()
+            .outputs
+            .push_back(Err("offline".to_owned()));
+        steps(harness, 2);
+        fake::advance(host, RECONNECT_INTERVAL);
+    }
+    let next = fake::output();
+    host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+    next
+}
+
+#[test]
+fn listen_keeps_the_keyboard_but_only_a_fresh_space_reaches_the_new_device() -> TestResult {
+    for delayed in [false, true] {
+        for held in [false, true] {
+            let (mut harness, old, host) = audible_maker()?;
+            let listen = "Track 1 listen";
+            harness.get_by_label(listen).focus();
+            steps(&mut harness, 3);
+            if held {
+                harness.key_down(egui::Key::Space);
+                steps(&mut harness, 3);
+                assert!(
+                    calls(&old)
+                        .iter()
+                        .any(|call| matches!(call, Call::Strike(0, _)))
+                );
+            }
+
+            let next = replace_output(&mut harness, &old, &host, delayed);
+            harness.step();
+            if held {
+                // A repeat is still the press from the old device.
+                harness.key_down(egui::Key::Space);
+                steps(&mut harness, 2);
+                harness.key_up(egui::Key::Space);
+                steps(&mut harness, 2);
+            }
+            assert!(!calls(&next).iter().any(makes_sound));
+
+            harness.key_press(egui::Key::Space);
+            steps(&mut harness, 4);
+            let sent: Vec<_> = calls(&next).into_iter().filter(makes_sound).collect();
+            assert!(
+                matches!(sent.as_slice(), [Call::Strike(0, _)]),
+                "delayed={delayed} held={held} {sent:?}"
+            );
+            assert!(harness.get_by_label(listen).accesskit_node().is_focused());
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_new_device_ignores_old_play_and_listen_presses_until_a_fresh_one() -> TestResult {
     use super::test_support::mouse_button;
@@ -1245,16 +1307,7 @@ fn a_new_device_ignores_old_play_and_listen_presses_until_a_fresh_one() -> TestR
                 .extend([egui::Event::PointerMoved(pos), mouse_button(pos, true)]);
             harness.step();
 
-            old.borrow_mut().failed = true;
-            if delayed {
-                host.borrow_mut()
-                    .outputs
-                    .push_back(Err("offline".to_owned()));
-                steps(&mut harness, 2);
-                fake::advance(&host, RECONNECT_INTERVAL);
-            }
-            let next = fake::output();
-            host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+            let next = replace_output(&mut harness, &old, &host, delayed);
             harness.step();
             harness.input_mut().events.push(mouse_button(pos, false));
             steps(&mut harness, 3);
