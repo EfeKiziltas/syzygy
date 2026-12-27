@@ -366,3 +366,13 @@ fn a_burst_of_manual_hats_cannot_crowd_out_the_scheduled_close_or_allocate() -> 
     assert_all_close(heard.get(3..).ok_or("short")?, &[19.0; 7], 2e-5);
     Ok(())
 }
+
+#[test]
+fn mute_cancels_only_its_own_unheard_stroke() -> TestResult {
+    let mut seq = pair(RideBell, HatPedal, ["....", "...."])?;
+    seq.strike(0, Step::Accent);
+    seq.strike(1, Step::Accent);
+    seq.set_track_strip(1, StripSettings::new(0.0, EqSettings::FLAT));
+    assert_all_close(&render(&mut seq, 4), &[0.3; 4], 1e-6);
+    Ok(())
+}

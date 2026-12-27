@@ -1041,4 +1041,42 @@ mod tests {
         assert!(problem.starts_with("could not read the kit: "), "{problem}");
         Ok(())
     }
+
+    #[test]
+    fn a_bad_stroke_on_a_new_slot_is_rejected_even_without_moving_an_existing_sound()
+    -> Result<(), Box<dyn Error>> {
+        let (_folder, file, mut kit) = one_each()?;
+        let original = kit.clone();
+        let unchanged = std::fs::read(&file)?;
+        let donor = Kit::shipped().sounds(Instrument::Kick).get(1);
+        for misplaced in [false, true] {
+            for appended in [false, true] {
+                let mut sounds = kit.sounds(Instrument::Kick).clone();
+                let place = if appended {
+                    sounds.add_copy(donor.clone()).ok_or("no slot")?
+                } else {
+                    0
+                };
+                let sound = sounds.get_mut(place);
+                if misplaced {
+                    sound.articulation = Some(syzygy_engine::Articulation::RideBow);
+                    sound.key = Instrument::Ride.key();
+                } else {
+                    sound.articulation = None;
+                }
+                let result = kit.keep(&file, Instrument::Kick, &sounds);
+                if appended {
+                    assert!(
+                        matches!(result, Err(KitError::Stroke(_, Instrument::Kick))),
+                        "{result:?}"
+                    );
+                } else {
+                    assert!(matches!(result, Err(KitError::Moved(_))), "{result:?}");
+                }
+                assert_eq!(original, kit);
+                assert_eq!(unchanged, std::fs::read(&file)?);
+            }
+        }
+        Ok(())
+    }
 }

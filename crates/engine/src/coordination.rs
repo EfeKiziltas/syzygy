@@ -260,6 +260,48 @@ mod tests {
         })
     }
 
+    // Give each fixed limb just one stroke. If even that is impossible,
+    // the explanation must include every stick stroke, including pinned ones.
+    fn expected_conflicts(pins: &[Option<Limb>]) -> Vec<Conflict> {
+        let time = Beats::from_integer(0);
+        let mut expected = Vec::new();
+        let mut distinct = Vec::new();
+        for limb in Limb::ALL {
+            let lanes: Vec<_> = pins
+                .iter()
+                .enumerate()
+                .filter_map(|(i, pin)| (*pin == Some(limb)).then_some(i))
+                .collect();
+            if !lanes.is_empty() {
+                distinct.push(Some(limb));
+            }
+            if lanes.len() > 1 {
+                expected.push(Conflict {
+                    time,
+                    lanes,
+                    kind: ConflictKind::DoubleBooked(limb),
+                });
+            }
+        }
+        distinct.extend(pins.iter().filter(|pin| pin.is_none()));
+        if !can_play(&distinct, &mut Vec::new()) {
+            let lanes = pins
+                .iter()
+                .enumerate()
+                .filter_map(|(i, pin)| match pin {
+                    None | Some(LeftHand | RightHand) => Some(i),
+                    Some(LeftFoot | RightFoot) => None,
+                })
+                .collect();
+            expected.push(Conflict {
+                time,
+                lanes,
+                kind: ConflictKind::TooManyHands,
+            });
+        }
+        expected
+    }
+
     #[test]
     fn every_combination_up_to_five_strokes_agrees_with_trying_each_free_limb() -> TestResult {
         fn check(pins: &mut Vec<Option<Limb>>) -> TestResult {
@@ -273,6 +315,7 @@ mod tests {
                     })
                     .collect();
                 let score = Overview::with_limbs(&simultaneous(&strokes)?, pins)?;
+                assert_eq!(score.conflicts(), expected_conflicts(pins), "{pins:?}");
                 assert_eq!(
                     score.conflicts().is_empty(),
                     can_play(pins, &mut Vec::new()),

@@ -145,4 +145,38 @@ mod tests {
         assert_eq!(window.state(), &expected);
         Ok(())
     }
+
+    #[test]
+    fn a_duplicate_uses_the_same_frame_level_from_a_shared_row() -> Result<(), &'static str> {
+        use syzygy_document::fixtures::{knob, row_mut};
+        let mut model = four_tracks();
+        model.make_instrument(0, &|_| false);
+        let before = model.made_of(0).ok_or("no instrument")?;
+        row_mut(&mut model, 1)?.set_instrument(Arc::clone(&before));
+        let mut now = before.as_ref().clone();
+        *knob(&mut now.sounds.get_mut(0).design, "level")? = 0.36;
+        let expected = now.sounds.get(0).design;
+        assert_ne!(before.sounds.get(0).design, expected);
+        let mut edits = vec![
+            (
+                row(&model, 0)?.id,
+                RowEdit::DuplicateSound(before.sounds.id(0)),
+            ),
+            (
+                row(&model, 1)?.id,
+                RowEdit::EditInstrument {
+                    before,
+                    now: Arc::new(now),
+                },
+            ),
+        ];
+        let window = egui_kittest::Harness::builder().build_ui_state(
+            move |ui, model| apply_edits(ui, model, &Shelf::default(), std::mem::take(&mut edits)),
+            model,
+        );
+        let after = window.state().made_of(0).ok_or("gone")?;
+        assert_eq!(after.sounds.count(), 2);
+        assert_eq!(after.sounds.get(1).design, expected);
+        Ok(())
+    }
 }

@@ -856,4 +856,17 @@ mod tests {
         scale_to(&mut silent, 1.0);
         assert!(silent.iter().all(|sample| sample.to_bits() == 0));
     }
+
+    #[test]
+    fn one_millisecond_attack_has_the_expected_gain_at_three_instants() -> Result<(), &'static str>
+    {
+        let plain = tone(1.0, STILL);
+        let struck = tone(1.0, Motion::Rise(0.001));
+        for (frame, expected) in [(24, 0.393_469_f32), (48, 0.632_121), (144, 0.950_213)] {
+            let gain =
+                struck.get(frame).ok_or("short hit")? / plain.get(frame).ok_or("short plain")?;
+            assert!((gain - expected).abs() < 0.000_01, "frame {frame}: {gain}");
+        }
+        Ok(())
+    }
 }

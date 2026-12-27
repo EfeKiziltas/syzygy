@@ -340,4 +340,19 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn selection_follows_the_first_of_two_local_additions() -> TestResult {
+        let opened = Kit::default().sounds(Snare).clone();
+        let mut local = opened.clone();
+        let mut disk = opened.clone();
+        let kit = Kit::shipped().sounds(Snare);
+        let selected = local.add_copy(kit.get(0).clone()).ok_or("first")?;
+        local.add_copy(kit.get(1).clone()).ok_or("second")?;
+        disk.add_copy(kit.get(2).clone()).ok_or("disk")?;
+        let (after, index) = combine(&opened, &local, &disk, selected)?;
+        assert_eq!(after.get(index), kit.get(0));
+        assert_eq!(after.count(), 4);
+        Ok(())
+    }
 }

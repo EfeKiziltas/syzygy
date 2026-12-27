@@ -277,3 +277,65 @@ fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Preset> {
     })
     .inner
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+    use syzygy_document::fixtures::{four_tracks, knob, row};
+    use syzygy_engine::Articulation;
+
+    #[test]
+    fn changing_just_the_row_wav_cancels_the_old_target() -> Result<(), Box<dyn Error>> {
+        let mut model = four_tracks();
+        model.set_sound(0, SoundChoice::file("first.wav".into()));
+        let target = SoundTarget::of(row(&model, 0)?);
+        assert_eq!(target.place_in(&model), Some(0));
+        model.set_sound(0, SoundChoice::file("next.wav".into()));
+        assert_eq!(target.place_in(&model), None);
+        Ok(())
+    }
+
+    #[test]
+    fn changing_only_the_playing_area_invalidates_a_waiting_preview() -> Result<(), Box<dyn Error>>
+    {
+        let mut model = four_tracks();
+        model.make_instrument(0, &|_| false);
+        let target = SoundTarget::of(row(&model, 0)?);
+        let before = model.made_of(0).ok_or("no instrument")?;
+        let mut edited = before.as_ref().clone();
+        edited
+            .sounds
+            .get_mut(0)
+            .set_articulation(Some(Articulation::RideEdge));
+        model.edit_instrument(0, &before, &edited);
+        let now = model.made_of(0).ok_or("no instrument")?;
+        assert_eq!(before.sounds.id(0), now.sounds.id(0));
+        assert_eq!(before.sounds.get(0).key, now.sounds.get(0).key);
+        assert_eq!(before.sounds.get(0).design, now.sounds.get(0).design);
+        assert_eq!(target.place_in(&model), None);
+        Ok(())
+    }
+
+    #[test]
+    fn remove_refers_to_what_was_shown_even_if_another_row_edits_it() -> Result<(), Box<dyn Error>>
+    {
+        let mut model = four_tracks();
+        model.make_instrument(0, &|_| false);
+        let before = model.made_of(0).ok_or("no instrument")?;
+        syzygy_document::fixtures::row_mut(&mut model, 1)?.set_instrument(Arc::clone(&before));
+        let id = row(&model, 0)?.id;
+        let mut remove = Request::Shelf(id, Arc::clone(&before), Choice::Forget);
+        let mut save = Request::Shelf(id, Arc::clone(&before), Choice::Keep);
+        let mut edited = before.as_ref().clone();
+        *knob(&mut edited.sounds.get_mut(0).design, "level")? = 0.37;
+        model.edit_instrument(1, &before, &edited);
+        let current = model.made_of(0).ok_or("no instrument")?;
+        assert_ne!(before, current);
+        remove.include_edits(&model);
+        save.include_edits(&model);
+        assert_eq!(remove, Request::Shelf(id, before, Choice::Forget));
+        assert_eq!(save, Request::Shelf(id, current, Choice::Keep));
+        Ok(())
+    }
+}

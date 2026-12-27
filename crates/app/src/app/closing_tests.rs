@@ -916,3 +916,28 @@ fn a_draft_that_cannot_be_kept_is_not_promised() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+#[test]
+fn quit_takes_over_open() -> Result<(), Box<dyn Error>> {
+    let (mut harness, host, _path) = asking_about_open()?;
+    assert_eq!(harness.state().pending_action(), Some(Then::Open));
+    press_close(&mut harness);
+    harness.run();
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+    harness.get_by_label("Discard changes").click();
+    harness.step();
+    assert_eq!(harness.state().window, Window::Closing);
+    assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    assert_eq!(host.borrow().asked, []);
+    Ok(())
+}
+
+#[test]
+fn covered_notation_is_read_only() {
+    let mut harness = asking_to_quit();
+    let name = "Track 1 notation";
+    assert!(harness.get_by_label(name).accesskit_node().is_read_only());
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(!harness.get_by_label(name).accesskit_node().is_read_only());
+}

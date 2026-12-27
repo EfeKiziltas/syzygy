@@ -383,3 +383,34 @@ fn a_restored_pattern_is_sent_in_the_frame_of_the_answer() -> Result<(), Box<dyn
     assert_eq!(sent.ok_or("nothing sent")?.pattern(), &lost.pattern());
     Ok(())
 }
+
+#[test]
+fn a_limb_only_edit_asks_for_a_frame_while_stopped() -> Result<(), &'static str> {
+    let (mut app, _host) = quiet_with_host();
+    let ctx = egui::Context::default();
+    let layout = Layout::of(&app.model);
+    let delay = |app: &mut DrumApp| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.note_changes(
+                &layout,
+                &Layout::of(&app.model),
+                Transport::Stopped,
+                ui.ctx(),
+            );
+        });
+        output.textures_delta.clear();
+        output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|view| view.repaint_delay)
+    };
+    for _ in 0..3 {
+        delay(&mut app);
+    }
+    assert_eq!(delay(&mut app), Some(Duration::MAX));
+    syzygy_document::fixtures::row_mut(&mut app.model, 0)?.limb =
+        Some(syzygy_engine::Limb::LeftHand);
+    assert_eq!(layout, Layout::of(&app.model));
+    assert_eq!(delay(&mut app), Some(Duration::ZERO));
+    Ok(())
+}

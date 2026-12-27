@@ -1917,3 +1917,58 @@ fn a_clipped_step_is_painted_once_focus_scrolls_it_into_view() -> TestResult {
     assert!(!drawn(&harness, "Track 1 step 1: accent"));
     Ok(())
 }
+
+#[test]
+fn editing_the_pattern_moves_a_missing_conflict_back_to_the_last_remaining_one() {
+    let model = sixteenths(&[
+        (Instrument::Ride, "X...X...X..."),
+        (Instrument::Snare, "X..."),
+        (Instrument::Tom, "X..."),
+    ]);
+    let mut harness = tall(quiet_for(model));
+    harness.get_by_label("Previous conflict").click();
+    harness.run();
+    harness.get_by_label("Beat 3 · Tracks 1, 2, 3 need more than two hands");
+    harness.state_mut().model.set_notation(0, "X...X...");
+    harness.run();
+    harness.get_by_label("2 of 2");
+    harness.get_by_label("Beat 2 · Tracks 1, 2, 3 need more than two hands");
+}
+
+#[test]
+fn only_conflicting_hands_get_diamonds_in_the_window() -> TestResult {
+    fn diamonds(shape: &egui::Shape, ink: egui::Color32) -> usize {
+        match shape {
+            egui::Shape::Vec(children) => children.iter().map(|s| diamonds(s, ink)).sum(),
+            egui::Shape::Path(path)
+                if path.closed && path.fill == ink && path.points.len() == 4 =>
+            {
+                1
+            }
+            _ => 0,
+        }
+    }
+    let mut model = sixteenths(&[
+        (Instrument::Ride, "X"),
+        (Instrument::HiHat, "X"),
+        (Instrument::Kick, "X"),
+    ]);
+    for index in 0..2 {
+        syzygy_document::fixtures::row_mut(&mut model, index)?.limb =
+            Some(syzygy_engine::Limb::RightHand);
+    }
+    let mut harness = tall(quiet_for(model));
+    let ink = theme::palette(egui::Theme::Dark).warn;
+    let count = |h: &Harness<'static, DrumApp>| {
+        h.output()
+            .shapes
+            .iter()
+            .map(|clipped| diamonds(&clipped.shape, ink))
+            .sum::<usize>()
+    };
+    assert_eq!(count(&harness), 2);
+    syzygy_document::fixtures::row_mut(&mut harness.state_mut().model, 1)?.limb = None;
+    harness.run();
+    assert_eq!(count(&harness), 0);
+    Ok(())
+}

@@ -1350,3 +1350,56 @@ fn a_new_instrument_is_made_from_each_start_while_there_is_room() -> Result<(), 
     );
     Ok(())
 }
+
+#[test]
+fn a_made_ride_reusing_a_wav_on_the_bell_keeps_its_note_and_stroke() -> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let kit = Kit::shipped();
+    let bell = kit
+        .preset(syzygy_engine::Articulation::RideBell)
+        .ok_or("no bell")?;
+    model.add_preset(0, kit, bell);
+    let path = std::path::Path::new("wood.wav");
+    model.set_sound(
+        0,
+        SoundChoice {
+            variant: 1,
+            file: Some(path.to_owned()),
+        },
+    );
+    model.make_instrument(0, &|_| false);
+    let first = model.rows.first().ok_or("no row")?;
+    let chosen = first.selected_sound();
+    assert_eq!(chosen.file.as_deref(), Some(path));
+    assert_eq!(
+        chosen.articulation,
+        Some(syzygy_engine::Articulation::RideBell)
+    );
+    assert_eq!(chosen.key.number(), 53);
+    assert_eq!(chosen.design, bell.sound(kit).design);
+    Ok(())
+}
+
+#[test]
+fn renaming_a_sound_keeps_its_personal_name_through_edits_and_reopening()
+-> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let before = model.made_of(0).ok_or("no made instrument")?;
+    assert!(before.sounds.get(0).use_preset_name);
+    let mut now = before.as_ref().clone();
+    let sound = now.sounds.get_mut(0);
+    sound.name = Name::new("Mine")?;
+    sound.use_preset_name = false;
+    model.edit_instrument(0, &before, &now);
+    let current = model.made_of(0).ok_or("no made instrument")?;
+    assert_eq!(current.sounds.get(0).name.as_str(), "Mine");
+    assert!(!current.sounds.get(0).use_preset_name);
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("ride.json");
+    crate::storage::save(&file, &model)?;
+    let reopened = crate::storage::load(&file)?;
+    assert_eq!(reopened.made_of(0), Some(current));
+    Ok(())
+}
