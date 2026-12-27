@@ -571,6 +571,38 @@ fn a_click_that_rings_when_it_stops_rings_out() -> TestResult {
 }
 
 #[test]
+fn cancelling_an_unheard_preview_leaves_the_ringing_click_intact() -> TestResult {
+    let clicks = metronome(CountIn::Off, 4)?;
+    let mut sequencer = counted(".", CountIn::Off, 4)?;
+    sequencer.play();
+    let mut out = render(&mut sequencer, 50);
+    sequencer.click();
+    sequencer.render(&mut []);
+    sequencer.stop();
+    out.extend(render(&mut sequencer, BEAT));
+    let expected = clicks_at(&clicks, &[(0, Step::Accent)], out.len());
+    assert_all_close(&out, &expected, 0.0);
+    Ok(())
+}
+
+#[test]
+fn a_scheduled_beat_takes_precedence_over_a_preview_at_the_same_sample() -> TestResult {
+    let mut sequencer = counted(".", CountIn::Off, 4)?;
+    sequencer.play();
+    let mut out = render(&mut sequencer, BEAT);
+    sequencer.click();
+    out.extend(render(&mut sequencer, BEAT));
+    let clicks = metronome(CountIn::Off, 4)?;
+    let expected = clicks_at(
+        &clicks,
+        &[(0, Step::Accent), (BEAT, Step::Stroke)],
+        out.len(),
+    );
+    assert_all_close(&out, &expected, 0.0);
+    Ok(())
+}
+
+#[test]
 fn a_click_can_be_heard_without_playing() -> TestResult {
     let mut sequencer = quarters("X")?;
     sequencer.click();

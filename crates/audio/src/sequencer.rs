@@ -146,6 +146,8 @@ pub struct Sequencer {
     count: u64,
     /// The click that is ringing. It belongs to no track.
     click: Voice,
+    /// A manual click due at the next sample, unless a beat takes its place.
+    preview_click: bool,
     voices: [Voice; MAX_VOICES],
     /// Manual strikes due at the next sample.
     previews: Vec<Strike>,
@@ -187,6 +189,7 @@ impl Sequencer {
             metronome: None,
             count: 0,
             click: Voice::IDLE,
+            preview_click: false,
             voices: [Voice::IDLE; MAX_VOICES],
             previews: Vec::with_capacity(MAX_VOICES),
             fading: [Voice::IDLE; MAX_FADING],
@@ -262,7 +265,7 @@ impl Sequencer {
     /// previews that have not started. A ringing cymbal or click keeps its tail.
     fn cancel_previews(&mut self) {
         self.previews.clear();
-        self.click.active &= self.click.position > 0;
+        self.preview_click = false;
     }
 
     /// Plays `track` once through its strip at the next sample. A Play or Stop
@@ -422,7 +425,7 @@ impl Sequencer {
     /// [`strike`](Self::strike), this lasts only until the next Play or Stop
     /// if the click has not sounded yet.
     pub fn click(&mut self) {
-        self.start_click(0);
+        self.preview_click = self.metronome.is_some();
     }
 
     /// Puts another metronome in place of the one there is, or none.
@@ -706,6 +709,7 @@ impl Sequencer {
     /// Fades out the click that is ringing, so that another can take its place or its
     /// samples can go. One of which nobody has heard anything yet has nothing to fade.
     fn end_click(&mut self) {
+        self.preview_click = false;
         self.click.active &= self.click.position > 0;
         if let Some(metronome) = self.metronome.as_ref().filter(|_| self.click.active) {
             self.click.fade_left = self.fade_frames;
@@ -740,8 +744,12 @@ impl Sequencer {
             .min()
     }
 
-    /// Fade looser strokes through their own strips before taking any voices.
+    /// A scheduled click has first choice. Fade looser hat strokes through
+    /// their own strips before taking any voices.
     fn start_previews(&mut self, scheduled: Option<Hat>) -> Option<Hat> {
+        if self.preview_click {
+            self.start_click(0);
+        }
         let tightest = self
             .previews
             .iter()
