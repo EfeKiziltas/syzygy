@@ -183,7 +183,7 @@ impl From<(Arrangement, usize)> for Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Audition;
+    use crate::{Audition, Comparison};
     use std::error::Error;
     use syzygy_document::instrument::kit::Kit;
     use syzygy_engine::Articulation::{self, HatPedal, RideBell, RideBow};
@@ -197,7 +197,13 @@ mod tests {
         let kit = Kit::shipped();
         let selected = kit.preset(stroke).ok_or("no stroke")?.sound(kit);
         let mut stage = Audition::new().map_err(|error| error.to_string())?;
-        stage.prepare(kit, stroke.info().instrument, selected, true, 8000)
+        stage.prepare(
+            kit,
+            Comparison::Own(stroke.info().instrument),
+            selected,
+            true,
+            8000,
+        )
     }
 
     #[test]

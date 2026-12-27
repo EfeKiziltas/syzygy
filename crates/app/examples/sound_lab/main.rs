@@ -18,7 +18,7 @@ mod playback;
 mod window_tests;
 mod work;
 
-use audition::Audition;
+use audition::{Audition, Comparison};
 use playback::{Output, Playback};
 use work::{Work, kit_instrument};
 
@@ -116,10 +116,7 @@ struct Session {
     drafts: Vec<Work>,
     closing: Closing,
     in_groove: bool,
-    /// The instrument of the kit that it is compared with, and stands in for in the groove.
-    rival: Instrument,
-    /// A sound of the rival to hear in its place.
-    instead: Option<usize>,
+    comparison: Comparison,
     playback: Playback,
     /// Listen may be what finishes a keyboard edit in the same frame.
     listen: bool,
@@ -162,7 +159,8 @@ impl Session {
         }));
         let rival = Instrument::Ride;
         let made = fresh(&kit, Preset::first(rival), &shelf);
-        let mix = audition.prepare(&kit, rival, made.sounds.get(0), false, sample_rate);
+        let comparison = Comparison::Own(rival);
+        let mix = audition.prepare(&kit, comparison, made.sounds.get(0), false, sample_rate);
         Self {
             sample_rate,
             audition,
@@ -175,8 +173,7 @@ impl Session {
             drafts: Vec::new(),
             closing: Closing::Editing,
             in_groove: false,
-            rival,
-            instead: None,
+            comparison,
             playback: Playback::new(mix),
             listen: false,
             said: None,
@@ -184,18 +181,14 @@ impl Session {
     }
 
     fn heard(&self) -> &MadeSound {
-        match self.instead {
-            Some(place) => self.kit.sounds(self.rival).get(place),
-            None => self.work.selected(),
-        }
+        self.comparison.heard(&self.kit, self.work.selected())
     }
 
     fn refresh(&mut self, changed: bool) {
-        let selected = self.heard().clone();
         let mix = self.audition.prepare(
             &self.kit,
-            self.rival,
-            &selected,
+            self.comparison,
+            self.work.selected(),
             self.in_groove,
             self.sample_rate,
         );
@@ -214,13 +207,12 @@ impl Session {
     /// opened again, as there is no Undo here.
     fn change_to(&mut self, work: Work) {
         // One of the kit plays its own part of the groove.
-        self.rival = work.family().unwrap_or(self.rival);
+        self.comparison = Comparison::Own(work.family().unwrap_or(self.comparison.instrument()));
         self.drafts.retain(|other| other != &work);
         let before = std::mem::replace(&mut self.work, work);
         if before.touched && !self.is_saved(&before) && !self.drafts.contains(&before) {
             self.drafts.push(before);
         }
-        self.instead = None;
         self.said = None;
     }
 
@@ -269,7 +261,7 @@ impl Session {
         player: &mut impl Output,
         status: Option<Transport>,
     ) -> (bool, Option<Work>) {
-        let before = (self.in_groove, self.rival, self.instead);
+        let before = (self.in_groove, self.comparison);
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
             let command = self.playback.button(status.unwrap_or_default());
@@ -290,14 +282,22 @@ impl Session {
             picked = self.open_list(ui).or(new.map(Work::from));
         });
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.instead, None, "This instrument");
+            let instrument = self.comparison.instrument();
+            ui.selectable_value(
+                &mut self.comparison,
+                Comparison::Own(instrument),
+                "This instrument",
+            );
             ui.label("or");
-            let rival = ComboBox::from_id_salt("rival").selected_text(self.rival.name());
+            let rival = ComboBox::from_id_salt("rival").selected_text(instrument.name());
             let picked = drop_down(ui, rival, "Compare with", |ui| {
                 let mut picked = None;
                 for instrument in Instrument::ALL {
                     if ui
-                        .selectable_label(instrument == self.rival, instrument.name())
+                        .selectable_label(
+                            instrument == self.comparison.instrument(),
+                            instrument.name(),
+                        )
                         .clicked()
                     {
                         picked = Some(instrument);
@@ -305,29 +305,30 @@ impl Session {
                 }
                 picked
             });
-            if let Some(instrument) = picked.inner {
-                self.rival = instrument;
+            if let Some(next) = picked.inner
+                && next != instrument
+            {
+                self.comparison = Comparison::Own(next);
             }
-            if self.rival != before.1 {
-                self.instead = None;
-            }
-            let name = self.instead.map_or_else(
-                || "Kit sound…".into(),
-                |i| self.kit.sounds(self.rival).get(i).kit_label(),
-            );
+            let (name, variant) = match self.comparison {
+                Comparison::Own(_) => ("Kit sound…".into(), None),
+                Comparison::Kit(preset) => {
+                    (preset.sound(&self.kit).kit_label(), Some(preset.variant()))
+                }
+            };
             let list = ComboBox::from_id_salt("comparison sound")
                 .selected_text(name.as_ref())
                 .width(168.0)
                 .height(340.0)
                 .truncate();
             let preset = drop_down(ui, list, "Comparison sound", |ui| {
-                kit_sound_list(ui, &self.kit, self.rival, self.instead)
+                kit_sound_list(ui, &self.kit, self.comparison.instrument(), variant)
             });
             if let Some(preset) = preset.inner {
-                self.instead = Some(preset.variant());
+                self.comparison = Comparison::Kit(preset);
             }
         });
-        let changed = (self.in_groove, self.rival, self.instead) != before;
+        let changed = (self.in_groove, self.comparison) != before;
         (changed, picked)
     }
 
@@ -363,11 +364,10 @@ impl Session {
             self.work.chosen = edit.apply(sounds, self.work.chosen, &self.kit);
         }
         let family = self.work.family();
-        if panel.sound.is_some() || stroke(self.work.selected()) != before || family != original {
-            self.instead = None;
-        }
         if family != original {
-            self.rival = family.unwrap_or(self.rival);
+            self.comparison = Comparison::Own(family.unwrap_or(self.comparison.instrument()));
+        } else if panel.sound.is_some() || stroke(self.work.selected()) != before {
+            self.comparison = Comparison::Own(self.comparison.instrument());
         }
         ui.separator();
         self.finished(ui, id, online) || family != original
@@ -561,7 +561,8 @@ mod tests {
         assert_eq!(work.family(), Some(Instrument::Tom));
         let mut stage = Audition::new()?;
         let source = work.made.sounds.get(0);
-        let (mix, place) = stage.prepare(kit, Instrument::Tom, source, true, 8_000)?;
+        let (mix, place) =
+            stage.prepare(kit, Comparison::Own(Instrument::Tom), source, true, 8_000)?;
         assert_eq!(mix.pattern().tracks.len(), 5);
         let track = mix.pattern().tracks.get(place).ok_or("no tom")?;
         assert_eq!(track.part.key().number(), 50);

@@ -139,7 +139,7 @@ fn choosing_a_comparison_without_a_mouse_closes_the_menu() -> TestResult {
             window.get_by_label("Tom").click_accesskit();
         }
         window.run();
-        assert_eq!(window.state().lab.rival, Instrument::Tom);
+        assert_eq!(window.state().lab.comparison.instrument(), Instrument::Tom);
         assert!(!egui::Popup::is_any_open(&window.ctx));
     }
     Ok(())
@@ -196,7 +196,10 @@ fn returning_to_a_draft_reopens_the_sound_that_was_being_edited() -> TestResult 
     }
     resume(&mut window, "Draft 1 · Snare");
     assert_eq!(window.state().lab.work.chosen, chosen);
-    assert_eq!(window.state().lab.rival, Instrument::Snare);
+    assert_eq!(
+        window.state().lab.comparison.instrument(),
+        Instrument::Snare
+    );
     Ok(())
 }
 
@@ -255,15 +258,15 @@ fn a_new_export_note_does_not_play_or_end_a_comparison() -> TestResult {
         if compare {
             click(&mut window, "Comparison sound");
             click(&mut window, "Ride · Bell · Ping");
-            assert!(window.state().lab.instead.is_some());
+            assert!(matches!(window.state().lab.comparison, Comparison::Kit(_)));
         }
-        let other = window.state().lab.instead;
+        let other = window.state().lab.comparison;
         window.state_mut().audio.calls.clear();
         click(&mut window, "Lab MIDI export note");
         click(&mut window, "36 Bass Drum 1");
         let state = window.state();
         assert_eq!(state.lab.work.made.sounds.get(0).key.number(), 36);
-        assert_eq!(state.lab.instead, other);
+        assert_eq!(state.lab.comparison, other);
         if compare {
             assert_eq!(state.audio.calls, []);
         } else {
@@ -283,7 +286,10 @@ fn a_new_export_note_does_not_play_or_end_a_comparison() -> TestResult {
         window.event(egui::Event::Text("40".to_owned()));
         window.key_press(egui::Key::Enter);
         window.run();
-        assert!(window.state().lab.instead.is_none());
+        assert_eq!(
+            window.state().lab.comparison,
+            Comparison::Own(Instrument::Ride)
+        );
         assert_eq!(
             window.state().audio.calls,
             [Heard::Accepted, Heard::Listen(Some(Articulation::RideBow))]
