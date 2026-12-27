@@ -80,7 +80,7 @@ starts silent. Discard old Play requests and previews wherever they are held.
 - Use `RowId` and `SoundId`. Keep focus through edits. Replacing a preset
   retires old actions. Use `focus::pass_to`. Discover surviving controls in tests.
   Check the first fresh key after Undo or reconnect. Test numbers by dragging and typing.
-- Paths split at `by_key`. After changing one, test mouse, keys and screen reader.
+- Test both `by_key` paths with mouse, keys and screen reader. Check selected and unselected items.
 
 ## Tests
 

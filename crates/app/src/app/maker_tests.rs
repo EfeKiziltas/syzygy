@@ -883,6 +883,8 @@ fn two_instruments_of_one_name_can_be_told_apart_and_chosen() -> TestResult {
 
 #[test]
 fn choosing_an_identical_instrument_links_the_tracks_and_undo_separates_them() -> TestResult {
+    use egui::accesskit::Toggled;
+
     let mut model = four_tracks();
     for index in [0, 1] {
         let mut made = shaker()?;
@@ -893,7 +895,9 @@ fn choosing_an_identical_instrument_links_the_tracks_and_undo_separates_them() -
     let mut harness = shown(quiet_for(model));
     assert!(!harness.state().is_edited());
     click(&mut harness, "Track 2 instrument");
-    harness.get_by_label("Shaker · Track 2");
+    let chosen = |label| harness.get_by_label(label).accesskit_node().toggled();
+    assert_eq!(chosen("Shaker · Track 2"), Some(Toggled::True));
+    assert_eq!(chosen("Shaker · Track 1"), Some(Toggled::False));
     harness.get_by_label("Shaker · Track 1").click_accesskit();
     harness.run();
     assert_eq!(row(&harness, 1)?.sound.variant, 1);
