@@ -209,7 +209,9 @@ impl DrumApp {
         let replaced = self
             .audio
             .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
-        self.collect_export();
+        if self.collect_export() {
+            syzygy::focus::keep_error_visible(&ctx);
+        }
         self.retry(Command::Stop, now);
         let reported = self.audio.transport();
         let shown = reported.map(|state| self.audio.button(state));

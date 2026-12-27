@@ -137,14 +137,15 @@ impl DrumApp {
     /// Shows the result of the export that was running, once it has finished.
     /// An export that failed keeps the window open, so the problem can be
     /// read. A close that waited for it is carried out at the end of the
-    /// frame, by [`close_if_waiting`](Self::close_if_waiting).
-    pub(super) fn collect_export(&mut self) {
+    /// frame, by [`close_if_waiting`](Self::close_if_waiting). Returns whether
+    /// an error arrived on this pass.
+    pub(super) fn collect_export(&mut self) -> bool {
         let Some(outcome) = self.export.as_ref().map(Receiver::try_recv) else {
-            return;
+            return false;
         };
         let result = match outcome {
             Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => {
                 Err("The export stopped before it was finished".to_owned())
             }
@@ -155,6 +156,7 @@ impl DrumApp {
         if failed {
             self.cancel_quit_after_export_error();
         }
+        failed
     }
 }
 

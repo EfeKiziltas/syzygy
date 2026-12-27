@@ -58,18 +58,20 @@ fn for_field(event: &egui::Event) -> bool {
     )
 }
 
-/// egui gives up focus on a press before the field gets to read any
-/// earlier keys in the same frame. Give the field that pass first.
+/// Keep edits, presses and close commands in order at the frame boundary.
 #[derive(Default)]
-struct FieldInput {
+struct WindowEvents {
     after_edit: Vec<egui::Event>,
+    keep_open: bool,
 }
 
-impl egui::Plugin for FieldInput {
+impl egui::Plugin for WindowEvents {
     fn debug_name(&self) -> &'static str {
-        "field input"
+        "window events"
     }
 
+    // egui gives up focus on a press before the field gets to read any
+    // earlier keys in the same frame. Give the field that pass first.
     fn input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
         use egui::Event;
         if !self.after_edit.is_empty() {
@@ -92,6 +94,23 @@ impl egui::Plugin for FieldInput {
             edited |= for_field(event);
         }
     }
+
+    fn output_hook(&mut self, ctx: &Context, output: &mut egui::FullOutput) {
+        if std::mem::take(&mut self.keep_open)
+            && let Some(viewport) = output.viewport_output.get_mut(&ctx.viewport_id())
+        {
+            viewport
+                .commands
+                .retain(|c| *c != egui::ViewportCommand::Close);
+        }
+    }
+}
+
+/// A menu or shortcut can have issued Close before a worker reported a
+/// failure. Only cancel that command. If it reaches the window system,
+/// it comes back on the next pass as though Quit had been pressed again.
+pub fn keep_error_visible(ctx: &Context) {
+    ctx.plugin_or_default::<WindowEvents>().lock().keep_open = true;
 }
 
 /// Takes the keyboard from the control that has it, so that a number that is
@@ -111,7 +130,7 @@ pub fn finish_edit(ctx: &Context) -> Option<Id> {
 /// reader: a number that is typed would not count for the Save that it presses.
 /// Returns whether it did so.
 pub fn leave_field_on_press(ctx: &Context) -> bool {
-    ctx.plugin_or_default::<FieldInput>();
+    ctx.plugin_or_default::<WindowEvents>();
     let pressed = ctx.input(|input| {
         let pressed = input.pointer.any_pressed();
         input.pointer.interact_pos().filter(|_| pressed)
@@ -222,6 +241,31 @@ fn arrived(ui: &Ui) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_write_only_cancels_the_matching_close_command() {
+        use egui::{Plugin, ViewportCommand};
+        let mut window = egui_kittest::Harness::new_ui(|_| {});
+        window.run();
+        assert_eq!(WindowEvents::default().debug_name(), "window events");
+        for failed in [true, false] {
+            if failed {
+                keep_error_visible(&window.ctx);
+            }
+            window.ctx.send_viewport_cmd(ViewportCommand::Focus);
+            window.ctx.send_viewport_cmd(ViewportCommand::Close);
+            window.step();
+            let sent = |cmd| {
+                window
+                    .output()
+                    .viewport_output
+                    .get(&egui::ViewportId::ROOT)
+                    .is_some_and(|view| view.commands.contains(&cmd))
+            };
+            assert!(sent(ViewportCommand::Focus));
+            assert_ne!(sent(ViewportCommand::Close), failed);
+        }
+    }
 
     #[test]
     fn a_reminder_asks_for_a_frame_and_is_there_once() {

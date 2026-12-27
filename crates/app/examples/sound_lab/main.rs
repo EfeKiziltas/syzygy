@@ -481,6 +481,7 @@ impl Session {
     /// Drafts in Open live only until the window closes.
     fn check_close(&mut self, ctx: &egui::Context, save_failed: bool) {
         if save_failed {
+            syzygy::focus::keep_error_visible(ctx);
             self.closing = Closing::Editing;
         } else if self.closing == Closing::Requested && self.saving.is_none() {
             if std::iter::once(&self.work)

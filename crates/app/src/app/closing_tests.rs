@@ -230,6 +230,24 @@ fn a_failed_export_keeps_the_window_open_when_discard_arrives_with_it() -> Resul
 }
 
 #[test]
+fn a_window_command_cannot_hide_the_export_failure_that_arrives_with_it()
+-> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (mut harness, host) = exporting(directory.path(), "fail.mid");
+    host.borrow_mut().jobs.clear();
+    harness.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    harness.step();
+    assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    assert_eq!(
+        status_text(harness.state())?,
+        "The export stopped before it was finished"
+    );
+    press_close(&mut harness);
+    assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    Ok(())
+}
+
+#[test]
 fn covered_controls_cannot_edit_the_pattern_behind_discard() {
     let mut harness = harness();
     harness.state_mut().model.cycle_step(0, 1);

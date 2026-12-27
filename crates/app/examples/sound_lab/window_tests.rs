@@ -238,6 +238,21 @@ fn the_lab_saves_the_final_digit_even_when_save_arrives_with_it() -> TestResult 
 }
 
 #[test]
+fn a_window_command_cannot_hide_the_save_failure_that_arrives_with_it() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab save to the app");
+    drop(window.state_mut().job.take().ok_or("no save")?);
+    window.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    window.step();
+    assert!(!sent(&window, &egui::ViewportCommand::Close));
+    window.run();
+    window.get_by_label_contains("Saving stopped");
+    close_requested(&mut window);
+    assert!(sent(&window, &egui::ViewportCommand::Close));
+    Ok(())
+}
+
+#[test]
 fn covered_controls_cannot_save_a_draft_behind_discard() -> TestResult {
     let mut window = shown()?;
     click(&mut window, "Lab duplicate sound");
