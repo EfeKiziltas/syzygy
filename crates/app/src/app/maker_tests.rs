@@ -119,7 +119,7 @@ fn the_section_closes_and_opens_again() -> TestResult {
 }
 
 #[test]
-fn a_press_on_the_previous_family_cannot_load_an_unrelated_preset() -> TestResult {
+fn a_press_on_the_previous_family_cannot_load_an_unrelated_preset() {
     let mut harness = shown(quiet_for(four_tracks()));
     click(&mut harness, "New instrument");
     together(&mut harness, ["Ride presets", "Kick · Deep"]);
@@ -131,7 +131,6 @@ fn a_press_on_the_previous_family_cannot_load_an_unrelated_preset() -> TestResul
     assert_eq!(harness.state().model, before);
     click(&mut harness, "Kick · Punchy");
     assert_ne!(harness.state().model, before);
-    Ok(())
 }
 
 #[test]
