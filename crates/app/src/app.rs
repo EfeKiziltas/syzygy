@@ -448,7 +448,7 @@ impl DrumApp {
     fn answer_request(&mut self, request: Request, ctx: &egui::Context) {
         let done = match request {
             Request::LoadSound(target) => {
-                if let Some(place) = target.place_in(&self.model) {
+                if let Some(place) = target.wav_place_in(&self.model) {
                     self.run_sound_dialog(place);
                 }
                 return;

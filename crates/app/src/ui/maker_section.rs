@@ -72,7 +72,7 @@ pub(super) fn maker_section(
         listen: false,
     };
     ui.horizontal_wrapped(|ui| {
-        let sound = now.sounds.id(row.sound.variant);
+        let sound = row.sound.source(&row.instrument);
         output.listen = listen_button(ui, &scope, sound, audible);
         output.request = shelf_footer(ui, &scope, now, choices.shelf, &taken)
             .map(|choice| Request::Shelf(row.id, Arc::clone(now), choice));

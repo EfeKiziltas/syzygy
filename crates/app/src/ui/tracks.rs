@@ -60,6 +60,13 @@ impl SoundTarget {
             && before.articulation == now.articulation)
             .then_some(place)
     }
+
+    /// A track WAV also inherits the selected sound's MIDI note.
+    pub fn wav_place_in(&self, model: &Model) -> Option<usize> {
+        let place = self.place_in(model)?;
+        let original = self.instrument.sounds().get(self.sound.variant);
+        (original.key == model.rows.get(place)?.selected_sound().key).then_some(place)
+    }
 }
 
 /// What the user asked for that the app has to do: it is about files, or there is

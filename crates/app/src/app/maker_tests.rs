@@ -1491,3 +1491,24 @@ fn make_my_own_does_not_copy_the_bow_after_undoing_the_bell() -> TestResult {
     assert!(row(&harness, 0)?.instrument.made().is_some());
     Ok(())
 }
+
+#[test]
+fn undo_does_not_redirect_a_wav_to_another_midi_note() -> TestResult {
+    let host = fake::host([]);
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let mut harness = shown(with_model(host.clone(), model));
+    click(&mut harness, "Track 1 edit the instrument");
+    click(&mut harness, "Track 1 MIDI export note");
+    harness.get_by_label("56 Cowbell").click_accesskit();
+    harness.run();
+    assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 56);
+    click(&mut harness, "Track 1 sound");
+    together(&mut harness, ["Undo", "Load WAV…"]);
+    assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 51);
+    assert_eq!(host.borrow().asked, []);
+    click(&mut harness, "Track 1 sound");
+    click(&mut harness, "Load WAV…");
+    assert_eq!(host.borrow().asked, [FileRequest::LoadSound]);
+    Ok(())
+}

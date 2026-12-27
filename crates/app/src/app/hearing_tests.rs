@@ -561,3 +561,33 @@ fn listen_cannot_follow_a_same_frame_switch_or_deletion_of_the_shared_sound() ->
     }
     Ok(())
 }
+
+#[test]
+fn a_delayed_listen_cannot_switch_between_a_track_wav_and_its_stand_in() -> TestResult {
+    use super::test_support::{delayed_click, write_wav};
+    let directory = tempfile::tempdir()?;
+    let wav = write_wav(directory.path(), "mine.wav")?;
+    let mut model = shared_shaker()?;
+    model.set_sound(0, SoundChoice::file(wav.clone()));
+    let mut rig = Rig::new(model);
+    rig.open_panel(1);
+    rig.output.borrow_mut().transport = Transport::Playing;
+    rig.harness.run_steps(3);
+
+    for (action, expected) in [
+        ("Track 1 sound Dry", SoundChoice::builtin(0)),
+        ("Undo", SoundChoice::file(wav)),
+    ] {
+        let press = delayed_click(rig.harness.get_by_label("Track 1 listen"));
+        rig.click(action);
+        let row = rig.harness.state().model.rows.first().ok_or("lost track")?;
+        assert_eq!(row.sound, expected);
+        rig.output.borrow_mut().calls.clear();
+        rig.harness.event(press);
+        rig.harness.run_steps(3);
+        assert!(rig.heard().is_empty(), "{action}");
+        rig.click("Track 1 listen");
+        assert_eq!(rig.heard(), [0], "{action}");
+    }
+    Ok(())
+}
