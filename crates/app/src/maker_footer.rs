@@ -100,7 +100,7 @@ pub fn listen_button(
     if !audible {
         ui.label(RichText::new("Silent: muted, or another track plays solo.").weak());
     }
-    button.clicked()
+    crate::widgets::audio_clicked(&button)
 }
 
 /// A button that writes the kit or an instrument list. A reader can

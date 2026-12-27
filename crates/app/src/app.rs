@@ -295,8 +295,9 @@ impl DrumApp {
             self.perform_shown(MenuAction::TogglePlay, shown, &ctx, now);
         }
         let refused = self.send_wanted(&after);
-        if silent {
-            // This includes Listen and edits still in the old window's input.
+        if silent && (replaced || tracks.listen.is_none()) {
+            // An old edit cannot preview itself. A fresh Listen can arrive
+            // in the same pass that finishes the edit on the new device.
             self.playback.hush();
         } else {
             self.send_stroke(refused, &ctx);

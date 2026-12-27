@@ -168,15 +168,22 @@ pub fn play_button(ui: &mut egui::Ui, theme: Theme, command: crate::transport::C
         ink,
     );
     let response = response.on_hover_text("Space");
-    // egui treats repeated Space and Enter on a focused button as
-    // clicks. One held key must never start and then stop a groove.
-    response.clicked()
-        && (response.clicked_by(egui::PointerButton::Primary)
-            || ui.input(|input| {
-                input.has_accesskit_action_request(response.id, egui::accesskit::Action::Click)
-                    || space_was_pressed(input)
-                    || pressed_once(input, egui::Key::Enter)
-            }))
+    audio_clicked(&response)
+}
+
+/// A pointer press can predate the current device. Screen readers address
+/// the specific button and a held Space or Enter must trigger it only once.
+pub(crate) fn audio_clicked(response: &Response) -> bool {
+    if !response.clicked() {
+        return false;
+    }
+    let pointer = response.clicked_by(egui::PointerButton::Primary);
+    let focused = response.has_focus();
+    (pointer && crate::focus::current_release(&response.ctx))
+        || response.ctx.input(|input| {
+            input.has_accesskit_action_request(response.id, egui::accesskit::Action::Click)
+                || (focused && (space_was_pressed(input) || pressed_once(input, egui::Key::Enter)))
+        })
 }
 
 /// Whether Space was pressed in this frame. The repeats of a held key do not count.

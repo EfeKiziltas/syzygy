@@ -1380,6 +1380,168 @@ fn pressing_listen_while_playing_can_finish_a_knob_and_request_one_stroke() -> T
 }
 
 #[test]
+fn the_first_press_on_the_new_device_is_not_lost_to_an_old_one() -> TestResult {
+    use super::test_support::mouse_button;
+
+    for label in ["Play", "Track 1 listen"] {
+        for (old_mouse, new_mouse) in [(false, false), (false, true), (true, false)] {
+            let (mut harness, old, host) = audible_maker()?;
+            // The replacement really is shown before the deferred press arrives.
+            harness
+                .ctx
+                .options_mut(|opt| opt.max_passes = std::num::NonZeroUsize::MIN);
+            harness.get_by_label(TEMPO).click();
+            steps(&mut harness, 5);
+            type_text(&mut harness, "9");
+            let button = harness.get_by_label(label);
+            let pos = button.rect().center();
+            let press = delayed_click(button);
+            let events = &mut harness.input_mut().events;
+            events.push(egui::Event::Text("3".into()));
+            if old_mouse {
+                events.extend([egui::Event::PointerMoved(pos), mouse_button(pos, true)]);
+            } else {
+                events.push(press);
+            }
+            let next = fake::output();
+            old.borrow_mut().failed = true;
+            host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+            harness.step();
+            assert!(!calls(&next).iter().any(makes_sound));
+            let fresh = harness.get_by_label(label);
+            if new_mouse {
+                fresh.click();
+            } else {
+                fresh.click_accesskit();
+            }
+            harness.step();
+            if old_mouse {
+                harness.input_mut().events.push(mouse_button(pos, false));
+            }
+            steps(&mut harness, 5);
+            assert_eq!(harness.state().model.bpm.bpm(), 93);
+            let played = calls(&next)
+                .into_iter()
+                .filter(makes_sound)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                played.len(),
+                1,
+                "{label}, old mouse={old_mouse}, new mouse={new_mouse}, {played:?}"
+            );
+            assert_eq!(played.contains(&Call::Play), label == "Play");
+        }
+    }
+    Ok(())
+}
+
+/// The last digit and a press arrive on the output that is being replaced.
+/// Return after that pass, with the press waiting for the digit to count.
+fn replace_after_digit(
+    digit: &str,
+    presses: impl FnOnce(&Shown) -> Vec<egui::Event>,
+) -> (Shown, fake::SharedOutput) {
+    let (app, old, host) = with_sound();
+    let mut harness = shown(app);
+    harness
+        .ctx
+        .options_mut(|opt| opt.max_passes = std::num::NonZeroUsize::MIN);
+    harness.get_by_label(TEMPO).click();
+    steps(&mut harness, 5);
+    let events = presses(&harness);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text(digit.into()));
+    harness.input_mut().events.extend(events);
+    let next = fake::output();
+    old.borrow_mut().failed = true;
+    host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+    harness.step();
+    (harness, next)
+}
+
+#[test]
+fn holding_space_through_a_reconnect_cannot_play_until_a_fresh_press() {
+    use super::test_support::space_bar;
+    let (mut harness, next) = replace_after_digit("93", |window| {
+        vec![delayed_click(window.get_by_label("Play")), space_bar()]
+    });
+    steps(&mut harness, 4);
+    assert_eq!(harness.state().model.bpm.bpm(), 93);
+    assert!(!calls(&next).contains(&Call::Play));
+    harness.key_down(egui::Key::Space);
+    harness.step();
+    assert!(!calls(&next).contains(&Call::Play));
+    harness.key_up(egui::Key::Space);
+    harness.step();
+    harness.key_press(egui::Key::Space);
+    steps(&mut harness, 3);
+    assert!(calls(&next).contains(&Call::Play));
+}
+
+#[test]
+fn enter_cannot_revive_an_old_click_on_play() {
+    use super::test_support::{key_down, mouse_button};
+    let (mut harness, next) = replace_after_digit("93", |window| {
+        let pos = window.get_by_label("Play").rect().center();
+        vec![
+            egui::Event::PointerMoved(pos),
+            mouse_button(pos, true),
+            mouse_button(pos, false),
+            key_down(egui::Key::Enter),
+        ]
+    });
+    steps(&mut harness, 4);
+    assert_eq!(harness.state().model.bpm.bpm(), 93);
+    assert!(!calls(&next).contains(&Call::Play));
+}
+
+#[test]
+fn a_new_mouse_down_cannot_authorise_the_preceding_release() {
+    use super::test_support::mouse_button;
+    for label in ["Play", TEMPO] {
+        let (mut harness, next) = replace_after_digit("93", |window| {
+            let pos = window.get_by_label("Play").rect().center();
+            vec![egui::Event::PointerMoved(pos), mouse_button(pos, true)]
+        });
+        harness.step();
+        assert_eq!(harness.state().model.bpm.bpm(), 93);
+        let old = harness.get_by_label("Play").rect().center();
+        let fresh = harness.get_by_label(label).rect().center();
+        harness.input_mut().events.extend([
+            mouse_button(old, false),
+            egui::Event::PointerMoved(fresh),
+            mouse_button(fresh, true),
+        ]);
+        harness.step();
+        assert!(!calls(&next).contains(&Call::Play), "{label}");
+        harness.input_mut().events.push(mouse_button(fresh, false));
+        steps(&mut harness, 4);
+        assert_eq!(calls(&next).contains(&Call::Play), label == "Play");
+    }
+}
+
+#[test]
+fn a_second_edit_on_the_new_device_keeps_its_own_play_press() {
+    use super::test_support::mouse_button;
+    let (mut harness, next) = replace_after_digit("9", |window| {
+        vec![delayed_click(window.get_by_label(TEMPO))]
+    });
+    let pos = harness.get_by_label("Play").rect().center();
+    harness.input_mut().events.extend([
+        egui::Event::Text("3".into()),
+        egui::Event::PointerMoved(pos),
+        mouse_button(pos, true),
+    ]);
+    harness.step();
+    harness.input_mut().events.push(mouse_button(pos, false));
+    steps(&mut harness, 4);
+    assert_eq!(harness.state().model.bpm.bpm(), 93);
+    assert!(calls(&next).contains(&Call::Play));
+}
+
+#[test]
 fn a_replace_press_expires_after_a_knob_is_finished_by_a_different_click() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (mut harness, _menu, _host) = with_maker(Some(folder.path()))?;

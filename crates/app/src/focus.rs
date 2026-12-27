@@ -67,8 +67,58 @@ fn for_field(event: &egui::Event) -> bool {
 struct WindowEvents {
     after_edit: Vec<egui::Event>,
     output_revision: u64,
-    deferred_on_old_output: bool,
+    old: OldInput,
     keep_open: bool,
+}
+
+/// Events queued behind a field edit before the output was replaced.
+/// They precede any fresh input, even when a second edit splits the queue.
+#[derive(Default)]
+struct OldInput {
+    waiting: usize,
+    replayed: usize,
+    pointer_down: bool,
+    released: bool,
+}
+
+impl OldInput {
+    fn replay(&mut self, events: &[egui::Event]) {
+        self.replayed = self.waiting.min(events.len());
+        self.waiting -= self.replayed;
+        self.released = false;
+        if self.replayed == 0 && !self.pointer_down {
+            return;
+        }
+        // A release can be followed by the next press in this same pass.
+        for (index, event) in events.iter().enumerate() {
+            if let egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed,
+                ..
+            } = event
+            {
+                if *pressed {
+                    self.pointer_down = index < self.replayed;
+                } else {
+                    self.released = std::mem::take(&mut self.pointer_down);
+                }
+            }
+        }
+    }
+}
+
+/// egui gives up focus on a press before the field gets to read any
+/// earlier keys in the same frame. Give the field that pass first.
+fn press_after_edit(events: &[egui::Event]) -> Option<usize> {
+    use egui::Event;
+    let mut edited = false;
+    events.iter().position(|event| {
+        let pressed = matches!(event, Event::PointerButton { pressed: true, .. })
+            || matches!(event, Event::AccessKitActionRequest(request)
+                if request.action == egui::accesskit::Action::Click);
+        edited |= for_field(event);
+        edited && pressed
+    })
 }
 
 impl egui::Plugin for WindowEvents {
@@ -76,29 +126,19 @@ impl egui::Plugin for WindowEvents {
         "window events"
     }
 
-    // egui gives up focus on a press before the field gets to read any
-    // earlier keys in the same frame. Give the field that pass first.
     fn input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
-        use egui::Event;
         if !self.after_edit.is_empty() {
             self.after_edit.append(&mut input.events);
             std::mem::swap(&mut self.after_edit, &mut input.events);
         }
-        if input.events.len() < 2 || !ctx.text_edit_focused() {
-            return;
+        if input.events.len() >= 2
+            && ctx.text_edit_focused()
+            && let Some(index) = press_after_edit(&input.events)
+        {
+            self.after_edit = input.events.split_off(index);
+            ctx.request_repaint();
         }
-        let mut edited = false;
-        for (index, event) in input.events.iter().enumerate() {
-            let pressed = matches!(event, Event::PointerButton { pressed: true, .. })
-                || matches!(event, Event::AccessKitActionRequest(request)
-                    if request.action == egui::accesskit::Action::Click);
-            if edited && pressed {
-                self.after_edit = input.events.split_off(index);
-                ctx.request_repaint();
-                break;
-            }
-            edited |= for_field(event);
-        }
+        self.old.replay(&input.events);
     }
 
     fn output_hook(&mut self, ctx: &Context, output: &mut egui::FullOutput) {
@@ -117,30 +157,32 @@ impl egui::Plugin for WindowEvents {
 /// silent, and retire the buttons it hit before the device changed.
 #[must_use]
 pub fn silence_old_input(ctx: &Context, replaced: bool) -> bool {
-    let plugin = ctx.plugin_or_default::<WindowEvents>();
-    let mut events = plugin.lock();
-    let silent = replaced || events.deferred_on_old_output;
-    if replaced {
-        // Space is a transport shortcut once the queued press leaves the
-        // field. Keep text events and any keys pressed on the new device.
-        events.after_edit.retain(|event| {
-            !matches!(
-                event,
-                egui::Event::Key {
-                    key: egui::Key::Space,
-                    pressed: true,
+    let old_count = {
+        let plugin = ctx.plugin_or_default::<WindowEvents>();
+        let mut events = plugin.lock();
+        if replaced {
+            events.output_revision = events.output_revision.wrapping_add(1);
+            events.old.waiting = events.after_edit.len();
+        }
+        events.old.replayed
+    };
+    if old_count != 0 {
+        // egui must see the key-down to recognise repeats. Suppress the
+        // shortcut only after it has recorded which keys are held.
+        ctx.input_mut(|input| {
+            for event in input.events.iter_mut().take(old_count) {
+                if let egui::Event::Key {
+                    key: egui::Key::Space | egui::Key::Enter,
+                    repeat,
                     ..
+                } = event
+                {
+                    *repeat = true;
                 }
-            )
+            }
         });
     }
-    if silent {
-        // A replayed pointer press is hit-tested against the preceding
-        // pass, so give the buttons new identities on that pass too.
-        events.output_revision = events.output_revision.wrapping_add(1);
-        events.deferred_on_old_output = !events.after_edit.is_empty();
-    }
-    silent
+    replaced || old_count != 0
 }
 
 /// A button is waiting for the last character of a field to count.
@@ -149,6 +191,11 @@ pub(crate) fn press_waiting(ctx: &Context) -> bool {
         .lock()
         .after_edit
         .is_empty()
+}
+
+/// Did the click released in this pass start on the current output?
+pub(crate) fn current_release(ctx: &Context) -> bool {
+    !ctx.plugin_or_default::<WindowEvents>().lock().old.released
 }
 
 /// Scope Play and Listen to the device the user saw when pressing them.
