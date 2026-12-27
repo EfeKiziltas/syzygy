@@ -66,9 +66,9 @@ fn conflicts_name_the_two_playing_areas_even_when_both_tracks_are_toms()
         row.limb = Some(Limb::RightHand);
     }
     let mut cache = OverviewCache::of(&model);
-    let (_, where_to_edit) = cache.conflict_at(0).ok_or("no conflict")?;
+    let advice = cache.conflict_at(0).ok_or("no conflict")?;
     assert_eq!(
-        where_to_edit,
+        advice.steps,
         "Track 1 step 1 (Tom · High · Centre)   /   Track 2 step 1 (Tom · Low · Edge)"
     );
     Ok(())
@@ -99,12 +99,18 @@ fn a_fixed_hand_changes_the_score_without_changing_the_played_pattern() -> Resul
     assert!(state.summary().contains("limbs never meet"));
     assert!(state.summary().ends_with("1 limb conflict"));
     assert_eq!(cache.limb_notice(), Some("1 limb conflict"));
+    let advice = cache.conflict_at(0).ok_or("no conflict")?;
     assert_eq!(
-        cache.conflict_at(0),
-        Some((
-            "Beat 1¼ · Tracks 1, 2 need the same right hand",
-            "Track 1 step 2 (Ride · Bow)   /   Track 2 step 2 (Hi-hat · Bow · Closed)",
-        ))
+        advice.reason,
+        "Beat 1¼ · Tracks 1, 2 need the same right hand"
+    );
+    assert_eq!(
+        advice.steps,
+        "Track 1 step 2 (Ride · Bow)   /   Track 2 step 2 (Hi-hat · Bow · Closed)",
+    );
+    assert_eq!(
+        advice.suggestion,
+        "Choose Either hand on one track or move a hit."
     );
     assert_eq!(cache.conflict_at(1), None);
     row_mut(&mut model, 1)?.limb = Some(LeftHand);

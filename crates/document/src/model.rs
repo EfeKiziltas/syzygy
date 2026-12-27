@@ -20,7 +20,7 @@ use crate::instrument::kit::{Kit, Preset};
 use crate::instrument::{MadeInstrument, MadeSound, SoundList, TrackInstrument};
 use crate::volume::Volume;
 
-pub use overview::{OverviewCache, OverviewState, conflict_text, overview_sheet};
+pub use overview::{ConflictAdvice, OverviewCache, OverviewState, conflict_text, overview_sheet};
 pub use position::{Position, playhead_step, seconds_until_visible_change, step_beats};
 pub use row::{RowId, SoundChoice, StepChoice, TrackRow};
 pub use strip::{EqChoice, StripChoice};

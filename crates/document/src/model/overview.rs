@@ -184,6 +184,17 @@ pub fn overview_sheet(overview: &Overview, width: f32, header_height: f32) -> Sh
     )
 }
 
+/// What happened, which strokes collided and what the player can change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictAdvice {
+    /// Beat, track numbers and the limb constraint they break.
+    pub reason: String,
+    /// One-based step numbers in each repeating cell, including the stroke.
+    pub steps: String,
+    /// A change that may make the passage playable.
+    pub suggestion: &'static str,
+}
+
 /// The overview for the window, built when the pattern changes and not on every frame.
 ///
 /// It remembers the pattern it was built for, and the sheet it laid out for the
@@ -196,7 +207,7 @@ pub struct OverviewCache {
     summary: String,
     notice: Option<String>,
     /// Only the conflict in view needs a description and step numbers.
-    conflict: Option<(usize, String, String)>,
+    conflict: Option<(usize, ConflictAdvice)>,
     /// The width the sheet was laid out for, and the sheet.
     sheet: Option<(f32, Sheet)>,
 }
@@ -262,10 +273,9 @@ impl OverviewCache {
         self.notice.as_deref()
     }
 
-    /// The reason and the exact steps to edit for one conflict, if present.
-    /// Both use the same score, even during a frame that changes the tracks.
-    pub fn conflict_at(&mut self, index: usize) -> Option<(&str, &str)> {
-        if self.conflict.as_ref().is_none_or(|(i, _, _)| *i != index) {
+    /// Take all the advice from one score, even in a frame that changes the tracks.
+    pub fn conflict_at(&mut self, index: usize) -> Option<&ConflictAdvice> {
+        if self.conflict.as_ref().is_none_or(|(i, _)| *i != index) {
             let overview = self.state.overview()?;
             let conflict = overview.conflicts().get(index)?;
             let steps: Vec<_> = conflict
@@ -286,10 +296,25 @@ impl OverviewCache {
                     ))
                 })
                 .collect();
-            self.conflict = Some((index, conflict_text(conflict), steps.join("   /   ")));
+            let suggestion = match conflict.kind {
+                ConflictKind::DoubleBooked(limb) if limb.is_hand() => {
+                    "Choose Either hand on one track or move a hit."
+                }
+                ConflictKind::DoubleBooked(_) => {
+                    "Choose the other foot on one track or move a hit."
+                }
+                ConflictKind::TooManyHands => "Move a hit to another step or use a pedal stroke.",
+            };
+            self.conflict = Some((
+                index,
+                ConflictAdvice {
+                    reason: conflict_text(conflict),
+                    steps: steps.join("   /   "),
+                    suggestion,
+                },
+            ));
         }
-        let (_, reason, steps) = self.conflict.as_ref()?;
-        Some((reason, steps))
+        self.conflict.as_ref().map(|(_, advice)| advice)
     }
 
     /// The sheet for a panel `width` units wide, if the overview is shown.
