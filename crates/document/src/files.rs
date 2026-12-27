@@ -733,4 +733,18 @@ mod tests {
         assert_eq!(names(directory.path())?.len(), 1);
         Ok(())
     }
+
+    #[test]
+    fn a_read_only_folder_is_noticed_before_anything_is_written() -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("groove.json");
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o555))?;
+        let promised = can_be_written(&path);
+        let written = write_atomically(&path, b"new").is_ok();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755))?;
+        // Both are false, except for root, which may write here all the same.
+        assert_eq!(promised, written);
+        Ok(())
+    }
 }
