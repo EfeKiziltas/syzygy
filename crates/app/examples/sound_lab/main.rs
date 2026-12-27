@@ -101,7 +101,7 @@ struct Lab {
 enum Closing {
     Editing,
     Requested,
-    Confirm,
+    Confirm(u64),
     Approved,
 }
 
@@ -507,24 +507,26 @@ impl Session {
                 .chain(&self.drafts)
                 .any(|work| work.touched && !self.files.is_saved(work))
             {
-                self.closing = Closing::Confirm;
+                self.closing = Closing::Confirm(ctx.cumulative_pass_nr());
             } else {
                 self.close(ctx);
             }
         }
-        if self.closing == Closing::Confirm {
+        if let Closing::Confirm(opened) = self.closing {
             egui::Modal::new(Id::unique("discard lab drafts")).show(ctx, |ui| {
                 ui.heading("Discard unsaved sounds?");
                 ui.label("Closing Sound Lab loses all unsaved changes, including drafts in Open.");
-                ui.horizontal(|ui| {
-                    if ui.button("Keep editing").clicked()
-                        || ui.input(|input| input.key_pressed(egui::Key::Escape))
-                    {
-                        self.closing = Closing::Editing;
-                    }
-                    if ui.button("Discard and close").clicked() {
-                        self.close(ctx);
-                    }
+                ui.push_id(opened, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("Keep editing").clicked()
+                            || ui.input(|input| input.key_pressed(egui::Key::Escape))
+                        {
+                            self.closing = Closing::Editing;
+                        }
+                        if ui.button("Discard and close").clicked() {
+                            self.close(ctx);
+                        }
+                    })
                 });
             });
         }
@@ -559,7 +561,7 @@ impl Session {
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill()))
             .show(ui, |ui| {
-                if self.closing == Closing::Confirm {
+                if matches!(self.closing, Closing::Confirm(_)) {
                     syzygy::focus::disable_editor(ui);
                 }
                 (changed, picked) = self.listening(ui, space, player, status);

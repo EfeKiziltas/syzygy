@@ -1063,3 +1063,23 @@ fn the_lab_keeps_the_keyboard_on_play_and_stop_without_repeating_either() -> Tes
     }
     Ok(())
 }
+
+#[test]
+fn an_old_discard_cannot_close_a_later_sound_lab_draft() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab duplicate sound");
+    close_requested(&mut window);
+    window.run();
+    let old = delayed_click(window.get_by_label("Discard and close"));
+    click(&mut window, "Keep editing");
+    click(&mut window, "Lab duplicate sound");
+    close_requested(&mut window);
+    window.run();
+    window.event(old);
+    window.step();
+    assert!(!sent(&window, &egui::ViewportCommand::Close));
+    window.get_by_label("Discard and close").click_accesskit();
+    window.step();
+    assert!(sent(&window, &egui::ViewportCommand::Close));
+    Ok(())
+}

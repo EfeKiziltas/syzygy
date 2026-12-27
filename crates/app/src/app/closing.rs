@@ -23,6 +23,8 @@ pub(super) enum Then {
 #[derive(Clone, Copy)]
 pub(super) struct Confirmation {
     pub(super) then: Then,
+    /// A delayed Discard belongs only to the question the user saw.
+    opened: u64,
     /// Only Quit can keep a draft for the next launch.
     pub(super) discard_hint: Option<&'static str>,
 }
@@ -70,7 +72,7 @@ impl DrumApp {
     /// what to do with changes that are not saved, or with a recovered pattern.
     pub(super) fn show_questions(&mut self, ctx: &egui::Context) {
         if let Some(question) = self.confirm
-            && let Some(answer) = ask_about_unsaved(ctx, &self.file_label(), question.discard_hint)
+            && let Some(answer) = ask_about_unsaved(ctx, &self.file_label(), question)
         {
             self.answer(answer, ctx);
         }
@@ -83,7 +85,7 @@ impl DrumApp {
 
     /// Closing at the recovery offer defers it. The draft behind it already
     /// has a session copy and must not trigger a second dialog.
-    fn confirmation_for(&self, then: Then) -> Option<Confirmation> {
+    fn confirmation_for(&self, then: Then, ctx: &egui::Context) -> Option<Confirmation> {
         if self.recovered.is_some() {
             return None;
         }
@@ -94,7 +96,11 @@ impl DrumApp {
             }
             _ => return None,
         };
-        Some(Confirmation { then, discard_hint })
+        Some(Confirmation {
+            then,
+            opened: ctx.cumulative_pass_nr(),
+            discard_hint,
+        })
     }
 
     /// A blocking file may have moved since startup. Check once when the
@@ -119,7 +125,7 @@ impl DrumApp {
     pub(super) fn ask_first(&mut self, then: Then, ctx: &egui::Context) {
         // A new request replaces a close that was waiting for an export.
         self.window = Window::Open;
-        if let Some(question) = self.confirmation_for(then) {
+        if let Some(question) = self.confirmation_for(then, ctx) {
             // A button that was pressed still has the keyboard. With a question open
             // already, that is one of its own.
             if self.confirm.replace(question).is_none() {
@@ -248,6 +254,7 @@ fn offer_recovery(ctx: &egui::Context) -> Option<Offer> {
     ask(
         ctx,
         "Unsaved pattern",
+        None,
         &["Syzygy ended while the pattern had changes that were not saved."],
         &[
             ("Restore it", Offer::Restore),
@@ -259,16 +266,16 @@ fn offer_recovery(ctx: &egui::Context) -> Option<Offer> {
 }
 
 /// Draws the question about unsaved changes and returns the answer, once given.
-fn ask_about_unsaved(
-    ctx: &egui::Context,
-    name: &str,
-    discard_hint: Option<&str>,
-) -> Option<Answer> {
+fn ask_about_unsaved(ctx: &egui::Context, name: &str, question: Confirmation) -> Option<Answer> {
     let what = format!("{name} has changes that are not saved.");
-    let lines: Vec<&str> = [what.as_str()].into_iter().chain(discard_hint).collect();
+    let lines: Vec<&str> = [what.as_str()]
+        .into_iter()
+        .chain(question.discard_hint)
+        .collect();
     ask(
         ctx,
         "Unsaved changes",
+        Some(question.opened),
         &lines,
         &[
             ("Save changes", Answer::Save),
@@ -285,6 +292,7 @@ fn ask_about_unsaved(
 fn ask<T: Copy>(
     ctx: &egui::Context,
     heading: &str,
+    opened: Option<u64>,
     lines: &[&str],
     answers: &[(&str, T)],
     escape: Option<T>,
@@ -296,12 +304,14 @@ fn ask<T: Copy>(
         for line in lines {
             ui.label(*line);
         }
-        ui.horizontal(|ui| {
-            for (label, choice) in answers {
-                if ui.button(*label).clicked() {
-                    answer = Some(*choice);
+        ui.push_id(opened, |ui| {
+            ui.horizontal(|ui| {
+                for (label, choice) in answers {
+                    if ui.button(*label).clicked() {
+                        answer = Some(*choice);
+                    }
                 }
-            }
+            })
         });
     });
     answer

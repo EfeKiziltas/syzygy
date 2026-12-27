@@ -921,7 +921,11 @@ fn a_draft_that_cannot_be_kept_is_not_promised() -> Result<(), Box<dyn Error>> {
 fn quit_takes_over_open() -> Result<(), Box<dyn Error>> {
     let (mut harness, host, _path) = asking_about_open()?;
     assert_eq!(harness.state().pending_action(), Some(Then::Open));
+    let old = delayed_click(harness.get_by_label("Discard changes"));
     press_close(&mut harness);
+    harness.run();
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+    harness.event(old);
     harness.run();
     assert_eq!(harness.state().pending_action(), Some(Then::Quit));
     harness.get_by_label("Discard changes").click();
@@ -940,4 +944,22 @@ fn covered_notation_is_read_only() {
     harness.get_by_label("Cancel").click();
     harness.run();
     assert!(!harness.get_by_label(name).accesskit_node().is_read_only());
+}
+
+#[test]
+fn a_discard_cannot_answer_a_later_quit_question() {
+    let mut harness = asking_to_quit();
+    let old = delayed_click(harness.get_by_label("Discard changes"));
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    harness.get_by_label("Track 1 mute").click();
+    harness.run();
+    press_close(&mut harness);
+    harness.run();
+    harness.event(old);
+    harness.run();
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+    harness.get_by_label("Discard changes").click_accesskit();
+    harness.step();
+    assert!(matches!(harness.state().window, Window::Closing));
 }
