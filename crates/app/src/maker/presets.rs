@@ -35,41 +35,81 @@ pub fn kit_sound_list(
         let note = "All tracks share one hi-hat. Closing it cuts the wash. When strokes coincide the tighter one wins. MIDI sends both.";
         ui.add(egui::Label::new(RichText::new(note).small()).wrap());
     }
-    let mut picked = None;
     ui.push_id(instrument, |ui| {
-        grid(ui, kit.sounds(instrument).count(), |ui| {
-            for preset in kit.presets(instrument) {
-                let sound = preset.sound(kit);
-                let name = sound.kit_label();
-                if choice(ui, instrument, &name, current == Some(preset.variant())) {
-                    picked = Some(preset);
-                }
-            }
+        let options = kit.presets(instrument).map(|p| {
+            let name = p.sound(kit).kit_label();
+            (p, name, current == Some(p.variant()))
         });
-    });
-    picked
+        grid(ui, instrument, kit.sounds(instrument).count(), options)
+    })
+    .inner
 }
 
-fn grid(ui: &mut egui::Ui, count: usize, buttons: impl FnOnce(&mut egui::Ui)) {
+fn grid<T, L: AsRef<str>>(
+    ui: &mut egui::Ui,
+    instrument: Instrument,
+    count: usize,
+    options: impl Iterator<Item = (T, L, bool)>,
+) -> Option<T> {
     let width = if count > 4 {
         row_width(ui)
     } else {
         SOUND_WIDTH
     };
+    let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         ui.set_width(width);
-        buttons(ui);
+        let arrow = ui.input(|input| {
+            use egui::{Key, Vec2};
+            [
+                (Key::ArrowDown, Vec2::DOWN),
+                (Key::ArrowUp, Vec2::UP),
+                (Key::ArrowLeft, Vec2::LEFT),
+                (Key::ArrowRight, Vec2::RIGHT),
+            ]
+            .into_iter()
+            .find_map(|(key, dir)| {
+                (input.modifiers.is_none() && input.key_pressed(key)).then_some(dir)
+            })
+        });
+        let mut cells = Vec::new();
+        for (item, name, selected) in options {
+            let name = name.as_ref();
+            let button = Button::selectable(selected, name)
+                .frame_when_inactive(true)
+                .min_size(egui::vec2(SOUND_WIDTH, theme::CONTROL_HEIGHT))
+                .wrap();
+            let response = ui
+                .add(button)
+                .accessible_name(format!("{instrument} · {name}"));
+            if response.clicked() {
+                picked = Some(item);
+            }
+            if arrow.is_some() {
+                cells.push(response);
+            }
+        }
+        if let Some(direction) = arrow {
+            move_in_grid(ui, &cells, direction);
+        }
     });
+    picked
 }
 
-fn choice(ui: &mut egui::Ui, instrument: Instrument, name: &str, selected: bool) -> bool {
-    let button = Button::selectable(selected, name)
-        .frame_when_inactive(true)
-        .min_size(egui::vec2(SOUND_WIDTH, theme::CONTROL_HEIGHT))
-        .wrap();
-    ui.add(button)
-        .accessible_name(format!("{instrument} · {name}"))
-        .clicked()
+/// Menus normally move Down to the next item in reading order. Follow
+/// the actual wrapped rows instead. Leave the edges to the menu, so Down
+/// from the last row can still reach Load WAV.
+fn move_in_grid(ui: &egui::Ui, cells: &[egui::Response], direction: egui::Vec2) {
+    let Some(here) = cells.iter().find(|r| r.has_focus()) else {
+        return;
+    };
+    let distance = here.rect.size() * 0.5 + ui.spacing().item_spacing + egui::Vec2::splat(1.0);
+    let target = here.rect.center() + direction * distance;
+    if let Some(next) = cells.iter().find(|r| r.rect.contains(target)) {
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        next.request_focus();
+        next.scroll_to_me(None);
+    }
 }
 
 /// Start with any sound in the open kit.
@@ -204,15 +244,9 @@ fn strokes(
     let available = Articulation::ALL
         .into_iter()
         .filter(|s| s.info().instrument == instrument);
-    let mut picked = None;
-    grid(ui, available.clone().count(), |ui| {
-        for stroke in available {
-            if choice(ui, instrument, stroke.info().label, Some(stroke) == current) {
-                picked = Some(stroke);
-            }
-        }
-    });
-    picked
+    let count = available.clone().count();
+    let options = available.map(|s| (s, s.info().label, Some(s) == current));
+    grid(ui, instrument, count, options)
 }
 
 /// The same keyboard and pointer navigation for new sounds and strokes.
@@ -231,6 +265,12 @@ fn browse<T>(
     drop_down(ui, list, name, |ui| {
         let start = stroke.map_or(Instrument::Kick, |s| s.info().instrument);
         let id = ui.scope_id().with((kind, start));
+        // A family chosen while browsing belongs to this opening only,
+        // even if the player leaves with Escape or clicks outside.
+        let layer = ui.layer_id();
+        if !ui.memory(|m| m.areas().visible_last_frame(&layer)) {
+            ui.data_mut(|data| data.remove::<Instrument>(id));
+        }
         let mut family = ui.data(|data| data.get_temp(id)).unwrap_or(start);
         ui.set_width(FAMILY_WIDTH + theme::GRID + row_width(ui));
         ui.label(RichText::new(note).small().weak());

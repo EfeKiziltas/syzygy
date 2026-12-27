@@ -1636,4 +1636,50 @@ mod tests {
         assert_eq!(percent(" 5 "), Some(0.05));
         assert_eq!(percent("loud"), None);
     }
+
+    #[test]
+    fn loading_a_previous_drum_reopens_the_preset_list_on_that_drum() -> TestResult {
+        let mut harness = bench(shaker()?);
+        for (family, preset) in [
+            ("Kick presets", "Kick · Deep"),
+            ("Tom presets", "Tom · Low · Centre"),
+            ("Kick presets", "Kick · Deep"),
+        ] {
+            click(&mut harness, "Lab load preset");
+            click(&mut harness, family);
+            click(&mut harness, preset);
+        }
+        click(&mut harness, "Lab load preset");
+        assert!(
+            harness.query_by_label("Tom · Low · Centre").is_none(),
+            "a stale Tom selection hid the chosen kick"
+        );
+        assert_eq!(
+            harness
+                .get_by_label("Kick · Deep")
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn abandoning_a_browse_keeps_the_current_preset_in_view() -> TestResult {
+        let mut harness = bench(shaker()?);
+        click(&mut harness, "Lab load preset");
+        click(&mut harness, "Kick · Deep");
+        click(&mut harness, "Lab load preset");
+        click(&mut harness, "Tom presets");
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(harness.query_by_label("Tom · Low · Centre").is_none());
+        click(&mut harness, "Lab load preset");
+        assert!(
+            harness.query_by_label("Tom · Low · Centre").is_none(),
+            "Escape kept the abandoned family"
+        );
+        harness.get_by_label("Kick · Deep");
+        Ok(())
+    }
 }

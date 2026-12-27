@@ -68,7 +68,7 @@ const LISTS: [(&str, &str); 7] = [
     ("Track 1 limb", "Right hand"),
     ("Track 1 instrument", "Cowbell"),
     ("Track 1 instrument", "Make my own Ride…"),
-    ("Track 1 sound", "Ride · Bow · Dark"),
+    ("Track 1 sound", "Ride · Bell · Clear"),
     ("Track 1 step duration", "1/8"),
     ("Track 1 step duration", "Tuplet"),
     ("Track 1 sound", "Load WAV…"),
@@ -560,5 +560,57 @@ fn a_request_from_the_menu_leaves_the_keyboard_on_the_offer_to_restore() -> Test
     menu.send(MenuAction::Save)?;
     harness.run();
     assert_eq!(focused_name(&harness).as_deref(), Some("Restore it"));
+    Ok(())
+}
+
+#[test]
+fn the_arrows_follow_rows_and_columns_in_the_hi_hat_grids() {
+    for size in [MIN_SIZE, OPENING_SIZE] {
+        let mut harness = shown(four_tracks());
+        harness.set_size(size);
+        harness.run();
+        for list in ["Track 2 sound", "New instrument"] {
+            open(&mut harness, list);
+            if list == "New instrument" {
+                harness.get_by_label("Hi-hat presets").click_accesskit();
+                harness.run();
+            }
+            harness.get_by_label("Hi-hat · Bow · Closed").focus();
+            harness.run();
+            for (key, destination) in [
+                (Key::ArrowDown, "Hi-hat · Edge · Closed"),
+                (Key::ArrowRight, "Hi-hat · Edge · Half-open"),
+                (Key::ArrowUp, "Hi-hat · Bow · Half-open"),
+                (Key::ArrowLeft, "Hi-hat · Bow · Closed"),
+                (Key::ArrowDown, "Hi-hat · Edge · Closed"),
+                (Key::ArrowDown, "Hi-hat · Bell · Closed"),
+                (Key::ArrowDown, "Hi-hat · Pedal · Chick"),
+                (Key::ArrowRight, "Hi-hat · Foot splash"),
+            ] {
+                press(&mut harness, key);
+                assert_eq!(
+                    focused_name(&harness).as_deref(),
+                    Some(destination),
+                    "{list}, {size:?}"
+                );
+                assert!(in_sight(&harness, destination));
+            }
+            press(&mut harness, Key::Escape);
+            assert!(!egui::Popup::is_any_open(&harness.ctx));
+        }
+    }
+}
+
+#[test]
+fn the_next_column_of_ride_sounds_can_be_chosen_with_right_and_enter() -> TestResult {
+    let mut harness = shown(four_tracks());
+    open(&mut harness, "Track 1 sound");
+    go_to(&mut harness, Key::ArrowDown, "Ride · Bow · Bright")?;
+    press(&mut harness, Key::ArrowRight);
+    assert_eq!(focused_name(&harness).as_deref(), Some("Ride · Bow · Dark"));
+    press(&mut harness, Key::Enter);
+    assert!(!egui::Popup::is_any_open(&harness.ctx));
+    assert_eq!(focused_name(&harness).as_deref(), Some("Track 1 sound"));
+    assert_eq!(row(&harness, 0)?.sound.variant, 1);
     Ok(())
 }
