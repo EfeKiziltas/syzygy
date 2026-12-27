@@ -479,6 +479,50 @@ fn a_typed_knob_counts_as_soon_as_it_is_left() -> TestResult {
 }
 
 #[test]
+fn save_and_the_last_digit_can_arrive_in_the_same_frame() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("typed.json");
+    for by_reader in [false, true] {
+        let (mut harness, _menu, _host) = with_maker(None)?;
+        assert!(harness.state_mut().save_to(&file));
+        steps(&mut harness, 5);
+        harness.get_by_label(TEMPO).click();
+        steps(&mut harness, 5);
+        type_text(&mut harness, "10");
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("3".into()));
+        let save = harness.get_by_label("Save");
+        if by_reader {
+            save.click_accesskit();
+        } else {
+            let at = save.rect().center();
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(at));
+            harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.step();
+            pointer(&mut harness, at, false);
+        }
+        steps(&mut harness, 8);
+        assert_eq!(
+            syzygy_document::storage::load(&file)?.bpm.bpm(),
+            103,
+            "reader {by_reader}"
+        );
+        assert!(!harness.state().is_edited());
+    }
+    Ok(())
+}
+
+#[test]
 fn a_typed_number_counts_for_the_save_that_a_screen_reader_presses() -> TestResult {
     let folder = tempfile::tempdir()?;
     let file = folder.path().join("groove.json");

@@ -38,22 +38,60 @@ pub fn hold_close(ctx: &Context) -> bool {
 /// that commits the field (such as Save or Quit) must wait one pass.
 #[must_use]
 pub fn has_input_for_field(input: &egui::InputState) -> bool {
+    input.events.iter().any(for_field)
+}
+
+fn for_field(event: &egui::Event) -> bool {
     use egui::Event;
     use egui::accesskit::{ActionData, ActionRequest};
-    input.events.iter().any(|event| {
-        matches!(
-            event,
-            Event::Text(_)
-                | Event::Cut
-                | Event::Paste(_)
-                | Event::Ime(egui::ImeEvent::Commit(_))
-                | Event::Key { pressed: true, .. }
-                | Event::AccessKitActionRequest(ActionRequest {
-                    data: Some(ActionData::Value(_)),
-                    ..
-                })
-        )
-    })
+    matches!(
+        event,
+        Event::Text(_)
+            | Event::Cut
+            | Event::Paste(_)
+            | Event::Ime(egui::ImeEvent::Commit(_))
+            | Event::Key { pressed: true, .. }
+            | Event::AccessKitActionRequest(ActionRequest {
+                data: Some(ActionData::Value(_)),
+                ..
+            })
+    )
+}
+
+/// egui gives up focus on a press before the field gets to read any
+/// earlier keys in the same frame. Give the field that pass first.
+#[derive(Default)]
+struct FieldInput {
+    after_edit: Vec<egui::Event>,
+}
+
+impl egui::Plugin for FieldInput {
+    fn debug_name(&self) -> &'static str {
+        "field input"
+    }
+
+    fn input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        use egui::Event;
+        if !self.after_edit.is_empty() {
+            self.after_edit.append(&mut input.events);
+            std::mem::swap(&mut self.after_edit, &mut input.events);
+        }
+        if input.events.len() < 2 || !ctx.text_edit_focused() {
+            return;
+        }
+        let mut edited = false;
+        for (index, event) in input.events.iter().enumerate() {
+            let pressed = matches!(event, Event::PointerButton { pressed: true, .. })
+                || matches!(event, Event::AccessKitActionRequest(request)
+                    if request.action == egui::accesskit::Action::Click);
+            if edited && pressed {
+                self.after_edit = input.events.split_off(index);
+                ctx.request_repaint();
+                break;
+            }
+            edited |= for_field(event);
+        }
+    }
 }
 
 /// Takes the keyboard from the control that has it, so that a number that is
@@ -73,6 +111,7 @@ pub fn finish_edit(ctx: &Context) -> Option<Id> {
 /// reader: a number that is typed would not count for the Save that it presses.
 /// Returns whether it did so.
 pub fn leave_field_on_press(ctx: &Context) -> bool {
+    ctx.plugin_or_default::<FieldInput>();
     let pressed = ctx.input(|input| {
         let pressed = input.pointer.any_pressed();
         input.pointer.interact_pos().filter(|_| pressed)

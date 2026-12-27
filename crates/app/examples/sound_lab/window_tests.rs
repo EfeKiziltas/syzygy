@@ -207,6 +207,37 @@ fn quitting_an_occluded_lab_waits_for_the_write() -> TestResult {
 }
 
 #[test]
+fn the_lab_saves_the_final_digit_even_when_save_arrives_with_it() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab stick");
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.event(egui::Event::Text("4".into()));
+    window.run();
+    window
+        .input_mut()
+        .events
+        .push(egui::Event::Text("0".into()));
+    window.get_by_label("Lab save to the app").click_accesskit();
+    window.run();
+    let mut heard = window.state().lab.heard().design;
+    let knob = syzygy_document::fixtures::knob(&mut heard, "stick")?;
+    assert!((*knob - 0.4).abs() < 1e-6, "stick {knob}");
+    complete_save(&mut window)?;
+    let saved = window
+        .state()
+        .lab
+        .files
+        .shelf
+        .own()
+        .first()
+        .ok_or("missing saved instrument")?;
+    let mut design = saved.sounds.get(0).design;
+    let stick = syzygy_document::fixtures::knob(&mut design, "stick")?;
+    assert!((*stick - 0.4).abs() < 1e-6, "stick {stick}");
+    Ok(())
+}
+
+#[test]
 fn quitting_in_the_same_frame_as_the_last_digit_includes_it() -> TestResult {
     for digit in [
         egui::Event::Text("0".into()),
