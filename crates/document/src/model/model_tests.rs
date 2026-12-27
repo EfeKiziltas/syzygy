@@ -1128,6 +1128,30 @@ fn a_stroke_edit_from_a_reordered_draft_follows_the_surviving_sound() -> Result<
 }
 
 #[test]
+fn a_loaded_preset_follows_its_slot_and_replaces_even_the_unchanged_knobs()
+-> Result<(), Box<dyn Error>> {
+    use crate::fixtures::knob;
+    let mut model = shared_sounds()?;
+    let before = model.made_of(0).ok_or("lost shaker")?;
+    let mut turned = before.as_ref().clone();
+    *knob(&mut turned.sounds.get_mut(1).design, "level")? = 0.27;
+    model.edit_instrument(2, &before, &turned);
+    model.remove_sound(2, 0);
+
+    let mut preset = before.as_ref().clone();
+    preset.sounds.get_mut(1).name = Name::new("Quiet shaker")?;
+    preset.sounds.mark_replaced(1);
+    model.edit_instrument(0, &before, &preset);
+    let replaced = model.made_of(2).ok_or("lost shaker")?;
+    assert_eq!(replaced.sounds.get(0), preset.sounds.get(1));
+    assert_eq!(replaced.sounds.id(0), preset.sounds.id(1));
+    assert_eq!(replaced.sounds.place_of(before.sounds.id(1)), None);
+    model.edit_instrument(2, &before, &turned);
+    assert_eq!(model.made_of(2), Some(replaced));
+    Ok(())
+}
+
+#[test]
 fn a_sound_edit_follows_its_slot_when_a_neighbour_is_removed() -> Result<(), Box<dyn Error>> {
     let mut model = shared_sounds()?;
     let before = model.made_of(0).ok_or("no shaker")?;

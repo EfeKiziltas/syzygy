@@ -216,40 +216,7 @@ impl MadeInstrument {
     #[must_use]
     pub fn with_changes(&self, before: &Self, now: &Self) -> Self {
         let mut made = self.clone();
-        let mut related = false;
-        for (id, old) in before.sounds.identified() {
-            let Some(source) = now.sounds.place_of(id) else {
-                continue;
-            };
-            let Some(place) = made.sounds.place_of(id) else {
-                continue;
-            };
-            related = true;
-            let now = now.sounds.get(source);
-            if old == now {
-                continue;
-            }
-            let rename = old.name != now.name && !made.sounds.has(now.name.as_str());
-            let sound = made.sounds.get_mut(place);
-            if rename {
-                sound.name.clone_from(&now.name);
-                sound.use_preset_name = now.use_preset_name;
-            } else if old.name == now.name && sound.name == old.name {
-                change(
-                    &mut sound.use_preset_name,
-                    &old.use_preset_name,
-                    &now.use_preset_name,
-                );
-            }
-            change(&mut sound.key, &old.key, &now.key);
-            change(
-                &mut sound.articulation,
-                &old.articulation,
-                &now.articulation,
-            );
-            change(&mut sound.file, &old.file, &now.file);
-            sound.design = sound.design.with_changes(old.design, now.design);
-        }
+        let related = made.sounds.merge_edits(&before.sounds, &now.sounds);
         // A caller can supply a value read back from disk for a name or
         // colour change. Its sounds have fresh IDs. A different instrument
         // with no common sound must never inherit either edit.

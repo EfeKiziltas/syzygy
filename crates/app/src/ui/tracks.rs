@@ -91,7 +91,7 @@ impl Request {
             && let Some(place) = model.place_of(*row)
             && let Some(finished) = model.made_of(place)
             && finished.name == shown.name
-            && finished.sounds.same_slots(&shown.sounds)
+            && finished.sounds.same_sound_ids(&shown.sounds)
         {
             *shown = finished;
         }

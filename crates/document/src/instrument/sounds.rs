@@ -10,7 +10,7 @@ use syzygy_audio::{Design, Flaw};
 use syzygy_engine::{Articulation, PercussionKey};
 use thiserror::Error;
 
-use super::Name;
+use super::{Name, change};
 use crate::files::display_stem;
 
 /// One sound of a made instrument.
@@ -82,17 +82,27 @@ impl MadeSound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SoundId(u64);
 
+impl SoundId {
+    fn fresh() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Slot {
-    id: SoundId,
+    // Merge a preset into the same slot, but retire actions for its old sound.
+    origin: SoundId,
+    sound_id: SoundId,
     sound: MadeSound,
 }
 
 impl Slot {
     fn new(sound: MadeSound) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = SoundId::fresh();
         Self {
-            id: SoundId(NEXT.fetch_add(1, Ordering::Relaxed)),
+            origin: id,
+            sound_id: id,
             sound,
         }
     }
@@ -224,26 +234,75 @@ impl SoundList {
         }
     }
 
-    pub(super) fn identified(&self) -> impl Iterator<Item = (SoundId, &MadeSound)> {
-        self.slots().map(|s| (s.id, &s.sound))
+    /// Merge edits to surviving sounds. A preset keeps the slot that connects
+    /// two views of the instrument, but retires edits to the old sound.
+    /// Returns whether any slot was shared, for instrument-wide name and colour.
+    pub(super) fn merge_edits(&mut self, before: &Self, now: &Self) -> bool {
+        let mut related = false;
+        for old in before.slots() {
+            let Some(source) = now.slots().find(|s| s.origin == old.origin) else {
+                continue;
+            };
+            let Some(place) = self.slots().position(|s| s.origin == old.origin) else {
+                continue;
+            };
+            related = true;
+            if self.id(place) != old.sound_id {
+                continue;
+            }
+            let replaced = old.sound_id != source.sound_id;
+            let (old, now) = (&old.sound, &source.sound);
+            if !replaced && old == now {
+                continue;
+            }
+            let rename = old.name != now.name && !self.has(now.name.as_str());
+            let slot = self.slot_mut(place);
+            slot.sound_id = source.sound_id;
+            let sound = &mut slot.sound;
+            if rename {
+                sound.name.clone_from(&now.name);
+                sound.use_preset_name = now.use_preset_name;
+            } else if old.name == now.name && sound.name == old.name {
+                change(
+                    &mut sound.use_preset_name,
+                    &old.use_preset_name,
+                    &now.use_preset_name,
+                );
+            }
+            change(&mut sound.key, &old.key, &now.key);
+            change(
+                &mut sound.articulation,
+                &old.articulation,
+                &now.articulation,
+            );
+            change(&mut sound.file, &old.file, &now.file);
+            sound.design = if replaced {
+                now.design
+            } else {
+                sound.design.with_changes(old.design, now.design)
+            };
+        }
+        related
     }
 
     /// The identity of the sound returned by [`get`](Self::get).
     #[must_use]
     pub fn id(&self, place: usize) -> SoundId {
-        self.slot(place).id
+        self.slot(place).sound_id
     }
 
     /// Where this sound is now, if still present.
     #[must_use]
     pub fn place_of(&self, id: SoundId) -> Option<usize> {
-        self.slots().position(|s| s.id == id)
+        self.slots().position(|s| s.sound_id == id)
     }
 
-    /// Whether a pending edit can still use the same positions.
+    /// Whether every position still holds the same sound, possibly retuned.
     #[must_use]
-    pub fn same_slots(&self, other: &Self) -> bool {
-        self.slots().map(|s| s.id).eq(other.slots().map(|s| s.id))
+    pub fn same_sound_ids(&self, other: &Self) -> bool {
+        self.slots()
+            .map(|s| s.sound_id)
+            .eq(other.slots().map(|s| s.sound_id))
     }
 
     /// Every sound, in order.
@@ -292,11 +351,20 @@ impl SoundList {
 
     /// The sound at `place`, to change. A place past the last one is the last one.
     pub fn get_mut(&mut self, place: usize) -> &mut MadeSound {
+        &mut self.slot_mut(place).sound
+    }
+
+    /// Retire pending actions when a preset replaces a sound in its slot.
+    /// Ordinary knob changes keep the sound's identity.
+    pub fn mark_replaced(&mut self, place: usize) {
+        self.slot_mut(place).sound_id = SoundId::fresh();
+    }
+
+    fn slot_mut(&mut self, place: usize) -> &mut Slot {
         let after_first = place.min(self.last()).checked_sub(1);
-        match after_first.and_then(|index| self.more.get_mut(index)) {
-            Some(slot) => &mut slot.sound,
-            None => &mut self.first.sound,
-        }
+        after_first
+            .and_then(|index| self.more.get_mut(index))
+            .unwrap_or(&mut self.first)
     }
 
     /// Their names, in the order a menu shows them.
