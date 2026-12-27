@@ -1011,6 +1011,7 @@ fn the_limb_warning_reaches_the_reason_and_the_exact_steps_at_both_window_sizes(
         for _ in 0..2 {
             harness.get_by_label(warning).click_accesskit();
             harness.run();
+            assert!(harness.get_by_label(&heading).accesskit_node().is_focused());
             for label in [
                 "Beat 2 · Tracks 1, 2, 3 need more than two hands",
                 "Track 1 step 5 (Ride · Bow)   /   Track 2 step 1 (Hi-hat · Bow · Open)   /   Track 3 step 5 (Snare · Centre)",

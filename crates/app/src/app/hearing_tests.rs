@@ -436,6 +436,28 @@ fn a_press_on_stop_does_not_change_if_the_device_stops_during_the_frame() {
 }
 
 #[test]
+fn clicking_the_limb_warning_leaves_space_free_to_stop_playback() {
+    let mut model = Model::default();
+    model.set_sound(1, SoundChoice::builtin(2));
+    let heading = syzygy_document::model::OverviewState::of(&model).summary();
+    let mut rig = Rig::new(model);
+    rig.harness.get_by_label(&heading).click();
+    rig.harness.run();
+    assert!(rig.harness.query_by_label("Next conflict").is_none());
+    rig.output.borrow_mut().transport = Transport::Playing;
+    rig.harness.step();
+    rig.harness.get_by_label("9 limb conflicts").click();
+    for _ in 0..5 {
+        rig.harness.step();
+        assert!(!rig.harness.ctx.egui_wants_keyboard_input());
+    }
+    rig.harness.get_by_label("Next conflict");
+    rig.harness.key_press(egui::Key::Space);
+    rig.harness.step();
+    assert_eq!(calls(&rig.output), [Call::Stop]);
+}
+
+#[test]
 fn a_press_on_stop_cannot_start_the_replacement_output() {
     let mut rig = Rig::new(four_tracks());
     rig.output.borrow_mut().transport = Transport::Playing;
