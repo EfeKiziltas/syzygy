@@ -207,24 +207,6 @@ impl DrumApp {
         )));
     }
 
-    /// Keeps a close request from closing a window with unsaved changes or with
-    /// an export running: the question is asked first, then the export is
-    /// waited for. A close the app sent itself goes through.
-    pub(super) fn handle_close_request(&mut self, ctx: &egui::Context) {
-        let requested = ctx.input(|input| input.viewport().close_requested());
-        if !requested || self.window == Window::Closing {
-            return;
-        }
-        if let Some(question) = self.confirmation_for(Then::Quit) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.window = Window::Open;
-            self.confirm = Some(question);
-        } else if self.export.is_some() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.close_after_export(ctx);
-        }
-    }
-
     /// Carries out a close that waited for an export, once no export is
     /// running. A pattern changed during the wait is asked about again.
     pub(super) fn close_if_waiting(&mut self, ctx: &egui::Context) {

@@ -468,17 +468,8 @@ impl Session {
     /// eframe decides whether to quit even on a tick with no UI. Hold
     /// the request until the editor can finish its last field and any save.
     fn receive_close(&mut self, ctx: &egui::Context) {
-        if self.closing == Closing::Approved || !ctx.input(|i| i.viewport().close_requested()) {
-            return;
-        }
-        self.closing = Closing::Requested;
-        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        let minimised = ctx.input(|i| i.viewport().minimized == Some(true));
-        if minimised {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        }
-        if minimised || ctx.input(|i| i.viewport().occluded == Some(true) || !i.raw.focused) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        if self.closing != Closing::Approved && syzygy::focus::hold_close(ctx) {
+            self.closing = Closing::Requested;
         }
     }
 
@@ -526,8 +517,11 @@ impl Session {
         status: Option<Transport>,
     ) -> Option<Job> {
         let typing = ui.ctx().egui_wants_keyboard_input();
-        // Include the last typed or dragged value before deciding whether to ask.
-        if self.closing == Closing::Requested && self.saving.is_none() {
+        let closing = self.closing == Closing::Requested && self.saving.is_none();
+        let wait_for_field = closing && ui.input(syzygy::focus::has_input_for_field);
+        if wait_for_field {
+            ui.ctx().request_repaint();
+        } else if closing {
             syzygy::focus::finish_edit(ui.ctx());
         }
         syzygy::focus::leave_field_on_press(ui.ctx());
@@ -594,7 +588,9 @@ impl Session {
         if status.is_some() && self.playback.busy() {
             ui.ctx().request_repaint_after(RETRY_INTERVAL);
         }
-        self.check_close(ui.ctx(), save_failed);
+        if !wait_for_field {
+            self.check_close(ui.ctx(), save_failed);
+        }
         job
     }
 }

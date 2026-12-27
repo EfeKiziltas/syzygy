@@ -18,7 +18,7 @@ use syzygy_document::model::{Model, SoundChoice, StepChoice};
 use super::closing::Then;
 use super::closing_tests::press_close;
 use super::test_support::{
-    answer, calls, quiet_for, with_menu, with_model, with_sound, with_sound_for,
+    answer, calls, quiet_for, window_commands, with_menu, with_model, with_sound, with_sound_for,
 };
 use super::ui_tests::row;
 use super::{DrumApp, Window};
@@ -40,7 +40,7 @@ fn shown(app: DrumApp) -> Shown {
         .with_size(egui::vec2(1100.0, 1400.0))
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(200)
-        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
+        .build_eframe(|_| app);
     syzygy::theme::install(&harness.ctx);
     steps(&mut harness, 5);
     harness
@@ -1057,6 +1057,26 @@ fn a_letter_typed_in_the_frame_of_a_menu_item_counts_first() -> TestResult {
 }
 
 #[test]
+fn quitting_in_the_same_frame_as_the_last_digit_includes_it() -> TestResult {
+    for digit in [
+        egui::Event::Text("3".into()),
+        egui::Event::Paste("3".into()),
+    ] {
+        let (mut harness, _menu, _host) = with_maker(None)?;
+        harness.get_by_label(TEMPO).click();
+        steps(&mut harness, 5);
+        type_text(&mut harness, "9");
+        harness.event(digit);
+        press_close(&mut harness);
+        assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+        harness.run();
+        assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+        assert_eq!(harness.state().model.bpm.bpm(), 93);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_typed_number_counts_when_the_window_is_closed() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (mut harness, _menu, _host) = with_maker(None)?;
@@ -1066,9 +1086,17 @@ fn a_typed_number_counts_when_the_window_is_closed() -> TestResult {
     harness.get_by_label(TEMPO).click();
     steps(&mut harness, 5);
     type_text(&mut harness, "93");
+    let field = harness
+        .ctx
+        .memory(egui::Memory::focused)
+        .ok_or("no tempo field")?;
     press_close(&mut harness);
     assert_eq!(harness.state().pending_action(), Some(Then::Quit));
     assert_eq!(harness.state().model.bpm.bpm(), 93);
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(harness.ctx.memory(egui::Memory::focused), Some(field));
     Ok(())
 }
 

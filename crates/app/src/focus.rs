@@ -11,6 +11,43 @@
 
 use eframe::egui::{self, Align, Context, Id, Memory, Rect, Ui};
 
+/// Hold a native close request until a UI pass can commit edits and check
+/// pending writes. Call from `App::logic`, which can run without `App::ui`.
+/// Return `true` for the caller to remember the request. An approved close
+/// must bypass this check.
+#[must_use]
+pub fn hold_close(ctx: &Context) -> bool {
+    if !ctx.input(|i| i.viewport().close_requested()) {
+        return false;
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    let minimised = ctx.input(|i| i.viewport().minimized == Some(true));
+    if minimised {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    }
+    if minimised || ctx.input(|i| i.viewport().occluded == Some(true) || !i.raw.focused) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+    true
+}
+
+/// An edit still needs to reach its field in this UI pass. A command
+/// that commits the field (such as Save or Quit) must wait one pass.
+#[must_use]
+pub fn has_input_for_field(input: &egui::InputState) -> bool {
+    use egui::Event;
+    input.events.iter().any(|event| {
+        matches!(
+            event,
+            Event::Text(_)
+                | Event::Cut
+                | Event::Paste(_)
+                | Event::Ime(egui::ImeEvent::Commit(_))
+                | Event::Key { pressed: true, .. }
+        )
+    })
+}
+
 /// Takes the keyboard from the control that has it, so that a number that is
 /// still being typed, or a knob that the keys are moving, counts in this frame.
 /// So does a knob that the mouse still holds, which is let go of.

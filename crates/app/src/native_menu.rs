@@ -1,15 +1,14 @@
 //! The macOS menu bar, built with `muda`.
 //!
 //! Left out of the coverage measurement (see `COVERAGE.md`): it needs a real
-//! macOS application. It only builds the menus and turns a click into a
-//! [`MenuAction`] for the app; what the action does is in `app.rs`.
+//! macOS application. The shared menu bar handles Quit. Other clicks
+//! become [`MenuAction`]s for the app.
 
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui;
 use muda::accelerator::{Accelerator, Code, Modifiers};
-use muda::{IsMenuItem, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Result, Submenu};
+use muda::{IsMenuItem, MenuId, MenuItem, PredefinedMenuItem, Result, Submenu};
 use syzygy::apple_menu::MenuBar;
 use syzygy_document::instrument::kit::Kit;
 use syzygy_engine::Instrument;
@@ -59,9 +58,17 @@ pub fn install(ctx: &egui::Context) -> Result<(MenuBar, Receiver<MenuAction>)> {
     let edit = edit_menu(&mut actions)?;
     let playback = playback_menu(&mut actions)?;
     let help = help_menu(&mut actions)?;
-    let (bar, quit) = MenuBar::install("Syzygy", &[&file, &edit, &playback], Some(&help))?;
-    actions.0.push((quit, MenuAction::Quit));
-    Ok((bar, forward_clicks(ctx, actions)))
+    let (sender, receiver) = channel();
+    let window = ctx.clone();
+    let items: &[&dyn IsMenuItem] = &[&file, &edit, &playback];
+    let bar = MenuBar::install(ctx, "Syzygy", items, Some(&help), move |id| {
+        if let Some((_, action)) = actions.0.iter().find(|(item, _)| item == id)
+            && sender.send(*action).is_ok()
+        {
+            window.request_repaint();
+        }
+    })?;
+    Ok((bar, receiver))
 }
 
 /// Opening, saving and exporting.
@@ -138,19 +145,4 @@ fn help_menu(actions: &mut Actions) -> Result<Submenu> {
         "Help",
         &[&actions.item("Syzygy on GitHub", MenuAction::OpenWebsite, None)],
     )
-}
-
-/// Turns clicks on the items into their actions, which arrive at the receiver.
-fn forward_clicks(ctx: &egui::Context, actions: Actions) -> Receiver<MenuAction> {
-    let (sender, receiver) = channel();
-    let ctx = ctx.clone();
-    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-        if let Some((_, action)) = actions.0.iter().find(|(id, _)| id == event.id()) {
-            // The app may be gone while the process shuts down; nothing to do then.
-            if sender.send(*action).is_ok() {
-                ctx.request_repaint();
-            }
-        }
-    })));
-    receiver
 }

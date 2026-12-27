@@ -22,28 +22,23 @@ impl MenuBar {
     ///
     /// As for [`Self::install`].
     pub fn for_lab(ctx: &egui::Context) -> Result<Self> {
-        let (bar, quit) = Self::install("Syzygy Sound Lab", &[], None)?;
-        let window = ctx.clone();
-        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            if event.id() == &quit {
-                window.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        })));
-        Ok(bar)
+        Self::install(ctx, "Syzygy Sound Lab", &[], None, |_| {})
     }
 
-    /// Install one menu bar for this process. Handle the returned Quit ID
-    /// through the window's normal close path. The default macOS Quit calls
-    /// `terminate:` directly, bypassing pending edits and background saves.
+    /// Send Quit through the window's close path, including when minimised.
+    /// The default macOS Quit calls `terminate:` directly, bypassing pending
+    /// edits and background saves. Pass other clicks to `on_item`.
     ///
     /// # Errors
     ///
     /// Returns the native menu error if a menu or item could not be added.
     pub fn install(
+        ctx: &egui::Context,
         name: &str,
         items: &[&dyn IsMenuItem],
         help: Option<&Submenu>,
-    ) -> Result<(Self, MenuId)> {
+        on_item: impl Fn(&MenuId) + Send + Sync + 'static,
+    ) -> Result<Self> {
         let shortcut = Accelerator::new(Modifiers::META, Code::KeyQ);
         let quit = MenuItem::new(format!("Quit {name}"), true, Some(shortcut));
         let app = application(name, &quit)?;
@@ -59,7 +54,16 @@ impl MenuBar {
         if let Some(help) = help {
             help.set_as_help_menu_for_nsapp();
         }
-        Ok((Self { _menu: menu }, quit.id().clone()))
+        let quit = quit.id().clone();
+        let window = ctx.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+            if event.id() == &quit {
+                window.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                on_item(event.id());
+            }
+        })));
+        Ok(Self { _menu: menu })
     }
 }
 

@@ -42,18 +42,16 @@ impl DrumApp {
         shown: Option<Command>,
         replaced: bool,
     ) -> Input {
-        let waited = !self.after_typing.is_empty();
+        let waited = !self.pending_actions.is_empty();
         let can_play = !replaced && shown == Some(Command::Play);
         let (requests, typed) = self.early_requests(ctx, can_play);
         let left_field = leave_field_on_press(ctx);
         // What was typed or turned just now counts first: it belongs in the file
         // that is about to be saved, and in the question about unsaved changes.
-        let closing = ctx.input(|input| input.viewport().close_requested());
         // Settle a pending knob while the replacement is still silent. Leave
         // a text field alone unless there is a command that needs its value.
-        let finish = closing
-            || (!typed && (waited || !requests.is_empty()))
-            || (replaced && !ctx.text_edit_focused());
+        let finish =
+            (!typed && (waited || !requests.is_empty())) || (replaced && !ctx.text_edit_focused());
         let interrupted = (!self.is_asking() && finish)
             .then(|| syzygy::focus::finish_edit(ctx))
             .flatten();
@@ -104,11 +102,12 @@ impl DrumApp {
             }
         }
         // A consumed Undo or Redo no longer belongs to the field being edited.
-        let typed = ctx.input(|input| input.events.iter().any(is_typed));
+        let typed = ctx.input(syzygy::focus::has_input_for_field);
         // Only Play can wait for an edit. It must still be Play on the same
         // output when the field commits. A Stop is always immediate.
         if !can_play {
-            self.after_typing.retain(|a| *a != MenuAction::TogglePlay);
+            self.pending_actions
+                .retain(|a| *a != MenuAction::TogglePlay);
         }
         let incoming = self.menu_events.iter().flat_map(|events| events.try_iter());
         if typed {
@@ -116,29 +115,21 @@ impl DrumApp {
                 if action == MenuAction::TogglePlay && !can_play {
                     requests.push(action);
                 } else {
-                    self.after_typing.push(action);
+                    self.pending_actions.push(action);
                 }
             }
-            if !self.after_typing.is_empty() {
+            if !self.pending_actions.is_empty() {
                 ctx.request_repaint();
             }
             return (requests, typed);
         }
-        for action in self.after_typing.drain(..).chain(incoming) {
+        for action in self.pending_actions.drain(..).chain(incoming) {
             if !(typing && forward_text_undo(ctx, action)) {
                 requests.push(action);
             }
         }
         (requests, typed)
     }
-}
-
-/// Whether `event` is a letter or the press of a key.
-fn is_typed(event: &egui::Event) -> bool {
-    matches!(
-        event,
-        egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }
-    )
 }
 
 /// What the user is doing that decides how changes to the pattern are grouped into undo steps.

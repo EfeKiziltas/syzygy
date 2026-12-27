@@ -204,6 +204,29 @@ fn quitting_an_occluded_lab_waits_for_the_write() -> TestResult {
 }
 
 #[test]
+fn quitting_in_the_same_frame_as_the_last_digit_includes_it() -> TestResult {
+    for digit in [
+        egui::Event::Text("0".into()),
+        egui::Event::Paste("0".into()),
+    ] {
+        let mut window = shown()?;
+        click(&mut window, "Lab stick");
+        window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        window.event(egui::Event::Text("4".into()));
+        window.step();
+        window.event(digit);
+        close_requested(&mut window);
+        assert!(!sent(&window, &egui::ViewportCommand::Close));
+        window.run();
+        window.get_by_label("Discard unsaved sounds?");
+        let mut design = window.state().lab.heard().design;
+        let stick = syzygy_document::fixtures::knob(&mut design, "stick")?;
+        assert!((*stick - 0.4).abs() < 1e-6, "stick {stick}");
+    }
+    Ok(())
+}
+
+#[test]
 fn closing_warns_about_the_last_typed_value_and_parked_drafts() -> TestResult {
     let mut window = shown()?;
     click(&mut window, "Lab stick");

@@ -110,6 +110,54 @@ fn exporting(directory: &Path, name: &str) -> (Harness<'static, DrumApp>, Shared
     (harness, host)
 }
 
+fn close_while_hidden(harness: &mut Harness<'static, DrumApp>) -> Result<(), Box<dyn Error>> {
+    let mut input = egui::RawInput::default();
+    let root = egui::ViewportId::ROOT;
+    let viewport = input.viewports.entry(root).or_default();
+    viewport.minimized = Some(true);
+    viewport.events.push(egui::ViewportEvent::Close);
+    let output = harness.ctx.clone().run_logic(&input, |ctx| {
+        eframe::App::logic(harness.state_mut(), ctx, &mut eframe::Frame::_new_kittest());
+    });
+    let commands = output
+        .viewport_commands
+        .get(&root)
+        .ok_or("Quit went through while hidden")?;
+    assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+    assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
+    assert!(commands.contains(&egui::ViewportCommand::Focus));
+    assert!(!commands.contains(&egui::ViewportCommand::Close));
+    harness.step();
+    Ok(())
+}
+
+#[test]
+fn quitting_a_hidden_pattern_asks_about_its_edits() -> Result<(), Box<dyn Error>> {
+    let mut harness = harness();
+    harness.state_mut().model.cycle_step(0, 1);
+    close_while_hidden(&mut harness)?;
+    harness.run();
+    harness.get_by_label("Unsaved changes");
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(harness.state().is_edited());
+    assert_eq!(harness.state().window, Window::Open);
+    Ok(())
+}
+
+#[test]
+fn quitting_a_hidden_pattern_waits_for_its_export() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (mut harness, host) = exporting(directory.path(), "notes.mid");
+    close_while_hidden(&mut harness)?;
+    assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    fake::run_jobs(&host);
+    harness.step();
+    assert!(directory.path().join("notes.mid").exists());
+    assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    Ok(())
+}
+
 #[test]
 fn closing_during_an_export_waits_for_it() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
@@ -371,14 +419,16 @@ fn closing_the_window_with_unsaved_changes_asks_first() {
 
 #[test]
 fn closing_a_resumed_draft_only_asks_about_new_edits() {
-    let mut harness = harness();
-    let app = harness.state_mut();
-    app.model.set_notation(0, "X?");
-    app.save_point = SavePoint::Resumed(app.model.clone());
-    press_close(&mut harness);
-    assert!(!window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
-    assert!(harness.query_by_label("Unsaved changes").is_none());
+    let resumed = || {
+        let mut window = harness();
+        let app = window.state_mut();
+        app.model.set_notation(0, "X?");
+        app.save_point = SavePoint::Resumed(app.model.clone());
+        window
+    };
+    closes_without_a_question(resumed());
 
+    let mut harness = resumed();
     harness.state_mut().model.set_notation(0, "X??");
     press_close(&mut harness);
     assert!(window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
@@ -386,12 +436,19 @@ fn closing_a_resumed_draft_only_asks_about_new_edits() {
     harness.get_by_label("Unsaved changes");
 }
 
-#[test]
-fn closing_the_window_without_changes_just_closes() {
-    let mut harness = harness();
+fn closes_without_a_question(mut harness: Harness<'static, DrumApp>) {
+    press_close(&mut harness);
+    assert!(window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
+    assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    assert!(harness.query_by_label("Unsaved changes").is_none());
     press_close(&mut harness);
     assert!(!window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
-    assert!(harness.query_by_label("Unsaved changes").is_none());
+    assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+}
+
+#[test]
+fn closing_the_window_without_changes_just_closes() {
+    closes_without_a_question(harness());
 }
 
 #[test]

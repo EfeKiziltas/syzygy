@@ -69,8 +69,8 @@ pub struct DrumApp {
     notices: Notices,
     /// Where the native menu bar sends what was chosen, if there is one.
     menu_events: Option<Receiver<MenuAction>>,
-    /// Menu actions that must see the keystroke still waiting for its field.
-    after_typing: Vec<MenuAction>,
+    /// Requests waiting for the editor to see the last keystroke or become visible.
+    pending_actions: Vec<MenuAction>,
     /// What waits for the user's answer about unsaved changes, if the question is on screen.
     confirm: Option<Confirmation>,
     /// The control that lost the keyboard to a shortcut, the menu bar or a
@@ -142,7 +142,7 @@ impl DrumApp {
             settings_file,
             notices: Notices::default(),
             menu_events: None,
-            after_typing: Vec::new(),
+            pending_actions: Vec::new(),
             confirm: None,
             interrupted: None,
             recovered: recovery.offer,
@@ -241,7 +241,13 @@ impl DrumApp {
         // the same frame as Play must be silent from the first beat. Stop
         // keeps its place, ahead of a file dialog that was asked for after it.
         let mut transport_requested = false;
+        // A close must see even a track request made in this frame.
+        let mut quit = false;
         for action in requests {
+            if action == MenuAction::Quit {
+                quit = true;
+                continue;
+            }
             if action == MenuAction::TogglePlay {
                 // A Stop for the old device must never become Play on its
                 // replacement. The menu and button may send the same press.
@@ -258,8 +264,10 @@ impl DrumApp {
         if let Some(request) = tracks.request {
             self.answer_request(request, &ctx);
         }
+        if quit {
+            self.perform_shown(MenuAction::Quit, shown, &ctx, now);
+        }
         self.interrupted = input.interrupted.or(self.interrupted);
-        self.handle_close_request(&ctx);
         self.show_questions(&ctx);
         self.give_keyboard_back(&ctx);
         // All edits are in. The overview and the output must see the same layout.
@@ -506,6 +514,12 @@ impl eframe::App for DrumApp {
 
     /// Runs before every frame, and alone while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.window != Window::Closing
+            && syzygy::focus::hold_close(ctx)
+            && !self.pending_actions.contains(&MenuAction::Quit)
+        {
+            self.pending_actions.push(MenuAction::Quit);
+        }
         self.keep_copy(ctx);
     }
 
