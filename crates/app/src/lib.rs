@@ -5,6 +5,8 @@
 //! panel that instruments are made in. What the user works on is in
 //! `syzygy-document`.
 
+#[cfg(target_os = "macos")]
+pub mod apple_menu;
 pub mod background;
 pub mod focus;
 pub mod maker;

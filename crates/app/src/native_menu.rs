@@ -9,10 +9,8 @@ use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui;
 use muda::accelerator::{Accelerator, Code, Modifiers};
-use muda::{
-    AboutMetadata, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Result,
-    Submenu,
-};
+use muda::{IsMenuItem, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Result, Submenu};
+use syzygy::apple_menu::MenuBar;
 use syzygy_document::instrument::kit::Kit;
 use syzygy_engine::Instrument;
 
@@ -55,49 +53,15 @@ fn submenu(title: &str, items: &[&dyn IsMenuItem]) -> Result<Submenu> {
 /// # Errors
 ///
 /// Returns the `muda` error if a menu could not be built.
-pub fn install(ctx: &egui::Context) -> Result<Receiver<MenuAction>> {
+pub fn install(ctx: &egui::Context) -> Result<(MenuBar, Receiver<MenuAction>)> {
     let mut actions = Actions::default();
-    let app = app_menu(&mut actions)?;
     let file = file_menu(&mut actions)?;
     let edit = edit_menu(&mut actions)?;
     let playback = playback_menu(&mut actions)?;
-    let window = window_menu()?;
     let help = help_menu(&mut actions)?;
-
-    let menu = Menu::with_items(&[&app, &file, &edit, &playback, &window, &help])?;
-    menu.init_for_nsapp();
-    window.set_as_windows_menu_for_nsapp();
-    help.set_as_help_menu_for_nsapp();
-    // The application owns the menu from here on and it lives as long as the process.
-    std::mem::forget(menu);
-
-    Ok(forward_clicks(ctx, actions))
-}
-
-/// The menu under the name of the application.
-fn app_menu(actions: &mut Actions) -> Result<Submenu> {
-    let about = AboutMetadata {
-        name: Some("Syzygy".to_owned()),
-        version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        ..AboutMetadata::default()
-    };
-    let separator = PredefinedMenuItem::separator;
-    submenu(
-        "Syzygy",
-        &[
-            &PredefinedMenuItem::about(Some("About Syzygy"), Some(about)),
-            &separator(),
-            &PredefinedMenuItem::services(None),
-            &separator(),
-            &PredefinedMenuItem::hide(None),
-            &PredefinedMenuItem::hide_others(None),
-            &PredefinedMenuItem::show_all(None),
-            &separator(),
-            // Not the predefined Quit: that one ends the process without asking
-            // the window, so unsaved changes would be lost.
-            &actions.item("Quit Syzygy", MenuAction::Quit, Some((COMMAND, Code::KeyQ))),
-        ],
-    )
+    let (bar, quit) = MenuBar::install("Syzygy", &[&file, &edit, &playback], Some(&help))?;
+    actions.0.push((quit, MenuAction::Quit));
+    Ok((bar, forward_clicks(ctx, actions)))
 }
 
 /// Opening, saving and exporting.
@@ -165,19 +129,6 @@ fn playback_menu(actions: &mut Actions) -> Result<Submenu> {
     submenu(
         "Playback",
         &[&actions.item("Play / Stop", MenuAction::TogglePlay, None)],
-    )
-}
-
-/// What macOS has in every window menu.
-fn window_menu() -> Result<Submenu> {
-    submenu(
-        "Window",
-        &[
-            &PredefinedMenuItem::minimize(None),
-            &PredefinedMenuItem::zoom(None),
-            &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::bring_all_to_front(None),
-        ],
     )
 }
 

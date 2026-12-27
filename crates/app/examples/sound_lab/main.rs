@@ -94,6 +94,8 @@ fn fresh(kit: &Kit, start: Preset, shelf: &Shelf) -> Arc<MadeInstrument> {
 }
 
 struct Lab {
+    #[cfg(target_os = "macos")]
+    _menu: syzygy::apple_menu::MenuBar,
     player: Player,
     session: Session,
 }
@@ -134,6 +136,8 @@ fn stroke(sound: &MadeSound) -> (Design, Option<Articulation>) {
 
 impl Lab {
     fn new(ctx: egui::Context) -> Result<Self, Box<dyn Error + Send + Sync>> {
+        #[cfg(target_os = "macos")]
+        let menu = syzygy::apple_menu::MenuBar::for_lab(&ctx)?;
         let audition = Audition::new()?;
         let player =
             Player::with_notifier(audition.bpm(), Arc::new(move || ctx.request_repaint()))?;
@@ -143,7 +147,12 @@ impl Lab {
             KIT_FILE.into(),
             SHIPPED_FILE.into(),
         );
-        Ok(Self { player, session })
+        Ok(Self {
+            player,
+            session,
+            #[cfg(target_os = "macos")]
+            _menu: menu,
+        })
     }
 }
 

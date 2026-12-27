@@ -87,6 +87,8 @@ impl AudioOutput for Player {
 /// The real machine: the default sound device, native dialogs, the system
 /// clock and threads.
 struct NativeHost {
+    #[cfg(target_os = "macos")]
+    _menu: Option<syzygy::apple_menu::MenuBar>,
     /// The window, which a sound device that stops working wakes up: an idle
     /// window would not notice the loss until something else made it draw.
     ctx: eframe::egui::Context,
@@ -127,29 +129,29 @@ fn window_icon() -> Option<eframe::egui::IconData> {
     eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon-256.png")).ok()
 }
 
-/// Puts the native menu bar in place and returns where its clicks arrive.
-///
-/// If it cannot be built the window still works through its buttons, so this
-/// says why on stderr, once, and carries on.
-#[cfg(target_os = "macos")]
-fn install_menu(
-    ctx: &eframe::egui::Context,
-) -> Option<std::sync::mpsc::Receiver<menu::MenuAction>> {
-    match native_menu::install(ctx) {
-        Ok(events) => Some(events),
+/// The window still works through its buttons if the menu cannot be built.
+fn native_host(
+    ctx: &egui::Context,
+) -> (
+    NativeHost,
+    Option<std::sync::mpsc::Receiver<menu::MenuAction>>,
+) {
+    #[cfg(target_os = "macos")]
+    let (menu, events) = match native_menu::install(ctx) {
+        Ok((bar, events)) => (Some(bar), Some(events)),
         Err(error) => {
             eprintln!("syzygy: the menu bar could not be created: {error}");
-            None
+            (None, None)
         }
-    }
-}
-
-/// Other systems have no native menu bar here; the buttons and keys do it all.
-#[cfg(not(target_os = "macos"))]
-fn install_menu(
-    _ctx: &eframe::egui::Context,
-) -> Option<std::sync::mpsc::Receiver<menu::MenuAction>> {
-    None
+    };
+    #[cfg(not(target_os = "macos"))]
+    let events = None;
+    let host = NativeHost {
+        ctx: ctx.clone(),
+        #[cfg(target_os = "macos")]
+        _menu: menu,
+    };
+    (host, events)
 }
 
 /// All four starter tracks and the Add track button fit at this size in points.
@@ -213,11 +215,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |creation_context| {
             theme::install(&creation_context.egui_ctx);
-            let mut app = DrumApp::new(Box::new(NativeHost {
-                ctx: creation_context.egui_ctx.clone(),
-            }))
-            .with_autoplay(autoplay);
-            if let Some(events) = install_menu(&creation_context.egui_ctx) {
+            let (host, events) = native_host(&creation_context.egui_ctx);
+            let mut app = DrumApp::new(Box::new(host)).with_autoplay(autoplay);
+            if let Some(events) = events {
                 app = app.with_menu_events(events);
             }
             Ok(Box::new(app))
