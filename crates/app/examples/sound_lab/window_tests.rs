@@ -308,15 +308,22 @@ fn hidden_again_while_quit_waits_for_a_save() -> TestResult {
 
 #[test]
 fn covered_controls_cannot_save_a_draft_behind_discard() -> TestResult {
-    let mut window = shown()?;
-    click(&mut window, "Lab duplicate sound");
-    close_requested(&mut window);
-    window.run();
-    window.get_by_label("Discard unsaved sounds?");
-    window.get_by_label("Lab save to the app").click_accesskit();
-    window.run();
-    assert!(window.state().job.is_none());
-    assert!(window.state().lab.saving.is_none());
+    for close_again in [false, true] {
+        let mut window = shown()?;
+        click(&mut window, "Lab duplicate sound");
+        close_requested(&mut window);
+        window.run();
+        window.get_by_label("Discard unsaved sounds?");
+        window.get_by_label("Lab save to the app").click_accesskit();
+        if close_again {
+            close_requested(&mut window);
+            assert!(sent(&window, &egui::ViewportCommand::CancelClose));
+        }
+        window.run();
+        assert!(window.state().job.is_none());
+        assert!(window.state().lab.saving.is_none());
+        window.get_by_label("Discard unsaved sounds?");
+    }
     Ok(())
 }
 

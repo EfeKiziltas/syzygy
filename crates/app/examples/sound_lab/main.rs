@@ -465,7 +465,10 @@ impl Session {
     /// eframe decides whether to quit even on a tick with no UI. Hold
     /// the request until the editor can finish its last field and any save.
     fn receive_close(&mut self, ctx: &egui::Context) {
-        if self.closing != Closing::Approved && syzygy::focus::hold_close(ctx) {
+        if self.closing == Closing::Approved {
+            return;
+        }
+        if syzygy::focus::hold_close(ctx) && self.closing == Closing::Editing {
             self.closing = Closing::Requested;
         }
         if self.closing == Closing::Requested
