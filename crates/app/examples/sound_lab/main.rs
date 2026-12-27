@@ -122,10 +122,15 @@ struct Session {
     in_groove: bool,
     comparison: Comparison,
     playback: Playback,
-    /// Listen may be what finishes a keyboard edit in the same frame.
-    listen: bool,
     /// How the last change of the list went.
     said: Option<Result<String, String>>,
+}
+
+/// Requests from the draft that was on screen at the start of this frame.
+struct EditorOutput {
+    family_changed: bool,
+    save: Option<Save>,
+    listen: bool,
 }
 
 /// The technique can change how a hi-hat closes even when the knobs stay put.
@@ -186,7 +191,6 @@ impl Session {
             in_groove: false,
             comparison,
             playback: Playback::new(mix),
-            listen: false,
             said: None,
         }
     }
@@ -349,8 +353,8 @@ impl Session {
     }
 
     /// Edit the selected instrument, leaving the comparison on screen until
-    /// the sound itself changes. Return whether the backing band changed.
-    fn editor(&mut self, ui: &mut egui::Ui, online: bool) -> (bool, Option<Save>) {
+    /// the sound itself changes.
+    fn editor(&mut self, ui: &mut egui::Ui, online: bool) -> EditorOutput {
         let id = Id::NULL.with("sound lab");
         let parts = self.work.parts();
         if let Some(target) = self.work.target() {
@@ -386,7 +390,12 @@ impl Session {
             self.comparison = Comparison::Own(self.comparison.instrument());
         }
         ui.separator();
-        (family != original, self.finished(ui, id, online))
+        let (save, listen) = self.finished(ui, id, online);
+        EditorOutput {
+            family_changed: family != original,
+            save,
+            listen,
+        }
     }
 
     fn save_controls(&self, ui: &mut egui::Ui) -> Option<Save> {
@@ -406,8 +415,8 @@ impl Session {
     }
 
     /// The editor is read-only while the snapshot is being checked and saved.
-    fn finished(&mut self, ui: &mut egui::Ui, panel: Id, online: bool) -> Option<Save> {
-        let save = ui
+    fn finished(&self, ui: &mut egui::Ui, panel: Id, online: bool) -> (Option<Save>, bool) {
+        let actions = ui
             .horizontal_wrapped(|ui| {
                 // The kit editor and its saved comparison can share a slot.
                 let sound = (
@@ -415,7 +424,7 @@ impl Session {
                     self.comparison,
                     self.work.made.sounds.id(self.work.chosen),
                 );
-                self.listen = ui
+                let listen = ui
                     .add_enabled_ui(online, |ui| listen_button(ui, "Lab", sound, true))
                     .inner;
                 // Committing a knob can put Save where Copy code was.
@@ -432,7 +441,7 @@ impl Session {
                 {
                     ui.ctx().copy_text(code(self.work.selected().design));
                 }
-                save
+                (save, listen)
             })
             .inner;
         match &self.said {
@@ -458,7 +467,7 @@ impl Session {
                 "Audio output lost. Reopen Sound Lab to reconnect.",
             );
         }
-        save
+        actions
     }
 
     /// A refused write can bring back newer sounds too.
@@ -553,18 +562,15 @@ impl Session {
         let space = matches!(self.closing, Closing::Editing | Closing::Requested)
             && !typing
             && ui.input(space_was_pressed);
-        let mut changed = false;
-        let mut picked = None;
-        let mut save = None;
         let before = stroke(self.heard());
         let key = self.heard().key;
-        egui::CentralPanel::default()
+        let (changed, mut picked, edit) = egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill()))
             .show(ui, |ui| {
                 if matches!(self.closing, Closing::Confirm(_)) {
                     syzygy::focus::disable_editor(ui);
                 }
-                (changed, picked) = self.listening(ui, space, player, status);
+                let (changed, picked) = self.listening(ui, space, player, status);
                 if picked.is_some() {
                     // Let the old editor commit even a knob the pointer still holds.
                     syzygy::focus::finish_edit(ui.ctx());
@@ -575,9 +581,9 @@ impl Session {
                 if picked.is_some() {
                     egui::scroll_area::State::default().store(ui.ctx(), edit.id);
                 }
-                changed |= edit.inner.0;
-                save = edit.inner.1;
-            });
+                (changed, picked, edit.inner)
+            })
+            .inner;
         // A press that arrived while Replace was disabled cannot be
         // permission to retry against a version the player hasn't seen.
         let report = self.collect_save();
@@ -598,7 +604,7 @@ impl Session {
         }
         // Do not open a different draft under a save from the same frame.
         let mut job = None;
-        if let Some(save) = save
+        if let Some(save) = edit.save
             && self.saving.is_none()
         {
             let (write, result) = save.prepare(ui.ctx(), &self.files, &self.work);
@@ -614,12 +620,12 @@ impl Session {
             ui.ctx().request_repaint();
         }
         // A MIDI edit must update the track but is silent, just as in the app.
-        let listen = is_other || before != stroke(self.heard());
-        if changed || reread || listen || self.heard().key != key {
-            self.refresh(listen);
+        let preview = is_other || before != stroke(self.heard());
+        if changed || edit.family_changed || reread || preview || self.heard().key != key {
+            self.refresh(preview);
             ui.ctx().request_repaint();
         }
-        if std::mem::take(&mut self.listen) {
+        if edit.listen && !is_other {
             self.playback.listen();
         }
         self.playback.deliver(

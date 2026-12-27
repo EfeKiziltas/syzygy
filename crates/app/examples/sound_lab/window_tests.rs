@@ -1083,3 +1083,25 @@ fn an_old_discard_cannot_close_a_later_sound_lab_draft() -> TestResult {
     assert!(sent(&window, &egui::ViewportCommand::Close));
     Ok(())
 }
+
+#[test]
+fn open_does_not_redirect_a_simultaneous_listen_in_the_lab() -> TestResult {
+    let mut window = shown()?;
+    window.state_mut().status = Some(Transport::Playing);
+    window.step();
+    click(&mut window, "Open");
+    let press = delayed_click(window.get_by_label("Lab listen"));
+    let open = delayed_click(window.get_by_label("Kick (the kit)"));
+    window.state_mut().audio.calls.clear();
+    window.input_mut().events.extend([press, open]);
+    window.run();
+    assert_eq!(window.state().lab.work.target(), Some(Instrument::Kick));
+    assert_eq!(window.state().audio.calls, [Heard::Accepted]);
+    window.state_mut().audio.calls.clear();
+    click(&mut window, "Lab listen");
+    assert_eq!(
+        window.state().audio.calls,
+        [Heard::Listen(Some(Articulation::Kick))]
+    );
+    Ok(())
+}
