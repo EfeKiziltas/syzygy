@@ -560,7 +560,7 @@ fn replacing_an_instrument_checks_the_version_the_draft_started_from() -> TestRe
         Arc::make_mut(&mut theirs).tint = Tint::Forest;
         click(&mut window, "Lab colour brown");
         let mine = Arc::clone(&window.state().lab.work.made);
-        other.keep(Arc::clone(&theirs))?;
+        other.keep(&theirs)?;
 
         if parked {
             // Saving a different instrument refreshes the whole list.

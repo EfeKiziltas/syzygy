@@ -264,15 +264,18 @@ impl Shelf {
     /// big, or if another window put a different one of that name there. The list
     /// that comes with the app also refuses WAV files and any [`Flaw`]. It
     /// stays as it was then.
-    pub fn keep(&mut self, mut made: Arc<MadeInstrument>) -> Result<(), ShelfError> {
-        self.list.check_files(&made)?;
-        Arc::make_mut(&mut made).sounds.settle();
+    pub fn keep(&mut self, made: &MadeInstrument) -> Result<(), ShelfError> {
+        self.list.check_files(made)?;
+        // A saved version has its own slots, just as when read back. An
+        // earlier Remove or Replace must not act on this version.
+        let mut saved = made.independent_copy();
+        saved.sounds.settle();
         if self.list == List::App
-            && let Some((sound, flaw)) = self.checks.flaw(&made.sounds)
+            && let Some((sound, flaw)) = self.checks.flaw(&saved.sounds)
         {
             return Err(ShelfError::Flawed(sound.clone(), flaw));
         }
-        self.change(&Arc::clone(&made), Some(made))
+        self.change(made, Some(Arc::new(saved)))
     }
 
     /// Takes `made` off the user's own list.
@@ -392,14 +395,14 @@ mod tests {
         });
 
         let (mut app, _) = Shelf::open_app(file.clone());
-        let refused = app.keep(Arc::clone(&made)).err().ok_or("it was kept")?;
+        let refused = app.keep(&made).err().ok_or("it was kept")?;
         assert_eq!(
             refused.to_string(),
             "not saved: Hushed is too quiet next to the kit: turn up its level"
         );
         assert!(app.own().is_empty() && !file.exists());
         // What somebody makes for themself may be as quiet as they like.
-        Shelf::open(Some(file)).0.keep(made)?;
+        Shelf::open(Some(file)).0.keep(&made)?;
         Ok(())
     }
 
@@ -447,8 +450,8 @@ mod tests {
         let (mut shelf, problem) = Shelf::open(Some(file.clone()));
         assert!(problem.is_none() && shelf.own().is_empty() && shelf.can_keep());
         let (one, two) = (named("One")?, named("Two")?);
-        shelf.keep(Arc::clone(&one))?;
-        shelf.keep(Arc::clone(&two))?;
+        shelf.keep(&one)?;
+        shelf.keep(&two)?;
         assert_eq!(shelf.own(), [Arc::clone(&one), Arc::clone(&two)]);
         assert!(shelf.has("One") && !shelf.has("Three"));
         assert_eq!(Shelf::open(Some(file.clone())).0.own(), shelf.own());
@@ -457,7 +460,7 @@ mod tests {
             tint: Tint::Brown,
             ..(*one).clone()
         });
-        shelf.keep(Arc::clone(&brown))?;
+        shelf.keep(&brown)?;
         assert_eq!(shelf.namesake(&one), Some(&brown));
         assert_eq!(shelf.own(), [Arc::clone(&brown), Arc::clone(&two)]);
         shelf.forget(&brown)?;
@@ -478,17 +481,17 @@ mod tests {
             .ok_or("no slot")?;
         let made = Arc::new(shaker);
         let (mut app, _) = Shelf::open_app(file.clone());
-        let error = app.keep(Arc::clone(&made)).err().ok_or("WAV shipped")?;
+        let error = app.keep(&made).err().ok_or("WAV shipped")?;
         assert!(error.to_string().contains("WAV"));
         assert!(!file.exists());
         let (mut mine, _) = Shelf::open(Some(file.clone()));
-        mine.keep(Arc::clone(&made))?;
+        mine.keep(&made)?;
         assert_eq!(Shelf::open(Some(file.clone())).0.own(), [made]);
         let bytes = std::fs::read(&file)?;
         let (loaded, issue) = Shelf::open_app(file.clone());
         assert_eq!(loaded.own(), []);
         assert!(issue.ok_or("WAV accepted")?.to_string().contains("WAV"));
-        assert!(app.keep(named("Different")?).is_err());
+        assert!(app.keep(named("Different")?.as_ref()).is_err());
         assert_eq!(std::fs::read(file)?, bytes);
         Ok(())
     }
@@ -524,7 +527,7 @@ mod tests {
         let (mut shelf, _) = Shelf::open(Some(file.clone()));
         let mut shaker = shaker()?;
         *knob(&mut shaker.sounds.get_mut(0).design, "level")? = 2.0;
-        shelf.keep(Arc::new(shaker))?;
+        shelf.keep(&shaker)?;
         assert_eq!(shelf.own(), Shelf::open(Some(file.clone())).0.own());
         let saved = shelf.own().first().cloned().ok_or("no shaker")?;
         shelf.forget(&saved)?;
@@ -539,21 +542,18 @@ mod tests {
         let file = folder.path().join("instruments.json");
         let old = named("Shaker")?;
         let (mut there, _) = Shelf::open(Some(file.clone()));
-        there.keep(Arc::clone(&old))?;
+        there.keep(&old)?;
         let (mut here, _) = Shelf::open(Some(file.clone()));
         there.forget(&old)?;
         let new = Arc::new(MadeInstrument {
             tint: Tint::Brown,
             ..(*old).clone()
         });
-        assert!(matches!(
-            here.keep(Arc::clone(&new)),
-            Err(ShelfError::Changed(..))
-        ));
+        assert!(matches!(here.keep(&new), Err(ShelfError::Changed(..))));
         assert_eq!(here.own(), []);
         assert_eq!(Shelf::open(Some(file.clone())).0.own(), []);
-        here.keep(Arc::clone(&new))?;
-        there.keep(Arc::clone(&new))?;
+        here.keep(&new)?;
+        there.keep(&new)?;
         assert_eq!(Shelf::open(Some(file)).0.own(), [new]);
         Ok(())
     }
@@ -579,7 +579,7 @@ mod tests {
                 .to_string()
                 .contains("Shaker")
         );
-        assert!(here.keep(named("Tom")?).is_err());
+        assert!(here.keep(named("Tom")?.as_ref()).is_err());
         assert_eq!(std::fs::read_to_string(file)?, text);
         Ok(())
     }
@@ -590,8 +590,8 @@ mod tests {
         let file = folder.path().join("instruments.json");
         let (mut here, _) = Shelf::open(Some(file.clone()));
         let (mut there, _) = Shelf::open(Some(file));
-        there.keep(named("There")?)?;
-        here.keep(named("Here")?)?;
+        there.keep(named("There")?.as_ref())?;
+        here.keep(named("Here")?.as_ref())?;
         assert_eq!(here.own(), [named("There")?, named("Here")?]);
         Ok(())
     }
@@ -602,7 +602,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
         let mine = named("Shaker")?;
-        shelf.keep(Arc::clone(&mine))?;
+        shelf.keep(&mine)?;
         let other = MadeInstrument {
             tint: Tint::Brown,
             ..(*mine).clone()
@@ -624,9 +624,12 @@ mod tests {
             tint: Tint::Brown,
             ..(*named("Shaker")?).clone()
         });
-        Shelf::open(Some(file)).0.keep(changed)?;
+        Shelf::open(Some(file)).0.keep(&changed)?;
         for (shelf, name) in [(&mut mine, "my instruments"), (&mut app, "the app")] {
-            let problem = shelf.keep(named("Shaker")?).err().ok_or("it was kept")?;
+            let problem = shelf
+                .keep(named("Shaker")?.as_ref())
+                .err()
+                .ok_or("it was kept")?;
             assert_eq!(
                 problem.to_string(),
                 format!(
@@ -643,13 +646,13 @@ mod tests {
         let file = folder.path().join("instruments.json");
         let mut shelf = Shelf::open(Some(file.clone())).0;
         let one = named("One")?;
-        shelf.keep(Arc::clone(&one))?;
+        shelf.keep(&one)?;
         let original = std::fs::read(&file)?;
         let lock = file.with_added_extension("lock");
         std::fs::remove_file(&lock)?;
         std::fs::create_dir(&lock)?;
         let error = shelf
-            .keep(named("Two")?)
+            .keep(named("Two")?.as_ref())
             .err()
             .ok_or("saved without a lock")?;
         assert_eq!(std::fs::read(&file)?, original);
@@ -659,7 +662,7 @@ mod tests {
             "{error}"
         );
         std::fs::remove_dir(&lock)?;
-        shelf.keep(named("Two")?)?;
+        shelf.keep(named("Two")?.as_ref())?;
         assert_eq!(Shelf::open(Some(file)).0.own(), [one, named("Two")?]);
         Ok(())
     }
@@ -671,10 +674,10 @@ mod tests {
         let file = folder.path().join("instruments.json");
         let mut shelf = Shelf::open(Some(file.clone())).0;
         let one = named("One")?;
-        shelf.keep(Arc::clone(&one))?;
+        shelf.keep(&one)?;
         let writer = std::fs::File::create(file.with_added_extension("lock"))?;
         writer.try_lock()?;
-        for result in [shelf.keep(named("Two")?), shelf.forget(&one)] {
+        for result in [shelf.keep(named("Two")?.as_ref()), shelf.forget(&one)] {
             assert!(
                 matches!(result, Err(ShelfError::Write(ref e)) if e.kind() == std::io::ErrorKind::WouldBlock),
                 "{result:?}"
@@ -683,7 +686,7 @@ mod tests {
         assert_eq!(shelf.own(), std::slice::from_ref(&one));
         assert_eq!(Shelf::open(Some(file.clone())).0.own(), shelf.own());
         writer.unlock()?;
-        shelf.keep(named("Two")?)?;
+        shelf.keep(named("Two")?.as_ref())?;
         shelf.forget(&one)?;
         assert_eq!(Shelf::open(Some(file)).0.own(), [named("Two")?]);
         Ok(())
@@ -701,21 +704,21 @@ mod tests {
         let (mut there, _) = Shelf::open(Some(file.clone()));
         // This window knows of none, and then of the old one.
         let (mut early, _) = Shelf::open(Some(file.clone()));
-        there.keep(Arc::clone(&old))?;
+        there.keep(&old)?;
         let (mut late, _) = Shelf::open(Some(file.clone()));
-        there.keep(Arc::clone(&new))?;
+        there.keep(&new)?;
 
         let changed = |result| matches!(result, Err(ShelfError::Changed(name, List::Mine)) if name == old.name);
-        assert!(changed(early.keep(Arc::clone(&old))));
+        assert!(changed(early.keep(&old)));
         assert!(changed(late.forget(&old)));
         for shelf in [&early, &late, &Shelf::open(Some(file.clone())).0] {
             assert_eq!(shelf.own(), [Arc::clone(&new)]);
         }
         // Both have seen it now, so they can decide about it.
-        early.keep(Arc::clone(&old))?;
+        early.keep(&old)?;
         assert_eq!(Shelf::open(Some(file.clone())).0.own(), [Arc::clone(&old)]);
         // What is gone already can be taken away without a word.
-        there.keep(Arc::clone(&old))?;
+        there.keep(&old)?;
         there.forget(&old)?;
         early.forget(&old)?;
         assert_eq!(Shelf::open(Some(file)).0.own(), []);
@@ -737,7 +740,7 @@ mod tests {
             assert!(problem.is_some_and(|problem| problem.contains(expected)));
             assert!(!shelf.can_keep());
             assert!(matches!(
-                shelf.keep(named("New")?),
+                shelf.keep(named("New")?.as_ref()),
                 Err(ShelfError::NoPlace)
             ));
             assert_eq!(std::fs::read_to_string(&file)?, text);
@@ -768,7 +771,7 @@ mod tests {
         let (mut shelf, problem) = Shelf::open(Some(file.clone()));
         assert!(problem.is_none(), "{problem:?}");
         let mut rest = list.iter().skip(room);
-        let refused = rest.find_map(|next| shelf.keep(Arc::clone(next)).err());
+        let refused = rest.find_map(|next| shelf.keep(next).err());
         assert!(
             matches!(refused, Some(ShelfError::Full(_, List::Mine))),
             "{refused:?}"
@@ -777,7 +780,7 @@ mod tests {
         assert_eq!(Shelf::open(Some(file)).0.own(), shelf.own());
         // Taking one off makes room.
         shelf.forget(list.first().ok_or("none")?)?;
-        shelf.keep(named("New")?)?;
+        shelf.keep(named("New")?.as_ref())?;
         Ok(())
     }
 
@@ -788,7 +791,7 @@ mod tests {
         let file = blocked.join("instruments.json");
         let (mut shelf, _) = Shelf::open(Some(file));
         std::fs::write(&blocked, "in the way")?;
-        assert!(shelf.keep(named("New")?).is_err());
+        assert!(shelf.keep(named("New")?.as_ref()).is_err());
         assert_eq!(shelf.own(), []);
         Ok(())
     }

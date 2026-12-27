@@ -136,7 +136,7 @@ fn the_kit_and_a_custom_instrument_of_the_same_name_are_distinct() -> TestResult
         ..shaker()?
     });
     let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
-    shelf.keep(Arc::clone(&mine))?;
+    shelf.keep(&mine)?;
     let mut harness = shown(app_in(folder.path(), four_tracks()));
     choose(&mut harness, 2, "Ride · Saved");
     assert_eq!(row(&harness, 1)?.instrument.made(), Some(&mine));
@@ -306,7 +306,7 @@ fn an_instrument_is_listed_once_where_it_is_found_first() -> TestResult {
     let folder = tempfile::tempdir()?;
     let made = Arc::new(shaker()?);
     let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
-    shelf.keep(Arc::clone(&made))?;
+    shelf.keep(&made)?;
     let mut model = four_tracks();
     row_mut(&mut model, 0)?.set_instrument(made);
     let mut harness = shown(app_in(folder.path(), model));
@@ -333,7 +333,7 @@ fn a_refused_replace_requires_a_fresh_press_for_the_other_windows_version() -> T
     let mut second = Shelf::open(Some(file.clone())).0;
     let mut theirs = Arc::clone(second.own().first().ok_or("no saved Kick")?);
     Arc::make_mut(&mut theirs).tint = Tint::Brown;
-    second.keep(theirs)?;
+    second.keep(&theirs)?;
     let latest = std::fs::read(&file)?;
     click(&mut harness, label);
     let (text, is_error) = status(&harness).ok_or("no warning")?;
@@ -353,7 +353,7 @@ fn an_instrument_of_the_same_name_is_only_replaced_by_a_button_that_says_so() ->
     let folder = tempfile::tempdir()?;
     let file = folder.path().join("instruments.json");
     let mine = Arc::new(shaker()?);
-    Shelf::open(Some(file.clone())).0.keep(Arc::clone(&mine))?;
+    Shelf::open(Some(file.clone())).0.keep(&mine)?;
     // A friend's pattern has a different one on two tracks.
     let theirs = Arc::new(MadeInstrument {
         tint: Tint::Brown,
@@ -528,7 +528,7 @@ fn two_shakers(folder: &Path) -> Result<(DrumApp, Shelf), Box<dyn Error>> {
         if name == "Egg" {
             row_mut(&mut model, 0)?.set_instrument(Arc::clone(&made));
         }
-        shelf.keep(made)?;
+        shelf.keep(&made)?;
     }
     Ok((app_in(folder, model), shelf))
 }
@@ -619,7 +619,7 @@ fn choosing_another_shaker_cannot_replace_the_saved_one_in_the_same_frame() -> T
     let folder = tempfile::tempdir()?;
     let file = folder.path().join("instruments.json");
     let mut shelf = Shelf::open(Some(file.clone())).0;
-    shelf.keep(Arc::new(shaker()?))?;
+    shelf.keep(&shaker()?)?;
     let mut model = four_tracks();
     for (index, tint) in [Tint::Brown, Tint::Forest].into_iter().enumerate() {
         row_mut(&mut model, index)?.set_instrument(Arc::new(MadeInstrument { tint, ..shaker()? }));
@@ -749,10 +749,10 @@ fn making_one_of_its_own_is_in_sight_however_many_instruments_there_are() -> Tes
     let folder = tempfile::tempdir()?;
     let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
     for number in 0..30 {
-        shelf.keep(Arc::new(MadeInstrument {
+        shelf.keep(&MadeInstrument {
             name: Name::new(&format!("Shaker {number}"))?,
             ..shaker()?
-        }))?;
+        })?;
     }
     let mut model = four_tracks();
     row_mut(&mut model, 0)?.set_instrument(Arc::new(shaker()?));
@@ -805,9 +805,7 @@ fn a_held_arrow_key_on_a_slider_is_one_change_and_one_step_to_undo() -> TestResu
 fn an_instrument_that_could_not_be_kept_under_a_new_name_has_its_old_one() -> TestResult {
     let folder = tempfile::tempdir()?;
     let file = folder.path().join("instruments.json");
-    Shelf::open(Some(file.clone()))
-        .0
-        .keep(Arc::new(shaker()?))?;
+    Shelf::open(Some(file.clone())).0.keep(&shaker()?)?;
     let mut model = four_tracks();
     row_mut(&mut model, 0)?.set_instrument(Arc::new(MadeInstrument {
         tint: Tint::Brown,
@@ -827,7 +825,7 @@ fn two_instruments_of_one_name_can_be_told_apart_and_chosen() -> TestResult {
     let folder = tempfile::tempdir()?;
     let mine = Arc::new(shaker()?);
     let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
-    shelf.keep(Arc::clone(&mine))?;
+    shelf.keep(&mine)?;
     let theirs = Arc::new(MadeInstrument {
         tint: Tint::Brown,
         ..shaker()?
@@ -1229,10 +1227,10 @@ fn a_new_name_is_free_in_the_pattern_and_in_the_list_of_the_user() -> TestResult
     let folder = tempfile::tempdir()?;
     let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
     for name in ["Shaker", "My Ride"] {
-        shelf.keep(Arc::new(MadeInstrument {
+        shelf.keep(&MadeInstrument {
             name: Name::new(name)?,
             ..shaker()?
-        }))?;
+        })?;
     }
     let mut model = four_tracks();
     for (index, name) in [(0, "Shaker"), (1, "Shaker 2")] {
@@ -1445,5 +1443,32 @@ fn the_panel_says_where_the_instrument_is_saved() -> TestResult {
         status(&harness),
         Some(("Shaker is no longer in my instruments", false))
     );
+    Ok(())
+}
+
+#[test]
+fn replacing_a_saved_instrument_retires_both_old_remove_and_replace() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("instruments.json");
+    let mut harness = shown(app_in(folder.path(), four_tracks()));
+    choose(&mut harness, 4, "Make my own Kick…");
+    click(&mut harness, "Track 4 save to my instruments");
+    let remove = "Track 4 remove from my instruments";
+    let replace = "Track 4 replace my kick in my instruments";
+    let old_remove = delayed_click(harness.get_by_label(remove));
+    click(&mut harness, "Track 4 colour forest");
+    let old_replace = delayed_click(harness.get_by_label(replace));
+    click(&mut harness, replace);
+    let latest = std::fs::read(&file)?;
+    harness.event(old_remove);
+    harness.run();
+    assert_eq!(std::fs::read(&file)?, latest);
+    click(&mut harness, "Track 4 colour brown");
+    harness.event(old_replace);
+    harness.run();
+    assert_eq!(std::fs::read(&file)?, latest);
+    click(&mut harness, replace);
+    let saved = Shelf::open(Some(file)).0;
+    assert_eq!(saved.own().first().ok_or("lost Kick")?.tint, Tint::Brown);
     Ok(())
 }

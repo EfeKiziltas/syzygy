@@ -73,7 +73,7 @@ impl Choice {
             lists.forget(&made)?;
             "is no longer in"
         } else {
-            lists.keep(Arc::clone(&made))?;
+            lists.keep(&made)?;
             "is saved in"
         };
         let said = format!("{} {done} {}", made.name, lists.list().name());
