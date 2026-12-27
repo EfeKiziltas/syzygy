@@ -2017,3 +2017,16 @@ fn undoing_an_instrument_change_never_turns_a_rimshot_into_a_ride_bell() -> Test
     assert_eq!(row(&harness, 0)?.sound_label(), "Bell · Clear");
     Ok(())
 }
+
+#[test]
+fn the_reason_limbs_cannot_be_checked_receives_keyboard_focus() {
+    let mut harness = tall(quiet_for(four_tracks()));
+    harness.get_by_label("Track 1 own tempo").click();
+    harness.run();
+    harness.get_by_label("Limbs not checked").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let reason = OverviewState::OwnTempo.summary();
+    assert!(harness.get_by_label(&reason).accesskit_node().is_focused());
+}

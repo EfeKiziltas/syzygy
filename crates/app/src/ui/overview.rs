@@ -59,12 +59,14 @@ pub(super) fn overview_panel(
                         .into_iter()
                         .for_each(|sheet| paint_overview(ui, sheet, model, beat));
                 });
-            let heading = panel.header_response;
-            paint_focus(ui, &heading, heading.rect, 4.0);
-            heading
+            panel.header_response
         } else {
-            ui.label(RichText::new(cache.summary()).small().weak())
+            ui.add(
+                egui::Label::new(RichText::new(cache.summary()).small().weak())
+                    .sense(Sense::focusable_noninteractive()),
+            )
         };
+        paint_focus(ui, &heading, heading.rect, 4.0);
         jump.then(|| {
             heading.request_focus();
             ui.min_rect()
