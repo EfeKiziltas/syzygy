@@ -238,6 +238,20 @@ fn the_lab_saves_the_final_digit_even_when_save_arrives_with_it() -> TestResult 
 }
 
 #[test]
+fn covered_controls_cannot_save_a_draft_behind_discard() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab duplicate sound");
+    close_requested(&mut window);
+    window.run();
+    window.get_by_label("Discard unsaved sounds?");
+    window.get_by_label("Lab save to the app").click_accesskit();
+    window.run();
+    assert!(window.state().job.is_none());
+    assert!(window.state().lab.saving.is_none());
+    Ok(())
+}
+
+#[test]
 fn quitting_in_the_same_frame_as_the_last_digit_includes_it() -> TestResult {
     for digit in [
         egui::Event::Text("0".into()),

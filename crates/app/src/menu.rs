@@ -62,3 +62,20 @@ pub enum MenuAction {
     /// "Quit": close the window, after asking about unsaved changes.
     Quit,
 }
+
+impl MenuAction {
+    /// What can still run without changing the subject of an open question.
+    pub const fn allowed_during_question(self) -> bool {
+        match self {
+            Self::OpenWebsite | Self::Quit => true,
+            Self::Open
+            | Self::Save
+            | Self::SaveAs
+            | Self::Export(_)
+            | Self::Undo
+            | Self::Redo
+            | Self::NewInstrument(_)
+            | Self::TogglePlay => false,
+        }
+    }
+}

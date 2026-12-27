@@ -545,6 +545,9 @@ impl Session {
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill()))
             .show(ui, |ui| {
+                if self.closing == Closing::Confirm {
+                    ui.disable();
+                }
                 (changed, picked) = self.listening(ui, space, player, status);
                 ui.separator();
                 let edit =

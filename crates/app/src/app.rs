@@ -310,6 +310,9 @@ impl DrumApp {
         command: Command,
         position: Option<Position>,
     ) -> (TopBarOutput, TrackListOutput) {
+        if self.is_asking() {
+            ui.disable();
+        }
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
         let realignment = self.realignment(before);
         let latency = latency_text(self.audio.latency());
@@ -389,7 +392,7 @@ impl DrumApp {
         ctx: &egui::Context,
         now: Instant,
     ) {
-        if self.is_asking() && !matches!(action, MenuAction::Quit | MenuAction::OpenWebsite) {
+        if self.is_asking() && !action.allowed_during_question() {
             return;
         }
         match action {

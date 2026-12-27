@@ -110,6 +110,11 @@ impl DrumApp {
         }
         let incoming = self.menu_events.iter().flat_map(|events| events.try_iter());
         self.pending_actions.extend(incoming);
+        // A key such as Escape can dismiss the question in this very
+        // pass. An action it blocked must not outlive it.
+        if self.is_asking() {
+            self.pending_actions.retain(|a| a.allowed_during_question());
+        }
 
         // Consume a shortcut before looking for a key that still has to
         // reach a field. Forwarding Undo to the field adds such a key.

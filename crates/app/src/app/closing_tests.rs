@@ -230,6 +230,19 @@ fn a_failed_export_keeps_the_window_open_when_discard_arrives_with_it() -> Resul
 }
 
 #[test]
+fn covered_controls_cannot_edit_the_pattern_behind_discard() {
+    let mut harness = harness();
+    harness.state_mut().model.cycle_step(0, 1);
+    press_close(&mut harness);
+    harness.run();
+    harness.get_by_label("Unsaved changes");
+    let before = harness.state().model.clone();
+    harness.get_by_label("Track 1 mute").click_accesskit();
+    harness.run();
+    assert_eq!(harness.state().model, before);
+}
+
+#[test]
 fn quitting_while_hidden_cannot_hide_a_failed_export() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let (mut harness, host) = exporting(directory.path(), "never.mid");
