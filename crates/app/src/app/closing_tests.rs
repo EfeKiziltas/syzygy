@@ -986,3 +986,51 @@ fn quit_during_open_when_export_fails_keeps_the_open_question() -> Result<(), Bo
     assert_eq!(harness.state().window, Window::Open);
     Ok(())
 }
+
+#[test]
+fn menu_quit_takes_over_open_without_enabling_the_editor() -> Result<(), Box<dyn Error>> {
+    let (mut harness, menu, _output, host) = with_menu();
+    harness.state_mut().model.cycle_step(0, 1);
+    menu.send(MenuAction::Open)?;
+    harness.run();
+    assert_eq!(harness.state().pending_action(), Some(Then::Open));
+    let before = harness.state().model.clone();
+    harness.get_by_label("Track 1 mute").click_accesskit();
+    menu.send(MenuAction::Quit)?;
+    harness.step();
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+    assert_eq!(harness.state().model, before);
+    assert_eq!(host.borrow().asked, []);
+    harness.run();
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert_eq!(harness.state().model, before);
+    assert!(harness.state().pending_action().is_none());
+    Ok(())
+}
+
+#[test]
+fn system_exit_before_a_quit_decision_keeps_the_edits() -> Result<(), Box<dyn Error>> {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    for question in [None, Some(Then::Open), Some(Then::Quit)] {
+        let path = directory.path().join(format!("{question:?}.json"));
+        let mut harness = harness();
+        harness.state_mut().copy = syzygy_document::recovery::prepare(Some(path.clone())).copy;
+        harness.state_mut().model.cycle_step(0, 1);
+        if let Some(then) = question {
+            let ctx = harness.ctx.clone();
+            harness.state_mut().ask_first(then, &ctx);
+        } else {
+            close_while_hidden(&mut harness)?;
+        }
+        let expected = harness.state().model.clone();
+        harness.state_mut().on_exit();
+        drop(harness);
+        assert_eq!(
+            syzygy_document::recovery::prepare(Some(path)).offer,
+            Some(expected)
+        );
+    }
+    Ok(())
+}
