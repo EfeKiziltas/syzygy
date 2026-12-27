@@ -1,6 +1,6 @@
 //! One track as the user edits it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use syzygy_audio::Design;
@@ -8,7 +8,7 @@ use syzygy_engine::{Cell, Limb, Step, StepDuration, Tempo, Track};
 
 use super::{StripChoice, TUPLET_RANGE};
 use crate::files::display_name;
-use crate::instrument::{MadeSound, TrackInstrument, Voice};
+use crate::instrument::{MadeSound, SoundId, TrackInstrument, Voice};
 
 /// Names a track row for as long as the app runs.
 ///
@@ -126,6 +126,12 @@ impl SoundChoice {
             variant: 0,
             file: Some(path),
         }
+    }
+
+    /// The chosen slot and any track WAV, independent of moves or knob edits.
+    #[must_use]
+    pub fn source(&self, instrument: &TrackInstrument) -> (SoundId, Option<&Path>) {
+        (instrument.sounds().id(self.variant), self.file.as_deref())
     }
 
     /// The name of the chosen sound or its replacement.

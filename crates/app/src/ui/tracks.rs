@@ -41,16 +41,20 @@ impl SoundTarget {
         }
     }
 
-    /// A change of name, colour or MIDI note leaves the audible stroke alone.
-    pub fn place_in(&self, model: &Model) -> Option<usize> {
+    /// A Listen in the same frame as an edit may take the finished
+    /// knobs, but not a different slot or a newly selected track WAV.
+    fn still_selected(&self, model: &Model) -> Option<usize> {
         let place = model.place_of(self.row)?;
         let row = model.rows.get(place)?;
-        let sounds = self.instrument.sounds();
-        let before = sounds.get(self.sound.variant);
-        let now = row.selected_sound();
-        (sounds.id(self.sound.variant) == row.instrument.sounds().id(row.sound.variant)
-            && self.sound.file == row.sound.file
-            && before.file == now.file
+        (self.sound.source(&self.instrument) == row.sound.source(&row.instrument)).then_some(place)
+    }
+
+    /// A change of name, colour or MIDI note leaves the audible stroke alone.
+    pub fn place_in(&self, model: &Model) -> Option<usize> {
+        let place = self.still_selected(model)?;
+        let before = self.instrument.sounds().get(self.sound.variant);
+        let now = model.rows.get(place)?.selected_sound();
+        (before.file == now.file
             && before.design == now.design
             && before.articulation == now.articulation)
             .then_some(place)
@@ -152,7 +156,9 @@ fn list_ui(
     }
     TrackListOutput {
         request: new.map(Request::NewInstrument).or(rows.request),
-        listen: rows.listen,
+        listen: rows
+            .listen
+            .and_then(|target| target.still_selected(model).map(|_| target.row)),
         changed,
     }
 }
@@ -171,7 +177,7 @@ struct Rows {
     /// What the app is asked for, if anything.
     request: Option<Request>,
     /// The track that is to be heard once.
-    listen: Option<RowId>,
+    listen: Option<SoundTarget>,
     /// What the list is to be scrolled to, if anything asked for it.
     shown: Option<Rect>,
     /// The rows that the user did something to, as they sounded before.
@@ -180,12 +186,15 @@ struct Rows {
 
 impl Rows {
     /// Takes in what the row says.
-    fn add(&mut self, id: RowId, output: RowOutput) {
+    fn add(&mut self, row: &TrackRow, output: RowOutput) {
+        let id = row.id;
         let done = output.done;
         self.cards.push(output.card);
         self.grips.push(done.grip);
         self.grabs.push(output.grab);
-        self.listen = done.listen.then_some(id).or(self.listen);
+        if done.listen {
+            self.listen = Some(SoundTarget::of(row));
+        }
         self.shown = output.shown.or(self.shown);
         self.request = done.request.or(self.request.take());
         self.edits
@@ -225,7 +234,7 @@ fn rows_ui(
         if !output.done.edits.is_empty() || row.voice() != before {
             rows.touched.push((row.id, before));
         }
-        rows.add(row.id, output);
+        rows.add(row, output);
     }
     rows
 }

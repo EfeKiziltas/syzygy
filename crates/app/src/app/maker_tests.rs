@@ -1472,3 +1472,22 @@ fn replacing_a_saved_instrument_retires_both_old_remove_and_replace() -> TestRes
     assert_eq!(saved.own().first().ok_or("lost Kick")?.tint, Tint::Brown);
     Ok(())
 }
+
+#[test]
+fn make_my_own_does_not_copy_the_bow_after_undoing_the_bell() -> TestResult {
+    let mut harness = shown(quiet_for(four_tracks()));
+    for label in ["Track 1 sound", "Ride · Bell · Clear", "Track 1 instrument"] {
+        click(&mut harness, label);
+    }
+    let old = delayed_click(harness.get_by_label("Make my own Ride…"));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    assert_eq!(row(&harness, 0)?.sound_label(), "Bow · Bright");
+    harness.event(old);
+    harness.run();
+    assert!(row(&harness, 0)?.instrument.made().is_none());
+    click(&mut harness, "Make my own Ride…");
+    assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 51);
+    assert!(row(&harness, 0)?.instrument.made().is_some());
+    Ok(())
+}

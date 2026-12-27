@@ -88,7 +88,7 @@ fn instrument_entries(
         || format!("Make my own {}…", row.instrument.name()),
         |made| format!("Make a copy of {}…", made.name),
     );
-    if list_choice(ui, ("copy", row.instrument.sounds().id(0)), false, own).clicked() {
+    if list_choice(ui, ("copy", row.sound.source(&row.instrument)), false, own).clicked() {
         picked = Some(InstrumentPick::Make);
     }
     if let Some(chosen) = made_instruments(ui, row, choices) {
@@ -229,7 +229,7 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
             let note = row.selected_sound().key.number();
             ui.small(format!("Replaces {stroke} (MIDI {note})"));
         }
-        let target = row.instrument.sounds().id(row.sound.variant);
+        let target = row.sound.source(&row.instrument);
         let load = list_choice(ui, ("load", target), false, "Load WAV…").on_hover_text(
             "Choose a sound first. The WAV keeps its playing technique and MIDI note.",
         );

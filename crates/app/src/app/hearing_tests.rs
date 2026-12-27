@@ -536,3 +536,26 @@ fn a_stroke_that_cannot_be_sent_is_given_up() {
         assert_eq!(rig.heard(), Vec::<usize>::new());
     }
 }
+
+#[test]
+fn listen_cannot_follow_a_same_frame_switch_or_deletion_of_the_shared_sound() -> TestResult {
+    use super::test_support::delayed_click;
+    for action in ["Track 1 sound Dry 2", "Track 3 remove the sound"] {
+        let mut rig = Rig::new(shared_shaker()?);
+        rig.open_panel(1);
+        rig.open_panel(3);
+        rig.output.borrow_mut().transport = Transport::Playing;
+        rig.harness.run_steps(3);
+        let presses =
+            ["Track 1 listen", action].map(|s| delayed_click(rig.harness.get_by_label(s)));
+        rig.harness.input_mut().events.extend(presses);
+        rig.harness.run_steps(3);
+        let row = rig.harness.state().model.rows.first().ok_or("lost track")?;
+        assert_eq!(row.selected_sound().name.as_str(), "Dry 2");
+        assert!(rig.heard().is_empty(), "{action}");
+        rig.harness.get_by_label("Track 1 listen").click_accesskit();
+        rig.harness.run_steps(3);
+        assert_eq!(rig.heard(), [0]);
+    }
+    Ok(())
+}
