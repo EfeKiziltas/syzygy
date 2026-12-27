@@ -1034,3 +1034,80 @@ fn system_exit_before_a_quit_decision_keeps_the_edits() -> Result<(), Box<dyn Er
     }
     Ok(())
 }
+
+#[test]
+fn the_first_menu_request_decides_whether_undo_belongs_to_the_text_field()
+-> Result<(), Box<dyn Error>> {
+    for quit_first in [false, true] {
+        let (mut harness, menu, _output, _host) = with_menu();
+        harness.get_by_label("Track 2 mute").click();
+        harness.run();
+        let before = harness.state().model.clone();
+        harness.get_by_label("Track 1 notation").click();
+        harness.run();
+        harness.event(egui::Event::Text("xx".into()));
+        let mut actions = [MenuAction::Undo, MenuAction::Quit];
+        if quit_first {
+            actions.reverse();
+        }
+        for action in actions {
+            menu.send(action)?;
+        }
+        for _ in 0..8 {
+            harness.step();
+        }
+        assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+        assert_eq!(harness.state().model, before);
+        // Undo before Quit belongs to the field, leaving the pattern history alone.
+        assert_eq!(harness.state().history.can_redo(), quit_first);
+    }
+    Ok(())
+}
+
+#[test]
+fn restoring_by_keyboard_before_quit_still_protects_the_restored_edits() {
+    let mut harness = harness();
+    let mut recovered = harness.state().model.clone();
+    recovered.cycle_step(0, 1);
+    harness.state_mut().recovered = Some(recovered.clone());
+    harness.run();
+    harness.get_by_label("Restore it").focus();
+    harness.run();
+    harness.input_mut().events.push(key_down(egui::Key::Enter));
+    press_close(&mut harness);
+    for _ in 0..6 {
+        harness.step();
+    }
+    assert_eq!(harness.state().model, recovered);
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+}
+
+#[test]
+fn closing_at_the_offer_cannot_consume_a_late_restore_or_discard() {
+    for button in ["Restore it", "Discard it"] {
+        let mut harness = harness();
+        let before = harness.state().model.clone();
+        let mut recovered = before.clone();
+        recovered.cycle_step(0, 1);
+        harness.state_mut().recovered = Some(recovered.clone());
+        harness.run();
+        harness.get_by_label(button).click_accesskit();
+        press_close(&mut harness);
+        assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
+        assert_eq!(harness.state().recovered, Some(recovered));
+        assert_eq!(harness.state().model, before);
+    }
+}
+#[test]
+fn a_keyboard_open_on_the_close_frame_cannot_swallow_quit() {
+    let mut harness = harness();
+    harness.state_mut().model.cycle_step(0, 1);
+    harness.run();
+    harness.get_by_label("Open…").focus();
+    harness.run();
+    harness.input_mut().events.push(key_down(egui::Key::Enter));
+    press_close(&mut harness);
+    assert_eq!(harness.state().pending_action(), Some(Then::Open));
+    harness.run();
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+}

@@ -76,7 +76,8 @@ impl DrumApp {
         {
             self.answer(answer, ctx);
         }
-        if self.recovered.is_some()
+        if self.window != Window::Closing
+            && self.recovered.is_some()
             && let Some(offer) = offer_recovery(ctx)
         {
             self.settle_offer(offer);
