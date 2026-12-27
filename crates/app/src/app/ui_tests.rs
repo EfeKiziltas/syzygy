@@ -1972,3 +1972,48 @@ fn only_conflicting_hands_get_diamonds_in_the_window() -> TestResult {
     assert_eq!(count(&harness), 0);
     Ok(())
 }
+
+#[test]
+fn undoing_a_stick_hat_never_turns_a_right_hand_choice_into_a_right_foot() -> TestResult {
+    let mut model = four_tracks();
+    model.set_sound(1, SoundChoice::builtin(9));
+    let mut harness = tall(quiet_for(model));
+    for label in ["Track 2 sound", "Hi-hat · Bow · Open", "Track 2 limb"] {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+    let old = delayed_click(harness.get_by_label("Right hand"));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    assert_eq!(row(&harness, 1)?.sound_label(), "Pedal · Chick");
+    assert_eq!(row(&harness, 1)?.limb, None);
+    harness.event(old);
+    harness.run();
+    assert_eq!(row(&harness, 1)?.limb, None);
+    harness.get_by_label("Right foot").click_accesskit();
+    harness.run();
+    assert_eq!(row(&harness, 1)?.limb, Some(syzygy_engine::Limb::RightFoot));
+    Ok(())
+}
+
+#[test]
+fn undoing_an_instrument_change_never_turns_a_rimshot_into_a_ride_bell() -> TestResult {
+    let mut harness = tall(quiet_for(four_tracks()));
+    for label in ["Track 1 instrument", "Snare", "Track 1 sound"] {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+    let old = delayed_click(harness.get_by_label("Snare · Rimshot"));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    assert_eq!(row(&harness, 0)?.sound_label(), "Bow · Bright");
+    harness.event(old);
+    harness.run();
+    assert_eq!(row(&harness, 0)?.sound_label(), "Bow · Bright");
+    harness
+        .get_by_label("Ride · Bell · Clear")
+        .click_accesskit();
+    harness.run();
+    assert_eq!(row(&harness, 0)?.sound_label(), "Bell · Clear");
+    Ok(())
+}

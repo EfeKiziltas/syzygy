@@ -20,6 +20,18 @@ const SLIDER_RADIUS: u8 = 11;
 /// range, so that it can stop at each when there are few.
 const SHORTEST_DRAG: f64 = 160.0;
 
+/// A list entry whose position can come to mean something else while the
+/// list is open. A delayed click must still belong to the same choice.
+pub fn list_choice<'a>(
+    ui: &mut egui::Ui,
+    key: impl egui::AsIdSalt,
+    selected: bool,
+    label: impl egui::IntoAtoms<'a>,
+) -> Response {
+    ui.push_id(key, |ui| ui.selectable_label(selected, label))
+        .inner
+}
+
 /// Give a disabled button a separate identity. A screen-reader click
 /// addressed to it can arrive after the action becomes available.
 pub fn action_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> Response {

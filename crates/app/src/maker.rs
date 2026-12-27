@@ -251,8 +251,15 @@ pub fn instrument_maker(
                 });
                 name_problem(ui, &draft.name, &draft.made.name, &others);
             }
-            ui.horizontal_wrapped(|ui| {
-                sound_list(ui, id, scope, &draft.made.sounds, chosen, parts, kit)
+            let sounds = &draft.made.sounds;
+            // Keep the single wrapping layout. A press on a slot or on Duplicate
+            // must expire if the list changes or the source moves underneath it.
+            let choices = (0..sounds.count()).fold(id.with(("sounds", chosen)), |key, place| {
+                key.with(sounds.id(place))
+            });
+            ui.scope_builder(egui::UiBuilder::new().scope_id(choices), |ui| {
+                ui.horizontal_wrapped(|ui| sound_list(ui, id, scope, sounds, chosen, parts, kit))
+                    .inner
             })
             .inner
         })
@@ -370,6 +377,9 @@ fn sound_list(
         .clicked()
     {
         edit = Some(SoundEdit::Duplicate);
+    }
+    if edit.is_some() {
+        pass_to_chosen_sound(ui.ctx(), id);
     }
     edit
 }

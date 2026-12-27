@@ -11,7 +11,7 @@ use super::row_edit::RowEdit;
 use super::top_bar::tempo_control;
 use syzygy::maker::kit_sound_list;
 use syzygy::theme;
-use syzygy::widgets::{drop_down, paint_dot, whole_number};
+use syzygy::widgets::{drop_down, list_choice, paint_dot, whole_number};
 use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_document::instrument::shelf::Shelf;
 use syzygy_document::instrument::{MadeInstrument, TrackInstrument};
@@ -88,7 +88,7 @@ fn instrument_entries(
         || format!("Make my own {}…", row.instrument.name()),
         |made| format!("Make a copy of {}…", made.name),
     );
-    if ui.selectable_label(false, own).clicked() {
+    if list_choice(ui, ("copy", row.instrument.sounds().id(0)), false, own).clicked() {
         picked = Some(InstrumentPick::Make);
     }
     if let Some(chosen) = made_instruments(ui, row, choices) {
@@ -179,7 +179,7 @@ fn made_entry(
     let dot = IdSalt::new("dot");
     let size = egui::Vec2::splat(ui.text_style_height(&TextStyle::Button));
     let entry = Button::selectable(selected, (Atom::custom(dot, size), label));
-    let entry = entry.atom_ui(ui);
+    let entry = ui.push_id(made.sounds.id(0), |ui| entry.atom_ui(ui)).inner;
     if let Some(rect) = entry.rect(dot) {
         let colour = theme::instrument_accent(made.tint, theme::theme_of(ui));
         paint_dot(ui.painter(), rect.center(), colour);
@@ -204,9 +204,13 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
             TrackInstrument::Made(made) => {
                 let mut picked = None;
                 for (i, sound) in made.sounds.iter().enumerate() {
-                    if ui
-                        .selectable_label(current == Some(i), sound.name.as_str())
-                        .clicked()
+                    if list_choice(
+                        ui,
+                        made.sounds.id(i),
+                        current == Some(i),
+                        sound.name.as_str(),
+                    )
+                    .clicked()
                     {
                         picked = Some(i);
                     }
@@ -225,7 +229,8 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
             let note = row.selected_sound().key.number();
             ui.small(format!("Replaces {stroke} (MIDI {note})"));
         }
-        let load = ui.selectable_label(false, "Load WAV…").on_hover_text(
+        let target = row.instrument.sounds().id(row.sound.variant);
+        let load = list_choice(ui, ("load", target), false, "Load WAV…").on_hover_text(
             "Choose a sound first. The WAV keeps its playing technique and MIDI note.",
         );
         if load.clicked() {
@@ -253,15 +258,17 @@ pub(super) fn limb_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
             Assignment::EitherHand => "Either hand".to_owned(),
             Assignment::Fixed(foot) => format!("Automatic · {}", foot.name()),
         };
-        let mut picked = ui
-            .selectable_label(row.limb.is_none(), label)
-            .clicked()
-            .then_some(None);
+        let mut picked = list_choice(
+            ui,
+            ("auto", row.selected_sound().articulation),
+            row.limb.is_none(),
+            label,
+        )
+        .clicked()
+        .then_some(None);
         for limb in Limb::ALL {
             if row.can_use(limb)
-                && ui
-                    .selectable_label(row.limb == Some(limb), limb.name())
-                    .clicked()
+                && list_choice(ui, limb, row.limb == Some(limb), limb.name()).clicked()
             {
                 picked = Some(Some(limb));
             }

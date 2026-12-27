@@ -1000,6 +1000,94 @@ fn simultaneous_removals_only_take_the_tracks_that_were_chosen() {
 }
 
 #[test]
+fn the_keyboard_follows_a_selected_sound_when_duplicate_changes_source() -> TestResult {
+    let mut model = four_tracks();
+    let mut made = shaker()?;
+    made.sounds.add_like(0);
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(made));
+    let mut harness = shown(quiet_for(model));
+    click(&mut harness, "Track 1 edit the instrument");
+    let name = "Track 1 sound Dry 2";
+    harness.get_by_label(name).focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(row(&harness, 0)?.sound_label(), "Dry 2");
+    assert!(harness.get_by_label(name).accesskit_node().is_focused());
+    Ok(())
+}
+
+#[test]
+fn a_delayed_middle_sound_choice_does_not_select_its_neighbour() -> TestResult {
+    let mut model = four_tracks();
+    let mut made = shaker()?;
+    made.sounds.add_like(0);
+    made.sounds.add_like(0);
+    let shared = Arc::new(made);
+    for index in [0, 1] {
+        row_mut(&mut model, index)?.set_instrument(Arc::clone(&shared));
+    }
+    model.set_sound(1, SoundChoice::builtin(1));
+    let mut harness = shown(quiet_for(model));
+    click(&mut harness, "Track 1 edit the instrument");
+    click(&mut harness, "Track 2 edit the instrument");
+    let delayed = delayed_click(harness.get_by_label("Track 1 sound Dry 2"));
+    click(&mut harness, "Track 2 remove the sound");
+    assert_eq!(sound_names(&harness, 0)?, ["Dry", "Dry 3"]);
+    assert_eq!(row(&harness, 0)?.sound_label(), "Dry");
+    harness.input_mut().events.push(delayed);
+    harness.run();
+    assert_eq!(row(&harness, 0)?.sound_label(), "Dry");
+    click(&mut harness, "Track 1 sound Dry 3");
+    assert_eq!(row(&harness, 0)?.sound_label(), "Dry 3");
+    Ok(())
+}
+
+#[test]
+fn a_delayed_duplicate_does_not_copy_another_sound() -> TestResult {
+    let mut model = four_tracks();
+    let mut made = shaker()?;
+    made.sounds.add_like(0);
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(made));
+    let mut harness = shown(quiet_for(model));
+    click(&mut harness, "Track 1 edit the instrument");
+    let delayed = delayed_click(harness.get_by_label("Track 1 duplicate sound"));
+    click(&mut harness, "Track 1 sound Dry 2");
+    let before = harness.state().model.clone();
+    harness.input_mut().events.push(delayed);
+    harness.run();
+    assert_eq!(sound_names(&harness, 0)?, ["Dry", "Dry 2"]);
+    assert_eq!(harness.state().model, before);
+    click(&mut harness, "Track 1 duplicate sound");
+    assert_eq!(sound_names(&harness, 0)?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn a_delayed_made_sound_menu_press_cannot_select_a_different_slot() -> TestResult {
+    let mut model = four_tracks();
+    let mut made = shaker()?;
+    made.sounds.add_like(0);
+    made.sounds.add_like(0);
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(made));
+    let mut harness = shown(quiet_for(model));
+    click(&mut harness, "Track 1 sound");
+    let stale = delayed_click(harness.get_by_label("Dry 2"));
+    click(&mut harness, "Dry 2");
+    click(&mut harness, "Track 1 edit the instrument");
+    click(&mut harness, "Track 1 remove the sound");
+    click(&mut harness, "Track 1 sound Dry");
+    click(&mut harness, "Track 1 sound");
+    assert!(harness.query_by_label("Dry 3").is_some());
+    harness.input_mut().events.push(stale);
+    harness.run();
+    assert_eq!(row(&harness, 0)?.sound_label(), "Dry");
+    click(&mut harness, "Dry 3");
+    assert_eq!(row(&harness, 0)?.sound_label(), "Dry 3");
+    Ok(())
+}
+
+#[test]
 fn sounds_are_added_and_removed_in_the_window_and_undo_takes_each_back() -> TestResult {
     let mut model = four_tracks();
     let made = Arc::new(shaker()?);

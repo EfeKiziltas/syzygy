@@ -36,14 +36,16 @@ pub fn kit_sound_list(
         ui.add(egui::Label::new(RichText::new(note).small()).wrap());
     }
     let mut picked = None;
-    grid(ui, kit.sounds(instrument).count(), |ui| {
-        for preset in kit.presets(instrument) {
-            let sound = preset.sound(kit);
-            let name = sound.kit_label();
-            if choice(ui, instrument, &name, current == Some(preset.variant())) {
-                picked = Some(preset);
+    ui.push_id(instrument, |ui| {
+        grid(ui, kit.sounds(instrument).count(), |ui| {
+            for preset in kit.presets(instrument) {
+                let sound = preset.sound(kit);
+                let name = sound.kit_label();
+                if choice(ui, instrument, &name, current == Some(preset.variant())) {
+                    picked = Some(preset);
+                }
             }
-        }
+        });
     });
     picked
 }
