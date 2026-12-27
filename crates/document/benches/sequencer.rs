@@ -50,13 +50,12 @@ fn render_one_second(sequencer: &mut Sequencer, out: &mut [f32]) {
     }
 }
 
-/// Sixteen tracks of 128th notes with sounds a second long and `strip` in
-/// force on each: the voices run out at once, so nearly every stroke takes
-/// the voice of a sound that is ringing. Track `index` has the step
-/// `step(index)`.
+/// Sixteen tracks of 128th notes, with a strip on each. Nearly every
+/// stroke takes the voice of a sound that is already ringing.
 fn crowd(
     strip: StripSettings,
     step: impl Fn(u16) -> Option<StepDuration>,
+    prepare: impl Fn(Instrument) -> SoundSet,
 ) -> Result<Arrangement, Box<dyn Error>> {
     let mut tracks = Vec::new();
     for (index, start) in (0..16).zip(Instrument::ALL.into_iter().cycle()) {
@@ -65,18 +64,21 @@ fn crowd(
             cell: "Xxgx".parse::<Cell>()?,
             step: step(index).ok_or("no such step")?,
         };
-        let long: Sound = Kit::shipped()
-            .start(start)
-            .sounds(RATE)
-            .of(Step::Accent)
-            .iter()
-            .copied()
-            .cycle()
-            .take(RATE as usize)
-            .collect();
-        tracks.push((track, long));
+        tracks.push((track, prepare(start)));
     }
     Ok(Arrangement::from_tracks(tracks)?.with_strips(vec![strip; 16]))
+}
+
+/// Keep every voice busy for a second, even for the shortest hat.
+fn loop_accent(sounds: &SoundSet) -> SoundSet {
+    let long: Sound = sounds
+        .of(Step::Accent)
+        .iter()
+        .copied()
+        .cycle()
+        .take(RATE as usize)
+        .collect();
+    long.into()
 }
 
 /// A one-second stereo 16-bit WAV file at 44.1 kHz.
@@ -141,13 +143,22 @@ fn benches(criterion: &mut Criterion) -> Result<(), Box<dyn Error>> {
     // Every track strikes on the same frames, at 200 beats a minute: the
     // mixer has few places to stop at.
     let step = StepDuration::new(1, 32)?;
-    let together = (Tempo::new(200)?, crowd(strip, |_| Some(step))?);
+    let kit = |instrument| Kit::shipped().start(instrument).sounds(RATE);
+    let long = |instrument| loop_accent(&kit(instrument));
+    let together = crowd(strip, |_| Some(step), long)?;
     // Every track has a tempo of its own, from 385 to 400 beats a minute, so
     // hardly two strokes share a frame: the mixer stops at nearly every one.
     let master = Tempo::new(400)?;
     let own = |index: u16| step.at_tempo(Tempo::new(385 + index).ok()?, master);
-    let staggered = (master, crowd(strip, own)?);
-    for (name, (tempo, arrangement)) in [("crowded", together), ("staggered", staggered)] {
+    let staggered = crowd(strip, own, long)?;
+    // At these speeds the next hit arrives within the first 20 ms.
+    // Keep the kit's three strengths and rotating attacks as well.
+    let staggered_kit = crowd(strip, own, kit)?;
+    for (name, tempo, arrangement) in [
+        ("crowded", Tempo::new(200)?, together),
+        ("staggered", master, staggered),
+        ("staggered_kit", master, staggered_kit),
+    ] {
         for buffer in [64, BLOCK] {
             let mut sequencer = Sequencer::new(RATE, tempo);
             let _ = sequencer.set_arrangement(arrangement.clone());
