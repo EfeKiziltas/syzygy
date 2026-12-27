@@ -38,7 +38,7 @@ use syzygy::maker::{
 use syzygy::maker_footer::{listen_button, shelf_footer, write_button};
 use syzygy::theme;
 use syzygy::transport::{Command, RETRY_INTERVAL};
-use syzygy::widgets::{drop_down, space_was_pressed};
+use syzygy::widgets::{action_button, drop_down, space_was_pressed};
 use syzygy_audio::{Design, Transport};
 use syzygy_document::instrument::kit::{KIT_FILE, Kit, Preset};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
@@ -111,8 +111,8 @@ struct Session {
     audition: Audition,
     files: Files,
     saving: Option<Reply<Report>>,
-    /// A delayed write must still refer to the same draft and disk version.
-    save_revision: u64,
+    /// Delayed Open and Save presses must still refer to the same drafts and disk versions.
+    work_revision: u64,
     /// Why one of those cannot be read, if it cannot.
     unreadable: Vec<String>,
     work: Work,
@@ -178,7 +178,7 @@ impl Session {
             audition,
             files,
             saving: None,
-            save_revision: 0,
+            work_revision: 0,
             unreadable,
             work: made.into(),
             drafts: Vec::new(),
@@ -221,7 +221,7 @@ impl Session {
 
     /// The list of the instruments that can be changed again, and which one was picked.
     fn open_list(&self, ui: &mut egui::Ui) -> Option<Work> {
-        let list = ComboBox::from_id_salt("open").selected_text("Open");
+        let list = ComboBox::from_id_salt(("open", self.work_revision)).selected_text("Open");
         let picked = drop_down(ui, list, "Open", |ui| {
             let mut selected = None;
             for (i, work) in self.drafts.iter().enumerate().rev() {
@@ -273,7 +273,9 @@ impl Session {
                 Command::Play => "Play",
                 Command::Stop => "Stop",
             };
-            let button = ui.add_enabled(status.is_some(), egui::Button::new(label));
+            let button = ui
+                .push_id(label, |ui| action_button(ui, label, status.is_some()))
+                .inner;
             if button.on_hover_text("Space").clicked() || (space && status.is_some()) {
                 self.playback.press(player, command, Instant::now());
                 ui.ctx().request_repaint();
@@ -410,7 +412,7 @@ impl Session {
                     .inner;
                 // Committing a knob can put Save where Copy code was.
                 // Keep both buttons' identities stable across that edit.
-                let target = ("saving", self.save_revision);
+                let target = ("saving", self.work_revision);
                 let save = ui.push_id(target, |ui| self.save_controls(ui)).inner;
                 if save.is_some() {
                     pass_to_chosen_sound(ui.ctx(), panel);
@@ -553,6 +555,10 @@ impl Session {
                     syzygy::focus::disable_editor(ui);
                 }
                 (changed, picked) = self.listening(ui, space, player, status);
+                if picked.is_some() {
+                    // Let the old editor commit even a knob the pointer still holds.
+                    syzygy::focus::finish_edit(ui.ctx());
+                }
                 ui.separator();
                 let edit =
                     egui::ScrollArea::vertical().show(ui, |ui| self.editor(ui, status.is_some()));
@@ -570,7 +576,7 @@ impl Session {
         // Even a refused replacement may have read a newer copy. Only a
         // fresh press on that version may ask to replace it again.
         if report.is_some() || picked.is_some() {
-            self.save_revision = self.save_revision.wrapping_add(1);
+            self.work_revision = self.work_revision.wrapping_add(1);
         }
         if report.is_some() {
             self.said = report;

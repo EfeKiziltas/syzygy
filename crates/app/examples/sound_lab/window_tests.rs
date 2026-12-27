@@ -923,3 +923,60 @@ fn a_new_export_note_does_not_play_or_end_a_comparison() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn an_old_kit_choice_cannot_reopen_the_draft_now_in_its_place() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Open");
+    let old = delayed_click(window.get_by_label("Kick (the kit)"));
+    window.key_press(egui::Key::Escape);
+    window.run();
+    let to = drag_stick(&mut window);
+    window.drop_at(to);
+    window.run();
+    click(&mut window, "Open");
+    click(&mut window, "Tom (the kit)");
+    click(&mut window, "Open");
+    window.get_by_label_contains("Draft 1 · My Ride");
+    window.event(old);
+    window.run();
+    assert_eq!(window.state().lab.work.target(), Some(Instrument::Tom));
+    resume(&mut window, "Draft 1 · My Ride");
+    assert_eq!(window.state().lab.work.target(), None);
+    Ok(())
+}
+
+#[test]
+fn a_second_press_on_stop_does_not_restart_the_groove() -> TestResult {
+    let mut window = shown()?;
+    window.state_mut().status = Some(Transport::Playing);
+    window.step();
+    let press = delayed_click(window.get_by_label("Stop"));
+    window.get_by_label("Stop").click_accesskit();
+    window.step();
+    assert_eq!(window.state().audio.calls.last(), Some(&Heard::Stop));
+    window.state_mut().status = Some(Transport::Stopped);
+    window.event(press);
+    window.step();
+    assert_ne!(window.state().audio.calls.last(), Some(&Heard::Play));
+    Ok(())
+}
+
+#[test]
+fn switching_instruments_during_a_drag_parks_the_value_of_the_held_knob() -> TestResult {
+    let mut window = shown()?;
+    let before = window.state().lab.work.selected().design;
+    let to = drag_stick(&mut window);
+    assert!(window.ctx.dragged_id().is_some());
+    window.get_by_label("Open").click_accesskit();
+    window.run();
+    window.get_by_label("Kick (the kit)").click_accesskit();
+    window.run();
+    window.drop_at(to);
+    window.run();
+    assert_eq!(window.state().lab.work.target(), Some(Instrument::Kick));
+    click(&mut window, "Open");
+    resume(&mut window, "Draft 1 · My Ride");
+    assert_ne!(before, window.state().lab.work.selected().design);
+    Ok(())
+}
