@@ -371,6 +371,47 @@ fn a_single_ride_offers_bow_bell_and_edge_without_changing_the_other_ride() -> T
 }
 
 #[test]
+fn all_three_hi_hat_positions_sit_on_one_line_per_stick_area() {
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let mut harness = window(
+            quiet_for(sixteenths(&[(Instrument::HiHat, "X")])),
+            crate::MIN_SIZE.x,
+            theme,
+        );
+        harness.set_size(crate::MIN_SIZE);
+        harness.run();
+        for menu in ["Track 1 sound", "New instrument"] {
+            harness.get_by_label(menu).click();
+            harness.run();
+            if menu == "New instrument" {
+                harness.get_by_label("Hi-hat presets").click();
+                harness.run();
+            }
+            for area in ["Bow", "Edge", "Bell"] {
+                let [closed, half, open] = ["Closed", "Half-open", "Open"].map(|position| {
+                    let name = format!("Hi-hat · {area} · {position}");
+                    assert!(in_sight(&harness, &name), "{menu} {name}");
+                    harness.get_by_label(&name).rect()
+                });
+                assert!(
+                    closed.right() < half.left() && half.right() < open.left(),
+                    "{menu} {area} {closed:?} {half:?} {open:?}"
+                );
+                assert!(
+                    closed.y_range().contains(half.center().y)
+                        && half.y_range().contains(open.center().y)
+                );
+            }
+            for pedal in ["Hi-hat · Pedal · Chick", "Hi-hat · Foot splash"] {
+                assert!(in_sight(&harness, pedal), "{menu} {pedal}");
+            }
+            harness.key_press(egui::Key::Escape);
+            harness.run();
+        }
+    }
+}
+
+#[test]
 fn the_hat_menu_includes_all_three_stick_areas_and_both_pedal_strokes() -> TestResult {
     let mut harness = tall(quiet_for(sixteenths(&[(Instrument::HiHat, "X")])));
     for (label, note) in [

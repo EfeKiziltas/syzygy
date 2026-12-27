@@ -10,6 +10,9 @@ use crate::widgets::drop_down;
 
 const SOUND_WIDTH: f32 = 154.0;
 const FAMILY_WIDTH: f32 = 100.0;
+// Keep Closed, Half-open and Open together, and each set of three
+// ride or tom sounds on its own row.
+const ROW_WIDTH: f32 = 3.0 * SOUND_WIDTH + 2.0 * theme::GRID;
 
 /// The sound buttons of one family. A row and either editor offer the
 /// same strokes, in the same order, with the same accessible names.
@@ -20,8 +23,9 @@ pub fn kit_sound_list(
     current: Option<usize>,
 ) -> Option<Preset> {
     if instrument == Instrument::HiHat {
-        ui.set_width(2.0 * SOUND_WIDTH + theme::GRID);
-        ui.small("All tracks share one hi-hat. Closing it cuts the wash. When strokes coincide the tighter one wins. MIDI sends both.");
+        ui.set_width(ROW_WIDTH);
+        let note = "All tracks share one hi-hat. Closing it cuts the wash. When strokes coincide the tighter one wins. MIDI sends both.";
+        ui.add(egui::Label::new(RichText::new(note).small()).wrap());
     }
     let mut picked = None;
     grid(ui, kit.sounds(instrument).count(), |ui| {
@@ -37,11 +41,7 @@ pub fn kit_sound_list(
 }
 
 fn grid(ui: &mut egui::Ui, count: usize, buttons: impl FnOnce(&mut egui::Ui)) {
-    let width = if count > 4 {
-        2.0 * SOUND_WIDTH + theme::GRID
-    } else {
-        SOUND_WIDTH
-    };
+    let width = if count > 4 { ROW_WIDTH } else { SOUND_WIDTH };
     ui.horizontal_wrapped(|ui| {
         ui.set_width(width);
         buttons(ui);
@@ -219,7 +219,7 @@ fn browse<T>(
         let start = stroke.map_or(Instrument::Kick, |s| s.info().instrument);
         let id = ui.scope_id().with((kind, start));
         let mut family = ui.data(|data| data.get_temp(id)).unwrap_or(start);
-        ui.set_width(FAMILY_WIDTH + 2.0 * SOUND_WIDTH + 2.0 * theme::GRID);
+        ui.set_width(FAMILY_WIDTH + theme::GRID + ROW_WIDTH);
         ui.label(RichText::new(note).small().weak());
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
