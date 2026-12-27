@@ -79,13 +79,7 @@ impl Save {
                 work.save(&mut files.kit, &files.kit_path, &mut files.checks)?;
                 format!("{} is saved in the kit", work.made.name)
             }
-            Self::List(choice) => {
-                let (made, said) = choice
-                    .carry_out(&mut files.shelf, &work.made)
-                    .map_err(|error| error.to_string())?;
-                work.made = made;
-                said
-            }
+            Self::List(choice) => work.save_to_app(&mut files.shelf, choice)?,
         };
         Ok(format!("{said}. Rebuild Syzygy to use these changes."))
     }

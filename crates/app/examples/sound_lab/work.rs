@@ -1,18 +1,23 @@
 //! A sound being worked on in the lab.
 
 use std::{path::Path, sync::Arc};
+use syzygy::maker_footer::Choice;
 use syzygy_document::instrument::kit::KitError;
+use syzygy_document::instrument::shelf::{Shelf, ShelfError};
 use syzygy_document::instrument::{
     MadeInstrument, MadeSound, Name, SoundChecks, SoundList, Tint, kit::Kit,
 };
 use syzygy_engine::Instrument;
 
+/// The version the player edited. Saving another draft in this window
+/// can refresh either file while this one is parked.
 #[derive(Clone, PartialEq)]
-struct Source {
-    instrument: Instrument,
-    /// The version actually shown when this edit began, even if a different
-    /// instrument has since been saved in this window.
-    opened: Arc<Kit>,
+enum Source {
+    Kit {
+        instrument: Instrument,
+        opened: Arc<Kit>,
+    },
+    List(Arc<MadeInstrument>),
 }
 
 /// What the lab works on.
@@ -23,7 +28,7 @@ pub(super) struct Work {
     pub(super) chosen: usize,
     /// An untouched new instrument does not need a place in Open.
     pub(super) touched: bool,
-    source: Option<Source>,
+    source: Source,
 }
 
 pub(super) fn kit_instrument(instrument: Instrument, sounds: SoundList) -> Arc<MadeInstrument> {
@@ -40,25 +45,28 @@ impl Work {
             made: kit_instrument(instrument, kit.sounds(instrument).clone()),
             chosen: 0,
             touched: false,
-            source: Some(Source {
+            source: Source::Kit {
                 instrument,
                 opened: Arc::clone(kit),
-            }),
+            },
         }
     }
 
     pub(super) fn target(&self) -> Option<Instrument> {
-        self.source.as_ref().map(|source| source.instrument)
+        match self.source {
+            Source::Kit { instrument, .. } => Some(instrument),
+            Source::List(_) => None,
+        }
     }
 
     pub(super) fn parts(&self) -> syzygy::maker::Parts<'static> {
         use syzygy::maker::Parts;
         match &self.source {
-            Some(source) => Parts::Kit {
-                instrument: source.instrument,
-                saved: source.opened.sounds(source.instrument).count(),
+            Source::Kit { instrument, opened } => Parts::Kit {
+                instrument: *instrument,
+                saved: opened.sounds(*instrument).count(),
             },
-            None => Parts::All(&|_| false),
+            Source::List(_) => Parts::All(&|_| false),
         }
     }
 
@@ -71,9 +79,11 @@ impl Work {
         file: &Path,
         checks: &mut SoundChecks,
     ) -> Result<(), String> {
-        let source = self.source.as_mut().ok_or("not a kit edit")?;
-        let instrument = source.instrument;
-        let mut next = (*source.opened).clone();
+        let Source::Kit { instrument, opened } = &mut self.source else {
+            return Err("not a kit edit".into());
+        };
+        let instrument = *instrument;
+        let mut next = opened.as_ref().clone();
         let result = next.keep_with_checks(file, instrument, &self.made.sounds, checks);
         match result {
             Ok(()) => {
@@ -83,7 +93,7 @@ impl Work {
             Err(KitError::Changed(_)) => {
                 *kit = Arc::new(next);
                 let (sounds, place) = combine(
-                    source.opened.sounds(instrument),
+                    opened.sounds(instrument),
                     &self.made.sounds,
                     kit.sounds(instrument),
                     self.chosen,
@@ -93,8 +103,45 @@ impl Work {
             }
             Err(error) => return Err(error.to_string()),
         }
-        source.opened = Arc::clone(kit);
+        *opened = Arc::clone(kit);
         result.map_err(|error| error.to_string())
+    }
+
+    pub(super) fn save_to_app(
+        &mut self,
+        shelf: &mut Shelf,
+        choice: Choice,
+    ) -> Result<String, String> {
+        let Source::List(opened) = &mut self.source else {
+            return Err("not a list edit".into());
+        };
+        // The shelf checks the file against the latest list. For a resumed
+        // draft, first check that list against what the player actually saw.
+        if choice == Choice::Keep
+            && opened.name == self.made.name
+            && let Some(current) = shelf.namesake(&self.made)
+            && current != opened
+            && current != &self.made
+        {
+            *opened = Arc::clone(current);
+            return Err(ShelfError::Changed(current.name.clone(), shelf.list()).to_string());
+        }
+        match choice.carry_out(shelf, &self.made) {
+            Ok((made, said)) => {
+                *opened = Arc::clone(&made);
+                self.made = made;
+                Ok(said)
+            }
+            Err(error) => {
+                if let ShelfError::Changed(name, _) = &error
+                    && *name == self.made.name
+                    && let Some(current) = shelf.namesake(&self.made)
+                {
+                    *opened = Arc::clone(current);
+                }
+                Err(error.to_string())
+            }
+        }
     }
 
     pub(super) fn selected(&self) -> &MadeSound {
@@ -110,10 +157,10 @@ impl Work {
 impl From<Arc<MadeInstrument>> for Work {
     fn from(made: Arc<MadeInstrument>) -> Self {
         Self {
+            source: Source::List(Arc::clone(&made)),
             made,
             chosen: 0,
             touched: false,
-            source: None,
         }
     }
 }

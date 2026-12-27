@@ -216,6 +216,57 @@ fn a_refused_kit_save_keeps_the_edit_and_a_retry_still_asks_about_the_other_draf
 }
 
 #[test]
+fn replacing_an_instrument_checks_the_version_the_draft_started_from() -> TestResult {
+    use syzygy_document::instrument::Tint;
+
+    for parked in [true, false] {
+        let mut window = shown()?;
+        let path = window.state().folder.path().join("instruments.json");
+        click(&mut window, "Lab save to the app");
+        complete_save(&mut window)?;
+        window.run();
+        let mut other = Shelf::open_app(path.clone()).0;
+        let mut theirs = Arc::clone(other.own().first().ok_or("no Ride")?);
+        Arc::make_mut(&mut theirs).tint = Tint::Forest;
+        click(&mut window, "Lab colour brown");
+        let mine = Arc::clone(&window.state().lab.work.made);
+        other.keep(Arc::clone(&theirs))?;
+
+        if parked {
+            // Saving a different instrument refreshes the whole list.
+            for label in ["New instrument", "Kick · Deep", "Lab save to the app"] {
+                click(&mut window, label);
+            }
+            complete_save(&mut window)?;
+            window.run();
+            click(&mut window, "Open");
+            resume(&mut window, "Draft 1 · My Ride");
+        }
+        let before = std::fs::read(&path)?;
+        for retry in [false, true] {
+            click(&mut window, "Lab replace my ride in the app");
+            complete_save(&mut window)?;
+            window.run();
+            let lab = &window.state().lab;
+            assert_eq!(lab.work.made, mine);
+            let saved = Shelf::open_app(path.clone()).0;
+            if retry {
+                assert!(lab.said.as_ref().is_some_and(Result::is_ok));
+                assert_eq!(saved.namesake(&mine), Some(&mine));
+            } else {
+                assert!(
+                    lab.said.as_ref().is_some_and(Result::is_err),
+                    "parked {parked}"
+                );
+                assert_eq!(std::fs::read(&path)?, before);
+                assert_eq!(saved.namesake(&mine), Some(&theirs));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_fresh_or_saved_lab_can_close_and_later_edits_clear_the_success_message() -> TestResult {
     let mut window = shown()?;
     close_requested(&mut window);
