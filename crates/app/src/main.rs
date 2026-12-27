@@ -86,6 +86,7 @@ impl AudioOutput for Player {
 
 /// The real machine: the default sound device, native dialogs, the system
 /// clock and threads.
+#[derive(Default)]
 struct NativeHost {
     #[cfg(target_os = "macos")]
     _menu: Option<syzygy::apple_menu::MenuBar>,

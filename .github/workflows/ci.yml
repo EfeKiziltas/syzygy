@@ -64,18 +64,19 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # Clippy above reads the code as Linux compiles it. This reads the lines
-      # that only a Mac compiles. It needs no SDK. The app and its libraries
-      # alone: the benchmarks bring a dependency with a C file, and nothing
-      # here compiles C for a Mac.
+      # Include the Mac-specific test helpers and Sound Lab. The C file in
+      # Criterion's alloca dependency uses just Clang's built-in headers.
       - name: Clippy, for the Mac
-        run: cargo clippy --workspace --locked --target aarch64-apple-darwin -- -D warnings
+        env:
+          CC_aarch64_apple_darwin: clang
+          CFLAGS_aarch64_apple_darwin: -ffreestanding
+        run: cargo clippy --workspace --all-targets --locked --target aarch64-apple-darwin -- -D warnings
       # Runs every test but the doc tests. The files left out and the reason
       # for each are listed in COVERAGE.md.
       - name: Tests, with coverage at 100% of lines and functions
         run: >
           cargo llvm-cov --workspace --all-targets --locked
-          --ignore-filename-regex '(benches/|examples/|crates/app/src/main\.rs|crates/app/src/dialogs\.rs|crates/app/src/native_menu\.rs|crates/app/src/app/hardware_tests\.rs|crates/player/src/device\.rs)'
+          --ignore-filename-regex '(benches/|examples/|crates/app/src/main\.rs|crates/app/src/dialogs\.rs|crates/app/src/(apple_menu|native_menu)\.rs|crates/app/src/app/hardware_tests\.rs|crates/player/src/device\.rs)'
           --summary-only --fail-under-lines 100 --fail-under-functions 100
       - name: Doc tests
         run: cargo test --workspace --doc --locked

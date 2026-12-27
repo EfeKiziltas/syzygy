@@ -46,9 +46,7 @@ impl Host for RealSound {
 
 /// The real machine, as far as these tests need it.
 fn native() -> RealSound {
-    RealSound(NativeHost {
-        ctx: egui::Context::default(),
-    })
+    RealSound(NativeHost::default())
 }
 
 /// An app without sound output, for the pictures.
