@@ -146,7 +146,9 @@ impl RecoveryCopy {
 
     /// Whether this run keeps a copy and it could be written as things are now.
     pub fn can_be_written(&self) -> bool {
-        self.path.as_deref().is_some_and(can_write_beside)
+        self.path
+            .as_deref()
+            .is_some_and(|path| !path.is_dir() && can_write_beside(path))
     }
 
     /// Whether `path` is a file that the app keeps for the copy, also when it is

@@ -1010,19 +1010,58 @@ fn session_destination_keeps_a_pattern_opened_through_a_link_on_discard() -> Tes
 }
 
 #[test]
-fn session_destination_blocked_by_a_directory_does_not_prevent_discard() -> TestResult {
+fn a_writable_folder_does_not_make_a_blocked_recovery_file_usable() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let (mut app, _) = with_recovery(&recovery);
+    std::fs::create_dir(directory.path().join("last-session.json"))?;
+    std::fs::create_dir(&recovery)?;
+    app.model.set_notation(0, "Xxx");
+    let (mut harness, menu) = with_menu(app);
+    menu.send(MenuAction::Quit)?;
+    harness.run();
+    harness.get_by_label("Session storage is unavailable. Discarding will lose these changes.");
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    std::fs::remove_dir(&recovery)?;
+    menu.send(MenuAction::Quit)?;
+    harness.run();
+    harness.get_by_label_contains("can offer these changes next time");
+    Ok(())
+}
+
+#[test]
+fn blocked_session_with_only_playable_edits_offers_recovery_without_a_loss_warning() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    std::fs::create_dir(directory.path().join("last-session.json"))?;
+    let (mut app, _) = with_recovery(&directory.path().join("recovery.json"));
+    app.model.set_notation(0, "Xxx");
+    let (mut harness, menu) = with_menu(app);
+    menu.send(MenuAction::Quit)?;
+    harness.run();
+    harness.get_by_label(
+        "Session storage is unavailable. If you discard, Syzygy can offer these changes next time.",
+    );
+    assert!(harness.query_by_label_contains("will be lost").is_none());
+    Ok(())
+}
+
+#[test]
+fn blocked_session_warns_that_recovery_keeps_only_playable_changes() -> TestResult {
     let directory = tempfile::tempdir()?;
     let recovery = directory.path().join("recovery.json");
     let session = directory.path().join("last-session.json");
     std::fs::create_dir(&session)?;
     let (mut app, _) = with_recovery(&recovery);
     app.model.bpm = Tempo::clamped(67);
+    app.model.set_notation(0, "Xxx");
+    let playable = app.model.clone();
     app.model.set_notation(0, "Xxx?");
     let (mut harness, menu) = with_menu(app);
     menu.send(MenuAction::Quit)?;
     harness.run();
     harness.get_by_label(
-        "Session storage is unavailable. If you discard, Syzygy will offer these changes at the next start.",
+        "Session storage is unavailable. If you discard, Syzygy can offer the playable changes next time. Unfinished notation will be lost.",
     );
     assert!(
         harness
@@ -1032,13 +1071,12 @@ fn session_destination_blocked_by_a_directory_does_not_prevent_discard() -> Test
     harness.get_by_label("Discard changes").click();
     harness.run();
     assert_eq!(harness.state().window.phase, Phase::Closing);
-    let changed = harness.state().model.playable().into_owned();
     quit(harness.state_mut());
 
     assert!(session.is_dir());
     let (next, _) = with_recovery(&recovery);
     assert_eq!(next.model, Model::default());
-    assert_eq!(next.recovered, Some(changed));
+    assert_eq!(next.recovered, Some(playable));
     Ok(())
 }
 

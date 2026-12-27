@@ -146,7 +146,11 @@ impl DrumApp {
         if session.is_some_and(storage::session::can_be_written) {
             "If you discard, Syzygy will try to reopen this draft as Untitled."
         } else if self.copy.can_be_written() && self.save_point.to_recover(&self.model).is_some() {
-            "Session storage is unavailable. If you discard, Syzygy will offer these changes at the next start."
+            if self.model.invalid_notation_rows().is_empty() {
+                "Session storage is unavailable. If you discard, Syzygy can offer these changes next time."
+            } else {
+                "Session storage is unavailable. If you discard, Syzygy can offer the playable changes next time. Unfinished notation will be lost."
+            }
         } else {
             "Session storage is unavailable. Discarding will lose these changes."
         }
