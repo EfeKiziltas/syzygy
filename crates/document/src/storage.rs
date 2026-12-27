@@ -817,7 +817,11 @@ mod tests {
         let mut model = four_tracks();
         let first = Arc::new(crate::fixtures::shaker()?);
         let second = Arc::new(first.independent_copy());
-        for (row, made) in model.rows.iter_mut().zip([&first, &second, &first, &second]) {
+        for (row, made) in model
+            .rows
+            .iter_mut()
+            .zip([&first, &second, &first, &second])
+        {
             row.set_instrument(Arc::clone(made));
         }
         save(&file, &model)?;
