@@ -748,8 +748,7 @@ fn load_with_folder(path: &Path) -> Result<(Model, PathBuf), StorageError> {
 /// file is safe to save over but cannot be offered for recovery.
 pub(crate) fn file_matches(path: &Path, expected: &Model) -> Result<bool, StorageError> {
     let (found, dir) = load_with_folder(path)?;
-    Ok(found == *expected
-        || matches!((to_json(&found, &dir), to_json(expected, &dir)),
+    Ok(matches!((to_json(&found, &dir), to_json(expected, &dir)),
             (Ok(a), Ok(b)) if a == b))
 }
 

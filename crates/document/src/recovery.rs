@@ -149,8 +149,7 @@ impl RecoveryCopy {
     }
 
     /// Whether this run keeps a copy and it could be written as things are now.
-    #[must_use]
-    pub fn can_be_written(&self) -> bool {
+    fn can_be_written(&self) -> bool {
         self.path.as_deref().is_some_and(files::can_be_written)
     }
 
