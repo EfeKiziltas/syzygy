@@ -11,7 +11,7 @@ use eframe::egui::{self, RichText};
 
 use crate::widgets::action_button;
 use syzygy_document::instrument::shelf::{List, Shelf, ShelfError};
-use syzygy_document::instrument::{MadeInstrument, Name, SoundId};
+use syzygy_document::instrument::{MadeInstrument, Name};
 
 /// What the footer says about a list, besides its name.
 struct Words {
@@ -85,7 +85,12 @@ impl Choice {
 /// all, and if not, the reason stands beside it. Returns whether it was clicked.
 /// `scope` names it for screen readers. A delayed press belongs only to
 /// this sound on this output.
-pub fn listen_button(ui: &mut egui::Ui, scope: &str, sound: SoundId, audible: bool) -> bool {
+pub fn listen_button(
+    ui: &mut egui::Ui,
+    scope: &str,
+    sound: impl egui::AsIdSalt,
+    audible: bool,
+) -> bool {
     let target = (crate::focus::output_revision(ui.ctx()), sound);
     let button = ui
         .push_id(target, |ui| action_button(ui, "Listen", audible))

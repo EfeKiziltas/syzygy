@@ -221,39 +221,43 @@ impl Session {
 
     /// The list of the instruments that can be changed again, and which one was picked.
     fn open_list(&self, ui: &mut egui::Ui) -> Option<Work> {
-        let list = ComboBox::from_id_salt(("open", self.work_revision)).selected_text("Open");
-        let picked = drop_down(ui, list, "Open", |ui| {
-            let mut selected = None;
-            for (i, work) in self.drafts.iter().enumerate().rev() {
-                let label = format!(
-                    "Draft {} · {} · {}",
-                    i + 1,
-                    work.made.name,
-                    work.selected().name
-                );
-                if ui.selectable_label(false, label).clicked() {
-                    selected = Some(work.clone());
-                }
+        let list = ComboBox::from_id_salt("open").selected_text("Open");
+        drop_down(ui, list, "Open", |ui| {
+            ui.push_id(self.work_revision, |ui| self.open_choices(ui))
+                .inner
+        })
+        .inner
+    }
+
+    fn open_choices(&self, ui: &mut egui::Ui) -> Option<Work> {
+        let mut selected = None;
+        for (i, work) in self.drafts.iter().enumerate().rev() {
+            let label = format!(
+                "Draft {} · {} · {}",
+                i + 1,
+                work.made.name,
+                work.selected().name
+            );
+            if ui.selectable_label(false, label).clicked() {
+                selected = Some(work.clone());
             }
-            for instrument in Instrument::ALL {
-                let active =
-                    self.work.target() == Some(instrument) && self.files.is_saved(&self.work);
-                if ui
-                    .selectable_label(active, format!("{instrument} (the kit)"))
-                    .clicked()
-                {
-                    selected = Some(Work::of_kit(&self.files.kit, instrument));
-                }
+        }
+        for instrument in Instrument::ALL {
+            let active = self.work.target() == Some(instrument) && self.files.is_saved(&self.work);
+            if ui
+                .selectable_label(active, format!("{instrument} (the kit)"))
+                .clicked()
+            {
+                selected = Some(Work::of_kit(&self.files.kit, instrument));
             }
-            for made in self.files.shelf.own() {
-                let active = self.work.target().is_none() && *made == self.work.made;
-                if ui.selectable_label(active, made.name.as_str()).clicked() {
-                    selected = Some(Work::from(Arc::new(made.independent_copy())));
-                }
+        }
+        for made in self.files.shelf.own() {
+            let active = self.work.target().is_none() && *made == self.work.made;
+            if ui.selectable_label(active, made.name.as_str()).clicked() {
+                selected = Some(Work::from(Arc::new(made.independent_copy())));
             }
-            selected
-        });
-        picked.inner
+        }
+        selected
     }
 
     /// Draws Play, what is heard and the lists of instruments. Returns whether
@@ -407,14 +411,12 @@ impl Session {
     fn finished(&mut self, ui: &mut egui::Ui, panel: Id, online: bool) -> Option<Save> {
         let save = ui
             .horizontal_wrapped(|ui| {
-                let sound = match self.comparison {
-                    Comparison::Own(_) => self.work.made.sounds.id(self.work.chosen),
-                    Comparison::Kit(preset) => self
-                        .files
-                        .kit
-                        .sounds(preset.instrument)
-                        .id(preset.variant()),
-                };
+                // The kit editor and its saved comparison can share a slot.
+                let sound = (
+                    self.work_revision,
+                    self.comparison,
+                    self.work.made.sounds.id(self.work.chosen),
+                );
                 self.listen = ui
                     .add_enabled_ui(online, |ui| listen_button(ui, "Lab", sound, true))
                     .inner;

@@ -12,7 +12,7 @@ use syzygy_document::sound_library::SoundLibrary;
 use syzygy_engine::{Assignment, CellError, Instrument, Tempo};
 
 /// Both sides play the same part with the same backing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Comparison {
     Own(Instrument),
     Kit(Preset),

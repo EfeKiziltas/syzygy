@@ -45,7 +45,7 @@ struct KitFile {
 }
 
 /// One sound in the kit. The menus pass its place, just as a track does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Preset {
     /// Whose name and MIDI note a new instrument takes.
     pub instrument: Instrument,

@@ -990,11 +990,52 @@ fn a_delayed_listen_stays_with_its_side_of_a_comparison() -> TestResult {
     window.state_mut().audio.calls.clear();
     window.event(old);
     window.run();
-    assert!(window.state().audio.calls.is_empty());
+    assert_eq!(window.state().audio.calls, []);
     click(&mut window, "Lab listen");
     assert_eq!(
         window.state().audio.calls,
         [Heard::Listen(Some(Articulation::RideBell))]
     );
+    Ok(())
+}
+
+#[test]
+fn comparing_the_same_kit_slot_does_not_transfer_a_listen_to_the_saved_sound() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Open");
+    click(&mut window, "Ride (the kit)");
+    let to = drag_stick(&mut window);
+    window.drop_at(to);
+    window.run();
+    let draft = window.state().lab.heard().design;
+    let old = delayed_click(window.get_by_label("Lab listen"));
+    click(&mut window, "Comparison sound");
+    click(&mut window, "Ride · Bow · Bright");
+    assert_ne!(window.state().lab.heard().design, draft);
+    window.state_mut().audio.calls.clear();
+    window.event(old);
+    window.run();
+    assert_eq!(window.state().audio.calls, []);
+    click(&mut window, "Lab listen");
+    assert_eq!(
+        window.state().audio.calls,
+        [Heard::Listen(Some(Articulation::RideBow))]
+    );
+    Ok(())
+}
+
+#[test]
+fn opening_a_kit_instrument_by_key_returns_focus_to_open() -> TestResult {
+    let mut window = shown()?;
+    window.get_by_label("Open").focus();
+    window.run();
+    window.key_press(egui::Key::Enter);
+    window.run();
+    window.get_by_label("Tom (the kit)").focus();
+    window.run();
+    window.key_press(egui::Key::Enter);
+    window.run();
+    assert_eq!(window.state().lab.work.target(), Some(Instrument::Tom));
+    assert!(window.get_by_label("Open").accesskit_node().is_focused());
     Ok(())
 }
