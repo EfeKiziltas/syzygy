@@ -221,10 +221,10 @@ fn a_save_with_invalid_notation_says_what_it_left_out_and_the_pattern_stays_edit
     // Asking to open another pattern or to quit asks about it first.
     app.ask_first(Then::Open, &ctx);
     assert_eq!(app.pending_action(), Some(Then::Open));
-    app.confirm = None;
+    app.answer(super::closing::Answer::Cancel, &ctx);
     app.ask_first(Then::Quit, &ctx);
     assert_eq!(app.pending_action(), Some(Then::Quit));
-    app.confirm = None;
+    app.answer(super::closing::Answer::Cancel, &ctx);
 
     // Two and three tracks are named in words.
     app.model.set_notation(0, "?");

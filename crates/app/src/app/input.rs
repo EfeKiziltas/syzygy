@@ -45,7 +45,7 @@ impl DrumApp {
         replaced: bool,
         was_exporting: bool,
     ) -> Input {
-        let waited = !self.pending_actions.is_empty() || self.agreed_after_export().is_some();
+        let waited = !self.window.deferred.is_empty() || self.agreed_after_export().is_some();
         let (requests, typed) = self.early_requests(ctx, can_play, was_exporting);
         let left_field = leave_field_on_press(ctx);
         // What was typed or turned just now counts first: it belongs in the file
@@ -97,36 +97,36 @@ impl DrumApp {
         can_play: bool,
         was_exporting: bool,
     ) -> (Vec<MenuAction>, bool) {
+        let asking = self.is_asking();
+        let quitting = self.pending_action() == Some(super::Then::Quit);
+        let actions = &mut self.window.deferred;
         let typing = ctx.text_edit_focused();
         if !typing {
             // The longer shortcut first: ⌘Z also matches a press with Shift.
             let command_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
             if ctx.input_mut(|input| input.consume_key(command_shift, egui::Key::Z)) {
-                self.pending_actions.push(MenuAction::Redo);
+                actions.push(MenuAction::Redo);
             } else if ctx
                 .input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
             {
-                self.pending_actions.push(MenuAction::Undo);
+                actions.push(MenuAction::Undo);
             }
         }
         // A Play held back for an edit must still be Play on the same output.
         if !can_play {
-            self.pending_actions
-                .retain(|a| *a != MenuAction::TogglePlay);
+            actions.retain(|a| *a != MenuAction::TogglePlay);
         }
         let incoming = self.menu_events.iter().flat_map(|events| events.try_iter());
-        self.pending_actions.extend(incoming);
+        actions.extend(incoming);
         // An export requested from the menu while the buttons were disabled
         // stays blocked even if the worker has just finished.
         if was_exporting {
-            self.pending_actions
-                .retain(|a| !matches!(a, MenuAction::Export(_)));
+            actions.retain(|a| !matches!(a, MenuAction::Export(_)));
         }
         // A key such as Escape can dismiss the question in this very
         // pass. An action it blocked must not outlive it.
-        if self.is_asking() {
-            let quitting = self.pending_action() == Some(super::Then::Quit);
-            self.pending_actions
+        if asking {
+            actions
                 .retain(|a| a.allowed_during_question() && !(quitting && *a == MenuAction::Quit));
         }
 
@@ -134,7 +134,7 @@ impl DrumApp {
         // reach a field. Forwarding Undo to the field adds such a key.
         let mut typed = ctx.input(syzygy::focus::has_input_for_field);
         let mut requests = Vec::new();
-        self.pending_actions.retain(|&action| {
+        actions.retain(|&action| {
             if !typed && typing && requests.is_empty() && forward_text_undo(ctx, action) {
                 typed = true;
                 return false;
@@ -146,7 +146,7 @@ impl DrumApp {
             requests.push(action);
             false
         });
-        if !self.pending_actions.is_empty() {
+        if !actions.is_empty() {
             ctx.request_repaint();
         }
         (requests, typed)

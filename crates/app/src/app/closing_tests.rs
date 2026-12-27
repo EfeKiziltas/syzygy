@@ -9,7 +9,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
 use super::DrumApp;
-use super::closing::{Answer, Then, Window};
+use super::closing::{Answer, Phase, Then};
 use super::test_support::{
     answer, delayed_click, harness, harness_for, key_down, quiet, quiet_with_host, status_text,
     window_commands, with_menu, with_sound,
@@ -36,8 +36,8 @@ fn save_invalid_draft_before(then: Then, status: &str) -> Result<(), Box<dyn Err
 
     app.answer(Answer::Save, &ctx);
 
-    assert_eq!(app.window, Window::Open);
-    assert!(app.confirm.is_none());
+    assert_eq!(app.window.phase, Phase::Editing);
+    assert!(app.window.question().is_none());
     assert_eq!(host.borrow().asked, []);
     assert_eq!(row(&app.model, 0)?.notation, "Xx?");
     assert!(app.is_edited());
@@ -141,7 +141,7 @@ fn quitting_a_hidden_pattern_asks_about_its_edits() -> Result<(), Box<dyn Error>
     harness.get_by_label("Cancel").click();
     harness.run();
     assert!(harness.state().is_edited());
-    assert_eq!(harness.state().window, Window::Open);
+    assert_eq!(harness.state().window.phase, Phase::Editing);
     Ok(())
 }
 
@@ -176,7 +176,7 @@ fn closing_during_an_export_waits_for_it() -> Result<(), Box<dyn Error>> {
     fake::run_jobs(&host);
     harness.step();
     assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
-    assert_eq!(harness.state().window, Window::Closing);
+    assert_eq!(harness.state().window.phase, Phase::Closing);
     assert!(directory.path().join("late.mid").exists());
     // The close that the app sent is let through.
     press_close(&mut harness);
@@ -199,7 +199,7 @@ fn a_failed_export_keeps_the_window_that_waited_for_it_open() -> Result<(), Box<
     host.borrow_mut().jobs.clear();
     harness.step();
     assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
-    assert_eq!(harness.state().window, Window::Open);
+    assert_eq!(harness.state().window.phase, Phase::Editing);
     assert_eq!(
         status_text(harness.state())?,
         "The export stopped before it was finished"
@@ -220,7 +220,7 @@ fn a_failed_export_keeps_the_window_open_when_discard_arrives_with_it() -> Resul
     harness.step();
     assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
     harness.run();
-    assert_eq!(harness.state().window, Window::Open);
+    assert_eq!(harness.state().window.phase, Phase::Editing);
     assert!(harness.state().is_edited());
     assert!(harness.state().pending_action().is_none());
     assert_eq!(
@@ -345,7 +345,7 @@ fn a_repeated_close_cannot_outlive_escape_on_the_quit_question() {
     assert!(window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
     harness.run();
     assert!(harness.state().pending_action().is_none());
-    assert_eq!(harness.state().window, Window::Open);
+    assert_eq!(harness.state().window.phase, Phase::Editing);
 }
 
 fn failing_export_with(
@@ -368,7 +368,7 @@ fn check_failed_export(
         status_text(harness.state())?,
         "The export stopped before it was finished"
     );
-    assert_eq!(harness.state().window, Window::Open);
+    assert_eq!(harness.state().window.phase, Phase::Editing);
     assert!(harness.state().pending_action().is_none());
     Ok(())
 }
@@ -442,12 +442,21 @@ fn dismissing_the_progress_notice_cannot_dismiss_an_incoming_failure() -> Result
 }
 
 #[test]
+fn repeated_close_requests_keep_the_first_position_in_the_queue() {
+    let mut window = super::closing::Window::default();
+    window.request_quit();
+    window.deferred.push(MenuAction::Undo);
+    window.request_quit();
+    assert_eq!(window.deferred, [MenuAction::Quit, MenuAction::Undo]);
+}
+
+#[test]
 fn an_export_failure_cancels_quit_waiting_for_a_tempo_edit() -> Result<(), Box<dyn Error>> {
     failing_export_with(|harness| {
         harness.get_by_label("Tempo in beats per minute").click();
         harness.run();
         harness.event(egui::Event::Text("93".into()));
-        harness.state_mut().pending_actions.push(MenuAction::Quit);
+        harness.state_mut().window.request_quit();
     })
 }
 
@@ -462,7 +471,7 @@ fn an_export_failure_dismissing_quit_keeps_covered_controls_inactive() -> Result
     harness.get_by_label("Unsaved changes");
     let before = harness.state().model.clone();
     let asked = host.borrow().asked.len();
-    harness.state_mut().pending_actions.push(MenuAction::SaveAs);
+    harness.state_mut().window.deferred.push(MenuAction::SaveAs);
     harness.get_by_label("Track 1 mute").click_accesskit();
     host.borrow_mut().jobs.clear();
     harness.run();
@@ -485,7 +494,7 @@ fn quitting_while_hidden_cannot_hide_a_failed_export() -> Result<(), Box<dyn Err
     harness.step();
     assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
     harness.run();
-    assert_eq!(harness.state().window, Window::Open);
+    assert_eq!(harness.state().window.phase, Phase::Editing);
     assert_eq!(
         status_text(harness.state())?,
         "The export stopped before it was finished"
@@ -535,8 +544,8 @@ fn a_change_made_while_waiting_to_close_is_asked_about() -> Result<(), Box<dyn E
     harness.get_by_label("Discard changes").click();
     harness.run();
     assert!(matches!(
-        harness.state().window,
-        Window::ClosingAfterExport(_)
+        harness.state().window.phase,
+        Phase::AfterExport(_)
     ));
     // What was given up is not kept if the system ends the app now.
     harness.state_mut().on_exit();
@@ -548,7 +557,7 @@ fn a_change_made_while_waiting_to_close_is_asked_about() -> Result<(), Box<dyn E
 
     fake::run_jobs(&host);
     harness.run();
-    assert_eq!(harness.state().window, Window::Open);
+    assert!(matches!(harness.state().window.phase, Phase::Asking(_)));
     assert_eq!(harness.state().pending_action(), Some(Then::Quit));
     harness.get_by_label("Unsaved changes");
     Ok(())
@@ -563,8 +572,8 @@ fn an_edit_in_the_frame_an_export_ends_is_asked_about() -> Result<(), Box<dyn Er
     harness.get_by_label("Track 1 notation").focus();
     harness.run();
     assert!(matches!(
-        harness.state().window,
-        Window::ClosingAfterExport(_)
+        harness.state().window.phase,
+        Phase::AfterExport(_)
     ));
     let before = harness.state().model.clone();
     harness
@@ -595,7 +604,7 @@ fn opening_another_file_while_waiting_to_close_keeps_the_window() -> Result<(), 
         .perform(MenuAction::Open, &ctx, Instant::now());
     fake::run_jobs(&host);
     harness.step();
-    assert_eq!(harness.state().window, Window::Open);
+    assert_eq!(harness.state().window.phase, Phase::Editing);
     assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
     Ok(())
 }
@@ -721,7 +730,7 @@ fn closing_the_window_with_unsaved_changes_asks_first() {
     // Cancel: the window stays.
     harness.get_by_label("Cancel").click();
     harness.run();
-    assert_eq!(harness.state().window, Window::Open);
+    assert_eq!(harness.state().window.phase, Phase::Editing);
     assert!(harness.query_by_label("Unsaved changes").is_none());
 
     // Discard: the window closes, and the close request that follows is let through.
@@ -730,7 +739,7 @@ fn closing_the_window_with_unsaved_changes_asks_first() {
     harness.get_by_label("Discard changes").click();
     harness.step();
     assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
-    assert_eq!(harness.state().window, Window::Closing);
+    assert_eq!(harness.state().window.phase, Phase::Closing);
     press_close(&mut harness);
     assert!(!window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
 }
@@ -820,7 +829,7 @@ fn quit_from_the_menu_goes_through_the_same_question() -> Result<(), Box<dyn Err
 fn answering_when_nothing_was_asked_does_nothing() {
     let mut app = quiet();
     app.answer(Answer::Discard, &egui::Context::default());
-    assert_eq!(app.window, Window::Open);
+    assert_eq!(app.window.phase, Phase::Editing);
 }
 
 #[test]
@@ -846,7 +855,7 @@ fn a_file_that_cannot_be_opened_again_is_named() -> Result<(), Box<dyn Error>> {
     let file = folder.path().join("groove.json");
     let mut app = launched(&data);
     assert!(app.save_to(&file));
-    app.window = Window::Closing;
+    app.window.phase = Phase::Closing;
     eframe::App::on_exit(&mut app);
     drop(app);
     assert!(launched(&data).notices.about(Topic::Storage).is_none());
@@ -911,7 +920,10 @@ fn a_draft_that_cannot_be_kept_is_not_promised() -> Result<(), Box<dyn Error>> {
             std::fs::write(&data, "")?;
         }
         app.ask_first(Then::Quit, &egui::Context::default());
-        let hint = app.confirm.and_then(|question| question.discard_hint);
+        let hint = app
+            .window
+            .question()
+            .and_then(|question| question.discard_hint);
         assert!(hint.is_some_and(|hint| hint.contains(expected)), "{hint:?}");
     }
     Ok(())
@@ -930,7 +942,7 @@ fn quit_takes_over_open() -> Result<(), Box<dyn Error>> {
     assert_eq!(harness.state().pending_action(), Some(Then::Quit));
     harness.get_by_label("Discard changes").click();
     harness.step();
-    assert_eq!(harness.state().window, Window::Closing);
+    assert_eq!(harness.state().window.phase, Phase::Closing);
     assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
     assert_eq!(host.borrow().asked, []);
     Ok(())
@@ -961,7 +973,7 @@ fn a_discard_cannot_answer_a_later_quit_question() {
     assert_eq!(harness.state().pending_action(), Some(Then::Quit));
     harness.get_by_label("Discard changes").click_accesskit();
     harness.step();
-    assert!(matches!(harness.state().window, Window::Closing));
+    assert!(matches!(harness.state().window.phase, Phase::Closing));
 }
 #[test]
 fn quit_during_open_when_export_fails_keeps_the_open_question() -> Result<(), Box<dyn Error>> {
@@ -983,7 +995,7 @@ fn quit_during_open_when_export_fails_keeps_the_open_question() -> Result<(), Bo
     harness.get_by_label("Cancel").click();
     harness.run();
     assert!(harness.state().pending_action().is_none());
-    assert_eq!(harness.state().window, Window::Open);
+    assert_eq!(harness.state().window.phase, Phase::Editing);
     Ok(())
 }
 
@@ -1110,4 +1122,81 @@ fn a_keyboard_open_on_the_close_frame_cannot_swallow_quit() {
     assert_eq!(harness.state().pending_action(), Some(Then::Open));
     harness.run();
     assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+}
+
+#[test]
+fn a_second_hidden_quit_keeps_the_export_agreement_on_system_exit() -> Result<(), Box<dyn Error>> {
+    use eframe::App as _;
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let (mut harness, _host) = exporting(directory.path(), "late.mid");
+    harness.state_mut().copy = syzygy_document::recovery::prepare(Some(recovery.clone())).copy;
+    harness.state_mut().model.cycle_step(0, 1);
+    press_close(&mut harness);
+    harness.run();
+    harness.get_by_label("Discard changes").click();
+    harness.run();
+    close_while_hidden(&mut harness)?;
+    harness.state_mut().on_exit();
+    assert!(!recovery.exists());
+
+    harness.state_mut().model.cycle_step(0, 2);
+    let latest = harness.state().model.clone();
+    harness.state_mut().on_exit();
+    drop(harness);
+    assert_eq!(
+        syzygy_document::recovery::prepare(Some(recovery)).offer,
+        Some(latest)
+    );
+    Ok(())
+}
+
+#[test]
+fn menu_quit_follows_even_a_later_save_in_the_same_frame() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("practice.json");
+    let (mut harness, menu, _output, _host) = with_menu();
+    assert!(harness.state_mut().save_to(&path));
+    harness.state_mut().model.cycle_step(0, 1);
+    let edited = harness.state().model.clone();
+    menu.send(MenuAction::Quit)?;
+    menu.send(MenuAction::Save)?;
+    harness.step();
+    assert_eq!(storage::load(&path)?, edited);
+    assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    Ok(())
+}
+
+#[test]
+fn menu_quit_asks_about_a_track_removed_in_the_same_frame() -> Result<(), Box<dyn Error>> {
+    let (mut harness, menu, _output, _host) = with_menu();
+    harness.run();
+    let before = harness.state().model.rows.len();
+    menu.send(MenuAction::Quit)?;
+    harness.get_by_label("Remove track 1").click_accesskit();
+    harness.step();
+    assert_eq!(harness.state().model.rows.len() + 1, before);
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+    assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    Ok(())
+}
+
+#[test]
+fn menu_quit_asks_about_a_wav_chosen_in_the_same_frame() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let file = super::test_support::write_wav(directory.path(), "mine.wav")?;
+    let (mut harness, menu, _output, host) = with_menu();
+    harness.get_by_label("Track 2 sound").click();
+    harness.run();
+    answer(&host, file.clone());
+    menu.send(MenuAction::Quit)?;
+    harness.get_by_label("Load WAV…").click_accesskit();
+    harness.step();
+    assert_eq!(
+        row(&harness.state().model, 1)?.sound.file.as_ref(),
+        Some(&file)
+    );
+    assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+    assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    Ok(())
 }

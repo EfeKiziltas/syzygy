@@ -19,7 +19,7 @@ use syzygy_export::{export_span, midi_bytes};
 use super::closing::{Answer, Offer};
 use super::test_support::{is_off, quiet, quiet_with_host, quit, with_quieter_ride, with_sound};
 use super::ui_tests::{row, window};
-use super::{DrumApp, MenuAction, Window};
+use super::{DrumApp, MenuAction, Phase};
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
 use crate::menu::Export;
 use syzygy_document::fixtures::{four_tracks, row as model_row, row_mut};
@@ -723,7 +723,7 @@ fn session_save_reopens_the_file_and_another_save_updates_it() -> TestResult {
     first.ask_first(super::Then::Quit, &ctx);
     host.borrow_mut().answers.push_back(file.clone());
     first.answer(Answer::Save, &ctx);
-    assert_eq!(first.window, super::Window::Closing);
+    assert_eq!(first.window.phase, Phase::Closing);
     quit(&mut first);
 
     let (mut next, host) = with_recovery(&recovery);
@@ -811,13 +811,13 @@ fn session_quit_shows_what_discard_keeps_and_cancel_leaves_the_window_open() -> 
     harness.get_by_label("If you discard, Syzygy will try to reopen this draft as Untitled.");
     harness.get_by_label("Cancel").click();
     harness.run();
-    assert_eq!(harness.state().window, super::Window::Open);
+    assert_eq!(harness.state().window.phase, Phase::Editing);
     assert!(!directory.path().join("last-session.json").exists());
     menu.send(MenuAction::Quit)?;
     harness.run();
     harness.get_by_label("Discard changes").click();
     harness.run();
-    assert_eq!(harness.state().window, super::Window::Closing);
+    assert_eq!(harness.state().window.phase, Phase::Closing);
     quit(harness.state_mut());
 
     let output = fake::output();
@@ -852,7 +852,7 @@ fn session_invalid_save_then_discard_keeps_the_two_versions_separate() -> TestRe
     first.ask_first(super::Then::Quit, &ctx);
     host.borrow_mut().answers.push_back(file.clone());
     first.answer(Answer::Save, &ctx);
-    assert_eq!(first.window, super::Window::Open);
+    assert_eq!(first.window.phase, Phase::Editing);
     assert!(first.is_edited());
     assert_eq!(
         model_row(&syzygy_document::storage::load(&file)?, 0)?.notation,
@@ -983,7 +983,7 @@ fn session_destination_keeps_a_pattern_opened_through_a_link_on_discard() -> Tes
     let ctx = egui::Context::default();
     app.ask_first(super::Then::Quit, &ctx);
     app.answer(Answer::Discard, &ctx);
-    assert_eq!(app.window, super::Window::Closing);
+    assert_eq!(app.window.phase, Phase::Closing);
     app.on_exit();
 
     assert_eq!(std::fs::read(&alias)?, bytes);
@@ -1013,7 +1013,7 @@ fn session_destination_blocked_by_a_directory_does_not_prevent_discard() -> Test
     );
     harness.get_by_label("Discard changes").click();
     harness.run();
-    assert_eq!(harness.state().window, super::Window::Closing);
+    assert_eq!(harness.state().window.phase, Phase::Closing);
     let changed = harness.state().model.playable().into_owned();
     quit(harness.state_mut());
 
@@ -1099,8 +1099,8 @@ fn session_only_asks_again_on_quit_after_the_resumed_draft_changes() -> TestResu
         assert_eq!(next.model, first.model);
         assert_eq!(next.window_title(), "Untitled (edited) — Syzygy");
         next.ask_first(super::Then::Quit, &ctx);
-        assert!(next.confirm.is_none());
-        assert_eq!(next.window, super::Window::Closing);
+        assert!(next.window.question().is_none());
+        assert_eq!(next.window.phase, Phase::Closing);
         quit(&mut next);
         assert!(!recovery.exists());
     }
@@ -1119,8 +1119,8 @@ fn session_only_asks_again_on_quit_after_the_resumed_draft_changes() -> TestResu
     next.answer(Answer::Cancel, &ctx);
     next.model.set_notation(0, "Xx?");
     next.ask_first(super::Then::Quit, &ctx);
-    assert!(next.confirm.is_none());
-    assert_eq!(next.window, super::Window::Closing);
+    assert!(next.window.question().is_none());
+    assert_eq!(next.window.phase, Phase::Closing);
     Ok(())
 }
 
@@ -1252,7 +1252,7 @@ fn session_and_a_pending_recovery_survive_quitting_at_the_offer() -> TestResult 
     let (mut offered, _) = with_recovery(&recovery);
     assert_eq!(offered.recovered.as_ref(), Some(&lost));
     offered.ask_first(super::Then::Quit, &ctx);
-    assert!(offered.confirm.is_none());
+    assert!(offered.window.question().is_none());
     offered.on_exit();
 
     drop(offered);
@@ -1313,7 +1313,7 @@ fn a_window_closed_after_the_users_answer_keeps_no_copy() -> TestResult {
     let path = directory.path().join("recovery.json");
     let (mut app, _host) = with_recovery(&path);
     app.model.cycle_step(0, 0);
-    app.window = super::Window::Closing;
+    app.window.phase = Phase::Closing;
     app.on_exit();
     assert!(!path.exists());
     // Without a place for it, nothing is written either.
@@ -1546,7 +1546,7 @@ fn a_restored_pattern_that_is_discarded_lives_on_in_the_session() -> TestResult 
     syzygy_document::recovery::write(&path, &lost)?;
     let (mut app, _host) = with_recovery(&path);
     app.settle_offer(Offer::Restore);
-    app.window = Window::Closing;
+    app.window.phase = Phase::Closing;
     quit(&mut app);
     assert!(!path.exists());
     let (app, _host) = with_recovery(&path);

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use closing::{Confirmation, Then, Window};
+use closing::{Phase, Then, Window};
 use eframe::egui;
 use exports::ExportResult;
 use playback::Sounds;
@@ -69,10 +69,6 @@ pub struct DrumApp {
     notices: Notices,
     /// Where the native menu bar sends what was chosen, if there is one.
     menu_events: Option<Receiver<MenuAction>>,
-    /// Requests waiting for the editor to see the last keystroke or become visible.
-    pending_actions: Vec<MenuAction>,
-    /// What waits for the user's answer about unsaved changes, if the question is on screen.
-    confirm: Option<Confirmation>,
     /// The control that lost the keyboard to a shortcut, the menu bar or a
     /// question, and gets it back when no question is open.
     interrupted: Option<egui::Id>,
@@ -84,7 +80,7 @@ pub struct DrumApp {
     /// The local snapshot of what the next launch starts with, independent of
     /// system recovery; `None` when this run is not to write it.
     session_path: Option<PathBuf>,
-    /// Whether the window is on its way out, in which case a close request is not asked about again.
+    /// The current question, any request to quit, and the decision to close.
     window: Window,
     /// The window title last sent, so it is only sent when it changes.
     title: String,
@@ -144,14 +140,12 @@ impl DrumApp {
             settings_file,
             notices: Notices::default(),
             menu_events: None,
-            pending_actions: Vec::new(),
-            confirm: None,
             interrupted: None,
             recovered: recovery.offer,
             copy: recovery.copy,
             // The first Syzygy decides what the next launch starts with.
             session_path: session_path.filter(|_| !recovery.is_second),
-            window: Window::Open,
+            window: Window::default(),
             title: String::new(),
             export: None,
             export_revision: 0,
@@ -202,7 +196,7 @@ impl DrumApp {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         // eframe calls UI once more for the close that we approved.
         // No new edit, save or export may start on that last pass.
-        if self.window == Window::Closing {
+        if self.window.phase == Phase::Closing {
             return;
         }
         let ctx = ui.ctx().clone();
@@ -280,7 +274,7 @@ impl DrumApp {
         // Keep the controls behind the question inactive through this
         // frame's input, even when an export error dismisses the question.
         if export_failed {
-            self.cancel_quit_after_export_error();
+            self.window.export_failed();
             syzygy::focus::keep_error_visible(&ctx);
         } else if quit {
             self.perform_shown(MenuAction::Quit, shown, &ctx, now);
@@ -536,13 +530,10 @@ impl eframe::App for DrumApp {
 
     /// Runs before every frame, and alone while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.window != Window::Closing
-            && syzygy::focus::hold_close(ctx)
-            && !self.pending_actions.contains(&MenuAction::Quit)
-        {
-            self.pending_actions.push(MenuAction::Quit);
+        if self.window.phase != Phase::Closing && syzygy::focus::hold_close(ctx) {
+            self.window.request_quit();
         }
-        if matches!(self.window, Window::ClosingAfterExport(_))
+        if matches!(self.window.phase, Phase::AfterExport(_))
             && let Some(reply) = &mut self.export
         {
             reply.show_when_ready(ctx);

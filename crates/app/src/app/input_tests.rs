@@ -22,7 +22,7 @@ use super::test_support::{
     with_sound_for,
 };
 use super::ui_tests::row;
-use super::{DrumApp, Window};
+use super::{DrumApp, Phase};
 use crate::audio_link::RECONNECT_INTERVAL;
 use crate::fake::{self, Call, SharedHost};
 use crate::menu::MenuAction;
@@ -247,7 +247,7 @@ fn a_knob_moved_by_a_key_counts_for_save_and_quit() -> TestResult {
     menu.send(MenuAction::Quit)?;
     harness.step();
     assert_eq!(harness.state().pending_action(), Some(Then::Quit));
-    assert!(!matches!(harness.state().window, Window::Closing));
+    assert!(!matches!(harness.state().window.phase, Phase::Closing));
     Ok(())
 }
 
@@ -369,7 +369,7 @@ fn escape_cancels_the_question_about_unsaved_changes() -> TestResult {
     harness.key_press(egui::Key::Escape);
     steps(&mut harness, 3);
     assert_eq!(harness.state().pending_action(), None);
-    assert!(matches!(harness.state().window, Window::Open));
+    assert!(matches!(harness.state().window.phase, Phase::Editing));
     assert!(harness.state().is_edited());
 
     // The offer of a recovered pattern cannot be asked again, so no key answers it.
@@ -1349,7 +1349,7 @@ fn a_press_on_the_covered_play_button_cannot_start_after_cancel() {
     let play = delayed_click(harness.get_by_label("Play"));
     harness.get_by_label("Cancel").click_accesskit();
     steps(&mut harness, 4);
-    assert_eq!(harness.state().window, Window::Open);
+    assert_eq!(harness.state().window.phase, Phase::Editing);
     output.borrow_mut().calls.clear();
     harness.input_mut().events.push(play);
     steps(&mut harness, 3);

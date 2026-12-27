@@ -20,7 +20,7 @@ pub(super) enum Then {
 }
 
 /// What the unsaved-changes dialog is asking about.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Confirmation {
     pub(super) then: Then,
     /// A delayed Discard belongs only to the question the user saw.
@@ -49,34 +49,69 @@ pub(super) enum Offer {
     Discard,
 }
 
-/// Whether the window is still in use or is being closed for good.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Window {
-    /// In use: closing it asks about unsaved changes first.
-    Open,
-    /// The user asked to close while an export was running. The window closes
-    /// when the export ends. Holds the pattern as it was then, so that later
-    /// changes are asked about.
-    ClosingAfterExport(Box<Model>),
-    /// Closing, with the user's say already had.
+/// The decision about the document on screen.
+#[derive(Debug, PartialEq, Default)]
+pub(super) enum Phase {
+    #[default]
+    Editing,
+    Asking(Confirmation),
+    /// The pattern as it was when the user agreed to close after export.
+    AfterExport(Box<Model>),
     Closing,
+}
+
+/// An unanswered question or an export agreement stays in force while
+/// a close waits for the window to become visible or for typing to finish.
+#[derive(Default)]
+pub(super) struct Window {
+    pub(super) phase: Phase,
+    /// Keep Quit in order. Only an Undo that came first goes to a text field.
+    pub(super) deferred: Vec<MenuAction>,
+}
+
+impl Window {
+    pub(super) fn request_quit(&mut self) {
+        if !self.deferred.contains(&MenuAction::Quit) {
+            self.deferred.push(MenuAction::Quit);
+        }
+    }
+
+    pub(super) fn question(&self) -> Option<Confirmation> {
+        match self.phase {
+            Phase::Asking(question) => Some(question),
+            Phase::Editing | Phase::AfterExport(_) | Phase::Closing => None,
+        }
+    }
+
+    /// Keep the export error visible and leave any question about Open alone.
+    pub(super) fn export_failed(&mut self) {
+        self.deferred.retain(|a| *a != MenuAction::Quit);
+        let quitting = match self.phase {
+            Phase::Editing | Phase::Closing => false,
+            Phase::AfterExport(_) => true,
+            Phase::Asking(question) => question.then == Then::Quit,
+        };
+        if quitting {
+            self.phase = Phase::Editing;
+        }
+    }
 }
 
 impl DrumApp {
     /// Whether a question is on the screen, or is about to be.
     pub(super) fn is_asking(&self) -> bool {
-        self.confirm.is_some() || self.recovered.is_some()
+        self.window.question().is_some() || self.recovered.is_some()
     }
 
     /// Shows the question that is open, if any, and acts on an answer to it:
     /// what to do with changes that are not saved, or with a recovered pattern.
     pub(super) fn show_questions(&mut self, ctx: &egui::Context) {
-        if let Some(question) = self.confirm
+        if let Some(question) = self.window.question()
             && let Some(answer) = ask_about_unsaved(ctx, &self.file_label(), question)
         {
             self.answer(answer, ctx);
         }
-        if self.window != Window::Closing
+        if self.window.phase != Phase::Closing
             && self.recovered.is_some()
             && let Some(offer) = offer_recovery(ctx)
         {
@@ -119,23 +154,21 @@ impl DrumApp {
 
     /// The action waiting for an answer to the unsaved-changes dialog.
     pub(super) fn pending_action(&self) -> Option<Then> {
-        self.confirm.map(|question| question.then)
+        self.window.question().map(|question| question.then)
     }
 
     /// Does `then` now, or first asks what to do about the unsaved changes there are.
     pub(super) fn ask_first(&mut self, then: Then, ctx: &egui::Context) {
-        // A new request replaces a close that was waiting for an export.
-        self.window = Window::Open;
         if let Some(question) = self.confirmation_for(then, ctx) {
             // A button that was pressed still has the keyboard. With a question open
             // already, that is one of its own.
-            if self.confirm.replace(question).is_none() {
+            if self.window.question().is_none() {
                 self.interrupted = ctx.memory(egui::Memory::focused);
             }
+            self.window.phase = Phase::Asking(question);
             ctx.request_repaint();
         } else {
-            // Open can be asking about a resumed draft that Quit may leave intact.
-            self.confirm = None;
+            self.window.phase = Phase::Editing;
             self.carry_on(then, ctx);
         }
     }
@@ -155,14 +188,14 @@ impl DrumApp {
 
     /// Closes the window, with the user's say already had.
     fn close(&mut self, ctx: &egui::Context) {
-        self.window = Window::Closing;
+        self.window.phase = Phase::Closing;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     /// Keeps the window open until the running export has finished, so that the
     /// export is not cut off and no temporary file is left behind.
     fn close_after_export(&mut self, ctx: &egui::Context) {
-        self.window = Window::ClosingAfterExport(Box::new(self.model.clone()));
+        self.window.phase = Phase::AfterExport(Box::new(self.model.clone()));
         let text = "Closing when the export has finished…";
         self.tell_about_export(Notice::info(text).until_replaced());
         ctx.request_repaint();
@@ -183,9 +216,10 @@ impl DrumApp {
 
     /// Acts on the answer to the question about unsaved changes.
     pub(super) fn answer(&mut self, answer: Answer, ctx: &egui::Context) {
-        let Some(Confirmation { then, .. }) = self.confirm.take() else {
+        let Some(then) = self.pending_action() else {
             return;
         };
+        self.window.phase = Phase::Editing;
         match answer {
             Answer::Cancel => {}
             Answer::Discard => self.carry_on(then, ctx),
@@ -216,23 +250,10 @@ impl DrumApp {
         )));
     }
 
-    /// Leave the failure visible even if Quit is still waiting for a UI
-    /// pass, a field to commit or an answer to the unsaved-changes question.
-    pub(super) fn cancel_quit_after_export_error(&mut self) {
-        self.pending_actions
-            .retain(|action| *action != MenuAction::Quit);
-        if self.pending_action() == Some(Then::Quit) {
-            self.confirm = None;
-        }
-        if matches!(self.window, Window::ClosingAfterExport(_)) {
-            self.window = Window::Open;
-        }
-    }
-
     /// The pattern the user agreed to close, once the export has finished.
     pub(super) fn agreed_after_export(&self) -> Option<&Model> {
-        match &self.window {
-            Window::ClosingAfterExport(agreed) if self.export.is_none() => Some(agreed),
+        match &self.window.phase {
+            Phase::AfterExport(agreed) if self.export.is_none() => Some(agreed),
             _ => None,
         }
     }

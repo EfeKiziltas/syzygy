@@ -4,7 +4,7 @@
 use eframe::egui;
 
 use super::DrumApp;
-use super::closing::Window;
+use super::closing::Phase;
 use syzygy::notice::{Notice, Topic};
 use syzygy_document::save_point::SavePoint;
 use syzygy_document::storage;
@@ -67,10 +67,10 @@ impl DrumApp {
         if self.recovered.is_some() {
             return;
         }
-        let by_system = match &self.window {
-            Window::Open => true,
-            Window::ClosingAfterExport(agreed) => **agreed != self.model,
-            Window::Closing => false,
+        let by_system = match &self.window.phase {
+            Phase::Editing | Phase::Asking(_) => true,
+            Phase::AfterExport(agreed) => **agreed != self.model,
+            Phase::Closing => false,
         };
         if by_system {
             // First: there may be little time left.
