@@ -52,9 +52,17 @@ impl RowEdit {
     fn turn(&self) -> u8 {
         match self {
             Self::EditInstrument { .. } => 0,
+            Self::CycleStep(_)
+            | Self::ClearStep(_)
+            | Self::SetLength(_)
+            | Self::SetNotation(_)
+            | Self::SetOwnBpm(_)
+            | Self::MakeInstrument
+            | Self::DuplicateSound(_)
+            | Self::AddPreset(_)
+            | Self::SetSound(_) => 1,
             Self::RemoveSound(_) => 2,
             Self::Remove | Self::MoveTo(_) => 3,
-            _ => 1,
         }
     }
 }
