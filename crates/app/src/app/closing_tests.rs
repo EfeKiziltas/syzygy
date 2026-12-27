@@ -398,11 +398,10 @@ fn a_disabled_export_cannot_retry_when_the_failure_arrives() -> Result<(), Box<d
 
 #[test]
 fn a_menu_export_cannot_retry_when_the_failure_arrives() -> Result<(), Box<dyn Error>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    sender.send(MenuAction::Export(Export::Midi))?;
     failing_export_with(|harness| {
-        harness
-            .state_mut()
-            .pending_actions
-            .push(MenuAction::Export(Export::Midi));
+        harness.state_mut().menu_events = Some(receiver);
     })
 }
 
