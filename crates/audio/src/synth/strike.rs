@@ -301,9 +301,9 @@ struct Ringing {
 
 impl Ringing {
     /// Sets how fast the points turn, with every pitch multiplied by `pitch`.
-    fn tune(&mut self, tones: &[Mode], pitch: f64, rate: f64) {
+    fn tune(&mut self, tones: &[Option<Mode>; LANES], pitch: f64, rate: f64) {
         let turns = self.cos.iter_mut().zip(&mut self.sin);
-        for ((turn_cos, turn_sin), tone) in turns.zip(tones) {
+        for ((turn_cos, turn_sin), tone) in turns.zip(tones.iter().flatten()) {
             let shrink = decay(tone.seconds, rate);
             let (sin, cos) = (TAU * tone.hz * pitch / rate).sin_cos();
             *turn_cos = single(shrink * cos);
@@ -368,18 +368,19 @@ fn ring(
     };
     let rise = single((-1.0 / (rise_seconds.max(1e-9) * rate)).exp());
     let highest = rate * 0.45 / (1.0 + glide);
-    let tones: Vec<Mode> = tones.filter(|tone| tone.hz < highest).collect();
-    for tones in tones.chunks(LANES) {
+    let mut audible = tones.filter(|tone| tone.hz < highest).peekable();
+    while audible.peek().is_some() {
+        let tones = std::array::from_fn(|_| audible.next());
         let mut ringing = Ringing::default();
-        for (across, tone) in ringing.across.iter_mut().zip(tones) {
+        for (across, tone) in ringing.across.iter_mut().zip(tones.iter().flatten()) {
             *across = single(tone.level);
         }
-        ringing.tune(tones, 1.0, rate);
+        ringing.tune(&tones, 1.0, rate);
         let mut above = glide;
         let mut missing = f32::from(rise_seconds > 0.0);
         for block in out.chunks_mut(block_size) {
             if above > 1e-4 {
-                ringing.tune(tones, 1.0 + above, rate);
+                ringing.tune(&tones, 1.0 + above, rate);
                 above *= settle;
             }
             // A subnormal fraction is far too small to affect 1 - missing.
@@ -640,6 +641,26 @@ mod tests {
         let end = rest.get(rest.len() - 100..).unwrap_or_default();
         // 60 dB down is a thousandth.
         assert!((0.000_5..0.002).contains(&loudest(end)), "{}", loudest(end));
+    }
+
+    #[test]
+    fn a_partial_group_adds_its_last_tone_without_a_heap_buffer() {
+        use super::super::recipe::mode;
+        let group = [mode(480.0, 0.1, 0.3); LANES];
+        let last = mode(960.0, 0.5, 0.4);
+        let too_high = mode(23_000.0, 1.0, 0.3);
+        let mut expected = [0.0; 96];
+        ring(&mut expected, group.into_iter(), STILL, 1.0, RATE);
+        let first = expected;
+        ring(&mut expected, [last].into_iter(), STILL, 1.0, RATE);
+        assert_ne!(expected, first);
+        let mut actual = [0.0; 96];
+        let cost = allocation_counter::measure(|| {
+            let all = group.into_iter().chain([too_high, last]);
+            ring(&mut actual, all, STILL, 1.0, RATE);
+        });
+        assert_eq!(actual, expected);
+        assert_eq!(cost.count_total, 0);
     }
 
     #[test]
