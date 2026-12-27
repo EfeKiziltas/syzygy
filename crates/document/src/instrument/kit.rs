@@ -275,6 +275,11 @@ impl Kit {
         }
         let mut next = sounds.clone();
         next.settle();
+        // The kit defines the preset names. Only personal instruments
+        // can opt out of following them, so the kit file omits this flag.
+        for sound in next.iter_mut() {
+            sound.use_preset_name = true;
+        }
         check_slots(instrument, &next)?;
         if let Some((name, flaw)) = checks.flaw(&next) {
             return Err(KitError::Flawed(name.clone(), flaw));
@@ -440,6 +445,12 @@ mod tests {
                 ("High edge", TomHighEdge, 50),
             ],
         );
+        for instrument in Instrument::ALL {
+            assert_eq!(
+                kit.sounds(instrument).get(0).articulation,
+                Some(instrument.default_stroke())
+            );
+        }
         for stroke in Articulation::ALL {
             let preset = kit.preset(stroke).ok_or("missing preset")?;
             assert_eq!(preset.sound(kit).articulation, Some(stroke));
@@ -746,6 +757,23 @@ mod tests {
         }
         std::fs::write(&file, kit.to_json()?)?;
         Ok((folder, file, kit))
+    }
+
+    #[test]
+    fn a_kit_save_keeps_preset_naming_in_step_with_the_file() -> Result<(), Box<dyn Error>> {
+        let (_folder, file) = copy()?;
+        let mut kit = Kit::open(&file)?;
+        let mut kicks = kit.sounds(Instrument::Kick).clone();
+        kicks.get_mut(0).use_preset_name = false;
+        kit.keep(&file, Instrument::Kick, &kicks)?;
+        assert!(kit.sounds(Instrument::Kick).get(0).use_preset_name);
+        assert_eq!(kit, Kit::open(&file)?);
+
+        // A subsequent knob edit must not look like a second writer.
+        *knob(&mut kicks.get_mut(0).design, "pitch_hz")? += 1.0;
+        kit.keep(&file, Instrument::Kick, &kicks)?;
+        assert_eq!(kit, Kit::open(&file)?);
+        Ok(())
     }
 
     #[test]

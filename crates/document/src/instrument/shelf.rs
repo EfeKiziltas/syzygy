@@ -22,7 +22,7 @@ use crate::sound_path::{self, SoundPathError};
 
 /// The name of the user's own list in the app's own folder.
 pub const FILE_NAME: &str = "instruments.json";
-/// Version 2 adds the Body knob. A list without it stays at version 1.
+/// Version 2 adds Body, strokes, per-sound notes and preset naming.
 const LIST_VERSION: u32 = 2;
 /// The biggest list that is read, in bytes. A sound takes about 300.
 const MAX_LIST_BYTES: u64 = 1024 * 1024;

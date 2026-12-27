@@ -299,6 +299,42 @@ mod tests {
     }
 
     #[test]
+    fn saved_stroke_ids_stay_with_the_same_kit_choices() {
+        assert_eq!(
+            Articulation::ALL.map(|s| s.info().id),
+            [
+                "kick",
+                "snare_centre",
+                "snare_rimshot",
+                "snare_rim",
+                "snare_edge",
+                "snare_cross_stick",
+                "hat_bow_closed",
+                "hat_bow_half_open",
+                "hat_bow_open",
+                "hat_edge_closed",
+                "hat_edge_half_open",
+                "hat_edge_open",
+                "hat_bell_closed",
+                "hat_bell_half_open",
+                "hat_bell_open",
+                "hat_pedal",
+                "hat_splash",
+                "ride_bow",
+                "ride_bell",
+                "ride_edge",
+                "cowbell",
+                "tom_low_centre",
+                "tom_low_edge",
+                "tom_mid_centre",
+                "tom_mid_edge",
+                "tom_high_centre",
+                "tom_high_edge",
+            ]
+        );
+    }
+
+    #[test]
     fn the_four_limbs_have_distinct_codes_and_names() {
         assert_eq!(Limb::ALL.map(Limb::code), ["RH", "LH", "RF", "LF"]);
         assert_eq!(
