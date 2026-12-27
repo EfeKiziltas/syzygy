@@ -90,18 +90,18 @@ starts silent. Discard old Play requests and previews wherever they are held.
 - Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a
   second writer between open and save. Give invalid data just one fault per test.
 - Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.
-- Check notation at and around drawing thresholds in both themes with focus and
-  playhead visible. At the narrowest step, a rest must remain visible and
-  less prominent than a ghost stroke.
-- `harness.run()` settles the window. Use `step()` and `fake::advance` to check
-  the next frame and idle wake time. The harness gives each event a frame.
-  In one frame, switch items and act on the old one. Drive the app directly.
+- Check both themes at and around drawing thresholds with focus and playhead.
+  At the narrowest step a rest must still show and be less prominent than a ghost stroke.
+- `harness.run()` settles each event. Use `step()` and `fake::advance` for the
+  next frame and idle wake time. Drive several events in one frame directly.
+  Switch items and act on the old one. Commit text as a button appears.
+  Try covered or disabled controls as a dialog closes or a write finishes.
 - **Test the gaps between events.** Act while a command waits and again after
   acceptance but before the first buffer. With an action pending, compare the
   original queue recovering with immediate and delayed device replacement.
-  Check which commands arrive, in what order and how often.
+  Check which commands arrive, in what order and how often. A refused export keeps the file.
 - Compare playback and WAV timing, warnings and tails for muted, missing, restored
-  and repeated hits at several tempos. A refused export must preserve the old file.
+  and repeated hits at several tempos. Check all strengths at ordinary and high rates.
 - **Break each new, changed or moved rule in a copy.** Alter one condition,
   argument or call at a time and restore it. Record the failing assertion.
   A build error or zero tests tell us nothing about runtime behaviour. If no test
