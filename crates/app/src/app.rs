@@ -203,8 +203,7 @@ impl DrumApp {
             return;
         }
         let ctx = ui.ctx().clone();
-        // Only the first time: egui keeps one of a kind.
-        ctx.add_plugin(SeenPlaces);
+        SeenPlaces::install(&ctx);
         let now = self.host.now();
         let replaced = self
             .audio
