@@ -637,6 +637,22 @@ fn loading_the_current_preset_leaves_a_fresh_instrument_untouched() -> TestResul
 }
 
 #[test]
+fn loading_the_current_preset_keeps_a_simultaneous_listen() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab load preset");
+    let actions = ["Ride · Bow · Bright", "Lab listen"]
+        .map(|label| delayed_click(window.get_by_label(label)));
+    window.state_mut().audio.calls.clear();
+    window.input_mut().events.extend(actions);
+    window.run();
+    assert_eq!(
+        window.state().audio.calls,
+        [Heard::Listen(Some(Articulation::RideBow))]
+    );
+    Ok(())
+}
+
+#[test]
 fn choosing_another_sound_keeps_the_same_instrument_allocation() -> TestResult {
     let mut window = shown()?;
     click(&mut window, "Lab duplicate sound");
