@@ -334,7 +334,9 @@ screens, scroll down to reach the lower tracks and the overview.
   `~/Library/Application Support/Syzygy/last-session.json`. If a pattern or
   another unrecognized file is already there, Syzygy warns at startup and
   leaves it untouched. If it still blocks the session when you quit and
-  discard, Syzygy can offer to restore the playable changes at the next launch.
+  discard, Syzygy can keep a recovery copy of the playable changes.
+  If a previous copy needs moving aside, the offer to restore yours may
+  wait until the following launch.
   Unfinished notation is lost. If recovery is also unavailable, the dialog
   warns that discarding will lose all the changes. Move
   the file aside to let Syzygy keep a new session.

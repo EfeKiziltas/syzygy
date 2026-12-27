@@ -154,16 +154,18 @@ impl RecoveryCopy {
         self.path.as_deref().is_some_and(files::can_be_written)
     }
 
-    /// Whether Quit can leave these playable edits for the next launch.
+    /// Whether Quit can keep these playable edits for recovery.
     /// When no write will take place, check the file itself. Someone may
     /// have moved or replaced it since the last successful copy.
     #[must_use]
     pub fn can_offer(&self, wanted: &Model) -> bool {
-        (self.needs_write(wanted) && self.can_be_written())
-            || self
-                .path
-                .as_deref()
-                .is_some_and(|path| matches!(storage::file_matches(path, wanted), Ok(true)))
+        let Some(path) = self.path.as_deref() else {
+            return false;
+        };
+        (self.needs_write(wanted)
+            && self.can_be_written()
+            && storage::prepare_save(path, wanted).is_ok())
+            || matches!(storage::file_matches(path, wanted), Ok(true))
     }
 
     /// Whether `path` is a file that the app keeps for the copy, also when it is
@@ -651,6 +653,7 @@ mod tests {
     fn without_a_folder_there_is_no_copy() {
         let mut startup = prepare(None);
         assert_eq!((startup.offer, startup.warning), (None, None));
+        assert!(!startup.copy.can_offer(&Model::default()));
         let now = Instant::now();
         startup.copy.keep(Some(&Model::default()), now);
         startup.copy.write_now(Some(&Model::default()));

@@ -693,20 +693,27 @@ fn sound_folder(path: &Path) -> std::io::Result<PathBuf> {
 /// [`StorageError::Io`] if the file cannot be written, or an error that says
 /// why the pattern cannot be written as text.
 pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
+    let (real, text) = prepare_save(path, model)?;
+    Ok(write_atomically(&real, text.as_bytes())?)
+}
+
+/// Quit checks the same encoding and size limits before offering recovery.
+pub(crate) fn prepare_save(path: &Path, model: &Model) -> Result<(PathBuf, String), StorageError> {
     let real = real_path(path)?;
     let text = to_json(model, &sound_folder(&real)?)?;
-    write_pattern(&real, text.as_bytes())
+    check_size(text.len())?;
+    Ok((real, text))
 }
 
 /// Both pattern and session readers bound their input. Never replace a
 /// readable copy with one too big for the next launch.
-fn write_pattern(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
-    if bytes.len() as u64 > MAX_PATTERN_BYTES {
+fn check_size(bytes: usize) -> Result<(), StorageError> {
+    if bytes as u64 > MAX_PATTERN_BYTES {
         return Err(StorageError::Invalid(format!(
             "the file would be larger than {MAX_PATTERN_BYTES} bytes"
         )));
     }
-    Ok(write_atomically(path, bytes)?)
+    Ok(())
 }
 
 /// Loads a model from the file at `path`. When `path` is a symbolic link,
@@ -2009,6 +2016,8 @@ mod tests {
             .join(std::ffi::OsStr::from_bytes(b"\xff.wav"));
         let model = model_with_sound(inside);
         let target = directory.path().join("kept.json");
+        let recovery = crate::recovery::prepare(Some(target.clone())).copy;
+        assert!(!recovery.can_offer(&model));
         let error = save(&target, &model).err().ok_or("it saved")?;
         assert!(matches!(error, StorageError::SoundPath(_)), "{error:?}");
         assert!(error.to_string().contains("not text"), "{error}");
@@ -2310,6 +2319,7 @@ mod tests {
     -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("practice.json");
+        let recovery = crate::recovery::prepare(Some(directory.path().join("recovery.json"))).copy;
         let good = four_tracks();
         save(&path, &good)?;
         for sound in [
@@ -2317,6 +2327,7 @@ mod tests {
             "x".repeat(usize::try_from(MAX_PATTERN_BYTES)?),
         ] {
             let model = model_with_sound(sound.into());
+            assert!(!recovery.can_offer(&model));
             assert!(save(&path, &model).is_err());
             assert_eq!(load(&path)?, good);
         }
@@ -2328,7 +2339,8 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("practice.json");
         let longest = " ".repeat(usize::try_from(MAX_PATTERN_BYTES)?);
-        write_pattern(&path, longest.as_bytes())?;
+        check_size(longest.len())?;
+        write_atomically(&path, longest.as_bytes())?;
         // It is read, and only then found to be no pattern.
         assert!(matches!(load(&path), Err(StorageError::Json(_))));
         Ok(())

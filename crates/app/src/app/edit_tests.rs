@@ -1026,7 +1026,7 @@ fn a_writable_folder_does_not_make_a_blocked_recovery_file_usable() -> TestResul
     std::fs::remove_dir(&recovery)?;
     menu.send(MenuAction::Quit)?;
     harness.run();
-    harness.get_by_label_contains("can offer these changes next time");
+    harness.get_by_label_contains("can keep a recovery copy of these changes");
     Ok(())
 }
 
@@ -1040,7 +1040,7 @@ fn blocked_session_with_only_playable_edits_offers_recovery_without_a_loss_warni
     menu.send(MenuAction::Quit)?;
     harness.run();
     harness.get_by_label(
-        "Session storage is unavailable. If you discard, Syzygy can offer these changes next time.",
+        "Session storage is unavailable. If you discard, Syzygy can keep a recovery copy of these changes.",
     );
     assert!(harness.query_by_label_contains("will be lost").is_none());
     Ok(())
@@ -1059,7 +1059,7 @@ fn blocked_session_warns_that_recovery_keeps_only_playable_changes() -> TestResu
     app.model.set_notation(0, "Xxx?");
     discard_with_blocked_session(
         app,
-        "Session storage is unavailable. If you discard, Syzygy can offer the playable changes next time. Unfinished notation will be lost.",
+        "Session storage is unavailable. If you discard, Syzygy can keep a recovery copy of the playable changes. Unfinished notation will be lost.",
     )?;
     assert!(session.is_dir());
     let (next, _) = with_recovery(&recovery);
@@ -1113,7 +1113,7 @@ fn read_only_recovery_can_offer_only_the_edits_already_on_disk() -> TestResult {
     for (tempo, hint) in [
         (
             67,
-            "Session storage is unavailable. If you discard, Syzygy can offer these changes next time.",
+            "Session storage is unavailable. If you discard, Syzygy can keep a recovery copy of these changes.",
         ),
         (
             68,
@@ -1148,7 +1148,7 @@ fn a_read_only_session_loses_unfinished_text_but_keeps_playable_edits_in_recover
     app.model.set_notation(0, "Xxx?");
     discard_with_blocked_session(
         app,
-        "Session storage is unavailable. If you discard, Syzygy can offer the playable changes next time. Unfinished notation will be lost.",
+        "Session storage is unavailable. If you discard, Syzygy can keep a recovery copy of the playable changes. Unfinished notation will be lost.",
     )?;
     let (next, _) = with_recovery(&recovery);
     assert_eq!(next.model, Model::default());
@@ -1570,6 +1570,27 @@ const NEWER: &str = r#"{"version":99,"tracks":[]}"#;
 fn block(path: &Path) -> TestResult {
     syzygy_document::recovery::take_all_names(path)?;
     std::fs::write(path, NEWER)?;
+    Ok(())
+}
+
+#[test]
+fn a_fallback_copy_can_wait_one_launch_while_the_original_is_moved_aside() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let kept = directory.path().join("recovery-kept.json");
+    block(&recovery)?;
+    std::fs::create_dir(directory.path().join("last-session.json"))?;
+    let (mut app, _) = with_recovery(&recovery);
+    std::fs::remove_file(&kept)?;
+    app.model.set_notation(0, "Xxx");
+    let edits = app.model.clone();
+    discard_with_blocked_session(
+        app,
+        "Session storage is unavailable. If you discard, Syzygy can keep a recovery copy of these changes.",
+    )?;
+    assert!(with_recovery(&recovery).0.recovered.is_none());
+    assert_eq!(std::fs::read_to_string(&kept)?, NEWER);
+    assert_eq!(with_recovery(&recovery).0.recovered, Some(edits));
     Ok(())
 }
 

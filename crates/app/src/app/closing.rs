@@ -151,9 +151,9 @@ impl DrumApp {
             .is_some_and(|wanted| self.copy.can_offer(&wanted))
         {
             if self.model.invalid_notation_rows().is_empty() {
-                "Session storage is unavailable. If you discard, Syzygy can offer these changes next time."
+                "Session storage is unavailable. If you discard, Syzygy can keep a recovery copy of these changes."
             } else {
-                "Session storage is unavailable. If you discard, Syzygy can offer the playable changes next time. Unfinished notation will be lost."
+                "Session storage is unavailable. If you discard, Syzygy can keep a recovery copy of the playable changes. Unfinished notation will be lost."
             }
         } else {
             "Session storage is unavailable. Discarding will lose these changes."
