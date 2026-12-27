@@ -3,6 +3,7 @@
 
 use std::error::Error;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 
@@ -16,9 +17,12 @@ use syzygy_document::model::{Model, SoundChoice, StepChoice};
 
 use super::closing::Then;
 use super::closing_tests::press_close;
-use super::test_support::{answer, quiet_for, with_model, with_sound};
+use super::test_support::{
+    answer, calls, quiet_for, with_menu, with_model, with_sound, with_sound_for,
+};
 use super::ui_tests::row;
 use super::{DrumApp, Window};
+use crate::audio_link::RECONNECT_INTERVAL;
 use crate::fake::{self, Call, SharedHost};
 use crate::menu::MenuAction;
 use crate::ui::Request;
@@ -154,6 +158,55 @@ fn a_number_that_is_being_typed_is_saved_and_can_be_typed_on() -> TestResult {
     steps(&mut harness, 2);
     assert!(field.is_some());
     assert_eq!(harness.ctx.memory(egui::Memory::focused), field);
+    Ok(())
+}
+
+#[test]
+fn a_nudge_held_across_an_output_change_commits_silently_until_a_fresh_key() -> TestResult {
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(shaker()?));
+    let (app, output, host) = with_sound_for(model);
+    let mut harness = shown(app);
+    harness.get_by_label("Track 1 edit the instrument").click();
+    steps(&mut harness, 30);
+    let before = nudge(&mut harness)?;
+    let next = fake::output();
+    host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+    output.borrow_mut().failed = true;
+    steps(&mut harness, 30);
+    assert_ne!(design(&harness.state().model)?, before);
+    let sent = calls(&next);
+    assert!(sent.iter().any(|call| call.arrangement().is_some()));
+    assert!(!sent.iter().any(|call| matches!(call, Call::Strike(..))));
+    harness.key_press(egui::Key::ArrowRight);
+    steps(&mut harness, 30);
+    assert_eq!(
+        calls(&next)
+            .iter()
+            .filter(|call| matches!(call, Call::Strike(..)))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn keyboard_undo_takes_back_an_unsettled_knob_before_the_previous_edit() -> TestResult {
+    let (mut harness, _menu, _host) = with_maker(None)?;
+    harness.get_by_label("Track 3 step 1: rest").click();
+    steps(&mut harness, 5);
+    let before = nudge(&mut harness)?;
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    steps(&mut harness, 30);
+    assert_eq!(design(&harness.state().model)?, before);
+    harness.get_by_label("Track 3 step 1: stroke");
+    harness.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::Z,
+    );
+    steps(&mut harness, 30);
+    assert_ne!(design(&harness.state().model)?, before);
+    harness.get_by_label("Track 3 step 1: stroke");
     Ok(())
 }
 
@@ -924,6 +977,40 @@ fn a_screen_reader_takes_away_an_own_tempo_that_is_being_typed() -> TestResult {
     harness.get_by_label("Track 2 own tempo").click_accesskit();
     steps(&mut harness, 5);
     assert_eq!(row(&harness, 1)?.own_bpm, None);
+    Ok(())
+}
+
+#[test]
+fn a_menu_play_waits_for_the_last_digit_but_never_follows_a_new_output() -> TestResult {
+    for (replace, delayed) in [(false, false), (true, false), (true, true)] {
+        let (mut harness, menu, output, host) = with_menu();
+        harness.get_by_label(TEMPO).click();
+        steps(&mut harness, 5);
+        type_text(&mut harness, "9");
+        menu.send(MenuAction::TogglePlay)?;
+        type_text(&mut harness, "3");
+        let next = fake::output();
+        if replace {
+            output.borrow_mut().failed = true;
+            if delayed {
+                host.borrow_mut()
+                    .outputs
+                    .push_back(Err("offline".to_owned()));
+                steps(&mut harness, 2);
+                fake::advance(&host, RECONNECT_INTERVAL);
+            }
+            host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+        }
+        steps(&mut harness, 5);
+        assert_eq!(harness.state().model.bpm.bpm(), 93);
+        if replace {
+            assert!(!calls(&output).contains(&Call::Play));
+            assert!(!calls(&next).contains(&Call::Play));
+            assert!(calls(&next).contains(&Call::Tempo(93)));
+        } else {
+            assert_eq!(calls(&output), [Call::Tempo(93), Call::Play]);
+        }
+    }
     Ok(())
 }
 

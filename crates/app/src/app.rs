@@ -206,14 +206,14 @@ impl DrumApp {
             .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
         self.collect_export();
         self.retry(Command::Stop, now);
-        // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
-        let mut input = self.read_input(&ctx);
+        let reported = self.audio.transport();
+        let shown = reported.map(|state| self.audio.button(state));
+        // A text field reads the keys of this frame as it is drawn.
+        let mut input = self.read_input(&ctx, shown, replaced);
         let before = Layout::of(&self.model);
         let settings_before = self.settings;
         self.overview.refresh(&before.pattern, &self.model);
-        let reported = self.audio.transport();
         let transport = reported.unwrap_or_default();
-        let shown = reported.map(|state| self.audio.button(state));
         let command = shown.unwrap_or(Command::Play);
         let running = transport != Transport::Stopped;
         // Retry may see a newer transport and clear the pending Play before

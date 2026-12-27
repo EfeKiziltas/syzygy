@@ -2,7 +2,7 @@
 
 use eframe::egui;
 
-use super::DrumApp;
+use super::{Command, DrumApp};
 use crate::menu::MenuAction;
 use syzygy::focus::leave_field_on_press;
 use syzygy::widgets::space_was_pressed;
@@ -36,15 +36,25 @@ impl Input {
 
 impl DrumApp {
     /// Reads what there is to know before the window is drawn.
-    pub(super) fn read_input(&mut self, ctx: &egui::Context) -> Input {
-        let typed = ctx.input(|input| input.events.iter().any(is_typed));
-        let requests = self.early_requests(ctx, typed);
+    pub(super) fn read_input(
+        &mut self,
+        ctx: &egui::Context,
+        shown: Option<Command>,
+        replaced: bool,
+    ) -> Input {
+        let waited = !self.after_typing.is_empty();
+        let can_play = !replaced && shown == Some(Command::Play);
+        let (requests, typed) = self.early_requests(ctx, can_play);
         let left_field = leave_field_on_press(ctx);
         // What was typed or turned just now counts first: it belongs in the file
         // that is about to be saved, and in the question about unsaved changes.
         let closing = ctx.input(|input| input.viewport().close_requested());
-        // With a question open, nothing is typed: its buttons have the keyboard.
-        let interrupted = (!self.is_asking() && (closing || (!typed && !requests.is_empty())))
+        // Settle a pending knob while the replacement is still silent. Leave
+        // a text field alone unless there is a command that needs its value.
+        let finish = closing
+            || (!typed && (waited || !requests.is_empty()))
+            || (replaced && !ctx.text_edit_focused());
+        let interrupted = (!self.is_asking() && finish)
             .then(|| syzygy::focus::finish_edit(ctx))
             .flatten();
         let space = ctx.input(space_was_pressed) && !ctx.egui_wants_keyboard_input();
@@ -79,7 +89,7 @@ impl DrumApp {
     /// has the keyboard the request is turned back into the key press for
     /// that field. Without a native menu the key reaches egui itself, and when
     /// no text field wants it, it is Undo or Redo of the pattern.
-    fn early_requests(&mut self, ctx: &egui::Context, typed: bool) -> Vec<MenuAction> {
+    fn early_requests(&mut self, ctx: &egui::Context, can_play: bool) -> (Vec<MenuAction>, bool) {
         let typing = ctx.text_edit_focused();
         let mut requests = Vec::new();
         if !typing {
@@ -93,12 +103,17 @@ impl DrumApp {
                 requests.push(MenuAction::Undo);
             }
         }
+        // A consumed Undo or Redo no longer belongs to the field being edited.
+        let typed = ctx.input(|input| input.events.iter().any(is_typed));
+        // Only Play can wait for an edit. It must still be Play on the same
+        // output when the field commits. A Stop is always immediate.
+        if !can_play {
+            self.after_typing.retain(|a| *a != MenuAction::TogglePlay);
+        }
         let incoming = self.menu_events.iter().flat_map(|events| events.try_iter());
         if typed {
-            // A menu Stop belongs to the displayed command and output, just
-            // like Space. Other actions wait for the field to read its keys.
             for action in incoming {
-                if action == MenuAction::TogglePlay {
+                if action == MenuAction::TogglePlay && !can_play {
                     requests.push(action);
                 } else {
                     self.after_typing.push(action);
@@ -107,14 +122,14 @@ impl DrumApp {
             if !self.after_typing.is_empty() {
                 ctx.request_repaint();
             }
-            return requests;
+            return (requests, typed);
         }
         for action in self.after_typing.drain(..).chain(incoming) {
             if !(typing && forward_text_undo(ctx, action)) {
                 requests.push(action);
             }
         }
-        requests
+        (requests, typed)
     }
 }
 
