@@ -144,7 +144,8 @@ fn label_width(label: &str) -> f32 {
             'm' | 'w' | 'W' | 'M' => 1.0,
             'A'..='Z' => 0.82,
             'a'..='z' | '0'..='9' => 0.65,
-            _ => 1.0,
+            // Some capitals outside ASCII (e.g. Ж) exceed one em.
+            _ => 1.1,
         })
         .sum();
     5.0 + ems * look::LANE_LABEL_SIZE

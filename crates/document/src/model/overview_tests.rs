@@ -241,7 +241,12 @@ fn wide_instrument_names_leave_the_limb_clear_of_the_first_note() -> Result<(), 
     use syzygy_engine::Limb;
     let mut model = sixteenths(&[(Instrument::Cowbell, "X")]);
     // At 11 points in DejaVu Sans. Leave a gap before the first beat too.
-    for (name, width) in [("WOODEN COWBELL", 146.22), ("WWWWWWWWWWWWWW", 189.16)] {
+    for (name, width) in [
+        ("WOODEN COWBELL", 146.22),
+        ("ÇÖMLEK DAVUL", 123.34),
+        ("WWWWWWWWWWWWWW", 189.16),
+        ("ЖЖЖЖЖЖЖЖЖЖЖЖЖЖ", 202.72),
+    ] {
         let row = row_mut(&mut model, 0)?;
         row.set_instrument(Arc::new(MadeInstrument {
             name: Name::new(name)?,
