@@ -51,7 +51,9 @@ impl RowEdit {
     /// Finish edits and choices before changing sound positions or track order.
     fn turn(&self) -> u8 {
         match self {
-            Self::EditInstrument { .. } => 0,
+            // Replace first so changes for the previous sound cannot follow it.
+            Self::EditInstrument { before, now } if !before.sounds.same_sound_ids(&now.sounds) => 0,
+            Self::EditInstrument { .. } => 1,
             Self::CycleStep(_)
             | Self::ClearStep(_)
             | Self::SetLength(_)
@@ -60,9 +62,9 @@ impl RowEdit {
             | Self::MakeInstrument
             | Self::DuplicateSound(_)
             | Self::AddPreset(_)
-            | Self::SetSound(_) => 1,
-            Self::RemoveSound(_) => 2,
-            Self::Remove | Self::MoveTo(_) => 3,
+            | Self::SetSound(_) => 2,
+            Self::RemoveSound(_) => 3,
+            Self::Remove | Self::MoveTo(_) => 4,
         }
     }
 }
@@ -88,9 +90,9 @@ pub(super) fn apply_edits(
         };
         match edit {
             RowEdit::EditInstrument { .. } => {
-                if let Some(made) = row.instrument.made() {
+                row.instrument.made().into_iter().for_each(|made| {
                     syzygy::maker::DraftId::finish_press(ui.ctx(), made);
-                }
+                });
             }
             // Not to its remove button: a key that is held would remove one after another.
             RowEdit::Remove => pass_to_handle(ui.ctx(), row.id),

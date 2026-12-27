@@ -60,7 +60,10 @@ impl DraftId {
             let slot = finished.sounds.id(0);
             ctx.memory_mut(|memory| {
                 let drafts = memory.caches.cache::<VisibleDrafts>();
-                if let Some(shown) = drafts.get(&slot) {
+                if let Some(shown) = drafts.get(&slot)
+                    && let Some(previous) = shown.made.upgrade()
+                    && previous.sounds.same_sound_ids(&finished.sounds)
+                {
                     drafts.set(
                         slot,
                         Shown {
@@ -72,5 +75,39 @@ impl DraftId {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syzygy_document::fixtures::shaker;
+
+    #[test]
+    fn a_visible_id_is_reused_and_leaves_no_draft_behind() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let ctx = egui::Context::default();
+        let made = Arc::new(shaker()?);
+        let mut first = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            first = Some(DraftId::of(ui.ctx(), &made));
+        })
+        .textures_delta
+        .clear();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let cost = allocation_counter::measure(|| {
+                assert_eq!(Some(DraftId::of(ui.ctx(), &made)), first);
+            });
+            assert_eq!(cost.count_total, 0);
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(Arc::strong_count(&made), 1);
+        assert_eq!(Arc::weak_count(&made), 1);
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        assert_eq!(Arc::weak_count(&made), 0);
+        Ok(())
     }
 }

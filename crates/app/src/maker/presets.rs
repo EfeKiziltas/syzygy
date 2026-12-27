@@ -5,8 +5,9 @@ use syzygy_document::instrument::MadeSound;
 use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_engine::{Articulation, Instrument, Part};
 
+use crate::focus::{Reminder, pass_to};
 use crate::theme;
-use crate::widgets::drop_down;
+use crate::widgets::{drop_down, leave_list};
 
 const SOUND_WIDTH: f32 = 154.0;
 const FAMILY_WIDTH: f32 = 100.0;
@@ -169,7 +170,7 @@ pub(super) fn load_preset(
     } else {
         "Keep this name. Load the stroke, knobs and MIDI note."
     };
-    browse(
+    let picked = browse(
         ui,
         list,
         &format!("{scope} load {what}"),
@@ -183,8 +184,17 @@ pub(super) fn load_preset(
             });
             kit_sound_list(ui, kit, family, selected)
         },
-    )
-    .inner
+    );
+    // Loading retires the old sound's controls. Return the keyboard to
+    // the same button on the new sound, without leaving focus for Undo.
+    let focus = Reminder::new(id, "loaded preset");
+    if focus.take(ui.ctx()) {
+        pass_to(ui.ctx(), picked.response.id);
+    }
+    if picked.inner.is_some() && leave_list(ui, &picked.response) {
+        focus.leave(ui.ctx());
+    }
+    picked.inner
 }
 
 /// The playing technique controls the available limbs and how the hats

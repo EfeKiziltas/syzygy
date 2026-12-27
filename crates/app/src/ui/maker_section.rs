@@ -76,6 +76,7 @@ pub(super) fn maker_section(
         let sound = (draft, row.sound.source(&row.instrument));
         output.listen = listen_button(ui, &scope, sound, audible);
         output.request = shelf_footer(ui, &scope, draft, now, choices.shelf, &taken)
+            .filter(|_| !panel.loaded)
             .map(|choice| Request::Shelf(row.id, Arc::clone(now), choice));
         // The button that was pressed is another one now.
         if output.request.is_some() {

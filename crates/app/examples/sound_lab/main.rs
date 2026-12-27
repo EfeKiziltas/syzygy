@@ -373,17 +373,21 @@ impl Session {
         );
         let original = self.work.family();
         let before = stroke(self.work.selected());
-        if panel.made.is_some() || !matches!(panel.sound, None | Some(SoundEdit::Choose(_))) {
+        let list_changed = match panel.sound {
+            None | Some(SoundEdit::Choose(_)) => false,
+            Some(SoundEdit::Duplicate | SoundEdit::Remove(_) | SoundEdit::AddPreset(_)) => true,
+        };
+        if panel.made.is_some() || list_changed {
             self.work.touched = true;
             self.said = None;
         }
         if let Some(made) = panel.made {
-            self.work.made = Arc::new(made);
-            DraftId::finish_press(ui.ctx(), &self.work.made);
+            let finished = Arc::new(made);
+            DraftId::finish_press(ui.ctx(), &finished);
+            self.work.made = finished;
         }
         if let Some(edit) = panel.sound {
-            let sounds = &mut Arc::make_mut(&mut self.work.made).sounds;
-            self.work.chosen = edit.apply(sounds, self.work.chosen, &self.files.kit);
+            self.work.chosen = edit.apply(&mut self.work.made, self.work.chosen, &self.files.kit);
         }
         let family = self.work.family();
         if family != original {
@@ -393,10 +397,11 @@ impl Session {
         }
         ui.separator();
         let (save, listen) = self.finished(ui, id, panel.draft, online);
+        let same_sound = !panel.loaded && !list_changed;
         EditorOutput {
             family_changed: family != original,
-            save,
-            listen,
+            save: save.filter(|_| same_sound),
+            listen: same_sound && listen,
         }
     }
 

@@ -22,7 +22,7 @@ use crate::focus::{Reminder, by_key};
 use crate::theme;
 use crate::widgets::{drop_down, paint_dot, paint_focus, problem_line, style_sliders};
 use syzygy_document::files::display_name;
-use syzygy_document::instrument::{MadeInstrument, Name, SoundId, SoundList, Tint};
+use syzygy_document::instrument::{MadeInstrument, MadeSound, Name, SoundId, SoundList, Tint};
 
 /// The room for one knob, with its label in front. All the same, so that the
 /// knobs stand in columns.
@@ -64,6 +64,9 @@ pub enum Parts<'a> {
 pub struct PanelOutput {
     /// What the action buttons below this panel were shown for.
     pub draft: DraftId,
+    /// A preset took the place of this sound, so a simultaneous press
+    /// on the old sound must not be used for it.
+    pub loaded: bool,
     /// The instrument as it is now, if it was changed.
     pub made: Option<MadeInstrument>,
     /// What else was asked. It can come with a change, when a click ends one
@@ -86,14 +89,21 @@ pub enum SoundEdit {
 }
 
 impl SoundEdit {
-    /// Does it to `sounds`, for one who plays the sound at `chosen`. Returns the
-    /// place of the one to play now.
-    pub fn apply(self, sounds: &mut SoundList, chosen: usize, kit: &Kit) -> usize {
+    /// Apply a list edit and return the new selection. Choosing an existing
+    /// sound leaves the shared instrument and its pending controls alone.
+    pub fn apply(self, made: &mut Arc<MadeInstrument>, chosen: usize, kit: &Kit) -> usize {
         match self {
             Self::Choose(place) => place,
-            Self::Duplicate => sounds.add_like(chosen).unwrap_or(chosen),
-            Self::AddPreset(preset) => sounds.add_copy(preset.sound(kit).clone()).unwrap_or(chosen),
+            Self::Duplicate => Arc::make_mut(made)
+                .sounds
+                .add_like(chosen)
+                .unwrap_or(chosen),
+            Self::AddPreset(preset) => Arc::make_mut(made)
+                .sounds
+                .add_copy(preset.sound(kit).clone())
+                .unwrap_or(chosen),
             Self::Remove(place) => {
+                let sounds = &mut Arc::make_mut(made).sounds;
                 sounds.remove(place);
                 chosen.min(sounds.last())
             }
@@ -215,6 +225,22 @@ impl Draft {
         draft.made = made.with_changes(&self.of, &self.made);
         draft
     }
+
+    /// A kit edit keeps the stroke used by saved patterns. Loading the
+    /// current preset again must not make an untouched draft look edited.
+    fn load(&mut self, place: usize, source: &MadeSound, parts: Parts<'_>) -> bool {
+        let sound = self.made.sounds.get_mut(place);
+        sound.design = source.design;
+        if matches!(parts, Parts::All(_)) {
+            sound.key = source.key;
+            sound.articulation = source.articulation;
+        }
+        if sound == self.of.sounds.get(place) {
+            return false;
+        }
+        self.made.sounds.mark_replaced(place);
+        true
+    }
 }
 
 /// Draws the controls for `made`, with the sound at `chosen` to change. `None`
@@ -273,18 +299,28 @@ pub fn instrument_maker(
         .inner;
     let mut dragged = false;
     let mut turned = false;
+    let mut loaded = false;
     if let Some(place) = chosen {
         let slot = draft.made.sounds.id(place);
         ui.push_id(slot, |ui| {
-            let remove = sound_controls(ui, (id, version), scope, &mut draft, place, kit, parts);
+            let action = sound_controls(ui, (id, version), scope, &mut draft, place, kit, parts);
             let before = draft.made.sounds.get(place).file.is_some();
             (dragged, turned) = sound_body(ui, scope, &mut draft.made, place);
             let after = draft.made.sounds.get(place).file.is_some();
             // The buttons that go away when they are pressed.
-            if remove.is_some() || before != after {
+            if matches!(action, Some(SoundAction::Remove)) || before != after {
                 pass_to_chosen_sound(ui.ctx(), id);
             }
-            sound = sound.or(remove);
+            match action {
+                Some(SoundAction::Remove) => sound = sound.or(Some(SoundEdit::Remove(place))),
+                Some(SoundAction::Load(preset)) => {
+                    // Finish drawing the old controls before replacing their values.
+                    // A queued slider edit must not turn a knob of the new preset.
+                    loaded = draft.load(place, preset.sound(kit), parts);
+                    sound = None;
+                }
+                None => {}
+            }
             let sound = draft.made.sounds.get_mut(place);
             match parts {
                 Parts::All(_) => {
@@ -311,7 +347,7 @@ pub fn instrument_maker(
     }
     let busy = keys_are_busy(ui, turned, &mut draft.keyed);
     // What else was asked for does not wait for the keys to rest.
-    let held = sound.is_none() && (dragged || busy);
+    let held = !loaded && sound.is_none() && (dragged || busy);
     let changed = (!held && draft.made != **made).then(|| draft.made.clone());
     if let Some(changed) = &changed {
         draft.of = changed.clone();
@@ -319,6 +355,7 @@ pub fn instrument_maker(
     draft.leave(ui.ctx(), id);
     PanelOutput {
         draft: version,
+        loaded,
         made: changed,
         sound,
     }
@@ -392,6 +429,11 @@ fn sound_list(
     edit
 }
 
+enum SoundAction {
+    Load(Preset),
+    Remove,
+}
+
 /// The name of the chosen sound, a preset for its knobs and the button
 /// that removes it.
 fn sound_controls(
@@ -402,23 +444,22 @@ fn sound_controls(
     place: usize,
     kit: &Kit,
     parts: Parts<'_>,
-) -> Option<SoundEdit> {
+) -> Option<SoundAction> {
     if let Parts::Kit { saved, .. } = parts
         && place < saved
     {
         draft.sound_name = None;
-        let sound = draft.made.sounds.get_mut(place);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{} · MIDI {}",
-                sound.kit_label(),
-                sound.key.number()
-            ));
-            if let Some(preset) = load_preset(ui, id, scope, sound, kit, false) {
-                sound.design = preset.sound(kit).design;
-            }
-        });
-        return None;
+        let sound = draft.made.sounds.get(place);
+        return ui
+            .horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "{} · MIDI {}",
+                    sound.kit_label(),
+                    sound.key.number()
+                ));
+                load_preset(ui, id, scope, sound, kit, false).map(SoundAction::Load)
+            })
+            .inner;
     }
 
     let sounds = &draft.made.sounds;
@@ -466,22 +507,17 @@ fn sound_controls(
                 .accessible_name(format!("{scope} remove the sound"))
                 .clicked()
         {
-            edit = Some(SoundEdit::Remove(place));
+            edit = Some(SoundAction::Remove);
         }
     });
     name_problem(ui, &edit_name.field, &name, &others);
     let follow = edit_name.followed_preset && (!all || name == edit_name.field.before);
     if let Some(preset) = load {
+        edit = Some(SoundAction::Load(preset));
         let source = preset.sound(kit);
         if all && follow && edit_name.field.text == name.as_str() {
             name = Name::free(source.name.as_str(), taken);
             edit_name.field = NameDraft::new(&name);
-        }
-        let sound = draft.made.sounds.get_mut(place);
-        sound.design = source.design;
-        if all {
-            sound.key = source.key;
-            sound.articulation = source.articulation;
         }
     }
     let sound = draft.made.sounds.get_mut(place);
@@ -734,7 +770,7 @@ mod tests {
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use egui_kittest::{Harness, HarnessBuilder};
     use syzygy_document::fixtures::shaker;
-    use syzygy_document::instrument::{MadeSound, NameError};
+    use syzygy_document::instrument::NameError;
     use syzygy_engine::Instrument;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -772,19 +808,16 @@ mod tests {
                 let (made, chosen) = (&bench.made, bench.chosen);
                 let output = instrument_maker(ui, id, "Lab", made, bench.parts, chosen, &bench.kit);
                 if let Some(made) = output.made {
-                    bench.made = Arc::new(made);
-                    DraftId::finish_press(ui.ctx(), &bench.made);
+                    let finished = Arc::new(made);
+                    DraftId::finish_press(ui.ctx(), &finished);
+                    bench.made = finished;
                     bench.changes += 1;
                 }
                 // What a track does: the change first, then the sounds.
                 if let Some(edit) = output.sound {
                     bench.asked.push(edit);
                     let place = bench.chosen.unwrap_or(0);
-                    bench.chosen = Some(edit.apply(
-                        &mut Arc::make_mut(&mut bench.made).sounds,
-                        place,
-                        &bench.kit,
-                    ));
+                    bench.chosen = Some(edit.apply(&mut bench.made, place, &bench.kit));
                 }
             },
             Bench {

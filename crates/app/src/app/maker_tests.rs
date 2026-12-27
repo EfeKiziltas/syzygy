@@ -1615,3 +1615,180 @@ fn undoing_a_preset_expires_the_old_copy_duplicate_and_remove_buttons() -> TestR
     }
     Ok(())
 }
+
+fn shared_ride() -> Result<Model, Box<dyn Error>> {
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let shared = model.made_of(0).ok_or("lost Ride")?;
+    row_mut(&mut model, 1)?.set_instrument(shared);
+    Ok(model)
+}
+
+fn turn_ride_stick(harness: &Harness<'static, DrumApp>) -> egui::Event {
+    use egui::accesskit::{Action, ActionData, ActionRequest};
+    let (target_node, target_tree) = harness
+        .get_by(|node| {
+            node.role() == egui::Role::Slider && node.label().as_deref() == Some("Track 1 stick")
+        })
+        .accesskit_node()
+        .locate();
+    egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::SetValue,
+        target_node,
+        target_tree,
+        data: Some(ActionData::NumericValue(0.51)),
+    })
+}
+
+#[test]
+fn a_shared_preset_keeps_the_other_panels_colour_change_but_retires_its_old_knobs() -> TestResult {
+    let mut harness = shown(quiet_for(shared_ride()?));
+    click(&mut harness, "Track 1 edit the instrument");
+    click(&mut harness, "Track 2 edit the instrument");
+    click(&mut harness, "Track 2 load preset");
+    let load = delayed_click(harness.get_by_label("Ride · Bell · Ping"));
+    let tint = delayed_click(harness.get_by_label("Track 1 colour forest"));
+    let turn = turn_ride_stick(&harness);
+    harness.input_mut().events.extend([turn, tint, load]);
+    harness.run();
+    let made = harness.state().model.made_of(0).ok_or("lost Ride")?;
+    assert_eq!(made.tint, Tint::Forest);
+    let expected = Kit::shipped().sounds(Instrument::Ride).get(5);
+    assert_eq!(made.sounds.get(0), expected);
+    Ok(())
+}
+
+#[test]
+fn a_ride_knob_cannot_change_the_new_preset_at_its_old_position() -> TestResult {
+    for (family, variant, label) in [
+        (Instrument::Kick, 0, "Kick · Deep"),
+        (Instrument::Ride, 1, "Ride · Bow · Dark"),
+    ] {
+        let mut harness = shown(quiet_for(four_tracks()));
+        choose(&mut harness, 1, "Make my own Ride…");
+        let turn = turn_ride_stick(&harness);
+        click(&mut harness, "Track 1 load preset");
+        click(&mut harness, &format!("{family} presets"));
+        let load = delayed_click(harness.get_by_label(label));
+        harness.input_mut().events.extend([load, turn.clone()]);
+        harness.run();
+        let expected = Kit::shipped().sounds(family).get(variant);
+        assert_eq!(
+            row(&harness, 0)?.selected_sound().design,
+            expected.design,
+            "{label}"
+        );
+        harness.event(turn);
+        harness.run();
+        assert_eq!(
+            row(&harness, 0)?.selected_sound().design,
+            expected.design,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_held_replace_does_not_follow_a_preset_into_the_next_frame() -> TestResult {
+    use super::test_support::mouse_button;
+    for target in [0, 1] {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        let mut model = shared_ride()?;
+        model.add_sound(0);
+        model.set_sound(1, SoundChoice::builtin(target));
+        let mut harness = shown(app_in(folder.path(), model));
+        click(&mut harness, "Track 1 edit the instrument");
+        click(&mut harness, "Track 1 save to my instruments");
+        let saved = std::fs::read(&file)?;
+        click(&mut harness, "Track 2 edit the instrument");
+        click(&mut harness, "Track 1 colour forest");
+        let replace = "Track 1 replace my ride in my instruments";
+        click(&mut harness, "Track 2 load preset");
+        let load = delayed_click(harness.get_by_label("Ride · Bell · Ping"));
+        let pos = harness.get_by_label(replace).rect().center();
+        harness.input_mut().events.extend([
+            load,
+            egui::Event::PointerMoved(pos),
+            mouse_button(pos, true),
+        ]);
+        harness.step();
+        assert_eq!(row(&harness, 1)?.selected_sound().key.number(), 53);
+        harness.event(mouse_button(pos, false));
+        harness.run();
+        assert!(std::fs::read(&file)? == saved);
+        click(&mut harness, replace);
+        assert!(std::fs::read(&file)? != saved);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shared_preset_retires_duplicate_and_remove_only_for_that_sound() -> TestResult {
+    for (action, count) in [("duplicate sound", 3), ("remove the sound", 1)] {
+        for target in [0, 1] {
+            let mut model = shared_ride()?;
+            model.add_sound(0);
+            model.set_sound(0, SoundChoice::builtin(target));
+            let mut harness = shown(quiet_for(model));
+            click(&mut harness, "Track 1 edit the instrument");
+            click(&mut harness, "Track 2 edit the instrument");
+            click(&mut harness, "Track 2 load preset");
+            let button = format!("Track 1 {action}");
+            together(&mut harness, ["Ride · Bell · Ping", &button]);
+
+            let sounds = sound_names(&harness, 0)?;
+            assert_eq!(
+                sounds.len(),
+                if target == 0 { 2 } else { count },
+                "{button}: {sounds:?}"
+            );
+            assert_eq!(row(&harness, 1)?.selected_sound().key.number(), 53);
+            if target == 0 {
+                click(&mut harness, &button);
+                assert_eq!(sound_names(&harness, 0)?.len(), count);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn replacing_a_saved_instrument_cannot_take_a_preset_chosen_at_the_same_time() -> TestResult {
+    for number in [1, 2] {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("instruments.json");
+        let mut harness = shown(app_in(folder.path(), shared_ride()?));
+        click(&mut harness, "Track 1 edit the instrument");
+        click(&mut harness, "Track 1 save to my instruments");
+        let saved = std::fs::read(&file)?;
+        if number == 2 {
+            click(&mut harness, "Track 2 edit the instrument");
+        }
+        click(&mut harness, "Track 1 colour forest");
+        let replace = "Track 1 replace my ride in my instruments";
+        click(&mut harness, &format!("Track {number} load preset"));
+        together(&mut harness, ["Ride · Bell · Ping", replace]);
+        assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 53);
+        assert!(
+            std::fs::read(&file)? == saved,
+            "new preset reached Replace from track {number}"
+        );
+        harness.get_by_label(replace).click_accesskit();
+        harness.run();
+        let shelf = Shelf::open(Some(file)).0;
+        assert_eq!(
+            shelf
+                .own()
+                .first()
+                .ok_or("lost Ride")?
+                .sounds
+                .get(0)
+                .key
+                .number(),
+            53
+        );
+    }
+    Ok(())
+}

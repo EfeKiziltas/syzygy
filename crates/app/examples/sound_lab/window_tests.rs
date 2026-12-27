@@ -628,6 +628,27 @@ fn closes_without_a_question(mut window: Window, late_action: &str) {
 }
 
 #[test]
+fn loading_the_current_preset_leaves_a_fresh_instrument_untouched() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab load preset");
+    click(&mut window, "Ride · Bow · Bright");
+    closes_without_a_question(window, "Lab save to the app");
+    Ok(())
+}
+
+#[test]
+fn choosing_another_sound_keeps_the_same_instrument_allocation() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab duplicate sound");
+    let shown = Arc::clone(&window.state().lab.work.made);
+    assert_eq!(window.state().lab.work.chosen, 1);
+    click(&mut window, "Lab sound Bright");
+    assert_eq!(window.state().lab.work.chosen, 0);
+    assert!(Arc::ptr_eq(&shown, &window.state().lab.work.made));
+    Ok(())
+}
+
+#[test]
 fn a_fresh_or_saved_lab_can_close_without_a_question() -> TestResult {
     closes_without_a_question(shown()?, "Lab save to the app");
     let mut window = shown()?;
@@ -1154,5 +1175,69 @@ fn an_old_listen_cannot_follow_a_preset_change_in_the_same_sound() -> TestResult
         window.state().audio.calls,
         [Heard::Listen(Some(Articulation::RideBell))]
     );
+    Ok(())
+}
+
+#[test]
+fn a_sound_list_change_cannot_reach_a_simultaneous_replace() -> TestResult {
+    for (action, count) in [
+        ("Lab remove the sound", 1),
+        ("Lab duplicate sound", 3),
+        ("Ride · Bell · Ping", 3),
+    ] {
+        let mut window = shown()?;
+        let path = window.state().folder.path().join("instruments.json");
+        click(&mut window, "Lab duplicate sound");
+        click(&mut window, "Lab save to the app");
+        complete_save(&mut window)?;
+        window.run();
+        click(&mut window, "Lab colour brown");
+        let replace = "Lab replace my ride in the app";
+        let before = std::fs::read(&path)?;
+        if action.starts_with("Ride") {
+            click(&mut window, "Lab add from kit");
+        }
+        let actions = [action, replace].map(|label| delayed_click(window.get_by_label(label)));
+        window.input_mut().events.extend(actions);
+        window.run();
+        assert_eq!(window.state().lab.work.made.sounds.count(), count);
+        assert!(window.state().job.is_none(), "{action}");
+        assert!(std::fs::read(&path)? == before);
+        click(&mut window, replace);
+        complete_save(&mut window)?;
+        window.run();
+        let shelf = Shelf::open_app(path).0;
+        assert_eq!(
+            shelf.own().first().ok_or("lost Ride")?.sounds.count(),
+            count
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn loading_a_preset_never_saves_or_listens_on_behalf_of_the_previous_sound() -> TestResult {
+    let mut window = shown()?;
+    window.state_mut().status = Some(Transport::Playing);
+    window.step();
+    click(&mut window, "Lab load preset");
+    let actions = ["Ride · Bell · Ping", "Lab listen", "Lab save to the app"]
+        .map(|label| delayed_click(window.get_by_label(label)));
+    window.state_mut().audio.calls.clear();
+    window.input_mut().events.extend(actions);
+    window.run();
+    assert_eq!(
+        window.state().lab.heard().articulation,
+        Some(Articulation::RideBell)
+    );
+    assert!(window.state().job.is_none());
+    assert_eq!(window.state().audio.calls, [Heard::Accepted]);
+    click(&mut window, "Lab listen");
+    assert_eq!(
+        window.state().audio.calls.last(),
+        Some(&Heard::Listen(Some(Articulation::RideBell)))
+    );
+    click(&mut window, "Lab save to the app");
+    complete_save(&mut window)?;
     Ok(())
 }

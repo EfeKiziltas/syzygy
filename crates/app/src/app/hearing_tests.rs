@@ -591,3 +591,36 @@ fn a_delayed_listen_cannot_switch_between_a_track_wav_and_its_stand_in() -> Test
     }
     Ok(())
 }
+
+#[test]
+fn listen_cannot_follow_a_preset_chosen_in_the_same_slot_and_frame() -> TestResult {
+    use super::test_support::delayed_click;
+    for number in [1, 3] {
+        let mut model = four_tracks();
+        model.make_instrument(0, &|_| false);
+        let shared = model.made_of(0).ok_or("lost Ride")?;
+        row_mut(&mut model, 2)?.set_instrument(shared);
+        let mut rig = Rig::new(model);
+        rig.open_panel(1);
+        if number == 3 {
+            rig.open_panel(3);
+        }
+        rig.output.borrow_mut().transport = Transport::Playing;
+        rig.harness.run_steps(3);
+        rig.click(&format!("Track {number} load preset"));
+        let presses = ["Track 1 listen", "Ride · Bell · Ping"]
+            .map(|s| delayed_click(rig.harness.get_by_label(s)));
+        rig.harness.input_mut().events.extend(presses);
+        rig.harness.run_steps(3);
+        let row = rig.harness.state().model.rows.first().ok_or("lost track")?;
+        assert_eq!(row.selected_sound().key.number(), 53);
+        assert!(
+            rig.heard().is_empty(),
+            "heard a new preset from track {number}"
+        );
+        rig.harness.get_by_label("Track 1 listen").click_accesskit();
+        rig.harness.run_steps(3);
+        assert_eq!(rig.heard(), [0]);
+    }
+    Ok(())
+}

@@ -242,9 +242,10 @@ fn open_by_key(list: egui::Id) -> egui::Id {
 }
 
 /// Leaves the keyboard to somebody else after something was picked from the
-/// [`drop_down`] list with this `response`.
-pub fn leave_list(ui: &egui::Ui, response: &egui::Response) {
-    ui.data_mut(|data| data.remove::<bool>(open_by_key(response.id)));
+/// [`drop_down`] list with this `response`. Returns whether it had keyboard focus to pass on.
+#[must_use]
+pub fn leave_list(ui: &egui::Ui, response: &egui::Response) -> bool {
+    ui.data_mut(|data| data.remove_temp(open_by_key(response.id))) == Some(true)
 }
 
 /// Shows `problem` in red, if there is one. What is drawn after it is the same

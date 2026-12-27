@@ -287,7 +287,7 @@ fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Preset> {
             .inner;
         // The track that it adds gets the keyboard.
         if list.inner.is_some() {
-            leave_list(ui, &list.response);
+            let _ = leave_list(ui, &list.response);
         }
         list.response.on_disabled_hover_text(no_room());
         list.inner
