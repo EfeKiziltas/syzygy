@@ -14,6 +14,14 @@ const FAMILY_WIDTH: f32 = 100.0;
 // ride or tom sounds on its own row.
 const ROW_WIDTH: f32 = 3.0 * SOUND_WIDTH + 2.0 * theme::GRID;
 
+// A narrow Sound Lab can scroll down the list, but never sideways.
+// Leave space for the family column and the popup's frame.
+fn row_width(ui: &egui::Ui) -> f32 {
+    let frame = egui::Frame::popup(ui.style()).total_margin().sum().x;
+    let available = ui.ctx().content_rect().width() - frame - FAMILY_WIDTH - theme::GRID;
+    available.clamp(SOUND_WIDTH, ROW_WIDTH)
+}
+
 /// The sound buttons of one family. A row and either editor offer the
 /// same strokes, in the same order, with the same accessible names.
 pub fn kit_sound_list(
@@ -23,7 +31,7 @@ pub fn kit_sound_list(
     current: Option<usize>,
 ) -> Option<Preset> {
     if instrument == Instrument::HiHat {
-        ui.set_width(ROW_WIDTH);
+        ui.set_width(row_width(ui));
         let note = "All tracks share one hi-hat. Closing it cuts the wash. When strokes coincide the tighter one wins. MIDI sends both.";
         ui.add(egui::Label::new(RichText::new(note).small()).wrap());
     }
@@ -41,7 +49,11 @@ pub fn kit_sound_list(
 }
 
 fn grid(ui: &mut egui::Ui, count: usize, buttons: impl FnOnce(&mut egui::Ui)) {
-    let width = if count > 4 { ROW_WIDTH } else { SOUND_WIDTH };
+    let width = if count > 4 {
+        row_width(ui)
+    } else {
+        SOUND_WIDTH
+    };
     ui.horizontal_wrapped(|ui| {
         ui.set_width(width);
         buttons(ui);
@@ -104,12 +116,9 @@ pub(super) fn load_preset(
     kit: &Kit,
     set_note: bool,
 ) -> Option<Preset> {
+    let what = if set_note { "preset" } else { "knobs" };
     let list = ComboBox::from_id_salt(id.with("preset"))
-        .selected_text(if set_note {
-            "Load preset…"
-        } else {
-            "Load knobs…"
-        })
+        .selected_text(format!("Load {what}…"))
         .width(132.0);
     let note = if !set_note {
         "Replace only the knobs of this sound."
@@ -121,7 +130,7 @@ pub(super) fn load_preset(
     browse(
         ui,
         list,
-        &format!("{scope} load preset"),
+        &format!("{scope} load {what}"),
         sound.articulation,
         "presets",
         note,
@@ -221,7 +230,7 @@ fn browse<T>(
         let start = stroke.map_or(Instrument::Kick, |s| s.info().instrument);
         let id = ui.scope_id().with((kind, start));
         let mut family = ui.data(|data| data.get_temp(id)).unwrap_or(start);
-        ui.set_width(FAMILY_WIDTH + theme::GRID + ROW_WIDTH);
+        ui.set_width(FAMILY_WIDTH + theme::GRID + row_width(ui));
         ui.label(RichText::new(note).small().weak());
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {

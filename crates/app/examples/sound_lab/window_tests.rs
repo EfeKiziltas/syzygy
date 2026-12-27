@@ -33,15 +33,18 @@ fn shown() -> Result<Window, Box<dyn Error>> {
         status: Some(Transport::Stopped),
         folder,
     };
-    Ok(Harness::builder().with_size([900.0, 520.0]).build_ui_state(
-        |ui, state: &mut Bench| {
-            state.lab.receive_close(ui.ctx());
-            if let Some(job) = state.lab.show(ui, &mut state.audio, state.status) {
-                assert!(state.job.replace(job).is_none());
-            }
-        },
-        state,
-    ))
+    Ok(Harness::builder()
+        .with_size([900.0, 520.0])
+        .with_context_setup(theme::install)
+        .build_ui_state(
+            |ui, state: &mut Bench| {
+                state.lab.receive_close(ui.ctx());
+                if let Some(job) = state.lab.show(ui, &mut state.audio, state.status) {
+                    assert!(state.job.replace(job).is_none());
+                }
+            },
+            state,
+        ))
 }
 
 fn complete_save(window: &mut Window) -> TestResult {
@@ -429,6 +432,37 @@ fn later_edits_clear_the_success_message() -> TestResult {
     window.get_by_label(message);
     click(&mut window, "Lab duplicate sound");
     assert!(window.query_by_label(message).is_none());
+    Ok(())
+}
+
+#[test]
+fn a_narrow_lab_keeps_the_whole_preset_browser_within_reach() -> TestResult {
+    for width in [320., 400., 520., 640.] {
+        let mut window = shown()?;
+        window.set_size(egui::vec2(width, 520.));
+        window.run();
+        click(&mut window, "New instrument");
+        click(&mut window, "Hi-hat presets");
+        let screen = window.ctx.content_rect();
+        for label in [
+            "Hi-hat · Pedal · Chick",
+            "Hi-hat · Foot splash",
+            "Hi-hat · Bow · Open",
+        ] {
+            window.get_by_label(label).scroll_to_me();
+            window.run();
+            let rect = window.get_by_label(label).rect();
+            assert!(
+                screen.contains_rect(rect),
+                "{label} {rect:?} outside {screen:?}"
+            );
+        }
+        click(&mut window, "Hi-hat · Bow · Open");
+        assert_eq!(
+            window.state().lab.heard().articulation,
+            Some(Articulation::HatBowOpen)
+        );
+    }
     Ok(())
 }
 

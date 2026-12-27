@@ -853,7 +853,15 @@ mod tests {
                 "{field}"
             );
         }
-        click(&mut harness, "Lab load preset");
+        assert_eq!(
+            harness
+                .get_by_label("Lab load knobs")
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some("Load knobs…")
+        );
+        click(&mut harness, "Lab load knobs");
         click(&mut harness, "Kick presets");
         click(&mut harness, "Kick · Deep");
         let mut expected = kit.sounds(Instrument::Ride).get(0).clone();
@@ -875,7 +883,7 @@ mod tests {
         // another drum's knobs must keep those choices just as a saved slot does.
         let mut expected = added.clone();
         expected.design = kit.sounds(Instrument::Kick).get(1).design;
-        click(&mut harness, "Lab load preset");
+        click(&mut harness, "Lab load knobs");
         click(&mut harness, "Kick presets");
         click(&mut harness, "Kick · Punchy");
         assert_eq!(harness.state().made.sounds.iter().last(), Some(&expected));
