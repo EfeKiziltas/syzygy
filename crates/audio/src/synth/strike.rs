@@ -12,10 +12,12 @@ use super::recipe::{Burst, Mode, Motion, Recipe, Shimmer};
 use super::{Noise, PEAK};
 use crate::sound::{Sound, SoundSet};
 
+const ACCENT: (f64, u32) = (1.0, 0x27D4_EB2F);
+
 /// How hard a ghost stroke, a stroke and an accent hit, and where the noise of
 /// each starts. This shapes their tone; how loud they are played is up to
 /// the sequencer.
-const HITS: [(f64, u32); 3] = [(0.4, 0x9E37_79B9), (0.7, 0x85EB_CA6B), (1.0, 0x27D4_EB2F)];
+const HITS: [(f64, u32); 3] = [(0.4, 0x9E37_79B9), (0.7, 0x85EB_CA6B), ACCENT];
 
 /// Where the random numbers that place the tones of a cymbal start. The same
 /// for every hit: it is always the same cymbal.
@@ -40,7 +42,15 @@ pub(super) fn strike(recipe: &Recipe<'_>, sample_rate: u32) -> SoundSet {
         return SoundSet::from(silence(length));
     }
     let mut part = vec![0.0; length];
-    SoundSet::from_hits(HITS.map(|(hardness, seed)| hit(recipe, hardness, seed, rate, &mut part)))
+    SoundSet::from_hits(HITS.map(|strength| hit(recipe, strength, rate, &mut part, true)))
+}
+
+/// The metronome repeats one accent. It needs neither a softer layer
+/// nor a choice of attacks.
+pub(super) fn accent(recipe: &Recipe<'_>, sample_rate: u32) -> Sound {
+    let rate = f64::from(sample_rate.max(1));
+    let mut part = vec![0.0; frames(recipe.seconds, rate)];
+    hit(recipe, ACCENT, rate, &mut part, false).0
 }
 
 fn silence(length: usize) -> Sound {
@@ -51,10 +61,10 @@ fn silence(length: usize) -> Sound {
 /// depends only on its gain.
 fn hit(
     recipe: &Recipe<'_>,
-    hardness: f64,
-    seed: u32,
+    (hardness, seed): (f64, u32),
     rate: f64,
     part: &mut [f32],
+    vary_attack: bool,
 ) -> (Sound, Option<[Sound; 2]>) {
     // Mix straight into the shared sound. Only this hit owns it until it is ready.
     let mut sound = silence(part.len());
@@ -83,7 +93,7 @@ fn hit(
     let length = frames(CONTACT_SECONDS, rate);
     let mut attacks = mix
         .get(..length)
-        .filter(|_| recipe.bursts.iter().any(|burst| burst.level > 0.0))
+        .filter(|_| vary_attack && recipe.bursts.iter().any(|burst| burst.level > 0.0))
         .map(|prefix| std::array::from_fn(|_| Arc::<[f32]>::from(prefix)));
     let peak = PEAK * single(recipe.level);
     excite(recipe, hardness, seed, rate, part, mix);

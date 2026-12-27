@@ -1,7 +1,7 @@
 use super::{Factory, Knob, cymbal::bow_wash};
-use crate::sound::SoundSet;
+use crate::sound::{Sound, SoundSet};
 use crate::synth::recipe::{Recipe, burst, mode, resonance};
-use crate::synth::strike::strike;
+use crate::synth::strike::{accent, strike};
 
 /// How much higher than the lowest tone the others are: for the round cup of
 /// a cymbal, for a folded cowbell, and how loud each is.
@@ -88,6 +88,17 @@ impl Factory for Bell {
     }
 
     fn sounds(&self, sample_rate: u32) -> SoundSet {
+        self.with_recipe(|recipe| strike(recipe, sample_rate))
+    }
+}
+
+impl Bell {
+    /// The two fixed pitches of each metronome sound already use settled knobs.
+    pub(crate) fn click(&self, sample_rate: u32) -> Sound {
+        self.with_recipe(|recipe| accent(recipe, sample_rate))
+    }
+
+    fn with_recipe<T>(&self, render: impl FnOnce(&Recipe<'_>) -> T) -> T {
         let hz = self.pitch_hz;
         let seconds = self.seconds;
         let clank = self.clank;
@@ -117,36 +128,33 @@ impl Factory for Bell {
         // only the folded sides answer.
         let bow = ringing * (1.0 - clank);
         let up = (2.0 * (bright - 0.5) - 0.32 * body).exp2();
-        strike(
-            &Recipe {
-                seconds,
-                level: self.level,
-                resonances: &[
-                    resonance(&modes, 1.0 - 0.29 * bow, 0.0),
-                    resonance(&side, ringing * blend(2.1, 1.49), 0.004),
-                ],
-                shimmer: &[bow_wash(bow * 1.95, hz / 660.0, seconds)],
-                bursts: &[
-                    burst(
-                        self.stick * (1.0 + 1.6 * body),
-                        (2_000.0 * up, 9_000.0 * up),
-                        0.01 + 0.076 * body,
-                        0.9,
-                    ),
-                    burst(
-                        ringing * blend(1.26, 0.22),
-                        (1_800.0, 6_800.0),
-                        seconds * 0.89,
-                        0.62,
-                    )
-                    .rising(0.01),
-                ],
-                edge_hz: 1_500.0 * (3.0 * bright).exp2(),
-                reflections: 0.27 * body,
-                drive: 1.0,
-            },
-            sample_rate,
-        )
+        render(&Recipe {
+            seconds,
+            level: self.level,
+            resonances: &[
+                resonance(&modes, 1.0 - 0.29 * bow, 0.0),
+                resonance(&side, ringing * blend(2.1, 1.49), 0.004),
+            ],
+            shimmer: &[bow_wash(bow * 1.95, hz / 660.0, seconds)],
+            bursts: &[
+                burst(
+                    self.stick * (1.0 + 1.6 * body),
+                    (2_000.0 * up, 9_000.0 * up),
+                    0.01 + 0.076 * body,
+                    0.9,
+                ),
+                burst(
+                    ringing * blend(1.26, 0.22),
+                    (1_800.0, 6_800.0),
+                    seconds * 0.89,
+                    0.62,
+                )
+                .rising(0.01),
+            ],
+            edge_hz: 1_500.0 * (3.0 * bright).exp2(),
+            reflections: 0.27 * body,
+            drive: 1.0,
+        })
     }
 }
 
