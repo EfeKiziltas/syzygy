@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy_audio::{Arrangement, EqSettings, SoundSet, StripSettings, Transport};
 use syzygy_engine::{Instrument, Step, Tempo};
 
@@ -1590,4 +1590,28 @@ fn a_refused_export_leaves_the_sound_that_is_playing() -> Result<(), Box<dyn Err
     export(&mut app, &host, Export::Wav, &exported);
     assert!(exported.exists());
     Ok(())
+}
+
+#[test]
+fn holding_a_key_on_the_play_button_starts_once_and_still_allows_stop() {
+    for key in [egui::Key::Space, egui::Key::Enter] {
+        let (app, output, _) = with_sound();
+        let mut harness = harness_for(app);
+        harness.get_by_label("Play").focus();
+        harness.run();
+        output.borrow_mut().calls.clear();
+        harness.key_down(key);
+        harness.step();
+        output.borrow_mut().transport = Transport::Playing;
+        harness.run_steps(3);
+        assert!(harness.get_by_label("Stop").accesskit_node().is_focused());
+        harness.key_down(key);
+        harness.step();
+        assert_eq!(calls(&output), [Call::Play]);
+        harness.key_up(key);
+        harness.step();
+        harness.key_press(key);
+        harness.run_steps(3);
+        assert_eq!(calls(&output), [Call::Play, Call::Stop]);
+    }
 }

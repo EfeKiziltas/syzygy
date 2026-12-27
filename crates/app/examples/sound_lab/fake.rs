@@ -1,5 +1,6 @@
 //! A recording output for both controller and window tests.
-use crate::{Command, Output};
+use crate::Output;
+use syzygy::transport::Command;
 use syzygy_audio::Arrangement;
 use syzygy_engine::Articulation;
 use syzygy_player::AudioError;

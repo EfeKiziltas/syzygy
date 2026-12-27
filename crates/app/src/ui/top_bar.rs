@@ -1,9 +1,6 @@
 //! The cards above the tracks: transport, files and the master strip.
 
-use eframe::egui::{
-    self, Align2, FontId, Pos2, Rect, RichText, Role, Sense, Shape, Stroke, StrokeKind, Theme,
-    WidgetInfo,
-};
+use eframe::egui::{self, RichText, Theme};
 use syzygy_engine::Tempo;
 
 use super::glass_card;
@@ -14,7 +11,7 @@ use crate::menu::{Export, MenuAction};
 use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
 use syzygy::transport::Command;
-use syzygy::widgets::{action_button, paint_focus, whole_number};
+use syzygy::widgets::{action_button, play_button, whole_number};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{BPM_RANGE, StripChoice};
 
@@ -117,7 +114,7 @@ fn transport_card(
     glass_card(ui, theme, |ui| {
         let play_clicked = ui
             .horizontal_wrapped(|ui| {
-                let clicked = play_button(ui, theme, info.command == Command::Stop);
+                let clicked = play_button(ui, theme, info.command);
                 ui.label(RichText::new("BPM").weak());
                 tempo_control(ui, bpm).accessible_name("Tempo in beats per minute");
                 metronome_switch(ui, metronome);
@@ -185,65 +182,6 @@ fn file_buttons(ui: &mut egui::Ui, info: TopBarInfo<'_>) -> Option<MenuAction> {
     ui.push_id(("exports", info.exports.revision), |ui| draw(ui, &exports));
     draw(ui, &history);
     action
-}
-
-/// The big Play/Stop pill with its glyph. Returns whether it was clicked.
-///
-/// The glyph is drawn as a shape, not text, so it never depends on a font.
-fn play_button(ui: &mut egui::Ui, theme: Theme, playing: bool) -> bool {
-    let label = if playing { "Stop" } else { "Play" };
-    // A press on Stop belongs to Stop, even if a replacement device is
-    // ready to play before the press reaches this frame.
-    let (button, rect) = ui.allocate_space(theme::PLAY_SIZE);
-    let button = button.with(syzygy::focus::output_revision(ui.ctx()));
-    let response = ui.interact(rect, button.with(playing), Sense::click());
-    if ui.memory(|memory| memory.has_focus(button.with(!playing))) {
-        response.request_focus();
-    }
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    let painter = ui.painter();
-    let radius = rect.height() / 2.0;
-    let fill = theme::play_fill(theme, playing, response.hovered());
-    let glow = egui::epaint::Shadow {
-        offset: [0, 3],
-        blur: 10,
-        spread: 0,
-        color: fill.gamma_multiply(0.45),
-    };
-    painter.add(glow.as_shape(rect, radius));
-    painter.rect_filled(rect, radius, fill);
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0, egui::Color32::from_white_alpha(70)),
-        StrokeKind::Inside,
-    );
-    let ink = egui::Color32::WHITE;
-    let glyph_centre = Pos2::new(rect.left() + 28.0, rect.center().y);
-    if playing {
-        let square = Rect::from_center_size(glyph_centre, egui::vec2(12.0, 12.0));
-        painter.rect_filled(square, 3.0, ink);
-    } else {
-        let (half_height, left, right) = (7.0, -4.0, 6.0);
-        painter.add(Shape::convex_polygon(
-            vec![
-                glyph_centre + egui::vec2(left, -half_height),
-                glyph_centre + egui::vec2(right, 0.0),
-                glyph_centre + egui::vec2(left, half_height),
-            ],
-            ink,
-            Stroke::NONE,
-        ));
-    }
-    paint_focus(ui, &response, rect, radius);
-    painter.text(
-        Pos2::new(rect.left() + 44.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(16.0),
-        ink,
-    );
-    response.clicked()
 }
 
 /// The master card: the master volume and equalizer, drawn like a track's.

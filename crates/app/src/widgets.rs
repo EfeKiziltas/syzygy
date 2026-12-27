@@ -4,8 +4,8 @@ use std::ops::RangeInclusive;
 
 use eframe::egui::emath::Numeric;
 use eframe::egui::{
-    self, Color32, ComboBox, CornerRadius, DragValue, InnerResponse, Painter, Pos2, Rect, Response,
-    Sense, StrokeKind, Theme,
+    self, Align2, Color32, ComboBox, CornerRadius, DragValue, FontId, InnerResponse, Painter, Pos2,
+    Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, Theme, WidgetInfo,
 };
 
 use crate::focus::by_key;
@@ -110,18 +110,88 @@ pub fn paint_focus(ui: &egui::Ui, response: &Response, rect: Rect, radius: f32) 
     }
 }
 
+/// The big Play/Stop pill with its glyph. Returns whether it was clicked.
+///
+/// The glyph is drawn as a shape, not text, so it never depends on a font.
+pub fn play_button(ui: &mut egui::Ui, theme: Theme, command: crate::transport::Command) -> bool {
+    let playing = command == crate::transport::Command::Stop;
+    let label = if playing { "Stop" } else { "Play" };
+    // A press on Stop belongs to Stop, even if a replacement device is
+    // ready to play before the press reaches this frame.
+    let (button, rect) = ui.allocate_space(theme::PLAY_SIZE);
+    let button = button.with(crate::focus::output_revision(ui.ctx()));
+    let response = ui.interact(rect, button.with(playing), Sense::click());
+    if ui.memory(|memory| memory.has_focus(button.with(!playing))) {
+        response.request_focus();
+    }
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    let painter = ui.painter();
+    let radius = rect.height() / 2.0;
+    let fill = theme::play_fill(theme, playing, response.hovered());
+    let glow = egui::epaint::Shadow {
+        offset: [0, 3],
+        blur: 10,
+        spread: 0,
+        color: fill.gamma_multiply(0.45),
+    };
+    painter.add(glow.as_shape(rect, radius));
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, egui::Color32::from_white_alpha(70)),
+        StrokeKind::Inside,
+    );
+    let ink = egui::Color32::WHITE;
+    let glyph_centre = Pos2::new(rect.left() + 28.0, rect.center().y);
+    if playing {
+        let square = Rect::from_center_size(glyph_centre, egui::vec2(12.0, 12.0));
+        painter.rect_filled(square, 3.0, ink);
+    } else {
+        let (half_height, left, right) = (7.0, -4.0, 6.0);
+        painter.add(Shape::convex_polygon(
+            vec![
+                glyph_centre + egui::vec2(left, -half_height),
+                glyph_centre + egui::vec2(right, 0.0),
+                glyph_centre + egui::vec2(left, half_height),
+            ],
+            ink,
+            Stroke::NONE,
+        ));
+    }
+    paint_focus(ui, &response, rect, radius);
+    painter.text(
+        Pos2::new(rect.left() + 44.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(16.0),
+        ink,
+    );
+    let response = response.on_hover_text("Space");
+    // egui treats repeated Space and Enter on a focused button as
+    // clicks. One held key must never start and then stop a groove.
+    response.clicked()
+        && (response.clicked_by(egui::PointerButton::Primary)
+            || ui.input(|input| {
+                input.has_accesskit_action_request(response.id, egui::accesskit::Action::Click)
+                    || space_was_pressed(input)
+                    || pressed_once(input, egui::Key::Enter)
+            }))
+}
+
 /// Whether Space was pressed in this frame. The repeats of a held key do not count.
 #[must_use]
 pub fn space_was_pressed(input: &egui::InputState) -> bool {
+    pressed_once(input, egui::Key::Space)
+}
+
+fn pressed_once(input: &egui::InputState, button: egui::Key) -> bool {
     input.events.iter().any(|event| {
         matches!(
             event,
             egui::Event::Key {
-                key: egui::Key::Space,
-                pressed: true,
-                repeat: false,
-                ..
-            }
+                key, pressed: true, repeat: false, ..
+            } if *key == button
         )
     })
 }

@@ -37,8 +37,8 @@ use syzygy::maker::{
 };
 use syzygy::maker_footer::{listen_button, shelf_footer, write_button};
 use syzygy::theme;
-use syzygy::transport::{Command, RETRY_INTERVAL};
-use syzygy::widgets::{action_button, drop_down, space_was_pressed};
+use syzygy::transport::RETRY_INTERVAL;
+use syzygy::widgets::{drop_down, play_button, space_was_pressed};
 use syzygy_audio::{Design, Transport};
 use syzygy_document::instrument::kit::{KIT_FILE, Kit, Preset};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
@@ -273,14 +273,12 @@ impl Session {
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
             let command = self.playback.button(status.unwrap_or_default());
-            let label = match command {
-                Command::Play => "Play",
-                Command::Stop => "Stop",
-            };
-            let button = ui
-                .push_id(label, |ui| action_button(ui, label, status.is_some()))
+            let clicked = ui
+                .add_enabled_ui(status.is_some(), |ui| {
+                    play_button(ui, theme::theme_of(ui), command)
+                })
                 .inner;
-            if button.on_hover_text("Space").clicked() || (space && status.is_some()) {
+            if clicked || (space && status.is_some()) {
                 self.playback.press(player, command, Instant::now());
                 ui.ctx().request_repaint();
             }

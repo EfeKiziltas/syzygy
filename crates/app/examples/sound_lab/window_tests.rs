@@ -1039,3 +1039,27 @@ fn opening_a_kit_instrument_by_key_returns_focus_to_open() -> TestResult {
     assert!(window.get_by_label("Open").accesskit_node().is_focused());
     Ok(())
 }
+
+#[test]
+fn the_lab_keeps_the_keyboard_on_play_and_stop_without_repeating_either() -> TestResult {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let mut window = shown()?;
+        window.get_by_label("Play").focus();
+        window.run();
+        window.state_mut().audio.calls.clear();
+        window.key_down(key);
+        window.step();
+        window.state_mut().status = Some(Transport::Playing);
+        window.run_steps(3);
+        assert!(window.get_by_label("Stop").accesskit_node().is_focused());
+        window.key_down(key);
+        window.step();
+        assert_eq!(window.state().audio.calls, [Heard::Play]);
+        window.key_up(key);
+        window.step();
+        window.key_press(key);
+        window.run_steps(3);
+        assert_eq!(window.state().audio.calls, [Heard::Play, Heard::Stop]);
+    }
+    Ok(())
+}
