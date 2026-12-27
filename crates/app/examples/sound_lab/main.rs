@@ -103,9 +103,9 @@ struct Lab {
 #[derive(PartialEq)]
 enum Closing {
     Editing,
-    AfterSave,
+    Requested,
     Confirm,
-    Discard,
+    Approved,
 }
 
 /// One editing session, independent of the output device.
@@ -465,32 +465,41 @@ impl Session {
         Some(result)
     }
 
+    /// eframe decides whether to quit even on a tick with no UI. Hold
+    /// the request until the editor can finish its last field and any save.
+    fn receive_close(&mut self, ctx: &egui::Context) {
+        if self.closing == Closing::Approved || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        self.closing = Closing::Requested;
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        let minimised = ctx.input(|i| i.viewport().minimized == Some(true));
+        if minimised {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
+        if minimised || ctx.input(|i| i.viewport().occluded == Some(true) || !i.raw.focused) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
+    fn close(&mut self, ctx: &egui::Context) {
+        self.closing = Closing::Approved;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     /// Drafts in Open live only until the window closes.
-    fn check_close(&mut self, ctx: &egui::Context, requested: bool, save_failed: bool) {
+    fn check_close(&mut self, ctx: &egui::Context, save_failed: bool) {
         if save_failed {
             self.closing = Closing::Editing;
-            if requested {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            }
-            return;
-        }
-        if requested && self.saving.is_some() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.closing = Closing::AfterSave;
-            return;
-        }
-        let waited = self.closing == Closing::AfterSave && self.saving.is_none();
-        if (requested || waited)
-            && self.closing != Closing::Discard
-            && std::iter::once(&self.work)
+        } else if self.closing == Closing::Requested && self.saving.is_none() {
+            if std::iter::once(&self.work)
                 .chain(&self.drafts)
                 .any(|work| work.touched && !self.files.is_saved(work))
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.closing = Closing::Confirm;
-        } else if waited {
-            self.closing = Closing::Editing;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            {
+                self.closing = Closing::Confirm;
+            } else {
+                self.close(ctx);
+            }
         }
         if self.closing == Closing::Confirm {
             egui::Modal::new(Id::unique("discard lab drafts")).show(ctx, |ui| {
@@ -503,8 +512,7 @@ impl Session {
                         self.closing = Closing::Editing;
                     }
                     if ui.button("Discard and close").clicked() {
-                        self.closing = Closing::Discard;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        self.close(ctx);
                     }
                 });
             });
@@ -518,13 +526,12 @@ impl Session {
         status: Option<Transport>,
     ) -> Option<Job> {
         let typing = ui.ctx().egui_wants_keyboard_input();
-        let close = ui.input(|input| input.viewport().close_requested());
         // Include the last typed or dragged value before deciding whether to ask.
-        if close {
+        if self.closing == Closing::Requested && self.saving.is_none() {
             syzygy::focus::finish_edit(ui.ctx());
         }
         syzygy::focus::leave_field_on_press(ui.ctx());
-        let space = matches!(self.closing, Closing::Editing | Closing::AfterSave)
+        let space = matches!(self.closing, Closing::Editing | Closing::Requested)
             && !typing
             && ui.input(space_was_pressed);
         let mut changed = false;
@@ -587,12 +594,16 @@ impl Session {
         if status.is_some() && self.playback.busy() {
             ui.ctx().request_repaint_after(RETRY_INTERVAL);
         }
-        self.check_close(ui.ctx(), close, save_failed);
+        self.check_close(ui.ctx(), save_failed);
         job
     }
 }
 
 impl eframe::App for Lab {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.session.receive_close(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let status = (!self.player.has_failed()).then(|| self.player.transport());
         if let Some(job) = self.session.show(ui, &mut self.player, status) {

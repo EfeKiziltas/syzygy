@@ -35,6 +35,7 @@ fn shown() -> Result<Window, Box<dyn Error>> {
     };
     Ok(Harness::builder().with_size([900.0, 520.0]).build_ui_state(
         |ui, state: &mut Bench| {
+            state.lab.receive_close(ui.ctx());
             if let Some(job) = state.lab.show(ui, &mut state.audio, state.status) {
                 assert!(state.job.replace(job).is_none());
             }
@@ -150,6 +151,55 @@ fn an_assisted_save_cannot_take_the_value_before_a_drag() -> TestResult {
         .first()
         .ok_or("lost save")?;
     assert_eq!(kept.sounds.get(0).design, after);
+    Ok(())
+}
+
+fn quit_while_hidden(window: &mut Window, minimised: bool) -> TestResult {
+    use egui::ViewportCommand::{CancelClose, Close, Focus, Minimized};
+
+    let mut input = egui::RawInput::default();
+    let root = egui::ViewportId::ROOT;
+    let viewport = input.viewports.entry(root).or_default();
+    viewport.minimized = Some(minimised);
+    viewport.occluded = Some(!minimised);
+    viewport.events.push(egui::ViewportEvent::Close);
+    let output = window.ctx.clone().run_logic(&input, |ctx| {
+        window.state_mut().lab.receive_close(ctx);
+    });
+    let commands = output
+        .viewport_commands
+        .get(&root)
+        .ok_or("Quit went through without a UI pass")?;
+    assert!(commands.contains(&CancelClose));
+    assert!(!commands.contains(&Close));
+    assert!(commands.contains(&Focus));
+    assert_eq!(commands.contains(&Minimized(false)), minimised);
+    Ok(())
+}
+
+#[test]
+fn quitting_a_minimised_lab_brings_the_draft_back_for_confirmation() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab duplicate sound");
+    quit_while_hidden(&mut window, true)?;
+    window.run();
+    window.get_by_label("Discard unsaved sounds?");
+    click(&mut window, "Keep editing");
+    assert_eq!(window.state().lab.work.made.sounds.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn quitting_an_occluded_lab_waits_for_the_write() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab save to the app");
+    quit_while_hidden(&mut window, false)?;
+    window.step();
+    assert!(!sent(&window, &egui::ViewportCommand::Close));
+    complete_save(&mut window)?;
+    assert!(sent(&window, &egui::ViewportCommand::Close));
+    close_requested(&mut window);
+    assert!(!sent(&window, &egui::ViewportCommand::CancelClose));
     Ok(())
 }
 
@@ -328,15 +378,30 @@ fn replacing_an_instrument_checks_the_version_the_draft_started_from() -> TestRe
     Ok(())
 }
 
-#[test]
-fn a_fresh_or_saved_lab_can_close_and_later_edits_clear_the_success_message() -> TestResult {
-    let mut window = shown()?;
+fn closes_without_a_question(mut window: Window) {
+    close_requested(&mut window);
+    assert!(sent(&window, &egui::ViewportCommand::CancelClose));
+    assert!(sent(&window, &egui::ViewportCommand::Close));
     close_requested(&mut window);
     assert!(!sent(&window, &egui::ViewportCommand::CancelClose));
+    assert!(!sent(&window, &egui::ViewportCommand::Close));
+}
+
+#[test]
+fn a_fresh_or_saved_lab_can_close_without_a_question() -> TestResult {
+    closes_without_a_question(shown()?);
+    let mut window = shown()?;
     click(&mut window, "Lab save to the app");
     complete_save(&mut window)?;
-    close_requested(&mut window);
-    assert!(!sent(&window, &egui::ViewportCommand::CancelClose));
+    closes_without_a_question(window);
+    Ok(())
+}
+
+#[test]
+fn later_edits_clear_the_success_message() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab save to the app");
+    complete_save(&mut window)?;
     let message = "My Ride is saved in the app. Rebuild Syzygy to use these changes.";
     window.get_by_label(message);
     click(&mut window, "Lab duplicate sound");
