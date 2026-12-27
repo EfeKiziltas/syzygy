@@ -143,6 +143,14 @@ pub fn silence_old_input(ctx: &Context, replaced: bool) -> bool {
     silent
 }
 
+/// A button is waiting for the last character of a field to count.
+pub(crate) fn press_waiting(ctx: &Context) -> bool {
+    !ctx.plugin_or_default::<WindowEvents>()
+        .lock()
+        .after_edit
+        .is_empty()
+}
+
 /// Scope Play and Listen to the device the user saw when pressing them.
 #[must_use]
 pub fn output_revision(ctx: &Context) -> u64 {

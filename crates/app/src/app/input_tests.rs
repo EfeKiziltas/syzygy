@@ -11,7 +11,7 @@ use eframe::egui;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
 use syzygy::maker_footer::Choice;
-use syzygy_audio::Design;
+use syzygy_audio::{Design, Transport};
 use syzygy_document::instrument::Tint;
 use syzygy_document::model::{Model, SoundChoice, StepChoice};
 
@@ -1357,4 +1357,70 @@ fn a_press_on_the_covered_play_button_cannot_start_after_cancel() {
     harness.get_by_label("Play").click_accesskit();
     steps(&mut harness, 3);
     assert_eq!(calls(&output).iter().filter(|c| makes_sound(c)).count(), 1);
+}
+
+#[test]
+fn pressing_listen_while_playing_can_finish_a_knob_and_request_one_stroke() -> TestResult {
+    let (mut harness, output, _) = audible_maker()?;
+    output.borrow_mut().transport = Transport::Playing;
+    steps(&mut harness, 3);
+    type_stick(&mut harness, "35");
+    output.borrow_mut().calls.clear();
+    harness.get_by_label("Track 1 listen").click();
+    steps(&mut harness, 6);
+    assert!((stick(&harness.state().model)? - 0.35).abs() < 1e-9);
+    assert_eq!(
+        calls(&output)
+            .iter()
+            .filter(|c| matches!(c, Call::Strike(0, syzygy_engine::Step::Accent)))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn a_replace_press_expires_after_a_knob_is_finished_by_a_different_click() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut harness, _menu, _host) = with_maker(Some(folder.path()))?;
+    harness
+        .get_by_label("Track 1 save to my instruments")
+        .click();
+    steps(&mut harness, 15);
+    harness.get_by_label("Track 1 colour forest").click();
+    steps(&mut harness, 15);
+    let saved = std::fs::read(folder.path().join("instruments.json"))?;
+    let replace = "Track 1 replace shaker in my instruments";
+    let stale = delayed_click(harness.get_by_label(replace));
+    type_stick(&mut harness, "29");
+    harness.get_by_label("Track 1 listen").click();
+    steps(&mut harness, 6);
+    assert!((stick(&harness.state().model)? - 0.29).abs() < 1e-9);
+    harness.event(stale);
+    steps(&mut harness, 5);
+    assert!(std::fs::read(folder.path().join("instruments.json"))? == saved);
+    harness.get_by_label(replace).click_accesskit();
+    steps(&mut harness, 5);
+    assert!(std::fs::read(folder.path().join("instruments.json"))? != saved);
+    Ok(())
+}
+
+#[test]
+fn saving_a_sound_includes_the_last_letter_of_its_name() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (mut harness, _, _) = with_maker(Some(folder.path()))?;
+    harness.get_by_label("Track 1 sound name").click();
+    steps(&mut harness, 5);
+    harness.key_press(egui::Key::End);
+    steps(&mut harness, 3);
+    let save = delayed_click(harness.get_by_label("Track 1 save to my instruments"));
+    harness
+        .input_mut()
+        .events
+        .extend([egui::Event::Text("X".into()), save]);
+    steps(&mut harness, 5);
+    assert_eq!(row(&harness, 0)?.selected_sound().name.as_str(), "DryX");
+    let saved = harness.state().shelf.own().first().ok_or("lost Save")?;
+    assert_eq!(saved.sounds.get(0).name.as_str(), "DryX");
+    Ok(())
 }

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
 
+use crate::maker::DraftId;
 use crate::widgets::action_button;
 use syzygy_document::instrument::shelf::{List, Shelf, ShelfError};
 use syzygy_document::instrument::{MadeInstrument, Name};
@@ -128,6 +129,7 @@ pub fn write_button(ui: &mut egui::Ui, label: &str, unavailable: Option<&str>) -
 pub fn shelf_footer(
     ui: &mut egui::Ui,
     scope: &str,
+    draft: DraftId,
     made: &MadeInstrument,
     shelf: &Shelf,
     taken: &dyn Fn(&str) -> bool,
@@ -141,7 +143,7 @@ pub fn shelf_footer(
     let saved = namesake.map(|item| item.sounds.id(0));
     // `said` is the name for screen readers, which has no line of status before it.
     let button = |ui: &mut egui::Ui, label: &str, said: &str, help: &str| {
-        let target = (made.sounds.id(0), made.name.as_str(), saved, label);
+        let target = (draft, made.name.as_str(), saved, label);
         let button = ui.push_id(target, |ui| {
             write_button(ui, label, (!shelf.can_keep()).then_some(words.unusable))
         });
@@ -224,7 +226,8 @@ mod tests {
                         bench.audible,
                     ));
                     let taken = |name: &str| name == "Shaker 2";
-                    let choice = shelf_footer(ui, "Lab", &bench.made, &bench.shelf, &taken);
+                    let draft = DraftId::of(ui.ctx(), &bench.made);
+                    let choice = shelf_footer(ui, "Lab", draft, &bench.made, &bench.shelf, &taken);
                     if let Some(choice) = choice {
                         match choice.carry_out(&mut bench.shelf, &bench.made) {
                             Ok((made, said)) => (bench.made, bench.said) = (made, said),

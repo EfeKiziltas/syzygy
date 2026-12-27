@@ -32,6 +32,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, ComboBox, Id};
 use syzygy::background::{self, Job, Reply};
+use syzygy::maker::DraftId;
 use syzygy::maker::{
     SoundEdit, instrument_maker, kit_sound_list, new_instrument_list, pass_to_chosen_sound,
 };
@@ -361,6 +362,7 @@ impl Session {
             ui.strong(format!("Editing {target} in the kit"));
         }
         let made = &self.work.made;
+        let draft = DraftId::of(ui.ctx(), made);
         let panel = instrument_maker(
             ui,
             id,
@@ -378,6 +380,7 @@ impl Session {
         }
         if let Some(made) = panel.made {
             self.work.made = Arc::new(made);
+            DraftId::finish_press(ui.ctx(), &self.work.made);
         }
         if let Some(edit) = panel.sound {
             let sounds = &mut Arc::make_mut(&mut self.work.made).sounds;
@@ -390,7 +393,7 @@ impl Session {
             self.comparison = Comparison::Own(self.comparison.instrument());
         }
         ui.separator();
-        let (save, listen) = self.finished(ui, id, online);
+        let (save, listen) = self.finished(ui, id, draft, online);
         EditorOutput {
             family_changed: family != original,
             save,
@@ -398,10 +401,17 @@ impl Session {
         }
     }
 
-    fn save_controls(&self, ui: &mut egui::Ui) -> Option<Save> {
+    fn save_controls(&self, ui: &mut egui::Ui, draft: DraftId) -> Option<Save> {
         let Some(instrument) = self.work.target() else {
-            return shelf_footer(ui, "Lab", &self.work.made, &self.files.shelf, &|_| false)
-                .map(Save::List);
+            return shelf_footer(
+                ui,
+                "Lab",
+                draft,
+                &self.work.made,
+                &self.files.shelf,
+                &|_| false,
+            )
+            .map(Save::List);
         };
         if self.files.is_saved(&self.work) {
             ui.weak("As in the kit");
@@ -415,11 +425,18 @@ impl Session {
     }
 
     /// The editor is read-only while the snapshot is being checked and saved.
-    fn finished(&self, ui: &mut egui::Ui, panel: Id, online: bool) -> (Option<Save>, bool) {
+    fn finished(
+        &self,
+        ui: &mut egui::Ui,
+        panel: Id,
+        draft: DraftId,
+        online: bool,
+    ) -> (Option<Save>, bool) {
         let actions = ui
             .horizontal_wrapped(|ui| {
                 // The kit editor and its saved comparison can share a slot.
                 let sound = (
+                    draft,
                     self.work_revision,
                     self.comparison,
                     self.work.made.sounds.id(self.work.chosen),
@@ -429,8 +446,8 @@ impl Session {
                     .inner;
                 // Committing a knob can put Save where Copy code was.
                 // Keep both buttons' identities stable across that edit.
-                let target = ("saving", self.work_revision);
-                let save = ui.push_id(target, |ui| self.save_controls(ui)).inner;
+                let target = ("saving", self.work_revision, draft);
+                let save = ui.push_id(target, |ui| self.save_controls(ui, draft)).inner;
                 if save.is_some() {
                     pass_to_chosen_sound(ui.ctx(), panel);
                 }

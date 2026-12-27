@@ -8,6 +8,7 @@ use super::handle::pass_to_handle;
 use super::pickers::Choices;
 use super::row_edit::RowEdit;
 use super::{Request, Section, track_name};
+use syzygy::maker::DraftId;
 use syzygy::maker::{Parts, SoundEdit, instrument_maker, pass_to_chosen_sound};
 use syzygy::maker_footer::{listen_button, shelf_footer};
 use syzygy_document::instrument::MadeInstrument;
@@ -72,9 +73,10 @@ pub(super) fn maker_section(
         listen: false,
     };
     ui.horizontal_wrapped(|ui| {
-        let sound = row.sound.source(&row.instrument);
+        let draft = DraftId::of(ui.ctx(), made);
+        let sound = (draft, row.sound.source(&row.instrument));
         output.listen = listen_button(ui, &scope, sound, audible);
-        output.request = shelf_footer(ui, &scope, now, choices.shelf, &taken)
+        output.request = shelf_footer(ui, &scope, draft, now, choices.shelf, &taken)
             .map(|choice| Request::Shelf(row.id, Arc::clone(now), choice));
         // The button that was pressed is another one now.
         if output.request.is_some() {

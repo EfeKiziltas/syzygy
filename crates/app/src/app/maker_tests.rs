@@ -1512,3 +1512,75 @@ fn undo_does_not_redirect_a_wav_to_another_midi_note() -> TestResult {
     assert_eq!(host.borrow().asked, [FileRequest::LoadSound]);
     Ok(())
 }
+
+#[test]
+fn a_delayed_wav_press_cannot_target_a_different_preset_in_the_same_slot() -> TestResult {
+    let host = fake::host([]);
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let mut harness = shown(with_model(host.clone(), model));
+    click(&mut harness, "Track 1 edit the instrument");
+    click(&mut harness, "Track 1 load preset");
+    click(&mut harness, "Ride · Bell · Ping");
+    assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 53);
+    click(&mut harness, "Track 1 sound");
+    let press = delayed_click(harness.get_by_label("Load WAV…"));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 51);
+    harness.event(press);
+    harness.run();
+    assert_eq!(host.borrow().asked, []);
+    click(&mut harness, "Load WAV…");
+    assert_eq!(host.borrow().asked, [FileRequest::LoadSound]);
+    Ok(())
+}
+
+#[test]
+fn undo_cannot_turn_an_old_replace_into_an_unasked_for_sound() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("instruments.json");
+    let mut harness = shown(app_in(directory.path(), four_tracks()));
+    choose(&mut harness, 1, "Make my own Ride…");
+    click(&mut harness, "Track 1 save to my instruments");
+    let saved = std::fs::read(&file)?;
+    for preset in ["Ride · Bow · Dark", "Ride · Bell · Ping"] {
+        click(&mut harness, "Track 1 load preset");
+        click(&mut harness, preset);
+    }
+    let replace = "Track 1 replace my ride in my instruments";
+    let stale = delayed_click(harness.get_by_label(replace));
+    assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 53);
+    click(&mut harness, "Undo");
+    assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 51);
+    assert_eq!(row(&harness, 0)?.selected_sound().name.as_str(), "Dark");
+    harness.event(stale);
+    harness.run();
+    let shelf = Shelf::open(Some(file.clone())).0;
+    assert_eq!(
+        shelf
+            .own()
+            .first()
+            .ok_or("lost ride")?
+            .sounds
+            .get(0)
+            .name
+            .as_str(),
+        "Bright"
+    );
+    assert_eq!(std::fs::read(&file)?, saved);
+    click(&mut harness, replace);
+    let shelf = Shelf::open(Some(file)).0;
+    assert_eq!(
+        shelf
+            .own()
+            .first()
+            .ok_or("lost ride")?
+            .sounds
+            .get(0)
+            .name
+            .as_str(),
+        "Dark"
+    );
+    Ok(())
+}

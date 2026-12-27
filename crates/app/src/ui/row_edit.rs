@@ -87,6 +87,11 @@ pub(super) fn apply_edits(
             continue;
         };
         match edit {
+            RowEdit::EditInstrument { .. } => {
+                if let Some(made) = row.instrument.made() {
+                    syzygy::maker::DraftId::finish_press(ui.ctx(), made);
+                }
+            }
             // Not to its remove button: a key that is held would remove one after another.
             RowEdit::Remove => pass_to_handle(ui.ctx(), row.id),
             // Only now does the track have an instrument that can be changed.

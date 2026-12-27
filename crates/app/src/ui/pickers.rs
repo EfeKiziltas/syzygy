@@ -229,7 +229,11 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
             let note = row.selected_sound().key.number();
             ui.small(format!("Replaces {stroke} (MIDI {note})"));
         }
-        let target = row.sound.source(&row.instrument);
+        let draft = row
+            .instrument
+            .made()
+            .map(|made| syzygy::maker::DraftId::of(ui.ctx(), made));
+        let target = (draft, row.sound.source(&row.instrument));
         let load = list_choice(ui, ("load", target), false, "Load WAV…").on_hover_text(
             "Choose a sound first. The WAV keeps its playing technique and MIDI note.",
         );

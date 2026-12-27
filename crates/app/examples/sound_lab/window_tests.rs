@@ -1105,3 +1105,54 @@ fn open_does_not_redirect_a_simultaneous_listen_in_the_lab() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn replacing_a_saved_instrument_needs_a_press_on_the_current_draft() -> TestResult {
+    let mut window = shown()?;
+    let path = window.state().folder.path().join("instruments.json");
+    click(&mut window, "Lab save to the app");
+    complete_save(&mut window)?;
+    window.run();
+    click(&mut window, "Lab colour brown");
+    let replace = "Lab replace my ride in the app";
+    let stale = delayed_click(window.get_by_label(replace));
+    let before = std::fs::read(&path)?;
+    click(&mut window, "Lab colour forest");
+    window.event(stale);
+    window.run();
+    assert!(window.state().job.is_none());
+    assert_eq!(std::fs::read(&path)?, before);
+    click(&mut window, replace);
+    complete_save(&mut window)?;
+    window.run();
+    let shelf = Shelf::open_app(path).0;
+    assert_eq!(
+        shelf.own().first().ok_or("lost Ride")?.tint,
+        syzygy_document::instrument::Tint::Forest
+    );
+    Ok(())
+}
+
+#[test]
+fn an_old_listen_cannot_follow_a_preset_change_in_the_same_sound() -> TestResult {
+    let mut window = shown()?;
+    window.state_mut().status = Some(Transport::Playing);
+    window.step();
+    let old = delayed_click(window.get_by_label("Lab listen"));
+    click(&mut window, "Lab load preset");
+    click(&mut window, "Ride · Bell · Ping");
+    assert_eq!(
+        window.state().lab.heard().articulation,
+        Some(Articulation::RideBell)
+    );
+    window.state_mut().audio.calls.clear();
+    window.event(old);
+    window.run();
+    assert_eq!(window.state().audio.calls, []);
+    click(&mut window, "Lab listen");
+    assert_eq!(
+        window.state().audio.calls,
+        [Heard::Listen(Some(Articulation::RideBell))]
+    );
+    Ok(())
+}

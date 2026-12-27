@@ -36,6 +36,8 @@ const SWATCH: f32 = 24.0;
 /// seconds. A held key repeats much faster than this.
 const KEY_REST: f64 = 0.3;
 
+mod draft_id;
+pub use draft_id::DraftId;
 mod presets;
 
 use presets::load_preset;
