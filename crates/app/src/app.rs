@@ -89,7 +89,7 @@ pub struct DrumApp {
     /// The window title last sent, so it is only sent when it changes.
     title: String,
     /// Where the result of an export that is running arrives.
-    export: Option<Receiver<ExportResult>>,
+    export: Option<syzygy::background::Reply<ExportResult>>,
     /// The overview of the pattern, built again only when the pattern changes.
     overview: OverviewCache,
 }
@@ -529,6 +529,11 @@ impl eframe::App for DrumApp {
             && !self.pending_actions.contains(&MenuAction::Quit)
         {
             self.pending_actions.push(MenuAction::Quit);
+        }
+        if matches!(self.window, Window::ClosingAfterExport(_))
+            && let Some(reply) = &mut self.export
+        {
+            reply.show_when_ready(ctx);
         }
         self.keep_copy(ctx);
     }

@@ -27,14 +27,11 @@ use work::{Work, kit_instrument};
 use std::error::Error;
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::{
-    Arc,
-    mpsc::{Receiver, TryRecvError},
-};
+use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui::{self, ComboBox, Id};
-use syzygy::background::{self, Job};
+use syzygy::background::{self, Job, Reply};
 use syzygy::maker::{
     SoundEdit, instrument_maker, kit_sound_list, new_instrument_list, pass_to_chosen_sound,
 };
@@ -113,7 +110,7 @@ struct Session {
     sample_rate: u32,
     audition: Audition,
     files: Files,
-    saving: Option<Receiver<Report>>,
+    saving: Option<Reply<Report>>,
     /// Why one of those cannot be read, if it cannot.
     unreadable: Vec<String>,
     work: Work,
@@ -450,9 +447,8 @@ impl Session {
 
     /// A refused write can bring back newer sounds too.
     fn collect_save(&mut self) -> Option<Result<String, String>> {
-        let result = match self.saving.as_ref()?.try_recv() {
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => {
+        let result = match background::collect(&mut self.saving)? {
+            Err(_) => {
                 Err("Saving stopped before it finished. Check the file and try again.".to_owned())
             }
             Ok(report) => {
@@ -461,7 +457,6 @@ impl Session {
                 report.result
             }
         };
-        self.saving = None;
         Some(result)
     }
 
@@ -470,6 +465,11 @@ impl Session {
     fn receive_close(&mut self, ctx: &egui::Context) {
         if self.closing != Closing::Approved && syzygy::focus::hold_close(ctx) {
             self.closing = Closing::Requested;
+        }
+        if self.closing == Closing::Requested
+            && let Some(reply) = &mut self.saving
+        {
+            reply.show_when_ready(ctx);
         }
     }
 

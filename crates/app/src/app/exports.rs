@@ -4,7 +4,6 @@ use std::fmt::Display;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui;
 use syzygy_engine::Beats;
@@ -140,18 +139,12 @@ impl DrumApp {
     /// frame, by [`close_if_waiting`](Self::close_if_waiting). Returns whether
     /// an error arrived on this pass.
     pub(super) fn collect_export(&mut self) -> bool {
-        let Some(outcome) = self.export.as_ref().map(Receiver::try_recv) else {
+        let Some(outcome) = syzygy::background::collect(&mut self.export) else {
             return false;
         };
-        let result = match outcome {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => {
-                Err("The export stopped before it was finished".to_owned())
-            }
-        };
+        let result =
+            outcome.unwrap_or_else(|_| Err("The export stopped before it was finished".to_owned()));
         let failed = result.is_err();
-        self.export = None;
         self.tell_about_export(result);
         if failed {
             self.cancel_quit_after_export_error();

@@ -248,6 +248,29 @@ fn a_window_command_cannot_hide_the_export_failure_that_arrives_with_it()
 }
 
 #[test]
+fn hidden_again_while_quit_waits_for_an_export() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (mut harness, host) = exporting(directory.path(), "hidden.mid");
+    press_close(&mut harness);
+    harness.run();
+    fake::run_jobs(&host);
+    let mut input = egui::RawInput::default();
+    let root = egui::ViewportId::ROOT;
+    input.viewports.entry(root).or_default().occluded = Some(true);
+    let output = harness.ctx.clone().run_logic(&input, |ctx| {
+        eframe::App::logic(harness.state_mut(), ctx, &mut eframe::Frame::_new_kittest());
+    });
+    let commands = output
+        .viewport_commands
+        .get(&root)
+        .ok_or("no visible frame for the result")?;
+    assert!(commands.contains(&egui::ViewportCommand::Focus));
+    harness.step();
+    assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    Ok(())
+}
+
+#[test]
 fn covered_controls_cannot_edit_the_pattern_behind_discard() {
     let mut harness = harness();
     harness.state_mut().model.cycle_step(0, 1);

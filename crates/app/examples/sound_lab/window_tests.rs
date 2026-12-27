@@ -253,6 +253,32 @@ fn a_window_command_cannot_hide_the_save_failure_that_arrives_with_it() -> TestR
 }
 
 #[test]
+fn hidden_again_while_quit_waits_for_a_save() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab save to the app");
+    close_requested(&mut window);
+    window.run();
+    drop(window.state_mut().job.take().ok_or("no save")?);
+    let mut input = egui::RawInput::default();
+    let root = egui::ViewportId::ROOT;
+    input.viewports.entry(root).or_default().minimized = Some(true);
+    let output = window.ctx.clone().run_logic(&input, |ctx| {
+        window.state_mut().lab.receive_close(ctx);
+    });
+    let commands = output
+        .viewport_commands
+        .get(&root)
+        .ok_or("the result stayed hidden")?;
+    assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
+    assert!(commands.contains(&egui::ViewportCommand::Focus));
+    window.step();
+    assert!(!sent(&window, &egui::ViewportCommand::Close));
+    window.run();
+    window.get_by_label_contains("Saving stopped");
+    Ok(())
+}
+
+#[test]
 fn covered_controls_cannot_save_a_draft_behind_discard() -> TestResult {
     let mut window = shown()?;
     click(&mut window, "Lab duplicate sound");

@@ -21,6 +21,11 @@ pub fn hold_close(ctx: &Context) -> bool {
         return false;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    restore_hidden(ctx);
+    true
+}
+
+pub(crate) fn restore_hidden(ctx: &Context) {
     // On macOS egui-winit queries minimisation only at startup. A hidden
     // window can report just occlusion, and cannot take focus until restored.
     let hidden = ctx.input(|i| {
@@ -31,7 +36,6 @@ pub fn hold_close(ctx: &Context) -> bool {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
-    true
 }
 
 /// An edit still needs to reach its field in this UI pass. A command

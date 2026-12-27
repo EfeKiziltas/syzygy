@@ -3,8 +3,8 @@
 
 use super::Work;
 use std::path::PathBuf;
-use std::sync::{Arc, mpsc::Receiver};
-use syzygy::background::{Job, for_window};
+use std::sync::Arc;
+use syzygy::background::{Job, Reply, for_window};
 use syzygy::maker_footer::Choice;
 use syzygy_document::instrument::{SoundChecks, kit::Kit, shelf::Shelf};
 
@@ -60,7 +60,7 @@ impl Save {
         ctx: &eframe::egui::Context,
         files: &Files,
         work: &Work,
-    ) -> (Job, Receiver<Report>) {
+    ) -> (Job, Reply<Report>) {
         let mut files = files.clone();
         let mut work = work.clone();
         for_window(ctx, move || {
