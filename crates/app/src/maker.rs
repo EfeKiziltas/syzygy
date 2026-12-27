@@ -279,7 +279,7 @@ pub fn instrument_maker(
                         accessible: format!("{scope} instrument name"),
                     };
                     name_field(ui, field, &mut draft.name, &mut draft.made.name, &others);
-                    tint_picker(ui, scope, &mut draft.made.tint);
+                    tint_picker(ui, id, scope, &mut draft.made.tint);
                 });
                 name_problem(ui, &draft.name, &draft.made.name, &others);
             }
@@ -402,7 +402,7 @@ fn sound_list(
             Parts::Kit { .. } => sound.kit_label(),
         };
         let button = Button::selectable(selected, label.as_ref()).frame_when_inactive(true);
-        keep_button_focus(ui, id.with(("sound", sounds.id(place))));
+        keep_button_focus(ui, id.with(("sound", sounds.slot_id(place))));
         let response = ui.add(button);
         let name = format!("{scope} sound {label}");
         response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, &name));
@@ -686,13 +686,14 @@ fn name_problem(ui: &mut egui::Ui, draft: &NameDraft, name: &Name, others: &Othe
 }
 
 /// The colours, side by side, with a ring around the one it has.
-fn tint_picker(ui: &mut egui::Ui, scope: &str, tint: &mut Tint) {
+fn tint_picker(ui: &mut egui::Ui, id: Id, scope: &str, tint: &mut Tint) {
     let theme = theme::theme_of(ui);
     ui.label("Colour");
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for one in Tint::ALL {
             let size = egui::vec2(SWATCH, theme::CONTROL_HEIGHT);
+            keep_button_focus(ui, id.with(("colour", one)));
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             let chosen = *tint == one;
             let name = format!("{scope} colour {}", one.name().to_lowercase());

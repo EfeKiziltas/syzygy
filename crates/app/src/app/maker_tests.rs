@@ -1,5 +1,6 @@
 //! Making instruments in the window, operated like a user would.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
@@ -1817,33 +1818,133 @@ fn tab_immediately_after_undo_at_the_sound_limit_reaches_the_name() -> TestResul
     Ok(())
 }
 
+/// Discover actions in reading order between the panel's name field and Done.
+/// Text and number fields have their own editing and Undo behaviour.
+fn instrument_actions(
+    harness: &Harness<'static, DrumApp>,
+    track: usize,
+) -> Result<BTreeSet<String>, &'static str> {
+    let name = format!("Track {track} instrument name");
+    let done = format!("Track {track} done with the instrument");
+    let mut actions = BTreeSet::new();
+    let panel = harness
+        .root()
+        .children_recursive()
+        .skip_while(|node| node.accesskit_node().label().as_ref() != Some(&name));
+    for element in panel {
+        let node = element.accesskit_node();
+        if !node.is_disabled()
+            && !node.is_text_input()
+            && node.numeric_value().is_none()
+            && node.data().supports_action(egui::accesskit::Action::Focus)
+        {
+            let label = node.label().ok_or("unlabelled instrument action")?;
+            let last = label == done;
+            actions.insert(label);
+            if last {
+                break;
+            }
+        }
+    }
+    assert!(actions.contains(&done));
+    assert!(actions.contains(&format!("Track {track} listen")));
+    Ok(actions)
+}
+
+fn check_history_focus(
+    harness: &mut Harness<'static, DrumApp>,
+    before: &Model,
+    restored: &str,
+    edited: &str,
+) {
+    let after = harness.state().model.clone();
+    harness.get_by_label(edited).focus();
+    harness.run();
+    assert!(
+        harness.get_by_label(edited).accesskit_node().is_focused(),
+        "{edited}"
+    );
+    let undo = egui::Modifiers::COMMAND;
+    let redo = undo | egui::Modifiers::SHIFT;
+    for (keys, label, model) in [(undo, restored, before), (redo, edited, &after)] {
+        harness.key_press_modifiers(keys, egui::Key::Z);
+        harness.run();
+        assert_eq!(&harness.state().model, model);
+        assert!(
+            harness.get_by_label(label).accesskit_node().is_focused(),
+            "{label} shift={}",
+            keys.shift
+        );
+    }
+}
+
+fn check_surviving_actions(harness: &mut Harness<'static, DrumApp>, clicks: &[&str]) -> TestResult {
+    let before = harness.state().model.clone();
+    let original = instrument_actions(harness, 1)?;
+    for label in clicks {
+        click(harness, label);
+    }
+    assert_ne!(before, harness.state().model, "{clicks:?}");
+    let changed = instrument_actions(harness, 1)?;
+    for label in original.intersection(&changed) {
+        check_history_focus(harness, &before, label, label);
+    }
+    Ok(())
+}
+
 #[test]
-fn undoing_a_loaded_preset_keeps_the_keyboard_when_the_saved_buttons_change() -> TestResult {
+fn actions_survive_undo_and_redo_when_the_saved_buttons_change() -> TestResult {
+    for clicks in [
+        &["Track 1 colour forest"][..],
+        &["Track 1 load preset", "Ride · Bell · Ping"],
+        &["Track 1 add from kit", "Ride · Bell · Ping"],
+        &["Track 1 duplicate sound"],
+        &["Track 1 remove the sound"],
+    ] {
+        let folder = tempfile::tempdir()?;
+        let mut model = shared_ride(1)?;
+        model.add_sound(0);
+        model.set_sound(0, SoundChoice::builtin(0));
+        let mut harness = shown(app_in(folder.path(), model));
+        click(&mut harness, "Track 1 edit the instrument");
+        click(&mut harness, "Track 1 save to my instruments");
+        check_surviving_actions(&mut harness, clicks)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn the_keyboard_follows_a_sound_through_a_preset_rename() -> TestResult {
     let folder = tempfile::tempdir()?;
     let mut harness = shown(app_in(folder.path(), shared_ride(1)?));
     click(&mut harness, "Track 1 edit the instrument");
     click(&mut harness, "Track 1 save to my instruments");
-    let load = "Track 1 load preset";
-    for label in [
-        load,
-        "Track 1 playing technique",
-        "Track 1 MIDI export note",
-        "Track 1 done with the instrument",
-    ] {
-        click(&mut harness, load);
-        click(&mut harness, "Ride · Bell · Ping");
-        assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 53);
-        harness.get_by_label(label).focus();
-        harness.run();
-        assert!(harness.get_by_label(label).accesskit_node().is_focused());
-        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-        harness.run();
-        assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 51);
-        assert!(
-            harness.get_by_label(label).accesskit_node().is_focused(),
-            "{label}"
-        );
-    }
+    let before = harness.state().model.clone();
+    assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 51);
+    click(&mut harness, "Track 1 load preset");
+    click(&mut harness, "Ride · Bell · Ping");
+    assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 53);
+    check_history_focus(
+        &mut harness,
+        &before,
+        "Track 1 sound Bright",
+        "Track 1 sound Ping",
+    );
+    Ok(())
+}
+
+#[test]
+fn the_keyboard_follows_a_sound_that_moves_when_its_neighbour_is_removed() -> TestResult {
+    let mut model = shared_ride(1)?;
+    model.add_sound(0);
+    model.set_sound(0, SoundChoice::builtin(0));
+    let mut harness = shown(quiet_for(model.clone()));
+    click(&mut harness, "Track 1 edit the instrument");
+    assert_eq!(sound_names(&harness, 0)?, ["Bright", "Bright 2"]);
+    click(&mut harness, "Track 1 remove the sound");
+    assert_eq!(sound_names(&harness, 0)?, ["Bright 2"]);
+    let moved = "Track 1 sound Bright 2";
+    check_history_focus(&mut harness, &model, moved, moved);
     Ok(())
 }
 
@@ -1880,17 +1981,8 @@ fn undo_and_redo_keep_the_keyboard_on_the_instrument_action() -> TestResult {
     assert_ne!(edited, coloured);
 
     let listen = "Track 2 listen";
-    for label in [
-        listen,
-        "Track 2 sound Dry",
-        "Track 2 sound Dry 2",
-        "Track 2 add from kit",
-        "Track 2 duplicate sound",
-        "Track 2 remove the sound",
-        "Track 2 save to my instruments",
-        "Track 2 load preset",
-        "Track 2 done with the instrument",
-    ] {
+    for action in instrument_actions(&harness, 2)? {
+        let label = action.as_str();
         harness.get_by_label(label).focus();
         harness.run();
         assert!(

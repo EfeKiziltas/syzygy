@@ -290,6 +290,13 @@ impl SoundList {
         self.slot(place).sound_id
     }
 
+    /// The slot keeps its identity across moves and preset loads. Use
+    /// [`id`](Self::id) for a queued action or a lookup with [`place_of`](Self::place_of).
+    #[must_use]
+    pub fn slot_id(&self, place: usize) -> SoundId {
+        self.slot(place).origin
+    }
+
     /// Where this sound is now, if still present.
     #[must_use]
     pub fn place_of(&self, id: SoundId) -> Option<usize> {
