@@ -643,31 +643,36 @@ mod tests {
         assert!((0.000_5..0.002).contains(&loudest(end)), "{}", loudest(end));
     }
 
+    fn sine(hz: f64, seconds: f64, time: f64) -> f64 {
+        (TAU * hz * time).sin() * (-6.9 * time / seconds).exp()
+    }
+
     #[test]
     fn a_partial_group_adds_its_last_tone_without_a_heap_buffer() {
         use super::super::recipe::mode;
         let group = [mode(480.0, 0.1, 0.3); LANES];
         let last = mode(960.0, 0.5, 0.4);
         let too_high = mode(23_000.0, 1.0, 0.3);
-        let mut expected = [0.0; 96];
-        ring(&mut expected, group.into_iter(), STILL, 1.0, RATE);
-        let first = expected;
-        ring(&mut expected, [last].into_iter(), STILL, 1.0, RATE);
-        assert_ne!(expected, first);
         let mut actual = [0.0; 96];
         let cost = allocation_counter::measure(|| {
             let all = group.into_iter().chain([too_high, last]);
             ring(&mut actual, all, STILL, 1.0, RATE);
         });
-        assert_eq!(actual, expected);
         assert_eq!(cost.count_total, 0);
+        // Calculate the expected sum independently of the lane packing.
+        for (frame, sample) in (1_u16..).zip(actual) {
+            let time = f64::from(frame) / RATE;
+            let expected =
+                count(LANES) * 0.1 * sine(480.0, 0.3, time) + 0.5 * sine(960.0, 0.4, time);
+            assert!((f64::from(sample) - expected).abs() < 1e-4);
+        }
     }
 
     #[test]
     fn a_tone_matches_the_sine_it_stands_for() {
         for (index, sample) in (1_u16..).zip(tone(0.1, STILL)) {
             let time = f64::from(index) / RATE;
-            let exact = (TAU * 480.0 * time).sin() * (-6.9 * time / 0.1).exp();
+            let exact = sine(480.0, 0.1, time);
             assert!((f64::from(sample) - exact).abs() < 1e-4, "sample {index}");
         }
     }
