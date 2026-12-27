@@ -764,14 +764,25 @@ mod tests {
         let (_folder, file) = copy()?;
         let mut kit = Kit::open(&file)?;
         let mut kicks = kit.sounds(Instrument::Kick).clone();
-        kicks.get_mut(0).use_preset_name = false;
-        kit.keep(&file, Instrument::Kick, &kicks)?;
-        assert!(kit.sounds(Instrument::Kick).get(0).use_preset_name);
+        let mut checks = SoundChecks::default();
+        for place in 0..kicks.count() {
+            kicks.get_mut(place).use_preset_name = false;
+        }
+        kit.keep_with_checks(&file, Instrument::Kick, &kicks, &mut checks)?;
+        assert!(
+            kit.sounds(Instrument::Kick)
+                .iter()
+                .all(|sound| sound.use_preset_name)
+        );
         assert_eq!(kit, Kit::open(&file)?);
 
         // A subsequent knob edit must not look like a second writer.
         *knob(&mut kicks.get_mut(0).design, "pitch_hz")? += 1.0;
-        kit.keep(&file, Instrument::Kick, &kicks)?;
+        kit.keep_with_checks(&file, Instrument::Kick, &kicks, &mut checks)?;
+        assert_eq!(
+            kit.sounds(Instrument::Kick).get(0).design,
+            kicks.get(0).design
+        );
         assert_eq!(kit, Kit::open(&file)?);
         Ok(())
     }
