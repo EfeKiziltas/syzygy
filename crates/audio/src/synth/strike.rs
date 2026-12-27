@@ -169,7 +169,7 @@ fn excite(
         .map_or(0, |last| last + 1);
     for burst in recipe.bursts.iter().take(bursts) {
         if burst.level <= 0.0 {
-            noise.skip(part.len().div_ceil(noise_stride(rate)));
+            noise.skip(draws(part.len(), rate));
             continue;
         }
         let level = burst.level * hardness.powf(burst.bite);
@@ -398,20 +398,49 @@ fn ring(
     }
 }
 
-/// Keep the force of the stick and wash against the ringing tones. Faster
-/// devices typically double or quadruple 44.1 or 48 kHz. Take a new noise
-/// value at that base rate and run the filters at the full output rate.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "The output rate is positive and fits in a u32."
-)]
-fn noise_stride(rate: f64) -> usize {
-    ((rate / 48_000.0).round() as usize).max(1)
+// Render noise at up to 48 kHz. Drawing it afresh at a faster rate can
+// change the balance of stick and wash against the ringing tones.
+const NOISE_HZ: f64 = 48_000.0;
+
+fn draws(length: usize, rate: f64) -> usize {
+    // Both rates are whole numbers. Divide last to avoid an extra draw.
+    round_up(count(length) * rate.min(NOISE_HZ) / rate)
 }
 
-/// Adds a burst of noise to `out`; a softer hit makes a duller one.
-fn rattle(out: &mut [f32], burst: &Burst, hardness: f64, noise: &mut Noise, rate: f64) {
+/// Upsample from 48 kHz by Catmull–Rom interpolation. Zero neighbours
+/// let the first and last samples meet the silence outside the burst.
+fn stretch(samples: impl Iterator<Item = f64>, out: &mut [f32], rate: f64) {
+    let mut padded = samples.chain([0.0; 3]);
+    let mut window = [
+        0.0,
+        padded.next().unwrap_or_default(),
+        padded.next().unwrap_or_default(),
+    ];
+    let mut phase = 0.0;
+    let inverse = rate.recip();
+    let mut output = out.iter_mut();
+    for after in padded {
+        let [before, start, end] = window;
+        let linear = end - before;
+        let quadratic = 2.0 * before - 5.0 * start + 4.0 * end - after;
+        let cubic = 3.0 * (start - end) + after - before;
+        while phase < rate {
+            let Some(sample) = output.next() else {
+                return;
+            };
+            let t = phase * inverse;
+            *sample = single(start + 0.5 * t * (linear + t * (quadratic + t * cubic)));
+            phase += NOISE_HZ;
+        }
+        phase -= rate;
+        window = [start, end, after];
+    }
+}
+
+/// Fill the empty buffer with a burst. A softer hit makes a duller one.
+fn rattle(out: &mut [f32], burst: &Burst, hardness: f64, noise: &mut Noise, output_rate: f64) {
+    let length = draws(out.len(), output_rate);
+    let rate = output_rate.min(NOISE_HZ);
     let smoothing = |hz: f64| 1.0 - (-TAU * hz.min(rate * 0.45) / rate).exp();
     let low = smoothing(burst.low_hz);
     let high = smoothing(burst.high_hz * f64::midpoint(1.0, hardness));
@@ -423,30 +452,33 @@ fn rattle(out: &mut [f32], burst: &Burst, hardness: f64, noise: &mut Noise, rate
     let mut bottom = [0.0; 2];
     // At 16 decay times even the largest value the filters can return
     // rounds to zero in f32. The stick can be that short beside a cymbal.
-    let stride = noise_stride(rate);
-    let active = frames(16.0 * burst.seconds, rate).div_ceil(stride);
-    for chunk in out.chunks_mut(stride).take(active) {
-        let draw = noise.next();
-        for sample in chunk {
-            let mut value = draw;
-            for memory in &mut top {
-                *memory += high * (value - *memory);
-                value = *memory;
-            }
-            for memory in &mut bottom {
-                *memory += low * (value - *memory);
-                value -= *memory;
-            }
-            *sample += single(value * level);
-            level *= shrink;
+    let active = frames(16.0 * burst.seconds, rate).min(length);
+    let samples = (0..active).map(|_| {
+        let mut value = noise.next();
+        for memory in &mut top {
+            *memory += high * (value - *memory);
+            value = *memory;
+        }
+        for memory in &mut bottom {
+            *memory += low * (value - *memory);
+            value -= *memory;
+        }
+        let sample = value * level;
+        level *= shrink;
+        sample
+    });
+    if output_rate > NOISE_HZ {
+        stretch(samples, out, output_rate);
+    } else {
+        for (sample, value) in out.iter_mut().zip(samples) {
+            *sample = single(value);
         }
     }
-    // The following wash must start at the same place in the noise.
-    noise.skip(out.len().div_ceil(stride).saturating_sub(active));
-    // A stick lands at once. The wires and the surrounding air take a
-    // few milliseconds to answer, without delaying the stroke itself.
+    // A silent or exhausted layer still advances the following wash.
+    noise.skip(length.saturating_sub(active));
+    // The wires and air answer a little later than the stick.
     if burst.rise_seconds > 0.0 {
-        let rise = frames(burst.rise_seconds, rate);
+        let rise = frames(burst.rise_seconds, output_rate);
         let step = 1.0 / count(rise);
         for (frame, sample) in out.iter_mut().take(rise).enumerate() {
             *sample *= single(count(frame) * step);
@@ -460,10 +492,17 @@ fn decay(seconds: f64, rate: f64) -> f64 {
 }
 
 /// How many samples last `seconds`, but at least one.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn frames(seconds: f64, rate: f64) -> usize {
-    // Small and positive, so the cast cannot lose anything that matters.
-    ((seconds * rate).ceil() as usize).max(1)
+    round_up(seconds * rate).max(1)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "The number of samples in a sound is small and non-negative."
+)]
+fn round_up(samples: f64) -> usize {
+    samples.ceil() as usize
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -684,7 +723,7 @@ mod tests {
             excite(&recipe, 1.0, seed, rate, &mut [0.0; 96], &mut out);
             out
         };
-        for (rate, expected) in [(RATE, 96), (88_200.0, 48), (192_000.0, 24)] {
+        for (rate, expected) in [(RATE, 96), (88_200.0, 53), (192_000.0, 24)] {
             let combined = play(&[silent, wash], 17, rate);
             let mut later = Noise(17);
             for _ in 0..expected {
@@ -696,6 +735,20 @@ mod tests {
     }
 
     #[test]
+    fn double_rate_keeps_each_sample_and_fills_the_gaps_to_silence() {
+        let mut out = [0.0; 14];
+        stretch([0.0, 1.0, 0.0, -1.0, 0.0].into_iter(), &mut out, 96_000.0);
+        // The middle of each interval has weights [-1, 9, 9, -1] / 16.
+        assert_eq!(
+            out,
+            [
+                0.0, 0.5625, 1.0, 0.625, 0.0, -0.625, -1.0, -0.5625, 0.0, 0.0625, 0.0, 0.0, 0.0,
+                0.0
+            ]
+        );
+    }
+
+    #[test]
     fn a_burst_ending_between_noise_draws_keeps_the_next_one_in_step() {
         for seconds in [0.0009, 0.1] {
             let tick = super::super::recipe::burst(1.0, (500.0, 3_000.0), seconds, 0.7);
@@ -703,7 +756,8 @@ mod tests {
             let mut noise = Noise(17);
             rattle(&mut [0.0; 1_599], &tick, 1.0, &mut noise, 88_200.0);
             let mut full = Noise(17);
-            for _ in 0..800 {
+            // 1,599 samples last just over 870 periods of 48 kHz.
+            for _ in 0..871 {
                 full.next();
             }
             assert_eq!(noise.next().to_bits(), full.next().to_bits());

@@ -603,19 +603,23 @@ mod tests {
         let ride = kit.preset(Articulation::RideBow).ok_or("no bow")?;
         let pedal = kit.preset(Articulation::HatPedal).ok_or("no pedal")?;
         let balance = |rate| {
-            let [stick, foot] = [ride, pedal].map(|preset| {
-                let sound = preset.sound(kit).design.sounds(rate);
-                energy(sound.of(Step::Accent))
-            });
-            10.0 * (stick / foot).log10()
+            let [stick, foot] = [ride, pedal].map(|preset| preset.sound(kit).design.sounds(rate));
+            [Step::Ghost, Step::Stroke, Step::Accent].map(|step| {
+                (
+                    step,
+                    10.0 * (energy(stick.of(step)) / energy(foot.of(step))).log10(),
+                )
+            })
         };
         let reference = balance(48_000);
         for rate in [44_100, 88_200, 96_000, 176_400, 192_000] {
-            let change = balance(rate) - reference;
-            assert!(
-                change.abs() < 1.5,
-                "{rate} Hz changed the balance by {change} dB"
-            );
+            for ((step, level), (_, original)) in balance(rate).into_iter().zip(reference) {
+                let change = level - original;
+                assert!(
+                    change.abs() < 1.5,
+                    "{step:?} at {rate} Hz changed the balance by {change} dB"
+                );
+            }
         }
         Ok(())
     }
