@@ -1382,6 +1382,22 @@ fn a_made_ride_reusing_a_wav_on_the_bell_keeps_its_note_and_stroke() -> Result<(
 }
 
 #[test]
+fn the_preset_name_link_can_change_on_its_own_but_stays_with_its_name() -> Result<(), Box<dyn Error>>
+{
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let before = model.made_of(0).ok_or("lost Ride")?;
+    let mut personal = before.as_ref().clone();
+    personal.sounds.get_mut(0).use_preset_name = false;
+    assert_eq!(before.with_changes(&before, &personal), personal);
+
+    let mut renamed = before.as_ref().clone();
+    renamed.sounds.get_mut(0).name = Name::new("Another name")?;
+    assert_eq!(renamed.with_changes(&before, &personal), renamed);
+    Ok(())
+}
+
+#[test]
 fn renaming_a_sound_keeps_its_personal_name_through_edits_and_reopening()
 -> Result<(), Box<dyn Error>> {
     let mut model = four_tracks();

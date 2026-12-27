@@ -234,6 +234,12 @@ impl MadeInstrument {
             if rename {
                 sound.name.clone_from(&now.name);
                 sound.use_preset_name = now.use_preset_name;
+            } else if old.name == now.name && sound.name == old.name {
+                change(
+                    &mut sound.use_preset_name,
+                    &old.use_preset_name,
+                    &now.use_preset_name,
+                );
             }
             change(&mut sound.key, &old.key, &now.key);
             change(
