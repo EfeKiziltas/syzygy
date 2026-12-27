@@ -76,6 +76,19 @@ pub fn four_tracks() -> Model {
     ])
 }
 
+/// The first row of [`four_tracks`] and the row at `other` share one editable ride.
+///
+/// # Errors
+///
+/// When the ride could not be made or the other row is missing.
+pub fn shared_ride(other: usize) -> Result<Model, &'static str> {
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let ride = model.made_of(0).ok_or("no Ride")?;
+    row_mut(&mut model, other)?.set_instrument(ride);
+    Ok(model)
+}
+
 /// Same notes and sound, separate identities. Swapping the first two
 /// rows should be undoable even though the pattern sounds unchanged.
 #[must_use]

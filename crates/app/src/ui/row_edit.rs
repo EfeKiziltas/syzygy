@@ -137,7 +137,15 @@ fn apply(model: &mut Model, shelf: &Shelf, row: usize, edit: &RowEdit) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syzygy_document::fixtures::{four_tracks, row};
+    use egui_kittest::Harness;
+    use syzygy_document::fixtures::{four_tracks, knob, row, shared_ride};
+
+    fn after_frame(model: Model, mut edits: Vec<(RowId, RowEdit)>) -> Harness<'static, Model> {
+        Harness::builder().build_ui_state(
+            move |ui, model| apply_edits(ui, model, &Shelf::default(), std::mem::take(&mut edits)),
+            model,
+        )
+    }
 
     #[test]
     fn a_drag_ending_after_removal_does_not_move_the_neighbour_or_drop_later_edits()
@@ -145,7 +153,7 @@ mod tests {
         let model = four_tracks();
         let gone = row(&model, 0)?.id;
         let last = row(&model, 3)?.id;
-        let mut edits = vec![
+        let edits = vec![
             (gone, RowEdit::Remove),
             (gone, RowEdit::MoveTo(2)),
             (last, RowEdit::MoveTo(0)),
@@ -153,26 +161,19 @@ mod tests {
         let mut expected = model.clone();
         expected.remove_row(0);
         expected.move_row(2, 0);
-        let window = egui_kittest::Harness::builder().build_ui_state(
-            move |ui, model| apply_edits(ui, model, &Shelf::default(), std::mem::take(&mut edits)),
-            model,
-        );
-        assert_eq!(window.state(), &expected);
+        assert_eq!(after_frame(model, edits).state(), &expected);
         Ok(())
     }
 
     #[test]
     fn a_duplicate_uses_the_same_frame_level_from_a_shared_row() -> Result<(), &'static str> {
-        use syzygy_document::fixtures::{knob, row_mut};
-        let mut model = four_tracks();
-        model.make_instrument(0, &|_| false);
+        let model = shared_ride(1)?;
         let before = model.made_of(0).ok_or("no instrument")?;
-        row_mut(&mut model, 1)?.set_instrument(Arc::clone(&before));
         let mut now = before.as_ref().clone();
         *knob(&mut now.sounds.get_mut(0).design, "level")? = 0.36;
         let expected = now.sounds.get(0).design;
         assert_ne!(before.sounds.get(0).design, expected);
-        let mut edits = vec![
+        let edits = vec![
             (
                 row(&model, 0)?.id,
                 RowEdit::DuplicateSound(before.sounds.id(0)),
@@ -185,13 +186,42 @@ mod tests {
                 },
             ),
         ];
-        let window = egui_kittest::Harness::builder().build_ui_state(
-            move |ui, model| apply_edits(ui, model, &Shelf::default(), std::mem::take(&mut edits)),
-            model,
-        );
+        let window = after_frame(model, edits);
         let after = window.state().made_of(0).ok_or("gone")?;
         assert_eq!(after.sounds.count(), 2);
         assert_eq!(after.sounds.get(1).design, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn loading_another_bow_preset_retires_a_bell_edit_on_the_other_track()
+    -> Result<(), &'static str> {
+        use syzygy_engine::{Articulation, Instrument};
+
+        let model = shared_ride(1)?;
+        let before = model.made_of(0).ok_or("no Ride")?;
+        let mut bell = before.as_ref().clone();
+        bell.sounds
+            .get_mut(0)
+            .set_articulation(Some(Articulation::RideBell));
+        assert_eq!(bell.sounds.get(0).key.number(), 53);
+
+        let mut loaded = before.as_ref().clone();
+        let dark = Kit::shipped().sounds(Instrument::Ride).get(1);
+        *loaded.sounds.get_mut(0) = dark.clone();
+        loaded.sounds.mark_replaced(0);
+        let edit = |now| RowEdit::EditInstrument {
+            before: Arc::clone(&before),
+            now: Arc::new(now),
+        };
+        let edits = vec![
+            (row(&model, 0)?.id, edit(bell)),
+            (row(&model, 1)?.id, edit(loaded)),
+        ];
+        let window = after_frame(model, edits);
+        let after = row(window.state(), 0)?.selected_sound();
+        assert_eq!(after.key.number(), 51);
+        assert_eq!(after, dark);
         Ok(())
     }
 }

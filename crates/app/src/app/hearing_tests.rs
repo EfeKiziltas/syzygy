@@ -20,7 +20,7 @@ use super::ui_tests::{repaint_delay, window};
 use crate::audio_link::RETRY_INTERVAL;
 use crate::fake::{self, Call, Queue, SharedHost, SharedOutput, advance};
 use crate::menu::MenuAction;
-use syzygy_document::fixtures::{four_tracks, row_mut, shaker};
+use syzygy_document::fixtures::{four_tracks, row_mut, shaker, shared_ride};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -596,11 +596,7 @@ fn a_delayed_listen_cannot_switch_between_a_track_wav_and_its_stand_in() -> Test
 fn listen_cannot_follow_a_preset_chosen_in_the_same_slot_and_frame() -> TestResult {
     use super::test_support::delayed_click;
     for number in [1, 3] {
-        let mut model = four_tracks();
-        model.make_instrument(0, &|_| false);
-        let shared = model.made_of(0).ok_or("lost Ride")?;
-        row_mut(&mut model, 2)?.set_instrument(shared);
-        let mut rig = Rig::new(model);
+        let mut rig = Rig::new(shared_ride(2)?);
         rig.open_panel(1);
         if number == 3 {
             rig.open_panel(3);

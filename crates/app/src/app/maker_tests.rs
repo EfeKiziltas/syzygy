@@ -27,7 +27,7 @@ use crate::fake;
 use crate::host::FileRequest;
 use crate::menu::MenuAction;
 use crate::{MIN_SIZE, OPENING_SIZE};
-use syzygy_document::fixtures::{four_tracks, row_mut, shaker};
+use syzygy_document::fixtures::{four_tracks, row_mut, shaker, shared_ride};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -1616,14 +1616,6 @@ fn undoing_a_preset_expires_the_old_copy_duplicate_and_remove_buttons() -> TestR
     Ok(())
 }
 
-fn shared_ride() -> Result<Model, Box<dyn Error>> {
-    let mut model = four_tracks();
-    model.make_instrument(0, &|_| false);
-    let shared = model.made_of(0).ok_or("lost Ride")?;
-    row_mut(&mut model, 1)?.set_instrument(shared);
-    Ok(model)
-}
-
 fn turn_ride_stick(harness: &Harness<'static, DrumApp>) -> egui::Event {
     use egui::accesskit::{Action, ActionData, ActionRequest};
     let (target_node, target_tree) = harness
@@ -1642,7 +1634,7 @@ fn turn_ride_stick(harness: &Harness<'static, DrumApp>) -> egui::Event {
 
 #[test]
 fn a_shared_preset_keeps_the_other_panels_colour_change_but_retires_its_old_knobs() -> TestResult {
-    let mut harness = shown(quiet_for(shared_ride()?));
+    let mut harness = shown(quiet_for(shared_ride(1)?));
     click(&mut harness, "Track 1 edit the instrument");
     click(&mut harness, "Track 2 edit the instrument");
     click(&mut harness, "Track 2 load preset");
@@ -1695,7 +1687,7 @@ fn a_held_replace_does_not_follow_a_preset_into_the_next_frame() -> TestResult {
     for target in [0, 1] {
         let folder = tempfile::tempdir()?;
         let file = folder.path().join("instruments.json");
-        let mut model = shared_ride()?;
+        let mut model = shared_ride(1)?;
         model.add_sound(0);
         model.set_sound(1, SoundChoice::builtin(target));
         let mut harness = shown(app_in(folder.path(), model));
@@ -1728,7 +1720,7 @@ fn a_held_replace_does_not_follow_a_preset_into_the_next_frame() -> TestResult {
 fn a_shared_preset_retires_duplicate_and_remove_only_for_that_sound() -> TestResult {
     for (action, count) in [("duplicate sound", 3), ("remove the sound", 1)] {
         for target in [0, 1] {
-            let mut model = shared_ride()?;
+            let mut model = shared_ride(1)?;
             model.add_sound(0);
             model.set_sound(0, SoundChoice::builtin(target));
             let mut harness = shown(quiet_for(model));
@@ -1759,7 +1751,7 @@ fn replacing_a_saved_instrument_cannot_take_a_preset_chosen_at_the_same_time() -
     for number in [1, 2] {
         let folder = tempfile::tempdir()?;
         let file = folder.path().join("instruments.json");
-        let mut harness = shown(app_in(folder.path(), shared_ride()?));
+        let mut harness = shown(app_in(folder.path(), shared_ride(1)?));
         click(&mut harness, "Track 1 edit the instrument");
         click(&mut harness, "Track 1 save to my instruments");
         let saved = std::fs::read(&file)?;

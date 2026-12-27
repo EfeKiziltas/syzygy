@@ -299,7 +299,7 @@ fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Preset> {
 mod tests {
     use super::*;
     use std::error::Error;
-    use syzygy_document::fixtures::{four_tracks, knob, row};
+    use syzygy_document::fixtures::{four_tracks, knob, row, shared_ride};
     use syzygy_engine::Articulation;
 
     #[test]
@@ -361,10 +361,8 @@ mod tests {
     #[test]
     fn remove_refers_to_what_was_shown_even_if_another_row_edits_it() -> Result<(), Box<dyn Error>>
     {
-        let mut model = four_tracks();
-        model.make_instrument(0, &|_| false);
+        let mut model = shared_ride(1)?;
         let before = model.made_of(0).ok_or("no instrument")?;
-        syzygy_document::fixtures::row_mut(&mut model, 1)?.set_instrument(Arc::clone(&before));
         let id = row(&model, 0)?.id;
         let mut remove = Request::Shelf(id, Arc::clone(&before), Choice::Forget);
         let mut save = Request::Shelf(id, Arc::clone(&before), Choice::Keep);
