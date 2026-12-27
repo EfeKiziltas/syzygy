@@ -512,6 +512,51 @@ fn namesakes_show_their_first_track_and_rejoin_the_right_sound_after_a_move() ->
 }
 
 #[test]
+fn an_edit_for_the_previous_instrument_does_not_change_the_new_one_or_its_other_tracks()
+-> TestResult {
+    let mut model = four_tracks();
+    for (place, name) in ["Egg", "Pod"].into_iter().enumerate() {
+        let mut made = shaker()?;
+        made.name = Name::new(name)?;
+        made.sounds.add_like(0);
+        row_mut(&mut model, place)?.set_instrument(Arc::new(made));
+    }
+    let pod = row_mut(&mut model, 1)?.instrument.clone();
+    for stale in [
+        "remove the sound",
+        "duplicate sound",
+        "colour forest",
+        "sound Dry 2",
+    ] {
+        let mut harness = shown(quiet_for(model.clone()));
+        click(&mut harness, "Track 1 edit the instrument");
+        click(&mut harness, "Track 1 instrument");
+        together(&mut harness, ["Pod", &format!("Track 1 {stale}")]);
+        for place in [0, 1] {
+            let track = row(&harness, place)?;
+            assert_eq!(track.instrument, pod, "{stale} on track {}", place + 1);
+            assert_eq!(track.sound.variant, 0, "{stale}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn choosing_another_sound_cannot_redirect_a_duplicate() -> TestResult {
+    let mut model = four_tracks();
+    let mut made = shaker()?;
+    made.sounds.add_like(0);
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(made));
+    let mut harness = shown(quiet_for(model));
+    click(&mut harness, "Track 1 edit the instrument");
+    click(&mut harness, "Track 1 sound");
+    together(&mut harness, ["Dry 2", "Track 1 duplicate sound"]);
+    assert_eq!(sound_names(&harness, 0)?, ["Dry", "Dry 2"]);
+    assert_eq!(row(&harness, 0)?.sound_label(), "Dry 2");
+    Ok(())
+}
+
+#[test]
 fn choosing_another_shaker_cannot_replace_the_saved_one_in_the_same_frame() -> TestResult {
     let folder = tempfile::tempdir()?;
     let file = folder.path().join("instruments.json");

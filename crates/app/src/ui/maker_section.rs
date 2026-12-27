@@ -58,7 +58,7 @@ pub(super) fn maker_section(
     let now = changed.as_ref().unwrap_or(made);
     let sound_edit = panel.sound.map(|edit| match edit {
         SoundEdit::Choose(place) => RowEdit::SetSound(SoundChoice::builtin(place)),
-        SoundEdit::Duplicate => RowEdit::AddSound,
+        SoundEdit::Duplicate => RowEdit::DuplicateSound(now.sounds.id(row.sound.variant)),
         SoundEdit::AddPreset(preset) => RowEdit::AddPreset(preset),
         SoundEdit::Remove(place) => RowEdit::RemoveSound(now.sounds.id(place)),
     });

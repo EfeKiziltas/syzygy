@@ -33,8 +33,8 @@ pub(super) enum RowEdit {
         /// What it is now.
         now: Arc<MadeInstrument>,
     },
-    /// One more sound for that instrument.
-    AddSound,
+    /// A copy of the sound that was selected when Duplicate was pressed.
+    DuplicateSound(SoundId),
     /// A sound to add from the kit.
     AddPreset(Preset),
     /// The sound to remove. A shared instrument can lose another sound first.
@@ -93,7 +93,13 @@ fn apply(model: &mut Model, shelf: &Shelf, row: usize, edit: &RowEdit) {
     match edit {
         RowEdit::MakeInstrument => model.make_instrument(row, &|name| shelf.has(name)),
         RowEdit::EditInstrument { before, now } => model.edit_instrument(row, before, now),
-        RowEdit::AddSound => model.add_sound(row),
+        RowEdit::DuplicateSound(id) => {
+            if let Some(track) = model.rows.get(row)
+                && track.instrument.sounds().id(track.sound.variant) == *id
+            {
+                model.add_sound(row);
+            }
+        }
         RowEdit::AddPreset(preset) => model.add_preset(row, Kit::shipped(), *preset),
         RowEdit::RemoveSound(id) => {
             if let Some(made) = model.made_of(row)

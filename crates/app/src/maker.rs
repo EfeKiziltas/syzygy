@@ -220,58 +220,69 @@ pub fn instrument_maker(
     kit: &Kit,
 ) -> PanelOutput {
     let mut draft = Draft::resume(ui.ctx(), id, made);
-    if let Parts::All(taken) = parts {
-        // Equal instruments merge, so a name must be free even while typing.
-        let others = Others {
-            what: "instrument of this pattern",
-            taken,
-        };
-        ui.horizontal_wrapped(|ui| {
-            let field = NameField {
-                id: id.with("name"),
-                label: "Name",
-                accessible: format!("{scope} instrument name"),
-            };
-            name_field(ui, field, &mut draft.name, &mut draft.made.name, &others);
-            tint_picker(ui, scope, &mut draft.made.tint);
-        });
-        name_problem(ui, &draft.name, &draft.made.name, &others);
-    }
+    // A queued click belongs to the instrument and sound that were on
+    // screen, even when a picker or Undo changes them in the same frame.
     let chosen = chosen.map(|place| place.min(draft.made.sounds.last()));
+    let first = draft.made.sounds.id(0);
     let mut sound = ui
-        .horizontal_wrapped(|ui| sound_list(ui, id, scope, &draft.made.sounds, chosen, parts, kit))
+        .push_id(first, |ui| {
+            if let Parts::All(taken) = parts {
+                // Equal instruments merge, so a name must be free even while typing.
+                let others = Others {
+                    what: "instrument of this pattern",
+                    taken,
+                };
+                ui.horizontal_wrapped(|ui| {
+                    let field = NameField {
+                        id: id.with(("name", first)),
+                        label: "Name",
+                        accessible: format!("{scope} instrument name"),
+                    };
+                    name_field(ui, field, &mut draft.name, &mut draft.made.name, &others);
+                    tint_picker(ui, scope, &mut draft.made.tint);
+                });
+                name_problem(ui, &draft.name, &draft.made.name, &others);
+            }
+            ui.horizontal_wrapped(|ui| {
+                sound_list(ui, id, scope, &draft.made.sounds, chosen, parts, kit)
+            })
+            .inner
+        })
         .inner;
     let mut dragged = false;
     let mut turned = false;
     if let Some(place) = chosen {
-        let remove = sound_controls(ui, id, scope, &mut draft, place, kit, parts);
-        let before = draft.made.sounds.get(place).file.is_some();
-        (dragged, turned) = sound_body(ui, scope, &mut draft.made, place);
-        let after = draft.made.sounds.get(place).file.is_some();
-        // The buttons that go away when they are pressed.
-        if remove.is_some() || before != after {
-            pass_to_chosen_sound(ui.ctx(), id);
-        }
-        sound = sound.or(remove);
-        let sound = draft.made.sounds.get_mut(place);
-        match parts {
-            Parts::All(_) => {
-                ui.horizontal_wrapped(|ui| {
-                    presets::stroke_picker(ui, id, scope, sound, None);
-                    key_picker(ui, id, scope, &mut sound.key);
-                });
+        let slot = draft.made.sounds.id(place);
+        ui.push_id(slot, |ui| {
+            let remove = sound_controls(ui, id, scope, &mut draft, place, kit, parts);
+            let before = draft.made.sounds.get(place).file.is_some();
+            (dragged, turned) = sound_body(ui, scope, &mut draft.made, place);
+            let after = draft.made.sounds.get(place).file.is_some();
+            // The buttons that go away when they are pressed.
+            if remove.is_some() || before != after {
+                pass_to_chosen_sound(ui.ctx(), id);
             }
-            Parts::Kit {
-                instrument: family,
-                saved,
-            } if place >= saved => {
-                ui.horizontal_wrapped(|ui| {
-                    presets::stroke_picker(ui, id, scope, sound, Some(family));
-                    ui.label(format!("MIDI {}", sound.key.number()));
-                });
+            sound = sound.or(remove);
+            let sound = draft.made.sounds.get_mut(place);
+            match parts {
+                Parts::All(_) => {
+                    ui.horizontal_wrapped(|ui| {
+                        presets::stroke_picker(ui, id, scope, sound, None);
+                        key_picker(ui, id, scope, &mut sound.key);
+                    });
+                }
+                Parts::Kit {
+                    instrument: family,
+                    saved,
+                } if place >= saved => {
+                    ui.horizontal_wrapped(|ui| {
+                        presets::stroke_picker(ui, id, scope, sound, Some(family));
+                        ui.label(format!("MIDI {}", sound.key.number()));
+                    });
+                }
+                Parts::Kit { .. } => {}
             }
-            Parts::Kit { .. } => {}
-        }
+        });
     } else {
         let note = "This track plays a WAV file of its own. Choose a sound to hear the instrument.";
         ui.label(RichText::new(note).weak());
@@ -462,7 +473,6 @@ fn sound_body(
     place: usize,
 ) -> (bool, bool) {
     let tint = made.tint;
-    let slot = made.sounds.id(place);
     let sound = made.sounds.get_mut(place);
     if let Some(file) = &sound.file {
         if file_line(ui, scope, file) {
@@ -471,11 +481,7 @@ fn sound_body(
         return (false, false);
     }
     let before = sound.design;
-    // Each sound has sliders of its own: what is typed into one of them must
-    // never reach the next one.
-    let dragged = ui
-        .push_id(slot, |ui| knobs(ui, scope, tint, &mut sound.design))
-        .inner;
+    let dragged = knobs(ui, scope, tint, &mut sound.design);
     (dragged, sound.design != before)
 }
 
