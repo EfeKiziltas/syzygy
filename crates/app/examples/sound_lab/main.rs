@@ -40,7 +40,7 @@ use syzygy_audio::{Design, Transport};
 use syzygy_document::instrument::kit::{KIT_FILE, Kit, Preset};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
 use syzygy_document::instrument::{MadeInstrument, MadeSound, SoundChecks};
-use syzygy_engine::{Articulation, Instrument, PercussionKey};
+use syzygy_engine::{Articulation, Instrument};
 use syzygy_player::Player;
 
 /// What the instrument plays when it is alone: every strength is in it.
@@ -127,9 +127,9 @@ struct Session {
     said: Option<Result<String, String>>,
 }
 
-/// Renaming or recolouring an instrument leaves the player alone.
-fn tone(sound: &MadeSound) -> (Design, Option<Articulation>, PercussionKey) {
-    (sound.design, sound.articulation, sound.key)
+/// The technique can change how a hi-hat closes even when the knobs stay put.
+fn stroke(sound: &MadeSound) -> (Design, Option<Articulation>) {
+    (sound.design, sound.articulation)
 }
 
 impl Lab {
@@ -350,7 +350,7 @@ impl Session {
             &self.kit,
         );
         let original = self.work.family();
-        let before = self.work.selected().design;
+        let before = stroke(self.work.selected());
         if panel.made.is_some() || !matches!(panel.sound, None | Some(SoundEdit::Choose(_))) {
             self.work.touched = true;
             self.said = None;
@@ -363,7 +363,7 @@ impl Session {
             self.work.chosen = edit.apply(sounds, self.work.chosen, &self.kit);
         }
         let family = self.work.family();
-        if panel.sound.is_some() || self.work.selected().design != before || family != original {
+        if panel.sound.is_some() || stroke(self.work.selected()) != before || family != original {
             self.instead = None;
         }
         if family != original {
@@ -500,7 +500,8 @@ impl Session {
         let space = self.closing == Closing::Editing && !typing && ui.input(space_was_pressed);
         let mut changed = false;
         let mut picked = None;
-        let before = tone(self.heard());
+        let before = stroke(self.heard());
+        let key = self.heard().key;
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill()))
             .show(ui, |ui| {
@@ -519,9 +520,9 @@ impl Session {
             ui.ctx().request_repaint();
         }
         // A MIDI edit must update the track but is silent, just as in the app.
-        let after = tone(self.heard());
-        if changed || is_other || before != after {
-            self.refresh(is_other || before.0 != after.0 || before.1 != after.1);
+        let listen = is_other || before != stroke(self.heard());
+        if changed || listen || self.heard().key != key {
+            self.refresh(listen);
             ui.ctx().request_repaint();
         }
         if std::mem::take(&mut self.listen) {

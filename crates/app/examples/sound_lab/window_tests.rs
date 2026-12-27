@@ -228,6 +228,27 @@ fn two_unsaved_instruments_can_both_be_resumed() -> TestResult {
     Ok(())
 }
 #[test]
+fn a_new_technique_returns_to_the_edit_even_on_the_same_instrument() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Comparison sound");
+    click(&mut window, "Ride · Bell · Ping");
+    window.state_mut().audio.calls.clear();
+    click(&mut window, "Lab playing technique");
+    click(&mut window, "Ride · Edge");
+    let state = window.state();
+    assert_eq!(
+        state.lab.work.selected().articulation,
+        Some(Articulation::RideEdge)
+    );
+    assert_eq!(state.lab.heard(), state.lab.work.selected());
+    assert_eq!(
+        state.audio.calls,
+        [Heard::Accepted, Heard::Listen(Some(Articulation::RideEdge))]
+    );
+    Ok(())
+}
+
+#[test]
 fn a_new_export_note_does_not_play_or_end_a_comparison() -> TestResult {
     for compare in [false, true] {
         let mut window = shown()?;
