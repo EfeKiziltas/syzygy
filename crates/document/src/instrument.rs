@@ -233,6 +233,7 @@ impl MadeInstrument {
             let sound = made.sounds.get_mut(place);
             if rename {
                 sound.name.clone_from(&now.name);
+                sound.use_preset_name = now.use_preset_name;
             }
             change(&mut sound.key, &old.key, &now.key);
             change(

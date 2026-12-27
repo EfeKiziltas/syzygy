@@ -111,10 +111,12 @@ pub(super) fn load_preset(
             "Load knobs…"
         })
         .width(132.0);
-    let note = if set_note {
-        "Load the stroke, knobs and MIDI note. Keep personal names."
-    } else {
+    let note = if !set_note {
         "Replace only the knobs of this sound."
+    } else if sound.use_preset_name {
+        "Load the preset name, stroke, knobs and MIDI note."
+    } else {
+        "Keep this name. Load the stroke, knobs and MIDI note."
     };
     browse(
         ui,
@@ -135,7 +137,7 @@ pub(super) fn load_preset(
 }
 
 /// The playing technique controls the available limbs and how the hats
-/// close. It also suggests a MIDI note. It never replaces a file or knobs.
+/// close. A new technique also sets its MIDI note, leaving the sound alone.
 pub(super) fn stroke_picker(
     ui: &mut egui::Ui,
     id: Id,
@@ -164,7 +166,7 @@ pub(super) fn stroke_picker(
             &name,
             current,
             "strokes",
-            "Choose a technique for limbs, hi-hat closing and the suggested MIDI note.",
+            "Changing technique sets the limbs, hi-hat closing and standard MIDI note.",
             |ui, family| {
                 let stroke = strokes(ui, family, current);
                 if ui

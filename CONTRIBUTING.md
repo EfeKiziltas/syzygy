@@ -11,8 +11,9 @@ of a kit sound. Use **Add from kit…** to give your instrument more sounds.
 **Open** edits a kit instrument, an instrument supplied with the app or a
 draft from this session. Save any drafts you want before closing the lab.
 
-Use **Listen** for one hit, or **Play** to hear different strengths **Alone**
-or **In the groove**. Switch between **This instrument** and a **Kit sound…**
+Use **Listen** for one accent. Press **Play** with **Alone** for ghosts,
+strokes and accents, or **In the groove** for the starter backing.
+Switch between **This instrument** and a **Kit sound…**
 to compare the same part with the same backing. The backing uses the starter
 groove, leaving out parts that would double the instrument or need a third
 hand. Try both stick and pedal sounds on the hi-hat.
@@ -41,7 +42,7 @@ The three kinds of sound live in `crates/audio/src/synth/design/`.
 
 Each also has **Body** for resonance and **Level** for loudness in the kit.
 Ghosts, strokes and accents each have their own tone. Where the strike has
-a noise burst, repeated hits of that strength cycle through three attacks.
+a noise burst, each track cycles through three attacks at each strength.
 Only the first 20 ms vary. They share the ringing tail. **Listen** uses the
 first attack so you can compare small changes.
 
@@ -92,8 +93,9 @@ purpose, change the numbers there and say so in the release notes.
 Choose the oldest file version that carries all the settings. In
 `crates/document/src/storage.rs`, `version_for` uses pattern version 3 for
 an explicit limb, a WAV over a non-first kit sound, or a made instrument
-that needs the new format. The latter uses **Body**, a named technique or
-different MIDI notes across sounds. `MadeInstrument::needs_new_format`
+that needs the new format. The latter uses **Body**, a name that follows
+the preset, a named technique or different MIDI notes across sounds.
+`MadeInstrument::needs_new_format`
 also selects version 2 of the instrument list. A kit preset alone saves
 its index, even if its design uses **Body**.
 

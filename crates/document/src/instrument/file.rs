@@ -86,6 +86,8 @@ struct MadeDto {
 #[serde(deny_unknown_fields)]
 struct SoundDto {
     name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    use_preset_name: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     articulation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,7 +104,10 @@ impl MadeInstrument {
     pub(crate) fn needs_new_format(&self) -> bool {
         let base = self.sounds.get(0).key;
         self.sounds.iter().any(|sound| {
-            sound.design.uses_body() || sound.articulation.is_some() || sound.key != base
+            sound.design.uses_body()
+                || sound.articulation.is_some()
+                || sound.key != base
+                || sound.use_preset_name
         })
     }
 }
@@ -122,6 +127,7 @@ impl SoundDto {
             .map(|knob| (knob.id.to_owned(), *knob.value));
         Self {
             name: sound.name.to_string(),
+            use_preset_name: base.is_some() && sound.use_preset_name,
             articulation: sound.articulation.map(|part| part.info().id.to_owned()),
             midi_key: base
                 .filter(|key| *key != sound.key)
@@ -155,6 +161,7 @@ impl SoundDto {
         let design = Design::from_knobs(&self.kind, knobs).map_err(|error| error.to_string())?;
         Ok(MadeSound {
             name,
+            use_preset_name: base.is_none() || self.use_preset_name,
             design,
             file: self.file,
             articulation,

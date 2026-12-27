@@ -87,6 +87,7 @@ pub fn shaker() -> Result<MadeInstrument, NameError> {
             key: PercussionKey::new(70).unwrap_or(Instrument::HiHat.key()),
             articulation: None,
             name: Name::new("Dry")?,
+            use_preset_name: false,
             design: Design::Cymbal(Cymbal {
                 seconds: 0.12,
                 brightness: 0.75,

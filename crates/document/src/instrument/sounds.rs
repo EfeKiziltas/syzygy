@@ -18,6 +18,9 @@ use crate::files::display_stem;
 pub struct MadeSound {
     /// What it is called.
     pub name: Name,
+    /// Loading another preset also loads its name until the player gives
+    /// this sound a name. A numbered copy inherits the same choice.
+    pub use_preset_name: bool,
     /// A known playing technique, or none for an unrelated sound.
     pub articulation: Option<Articulation>,
     /// The General MIDI note for this particular sound.
@@ -65,6 +68,7 @@ impl MadeSound {
     pub(crate) fn of_file(path: PathBuf, like: &Self, taken: impl Fn(&str) -> bool) -> Self {
         Self {
             name: Name::free(&display_stem(&path), taken),
+            use_preset_name: false,
             design: like.design,
             file: Some(path),
             articulation: like.articulation,

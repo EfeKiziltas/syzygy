@@ -437,18 +437,10 @@ fn sound_controls(
         }
     });
     name_problem(ui, &text, &name, &others);
+    let follow = sound.use_preset_name && (!all || name == sound.name);
     if let Some(preset) = load {
         let source = preset.sound(kit);
-        // Turning a knob or choosing another note doesn't make the old
-        // kit name a personal one. Keep any name the player is typing.
-        if all
-            && text.text == sound.name.as_str()
-            && sound.articulation.is_some_and(|stroke| {
-                kit.sounds(stroke.info().instrument)
-                    .iter()
-                    .any(|s| s.name == sound.name && s.articulation == sound.articulation)
-            })
-        {
+        if all && follow && text.text == sound.name.as_str() {
             name = Name::free(source.name.as_str(), taken);
             text = NameDraft::new(&name);
         }
@@ -459,7 +451,9 @@ fn sound_controls(
             sound.articulation = source.articulation;
         }
     }
-    draft.made.sounds.get_mut(place).name = name;
+    let sound = draft.made.sounds.get_mut(place);
+    sound.name = name;
+    sound.use_preset_name = follow;
     draft.sound_name = Some((slot, text));
     edit
 }
@@ -1165,6 +1159,52 @@ mod tests {
     }
 
     #[test]
+    fn a_numbered_kit_name_follows_the_preset_on_just_that_sound() -> TestResult {
+        let kit = Kit::shipped();
+        let open = kit
+            .preset(syzygy_engine::Articulation::HatBowOpen)
+            .ok_or("no Open")?;
+        for add in ["Lab duplicate sound", "Lab add from kit"] {
+            let mut harness = bench(MadeInstrument::from_preset(kit, open, &[], &|_| false));
+            click(&mut harness, add);
+            if add == "Lab add from kit" {
+                click(&mut harness, "Hi-hat · Bow · Open");
+            }
+            assert_eq!(names(&harness), ["Open", "Open 2"]);
+            click(&mut harness, "Lab load preset");
+            click(&mut harness, "Hi-hat · Bow · Closed");
+            assert_eq!(names(&harness), ["Open", "Closed"]);
+            click(&mut harness, "Lab load preset");
+            click(&mut harness, "Hi-hat · Bow · Open");
+            assert_eq!(names(&harness), ["Open", "Open 2"]);
+        }
+        Ok(())
+    }
+
+    fn name_sound(harness: &mut Harness<'static, Bench>, name: &str) {
+        harness.get_by_label("Lab sound name").focus();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run();
+        harness.get_by_label("Lab sound name").type_text(name);
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+    }
+
+    #[test]
+    fn a_personal_name_that_matches_a_kit_sound_survives_a_load() {
+        let kit = Kit::shipped();
+        let start = Preset::first(Instrument::Ride);
+        let mut harness = bench(MadeInstrument::from_preset(kit, start, &[], &|_| false));
+        name_sound(&mut harness, "Dark");
+        assert_eq!(names(&harness), ["Dark"]);
+        click(&mut harness, "Lab load preset");
+        click(&mut harness, "Ride · Bell · Ping");
+        assert_eq!(harness.state().made.sounds.get(0).key.number(), 53);
+        assert_eq!(names(&harness), ["Dark"]);
+    }
+
+    #[test]
     fn loading_a_preset_updates_the_kit_name_after_tuning_but_keeps_a_personal_name() -> TestResult
     {
         let kit = Kit::shipped();
@@ -1172,9 +1212,10 @@ mod tests {
             .preset(syzygy_engine::Articulation::HatBowOpen)
             .ok_or("no Open")?;
         for (original, expected) in [("Open", "Closed"), ("My hats", "My hats")] {
-            let mut made = MadeInstrument::from_preset(kit, start, &[], &|_| false);
-            made.sounds.get_mut(0).name = Name::new(original)?;
-            let mut harness = bench(made);
+            let mut harness = bench(MadeInstrument::from_preset(kit, start, &[], &|_| false));
+            if original != "Open" {
+                name_sound(&mut harness, original);
+            }
             focus_slider(&mut harness, "Lab level");
             harness.key_press(egui::Key::ArrowLeft);
             harness.run_steps(60);

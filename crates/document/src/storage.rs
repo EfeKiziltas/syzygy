@@ -1262,17 +1262,23 @@ mod tests {
     }
 
     #[test]
-    fn a_stroke_or_a_second_note_survives_even_on_an_unselected_sound() -> Result<(), Box<dyn Error>>
-    {
+    fn a_stroke_note_or_name_choice_survives_even_on_an_unselected_sound()
+    -> Result<(), Box<dyn Error>> {
         let dir = tempfile::tempdir()?;
         let session = dir.path().join("last.json");
         let bell = syzygy_engine::Articulation::RideBell;
-        for (stroke, key) in [(Some(bell), 70), (None, 53), (Some(bell), 60)] {
+        for (stroke, key, follow) in [
+            (Some(bell), 70, false),
+            (None, 53, false),
+            (Some(bell), 60, true),
+            (None, 70, true),
+        ] {
             let mut made = crate::fixtures::shaker()?;
             let second = made.sounds.add_like(0).ok_or("no second sound")?;
             let sound = made.sounds.get_mut(second);
             sound.articulation = stroke;
             sound.key = PercussionKey::new(key).ok_or("not a percussion note")?;
+            sound.use_preset_name = follow;
             let mut model = four_tracks();
             model
                 .rows
@@ -1649,6 +1655,7 @@ mod tests {
                     }
                     Some(MadeSound {
                         name: Name::new(&name).ok()?,
+                        use_preset_name: false,
                         design,
                         file: file.map(PathBuf::from),
                         key: start.key(),

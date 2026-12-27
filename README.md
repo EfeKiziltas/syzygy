@@ -224,10 +224,11 @@ screens, scroll down to reach the lower tracks and the overview.
     to a sound reach every track using it, and Undo takes them back.
     **Remove this sound** takes one away. You can keep 1 to 16 sounds.
   - **Load preset…** replaces the selected sound's knobs, playing technique
-    and MIDI note. It keeps names you gave it. To change just the technique,
-    choose **Played as**. This tells Syzygy which limbs can play a stroke
-    and whether it closes the hi-hat. It also suggests a MIDI note. Choose
-    **Other** for a sound you want to assign freely.
+    and MIDI note. A preset name follows the new sound until you give it
+    a name of your own. **Played as** tells Syzygy which limbs can play a
+    stroke and whether it closes the hi-hat. Choosing a different technique
+    sets its standard MIDI note and leaves the knobs alone. **Other** keeps
+    the note and lets you assign any hand or foot.
   - **MIDI export note** chooses what other programs play for that sound.
     Changing the note leaves the sound you hear here alone.
   - A pattern stores the instrument, including its sounds. If you use WAV
@@ -242,7 +243,7 @@ screens, scroll down to reach the lower tracks and the overview.
     name. On macOS the list is
     `~/Library/Application Support/Syzygy/instruments.json`.
 - **Sound** is modelled on an acoustic kit. A harder hit is brighter as
-  well as louder. Repeated hits vary a little at the start of the sound.
+  well as louder. Repeated hits on a track vary a little at the start.
   **Load WAV…** uses your own file (up to 10 seconds, uncompressed, with
   8, 16, 24 or 32 bits). Hit strength then changes volume alone. On a kit
   track the file takes the place of the chosen sound on that track. It

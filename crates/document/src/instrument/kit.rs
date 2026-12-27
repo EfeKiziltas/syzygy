@@ -118,6 +118,7 @@ impl SoundsDto {
             key: instrument.key(),
             articulation: Some(instrument.default_stroke()),
             name: Name::free("Main", |_| false),
+            use_preset_name: true,
             // Shipped presets are still being decoded here. A plain short
             // drum lets playback continue if that file was damaged.
             design: Design::Drum(Drum {
