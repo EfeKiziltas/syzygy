@@ -77,8 +77,8 @@ starts silent. Discard old Play requests and previews wherever they are held.
 - Request a repaint when a click changes what the next frame will show.
 - Only the last scroll request counts. Cards and handles return what they need
   in view. `focus::scroll_list` decides once per frame.
-- Key widgets by `RowId` so text and focus follow the track. A disappearing
-  control passes keyboard focus on with `focus::pass_to`.
+- Key widgets by `RowId` and sounds by `SoundId`, so text and focus follow edits.
+  A disappearing control passes keyboard focus on with `focus::pass_to`.
 - Test mouse, keys and screen reader after changing any one path. They diverge
   at `by_key`. Test numbers by dragging and typing.
 
@@ -87,21 +87,21 @@ starts silent. Discard old Play requests and previews wherever they are held.
 - Name the observable result, how to break it and what a refactor must preserve.
   Set the initial state. For fixes, first see the test fail for the right reason.
   Derive each expected value (e.g. label and extension) independently of the code under test.
-- Use `tempfile` and fakes. Leave the user's files, devices and folders alone.
-  Give invalid test data just one fault so the right check has to refuse it.
+- Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a
+  second writer between open and save. Give invalid data just one fault per test.
 - Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.
 - Check notation at and around drawing thresholds in both themes with focus and
   playhead visible. At the narrowest step, a rest must remain visible and
   less prominent than a ghost stroke.
 - `harness.run()` settles the window. Use `step()` and `fake::advance` to check
   the next frame and idle wake time. The harness gives each event a frame.
-  Drive the app directly for changes within a frame.
+  In one frame, switch items and act on the old one. Drive the app directly.
 - **Test the gaps between events.** Act while a command waits and again after
   acceptance but before the first buffer. With an action pending, compare the
   original queue recovering with immediate and delayed device replacement.
   Check which commands arrive, in what order and how often.
-- Compare playback and WAV for muted, missing and restored sounds. Check timing,
-  ring-out and warnings. A refused export must preserve the previous file.
+- Compare playback and WAV timing, warnings and tails for muted, missing, restored
+  and repeated hits at several tempos. A refused export must preserve the old file.
 - **Break each new, changed or moved rule in a copy.** Alter one condition,
   argument or call at a time and restore it. Record the failing assertion.
   A build error or zero tests tell us nothing about runtime behaviour. If no test
