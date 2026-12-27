@@ -2,7 +2,7 @@
 
 use eframe::egui;
 
-use super::{Command, DrumApp};
+use super::DrumApp;
 use crate::menu::MenuAction;
 use syzygy::focus::leave_field_on_press;
 use syzygy::widgets::space_was_pressed;
@@ -41,12 +41,11 @@ impl DrumApp {
     pub(super) fn read_input(
         &mut self,
         ctx: &egui::Context,
-        shown: Option<Command>,
+        can_play: bool,
         replaced: bool,
         was_exporting: bool,
     ) -> Input {
         let waited = !self.pending_actions.is_empty() || self.agreed_after_export().is_some();
-        let can_play = !replaced && shown == Some(Command::Play);
         let (requests, typed) = self.early_requests(ctx, can_play, was_exporting);
         let left_field = leave_field_on_press(ctx);
         // What was typed or turned just now counts first: it belongs in the file

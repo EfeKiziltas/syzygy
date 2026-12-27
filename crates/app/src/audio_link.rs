@@ -241,6 +241,11 @@ impl AudioLink {
         self.waiting.button(reported)
     }
 
+    /// The last press asked for Stop and the queue has yet to accept it.
+    pub fn stopping(&self) -> bool {
+        self.waiting.command() == Some(Command::Stop)
+    }
+
     /// Play was accepted but the output has not published the first buffer.
     #[must_use]
     pub fn awaiting_play(&self) -> bool {

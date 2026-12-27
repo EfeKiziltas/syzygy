@@ -214,11 +214,15 @@ impl DrumApp {
         let silent = syzygy::focus::silence_old_input(&ctx, replaced);
         let was_exporting = self.export.is_some();
         let export_failed = self.collect_export();
+        // A second Stop can arrive while the first is being retried.
+        // Accepting the first cannot turn the second into a new Play.
+        let accept_toggle = !replaced && !self.audio.stopping();
         self.retry(Command::Stop, now);
         let reported = self.audio.transport();
         let shown = reported.map(|state| self.audio.button(state));
         // A text field reads the keys of this frame as it is drawn.
-        let mut input = self.read_input(&ctx, shown, replaced, was_exporting);
+        let can_play = accept_toggle && shown == Some(Command::Play);
+        let mut input = self.read_input(&ctx, can_play, replaced, was_exporting);
         let before = Layout::of(&self.model);
         let settings_before = self.settings;
         self.overview.refresh(&before.pattern, &self.model);
@@ -260,7 +264,7 @@ impl DrumApp {
             if action == MenuAction::TogglePlay {
                 // A Stop for the old device must never become Play on its
                 // replacement. The menu and button may send the same press.
-                if replaced || transport_requested {
+                if !accept_toggle || transport_requested {
                     continue;
                 }
                 transport_requested = true;

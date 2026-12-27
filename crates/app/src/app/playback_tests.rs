@@ -943,6 +943,31 @@ fn two_presses_on_the_same_displayed_command_only_send_it_once() -> Result<(), B
 }
 
 #[test]
+fn a_second_stop_cannot_restart_a_groove_as_the_retry_goes_through() -> Result<(), Box<dyn Error>> {
+    for by_menu in [true, false] {
+        let (mut harness, menu, output, _) = with_menu();
+        menu.send(MenuAction::TogglePlay)?;
+        harness.run_steps(2);
+        output.borrow_mut().queue = Queue::Full(1);
+        harness.get_by_label("Stop").click_accesskit();
+        harness.step();
+        harness.get_by_label("Stop");
+        assert_eq!(calls(&output), [Call::Play]);
+        if by_menu {
+            menu.send(MenuAction::TogglePlay)?;
+        } else {
+            harness.key_press(egui::Key::Space);
+        }
+        harness.run_steps(3);
+        assert_eq!(calls(&output), [Call::Play, Call::Stop]);
+        harness.get_by_label("Play").click_accesskit();
+        harness.run_steps(2);
+        assert_eq!(calls(&output), [Call::Play, Call::Stop, Call::Play]);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_stop_by_space_or_menu_cannot_play_the_new_device() -> Result<(), Box<dyn Error>> {
     for started in [false, true] {
         for (by_menu, space) in [(false, true), (true, false), (true, true)] {
