@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::files::{FileLock, can_write_beside};
+use crate::files::{FileLock, can_write_beside, real_path};
 use crate::model::Model;
 
 use crate::storage::{self, StorageError};
@@ -149,7 +149,8 @@ impl RecoveryCopy {
     pub fn can_be_written(&self) -> bool {
         self.path
             .as_deref()
-            .is_some_and(|path| !path.is_dir() && can_write_beside(path))
+            .and_then(|path| real_path(path).ok())
+            .is_some_and(|path| !path.is_dir() && can_write_beside(&path))
     }
 
     /// Whether `path` is a file that the app keeps for the copy, also when it is
@@ -339,6 +340,25 @@ mod tests {
     use std::error::Error;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recovery_link_needs_a_writable_target() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let target = directory.path().join("elsewhere.json");
+        std::os::unix::fs::symlink(&target, &path)?;
+        let mut copy = prepare(Some(path.clone())).copy;
+        assert!(!copy.can_be_written());
+        assert!(!target.exists());
+        std::fs::write(&target, "")?;
+        assert!(copy.can_be_written());
+        let model = Model::default();
+        copy.write_now(Some(&model));
+        assert!(path.is_symlink());
+        assert_eq!(storage::load(&target)?, model);
+        Ok(())
+    }
 
     #[test]
     fn a_written_copy_is_read_back_and_removed() -> Result<(), Box<dyn Error>> {
