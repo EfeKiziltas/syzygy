@@ -26,16 +26,13 @@ env:
 # is made for macOS: the tests are the same on every platform, and Clippy
 # also reads the code that only exists on macOS (the native menu).
 #
-# The checks are one job, so everything is built once. The steps run in
-# order, and the first that fails names the problem.
-#
-# Every job has a time limit, many times what it takes with a warm cache (a
-# few minutes), so a job that hangs is stopped and one that builds everything
-# afresh is not.
+# Run the code checks in order on one runner, sharing the build cache. Leave
+# time for two full test runs, one with coverage and one on the oldest Rust
+# we support. Coverage instruments even the per-sample work in sound checks.
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # The oldest Rust the workspace claims to support (rust-version in
       # Cargo.toml). Keep it in step with that.
