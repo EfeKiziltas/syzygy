@@ -1912,3 +1912,39 @@ fn undo_and_redo_keep_the_keyboard_on_the_instrument_action() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn replacing_a_namesake_on_another_track_expires_a_waiting_replace() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("instruments.json");
+    let mut model = four_tracks();
+    model.rows.truncate(2);
+    for (index, tint) in [Tint::Sand, Tint::Brown].into_iter().enumerate() {
+        row_mut(&mut model, index)?.set_instrument(Arc::new(MadeInstrument { tint, ..shaker()? }));
+    }
+    let mut harness = shown(app_in(folder.path(), model));
+    harness.set_size(egui::vec2(1100.0, 1700.0));
+    harness.run();
+    click(&mut harness, "Track 1 edit the instrument");
+    click(&mut harness, "Track 2 edit the instrument");
+    click(&mut harness, "Track 1 save to my instruments");
+    click(&mut harness, "Track 1 colour forest");
+    let replace = "Track 2 replace shaker in my instruments";
+    let stale = delayed_click(harness.get_by_label(replace));
+    click(&mut harness, "Track 1 replace shaker in my instruments");
+    let saved = || -> Result<Tint, Box<dyn Error>> {
+        Ok(Shelf::open(Some(file.clone()))
+            .0
+            .own()
+            .first()
+            .ok_or("lost Shaker")?
+            .tint)
+    };
+    assert_eq!(saved()?, Tint::Forest);
+    harness.event(stale);
+    harness.run();
+    assert_eq!(saved()?, Tint::Forest);
+    click(&mut harness, replace);
+    assert_eq!(saved()?, Tint::Brown);
+    Ok(())
+}
