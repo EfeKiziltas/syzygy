@@ -25,8 +25,8 @@ struct Words {
 const fn words(list: List) -> Words {
     match list {
         List::Mine => Words {
-            elsewhere: "Only in this pattern so far",
-            save_help: "Use it in other patterns too. This pattern has it either way",
+            elsewhere: "Part of this pattern",
+            save_help: "Keep a personal copy for other patterns. This pattern keeps its own copy",
             unusable: "The list of your instruments cannot be read or written, so nothing can be kept in it",
         },
         List::App => Words {
@@ -235,7 +235,7 @@ mod tests {
                 mine.clone(),
                 Shelf::open(Some(mine)).0,
                 "my instruments",
-                "Only in this pattern so far",
+                "Part of this pattern",
             ),
             (
                 app.clone(),

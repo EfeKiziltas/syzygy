@@ -1315,7 +1315,7 @@ fn the_panel_says_where_the_instrument_is_saved() -> TestResult {
     click(&mut harness, "Track 1 edit the instrument");
     let says =
         |harness: &Harness<'static, DrumApp>, text: &str| harness.query_by_label(text).is_some();
-    assert!(says(&harness, "Only in this pattern so far"));
+    assert!(says(&harness, "Part of this pattern"));
     click(&mut harness, "Track 1 save to my instruments");
     assert!(says(&harness, "In my instruments"));
     assert_eq!(
