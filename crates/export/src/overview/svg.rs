@@ -85,7 +85,12 @@ fn write_svg<W: Write>(w: &mut W, sheet: &Sheet, style: &SheetStyle) -> std::io:
         r#"<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="{width}" height="{height}" viewBox="0 0 {width} {height}" font-family="sans-serif">"#
     )?;
     writeln!(w, "<title>{}</title>", escape(&style.title))?;
-    writeln!(w, "<desc>{}</desc>", escape(&style.subtitle))?;
+    let mut subtitle = escape(&style.subtitle);
+    if let Some(legend) = sheet.hat_legend() {
+        subtitle.push_str(" · ");
+        subtitle.push_str(&escape(legend));
+    }
+    writeln!(w, "<desc>{subtitle}</desc>")?;
     writeln!(
         w,
         r#"<rect x="0" y="0" width="{width}" height="{height}" fill="{}"/>"#,
@@ -103,7 +108,7 @@ fn write_svg<W: Write>(w: &mut W, sheet: &Sheet, style: &SheetStyle) -> std::io:
         r#"<text x="{}" y="{}" font-size="12" fill="{text}" fill-opacity="0.7">{}</text>"#,
         number(MARGIN),
         number(MARGIN + 38.0),
-        escape(&style.subtitle)
+        subtitle
     )?;
     for shape in &sheet.shapes {
         write_shape(w, shape, style, &text)?;
@@ -134,7 +139,11 @@ fn write_shape<W: Write>(
             );
             write_rect(w, rect, look::BAND_RADIUS, &paint)
         }
-        Role::MeetingRing { lane, conflict } => {
+        Role::MeetingRing {
+            lane,
+            conflict,
+            looser_hat,
+        } => {
             // The ring is inside of its rectangle, and SVG draws half of a stroke
             // on either side of an edge.
             let half = look::RING_WIDTH / 2.0;
@@ -145,6 +154,24 @@ fn write_shape<W: Write>(
                 dimmed_attribute(style, *lane, "stroke-opacity"),
             );
             write_rect(w, rect.grown(-half), look::RING_RADIUS - half, &paint)?;
+            if *looser_hat {
+                let slash = rect.slash();
+                let edge = style.background.hex();
+                let dim = dimmed_attribute(style, *lane, "opacity");
+                for (width, colour) in [
+                    (look::SLASH_OUTLINE, edge.as_str()),
+                    (look::SLASH_WIDTH, text),
+                ] {
+                    writeln!(
+                        w,
+                        r#"<path d="M{} {}L{} {}" stroke="{colour}" stroke-width="{width}"{dim}/>"#,
+                        number(slash.x),
+                        number(slash.bottom()),
+                        number(slash.right()),
+                        number(slash.y),
+                    )?;
+                }
+            }
             if !conflict {
                 return Ok(());
             }

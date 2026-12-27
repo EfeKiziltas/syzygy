@@ -80,7 +80,7 @@ impl Strike {
         (step.is_sounding() && !strip.is_silent()).then(|| Self {
             track,
             step,
-            hat: hat_of(part),
+            hat: part.hat(),
         })
     }
 
@@ -101,10 +101,6 @@ impl Strike {
             lane,
         )
     }
-}
-
-fn hat_of(part: &Part) -> Option<Hat> {
-    part.articulation().and_then(|stroke| stroke.info().hat)
 }
 
 /// Where the sounds of a track are added up: straight in `out` if its strip
@@ -387,7 +383,7 @@ impl Sequencer {
                 .pattern()
                 .tracks
                 .get(slot)
-                .and_then(|track| hat_of(&track.part));
+                .and_then(|track| track.part.hat());
             position == hit.hat && new.strip(slot).gain() > 0.0
         });
         // A sound that was fading already goes on from where it was.
@@ -730,7 +726,7 @@ impl Sequencer {
                 if !lane.is_due(now) || strip.is_silent() {
                     return None;
                 }
-                let hat = hat_of(&track.part)?;
+                let hat = track.part.hat()?;
                 // Several steps can round onto one frame at very low rates.
                 let mut probe = *lane;
                 while probe.is_due(now) {

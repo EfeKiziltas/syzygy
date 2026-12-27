@@ -488,6 +488,7 @@ fn there_is_no_playhead_on_an_empty_sheet() {
         cycle: 0.0,
         lines: Vec::new(),
         shapes: Vec::new(),
+        has_hat_slash: false,
     };
     assert_eq!(sheet.playhead(1.0), None);
     sheet.cycle = 2.0;
@@ -1154,5 +1155,61 @@ fn a_lane_that_is_not_heard_is_drawn_fainter_in_the_same_places() -> TestResult 
         loud.matches(r#"rx="5""#).count(),
         quiet.matches(r#"rx="5""#).count()
     );
+    Ok(())
+}
+
+#[test]
+fn a_slash_marks_only_a_looser_hat_written_at_the_same_instant() -> TestResult {
+    use syzygy_engine::Articulation::{
+        HatBowOpen, HatEdgeClosed, HatEdgeHalfOpen, HatPedal, HatSplash,
+    };
+
+    for (a, b, marked) in [
+        (HatBowOpen, HatPedal, Some(0)),
+        (HatEdgeClosed, HatBowOpen, Some(1)),
+        (HatSplash, HatEdgeHalfOpen, Some(1)),
+        (HatBowOpen, HatEdgeHalfOpen, Some(0)),
+        (HatEdgeClosed, HatPedal, None),
+        (HatBowOpen, HatBowOpen, None),
+    ] {
+        let mut hats = pattern(&[
+            ("XX", StepDuration::QUARTER),
+            ("X..X", StepDuration::EIGHTH),
+            ("XX", StepDuration::QUARTER),
+        ])?;
+        // A MIDI key on its own is not a hi-hat technique.
+        let other = syzygy_engine::Part::new("Tambourine", HatPedal.info().key);
+        for (track, part) in hats.tracks.iter_mut().zip([a.into(), b.into(), other]) {
+            track.part = part;
+        }
+        let score = Overview::new(&hats)?;
+        for width in [132.0, 1000.0] {
+            let sheet = layout(&score, &options(width, 3));
+            let slashes: Vec<_> = sheet
+                .shapes()
+                .iter()
+                .filter_map(|shape| {
+                    let Role::MeetingRing {
+                        lane,
+                        looser_hat: true,
+                        ..
+                    } = shape.role
+                    else {
+                        return None;
+                    };
+                    let slash = shape.rect.slash();
+                    assert!(slash.y > shape.rect.diamond().bottom());
+                    assert!(slash.right() <= shape.rect.right());
+                    Some(lane)
+                })
+                .collect();
+            assert_eq!(
+                slashes,
+                marked.into_iter().collect::<Vec<_>>(),
+                "{a:?} and {b:?}"
+            );
+            assert_eq!(sheet.hat_legend().is_some(), marked.is_some());
+        }
+    }
     Ok(())
 }

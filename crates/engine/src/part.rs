@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use crate::{Articulation, Instrument};
+use crate::{Articulation, Hat, Instrument};
 
 /// What a track plays, as far as the music is concerned: what it is called, and
 /// the key that other music programs know it by.
@@ -36,6 +36,12 @@ impl Part {
     #[must_use]
     pub const fn articulation(&self) -> Option<Articulation> {
         self.articulation
+    }
+
+    /// How far the hi-hat is open at the stroke, independent of the sound or MIDI key.
+    #[must_use]
+    pub fn hat(&self) -> Option<Hat> {
+        self.articulation.and_then(|stroke| stroke.info().hat)
     }
 
     /// The human-readable name.

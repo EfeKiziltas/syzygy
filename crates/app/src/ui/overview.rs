@@ -54,10 +54,12 @@ pub(super) fn overview_panel(
                 .show(ui, |ui| {
                     show_conflicts(ui, cache);
                     let width = ui.available_width();
-                    cache
-                        .sheet(width)
-                        .into_iter()
-                        .for_each(|sheet| paint_overview(ui, sheet, model, beat));
+                    if let Some(sheet) = cache.sheet(width) {
+                        if let Some(legend) = sheet.hat_legend() {
+                            ui.label(legend);
+                        }
+                        paint_overview(ui, sheet, model, beat);
+                    }
                 });
             panel.header_response
         } else {
@@ -160,15 +162,27 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
                 Mark::Meeting { .. } => {
                     painter.rect_filled(rect, look::BAND_RADIUS, theme::meeting_band(theme));
                 }
-                Mark::MeetingRing { lane, conflict } => {
-                    let colour = theme::meeting_mark(theme).gamma_multiply(strength(*lane));
+                Mark::MeetingRing {
+                    lane,
+                    conflict,
+                    looser_hat,
+                } => {
+                    let strength = strength(*lane);
+                    let colour = theme::meeting_mark(theme).gamma_multiply(strength);
                     let stroke = Stroke::new(look::RING_WIDTH, colour);
                     painter.rect_stroke(rect, look::RING_RADIUS, stroke, StrokeKind::Inside);
+                    if *looser_hat {
+                        let slash = place(shape.rect.slash());
+                        let points = [slash.left_bottom(), slash.right_top()];
+                        let ink = colours.text.gamma_multiply(strength);
+                        let edge = theme::readable_ink(colours.text).gamma_multiply(strength);
+                        painter.line_segment(points, Stroke::new(look::SLASH_OUTLINE, edge));
+                        painter.line_segment(points, Stroke::new(look::SLASH_WIDTH, ink));
+                    }
                     if *conflict {
                         let rect = place(shape.rect.diamond());
-                        let ink = colours.warn.gamma_multiply(strength(*lane));
-                        let edge =
-                            theme::readable_ink(colours.warn).gamma_multiply(strength(*lane));
+                        let ink = colours.warn.gamma_multiply(strength);
+                        let edge = theme::readable_ink(colours.warn).gamma_multiply(strength);
                         painter.add(egui::Shape::convex_polygon(
                             vec![
                                 rect.center_top(),

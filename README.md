@@ -282,6 +282,10 @@ screens, scroll down to reach the lower tracks and the overview.
   boxes as wide as its steps last, so a triplet step is wider than a sixteenth.
   - Strokes that land at exactly the same time get a green ring, joined by a
     soft green band. A track that rests in between is spanned but not ringed.
+  - A slash at the bottom of a ring marks a looser hi-hat stroke written
+    with a tighter one. With both tracks up, you hear the tighter one.
+    Muting it lets you practise the looser stroke on its own. Both stay on
+    the page, and strokes with the same opening can sound together.
   - The heading counts the times two or more different limbs meet. A
     diamond marks a stroke involved in a conflict. Click the conflict
     count above the tracks to see the beat, tracks and steps, then step

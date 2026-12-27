@@ -92,6 +92,18 @@ impl Rect {
         }
     }
 
+    /// The slash at the foot of a hi-hat ring. A conflict diamond can sit above it.
+    #[must_use]
+    pub fn slash(self) -> Self {
+        let side = self.width.min(7.0);
+        Self {
+            x: self.x,
+            y: self.bottom() - side,
+            width: side,
+            height: side,
+        }
+    }
+
     /// The rectangle made `pad` larger on every side.
     fn grown(self, pad: f32) -> Self {
         Self {
@@ -138,6 +150,10 @@ pub mod look {
     pub const GRID_WIDTH: f32 = 1.0;
     /// The width of the ring round a box that meets another.
     pub const RING_WIDTH: f32 = 1.5;
+    /// Width of a hi-hat slash.
+    pub const SLASH_WIDTH: f32 = 2.0;
+    /// Total width including the contrasting outline.
+    pub const SLASH_OUTLINE: f32 = 4.0;
     /// The width of the line that marks the end of the cycle.
     pub const CYCLE_END_WIDTH: f32 = 2.0;
     /// How much of the meeting colour the band behind a meeting keeps; the rest is see-through.
@@ -261,6 +277,9 @@ pub enum Role {
         /// One or more limb conflicts affect this stroke. Add a diamond
         /// in [`Rect::diamond`] at the top of its ring.
         conflict: bool,
+        /// A tighter hi-hat stroke is written at this exact time. Like the
+        /// meeting itself, this stays on the page even when a track is muted.
+        looser_hat: bool,
     },
     /// Everything is back at its first step here. A line: no width.
     CycleEnd,
@@ -335,9 +354,17 @@ pub struct Sheet {
     cycle: f64,
     lines: Vec<Line>,
     shapes: Vec<Shape>,
+    has_hat_slash: bool,
 }
 
 impl Sheet {
+    /// The key to the hi-hat marks, only on pages that use them.
+    #[must_use]
+    pub fn hat_legend(&self) -> Option<&'static str> {
+        self.has_hat_slash
+            .then_some("A slash marks a hi-hat stroke that a tighter stroke can silence.")
+    }
+
     /// The width of the page.
     #[must_use]
     pub const fn width(&self) -> f32 {
@@ -481,6 +508,7 @@ pub fn layout(overview: &Overview, options: &LayoutOptions) -> Sheet {
         line_height,
         line_count,
         placed: Vec::new(),
+        has_hat_slash: false,
     };
     builder.place(total_beats);
 
@@ -516,6 +544,7 @@ pub fn layout(overview: &Overview, options: &LayoutOptions) -> Sheet {
         cycle: ratio_to_f64(overview.cycle()),
         lines,
         shapes,
+        has_hat_slash: builder.has_hat_slash,
     }
 }
 
@@ -558,6 +587,7 @@ struct Builder<'a> {
     line_count: usize,
     /// Every shape with its line and layer, in the order found.
     placed: Vec<(usize, Layer, Shape)>,
+    has_hat_slash: bool,
 }
 
 impl Builder<'_> {
@@ -731,9 +761,19 @@ impl Builder<'_> {
             .iter()
             .skip(first)
             .take_while(|c| c.time == meeting.time);
+        let lanes = self.overview.lanes();
+        let hat = |index: usize| lanes.get(index)?.part.hat();
+        let tightest = meeting.lanes.iter().filter_map(|&lane| hat(lane)).min();
         for (lane, rect) in boxes {
             let conflict = here.clone().any(|c| c.lanes.contains(&lane));
-            let role = Role::MeetingRing { lane, conflict };
+            let looser_hat =
+                tightest.is_some_and(|tighter| hat(lane).is_some_and(|own| own > tighter));
+            self.has_hat_slash |= looser_hat;
+            let role = Role::MeetingRing {
+                lane,
+                conflict,
+                looser_hat,
+            };
             self.add(line, Layer::Marks, role, rect.grown(RING_PAD));
         }
     }

@@ -2090,3 +2090,55 @@ fn the_playhead_surrounds_a_quintuplet_hit_and_leaves_a_rest_short() -> TestResu
     }
     Ok(())
 }
+
+#[test]
+fn the_hat_slash_follows_the_written_strokes_in_both_themes() -> TestResult {
+    use syzygy_document::fixtures::row_mut;
+    use syzygy_document::instrument::kit::Kit;
+    use syzygy_engine::Articulation::{HatBowOpen, HatPedal};
+
+    let mut model = sixteenths(&[(Instrument::HiHat, "XX"), (Instrument::HiHat, "X.")]);
+    for (index, stroke) in [HatBowOpen, HatPedal].into_iter().enumerate() {
+        let preset = Kit::shipped().preset(stroke).ok_or("no hi-hat stroke")?;
+        model.set_sound(index, SoundChoice::builtin(preset.variant()));
+    }
+    model.make_instrument(0, &|_| false);
+    let width = crate::MIN_SIZE.x;
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let mut harness = window(quiet_for(model.clone()), width, theme);
+        harness.set_size(egui::vec2(width, 1500.0));
+        let marks = |h: &Harness<'static, DrumApp>| {
+            lines_of(
+                h,
+                syzygy_export::look::SLASH_WIDTH,
+                theme::palette(theme).text,
+            )
+            .into_iter()
+            .filter(|line| {
+                (line.to.x - line.from.x - 7.0).abs() < 0.01
+                    && (line.from.y - line.to.y - 7.0).abs() < 0.01
+            })
+            .count()
+        };
+        for (muted, solo, volume) in [
+            (false, false, 100),
+            (true, false, 100),
+            (false, true, 100),
+            (false, false, 0),
+        ] {
+            let model = &mut harness.state_mut().model;
+            row_mut(model, 0)?.solo = solo;
+            let pedal = row_mut(model, 1)?;
+            pedal.muted = muted;
+            pedal.strip.volume = Volume::clamped(volume);
+            harness.run();
+            harness.get_by_label_contains("A slash marks");
+            assert_eq!(marks(&harness), 1);
+        }
+        harness.state_mut().model.set_notation(1, "..");
+        harness.run();
+        assert!(harness.query_by_label_contains("A slash marks").is_none());
+        assert_eq!(marks(&harness), 0);
+    }
+    Ok(())
+}

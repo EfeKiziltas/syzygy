@@ -540,3 +540,53 @@ fn a_box_keeps_its_place_and_does_not_touch_the_next_one() {
     let drawn = Rect { x: 5.0, ..line };
     assert_eq!(line.on_whole_units(), drawn);
 }
+
+#[test]
+fn the_svg_explains_the_hat_slash_and_dims_it_with_its_lane() -> TestResult {
+    use syzygy_engine::Articulation::{HatBowOpen, HatEdgeClosed, RideBow};
+    let mut tracks = pattern(&[("X", StepDuration::QUARTER); 3])?;
+    for (track, stroke) in tracks
+        .tracks
+        .iter_mut()
+        .zip([HatEdgeClosed, HatBowOpen, RideBow])
+    {
+        track.part = stroke.into();
+    }
+    let score = Overview::new(&tracks)?;
+    let sheet = layout(&score, &options(1_000.0, 3));
+    let rect = sheet
+        .shapes()
+        .iter()
+        .find_map(|s| match s.role {
+            Role::MeetingRing {
+                lane: 1,
+                conflict: true,
+                looser_hat: true,
+            } => Some(s.rect),
+            _ => None,
+        })
+        .ok_or("both a slash and a diamond")?;
+    let mark = rect.on_whole_units().slash();
+    let path = format!(
+        "M{} {}L{} {}",
+        number(mark.x),
+        number(mark.bottom()),
+        number(mark.right()),
+        number(mark.y)
+    );
+    let mut colours = style();
+    for audible in [true, false] {
+        colours.audible = vec![true, audible, true];
+        let output = svg(&sheet, &colours)?;
+        assert_eq!(output.matches("A slash marks").count(), 2);
+        let strokes: Vec<_> = output.lines().filter(|line| line.contains(&path)).collect();
+        assert_eq!(strokes.len(), 2);
+        assert!(
+            strokes
+                .iter()
+                .all(|line| line.contains("opacity=") != audible)
+        );
+        assert_eq!(output.matches("Z\" fill=").count(), 3);
+    }
+    Ok(())
+}
