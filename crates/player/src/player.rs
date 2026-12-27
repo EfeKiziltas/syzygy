@@ -947,9 +947,7 @@ mod tests {
         assert!(original.is_same(returned.sound(0).ok_or("lost kick")?));
         player.stop()?;
         render(&mut callback, 64);
-        player
-            .try_set_arrangement(returned)
-            .map_err(|_| "still full")?;
+        assert!(player.try_set_arrangement(returned).is_ok(), "still full");
         player.play()?;
         let first = render(&mut callback, 64);
         assert!(first.first().is_some_and(|sample| *sample > 0.0));

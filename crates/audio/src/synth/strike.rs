@@ -485,11 +485,8 @@ mod tests {
     #[test]
     fn a_late_peak_survives_the_join_without_a_jump_at_the_end() {
         let mut original = [0.2; 20];
-        let mut contact = [0.05; 20];
         // The loudest new sample falls halfway through the five-sample fade.
-        if let Some(sample) = contact.get_mut(17) {
-            *sample = -1.0;
-        }
+        let contact: [f32; 20] = std::array::from_fn(|i| if i == 17 { -1.0 } else { 0.05 });
         for sign in [1.0, -1.0] {
             let mut attack = contact;
             original.fill(sign * 0.2);

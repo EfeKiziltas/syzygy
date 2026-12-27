@@ -133,10 +133,10 @@ mod tests {
     }
 
     fn simultaneous(strokes: &[Articulation]) -> Result<Pattern, Box<dyn Error>> {
-        let tracks = strokes
-            .iter()
-            .map(|&s| row(s, "X", StepDuration::QUARTER))
-            .collect::<Result<_, _>>()?;
+        let mut tracks = Vec::with_capacity(strokes.len());
+        for &stroke in strokes {
+            tracks.push(row(stroke, "X", StepDuration::QUARTER)?);
+        }
         Ok(Pattern { tracks })
     }
 
@@ -171,11 +171,10 @@ mod tests {
     fn a_hand_can_change_what_it_plays_each_time() -> TestResult {
         // Every pair meets, but never all three. No single choice of a
         // fixed hand on each track could play these three cells.
-        let tracks = ["xx.", ".xg", "x.x"]
-            .map(|cell| row(RideBow, cell, StepDuration::SIXTEENTH))
-            .into_iter()
-            .collect::<Result<_, _>>()?;
-        let pattern = Pattern { tracks };
+        let ride = |cell| row(RideBow, cell, StepDuration::SIXTEENTH);
+        let pattern = Pattern {
+            tracks: vec![ride("xx.")?, ride(".xg")?, ride("x.x")?],
+        };
         let free = Overview::new(&pattern)?;
         assert_eq!(free.limb_meetings(), 3);
         assert_eq!(free.conflicts(), []);
