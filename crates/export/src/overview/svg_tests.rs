@@ -193,41 +193,50 @@ fn numbers_are_short_and_stable() {
 
 #[test]
 fn a_writer_that_fails_is_reported_whenever_it_fails() -> TestResult {
-    /// Takes `left` writes and then fails every one.
-    struct Failing {
-        left: usize,
+    use syzygy_engine::Articulation::{HatBowOpen, HatEdgeClosed};
+    // A second failure would hide a writer that ignored the first one.
+    #[derive(Default)]
+    struct FailOnce {
+        calls: usize,
+        fail_at: usize,
     }
-    impl Write for Failing {
+    impl Write for FailOnce {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.left = self
-                .left
-                .checked_sub(1)
-                .ok_or(std::io::Error::other("disk full"))?;
+            self.calls += 1;
+            if self.calls == self.fail_at {
+                return Err(std::io::Error::other("disk full"));
+            }
             Ok(bytes.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
     }
-    let tracks = [
-        ("Xg.x", StepDuration::SIXTEENTH),
-        ("X..", StepDuration::SIXTEENTH),
-    ];
-    let sheet = sheet_of(&tracks, 56.0 + 4.0 * 40.0 + MARGIN)?;
-    let mut failed = 0;
-    for left in 0.. {
-        let mut writer = Failing { left };
-        match write_overview_svg(&mut writer, &sheet, &style()) {
-            Ok(()) => break,
-            Err(error) => {
-                assert_eq!(error.to_string(), "could not write the SVG file: disk full");
-                failed += 1;
-            }
-        }
-        writer.flush()?;
+    // Two kicks give a conflict diamond. The hats give a slash and its legend.
+    let kicks = sheet_of(
+        &[("Xg", StepDuration::QUARTER), ("X.", StepDuration::QUARTER)],
+        56.0 + 40.0 + MARGIN,
+    )?;
+    let mut music = pattern(&[("X", StepDuration::QUARTER); 2])?;
+    for (track, stroke) in music.tracks.iter_mut().zip([HatEdgeClosed, HatBowOpen]) {
+        track.part = stroke.into();
     }
-    // The file takes many writes, and it failed at every one of them.
-    assert!(failed > 100);
+    let hats = layout(&Overview::new(&music)?, &options(200.0, 2));
+    assert!(hats.hat_legend().is_some());
+    let style = style();
+    for sheet in [kicks, hats] {
+        let mut counter = FailOnce::default();
+        write_overview_svg(&mut counter, &sheet, &style)?;
+        assert!(counter.calls > 100);
+        for fail_at in 1..=counter.calls {
+            let mut writer = FailOnce { calls: 0, fail_at };
+            let error = write_overview_svg(&mut writer, &sheet, &style)
+                .err()
+                .ok_or("ignored a failed write")?;
+            assert_eq!(writer.calls, fail_at);
+            assert_eq!(error.to_string(), "could not write the SVG file: disk full");
+        }
+    }
     Ok(())
 }
 
