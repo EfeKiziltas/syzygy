@@ -267,7 +267,6 @@ pub fn instrument_maker(
     let mut sound = ui
         .push_id(first, |ui| {
             if let Parts::All(taken) = parts {
-                // Equal instruments merge, so a name must be free even while typing.
                 let others = Others {
                     what: "instrument of this pattern",
                     taken,

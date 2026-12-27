@@ -123,16 +123,22 @@ fn made_instruments(
         let namesake = choices
             .pattern
             .iter()
-            .map(|(_, other)| other)
-            .chain(choices.shelf.own())
-            .chain(choices.shelf.shipped())
-            .any(|other| other.name == made.name && other != made);
+            .any(|(track, other)| track != index && other.name == made.name)
+            || choices
+                .shelf
+                .own()
+                .iter()
+                .chain(choices.shelf.shipped())
+                .any(|other| other.name == made.name && other != made);
         let label = if namesake || in_kit(made) {
             Cow::Owned(format!("{} · Track {}", made.name, index + 1))
         } else {
             Cow::Borrowed(made.name.as_str())
         };
-        let selected = row.instrument.made() == Some(made);
+        let selected = row
+            .instrument
+            .made()
+            .is_some_and(|current| Arc::ptr_eq(current, made));
         if made_entry(ui, selected, made, &label).clicked() {
             picked = Some(Arc::clone(made));
         }

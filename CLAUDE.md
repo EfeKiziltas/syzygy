@@ -87,8 +87,8 @@ starts silent. Discard old Play requests and previews wherever they are held.
 - State the initial conditions, observable result, how to break it and what must survive
   a refactor. For a fix, see the test fail for the right reason. Derive expected values
   independently. Check the exact error, conflict or stroke and which tracks it affects.
-- Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a
-  second writer between open and save. Give invalid data just one fault per test.
+- Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a second writer
+  between open and save. Give invalid data one fault. Reopen and edit equal and shared copies.
 - Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.
 - Check both themes at and around drawing thresholds with focus and playhead.
   At the narrowest step a rest must still show and be less prominent than a ghost stroke.

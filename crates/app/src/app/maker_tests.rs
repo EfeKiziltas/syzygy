@@ -698,6 +698,29 @@ fn choosing_another_instrument_cannot_redirect_a_removal_to_it() -> TestResult {
 }
 
 #[test]
+fn undo_cannot_redirect_save_as_to_an_identical_instrument() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("instruments.json");
+    Shelf::open(Some(file.clone())).0.keep(&shaker()?)?;
+    let original = std::fs::read(&file)?;
+    let mut model = four_tracks();
+    for index in [0, 1] {
+        let made = MadeInstrument {
+            tint: Tint::Brown,
+            ..shaker()?
+        };
+        row_mut(&mut model, index)?.set_instrument(Arc::new(made));
+    }
+    let mut harness = shown(app_in(folder.path(), model.clone()));
+    choose(&mut harness, 1, "Shaker · Track 2");
+    click(&mut harness, "Track 1 edit the instrument");
+    together(&mut harness, ["Undo", "Track 1 save as shaker 2"]);
+    assert_eq!(harness.state().model, model);
+    assert_eq!(std::fs::read(file)?, original);
+    Ok(())
+}
+
+#[test]
 fn undo_cannot_redirect_removal_to_another_instrument_on_the_same_track() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (app, shelf) = two_shakers(folder.path())?;
@@ -855,6 +878,32 @@ fn two_instruments_of_one_name_can_be_told_apart_and_chosen() -> TestResult {
     harness.run();
     assert_eq!(row(&harness, 1)?.instrument.made(), Some(&mine));
     assert_eq!(row(&harness, 0)?.instrument.made(), Some(&theirs));
+    Ok(())
+}
+
+#[test]
+fn choosing_an_identical_instrument_links_the_tracks_and_undo_separates_them() -> TestResult {
+    let mut model = four_tracks();
+    for index in [0, 1] {
+        let mut made = shaker()?;
+        made.sounds.add_like(0).ok_or("no second sound")?;
+        row_mut(&mut model, index)?.set_instrument(Arc::new(made));
+    }
+    model.set_sound(1, SoundChoice::builtin(1));
+    let mut harness = shown(quiet_for(model));
+    assert!(!harness.state().is_edited());
+    click(&mut harness, "Track 2 instrument");
+    harness.get_by_label("Shaker · Track 2");
+    harness.get_by_label("Shaker · Track 1").click_accesskit();
+    harness.run();
+    assert_eq!(row(&harness, 1)?.sound.variant, 1);
+    assert!(harness.state().is_edited());
+    assert_eq!(harness.state().model.made_instruments().len(), 1);
+    click(&mut harness, "Undo");
+    assert!(!harness.state().is_edited());
+    assert_eq!(harness.state().model.made_instruments().len(), 2);
+    click(&mut harness, "Redo");
+    assert_eq!(harness.state().model.made_instruments().len(), 1);
     Ok(())
 }
 

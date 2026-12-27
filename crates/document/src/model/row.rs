@@ -243,8 +243,8 @@ impl TrackRow {
         }
     }
 
-    /// A different instrument starts on its first sound. Sound positions
-    /// mean nothing across instruments. A track's own WAV stays on the track.
+    /// A different set of instrument settings starts on its first sound.
+    /// Linking an identical copy keeps the chosen sound. A track's own WAV stays.
     pub fn set_instrument(&mut self, instrument: impl Into<TrackInstrument>) {
         let instrument = instrument.into();
         if self.instrument != instrument {

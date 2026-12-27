@@ -234,9 +234,10 @@ screens, scroll down to reach the lower tracks and the overview.
   - A pattern stores the instrument, including its sounds. If you use WAV
     files, send those along with the pattern. Use this version or later to
     open patterns with the new sounds, techniques or limb choices.
-  - Choose distinct instrument names within a pattern. If you bring in
-    another of the same name from your list, look for the track number and
-    colour in the menu.
+  - Choose an instrument under **In this pattern** to share edits with the
+    tracks already using it. Separate copies stay separate after reopening,
+    even when every setting matches. If names match, use the track numbers
+    and colours in the menu to tell them apart.
   - **Save to my instruments** lets you use it in other patterns. Changing
     or removing it there leaves existing patterns alone. If a different one
     has the same name, choose **Replace the saved one** or save under a new
