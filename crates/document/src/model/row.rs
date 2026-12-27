@@ -1,14 +1,14 @@
 //! One track as the user edits it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use syzygy_audio::Design;
-use syzygy_engine::{Cell, Step, StepDuration, Tempo, Track};
+use syzygy_engine::{Cell, Limb, Step, StepDuration, Tempo, Track};
 
 use super::{StripChoice, TUPLET_RANGE};
 use crate::files::display_name;
-use crate::instrument::{TrackInstrument, Voice};
+use crate::instrument::{MadeSound, SoundId, TrackInstrument, Voice};
 
 /// Names a track row for as long as the app runs.
 ///
@@ -99,49 +99,58 @@ impl StepChoice {
     }
 }
 
-/// Which sound a track plays.
-///
-/// It belongs to the track, not to the instrument: changing a row's
-/// instrument keeps the choice, so "variant 2" simply becomes the new
-/// instrument's third sound and a loaded file stays loaded. An instrument
-/// with fewer sounds gives its last one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SoundChoice {
-    /// One of the instrument's own sounds, by its place in
-    /// [`sounds`](TrackInstrument::sounds), counted from 0.
-    Builtin(usize),
-    /// A WAV file the user picked.
-    Custom(PathBuf),
-}
-
-impl Default for SoundChoice {
-    /// The instrument's first sound.
-    fn default() -> Self {
-        Self::Builtin(0)
-    }
+/// The chosen sound and a WAV that can replace it on this track.
+/// The choice still supplies the playing part and the fallback if the file goes away.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SoundChoice {
+    /// Place in the instrument's [sounds](TrackInstrument::sounds), counted from zero.
+    pub variant: usize,
+    /// The track's own file, if any.
+    pub file: Option<PathBuf>,
 }
 
 impl SoundChoice {
-    /// The text shown for this choice: a sound's name such as "Deep", or a file's name.
+    /// One of the instrument's sounds.
     #[must_use]
-    pub fn label(&self, instrument: &TrackInstrument) -> String {
-        match self {
-            Self::Builtin(variant) => instrument.sounds().get(*variant).name.to_string(),
-            Self::Custom(path) => display_name(path),
+    pub const fn builtin(variant: usize) -> Self {
+        Self {
+            variant,
+            file: None,
         }
     }
 
-    /// This choice for `instrument`: a sound of its own that it does not have
-    /// becomes its last one.
-    pub(super) fn within(self, instrument: &TrackInstrument) -> Self {
-        match self {
-            Self::Builtin(variant) => Self::Builtin(variant.min(instrument.sounds().last())),
-            custom @ Self::Custom(_) => custom,
+    /// A WAV in place of the first sound.
+    #[must_use]
+    pub fn file(path: PathBuf) -> Self {
+        Self {
+            variant: 0,
+            file: Some(path),
         }
+    }
+
+    /// The chosen slot and any track WAV, independent of moves or knob edits.
+    #[must_use]
+    pub fn source(&self, instrument: &TrackInstrument) -> (SoundId, Option<&Path>) {
+        (instrument.sounds().id(self.variant), self.file.as_deref())
+    }
+
+    /// The name of the chosen sound or its replacement.
+    #[must_use]
+    pub fn label(&self, instrument: &TrackInstrument) -> String {
+        self.file.as_deref().map_or_else(
+            || instrument.sound_label(self.variant).into_owned(),
+            display_name,
+        )
+    }
+
+    /// Keep a loaded file and use the last sound if a choice has gone away.
+    pub(super) fn within(mut self, instrument: &TrackInstrument) -> Self {
+        self.variant = self.variant.min(instrument.sounds().last());
+        self
     }
 }
 
-/// One limb in the editor: what the engine needs, plus the text being typed.
+/// One track in the editor: what the engine needs, plus the text being typed.
 #[derive(Debug, Clone)]
 pub struct TrackRow {
     /// Who this row is, whatever its place in the list. Not part of equality.
@@ -160,6 +169,9 @@ pub struct TrackRow {
     pub own_bpm: Option<Tempo>,
     /// The sound this track plays.
     pub sound: SoundChoice,
+    /// A fixed hand or foot. With no assignment the drummer can use either
+    /// hand for a stick stroke and the usual foot for each pedal.
+    pub limb: Option<Limb>,
     /// This track's volume and equalizer.
     pub strip: StripChoice,
     /// The track is silent. Its volume is kept.
@@ -181,6 +193,7 @@ impl PartialEq for TrackRow {
             notation_error,
             own_bpm,
             sound,
+            limb,
             strip,
             muted,
             solo,
@@ -192,6 +205,7 @@ impl PartialEq for TrackRow {
             && *notation_error == other.notation_error
             && *own_bpm == other.own_bpm
             && *sound == other.sound
+            && *limb == other.limb
             && *strip == other.strip
             && *muted == other.muted
             && *solo == other.solo
@@ -222,42 +236,64 @@ impl TrackRow {
             notation_error: None,
             own_bpm: None,
             sound: SoundChoice::default(),
+            limb: None,
             strip: StripChoice::default(),
             muted: false,
             solo: false,
         }
     }
 
-    /// Changes the instrument and keeps the choice of sound as far as the new
-    /// one has it (see [`SoundChoice`]).
+    /// A different instrument starts on its first sound. Sound positions
+    /// mean nothing across instruments. A track's own WAV stays on the track.
     pub fn set_instrument(&mut self, instrument: impl Into<TrackInstrument>) {
+        let instrument = instrument.into();
+        if self.instrument != instrument {
+            self.sound.variant = 0;
+        }
+        self.revise_instrument(instrument);
+    }
+
+    /// Rebind an edited instrument to the same track and its chosen sound.
+    pub(super) fn revise_instrument(&mut self, instrument: impl Into<TrackInstrument>) {
         self.instrument = instrument.into();
-        self.sound = std::mem::take(&mut self.sound).within(&self.instrument);
+        let sound = std::mem::take(&mut self.sound);
+        self.set_sound(sound);
+    }
+
+    /// Keep a chosen hand when moving between stick strokes, but reset it
+    /// when the player switches to a pedal (and vice versa).
+    pub(super) fn set_sound(&mut self, choice: SoundChoice) {
+        self.sound = choice.within(&self.instrument);
+        self.limb = self.limb.filter(|&limb| self.can_use(limb));
+    }
+
+    /// A sound with no known technique can be played from any pad or pedal.
+    #[must_use]
+    pub fn can_use(&self, limb: Limb) -> bool {
+        self.selected_sound()
+            .articulation
+            .is_none_or(|stroke| stroke.info().limb.is_hand() == limb.is_hand())
     }
 
     /// What this row sounds like.
     #[must_use]
     pub fn voice(&self) -> Voice {
-        match &self.sound {
-            SoundChoice::Builtin(variant) => self.instrument.voice(*variant),
-            SoundChoice::Custom(path) => Voice::File(path.clone()),
-        }
+        self.sound.file.as_ref().map_or_else(
+            || self.instrument.voice(self.sound.variant),
+            |path| Voice::File(path.clone()),
+        )
     }
 
-    /// The synthesised sound that is heard while a file of this row cannot be
-    /// loaded: that of the chosen sound, or of the first for a file of the track.
+    /// The sound a track has selected, even while a WAV plays in its place.
+    #[must_use]
+    pub fn selected_sound(&self) -> &MadeSound {
+        self.instrument.sounds().get(self.sound.variant)
+    }
+
+    /// The chosen design plays while a file cannot be loaded.
     #[must_use]
     pub fn stand_in(&self) -> Design {
-        self.instrument.sounds().get(self.own_place()).design
-    }
-
-    /// The place of the instrument's sound that the row goes by: the chosen one,
-    /// or the first when it plays a file of its own.
-    pub(super) fn own_place(&self) -> usize {
-        match self.sound {
-            SoundChoice::Builtin(variant) => variant,
-            SoundChoice::Custom(_) => 0,
-        }
+        self.selected_sound().design
     }
 
     /// The name of this row's sound, as shown in its drop-down.
@@ -284,7 +320,7 @@ impl TrackRow {
     #[must_use]
     pub fn to_track(&self, master: Tempo) -> Track {
         Track {
-            part: (&self.instrument).into(),
+            part: self.instrument.part(self.sound.variant),
             cell: self.cell.clone(),
             step: self.effective_step(master),
         }

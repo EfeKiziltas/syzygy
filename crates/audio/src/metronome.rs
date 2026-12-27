@@ -4,12 +4,10 @@
 //! It helps somebody to practise and is no part of a pattern. Only playback has one:
 //! no file that is exported does.
 
-use std::sync::Arc;
-
 use syzygy_engine::{BeatsPerBar, Step};
 
 use crate::sound::Sound;
-use crate::synth::{Bell, Design};
+use crate::synth::Bell;
 
 /// What a click sounds like.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -38,7 +36,7 @@ impl ClickSound {
     }
 
     /// How it is made: for the first beat of a bar, and for the others, which are lower.
-    const fn designs(self) -> [Design; 2] {
+    const fn designs(self) -> [Bell; 2] {
         let (first, others_hz) = match self {
             Self::Click => (CLICK, 1_500.0),
             Self::WoodBlock => (WOOD_BLOCK, 860.0),
@@ -48,7 +46,7 @@ impl ClickSound {
             pitch_hz: others_hz,
             ..first
         };
-        [Design::Bell(first), Design::Bell(others)]
+        [first, others]
     }
 }
 
@@ -60,6 +58,7 @@ const CLICK: Bell = Bell {
     overtones: 0.2,
     stick: 0.4,
     brightness: 0.7,
+    body: 0.0,
     level: 1.0,
 };
 /// The knock of the first beat.
@@ -70,6 +69,7 @@ const WOOD_BLOCK: Bell = Bell {
     overtones: 0.4,
     stick: 0.25,
     brightness: 0.4,
+    body: 0.0,
     level: 1.0,
 };
 /// The tone of the first beat.
@@ -80,6 +80,7 @@ const BEEP: Bell = Bell {
     overtones: 0.0,
     stick: 0.0,
     brightness: 0.5,
+    body: 0.0,
     level: 1.0,
 };
 
@@ -141,9 +142,7 @@ impl ClickCache {
         let [first, others] = match &self.pair {
             Some((known, rate, pair)) if *known == sound && *rate == sample_rate => pair.clone(),
             _ => {
-                let pair = sound
-                    .designs()
-                    .map(|design| Arc::clone(design.sounds(sample_rate).of(Step::Accent)));
+                let pair = sound.designs().map(|design| design.click(sample_rate));
                 self.pair = Some((sound, sample_rate, pair.clone()));
                 pair
             }
@@ -242,7 +241,7 @@ impl Metronome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::synth::Flaw;
+    use crate::synth::{Design, Flaw};
     use syzygy_engine::{Beats, Tempo, frame_at};
 
     #[test]
@@ -262,14 +261,15 @@ mod tests {
 
     #[test]
     fn every_click_is_a_sound_that_is_fit_for_the_app() {
-        for design in ClickSound::ALL.map(ClickSound::designs).as_flattened() {
+        for bell in ClickSound::ALL.map(ClickSound::designs).as_flattened() {
+            let design = Design::Bell(*bell);
             let flaw = Flaw::of(|rate| design.sounds(rate));
             // Only its accent is played, so how the other two compare does not matter.
             assert!(
                 matches!(flaw, None | Some(Flaw::Dull)),
                 "{design:?}: {flaw:?}"
             );
-            assert_eq!(design.settled(), *design);
+            assert_eq!(design.settled(), design);
         }
     }
 
@@ -302,6 +302,24 @@ mod tests {
     }
 
     #[test]
+    fn making_a_click_pair_only_needs_each_accent_and_its_work_buffer() {
+        for sound in ClickSound::ALL {
+            let mut frames = 0;
+            let used = allocation_counter::measure(|| {
+                let pair = Metronome::new(sound, 48_000, 1.0, BeatsPerBar::FOUR, CountIn::Off);
+                frames = pair.first.len() + pair.others.len();
+                std::hint::black_box(pair);
+            });
+            // Leave room for the tones and headers, less than another attack.
+            let buffers = frames * size_of::<f32>();
+            assert!(
+                used.bytes_total < (2 * buffers + 2_048) as u64,
+                "{sound:?} {used:?}"
+            );
+        }
+    }
+
+    #[test]
     fn every_name_is_the_sound_of_its_own_design_struck_hard() {
         for (sound, bell) in [
             (ClickSound::Click, CLICK),
@@ -309,10 +327,12 @@ mod tests {
             (ClickSound::Beep, BEEP),
         ] {
             let designs = sound.designs();
-            assert_eq!(designs.first(), Some(&Design::Bell(bell)));
-            let clicks = Metronome::new(sound, 48_000, 1.0, BeatsPerBar::FOUR, CountIn::Off);
-            for (design, samples) in designs.iter().zip([&clicks.first, &clicks.others]) {
-                assert_eq!(design.sounds(48_000).of(Step::Accent), samples);
+            assert_eq!(designs.first(), Some(&bell));
+            for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+                let clicks = Metronome::new(sound, rate, 1.0, BeatsPerBar::FOUR, CountIn::Off);
+                for (design, samples) in designs.iter().zip([&clicks.first, &clicks.others]) {
+                    assert_eq!(Design::Bell(*design).sounds(rate).of(Step::Accent), samples);
+                }
             }
         }
     }

@@ -9,6 +9,9 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
 
+use crate::focus::keep_button_focus;
+use crate::maker::DraftId;
+use crate::widgets::action_button;
 use syzygy_document::instrument::shelf::{List, Shelf, ShelfError};
 use syzygy_document::instrument::{MadeInstrument, Name};
 
@@ -25,8 +28,8 @@ struct Words {
 const fn words(list: List) -> Words {
     match list {
         List::Mine => Words {
-            elsewhere: "Only in this pattern so far",
-            save_help: "Use it in other patterns too. This pattern has it either way",
+            elsewhere: "Part of this pattern",
+            save_help: "Keep a personal copy for other patterns. This pattern keeps its own copy",
             unusable: "The list of your instruments cannot be read or written, so nothing can be kept in it",
         },
         List::App => Words {
@@ -72,7 +75,7 @@ impl Choice {
             lists.forget(&made)?;
             "is no longer in"
         } else {
-            lists.keep(Arc::clone(&made))?;
+            lists.keep(&made)?;
             "is saved in"
         };
         let said = format!("{} {done} {}", made.name, lists.list().name());
@@ -82,15 +85,54 @@ impl Choice {
 
 /// The button that has it heard once; `audible` says whether it can be heard at
 /// all, and if not, the reason stands beside it. Returns whether it was clicked.
-/// `scope` names it for screen readers.
-pub fn listen_button(ui: &mut egui::Ui, scope: &str, audible: bool) -> bool {
+/// `scope` names it for screen readers. A delayed press belongs only to
+/// this sound on this output.
+pub fn listen_button(
+    ui: &mut egui::Ui,
+    scope: &str,
+    sound: impl egui::AsIdSalt,
+    audible: bool,
+) -> bool {
+    let output = crate::focus::output_revision(ui.ctx());
+    let place = ui.scope_id().with("listen");
     let button = ui
-        .add_enabled(audible, egui::Button::new("Listen"))
+        .push_id((output, sound), |ui| {
+            if audible {
+                keep_button_focus(ui, place);
+            }
+            action_button(ui, "Listen", audible)
+        })
+        .inner
         .accessible_name(format!("{scope} listen"));
     if !audible {
         ui.label(RichText::new("Silent: muted, or another track plays solo.").weak());
     }
-    button.clicked()
+    crate::widgets::audio_clicked(&button)
+}
+
+/// A button that writes the kit or an instrument list. A reader can
+/// activate it while the mouse still holds an uncommitted knob, even on a
+/// different track that shares this instrument.
+/// `place` identifies this action across revisions of the same draft.
+pub fn write_button(
+    ui: &mut egui::Ui,
+    place: egui::Id,
+    label: &str,
+    unavailable: Option<&str>,
+) -> egui::Response {
+    let reason = unavailable.or_else(|| {
+        ui.ctx()
+            .dragged_id()
+            .map(|_| "Finish dragging before saving changes.")
+    });
+    if reason.is_none() {
+        keep_button_focus(ui, place);
+    }
+    let button = action_button(ui, label, reason.is_none());
+    match reason {
+        Some(why) => button.on_disabled_hover_text(why),
+        None => button,
+    }
 }
 
 /// Where the instrument stands with the list that `shelf` changes, and the
@@ -103,6 +145,7 @@ pub fn listen_button(ui: &mut egui::Ui, scope: &str, audible: bool) -> bool {
 pub fn shelf_footer(
     ui: &mut egui::Ui,
     scope: &str,
+    draft: DraftId,
     made: &MadeInstrument,
     shelf: &Shelf,
     taken: &dyn Fn(&str) -> bool,
@@ -110,22 +153,23 @@ pub fn shelf_footer(
     let mut choice = None;
     let list = shelf.list().name();
     let words = words(shelf.list());
+    let namesake = shelf.namesake(made);
+    // A refused Replace reloads the other window's version with fresh slot IDs.
+    // A second click queued before the refusal cannot authorise replacing that version.
+    let saved = namesake.map(|item| item.sounds.id(0));
     // `said` is the name for screen readers, which has no line of status before it.
     let button = |ui: &mut egui::Ui, label: &str, said: &str, help: &str| {
-        // Named for what it does: a click that began on one of these buttons must
-        // not end on another that took its place.
-        let button = ui.push_id(label, |ui| {
-            ui.add_enabled(shelf.can_keep(), egui::Button::new(label))
-        });
-        button
+        let target = (draft, made.name.as_str(), saved, label);
+        let place = ui.scope_id().with(label);
+        let unavailable = (!shelf.can_keep()).then_some(words.unusable);
+        ui.push_id(target, |ui| write_button(ui, place, label, unavailable))
             .inner
             .on_hover_text(help)
-            .on_disabled_hover_text(words.unusable)
             .accessible_name(format!("{scope} {}", said.to_lowercase()))
             .clicked()
     };
     let status = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).weak());
-    match shelf.namesake(made) {
+    match namesake {
         None => {
             status(ui, words.elsewhere.to_owned());
             let label = format!("Save to {list}");
@@ -169,6 +213,38 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    #[test]
+    fn disabled_actions_do_not_inherit_the_keyboard_when_the_draft_changes() {
+        fn check(label: &str, draw: impl Fn(&mut egui::Ui, bool)) {
+            let mut harness = Harness::builder()
+                .build_ui_state(|ui, disabled: &mut bool| draw(ui, *disabled), false);
+            harness.run();
+            harness.get_by_label(label).focus();
+            harness.run();
+            assert!(harness.get_by_label(label).accesskit_node().is_focused());
+            *harness.state_mut() = true;
+            harness.step();
+            assert!(harness.get_by_label(label).accesskit_node().is_disabled());
+            assert!(!harness.ctx.egui_wants_keyboard_input());
+        }
+
+        check("Lab listen", |ui, silent| {
+            listen_button(ui, "Lab", silent, !silent);
+        });
+        check("Lab listen", |ui, disabled| {
+            if disabled {
+                ui.disable();
+            }
+            listen_button(ui, "Lab", disabled, true);
+        });
+        check("Save", |ui, blocked| {
+            let place = ui.scope_id().with("save");
+            ui.push_id(blocked, |ui| {
+                write_button(ui, place, "Save", blocked.then_some("Wait"));
+            });
+        });
+    }
+
     /// A window with only the footer in it, which does what is chosen there.
     struct Bench {
         shelf: Shelf,
@@ -190,9 +266,15 @@ mod tests {
         Ok(builder.build_ui_state(
             |ui, bench: &mut Bench| {
                 ui.horizontal_wrapped(|ui| {
-                    bench.heard += usize::from(listen_button(ui, "Lab", bench.audible));
+                    bench.heard += usize::from(listen_button(
+                        ui,
+                        "Lab",
+                        bench.made.sounds.id(0),
+                        bench.audible,
+                    ));
                     let taken = |name: &str| name == "Shaker 2";
-                    let choice = shelf_footer(ui, "Lab", &bench.made, &bench.shelf, &taken);
+                    let draft = DraftId::of(ui.ctx(), &bench.made);
+                    let choice = shelf_footer(ui, "Lab", draft, &bench.made, &bench.shelf, &taken);
                     if let Some(choice) = choice {
                         match choice.carry_out(&mut bench.shelf, &bench.made) {
                             Ok((made, said)) => (bench.made, bench.said) = (made, said),
@@ -220,7 +302,7 @@ mod tests {
                 mine.clone(),
                 Shelf::open(Some(mine)).0,
                 "my instruments",
-                "Only in this pattern so far",
+                "Part of this pattern",
             ),
             (
                 app.clone(),

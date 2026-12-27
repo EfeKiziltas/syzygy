@@ -32,6 +32,14 @@ pub enum Unit {
 }
 
 impl<'a> Knob<'a> {
+    /// Older file formats cannot store this knob.
+    pub const BODY: &'static str = "body";
+
+    /// The knob that adds the instrument's own resonance to the strike.
+    pub(super) const fn body(help: &'static str, value: &'a mut f64) -> Self {
+        Self::share(Self::BODY, "Body", help, value)
+    }
+
     /// How much of something there is: from 0 to 1.
     pub(super) const fn share(
         id: &'static str,

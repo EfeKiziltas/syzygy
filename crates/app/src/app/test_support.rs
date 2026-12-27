@@ -1,6 +1,10 @@
 //! Windows for behaviour tests. Startup and session tests use `DrumApp::new`
 //! directly so they exercise the real first launch or restored document.
 
+#[path = "../../tests/support/reader.rs"]
+mod reader;
+
+pub(super) use reader::delayed_click;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -22,6 +26,14 @@ use syzygy_document::arrangement::Snapshot;
 use syzygy_document::fixtures::{four_tracks, row_mut};
 use syzygy_document::model::{Position, SoundChoice};
 use syzygy_document::volume::Volume;
+
+impl DrumApp {
+    /// Performs an action directly, without drawing a frame first.
+    pub(super) fn perform(&mut self, action: MenuAction, ctx: &egui::Context, now: Instant) {
+        let command = self.audio.transport().map(|state| self.audio.button(state));
+        self.perform_shown(action, command, ctx, now);
+    }
+}
 
 /// Quits `app` as the system does at the end: its process is gone, so the lock
 /// on the recovery copy is free for the next launch.
@@ -128,8 +140,24 @@ pub(super) fn mouse_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
 
 /// Pressing the space bar.
 pub(super) fn space_bar() -> egui::Event {
+    key_down(egui::Key::Space)
+}
+
+/// A complete shortcut in one input pass. `Harness::key_press` would split it across frames.
+pub(super) fn history_keys(modifiers: egui::Modifiers) -> [egui::Event; 2] {
+    [true, false].map(|pressed| egui::Event::Key {
+        key: egui::Key::Z,
+        physical_key: Some(egui::Key::Z),
+        pressed,
+        repeat: false,
+        modifiers,
+    })
+}
+
+/// A press in this input pass, without queuing a release in another.
+pub(super) fn key_down(key: egui::Key) -> egui::Event {
     egui::Event::Key {
-        key: egui::Key::Space,
+        key,
         physical_key: None,
         pressed: true,
         repeat: false,
@@ -204,7 +232,7 @@ pub(super) fn refused_export(
 ) -> Result<(DrumApp, SharedOutput, SharedHost), Box<dyn Error>> {
     let (mut app, output, host) = with_sound();
     app.send_changes();
-    app.model.set_sound(0, SoundChoice::Custom(missing));
+    app.model.set_sound(0, SoundChoice::file(missing));
     export(&mut app, &host, Export::Wav, &directory.join("loop.wav"));
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
     Ok((app, output, host))

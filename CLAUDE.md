@@ -40,8 +40,8 @@ intentional omissions with `_` and leave out `..`. Where new variants need a dec
 use `match` without a catch-all. Build complete lists of unit variants with `all_variants!`.
 `dead_code` can miss exported variants and those constructed elsewhere.
 
-**Use stable identities.** Carry `RowId` across a delay. A row can move or go
-away before the answer arrives. Use `Model::place_of` to find it again.
+**Use stable identities.** A row can move or go away. Carry `RowId` across delays
+and use `Model::place_of`. Can Undo put a different draft in the same sound slot?
 
 **Let the type hold the rule.** Validate once at construction, as `Tempo::new`
 does. Prefer an enum for flags that change together or when a third case is near.
@@ -77,31 +77,31 @@ starts silent. Discard old Play requests and previews wherever they are held.
 - Request a repaint when a click changes what the next frame will show.
 - Only the last scroll request counts. Cards and handles return what they need
   in view. `focus::scroll_list` decides once per frame.
-- Key widgets by `RowId` so text and focus follow the track. A disappearing
-  control passes keyboard focus on with `focus::pass_to`.
-- Test mouse, keys and screen reader after changing any one path. They diverge
-  at `by_key`. Test numbers by dragging and typing.
+- Use `RowId` and `SoundId`. Keep focus through edits. Replacing a preset
+  retires old actions. Use `focus::pass_to`. Discover surviving controls in tests.
+  Check the first fresh key after Undo or reconnect. Test numbers by dragging and typing.
+- Paths split at `by_key`. After changing one, test mouse, keys and screen reader.
 
 ## Tests
 
-- Name the observable result, how to break it and what a refactor must preserve.
-  Set the initial state. For fixes, first see the test fail for the right reason.
-  Derive each expected value (e.g. label and extension) independently of the code under test.
-- Use `tempfile` and fakes. Leave the user's files, devices and folders alone.
-  Give invalid test data just one fault so the right check has to refuse it.
+- State the initial conditions, observable result, how to break it and what must survive
+  a refactor. For a fix, see the test fail for the right reason. Derive expected values
+  independently. Check the exact error, conflict or stroke and which tracks it affects.
+- Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a
+  second writer between open and save. Give invalid data just one fault per test.
 - Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.
-- Check notation at and around drawing thresholds in both themes with focus and
-  playhead visible. At the narrowest step, a rest must remain visible and
-  less prominent than a ghost stroke.
-- `harness.run()` settles the window. Use `step()` and `fake::advance` to check
-  the next frame and idle wake time. The harness gives each event a frame.
-  Drive the app directly for changes within a frame.
+- Check both themes at and around drawing thresholds with focus and playhead.
+  At the narrowest step a rest must still show and be less prominent than a ghost stroke.
+- `harness.run()` settles events. Use `step()` and `fake::advance` for frame and idle timing.
+  Mix fresh and queued events in one frame. Replay clicks from before and during a
+  drag, dialog or write. Commit the last character as a button appears. Replace a sound
+  between press and release. Try both panels of a shared instrument and a late knob turn.
 - **Test the gaps between events.** Act while a command waits and again after
   acceptance but before the first buffer. With an action pending, compare the
-  original queue recovering with immediate and delayed device replacement.
-  Check which commands arrive, in what order and how often.
-- Compare playback and WAV for muted, missing and restored sounds. Check timing,
-  ring-out and warnings. A refused export must preserve the previous file.
+  original queue recovering with immediate and delayed replacement. Hold keys across both.
+  Check which commands arrive, in what order and how often. A refused export keeps the file.
+- Compare playback and WAV timing, warnings and tails for muted, missing, restored
+  and repeated hits at several tempos. Check all strengths at ordinary and high rates.
 - **Break each new, changed or moved rule in a copy.** Alter one condition,
   argument or call at a time and restore it. Record the failing assertion.
   A build error or zero tests tell us nothing about runtime behaviour. If no test
@@ -114,21 +114,21 @@ starts silent. Discard old Play requests and previews wherever they are held.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --locked
+RUSTDOCFLAGS="-D warnings" cargo doc -p syzygy --bin syzygy --no-deps --document-private-items --locked
 cargo test --workspace --locked --no-fail-fast
 ```
 
-Also run the [coverage command](COVERAGE.md#command). CI is Linux and refuses code
-that only the Mac part uses. Before pushing code, run Clippy and tests in a copy with
-`target_os = "macos"` replaced by `target_os = "none"` to find it.
+Run [coverage](COVERAGE.md#command) and check Mac test targets as in CI. Linux CI rejects
+items used only on Mac. Before pushing from a Mac, also run Clippy and tests in a copy
+with `target_os = "macos"` replaced by `target_os = "none"` to find them.
 
 Try visible changes in a real window with `HOME` set to an empty temporary
 folder. With `UPDATE_SNAPSHOTS` unset, run
 `cargo test -p syzygy --bin syzygy --locked -- --ignored snapshot`.
 Inspect differences before changing the references.
 
-Report the revision, checks, failures, risks and untested paths. Separate
-native tests from cross-compilation and virtual audio. Only a person can judge
-the sound. Say when nobody listened.
+Report revision, checks, failures, risks and gaps. Separate native tests, cross-builds
+and virtual audio. Only a person can judge the sound. Say when nobody listened.
 
 Make one compiling local commit per concern, e.g. `fix(app): …`. Push, open or
 merge a PR, tag or release only when the maintainer asks. No retries, polling
@@ -147,8 +147,8 @@ and test or lint. Run strict Clippy on production code. Report gaps and partial 
    Pair each `compile_fail` with a passing twin. Stable rustdoc ignores error codes.
    To test validation, limit a setting in a copy, only in the reader. Save and reopen a
    pattern and session at the limit. Just over it, expect the error and both files unchanged.
-2. **Exercise the whole task** through real entry points. As an outside caller, try empty
-   input, repeated calls and error recovery in public APIs. Document what callers need.
+2. **Exercise the whole task.** In a copy, add a field. Trace edits, saves and playback.
+   As a caller, test empty input, repeats and recovery in public APIs. Document caller needs.
 3. **Trace callers** of changed APIs, modes and helpers across the workspace.
    Separate production paths, including Mac-only ones, from examples and tests.
    Check the public contract before removing test-only paths. After moving tests or

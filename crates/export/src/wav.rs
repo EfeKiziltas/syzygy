@@ -174,7 +174,17 @@ mod tests {
 
     /// One kick track that sounds like a kick.
     fn kick(text: &str) -> Result<Arrangement, Box<dyn Error>> {
-        with_sound(text, Design::Drum(Drum::KICK).sounds(RATE))
+        with_sound(
+            text,
+            Design::Drum(Drum {
+                pitch_hz: 50.0,
+                seconds: 0.6,
+                click: 0.3,
+                level: 1.0,
+                ..Drum::default()
+            })
+            .sounds(RATE),
+        )
     }
 
     /// One kick track that plays `sound`.

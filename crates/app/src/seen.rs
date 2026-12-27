@@ -14,7 +14,15 @@ use eframe::egui::{
 };
 
 /// Corrects the places in what egui tells a screen reader.
+#[derive(Default)]
 pub struct SeenPlaces;
+
+impl SeenPlaces {
+    /// Window setup can run on every pass of the UI.
+    pub fn install(ctx: &Context) {
+        ctx.plugin_or_default::<Self>();
+    }
+}
 
 impl Plugin for SeenPlaces {
     fn debug_name(&self) -> &'static str {
@@ -105,6 +113,18 @@ mod tests {
 
     fn control(x: f32, y: f32) -> Rect {
         Rect::from_min_size(pos2(x, y), vec2(100.0, 30.0))
+    }
+
+    #[test]
+    fn a_new_pass_reuses_the_installed_screen_reader_plugin() {
+        let ctx = Context::default();
+        SeenPlaces::install(&ctx);
+        let used = allocation_counter::measure(|| {
+            for _ in 0..16 {
+                SeenPlaces::install(&ctx);
+            }
+        });
+        assert_eq!(used.count_total, 0, "{used:?}");
     }
 
     #[test]

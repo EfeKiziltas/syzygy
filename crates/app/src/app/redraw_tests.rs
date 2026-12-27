@@ -334,15 +334,18 @@ fn a_play_heard_in_the_middle_of_a_frame_is_drawn_by_the_next() {
     harness.run();
     harness.input_mut().events.push(space_bar());
     harness.run_steps(3);
-    // The fast redraws are over, and this frame is still drawn as stopped.
+    // The fast redraws are over. The pending Play can already be
+    // cancelled, but this frame still has no beat to show.
     fake::advance(&host, Duration::from_millis(300));
     output.borrow_mut().then = Some(Transport::Playing);
     harness.step();
     assert_eq!(output.borrow().transport, Transport::Playing);
-    harness.get_by_label("Play");
+    harness.get_by_label("Stop");
+    assert!(harness.query_by_label_contains("Beat 1").is_none());
     assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
     harness.step();
     harness.get_by_label("Stop");
+    harness.get_by_label_contains("Beat 1");
 }
 
 #[test]
@@ -378,5 +381,36 @@ fn a_restored_pattern_is_sent_in_the_frame_of_the_answer() -> Result<(), Box<dyn
     let sent = calls(&output);
     let sent = sent.iter().find_map(fake::Call::arrangement);
     assert_eq!(sent.ok_or("nothing sent")?.pattern(), &lost.pattern());
+    Ok(())
+}
+
+#[test]
+fn a_limb_only_edit_asks_for_a_frame_while_stopped() -> Result<(), &'static str> {
+    let (mut app, _host) = quiet_with_host();
+    let ctx = egui::Context::default();
+    let layout = Layout::of(&app.model);
+    let delay = |app: &mut DrumApp| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.note_changes(
+                &layout,
+                &Layout::of(&app.model),
+                Transport::Stopped,
+                ui.ctx(),
+            );
+        });
+        output.textures_delta.clear();
+        output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|view| view.repaint_delay)
+    };
+    for _ in 0..3 {
+        delay(&mut app);
+    }
+    assert_eq!(delay(&mut app), Some(Duration::MAX));
+    syzygy_document::fixtures::row_mut(&mut app.model, 0)?.limb =
+        Some(syzygy_engine::Limb::LeftHand);
+    assert_eq!(layout, Layout::of(&app.model));
+    assert_eq!(delay(&mut app), Some(Duration::ZERO));
     Ok(())
 }

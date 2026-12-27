@@ -13,13 +13,14 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
-use syzygy_audio::{MAX_TRACKS, Start, StripSettings};
-use syzygy_engine::{Cell, Instrument, Pattern, PercussionKey, Step, Tempo};
+use syzygy_audio::{MAX_TRACKS, StripSettings};
+use syzygy_engine::{Articulation, Cell, Instrument, Pattern, Step, Tempo};
 
-use crate::instrument::{MadeInstrument, MadeSound, Name, SoundList, Tint, TrackInstrument};
+use crate::instrument::kit::{Kit, Preset};
+use crate::instrument::{MadeInstrument, MadeSound, SoundList, TrackInstrument};
 use crate::volume::Volume;
 
-pub use overview::{OverviewCache, OverviewState, overview_sheet};
+pub use overview::{ConflictAdvice, OverviewCache, OverviewState, conflict_text, overview_sheet};
 pub use position::{Position, playhead_step, seconds_until_visible_change, step_beats};
 pub use row::{RowId, SoundChoice, StepChoice, TrackRow};
 pub use strip::{EqChoice, StripChoice};
@@ -60,16 +61,18 @@ impl Default for Model {
     /// 1/16 notes, in the order of drum notation, with the cymbals at the top
     /// and the kick at the bottom. The ride is a little quieter than the rest.
     fn default() -> Self {
+        let kit = Kit::shipped();
         let rows = [
-            (Instrument::Ride, "X.x.x..", 0, Volume::clamped(80)),
-            (Instrument::HiHat, "X...", 2, Volume::FULL),
-            (Instrument::Snare, "....X...", 0, Volume::FULL),
-            (Instrument::Kick, "X..", 0, Volume::FULL),
+            (Articulation::RideBow, "X.x.x..", Volume::clamped(80)),
+            (Articulation::HatPedal, "X...", Volume::FULL),
+            (Articulation::SnareCentre, "....X...", Volume::FULL),
+            (Articulation::Kick, "X..", Volume::FULL),
         ]
         .into_iter()
-        .filter_map(|(instrument, notation, sound, volume)| {
-            let mut row = TrackRow::from_notation(instrument, notation, StepChoice::Sixteenth)?;
-            row.sound = SoundChoice::Builtin(sound);
+        .filter_map(|(stroke, notation, volume)| {
+            let mut row =
+                TrackRow::from_notation(stroke.info().instrument, notation, StepChoice::Sixteenth)?;
+            row.sound = SoundChoice::builtin(kit.preset(stroke).map_or(0, Preset::variant));
             row.strip.volume = volume;
             Some(row)
         })
@@ -80,11 +83,6 @@ impl Default for Model {
             master: StripChoice::default(),
         }
     }
-}
-
-/// What an instrument is called that somebody makes from the one called `name`.
-fn my(name: &str) -> String {
-    format!("My {name}")
 }
 
 impl Model {
@@ -181,19 +179,20 @@ impl Model {
     /// The new track plays the first instrument no row uses yet, or the kick
     /// when all of them are taken. Returns the place of the new track.
     pub fn add_row(&mut self) -> Option<usize> {
-        let place = self.rows.len();
-        if place >= MAX_TRACKS {
-            return None;
-        }
         let instrument = Instrument::ALL
             .into_iter()
             .find(|candidate| self.rows.iter().all(|row| row.instrument != *candidate))
             .unwrap_or(Instrument::Kick);
-        self.rows.extend(TrackRow::from_notation(
-            instrument,
-            NEW_TRACK_NOTATION,
-            StepChoice::Sixteenth,
-        ));
+        self.append(instrument)
+    }
+
+    fn append(&mut self, instrument: impl Into<TrackInstrument>) -> Option<usize> {
+        let place = self.rows.len();
+        if place >= MAX_TRACKS {
+            return None;
+        }
+        let row = TrackRow::from_notation(instrument, NEW_TRACK_NOTATION, StepChoice::Sixteenth)?;
+        self.rows.push(row);
         Some(place)
     }
 
@@ -201,33 +200,33 @@ impl Model {
     /// sound. It is named and coloured as that of
     /// [`make_instrument`](Self::make_instrument) is. Returns the place of the
     /// track, or `None` when there is no room.
-    pub fn add_made(&mut self, start: Start, taken: &dyn Fn(&str) -> bool) -> Option<usize> {
-        let place = self.add_row()?;
-        let sound = MadeSound {
-            name: Name::free("Main", |_| false),
-            design: start.design(),
-            file: None,
-        };
-        let like = my(start.name());
-        let made = self.newcomer(&like, start.key(), SoundList::from(sound), taken);
-        // It is there: it was just added. (Not an `if let`: its else would be a
-        // line that no test can reach.)
-        let added = self.rows.get_mut(place).into_iter();
-        added.for_each(|row| row.set_instrument(Arc::clone(&made)));
-        Some(place)
+    pub fn add_made(
+        &mut self,
+        kit: &Kit,
+        start: Preset,
+        taken: &dyn Fn(&str) -> bool,
+    ) -> Option<usize> {
+        let made = MadeInstrument::from_preset(kit, start, &self.made_instruments(), taken);
+        self.append(Arc::new(made))
     }
 
     /// The instruments that somebody made and that a track plays, each once, from
     /// the top.
     #[must_use]
     pub fn made_instruments(&self) -> Vec<Arc<MadeInstrument>> {
-        let mut found: Vec<Arc<MadeInstrument>> = Vec::new();
-        for made in self.rows.iter().filter_map(|row| row.instrument.made()) {
-            if !found.contains(made) {
-                found.push(Arc::clone(made));
-            }
-        }
-        found
+        self.made_with_track()
+            .map(|(_, made)| Arc::clone(made))
+            .collect()
+    }
+
+    /// The first track playing each made instrument. Two instruments can have
+    /// the same name and colour but different settings.
+    pub fn made_with_track(&self) -> impl Iterator<Item = (usize, &Arc<MadeInstrument>)> {
+        self.rows.iter().enumerate().filter_map(|(index, row)| {
+            let made = row.instrument.made()?;
+            let mut earlier = self.rows.iter().take(index);
+            (!earlier.any(|row| row.instrument.made() == Some(made))).then_some((index, made))
+        })
     }
 
     /// Has tracks whose made instruments are equal share one, as when a pattern was
@@ -251,66 +250,34 @@ impl Model {
     /// It has a name that no instrument of the pattern has and that `taken` says
     /// no to, and a colour that is not used yet, while there is one.
     pub fn make_instrument(&mut self, row: usize, taken: &dyn Fn(&str) -> bool) {
-        let Some(current) = self.rows.get(row) else {
+        let in_use = self.made_instruments();
+        let Some(current) = self.rows.get_mut(row) else {
             return;
         };
-        let like = match &current.instrument {
-            TrackInstrument::Kit(kit) => my(kit.name()),
-            TrackInstrument::Made(made) => made.name.to_string(),
-        };
-        let (key, sounds, chosen) = match &current.instrument {
-            TrackInstrument::Kit(kit) => {
-                let sounds = current.instrument.sounds();
-                let sound = match &current.sound {
-                    SoundChoice::Builtin(variant) => sounds.get(*variant).clone(),
-                    SoundChoice::Custom(path) => {
-                        MadeSound::of_file(path.clone(), sounds.get(0).design, |_| false)
-                    }
+        let (sounds, chosen) = match &current.instrument {
+            TrackInstrument::Kit(_) => {
+                let selected = current.selected_sound();
+                let sound = match &current.sound.file {
+                    None => selected.clone(),
+                    Some(path) => MadeSound::of_file(path.clone(), selected, |_| false),
                 };
-                (kit.key(), SoundList::from(sound), SoundChoice::default())
+                (SoundList::from(sound), SoundChoice::default())
             }
             TrackInstrument::Made(made) => {
-                let mut sounds = made.sounds.clone();
-                let chosen = match &current.sound {
+                let mut sounds = made.sounds.independent_copy();
+                let chosen = match &current.sound.file {
                     // With no room for it, the track goes on playing the file.
-                    SoundChoice::Custom(path) => sounds
-                        .add_file(path.clone())
-                        .map_or_else(|| current.sound.clone(), SoundChoice::Builtin),
-                    own @ SoundChoice::Builtin(_) => own.clone(),
+                    Some(path) => sounds
+                        .add_file(path.clone(), current.sound.variant)
+                        .map_or_else(|| current.sound.clone(), SoundChoice::builtin),
+                    None => current.sound.clone(),
                 };
-                (made.key, sounds, chosen)
+                (sounds, chosen)
             }
         };
-        let made = self.newcomer(&like, key, sounds, taken);
-        // It is there: it was looked at above.
-        let changed = self.rows.get_mut(row).into_iter();
-        changed.for_each(|row| {
-            row.sound = chosen.clone();
-            row.set_instrument(Arc::clone(&made));
-        });
-    }
-
-    /// One more made instrument for this pattern. It is called like `like`, but
-    /// not like an instrument of the pattern or one that `taken` says yes to,
-    /// and has a colour that is not used yet, while there is one.
-    fn newcomer(
-        &self,
-        like: &str,
-        key: PercussionKey,
-        sounds: SoundList,
-        taken: &dyn Fn(&str) -> bool,
-    ) -> Arc<MadeInstrument> {
-        let known = self.made_instruments();
-        let name = Name::free(like, |name| {
-            taken(name) || known.iter().any(|made| made.name.as_str() == name)
-        });
-        let tint = Tint::free(|tint| known.iter().any(|made| made.tint == tint));
-        Arc::new(MadeInstrument {
-            name,
-            tint,
-            key,
-            sounds,
-        })
+        let made = MadeInstrument::newcomer(&current.instrument, sounds, &in_use, taken);
+        current.sound = chosen;
+        current.revise_instrument(Arc::new(made));
     }
 
     /// Changes the instrument that somebody made and that a track plays, on every
@@ -327,15 +294,21 @@ impl Model {
     /// Adds a copy of the sound that a track plays to its made instrument, and
     /// has the track play it. Does nothing if there is no room.
     pub fn add_sound(&mut self, row: usize) {
-        let place = self.rows.get(row).map_or(0, TrackRow::own_place);
+        let place = self.rows.get(row).map_or(0, |row| row.sound.variant);
         self.grow_instrument(row, |sounds| sounds.add_like(place));
     }
 
-    /// Has a track of a made instrument play the WAV file at `path` as one of the
-    /// sounds: the one that has it, or a new one. Returns `false` if there is no
-    /// room for a new one, or the instrument is one of the kit.
+    /// Add a kit sound to a made instrument, leaving the other tracks on
+    /// their chosen sound.
+    pub fn add_preset(&mut self, row: usize, kit: &Kit, preset: Preset) {
+        self.grow_instrument(row, |sounds| sounds.add_copy(preset.sound(kit).clone()));
+    }
+
+    /// Adds or selects a WAV with the chosen stroke, note and stand-in.
+    /// Returns `false` if a new sound would not fit or this is a kit instrument.
     pub fn add_sound_file(&mut self, row: usize, path: &Path) -> bool {
-        self.grow_instrument(row, |sounds| sounds.add_file(path.to_owned()))
+        let place = self.rows.get(row).map_or(0, |row| row.sound.variant);
+        self.grow_instrument(row, |sounds| sounds.add_file(path.to_owned(), place))
     }
 
     /// Takes the sound at `place` from the made instrument that a track plays,
@@ -381,7 +354,7 @@ impl Model {
             return false;
         };
         self.replace_instrument(&before, edited, |chosen| chosen);
-        self.set_sound(row, SoundChoice::Builtin(place));
+        self.set_sound(row, SoundChoice::builtin(place));
         true
     }
 
@@ -403,10 +376,8 @@ impl Model {
                 .made()
                 .is_some_and(|made| Arc::ptr_eq(made, before))
             {
-                if let SoundChoice::Builtin(chosen) = &mut row.sound {
-                    *chosen = moved(*chosen);
-                }
-                row.set_instrument(Arc::clone(&edited));
+                row.sound.variant = moved(row.sound.variant);
+                row.revise_instrument(Arc::clone(&edited));
             }
         }
     }
@@ -464,7 +435,7 @@ impl Model {
     /// Chooses the sound a track plays. A place past the last sound becomes the last.
     pub fn set_sound(&mut self, row: usize, sound: SoundChoice) {
         if let Some(row) = self.rows.get_mut(row) {
-            row.sound = sound.within(&row.instrument);
+            row.set_sound(sound);
         }
     }
 

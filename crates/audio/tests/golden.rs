@@ -29,7 +29,9 @@ use std::error::Error;
 use std::sync::Arc;
 
 use syzygy_audio::{Arrangement, EqSettings, Equalizer, Sequencer, Sound};
-use syzygy_engine::{Cell, Instrument, Pattern, Step, StepDuration, Tempo, Track};
+use syzygy_engine::{
+    Articulation, Cell, Instrument, Part, Pattern, Step, StepDuration, Tempo, Track,
+};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -113,7 +115,11 @@ fn test_sound(length: u16, pitch: u16) -> Sound {
     Arc::from(samples)
 }
 
-fn track(instrument: Instrument, cell: &str, step: StepDuration) -> Result<Track, Box<dyn Error>> {
+fn track(
+    instrument: impl Into<Part>,
+    cell: &str,
+    step: StepDuration,
+) -> Result<Track, Box<dyn Error>> {
     Ok(Track {
         part: instrument.into(),
         cell: cell.parse::<Cell>()?,
@@ -132,7 +138,7 @@ fn first_tracks() -> Result<Vec<Track>, Box<dyn Error>> {
         track(Instrument::Kick, "X.xg", StepDuration::SIXTEENTH)?,
         track(Instrument::Snare, "..Xg.x..", StepDuration::EIGHTH)?,
         track(Instrument::HiHat, "xgx", StepDuration::EIGHTH_TRIPLET)?,
-        track(Instrument::RideBell, "Xx.gx", StepDuration::tuplet(5, 4)?)?,
+        track(Articulation::RideBell, "Xx.gx", StepDuration::tuplet(5, 4)?)?,
         track(Instrument::Ride, "xgxX", StepDuration::new(1, 256)?)?,
     ])
 }

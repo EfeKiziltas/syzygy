@@ -20,6 +20,35 @@ const RATE: u32 = 48_000;
 /// How long a cut sound fades out: 3 ms at 48 kHz.
 const FADE: u16 = 144;
 
+#[test]
+fn contacts_follow_the_track_across_a_move_and_tempo_change_and_ignore_listen() -> TestResult {
+    let varied = SoundSet::from_hits(std::array::from_fn(|_| {
+        (
+            sound(vec![0.1; 8]),
+            Some([sound(vec![0.2; 2]), sound(vec![0.3; 2])]),
+        )
+    }));
+    let mut tracks = [
+        (track("X", StepDuration::QUARTER)?, varied.clone()),
+        (track(".", StepDuration::QUARTER)?, varied),
+    ];
+    let mut seq = Sequencer::new(1_000, Tempo::new(120)?);
+    let _ = seq.set_arrangement(
+        Arrangement::from_tracks(tracks.clone())?.with_track_ids(vec![TrackId(1), TrackId(2)]),
+    );
+    seq.play();
+    assert_eq!(render(&mut seq, 125).first(), Some(&0.1));
+    seq.strike(0, Step::Accent);
+    assert_eq!(render(&mut seq, 125).first(), Some(&0.1));
+    tracks.reverse();
+    let moved = Arrangement::from_tracks(tracks)?.with_track_ids(vec![TrackId(2), TrackId(1)]);
+    let _ = seq.set_arrangement(moved);
+    seq.set_tempo(Tempo::new(60)?);
+    // Half a beat to go at the new tempo.
+    assert_eq!(render(&mut seq, 501).last(), Some(&0.2));
+    Ok(())
+}
+
 /// The volume of a sound `frame` frames after it was cut.
 fn ramp(frame: usize) -> f32 {
     let gone = u16::try_from(frame).unwrap_or(FADE).min(FADE);
@@ -82,8 +111,9 @@ fn volume(gain: f32) -> StripSettings {
 #[test]
 fn a_replaced_or_removed_kick_does_not_click() -> TestResult {
     let kick = |place| {
-        let kicks = [Drum::KICK, Drum::TOM];
-        Design::Drum(*kicks.get(place).unwrap_or(&Drum::KICK)).sounds(RATE)
+        let drum = super::test_support::DRUM;
+        let pitch_hz = if place == 1 { 110.0 } else { drum.pitch_hz };
+        Design::Drum(Drum { pitch_hz, ..drum }).sounds(RATE)
     };
     let whole = render(&mut playing(kick(0), "X.")?, 6_000);
     // The loudest moment once the attack is over: the worst place to cut.

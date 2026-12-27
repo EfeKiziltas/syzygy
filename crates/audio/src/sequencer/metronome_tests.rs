@@ -571,16 +571,66 @@ fn a_click_that_rings_when_it_stops_rings_out() -> TestResult {
 }
 
 #[test]
+fn cancelling_an_unheard_preview_leaves_the_ringing_click_intact() -> TestResult {
+    let clicks = metronome(CountIn::Off, 4)?;
+    let mut sequencer = counted(".", CountIn::Off, 4)?;
+    sequencer.play();
+    let mut out = render(&mut sequencer, 50);
+    sequencer.click();
+    sequencer.render(&mut []);
+    sequencer.stop();
+    out.extend(render(&mut sequencer, BEAT));
+    let expected = clicks_at(&clicks, &[(0, Step::Accent)], out.len());
+    assert_all_close(&out, &expected, 0.0);
+    Ok(())
+}
+
+#[test]
+fn a_scheduled_beat_takes_precedence_over_a_preview_at_the_same_sample() -> TestResult {
+    let mut sequencer = counted(".", CountIn::Off, 4)?;
+    sequencer.play();
+    let mut out = render(&mut sequencer, BEAT);
+    sequencer.click();
+    out.extend(render(&mut sequencer, BEAT));
+    let clicks = metronome(CountIn::Off, 4)?;
+    let expected = clicks_at(
+        &clicks,
+        &[(0, Step::Accent), (BEAT, Step::Stroke)],
+        out.len(),
+    );
+    assert_all_close(&out, &expected, 0.0);
+    Ok(())
+}
+
+#[test]
 fn a_click_can_be_heard_without_playing() -> TestResult {
     let mut sequencer = quarters("X")?;
     sequencer.click();
     assert_eq!(frames_of(&render(&mut sequencer, BEAT)), []);
     let clicks = metronome(CountIn::OneBar, 4)?;
+    // Installing a metronome before the next buffer must not make an
+    // earlier request audible.
+    sequencer.click();
     let _ = sequencer.set_metronome(Some(clicks.clone()));
+    assert_eq!(frames_of(&render(&mut sequencer, BEAT)), []);
     sequencer.click();
     let out = render(&mut sequencer, 2 * BEAT);
     assert_eq!(out, clicks_at(&clicks, &[(0, Step::Accent)], 2 * BEAT));
     assert_eq!(sequencer.transport(), Transport::Stopped);
+    Ok(())
+}
+
+#[test]
+fn an_unheard_test_click_cannot_leak_across_play_or_stop() -> TestResult {
+    let mut seq = quarters(".")?;
+    let only = metronome(CountIn::Off, 4)?.count_in_only();
+    let _ = seq.set_metronome(Some(only));
+    seq.click();
+    seq.play();
+    assert_eq!(frames_of(&render(&mut seq, BEAT)), []);
+    seq.click();
+    seq.stop();
+    assert_eq!(frames_of(&render(&mut seq, BEAT)), []);
     Ok(())
 }
 

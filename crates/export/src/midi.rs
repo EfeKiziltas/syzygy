@@ -280,9 +280,10 @@ fn write_midi_limited(
     write_track(&mut out, header, &events, &mut chunk)?;
     for track in &pattern.tracks {
         let strokes: Vec<_> = track.strokes(Beats::from_integer(0), span).collect();
+        let label = track.part.label();
         let name = vec![TrackEvent {
             delta: u28::new(0),
-            kind: TrackEventKind::Meta(MetaMessage::TrackName(track.part.name().as_bytes())),
+            kind: TrackEventKind::Meta(MetaMessage::TrackName(label.as_bytes())),
         }];
         let key = u7::new(track.part.key().number());
         let notes = track_notes(&strokes, key, track.step.beats(), resolution, end_tick)?;
@@ -314,12 +315,12 @@ mod tests {
     use midly::Smf;
     use proptest::prelude::TestCaseError;
     use std::error::Error;
-    use syzygy_engine::{Cell, Instrument, StepDuration, Track};
+    use syzygy_engine::{Articulation, Cell, Instrument, Part, StepDuration, Track};
 
     type TestResult = Result<(), Box<dyn Error>>;
 
     fn track(
-        instrument: Instrument,
+        instrument: impl Into<Part>,
         text: &str,
         step: StepDuration,
     ) -> Result<Track, Box<dyn Error>> {
@@ -377,10 +378,15 @@ mod tests {
         ];
         smf.tracks.push(with_deltas(&[], end_tick, conductor)?);
         let strokes = pattern.events(Beats::from_integer(0), span);
-        for (index, track) in pattern.tracks.iter().enumerate() {
+        let labels: Vec<_> = pattern
+            .tracks
+            .iter()
+            .map(|track| track.part.label())
+            .collect();
+        for (index, (track, label)) in pattern.tracks.iter().zip(&labels).enumerate() {
             let name = vec![TrackEvent {
                 delta: u28::new(0),
-                kind: TrackEventKind::Meta(MetaMessage::TrackName(track.part.name().as_bytes())),
+                kind: TrackEventKind::Meta(MetaMessage::TrackName(label.as_bytes())),
             }];
             let of_track: Vec<_> = strokes
                 .iter()
@@ -410,7 +416,7 @@ mod tests {
                     track(Instrument::Kick, "Xxg.", StepDuration::SIXTEENTH)?,
                     track(Instrument::Snare, "..Xg.x..", StepDuration::EIGHTH)?,
                     track(Instrument::HiHat, "xgx", StepDuration::EIGHTH_TRIPLET)?,
-                    track(Instrument::RideBell, "Xx.gx", StepDuration::tuplet(5, 4)?)?,
+                    track(Articulation::RideBell, "Xx.gx", StepDuration::tuplet(5, 4)?)?,
                     track(Instrument::Ride, "x", StepDuration::new(1, 256)?)?,
                 ],
             },
@@ -555,6 +561,60 @@ mod tests {
             event.kind,
             TrackEventKind::Meta(MetaMessage::TrackName(b"Kick"))
         )));
+        Ok(())
+    }
+
+    #[test]
+    fn a_ride_keeps_its_bow_and_bell_on_distinct_named_midi_tracks() -> TestResult {
+        let pattern = Pattern {
+            tracks: vec![
+                track(Articulation::RideBow, "X.", StepDuration::EIGHTH)?,
+                track(Articulation::RideBell, ".x", StepDuration::EIGHTH)?,
+                track(Articulation::RideEdge, "..X.", StepDuration::SIXTEENTH)?,
+            ],
+        };
+        let file = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(1))?;
+        let parsed = Smf::parse(&file)?;
+        for (index, label, tick, key) in [
+            (1, "Ride · Bow", 0, 51),
+            (2, "Ride · Bell", 48, 53),
+            (3, "Ride · Edge", 48, 51),
+        ] {
+            let track = track_at(&parsed, index)?;
+            assert!(
+                track.iter().any(|event| matches!(event.kind,
+                    TrackEventKind::Meta(MetaMessage::TrackName(bytes)) if bytes == label.as_bytes()
+                )),
+                "{label}"
+            );
+            let notes = notes_of(track);
+            let played: Vec<_> = ons(&notes).into_iter().map(|n| (n.0, n.1)).collect();
+            assert_eq!(played, [(tick, key)]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_hat_and_pedal_strokes_both_reach_the_midi_kit() -> TestResult {
+        use Articulation::{HatBowOpen, HatPedal};
+
+        for (first, second, keys) in [
+            (HatBowOpen, HatPedal, [46, 44]),
+            (HatPedal, HatBowOpen, [44, 46]),
+        ] {
+            let pattern = Pattern {
+                tracks: vec![
+                    track(first, "X...", StepDuration::SIXTEENTH)?,
+                    track(second, "X...", StepDuration::SIXTEENTH)?,
+                ],
+            };
+            let file = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(1))?;
+            let parsed = Smf::parse(&file)?;
+            for (index, key) in (1..).zip(keys) {
+                let notes = notes_of(track_at(&parsed, index)?);
+                assert_eq!(ons(&notes), [&(0, key, 120, 9, true)]);
+            }
+        }
         Ok(())
     }
 

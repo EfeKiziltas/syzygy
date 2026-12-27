@@ -37,7 +37,9 @@ fn chip(ui: &mut egui::Ui, theme: Theme, topic: Topic, notice: &Notice) -> bool 
         let cross = Button::new(RichText::new("×").color(ink))
             .frame_when_inactive(false)
             .min_size(Vec2::splat(CROSS));
-        ui.add(cross)
+        // A late click dismisses only the message the player saw.
+        ui.push_id((topic.dismiss_name(), &notice.text), |ui| ui.add(cross))
+            .inner
             .on_hover_text("Dismiss")
             .accessible_name(topic.dismiss_name())
             .clicked()

@@ -1,6 +1,7 @@
 //! The panel with the overview of the pattern.
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind};
+use syzygy::focus::Reminder;
 use syzygy_engine::Instrument;
 use syzygy_export::{Piece, Role as Mark, Sheet, look};
 
@@ -10,41 +11,97 @@ use syzygy::widgets::paint_focus;
 use syzygy_document::colours::Paint;
 use syzygy_document::model::{Model, OverviewCache, OverviewState};
 
+fn reveal() -> Reminder {
+    Reminder::new(egui::Id::NULL, "show the limb check")
+}
+
+/// The transport is visible even when the overview is below the window.
+pub(super) fn limb_link(ui: &mut egui::Ui, label: &str) {
+    let text = RichText::new(label).color(ui.visuals().warn_fg_color);
+    if ui
+        .button(text)
+        .on_hover_text("Show the limb check in the overview")
+        .clicked()
+    {
+        reveal().leave(ui.ctx());
+    }
+}
+
 /// Draws the overview below the rows, or says why there is none.
 ///
 /// The picture is painted from the [`Sheet`] that the SVG file is written
 /// from, only moved to where the panel is. A screen reader cannot see it, so
 /// the heading of the panel says in words what it shows. `beat` is the
-/// playback position in master beats while playing.
+/// playback position in master beats while playing. Returns the part of
+/// the list to show when the player follows the link in the transport.
 pub(super) fn overview_panel(
     ui: &mut egui::Ui,
     cache: &mut OverviewCache,
     model: &Model,
     beat: Option<f64>,
-) {
+) -> Option<Rect> {
     let theme = theme::theme_of(ui);
-    let summary = cache.state().summary();
+    let jump = reveal().take(ui.ctx());
+
     glass_card(ui, theme, |ui| {
-        if matches!(cache.state(), OverviewState::Shown(_)) {
+        let heading = if matches!(cache.state(), OverviewState::Shown(_)) {
             // The picture has its own lines; an indent line beside it would be one too many.
             ui.visuals_mut().indent_has_left_vline = false;
-            let panel = egui::CollapsingHeader::new(RichText::new(summary).strong())
+            let panel = egui::CollapsingHeader::new(RichText::new(cache.summary()).strong())
                 .id_salt("overview")
                 .default_open(true)
+                .open(jump.then_some(true))
                 .show(ui, |ui| {
+                    show_conflicts(ui, cache);
                     let width = ui.available_width();
-                    // The panel only gets here when there is an overview, and so a sheet.
-                    // (Not an `if let`: its else would be a line that no test can reach.)
-                    cache
-                        .sheet(width)
-                        .into_iter()
-                        .for_each(|sheet| paint_overview(ui, sheet, model, beat));
+                    cache.sheet(width).into_iter().for_each(|sheet| {
+                        if let Some(legend) = sheet.hat_legend() {
+                            ui.label(legend);
+                        }
+                        paint_overview(ui, sheet, model, beat);
+                    });
                 });
-            let heading = panel.header_response;
-            paint_focus(ui, &heading, heading.rect, 4.0);
+            panel.header_response
         } else {
-            ui.label(RichText::new(summary).small().weak());
+            ui.add(
+                egui::Label::new(RichText::new(cache.summary()).small().weak())
+                    .sense(Sense::focusable_noninteractive()),
+            )
+        };
+        paint_focus(ui, &heading, heading.rect, 4.0);
+        jump.then(|| {
+            syzygy::focus::pass_to(ui.ctx(), heading.id);
+            ui.min_rect()
+        })
+    })
+}
+
+fn show_conflicts(ui: &mut egui::Ui, cache: &mut OverviewCache) {
+    let count = cache.state().overview().map_or(0, |o| o.conflicts().len());
+    let Some(last) = count.checked_sub(1) else {
+        return;
+    };
+    let id = ui.scope_id().with("limb conflict");
+    let mut index = ui
+        .data(|data| data.get_temp::<usize>(id).unwrap_or_default())
+        .min(last);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Diamonds mark limb conflicts");
+        if count > 1 {
+            if ui.button("Previous conflict").clicked() {
+                index = index.checked_sub(1).unwrap_or(last);
+            }
+            if ui.button("Next conflict").clicked() {
+                index = (index + 1) % count;
+            }
+            ui.label(format!("{} of {count}", index + 1));
         }
+    });
+    ui.data_mut(|data| *data.get_temp_mut_or_default(id) = index);
+    cache.conflict_at(index).into_iter().for_each(|advice| {
+        ui.label(RichText::new(&advice.reason).strong());
+        ui.label(&advice.steps);
+        ui.weak(advice.suggestion);
     });
 }
 
@@ -64,7 +121,8 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
         )
     };
     // How strongly a lane is drawn: a track that is not heard is dimmed.
-    let strength = |lane: usize| look::lane_strength(model.is_audible(lane));
+    let audible = super::audible_tracks(model);
+    let strength = |lane: usize| look::lane_strength(audible.get(lane) == Some(&true));
     // The beat lines and the rules between lines are drawn alike.
     let grid = Stroke::new(look::GRID_WIDTH, colours.text_muted.gamma_multiply(0.3));
     let paint = |lane: usize| {
@@ -93,10 +151,38 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
                 Mark::Meeting { .. } => {
                     painter.rect_filled(rect, look::BAND_RADIUS, theme::meeting_band(theme));
                 }
-                Mark::MeetingRing { lane } => {
-                    let colour = theme::meeting_mark(theme).gamma_multiply(strength(*lane));
+                Mark::MeetingRing {
+                    lane,
+                    conflict,
+                    looser_hat,
+                } => {
+                    let strength = strength(*lane);
+                    let colour = theme::meeting_mark(theme).gamma_multiply(strength);
                     let stroke = Stroke::new(look::RING_WIDTH, colour);
                     painter.rect_stroke(rect, look::RING_RADIUS, stroke, StrokeKind::Inside);
+                    if *looser_hat {
+                        let slash = place(shape.rect.slash());
+                        let points = [slash.left_bottom(), slash.right_top()];
+                        let ink = colours.text.gamma_multiply(strength);
+                        let edge = theme::readable_ink(colours.text).gamma_multiply(strength);
+                        painter.line_segment(points, Stroke::new(look::SLASH_OUTLINE, edge));
+                        painter.line_segment(points, Stroke::new(look::SLASH_WIDTH, ink));
+                    }
+                    if *conflict {
+                        let rect = place(shape.rect.diamond());
+                        let ink = colours.warn.gamma_multiply(strength);
+                        let edge = theme::readable_ink(colours.warn).gamma_multiply(strength);
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                rect.center_top(),
+                                rect.right_center(),
+                                rect.center_bottom(),
+                                rect.left_center(),
+                            ],
+                            ink,
+                            Stroke::new(1.0, edge),
+                        ));
+                    }
                 }
                 Mark::CycleEnd => {
                     painter.vline(

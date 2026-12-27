@@ -7,8 +7,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::ui::SoundTarget;
 use syzygy_document::arrangement::Layout;
-use syzygy_document::model::RowId;
 
 /// After Play or Stop is pressed, the window keeps looking for this long for the audio
 /// thread's answer, because it only picks the command up at its next buffer.
@@ -37,10 +37,10 @@ enum OrderChange {
 }
 
 /// What can be heard once, playing or not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(super) enum Heard {
     /// A stroke of this track.
-    Track(RowId),
+    Track(SoundTarget),
     /// A click of the metronome.
     Click,
 }
@@ -235,15 +235,18 @@ mod tests {
     #[test]
     fn a_track_is_heard_once_and_not_when_the_groove_starts() -> TestResult {
         let model = four_tracks();
-        let first = model.rows.first().ok_or("no track")?.id;
-        let second = model.rows.last().ok_or("no track")?.id;
+        let first = model.rows.first().ok_or("no track")?;
+        let second = model.rows.last().ok_or("no track")?;
         let mut notes = PlaybackNotes::default();
-        notes.hear(Heard::Track(first));
-        notes.hear(Heard::Track(second));
-        assert_eq!(notes.take_heard(), Some(Heard::Track(second)));
+        notes.hear(Heard::Track(SoundTarget::of(first)));
+        notes.hear(Heard::Track(SoundTarget::of(second)));
+        assert_eq!(
+            notes.take_heard(),
+            Some(Heard::Track(SoundTarget::of(second)))
+        );
         assert_eq!(notes.take_heard(), None);
         for silences in [PlaybackNotes::starts, PlaybackNotes::hush] {
-            notes.hear(Heard::Track(first));
+            notes.hear(Heard::Track(SoundTarget::of(first)));
             silences(&mut notes);
             assert_eq!(notes.take_heard(), None);
         }

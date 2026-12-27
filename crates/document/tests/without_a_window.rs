@@ -47,7 +47,7 @@ fn a_sound_file_that_is_gone_is_told_once_and_something_else_plays() -> TestResu
     let gone = folder.path().join("gone.wav");
     let mut model = Model::default();
     for track in 0..2 {
-        model.set_sound(track, SoundChoice::Custom(gone.clone()));
+        model.set_sound(track, SoundChoice::file(gone.clone()));
     }
     let (arrangement, problems) = arrange(
         &Snapshot::of(&model),

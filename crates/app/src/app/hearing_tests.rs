@@ -10,8 +10,9 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy_audio::Transport;
+use syzygy_document::instrument::kit::Kit;
 use syzygy_document::model::{Model, SoundChoice};
-use syzygy_engine::Step;
+use syzygy_engine::{Instrument, Step};
 
 use super::DrumApp;
 use super::test_support::{calls, silent_with_host, with_sound_for};
@@ -19,7 +20,7 @@ use super::ui_tests::{repaint_delay, window};
 use crate::audio_link::RETRY_INTERVAL;
 use crate::fake::{self, Call, Queue, SharedHost, SharedOutput, advance};
 use crate::menu::MenuAction;
-use syzygy_document::fixtures::{four_tracks, row_mut, shaker};
+use syzygy_document::fixtures::{four_tracks, row_mut, shaker, shared_ride};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -71,6 +72,25 @@ impl Rig {
         tracks
     }
 
+    /// A replacement gets the latest arrangement and starts silent.
+    fn replace_output(&mut self) {
+        let next = fake::output();
+        self.host
+            .borrow_mut()
+            .outputs
+            .push_back(Ok(Rc::clone(&next)));
+        self.output.borrow_mut().failed = true;
+        self.harness.run_steps(3);
+        let sent = calls(&next);
+        assert!(sent.iter().any(|call| call.arrangement().is_some()));
+        assert!(
+            !sent
+                .iter()
+                .any(|call| matches!(call, Call::Play | Call::Strike(..) | Call::Click))
+        );
+        self.output = next;
+    }
+
     fn open_panel(&mut self, track: usize) {
         self.click(&format!("Track {track} edit the instrument"));
     }
@@ -80,7 +100,7 @@ impl Rig {
 fn shared_shaker() -> Result<Model, Box<dyn Error>> {
     let mut made = shaker()?;
     made.sounds.add_like(0);
-    made.sounds.get_mut(1).design = syzygy_audio::Start::Tom.design();
+    made.sounds.get_mut(1).design = Kit::shipped().start(Instrument::Tom);
     let made = Arc::new(made);
     let mut model = four_tracks();
     for index in [0, 2] {
@@ -93,7 +113,7 @@ fn shared_shaker() -> Result<Model, Box<dyn Error>> {
 fn what_is_picked_for_a_stopped_track_is_heard_once() {
     let mut rig = Rig::new(four_tracks());
     rig.click("Track 1 sound");
-    rig.click("Dark");
+    rig.click("Ride · Bow · Dark");
     assert_eq!(rig.heard(), [0]);
     rig.click("Track 2 instrument");
     rig.click("Cowbell");
@@ -103,7 +123,8 @@ fn what_is_picked_for_a_stopped_track_is_heard_once() {
     // It starts out with the sound that the track plays already.
     assert_eq!(rig.heard(), Vec::<usize>::new());
     rig.click("New instrument");
-    rig.click("Tom");
+    rig.click("Tom presets");
+    rig.click("Tom · Mid · Centre");
     assert_eq!(rig.heard(), [4]);
 }
 
@@ -115,8 +136,9 @@ fn what_is_changed_in_the_panel_is_heard_on_that_track_only() -> TestResult {
     // Both tracks of the instrument change, and the one that was touched is heard.
     rig.set("Track 3 stick", 0.9);
     assert_eq!(rig.heard(), [2]);
-    rig.click("Track 3 start from");
-    rig.click("Cowbell");
+    rig.click("Track 3 load preset");
+    rig.click("Cowbell presets");
+    rig.click("Cowbell · High");
     assert_eq!(rig.heard(), [2]);
     rig.click("Track 3 sound Dry 2");
     assert_eq!(rig.heard(), [2]);
@@ -149,7 +171,7 @@ fn what_does_not_change_the_sound_of_a_track_is_not_heard() -> TestResult {
     field.type_text("s");
     rig.harness.run();
     rig.click("Track 2 mute");
-    rig.click("Track 1 add a sound");
+    rig.click("Track 1 duplicate sound");
     rig.click("Track 1 instrument");
     rig.click("Make a copy of Shakers…");
     assert_eq!(rig.heard(), Vec::<usize>::new());
@@ -163,7 +185,7 @@ fn neither_undo_nor_an_opened_pattern_is_heard() -> TestResult {
     syzygy_document::storage::save(&path, &shared_shaker()?)?;
     let mut rig = Rig::new(four_tracks());
     rig.click("Track 1 sound");
-    rig.click("Dark");
+    rig.click("Ride · Bow · Dark");
     rig.output.borrow_mut().calls.clear();
     rig.click("Undo");
     assert_eq!(rig.heard(), Vec::<usize>::new());
@@ -188,12 +210,14 @@ fn while_the_groove_plays_only_listen_asks_for_a_stroke() -> TestResult {
     rig.harness.step();
     rig.output.borrow_mut().calls.clear();
     rig.open_panel(1);
-    rig.click("Track 1 start from");
-    rig.click("Cowbell");
+    rig.click("Track 1 load preset");
+    rig.click("Cowbell presets");
+    rig.click("Cowbell · High");
     rig.click("Track 2 sound");
-    rig.click("Open");
+    rig.click("Hi-hat · Bow · Open");
     rig.click("New instrument");
-    rig.click("Tom");
+    rig.click("Tom presets");
+    rig.click("Tom · Mid · Centre");
     assert_eq!(rig.heard(), Vec::<usize>::new());
     rig.click("Track 1 listen");
     assert_eq!(rig.heard(), [0]);
@@ -207,7 +231,7 @@ fn with_play_in_the_same_moment_the_first_beat_is_struck_once() -> TestResult {
         let mut rig = Rig::new(shared_shaker()?);
         let ctx = rig.harness.ctx.clone();
         let app = rig.harness.state_mut();
-        app.model.set_sound(0, SoundChoice::Builtin(1));
+        app.model.set_sound(0, SoundChoice::builtin(1));
         app.hear_change(app.model.rows.first().map(|row| row.id));
         rig.output.borrow_mut().queue = queue;
         let app = rig.harness.state_mut();
@@ -258,7 +282,7 @@ fn a_change_that_is_undone_at_once_is_not_heard() -> TestResult {
     let mut rig = Rig::new(shared_shaker()?);
     let ctx = rig.harness.ctx.clone();
     let app = rig.harness.state_mut();
-    app.model.set_sound(0, SoundChoice::Builtin(1));
+    app.model.set_sound(0, SoundChoice::builtin(1));
     let changed = app.model.clone();
     app.history.observe(
         &changed,
@@ -315,6 +339,53 @@ fn a_silent_track_cannot_be_listened_to() -> TestResult {
     Ok(())
 }
 
+fn waiting_to_listen() -> Result<Rig, Box<dyn Error>> {
+    let mut rig = Rig::new(shared_shaker()?);
+    rig.open_panel(1);
+    rig.output.borrow_mut().transport = Transport::Playing;
+    rig.output.borrow_mut().queue = Queue::Full(1);
+    rig.harness.get_by_label("Track 1 listen").click_accesskit();
+    rig.harness.step();
+    assert_eq!(calls(&rig.output), []);
+    Ok(rig)
+}
+
+#[test]
+fn a_refused_listen_follows_the_sound_through_a_move_but_obeys_mute() -> TestResult {
+    for (mute, expected) in [(false, vec![2]), (true, vec![])] {
+        let mut rig = waiting_to_listen()?;
+        let model = &mut rig.harness.state_mut().model;
+        row_mut(model, 0)?.muted = mute;
+        model.move_row(0, 2);
+        rig.harness.run_steps(3);
+        assert_eq!(rig.heard(), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refused_listen_does_not_follow_the_track_to_a_different_sound() -> TestResult {
+    let mut rig = waiting_to_listen()?;
+    rig.harness
+        .get_by_label("Track 1 sound Dry 2")
+        .click_accesskit();
+    rig.harness.run_steps(3);
+    let row = rig.harness.state().model.rows.first().ok_or("no track")?;
+    assert_eq!(row.sound.variant, 1);
+    assert_eq!(rig.heard(), Vec::<usize>::new());
+    Ok(())
+}
+
+#[test]
+fn stop_cancels_a_listen_that_the_queue_refused() -> TestResult {
+    let mut rig = waiting_to_listen()?;
+    rig.harness.get_by_label("Stop").click_accesskit();
+    rig.harness.step();
+    rig.harness.step();
+    assert_eq!(calls(&rig.output), [Call::Stop]);
+    Ok(())
+}
+
 #[test]
 fn a_stroke_waits_for_room_in_the_queue_and_comes_after_the_sounds() -> TestResult {
     let mut rig = Rig::new(shared_shaker()?);
@@ -355,6 +426,83 @@ fn a_loaded_file_is_heard_on_a_track_of_either_kind() -> TestResult {
 }
 
 #[test]
+fn keyboard_focus_stays_on_the_transport_when_the_command_changes() {
+    let mut rig = Rig::new(four_tracks());
+    rig.harness.get_by_label("Play").focus();
+    rig.harness.step();
+    for (state, button) in [(Transport::Playing, "Stop"), (Transport::Stopped, "Play")] {
+        rig.output.borrow_mut().transport = state;
+        rig.harness.run_steps(2);
+        assert!(
+            rig.harness
+                .get_by_label(button)
+                .accesskit_node()
+                .is_focused()
+        );
+    }
+}
+
+#[test]
+fn a_press_on_stop_does_not_change_if_the_device_stops_during_the_frame() {
+    let mut rig = Rig::new(four_tracks());
+    rig.output.borrow_mut().transport = Transport::Playing;
+    rig.harness.step();
+    rig.harness.get_by_label("Stop").click_accesskit();
+    rig.output.borrow_mut().then = Some(Transport::Stopped);
+    rig.harness.step();
+    let sent = calls(&rig.output);
+    assert_eq!(sent, [Call::Stop]);
+}
+
+#[test]
+fn clicking_the_limb_warning_leaves_space_free_to_stop_playback() {
+    let mut model = Model::default();
+    model.set_sound(1, SoundChoice::builtin(2));
+    let heading = syzygy_document::model::OverviewState::of(&model).summary();
+    let mut rig = Rig::new(model);
+    rig.harness.get_by_label(&heading).click();
+    rig.harness.run();
+    assert!(rig.harness.query_by_label("Next conflict").is_none());
+    rig.output.borrow_mut().transport = Transport::Playing;
+    rig.harness.step();
+    for _ in 0..2 {
+        rig.harness.get_by_label("9 limb conflicts").click();
+        for _ in 0..5 {
+            rig.harness.step();
+            assert!(!rig.harness.ctx.egui_wants_keyboard_input());
+        }
+    }
+    rig.harness.get_by_label("Next conflict");
+    rig.harness.key_press(egui::Key::Space);
+    rig.harness.step();
+    assert_eq!(calls(&rig.output), [Call::Stop]);
+}
+
+#[test]
+fn a_press_on_stop_cannot_start_the_replacement_output() {
+    let mut rig = Rig::new(four_tracks());
+    rig.output.borrow_mut().transport = Transport::Playing;
+    rig.harness.step();
+    rig.harness.get_by_label("Stop").click_accesskit();
+    rig.replace_output();
+}
+
+#[test]
+fn neither_listen_nor_a_sound_change_in_the_replacement_frame_plays_a_stroke() -> TestResult {
+    for (label, chosen) in [("Track 1 listen", 0), ("Track 1 sound Dry 2", 1)] {
+        let mut rig = Rig::new(shared_shaker()?);
+        rig.open_panel(1);
+        rig.harness.get_by_label(label).click_accesskit();
+        rig.replace_output();
+        let first = rig.harness.state().model.rows.first().ok_or("no track")?;
+        assert_eq!(first.sound.variant, chosen);
+        rig.click("Track 1 listen");
+        assert_eq!(rig.heard(), [0]);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_refused_stroke_is_not_heard_on_a_replacement_output() {
     let mut rig = Rig::new(four_tracks());
     let app = rig.harness.state_mut();
@@ -363,16 +511,7 @@ fn a_refused_stroke_is_not_heard_on_a_replacement_output() {
     rig.harness.step();
     assert_eq!(rig.output.borrow().queue, Queue::Open);
 
-    let next = fake::output();
-    rig.host
-        .borrow_mut()
-        .outputs
-        .push_back(Ok(Rc::clone(&next)));
-    rig.output.borrow_mut().failed = true;
-    rig.harness.run_steps(3);
-    let received = calls(&next);
-    assert!(received.iter().any(|call| call.arrangement().is_some()));
-    assert!(!received.iter().any(|call| matches!(call, Call::Strike(..))));
+    rig.replace_output();
 }
 
 #[test]
@@ -390,7 +529,7 @@ fn a_stroke_that_cannot_be_sent_is_given_up() {
         rig.harness
             .state_mut()
             .model
-            .set_sound(0, syzygy_document::model::SoundChoice::Builtin(1));
+            .set_sound(0, syzygy_document::model::SoundChoice::builtin(1));
         break_it(&mut rig);
         rig.harness.step();
         assert_eq!(rig.harness.state_mut().playback.take_heard(), None);
@@ -398,4 +537,86 @@ fn a_stroke_that_cannot_be_sent_is_given_up() {
         rig.harness.run_steps(3);
         assert_eq!(rig.heard(), Vec::<usize>::new());
     }
+}
+
+#[test]
+fn listen_cannot_follow_a_same_frame_switch_or_deletion_of_the_shared_sound() -> TestResult {
+    use super::test_support::delayed_click;
+    for action in ["Track 1 sound Dry 2", "Track 3 remove the sound"] {
+        let mut rig = Rig::new(shared_shaker()?);
+        rig.open_panel(1);
+        rig.open_panel(3);
+        rig.output.borrow_mut().transport = Transport::Playing;
+        rig.harness.run_steps(3);
+        let presses =
+            ["Track 1 listen", action].map(|s| delayed_click(rig.harness.get_by_label(s)));
+        rig.harness.input_mut().events.extend(presses);
+        rig.harness.run_steps(3);
+        let row = rig.harness.state().model.rows.first().ok_or("lost track")?;
+        assert_eq!(row.selected_sound().name.as_str(), "Dry 2");
+        assert!(rig.heard().is_empty(), "{action}");
+        rig.harness.get_by_label("Track 1 listen").click_accesskit();
+        rig.harness.run_steps(3);
+        assert_eq!(rig.heard(), [0]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_delayed_listen_cannot_switch_between_a_track_wav_and_its_stand_in() -> TestResult {
+    use super::test_support::{delayed_click, write_wav};
+    let directory = tempfile::tempdir()?;
+    let wav = write_wav(directory.path(), "mine.wav")?;
+    let mut model = shared_shaker()?;
+    model.set_sound(0, SoundChoice::file(wav.clone()));
+    let mut rig = Rig::new(model);
+    rig.open_panel(1);
+    rig.output.borrow_mut().transport = Transport::Playing;
+    rig.harness.run_steps(3);
+
+    for (action, expected) in [
+        ("Track 1 sound Dry", SoundChoice::builtin(0)),
+        ("Undo", SoundChoice::file(wav)),
+    ] {
+        let press = delayed_click(rig.harness.get_by_label("Track 1 listen"));
+        rig.click(action);
+        let row = rig.harness.state().model.rows.first().ok_or("lost track")?;
+        assert_eq!(row.sound, expected);
+        rig.output.borrow_mut().calls.clear();
+        rig.harness.event(press);
+        rig.harness.run_steps(3);
+        assert!(rig.heard().is_empty(), "{action}");
+        rig.click("Track 1 listen");
+        assert_eq!(rig.heard(), [0], "{action}");
+    }
+    Ok(())
+}
+
+#[test]
+fn listen_cannot_follow_a_preset_chosen_in_the_same_slot_and_frame() -> TestResult {
+    use super::test_support::delayed_click;
+    for number in [1, 3] {
+        let mut rig = Rig::new(shared_ride(2)?);
+        rig.open_panel(1);
+        if number == 3 {
+            rig.open_panel(3);
+        }
+        rig.output.borrow_mut().transport = Transport::Playing;
+        rig.harness.run_steps(3);
+        rig.click(&format!("Track {number} load preset"));
+        let presses = ["Track 1 listen", "Ride · Bell · Ping"]
+            .map(|s| delayed_click(rig.harness.get_by_label(s)));
+        rig.harness.input_mut().events.extend(presses);
+        rig.harness.run_steps(3);
+        let row = rig.harness.state().model.rows.first().ok_or("lost track")?;
+        assert_eq!(row.selected_sound().key.number(), 53);
+        assert!(
+            rig.heard().is_empty(),
+            "heard a new preset from track {number}"
+        );
+        rig.harness.get_by_label("Track 1 listen").click_accesskit();
+        rig.harness.run_steps(3);
+        assert_eq!(rig.heard(), [0]);
+    }
+    Ok(())
 }

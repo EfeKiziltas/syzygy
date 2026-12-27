@@ -6,3 +6,7 @@
 *.diff.png
 *.old.png
 *.new.png
+
+# Stable locks shared by Sound Lab windows across atomic file replacements.
+/crates/document/assets/kit.json.lock
+/crates/document/assets/instruments.json.lock

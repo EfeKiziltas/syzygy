@@ -221,7 +221,7 @@ pub trait Host {
     fn data_folder(&self) -> Option<PathBuf>;
 
     /// Runs `job` on another thread, so that slow work does not freeze the window.
-    fn spawn(&mut self, job: Box<dyn FnOnce() + Send>);
+    fn spawn(&mut self, job: syzygy::background::Job);
 }
 
 #[cfg(test)]

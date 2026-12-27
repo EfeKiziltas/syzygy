@@ -9,13 +9,11 @@ mod bell;
 mod cymbal;
 mod drum;
 mod knob;
-mod start;
 
 pub use bell::Bell;
 pub use cymbal::Cymbal;
 pub use drum::Drum;
 pub use knob::{Knob, Unit};
-pub use start::Start;
 
 use crate::sound::SoundSet;
 
@@ -27,7 +25,8 @@ use crate::sound::SoundSet;
 /// let boomy = Design::Drum(Drum {
 ///     pitch_hz: 45.0,
 ///     seconds: 1.0,
-///     ..Drum::KICK
+///     level: 1.0,
+///     ..Drum::default()
 /// });
 /// assert!(boomy.sounds(48_000).frames() >= 48_000);
 /// ```
@@ -96,11 +95,15 @@ impl Design {
         kind: &str,
         values: impl IntoIterator<Item = (&'a str, f64)>,
     ) -> Result<Self, DesignError> {
-        let mut design = Start::ALL
-            .into_iter()
-            .map(Start::design)
-            .find(|design| design.kind() == kind)
-            .ok_or_else(|| DesignError::UnknownKind(kind.to_owned()))?;
+        // Decoding the kit itself must not depend on a kit preset.
+        let mut design = [
+            Self::Drum(Drum::default()),
+            Self::Bell(Bell::default()),
+            Self::Cymbal(Cymbal::default()),
+        ]
+        .into_iter()
+        .find(|design| design.kind() == kind)
+        .ok_or_else(|| DesignError::UnknownKind(kind.to_owned()))?;
         let kind = design.kind();
         let mut knobs = design.knobs();
         for knob in &mut knobs {
@@ -155,6 +158,17 @@ impl Design {
         self.factory_mut().knobs()
     }
 
+    /// Whether this sound needs the Body knob to be reproduced.
+    #[must_use]
+    pub fn uses_body(&self) -> bool {
+        let body = match self {
+            Self::Drum(drum) => drum.body,
+            Self::Bell(bell) => bell.body,
+            Self::Cymbal(cymbal) => cymbal.body,
+        };
+        body > 0.0
+    }
+
     /// This design with each knob that differs between `before` and `now` standing
     /// where it does in `now`, or `now` itself if these are not of one kind.
     #[must_use]
@@ -195,10 +209,50 @@ impl Design {
 
 #[cfg(test)]
 mod testing {
-    use super::Design;
+    use super::{Bell, Cymbal, Design, Drum};
     use crate::sound::SoundSet;
     use crate::synth::flaw;
     use syzygy_engine::Step;
+
+    // Fixed inputs keep the knob tests independent of retuning the kit.
+    pub const DRUM: Drum = Drum {
+        pitch_hz: 110.0,
+        seconds: 0.7,
+        drop: 0.2,
+        overtones: 0.7,
+        click: 0.25,
+        wires: 0.0,
+        brightness: 0.35,
+        punch: 0.3,
+        body: 0.0,
+        level: 1.0,
+    };
+    pub const BELL: Bell = Bell {
+        pitch_hz: 612.0,
+        seconds: 1.5,
+        clank: 0.0,
+        overtones: 1.0,
+        stick: 0.3,
+        brightness: 0.45,
+        body: 0.0,
+        level: 0.75,
+    };
+    pub const CYMBAL: Cymbal = Cymbal {
+        seconds: 2.0,
+        brightness: 0.5,
+        stick: 0.8,
+        ping: 0.4,
+        wash: 0.4,
+        ring: 0.0,
+        body: 0.0,
+        level: 0.95,
+    };
+
+    pub const EXAMPLES: [Design; 3] = [
+        Design::Drum(DRUM),
+        Design::Bell(BELL),
+        Design::Cymbal(CYMBAL),
+    ];
 
     pub fn energy(sound: &[f32]) -> f32 {
         sound.iter().map(|sample| sample.powi(2)).sum()
@@ -220,7 +274,7 @@ mod testing {
     pub fn assert_unbroken(design: Design) {
         for rate in [0, 8_000] {
             let sounds = design.sounds(rate);
-            for step in [Step::Ghost, Step::Stroke, Step::Accent] {
+            for step in Step::strengths() {
                 let mut samples = sounds.of(step).iter();
                 assert!(
                     samples.all(|sample| sample.abs() <= 1.0),
@@ -233,14 +287,48 @@ mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{assert_unbroken, energy};
+    use super::testing::{BELL, CYMBAL, DRUM, EXAMPLES, assert_unbroken, energy};
     use super::*;
+    use crate::sound::Contact;
     use crate::synth::{Flaw, flaw};
     use syzygy_engine::Step;
 
     #[test]
-    fn every_start_is_a_good_drum_kit_sound() {
-        for start in Start::ALL.map(Start::design) {
+    fn zero_level_shares_one_silent_tail_at_all_strengths() -> Result<(), DesignError> {
+        for level in [0.0, -0.0] {
+            let cymbal = Design::from_knobs("cymbal", [("level", level), ("seconds", 6.0)])?;
+            let set = cymbal.sounds(48_000);
+            assert_eq!(set.frames(), 288_000);
+            let one = set.of(Step::Accent);
+            assert!(one.iter().all(|v| v.abs() <= f32::EPSILON));
+            for step in [Step::Ghost, Step::Stroke] {
+                assert!(std::sync::Arc::ptr_eq(one, set.of(step)));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_tiny_nonzero_layer_still_makes_finite_samples() -> Result<(), DesignError> {
+        for layer in ["body", "stick", "wash"] {
+            let design = Design::from_knobs("cymbal", [(layer, 1e-40), ("level", 1.0)])?;
+            let sounds = design.sounds(48_000);
+            for step in Step::strengths() {
+                let samples = sounds.of(step);
+                assert!(samples.iter().all(|v| v.abs() <= 1.0), "{layer} {step:?}");
+                for contact in [Contact::Second, Contact::Third] {
+                    if let Some(attack) = sounds.attack(step, contact) {
+                        assert!(attack.iter().all(|v| v.abs() <= 1.0), "{layer} {step:?}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn each_factory_can_make_a_good_sound() {
+        for start in EXAMPLES {
             assert_unbroken(start);
             assert_eq!(Flaw::of(|rate| start.sounds(rate)), None, "{start:?}");
             // At a low rate there is no room for the high tones, and nothing else is wrong.
@@ -254,7 +342,7 @@ mod tests {
 
     #[test]
     fn changes_made_in_two_places_both_count() {
-        let before = Bell::COWBELL;
+        let before = BELL;
         let bell = |clank, stick| {
             Design::Bell(Bell {
                 clank,
@@ -267,7 +355,7 @@ mod tests {
         assert_eq!(one.with_changes(start, other), bell(0.11, 0.22));
         assert_eq!(one.with_changes(start, start), one);
         // The knobs of another kind are other knobs.
-        let drum = Design::Drum(Drum::KICK);
+        let drum = Design::Drum(DRUM);
         assert_eq!(one.with_changes(start, drum), drum);
         assert_eq!(drum.with_changes(start, one), one);
         assert_eq!(drum.with_changes(start, start), drum);
@@ -275,8 +363,8 @@ mod tests {
 
     #[test]
     fn a_design_can_be_told_by_its_kind_and_its_knobs() {
-        for start in Start::ALL {
-            let (name, mut design) = (start.name(), start.design());
+        for mut design in EXAMPLES {
+            let name = design.kind();
             let kind = design.kind();
             let values: Vec<_> = design
                 .knobs()
@@ -297,6 +385,40 @@ mod tests {
                 *knob.range.start()
             };
             assert!((*knob.value - expected).abs() < f64::EPSILON, "{knob:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn body_adds_resonance_to_each_kind_without_changing_length_or_peak()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for mut plain in EXAMPLES {
+            let name = plain.kind();
+            let set_body = |design: &mut Design, value| -> Result<(), &'static str> {
+                let knob = design
+                    .knobs()
+                    .into_iter()
+                    .find(|k| k.id == "body")
+                    .ok_or("no Body knob")?;
+                *knob.value = value;
+                Ok(())
+            };
+            set_body(&mut plain, 0.0)?;
+            let mut full = plain;
+            set_body(&mut full, 1.0)?;
+            let (before, after) = (plain.sounds(48_000), full.sounds(48_000));
+            for step in Step::strengths() {
+                let (dry, resonant) = (before.of(step), after.of(step));
+                assert_eq!(dry.len(), resonant.len(), "{name}");
+                let peak = |s: &[f32]| s.iter().fold(0.0_f32, |p, v| p.max(v.abs()));
+                assert!((peak(dry) - peak(resonant)).abs() < 1e-5, "{name}");
+                let change: f32 = dry
+                    .iter()
+                    .zip(resonant.iter())
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum();
+                assert!(change > 0.01 * energy(dry), "{name} {step:?}");
+            }
         }
         Ok(())
     }
@@ -323,9 +445,9 @@ mod tests {
     }
 
     #[test]
-    fn knobs_have_ids_of_their_own_and_starts_stand_inside_the_ranges() {
-        for from in Start::ALL {
-            let (name, mut start) = (from.name(), from.design());
+    fn knobs_have_ids_of_their_own_and_their_units_match_the_ranges() {
+        for mut start in EXAMPLES {
+            let name = start.kind();
             let knobs = start.knobs();
             let ids: std::collections::HashSet<_> = knobs.iter().map(|knob| knob.id).collect();
             assert_eq!(ids.len(), knobs.len(), "{name}");
@@ -342,13 +464,16 @@ mod tests {
         let released = [
             (
                 "drum",
-                "pitch_hz seconds drop overtones click wires brightness punch level",
+                "pitch_hz seconds drop overtones click wires brightness punch body level",
             ),
             (
                 "bell",
-                "pitch_hz seconds clank overtones stick brightness level",
+                "pitch_hz seconds clank overtones stick brightness body level",
             ),
-            ("cymbal", "seconds brightness stick ping wash ring level"),
+            (
+                "cymbal",
+                "seconds brightness stick ping wash ring body level",
+            ),
         ];
         for (kind, ids) in released {
             let values = ids.split(' ').map(|id| (id, 1.0));
@@ -455,11 +580,11 @@ mod tests {
     fn a_knob_that_is_not_a_number_counts_as_its_lowest() {
         let broken = Design::Cymbal(Cymbal {
             wash: f64::NAN,
-            ..Cymbal::HI_HAT
+            ..CYMBAL
         });
         let none = Design::Cymbal(Cymbal {
             wash: 0.0,
-            ..Cymbal::HI_HAT
+            ..CYMBAL
         });
         assert_eq!(broken.sounds(8_000), none.sounds(8_000));
     }

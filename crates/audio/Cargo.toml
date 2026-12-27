@@ -17,9 +17,5 @@ num-traits.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-criterion.workspace = true
+allocation-counter.workspace = true
 proptest.workspace = true
-
-[[bench]]
-name = "sequencer"
-harness = false

@@ -19,7 +19,7 @@ use syzygy_export::{export_span, midi_bytes};
 use super::closing::{Answer, Offer};
 use super::test_support::{is_off, quiet, quiet_with_host, quit, with_quieter_ride, with_sound};
 use super::ui_tests::{row, window};
-use super::{DrumApp, MenuAction, Window};
+use super::{DrumApp, MenuAction, Phase};
 use crate::fake::{self, Call, FakeHost, SharedHost, SharedOutput};
 use crate::menu::Export;
 use syzygy_document::fixtures::{four_tracks, row as model_row, row_mut};
@@ -145,6 +145,24 @@ fn the_keyboard_undoes_and_redoes_when_no_text_field_has_it() -> TestResult {
 }
 
 #[test]
+fn shortcuts_in_one_frame_keep_their_order() -> TestResult {
+    let (mut harness, _) = with_menu(quiet());
+    let (before, after) = edit_step(&mut harness)?;
+    let undo = egui::Modifiers::COMMAND;
+    let redo = undo | egui::Modifiers::SHIFT;
+    // At the end of the history a leading Redo has no effect.
+    for (keys, expected) in [([undo, redo], after), ([redo, undo], before)] {
+        harness
+            .input_mut()
+            .events
+            .extend(keys.into_iter().flat_map(super::test_support::history_keys));
+        harness.run();
+        assert_eq!(notation(&harness)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_drag_is_one_step() -> TestResult {
     let (mut harness, menu) = with_menu(quiet());
     harness.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
@@ -239,6 +257,26 @@ fn typing_in_the_next_field_at_once_is_a_step_of_its_own() -> TestResult {
     harness.run();
     assert_eq!(second(&harness)?, untouched);
     assert_eq!(notation(&harness)?, first);
+    Ok(())
+}
+
+#[test]
+fn menu_undo_in_the_same_frame_as_typing_goes_to_the_field() -> TestResult {
+    let (mut harness, menu) = with_menu(quiet());
+    let before = notation(&harness)?;
+    harness.get_by_label("Track 1 notation").click();
+    harness.run();
+    harness.event(egui::Event::Text("xx".into()));
+    menu.send(MenuAction::Undo)?;
+    harness.run();
+    assert_eq!(notation(&harness)?, before);
+    assert!(harness.ctx.text_edit_focused());
+    assert!(!harness.state().history.can_undo());
+
+    menu.send(MenuAction::Redo)?;
+    harness.run();
+    assert_eq!(notation(&harness)?.len(), before.len() + 2);
+    assert!(!harness.state().history.can_redo());
     Ok(())
 }
 
@@ -697,13 +735,13 @@ fn session_save_reopens_the_file_and_another_save_updates_it() -> TestResult {
     snare.own_bpm = Some(Tempo::clamped(95));
     snare.muted = true;
     row_mut(&mut first.model, 0)?.sound =
-        syzygy_document::model::SoundChoice::Custom(directory.path().join("kit/kick.wav"));
+        syzygy_document::model::SoundChoice::file(directory.path().join("kit/kick.wav"));
     first.model.master.set_eq(1, -3, 5);
     first.model.move_row(0, 3);
     first.ask_first(super::Then::Quit, &ctx);
     host.borrow_mut().answers.push_back(file.clone());
     first.answer(Answer::Save, &ctx);
-    assert_eq!(first.window, super::Window::Closing);
+    assert_eq!(first.window.phase, Phase::Closing);
     quit(&mut first);
 
     let (mut next, host) = with_recovery(&recovery);
@@ -791,13 +829,13 @@ fn session_quit_shows_what_discard_keeps_and_cancel_leaves_the_window_open() -> 
     harness.get_by_label("If you discard, Syzygy will try to reopen this draft as Untitled.");
     harness.get_by_label("Cancel").click();
     harness.run();
-    assert_eq!(harness.state().window, super::Window::Open);
+    assert_eq!(harness.state().window.phase, Phase::Editing);
     assert!(!directory.path().join("last-session.json").exists());
     menu.send(MenuAction::Quit)?;
     harness.run();
     harness.get_by_label("Discard changes").click();
     harness.run();
-    assert_eq!(harness.state().window, super::Window::Closing);
+    assert_eq!(harness.state().window.phase, Phase::Closing);
     quit(harness.state_mut());
 
     let output = fake::output();
@@ -832,7 +870,7 @@ fn session_invalid_save_then_discard_keeps_the_two_versions_separate() -> TestRe
     first.ask_first(super::Then::Quit, &ctx);
     host.borrow_mut().answers.push_back(file.clone());
     first.answer(Answer::Save, &ctx);
-    assert_eq!(first.window, super::Window::Open);
+    assert_eq!(first.window.phase, Phase::Editing);
     assert!(first.is_edited());
     assert_eq!(
         model_row(&syzygy_document::storage::load(&file)?, 0)?.notation,
@@ -963,7 +1001,7 @@ fn session_destination_keeps_a_pattern_opened_through_a_link_on_discard() -> Tes
     let ctx = egui::Context::default();
     app.ask_first(super::Then::Quit, &ctx);
     app.answer(Answer::Discard, &ctx);
-    assert_eq!(app.window, super::Window::Closing);
+    assert_eq!(app.window.phase, Phase::Closing);
     app.on_exit();
 
     assert_eq!(std::fs::read(&alias)?, bytes);
@@ -993,7 +1031,7 @@ fn session_destination_blocked_by_a_directory_does_not_prevent_discard() -> Test
     );
     harness.get_by_label("Discard changes").click();
     harness.run();
-    assert_eq!(harness.state().window, super::Window::Closing);
+    assert_eq!(harness.state().window.phase, Phase::Closing);
     let changed = harness.state().model.playable().into_owned();
     quit(harness.state_mut());
 
@@ -1079,8 +1117,8 @@ fn session_only_asks_again_on_quit_after_the_resumed_draft_changes() -> TestResu
         assert_eq!(next.model, first.model);
         assert_eq!(next.window_title(), "Untitled (edited) — Syzygy");
         next.ask_first(super::Then::Quit, &ctx);
-        assert!(next.confirm.is_none());
-        assert_eq!(next.window, super::Window::Closing);
+        assert!(next.window.question().is_none());
+        assert_eq!(next.window.phase, Phase::Closing);
         quit(&mut next);
         assert!(!recovery.exists());
     }
@@ -1099,8 +1137,8 @@ fn session_only_asks_again_on_quit_after_the_resumed_draft_changes() -> TestResu
     next.answer(Answer::Cancel, &ctx);
     next.model.set_notation(0, "Xx?");
     next.ask_first(super::Then::Quit, &ctx);
-    assert!(next.confirm.is_none());
-    assert_eq!(next.window, super::Window::Closing);
+    assert!(next.window.question().is_none());
+    assert_eq!(next.window.phase, Phase::Closing);
     Ok(())
 }
 
@@ -1232,7 +1270,7 @@ fn session_and_a_pending_recovery_survive_quitting_at_the_offer() -> TestResult 
     let (mut offered, _) = with_recovery(&recovery);
     assert_eq!(offered.recovered.as_ref(), Some(&lost));
     offered.ask_first(super::Then::Quit, &ctx);
-    assert!(offered.confirm.is_none());
+    assert!(offered.window.question().is_none());
     offered.on_exit();
 
     drop(offered);
@@ -1293,7 +1331,7 @@ fn a_window_closed_after_the_users_answer_keeps_no_copy() -> TestResult {
     let path = directory.path().join("recovery.json");
     let (mut app, _host) = with_recovery(&path);
     app.model.cycle_step(0, 0);
-    app.window = super::Window::Closing;
+    app.window.phase = Phase::Closing;
     app.on_exit();
     assert!(!path.exists());
     // Without a place for it, nothing is written either.
@@ -1526,10 +1564,55 @@ fn a_restored_pattern_that_is_discarded_lives_on_in_the_session() -> TestResult 
     syzygy_document::recovery::write(&path, &lost)?;
     let (mut app, _host) = with_recovery(&path);
     app.settle_offer(Offer::Restore);
-    app.window = Window::Closing;
+    app.window.phase = Phase::Closing;
     quit(&mut app);
     assert!(!path.exists());
     let (app, _host) = with_recovery(&path);
     assert_eq!((app.recovered, app.model), (None, lost));
+    Ok(())
+}
+
+#[test]
+fn an_unchanged_resumed_draft_leaves_no_open_question_while_quitting_after_export() -> TestResult {
+    use super::closing_tests::press_close;
+    use super::test_support::{answer, harness_for, window_commands};
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let midi = directory.path().join("practice.mid");
+    let ctx = egui::Context::default();
+    let (mut first, _) = with_recovery(&recovery);
+    first.model.bpm = Tempo::clamped(61);
+    first.ask_first(super::Then::Quit, &ctx);
+    first.answer(Answer::Discard, &ctx);
+    quit(&mut first);
+
+    let (next, host) = with_recovery(&recovery);
+    assert_eq!(next.model, first.model);
+    assert!(next.is_edited());
+    let mut harness = harness_for(next);
+    answer(&host, midi.clone());
+    harness.get_by_label("Export MIDI…").click();
+    harness.run();
+    assert_eq!(host.borrow().jobs.len(), 1);
+    host.borrow_mut().asked.clear();
+    harness.get_by_label("Open…").click();
+    harness.run();
+    assert_eq!(harness.state().pending_action(), Some(super::Then::Open));
+    harness.get_by_label("Unsaved changes");
+
+    press_close(&mut harness);
+    harness.run();
+    assert!(harness.query_by_label("Unsaved changes").is_none());
+    assert_eq!(harness.state().pending_action(), None);
+    assert_eq!(host.borrow().asked, []);
+    assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    fake::run_jobs(&host);
+    harness.step();
+    assert!(midi.exists());
+    assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    quit(harness.state_mut());
+    let (again, _) = with_recovery(&recovery);
+    assert_eq!(again.model, first.model);
+    assert!(again.recovered.is_none());
     Ok(())
 }

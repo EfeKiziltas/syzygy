@@ -50,6 +50,20 @@ pub fn row_mut(model: &mut Model, index: usize) -> Result<&mut TrackRow, &'stati
     model.rows.get_mut(index).ok_or("row missing")
 }
 
+/// One required knob, before the editor or writer limits its value.
+///
+/// # Errors
+///
+/// When the design has no such knob.
+pub fn knob<'a>(design: &'a mut Design, id: &str) -> Result<&'a mut f64, &'static str> {
+    let knob = design
+        .knobs()
+        .into_iter()
+        .find(|knob| knob.id == id)
+        .ok_or("knob missing")?;
+    Ok(knob.value)
+}
+
 /// Four distinct rows with neutral strips. The 5, 4, 4 and 3 steps span
 /// 60 sixteenths (15 beats), short enough for repeated WAV exports.
 #[must_use]
@@ -60,6 +74,19 @@ pub fn four_tracks() -> Model {
         (Instrument::Snare, "..X."),
         (Instrument::Kick, "X.."),
     ])
+}
+
+/// The first row of [`four_tracks`] and the row at `other` share one editable ride.
+///
+/// # Errors
+///
+/// When the ride could not be made or the other row is missing.
+pub fn shared_ride(other: usize) -> Result<Model, &'static str> {
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let ride = model.made_of(0).ok_or("no Ride")?;
+    row_mut(&mut model, other)?.set_instrument(ride);
+    Ok(model)
 }
 
 /// Same notes and sound, separate identities. Swapping the first two
@@ -83,9 +110,11 @@ pub fn shaker() -> Result<MadeInstrument, NameError> {
     Ok(MadeInstrument {
         name: Name::new("Shaker")?,
         tint: Tint::Sand,
-        key: PercussionKey::new(70).unwrap_or(Instrument::HiHat.key()),
         sounds: MadeSound {
+            key: PercussionKey::new(70).unwrap_or(Instrument::HiHat.key()),
+            articulation: None,
             name: Name::new("Dry")?,
+            use_preset_name: false,
             design: Design::Cymbal(Cymbal {
                 seconds: 0.12,
                 brightness: 0.75,
@@ -93,6 +122,7 @@ pub fn shaker() -> Result<MadeInstrument, NameError> {
                 ping: 0.0,
                 wash: 1.0,
                 ring: 0.0,
+                body: 0.0,
                 level: 0.6,
             }),
             file: None,

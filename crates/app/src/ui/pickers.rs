@@ -1,22 +1,25 @@
 //! The controls at the left of a track: its instrument, sound, step duration, tempo and length.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use eframe::egui::{self, Atom, Button, ComboBox, IdSalt, RichText, TextStyle};
-use syzygy_engine::{Instrument, Tempo};
+use syzygy_engine::{Assignment, Instrument, Limb, Tempo};
 
 use super::control_name;
 use super::row_edit::RowEdit;
 use super::top_bar::tempo_control;
+use syzygy::maker::kit_sound_list;
 use syzygy::theme;
-use syzygy::widgets::{drop_down, paint_dot, whole_number};
+use syzygy::widgets::{drop_down, list_choice, paint_dot, whole_number};
+use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_document::instrument::shelf::Shelf;
 use syzygy_document::instrument::{MadeInstrument, TrackInstrument};
 use syzygy_document::model::{MAX_CELL_LEN, SoundChoice, StepChoice, TUPLET_RANGE, TrackRow};
 
 /// How tall the instrument drop-down gets before it scrolls.
 const MENU_HEIGHT: f32 = 420.0;
-/// Room for "32 strokes over 32 beats" with both draggable numbers.
+/// Room for "32 steps over 32 beats" with both draggable numbers.
 const TUPLET_WIDTH: f32 = 216.0;
 
 /// What the user did in a row's sound drop-down.
@@ -30,35 +33,9 @@ pub(super) enum SoundPick {
 /// The instruments to choose from besides the kit.
 pub(super) struct Choices<'a> {
     /// Those that the pattern uses.
-    pub(super) pattern: Vec<Arc<MadeInstrument>>,
+    pub(super) pattern: Vec<(usize, Arc<MadeInstrument>)>,
     /// Those that any pattern can use.
     pub(super) shelf: &'a Shelf,
-}
-
-impl Choices<'_> {
-    /// The lists to show, each with its title. An instrument is in the first
-    /// one that has it.
-    fn lists(&self) -> [(&'static str, Vec<&Arc<MadeInstrument>>); 3] {
-        let mut seen: Vec<&Arc<MadeInstrument>> = Vec::new();
-        let sources = [
-            ("In this pattern", self.pattern.as_slice()),
-            ("My instruments", self.shelf.own()),
-            ("More instruments", self.shelf.shipped()),
-        ];
-        sources.map(|(title, source)| {
-            let known = seen.len();
-            seen.extend(
-                source
-                    .iter()
-                    .filter(|made| {
-                        let known = seen.get(..known).unwrap_or_default();
-                        !known.contains(made)
-                    })
-                    .collect::<Vec<_>>(),
-            );
-            (title, seen.get(known..).unwrap_or_default().to_vec())
-        })
-    }
 }
 
 /// What the user did in a row's instrument drop-down.
@@ -111,31 +88,98 @@ fn instrument_entries(
         || format!("Make my own {}…", row.instrument.name()),
         |made| format!("Make a copy of {}…", made.name),
     );
-    if ui.selectable_label(false, own).clicked() {
+    if list_choice(ui, ("copy", sound_target(ui, row)), false, own).clicked() {
         picked = Some(InstrumentPick::Make);
     }
-    for (title, list) in choices.lists() {
-        if !list.is_empty() {
-            ui.separator();
-            ui.label(RichText::new(title).small().weak());
+    if let Some(chosen) = made_instruments(ui, row, choices) {
+        picked = Some(InstrumentPick::Choose(chosen.into()));
+    }
+    picked
+}
+
+/// Keep sharing an instrument already in the pattern. Taking one off the
+/// shelf starts an independent draft, even if it was saved in this window.
+fn made_instruments(
+    ui: &mut egui::Ui,
+    row: &TrackRow,
+    choices: &Choices<'_>,
+) -> Option<Arc<MadeInstrument>> {
+    let mut picked = None;
+    let mut seen = Vec::new();
+    let in_kit = |made: &MadeInstrument| {
+        Instrument::ALL
+            .iter()
+            .any(|instrument| instrument.name() == made.name.as_str())
+    };
+    let heading = |ui: &mut egui::Ui, title| {
+        ui.separator();
+        ui.label(RichText::new(title).small().weak());
+    };
+    if !choices.pattern.is_empty() {
+        heading(ui, "In this pattern");
+    }
+    for (index, made) in &choices.pattern {
+        seen.push(made);
+        let namesake = choices
+            .pattern
+            .iter()
+            .map(|(_, other)| other)
+            .chain(choices.shelf.own())
+            .chain(choices.shelf.shipped())
+            .any(|other| other.name == made.name && other != made);
+        let label = if namesake || in_kit(made) {
+            Cow::Owned(format!("{} · Track {}", made.name, index + 1))
+        } else {
+            Cow::Borrowed(made.name.as_str())
+        };
+        let selected = row.instrument.made() == Some(made);
+        if made_entry(ui, selected, made, &label).clicked() {
+            picked = Some(Arc::clone(made));
         }
+    }
+    for (title, source, list) in [
+        ("My instruments", "Saved", choices.shelf.own()),
+        ("More instruments", "App", choices.shelf.shipped()),
+    ] {
+        let start = seen.len();
         for made in list {
-            let selected = row.instrument.made() == Some(made);
-            if made_entry(ui, selected, made).clicked() {
-                picked = Some(InstrumentPick::Choose(Arc::clone(made).into()));
+            // Shelf names are unique within each list. Only earlier
+            // sections can have an identical instrument or a namesake.
+            let mut namesakes = seen
+                .iter()
+                .take(start)
+                .filter(|other| other.name == made.name);
+            if namesakes.clone().any(|&other| other == made) {
+                continue;
+            }
+            let label = if namesakes.next().is_some() || in_kit(made) {
+                Cow::Owned(format!("{} · {source}", made.name))
+            } else {
+                Cow::Borrowed(made.name.as_str())
+            };
+            if seen.len() == start {
+                heading(ui, title);
+            }
+            seen.push(made);
+            if made_entry(ui, false, made, &label).clicked() {
+                picked = Some(Arc::new(made.independent_copy()));
             }
         }
     }
     picked
 }
 
-/// A made instrument in the instrument drop-down, with a dot in its colour: a
-/// pattern can have two of the same name.
-fn made_entry(ui: &mut egui::Ui, selected: bool, made: &MadeInstrument) -> egui::Response {
+/// A made instrument in the drop-down, with a dot in its colour.
+fn made_entry(
+    ui: &mut egui::Ui,
+    selected: bool,
+    made: &MadeInstrument,
+    label: &str,
+) -> egui::Response {
     let dot = IdSalt::new("dot");
     let size = egui::Vec2::splat(ui.text_style_height(&TextStyle::Button));
-    let entry = Button::selectable(selected, (Atom::custom(dot, size), made.name.as_str()));
-    let entry = entry.atom_ui(ui);
+    let entry = Button::selectable(selected, (Atom::custom(dot, size), label));
+    let entry = ui.push_id(made.sounds.id(0), |ui| entry.atom_ui(ui)).inner;
     if let Some(rect) = entry.rect(dot) {
         let colour = theme::instrument_accent(made.tint, theme::theme_of(ui));
         paint_dot(ui.painter(), rect.center(), colour);
@@ -143,32 +187,106 @@ fn made_entry(ui: &mut egui::Ui, selected: bool, made: &MadeInstrument) -> egui:
     entry.response
 }
 
+/// A delayed copy or WAV choice must still have the same sound underneath.
+fn sound_target(ui: &egui::Ui, row: &TrackRow) -> egui::Id {
+    let draft = row
+        .instrument
+        .made()
+        .map(|made| syzygy::maker::DraftId::of(ui.ctx(), made));
+    egui::Id::NULL.with((draft, row.sound.source(&row.instrument)))
+}
+
 /// The sound drop-down: the instrument's own sounds, the track's own file if it
 /// has one, and "Load WAV…".
 pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<SoundPick> {
     let list = ComboBox::from_id_salt(("sound", row.id))
         .selected_text(row.sound_label())
-        .width(100.0);
+        .width(154.0)
+        .height(MENU_HEIGHT)
+        .truncate();
     let picked = drop_down(ui, list, &control_name(index, "sound"), |ui| {
-        let mut picked = None;
-        for (variant, name) in row.instrument.sounds().names().into_iter().enumerate() {
-            let selected = row.sound == SoundChoice::Builtin(variant);
-            if ui.selectable_label(selected, name).clicked() {
-                picked = Some(SoundPick::Choose(SoundChoice::Builtin(variant)));
+        let current = row.sound.file.is_none().then_some(row.sound.variant);
+        let variant = match &row.instrument {
+            TrackInstrument::Kit(instrument) => {
+                kit_sound_list(ui, Kit::shipped(), *instrument, current).map(Preset::variant)
             }
-        }
+            TrackInstrument::Made(made) => {
+                let mut picked = None;
+                for (i, sound) in made.sounds.iter().enumerate() {
+                    if list_choice(
+                        ui,
+                        made.sounds.id(i),
+                        current == Some(i),
+                        sound.name.as_str(),
+                    )
+                    .clicked()
+                    {
+                        picked = Some(i);
+                    }
+                }
+                picked
+            }
+        };
+        let mut picked = variant.map(|i| SoundPick::Choose(SoundChoice::builtin(i)));
         // The current file, shown as chosen; clicking it changes nothing.
-        if matches!(row.sound, SoundChoice::Custom(_))
-            && ui.selectable_label(true, row.sound_label()).clicked()
-        {
-            picked = Some(SoundPick::Choose(row.sound.clone()));
+        if row.sound.file.is_some() {
+            ui.separator();
+            if ui.selectable_label(true, row.sound_label()).clicked() {
+                picked = Some(SoundPick::Choose(row.sound.clone()));
+            }
+            let stroke = row.instrument.sound_label(row.sound.variant);
+            let note = row.selected_sound().key.number();
+            ui.small(format!("Replaces {stroke} (MIDI {note})"));
         }
-        if ui.selectable_label(false, "Load WAV…").clicked() {
+        let target = sound_target(ui, row);
+        let load = list_choice(ui, ("load", target), false, "Load WAV…").on_hover_text(
+            "Choose a sound first. The WAV keeps its playing technique and MIDI note.",
+        );
+        if load.clicked() {
             picked = Some(SoundPick::LoadFile);
         }
         picked
     });
     picked.inner
+}
+
+/// A fixed limb applies to this track. Otherwise each stroke is free to use
+/// either hand, or follows the pedal of the selected sound.
+pub(super) fn limb_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
+    let automatic = Assignment::automatic(row.selected_sound().articulation);
+    let selected = match (row.limb, automatic) {
+        (Some(limb), _) => RichText::new(limb.name()),
+        (None, Assignment::EitherHand) => RichText::new("Either hand"),
+        (None, Assignment::Fixed(foot)) => RichText::new(format!("Auto · {}", foot.code())),
+    };
+    let list = ComboBox::from_id_salt(("limb", row.id))
+        .selected_text(selected)
+        .width(116.0);
+    let picked = drop_down(ui, list, &control_name(index, "limb"), |ui| {
+        let label = match automatic {
+            Assignment::EitherHand => "Either hand".to_owned(),
+            Assignment::Fixed(foot) => format!("Automatic · {}", foot.name()),
+        };
+        let mut picked = list_choice(
+            ui,
+            ("auto", row.selected_sound().articulation),
+            row.limb.is_none(),
+            label,
+        )
+        .clicked()
+        .then_some(None);
+        for limb in Limb::ALL {
+            if row.can_use(limb)
+                && list_choice(ui, limb, row.limb == Some(limb), limb.name()).clicked()
+            {
+                picked = Some(Some(limb));
+            }
+        }
+        picked
+    });
+    if let Some(limb) = picked.inner {
+        row.limb = limb;
+    }
 }
 
 /// The step-duration drop-down, plus the two numbers when a tuplet is chosen.
@@ -205,11 +323,11 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
             ui.end_row();
         }
         whole_number(ui, strokes, TUPLET_RANGE)
-            .accessible_name(control_name(index, "tuplet strokes"));
+            .accessible_name(control_name(index, "tuplet steps"));
         ui.label(if *strokes == 1 {
-            "stroke over"
+            "step over"
         } else {
-            "strokes over"
+            "steps over"
         });
         whole_number(ui, beats, TUPLET_RANGE).accessible_name(control_name(index, "tuplet beats"));
         ui.label(if *beats == 1 { "beat" } else { "beats" });

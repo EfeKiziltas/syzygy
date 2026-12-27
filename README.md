@@ -5,20 +5,19 @@
 # Syzygy
 
 A drum machine for practising polymetric and polyrhythmic patterns. A syzygy
-is the alignment of celestial bodies; the app computes when every limb's cell
-lines up again.
+is the alignment of celestial bodies. Syzygy works out when all the tracks
+line up again.
 
-In a typical sequencer you place every stroke on one long timeline, so a
-pattern where each limb cycles at a different length has to be written out
-until the cycles meet again. Here each limb gets its own short cell that loops
-independently, and the app works out the overlap.
+Write a short repeating cell for each part. For example, put the ride on
+a seven-step loop and the kick on three. You can practise the overlap
+without writing out all 21 steps. Use as many tracks as the parts need,
+even if one hand moves between them.
 
-- **Polymetry**: limbs share a pulse but loop cells of different lengths, for
-  example 4 against 3 against 5.
-- **Polyrhythm**: a limb can run at a ratio of the master tempo, for example
-  5 strokes in the space of 4 beats, or at a free tempo of its own.
-- **Free cells**: every step is an accent, a stroke, a ghost stroke or a rest,
-  so `X.xx.` is a valid 5-step cell.
+- **Polymetry** lets tracks share a pulse and loop at different lengths.
+- **Polyrhythm** lets a track play, for example, five steps in the space of
+  four beats. A track can also have a free tempo of its own.
+- **Free cells** can mix accents, strokes, ghosts and rests in any order.
+  Try `X.xx.` for a five-step cell.
 
 ![The Syzygy window while playing: four tracks with cells of different lengths, and below them the overview of the whole cycle](crates/app/tests/snapshots/readme_ui.png)
 
@@ -164,8 +163,8 @@ screens, scroll down to reach the lower tracks and the overview.
   app asks about unsaved changes or offers to restore a pattern, only Quit and
   the project page link work.
 - **Undo and redo**: the Undo and Redo buttons, the Edit menu and ⌘Z / ⇧⌘Z
-  step through the last 100 changes to the pattern: steps, sounds, volumes,
-  equalizers, tempos, mute and solo, and adding or removing tracks. A drag
+  step through the last 100 changes to the pattern: steps, sounds, limbs,
+  volumes, EQ, tempos, mute and solo, and adding or removing tracks. A drag
   or a stretch of typing counts as one change. Playback keeps going. Opening
   a file starts a new history; saving does not. While you type in a text
   field, Undo and Redo apply to that text first.
@@ -188,52 +187,70 @@ screens, scroll down to reach the lower tracks and the overview.
 - **Steps**: left click cycles rest, stroke, accent and ghost. Right click
   clears a step. You can also type a cell such as `X.xx.` (`X` accent, `x`
   stroke, `g` ghost, `.` rest).
-- **Step duration**: pick a note value, or "Tuplet" for N strokes over M beats.
+- **Step duration**: pick a note value, or "Tuplet" for N steps over M beats.
+  Rests count as steps. For example, `X.x..` over four beats gives two hits.
   Step widths follow their duration. At extreme tempo ratios the grid limits
   the width for readability, so the squares may no longer line up across
   tracks. Playback timing stays exact. On narrow steps a mark above shows
   the playhead and a mark below shows keyboard focus.
-- **Instruments**: kick, snare, hi-hat, ride, ride bell and cowbell, and any
-  that you make yourself. While the groove is stopped, you hear a track once
-  when it gets another sound or its sound is changed.
-- **Making an instrument**: choose "New instrument" beside "Add track" and pick
-  what to start from: kick, snare, tom, hi-hat, ride, ride bell or cowbell. You
-  get a track that plays it, with its panel open. To change the sound a track
-  has already, choose "Make my own…" in its instrument list, which starts with that
-  very sound, or "Make a copy of…" for one that somebody made. "Edit instrument" on such a track opens and
-  closes the panel.
-  - Give it a name and a colour, and move the sliders. You hear a change when
-    you let go of the slider, or a moment after the last key press. "Listen"
-    plays it at any time, unless the track is muted or another one plays solo.
-    "Start from" begins the sound again from one of the list above.
-  - A change reaches every track of the pattern that plays the instrument, and
-    Undo takes it back.
-  - One instrument has up to 16 sounds, such as a rim click or an open hi-hat.
-    "Add a sound" copies the chosen one. Click a sound to change it: the track
-    then plays that one. Each track has its own choice. "Remove this sound"
-    takes one away; there is always at least one.
-  - "Load WAV…" on such a track adds the file as a sound, named after it. "Use
-    the knobs instead" takes the file off that sound again.
-  - "MIDI export note" is what other music programs play for it when you export
-    a MIDI file. It does not change the sound here. With only one sound,
-    "Start from" sets it too.
-  - The pattern file has the whole instrument in it, so you can pass the pattern
-    on. Syzygy 0.5.5 and older cannot open a pattern with such an instrument, or
-    with a cowbell.
-  - Two instruments of one pattern cannot be given the same name. A pattern can
-    still have two of one name, if you choose one from your own list. The dot in
-    the list of instruments shows the colour of each.
-  - **Save to my instruments** lets you use it in other patterns too. Changing or
-    removing it there never changes a pattern that uses it. If the list has a
-    different one of the same name, you choose: "Replace the saved one", or save
-    this one under a new name. On macOS the list is
+- **Instruments** include kick, snare, hi-hat, ride, cowbell, tom and any
+  that you make yourself. The menu beside the instrument picks a stroke
+  and its sound. Try **Ride** on two tracks, with **Bow · Dark** on one and
+  **Bell · Ping** on the other. While stopped you hear a change once.
+- **Hands and feet** are set beside the sound. **Either hand** uses a free
+  hand at each stroke. You can play the ride with your right hand and a
+  stick hi-hat with your left. Choose a particular hand to practise a set
+  sticking. The kick starts on the right foot (RF), the hi-hat pedal on the
+  left (LF). You can swap feet. Switching between a stick sound and a pedal
+  sound resets an incompatible choice. Assignments affect the overview
+  only, so you can still play, save and export any pattern.
+- **Hi-hat** tracks share one pair of cymbals. Strike the bow, edge or bell
+  closed, half-open or open. For a foot stroke, choose **Pedal · Chick** or
+  **Foot splash**. Closing the hats cuts the wash short. If two openings
+  coincide, you hear the tighter one. Try changing the starter's chick to
+  **Bow · Open**. Nine places in the cycle now ask for three hands. Undo
+  returns the part to the left foot without changing its rhythm.
+- **Making an instrument** starts with a sound. Choose **New instrument**
+  beside **Add track**, then an instrument and a sound. The new track opens
+  its editor. To start with the sound already on a track, choose **Make my
+  own…** in its instrument menu, or **Make a copy of…** for one somebody
+  made. **Edit instrument** opens and closes the panel.
+  - Give it a name and a colour. You hear a change when you let go of a
+    slider or a moment after the last key press. **Body** brings out the
+    resonance of the head or metal. **Listen** plays the sound unless its
+    track is muted or another track plays solo.
+  - **Add from kit…** adds another stroke or sound. **Duplicate** gives you
+    a copy to experiment with. Choose which sound each track plays. Edits
+    to a sound reach every track using it, and Undo takes them back.
+    **Remove this sound** takes one away. You can keep 1 to 16 sounds.
+  - **Load preset…** replaces the selected sound's knobs, playing technique
+    and MIDI note. A preset name follows the new sound until you give it
+    a name of your own. **Played as** tells Syzygy which limbs can play a
+    stroke and whether it closes the hi-hat. Choosing a different technique
+    sets its standard MIDI note and leaves the knobs alone. **Other** keeps
+    the note and lets you assign any hand or foot.
+  - **MIDI export note** chooses what other programs play for that sound.
+    Changing the note leaves the sound you hear here alone.
+  - A pattern stores the instrument, including its sounds. If you use WAV
+    files, send those along with the pattern. Use this version or later to
+    open patterns with the new sounds, techniques or limb choices.
+  - Choose distinct instrument names within a pattern. If you bring in
+    another of the same name from your list, look for the track number and
+    colour in the menu.
+  - **Save to my instruments** lets you use it in other patterns. Changing
+    or removing it there leaves existing patterns alone. If a different one
+    has the same name, choose **Replace the saved one** or save under a new
+    name. On macOS the list is
     `~/Library/Application Support/Syzygy/instruments.json`.
-- **Sound**: every instrument of the kit has several built-in sounds, modelled on
-  an acoustic kit. A ghost stroke, a stroke and an accent each have a sound of
-  their own: a harder hit is brighter as well as louder. "Load WAV…" uses a
-  file of your own (up to 10 seconds, uncompressed, with 8, 16, 24 or 32 bits),
-  which only gets louder. On an instrument of the kit the file belongs to the
-  track; on one that you made it becomes one of its sounds. A file that could not be loaded
+- **Sound** is modelled on an acoustic kit. A harder hit is brighter as
+  well as louder. Repeated hits on a track vary a little at the start.
+  **Load WAV…** uses your own file (up to 10 seconds, uncompressed, with
+  8, 16, 24 or 32 bits). Hit strength then changes volume alone. On a kit
+  track the file takes the place of the chosen sound on that track. It
+  keeps the playing technique and note. On an instrument you made it adds
+  a sound named after the file. **Use the knobs instead** takes the file
+  off that sound again.
+  A file that could not be loaded
   is not read again until it changes on disk or you pick it again. Pressing Play
   looks for it again too, so a file you put back is heard without picking it.
   A file that was loaded stays in memory. Opening a pattern and exporting a
@@ -265,6 +282,16 @@ screens, scroll down to reach the lower tracks and the overview.
   boxes as wide as its steps last, so a triplet step is wider than a sixteenth.
   - Strokes that land at exactly the same time get a green ring, joined by a
     soft green band. A track that rests in between is spanned but not ringed.
+  - A slash at the bottom of a ring marks a looser hi-hat stroke written
+    with a tighter one. With both tracks up, you hear the tighter one.
+    Muting it lets you practise the looser stroke on its own. Both stay on
+    the page, and strokes with the same opening can sound together.
+  - The heading counts the times two or more different limbs meet. A
+    diamond marks a stroke involved in a conflict. Click the conflict
+    count above the tracks to see the beat, tracks and steps, then step
+    through the conflicts. The check covers the whole written pattern,
+    even tracks you mute for practice. It checks simultaneous strokes.
+    It cannot tell how fast you can move between drums.
   - A line at the end marks where everything realigns.
   - Long cycles wrap into lines of equal length that each start on a beat. A
     step cut at the end of a line continues on the next line as a thin bar, so
@@ -275,9 +302,9 @@ screens, scroll down to reach the lower tracks and the overview.
   - "Export overview…" saves the same picture as an SVG file, dimmed for the
     mute and solo settings at that moment, with the file name as its title.
     It is a picture, not sheet music.
-  - The overview is hidden, and the panel says why, while any track has its
-    own tempo, or when one cycle has more than 20,000 steps or lasts longer
-    than 2,000 beats.
+  - The overview and limb check wait while any track has its own tempo,
+    or when one cycle has more than 20,000 steps or lasts longer than
+    2,000 beats. The panel says why.
 - **Open / Save / Save as**: patterns are stored as readable JSON. Save
   writes to the file the pattern came from or was last saved to, and asks for a
   name the first time. The file dialogs start in the folder of the open
@@ -332,10 +359,12 @@ screens, scroll down to reach the lower tracks and the overview.
   of the sounds of your instruments. Your list of instruments belongs to no
   folder, so it has full paths only.
 - **Export MIDI / WAV**: one realignment cycle, or 64 beats when the cycle is
-  longer than 512 beats. MIDI has one track per limb on the General MIDI drum
-  channel. The instrument determines the MIDI note. For example, the starter
-  groove's Open hi-hat exports as note 42 (closed hi-hat). WAV preserves the
-  chosen sounds, volume and equalizer settings. MIDI omits those settings.
+  longer than 512 beats. MIDI sends each audible track on the General MIDI
+  drum channel (10). The selected sound sets the note. For example, ride
+  bow and bell send 51 and 53, and hi-hat closed, pedal chick and open send
+  42, 44 and 46. Some techniques share a note. MIDI sends both hi-hat
+  strokes when they coincide. How they ring depends on the receiving kit.
+  WAV preserves the sounds, hit variations, hi-hat closures, volume and EQ.
   Exports run in the background, a notice says "Exporting…", and
   the export buttons wait until it is done. The file is written to disk as it
   is made, a piece at a time, so even a very long export needs only a few
@@ -379,10 +408,12 @@ Two rules shape the code:
 
 ## Resource use
 
-These figures come from twelve runs of a release build on an Apple Silicon
+These figures predate the new sounds and limb checks. They come from
+twelve runs of a release build on an Apple Silicon
 Mac (M4 Pro, macOS 27.3.1) at the opening window size of 1000 × 736 points.
-Each run started fresh with the starter groove. Six runs were idle and six
-were playing, and no other window covered the app in any of them.
+Each run started fresh with the four-track starter playing an open hi-hat
+in place of today's pedal chick. Six runs were idle and six were playing.
+No other window covered the app during the runs.
 
 | State | CPU | Memory footprint |
 |---|---|---|
@@ -397,10 +428,9 @@ the memory varied more and reached 278 MB, even when idle.
 While nothing moves the window is not redrawn at all. While playing it is
 redrawn at the next moment a playhead square or the beat readout moves on, as
 far as the audio thread's position, which is read once per audio buffer, can
-tell. Without a sound output it looks for one once a second. Rendering one
-second of audio takes about 0.28 ms for 16 tracks, and about 2.4 ms when all
-16 tracks also use their volume and equalizer. A track whose volume and
-equalizer have nothing left to do costs nothing.
+tell. Without a sound output it looks for one once a second. In the earlier
+measurements, rendering one second of audio took about 0.28 ms for 16
+tracks and about 2.4 ms when all 16 used their volume and equalizer.
 
 ### Latency
 

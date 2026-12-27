@@ -10,7 +10,7 @@ use super::DrumApp;
 use super::playback_notes::Heard;
 use super::redraw::FRAME_INTERVAL;
 use crate::audio_link::{Command, RETRY_INTERVAL, Wanted};
-use crate::ui::TrackListOutput;
+use crate::ui::{SoundTarget, TrackListOutput};
 use syzygy::notice::{Notice, Topic};
 use syzygy_document::arrangement::{Problem, Snapshot, arrange};
 use syzygy_document::model::{Model, Position, RowId};
@@ -23,7 +23,7 @@ use syzygy_document::sound_library::Lost;
 pub(super) enum Sounds {
     /// Every track has the sound it asks for.
     AsChosen,
-    /// A default sound stands in for a file that could not be loaded. Holds
+    /// A synthesised sound stands in for a file that could not be loaded. Holds
     /// what was wrong, to tell whether the next arrangement has the same to say.
     StandIn(Vec<Problem>),
 }
@@ -39,6 +39,11 @@ impl Sounds {
 }
 
 impl DrumApp {
+    pub(super) fn toggle_play(&mut self) {
+        let command = self.audio.transport().map(|state| self.audio.button(state));
+        self.press_transport(command);
+    }
+
     /// Where playback is in what is being heard: the position the audio thread
     /// published for the master and for every track, one output latency ago.
     /// `None` without an output that works.
@@ -57,15 +62,15 @@ impl DrumApp {
     /// looks at the disk while all sounds are in order. Play is not sent ahead
     /// of a change the audio thread has no room for yet (see
     /// [`ready_to_play`](Self::ready_to_play)).
-    pub(super) fn toggle_play(&mut self) {
-        let Some(transport) = self.audio.transport() else {
+    pub(super) fn press_transport(&mut self, command: Option<Command>) {
+        let Some(command) = command else {
             // Nothing can play. The notice says why, unless it was dismissed.
             self.notices.remind(Topic::Output);
             return;
         };
-        let command = match transport {
-            Transport::CountingIn | Transport::Playing => Command::Stop,
-            Transport::Stopped => {
+        match command {
+            Command::Stop => self.playback.hush(),
+            Command::Play => {
                 self.playback.starts();
                 if matches!(self.sounds, Sounds::StandIn(_)) {
                     self.ask_for_sounds();
@@ -74,9 +79,8 @@ impl DrumApp {
                     self.audio.hold(Command::Play, self.host.now());
                     return;
                 }
-                Command::Play
             }
-        };
+        }
         self.audio.send_transport(command, false, self.host.now());
     }
 
@@ -168,9 +172,9 @@ impl DrumApp {
         let (arrangement, problems) = self.resolve_arrangement(wanted, sample_rate);
         let warning = match problems.as_slice() {
             [] => None,
-            [one] => Some(format!("{}; using the default sound instead", one.text)),
+            [one] => Some(format!("{}; using a synthesised sound instead", one.text)),
             [first, ..] => Some(format!(
-                "{} sound files could not be loaded; using the default sounds instead (first: {})",
+                "{} sound files could not be loaded; using synthesised sounds instead (first: {})",
                 problems.len(),
                 first.text
             )),
@@ -216,10 +220,10 @@ impl DrumApp {
     /// Takes note of what is to be heard after a frame of the track list.
     pub(super) fn hear_tracks(&mut self, tracks: &TrackListOutput) {
         self.hear_change(tracks.changed);
-        let Some(track) = tracks.listen else {
+        let Some(track) = tracks.listen.and_then(|id| self.preview_of(id)) else {
             return;
         };
-        self.playback.hear(Heard::Track(track));
+        self.playback.hear(track);
         if self.audio.transport().is_none() {
             // Nothing can be heard. The notice says why, unless it was dismissed.
             self.notices.remind(Topic::Output);
@@ -228,7 +232,12 @@ impl DrumApp {
 
     /// Has the track that was `changed`, if any, heard once.
     pub(super) fn hear_change(&mut self, changed: Option<RowId>) {
-        self.hear_if_stopped(changed.map(Heard::Track));
+        self.hear_if_stopped(changed.and_then(|id| self.preview_of(id)));
+    }
+
+    fn preview_of(&self, id: RowId) -> Option<Heard> {
+        let row = self.model.rows.iter().find(|row| row.id == id)?;
+        Some(Heard::Track(SoundTarget::of(row)))
     }
 
     /// Has the metronome heard once if it was given another sound since `before`.
@@ -263,11 +272,11 @@ impl DrumApp {
             return;
         };
         let refused = refused
-            || match what {
-                Heard::Track(id) => {
-                    let place = self.model.place_of(id);
-                    place.is_some_and(|place| self.audio.strike(place, Step::Accent))
-                }
+            || match &what {
+                Heard::Track(target) => target
+                    .place_in(&self.model)
+                    .filter(|&place| self.model.is_audible(place))
+                    .is_some_and(|place| self.audio.strike(place, Step::Accent)),
                 Heard::Click => self.audio.click(),
             };
         if refused {

@@ -15,15 +15,13 @@ use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
 
 use crate::host::{AudioOutput, Host};
+use syzygy::transport::PendingCommand;
+pub use syzygy::transport::{Command, RETRY_INTERVAL};
 
 /// While there is no sound output (none could be opened, or it was lost), a
 /// new one is tried at most this often, so a device that stays away cannot
 /// keep the program busy.
 pub const RECONNECT_INTERVAL: Duration = Duration::from_secs(1);
-/// A Play or Stop that the audio thread did not take is sent again, but not
-/// more often than this, so a thread that stays behind cannot keep the program busy.
-pub const RETRY_INTERVAL: Duration = Duration::from_millis(50);
-
 /// Everything that the audio thread is to have.
 #[derive(Debug, Clone)]
 pub struct Wanted {
@@ -129,26 +127,6 @@ impl Sent {
 /// nothing to the output.
 fn switched_on(metronome: MetronomeChoice) -> Option<MetronomeChoice> {
     metronome.on.then_some(metronome)
-}
-
-/// What the transport can be told to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Command {
-    /// Start playing.
-    Play,
-    /// Stop playing.
-    Stop,
-}
-
-/// What the window is waiting for from the transport.
-#[derive(Debug, Clone, Copy)]
-enum PendingCommand {
-    /// There is nothing to send or to wait for.
-    None,
-    /// The queue did not take this command or the pattern was not ready.
-    Retry { command: Command, next_try: Instant },
-    /// Play is in the queue, but the audio thread has yet to report it.
-    PlaySent,
 }
 
 /// The sound output and everything about the state of the talk with it.
@@ -258,6 +236,16 @@ impl AudioLink {
         self.usable().map(AudioOutput::transport)
     }
 
+    /// The action to offer for the output state drawn this frame.
+    pub fn button(&self, reported: Transport) -> Command {
+        self.waiting.button(reported)
+    }
+
+    /// The last press asked for Stop and the queue has yet to accept it.
+    pub fn stopping(&self) -> bool {
+        self.waiting.command() == Some(Command::Stop)
+    }
+
     /// Play was accepted but the output has not published the first buffer.
     #[must_use]
     pub fn awaiting_play(&self) -> bool {
@@ -269,7 +257,7 @@ impl AudioLink {
     /// A preview would then fall between the beats of the count-in or the groove.
     #[must_use]
     pub fn can_preview(&self) -> bool {
-        matches!(self.waiting, PendingCommand::None) && self.transport() == Some(Transport::Stopped)
+        self.waiting.can_preview(self.transport())
     }
 
     /// The position the audio thread published for the master and for every
@@ -386,7 +374,7 @@ impl AudioLink {
 
     /// Keeps `command` to be sent at `next_try`, in place of one that was waiting.
     pub fn hold(&mut self, command: Command, next_try: Instant) {
-        self.waiting = PendingCommand::Retry { command, next_try };
+        self.waiting.hold(command, next_try);
     }
 
     /// Sends Play or Stop. If the audio thread's queue is full the command is
@@ -400,49 +388,21 @@ impl AudioLink {
             Command::Play => output.play(),
             Command::Stop => output.stop(),
         };
-        match result {
-            Err(AudioError::QueueFull) => {
-                // Retry on the next frame, then at most once per interval.
-                self.hold(command, if retry { now + RETRY_INTERVAL } else { now });
-            }
-            Ok(()) if command == Command::Play => self.waiting = PendingCommand::PlaySent,
-            _ => self.waiting = PendingCommand::None,
-        }
+        self.waiting.record(command, &result, retry, now);
         let accepted = result.is_ok();
         self.report(result);
         accepted
     }
 
-    /// Whether `command` is waiting and is to be sent again now.
-    ///
-    /// Forget a command once the output reports its effect or is lost.
-    /// An accepted Play is never sent again.
+    /// Whether a waiting command needs another attempt on this output.
     pub fn due(&mut self, command: Command, now: Instant) -> bool {
-        let next_try = match self.waiting {
-            PendingCommand::Retry {
-                command: wanted,
-                next_try,
-            } if wanted == command => Some(next_try),
-            PendingCommand::PlaySent if command == Command::Play => None,
-            _ => return false,
-        };
-        let heard = self
-            .transport()
-            .is_none_or(|now| (now == Transport::Stopped) == (command == Command::Stop));
-        if heard {
-            self.waiting = PendingCommand::None;
-            return false;
-        }
-        next_try.is_some_and(|at| now >= at)
+        self.waiting.command() == Some(command) && self.waiting.due(now, self.transport()).is_some()
     }
 
-    /// How long from `now` until the waiting command is sent again, if one waits.
+    /// How long until the next attempt to send a command, if any.
     #[must_use]
     pub fn retry_wait(&self, now: Instant) -> Option<Duration> {
-        match self.waiting {
-            PendingCommand::Retry { next_try, .. } => Some(next_try.saturating_duration_since(now)),
-            PendingCommand::PlaySent | PendingCommand::None => None,
-        }
+        self.waiting.retry_wait(now)
     }
 
     /// Keeps a real audio problem for the notice. A full queue is not one: it clears itself.

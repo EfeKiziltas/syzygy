@@ -10,11 +10,8 @@ pub(super) struct Recipe<'a> {
     pub seconds: f64,
     /// How loud it is next to the rest of the kit, at the loudest sample.
     pub level: f64,
-    /// The tones that can be told apart, such as those of a drum head. Together
-    /// they peak at 1, which the levels of the other parts are next to.
-    pub modes: &'a [Mode],
-    /// A drum head that is stretched by a blow sounds higher for a moment.
-    pub glide: Glide,
+    /// Parts that ring independently, such as the head and shell of a drum.
+    pub resonances: &'a [Resonance<'a>],
     /// The dense ringing of a cymbal, if it is one.
     pub shimmer: &'a [Shimmer],
     /// The noises: the stick or beater landing, and snare wires.
@@ -22,6 +19,8 @@ pub(super) struct Recipe<'a> {
     /// Tones above this frequency are weaker, and more so the softer the
     /// hit: a soft stroke touches the drum for longer, which mutes them.
     pub edge_hz: f64,
+    /// Strength of the first reflections of a close drum.
+    pub reflections: f64,
     /// How hard the loudest moments are rounded off (0 is not at all). It
     /// makes the sound fuller at the same peak.
     pub drive: f64,
@@ -35,13 +34,25 @@ pub(super) struct Mode {
     pub seconds: f64,
 }
 
-/// How far above its resting pitch a drum starts, and how fast it gets there.
+/// Tones that move together and have a shared peak level.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Glide {
-    /// 0.5 starts half as high again. A softer hit starts lower.
-    pub amount: f64,
-    /// How long it takes to fall, by the same measure as a decay.
-    pub seconds: f64,
+pub(super) struct Resonance<'a> {
+    pub modes: &'a [Mode],
+    pub level: f64,
+    pub motion: Motion,
+}
+
+/// What a group of tones does besides dying away.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Motion {
+    /// A head or a bow starts high and relaxes as the note rings out.
+    Glide {
+        amount: f64,
+        seconds: f64,
+        rise_seconds: f64,
+    },
+    /// A fixed pitch builds up over this many seconds. Zero starts at once.
+    Rise(f64),
 }
 
 /// Many tones spread at random over a range, too close to hear one by one.
@@ -55,8 +66,7 @@ pub(super) struct Shimmer {
     pub low_seconds: f64,
     /// ...and the highest.
     pub high_seconds: f64,
-    /// How long the ringing takes to spread through the metal after the hit.
-    pub rise_seconds: f64,
+    pub motion: Motion,
 }
 
 /// Noise between two frequencies that dies away.
@@ -66,8 +76,17 @@ pub(super) struct Burst {
     pub low_hz: f64,
     pub high_hz: f64,
     pub seconds: f64,
+    /// Time for a secondary vibration to build up, zero for direct contact.
+    pub rise_seconds: f64,
     /// How much more of it a harder hit makes: 0 is always the same share.
     pub bite: f64,
+}
+
+impl Burst {
+    pub(super) const fn rising(mut self, seconds: f64) -> Self {
+        self.rise_seconds = seconds;
+        self
+    }
 }
 
 pub(super) const fn mode(hz: f64, level: f64, seconds: f64) -> Mode {
@@ -80,15 +99,19 @@ pub(super) const fn burst(level: f64, band: (f64, f64), seconds: f64, bite: f64)
         low_hz: band.0,
         high_hz: band.1,
         seconds,
+        rise_seconds: 0.0,
         bite,
     }
 }
 
-/// For everything whose pitch does not move.
-pub(super) const STILL: Glide = Glide {
-    amount: 0.0,
-    seconds: 0.01,
-};
+/// The body of an instrument picks up the vibration at its own fixed pitches.
+pub(super) const fn resonance(modes: &[Mode], level: f64, rise_seconds: f64) -> Resonance<'_> {
+    Resonance {
+        modes,
+        level,
+        motion: Motion::Rise(rise_seconds),
+    }
+}
 
 #[cfg(test)]
 mod tests {

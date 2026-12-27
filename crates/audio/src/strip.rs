@@ -147,7 +147,8 @@ impl ChannelStrip {
     /// Whether the target volume is 0, so the strip is silenced.
     #[must_use]
     pub fn is_silent(&self) -> bool {
-        same(self.target, 0.0)
+        // Either sign of zero is silence, regardless of the ramp's bits.
+        self.target <= 0.0
     }
 
     /// Whether the strip has nothing left to do for silent input: the volume

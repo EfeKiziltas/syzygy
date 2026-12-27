@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy_audio::{Arrangement, EqSettings, SoundSet, StripSettings, Transport};
 use syzygy_engine::{Instrument, Step, Tempo};
 
@@ -51,10 +51,10 @@ fn choosing_a_builtin_sound_changes_the_model_and_sends_it() -> Result<(), Box<d
     output.borrow_mut().calls.clear();
     harness.get_by_label("Track 1 sound").click();
     harness.run();
-    harness.get_by_label("Dark").click();
+    harness.get_by_label("Ride · Bow · Dark").click();
     harness.run();
     let ride = harness.state().model.rows.first().ok_or("no ride row")?;
-    assert_eq!(ride.sound, SoundChoice::Builtin(1));
+    assert_eq!(ride.sound, SoundChoice::builtin(1));
     assert!(
         matches!(
             calls(&output).as_slice(),
@@ -114,7 +114,7 @@ fn a_custom_wav_replaces_the_builtin_sound_of_its_track() -> Result<(), Box<dyn 
     assert!(!has_arrangement(&app));
     assert_eq!(
         app.model.rows.first().map(|row| row.sound.clone()),
-        Some(SoundChoice::Custom(path))
+        Some(SoundChoice::file(path))
     );
     let (after, problems) = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     assert_eq!(problems, Vec::new());
@@ -144,7 +144,7 @@ fn sounds_that_no_track_uses_any_more_are_dropped_from_the_cache() -> Result<(),
     assert_eq!(app.library.cached_files(), 2);
 
     // Track 1 goes back to a built-in sound: its file is not needed.
-    app.model.set_sound(1, SoundChoice::Builtin(0));
+    app.model.set_sound(1, SoundChoice::builtin(0));
     let _ = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     assert_eq!(app.library.cached_files(), 1);
 
@@ -208,12 +208,18 @@ fn changing_the_master_tempo_does_not_disturb_a_track_with_its_own_tempo()
 fn a_missing_custom_sound_falls_back_and_says_so() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let mut app = quiet();
+    app.model.set_sound(0, SoundChoice::builtin(1));
+    let dark = Kit::shipped().sounds(Instrument::Ride).get(1);
+    assert_eq!(dark.name.as_str(), "Dark");
     app.set_custom_sound(0, directory.path().join("gone.wav"));
     let arrangement = app.build_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
-    // Playback still works, with the instrument's first built-in sound.
-    assert_eq!(arrangement.sound(0), Some(&ride(EXPORT_SAMPLE_RATE)));
+    assert_eq!(
+        arrangement.sound(0),
+        Some(&dark.design.sounds(EXPORT_SAMPLE_RATE))
+    );
     assert_eq!(arrangement.sounds().len(), 4);
     assert!(sound_text(&app)?.starts_with("could not read gone.wav"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     assert_eq!(app.shown().map(|s| s.level), Some(Level::Warning));
     Ok(())
 }
@@ -225,7 +231,7 @@ fn play_tries_a_sound_file_that_failed_again() -> Result<(), Box<dyn Error>> {
     app.set_custom_sound(0, directory.path().join("hit.wav"));
     app.send_changes();
     assert!(matches!(app.sounds, Sounds::StandIn(_)));
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     write_wav(directory.path(), "hit.wav")?;
     output.borrow_mut().calls.clear();
 
@@ -243,6 +249,10 @@ fn play_tries_a_sound_file_that_failed_again() -> Result<(), Box<dyn Error>> {
     // The warning about the file is gone with its cause.
     assert_eq!(app.shown(), None);
 
+    // Let the first Play reach the device, then stop it.
+    output.borrow_mut().transport = Transport::Playing;
+    app.toggle_play();
+    assert_eq!(calls(&output).last(), Some(&Call::Stop));
     // With every sound in order, Play sends nothing but itself.
     output.borrow_mut().calls.clear();
     output.borrow_mut().transport = Transport::Stopped;
@@ -292,7 +302,7 @@ fn a_dismissed_warning_about_a_sound_comes_back_only_when_it_is_asked_for()
         assert!(sound_text(&app).is_err());
         ask(&mut app);
         app.send_changes();
-        assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+        assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     }
     Ok(())
 }
@@ -306,12 +316,12 @@ fn a_warning_that_was_asked_for_is_shown_beside_a_file_error() -> Result<(), Box
     // Play tries the file again: the same warning, and it is shown.
     app.tell(Err("Could not save loop.json".to_owned()));
     app.toggle_play();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     // So is the same warning about a file that was picked.
     app.tell(Err("Could not save loop.json".to_owned()));
     app.set_custom_sound(0, directory.path().join("gone.wav"));
     app.send_changes();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
 
     // And a refused arrangement that has more to say when it is built again.
     output.borrow_mut().queue = Queue::Full(1);
@@ -319,7 +329,7 @@ fn a_warning_that_was_asked_for_is_shown_beside_a_file_error() -> Result<(), Box
     assert!(app.send_changes());
     app.tell(Err("Could not save loop.json".to_owned()));
     app.model
-        .set_sound(1, SoundChoice::Custom(directory.path().join("lost.wav")));
+        .set_sound(1, SoundChoice::file(directory.path().join("lost.wav")));
     app.send_changes();
     assert!(sound_text(&app)?.starts_with("2 sound files could not be loaded"));
     Ok(())
@@ -331,9 +341,9 @@ fn a_warning_about_another_file_of_the_same_name_is_news() -> Result<(), Box<dyn
     let first = directory.path().join("kit-a").join("kick.wav");
     let second = directory.path().join("kit-b").join("kick.wav");
     let (mut app, output, host) = with_sound();
-    app.model.set_sound(0, SoundChoice::Custom(first.clone()));
+    app.model.set_sound(0, SoundChoice::file(first.clone()));
     app.send_changes();
-    app.model.set_sound(0, SoundChoice::Custom(second));
+    app.model.set_sound(0, SoundChoice::file(second));
     // The audio thread has no room while the export is refused, nor after.
     output.borrow_mut().queue = Queue::Full(2);
     let exported = directory.path().join("loop.wav");
@@ -342,9 +352,9 @@ fn a_warning_about_another_file_of_the_same_name_is_news() -> Result<(), Box<dyn
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
 
     // Undo: the other file, which reads the same in the warning.
-    app.model.set_sound(0, SoundChoice::Custom(first));
+    app.model.set_sound(0, SoundChoice::file(first));
     app.send_changes();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     Ok(())
 }
 
@@ -577,7 +587,10 @@ fn a_missing_file_on_two_tracks_is_one_problem() -> Result<(), Box<dyn Error>> {
     let _ = app.build_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
     let one = status_text(&app)?.to_owned();
     assert!(one.starts_with("could not read gone.wav"), "{one}");
-    assert!(one.ends_with("; using the default sound instead"), "{one}");
+    assert!(
+        one.ends_with("; using a synthesised sound instead"),
+        "{one}"
+    );
 
     // A file of the same name in another folder is another file, although
     // what is said about it reads the same.
@@ -776,10 +789,10 @@ fn a_warning_about_a_sound_that_was_refused_and_then_undone_does_not_stay()
     // A file that is not there, as a Redo brings it back: the arrangement
     // with its stand-in is built, and the audio thread has no room for it.
     let missing = directory.path().join("missing.wav");
-    app.model.set_sound(0, SoundChoice::Custom(missing));
+    app.model.set_sound(0, SoundChoice::file(missing));
     output.borrow_mut().queue = Queue::Full(1);
     assert!(app.send_changes());
-    assert!(sound_text(&app)?.contains("using the default sound instead"));
+    assert!(sound_text(&app)?.contains("using a synthesised sound instead"));
     assert!(matches!(app.sounds, Sounds::StandIn(_)));
 
     // Undone before it was taken: the model is what the audio thread has.
@@ -909,6 +922,108 @@ fn the_play_button_toggles_playback() {
 }
 
 #[test]
+fn two_presses_on_the_same_displayed_command_only_send_it_once() -> Result<(), Box<dyn Error>> {
+    for space in [false, true] {
+        let (mut harness, menu, output, _host) = with_menu();
+        for label in ["Play", "Stop"] {
+            menu.send(MenuAction::TogglePlay)?;
+            if space {
+                harness.key_press(egui::Key::Space);
+            } else {
+                harness.get_by_label(label).click_accesskit();
+            }
+            harness.run_steps(3);
+            if label == "Play" {
+                assert_eq!(calls(&output), [Call::Play], "Space {space}");
+            }
+        }
+        assert_eq!(calls(&output), [Call::Play, Call::Stop]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_second_stop_cannot_restart_a_groove_as_the_retry_goes_through() -> Result<(), Box<dyn Error>> {
+    for by_menu in [true, false] {
+        let (mut harness, menu, output, _) = with_menu();
+        menu.send(MenuAction::TogglePlay)?;
+        harness.run_steps(2);
+        output.borrow_mut().queue = Queue::Full(1);
+        harness.get_by_label("Stop").click_accesskit();
+        harness.step();
+        harness.get_by_label("Stop");
+        assert_eq!(calls(&output), [Call::Play]);
+        if by_menu {
+            menu.send(MenuAction::TogglePlay)?;
+        } else {
+            harness.key_press(egui::Key::Space);
+        }
+        harness.run_steps(3);
+        assert_eq!(calls(&output), [Call::Play, Call::Stop]);
+        harness.get_by_label("Play").click_accesskit();
+        harness.run_steps(2);
+        assert_eq!(calls(&output), [Call::Play, Call::Stop, Call::Play]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_stop_by_space_or_menu_cannot_play_the_new_device() -> Result<(), Box<dyn Error>> {
+    for started in [false, true] {
+        for (by_menu, space) in [(false, true), (true, false), (true, true)] {
+            let (mut harness, menu, output, host) = with_menu();
+            harness.key_press(egui::Key::Space);
+            harness.step();
+            assert_eq!(calls(&output), [Call::Play]);
+            if started {
+                output.borrow_mut().transport = Transport::Playing;
+            }
+            harness.step();
+            harness.get_by_label("Stop");
+            let next = fake::output();
+            host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+            if by_menu {
+                menu.send(MenuAction::TogglePlay)?;
+            }
+            if space {
+                harness.key_press(egui::Key::Space);
+            }
+            output.borrow_mut().failed = true;
+            harness.run_steps(3);
+            let sent = calls(&next);
+            assert!(sent.iter().any(|call| call.arrangement().is_some()));
+            assert!(
+                !sent.contains(&Call::Play),
+                "started {started}, menu {by_menu}, space {space}"
+            );
+
+            // A fresh press on the new output still starts it.
+            harness.key_press(egui::Key::Space);
+            harness.step();
+            assert_eq!(calls(&next).iter().filter(|c| **c == Call::Play).count(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn typing_cannot_carry_a_menu_stop_to_a_replacement_output() -> Result<(), Box<dyn Error>> {
+    let (mut harness, menu, output, host) = with_menu();
+    output.borrow_mut().transport = Transport::Playing;
+    harness.get_by_label("Track 1 notation").click();
+    harness.run();
+    harness.get_by_label("Stop");
+    let next = fake::output();
+    host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+    harness.event(egui::Event::Text("x".into()));
+    menu.send(MenuAction::TogglePlay)?;
+    output.borrow_mut().failed = true;
+    harness.run_steps(4);
+    assert!(!calls(&next).contains(&Call::Play));
+    Ok(())
+}
+
+#[test]
 fn a_menu_choice_plays_and_stops_like_the_button() -> Result<(), Box<dyn Error>> {
     let (mut harness, menu, output, _host) = with_menu();
     menu.send(MenuAction::TogglePlay)?;
@@ -957,6 +1072,48 @@ fn transport_harness(
     harness.step();
     output.borrow_mut().calls.clear();
     (harness, output, host)
+}
+
+#[test]
+fn a_second_space_stops_even_before_the_first_buffer() {
+    let (mut harness, output, _) = transport_harness(Transport::Stopped);
+    harness.key_press(egui::Key::Space);
+    harness.step();
+    harness.step();
+    assert_eq!(play_button(&harness), Some("Stop"));
+    assert!(harness.query_by_label_contains("Beat 1").is_none());
+    harness.key_press(egui::Key::Space);
+    harness.step();
+    assert_eq!(calls(&output), [Call::Play, Call::Stop]);
+    harness.step();
+    assert_eq!(play_button(&harness), Some("Play"));
+}
+
+#[test]
+fn the_button_can_cancel_a_refused_play_before_the_retry() {
+    let (mut harness, output, _) = transport_harness(Transport::Stopped);
+    output.borrow_mut().queue = Queue::Full(2);
+    harness.key_press(egui::Key::Space);
+    harness.step();
+    harness.step();
+    assert_eq!(play_button(&harness), Some("Stop"));
+    harness.get_by_label("Stop").click_accesskit();
+    harness.step();
+    harness.step();
+    assert_eq!(calls(&output), [Call::Stop]);
+    assert!(harness.state().audio.retry_wait(Instant::now()).is_none());
+}
+
+#[test]
+fn a_refused_stop_still_cancels_the_play_waiting_for_its_first_buffer() {
+    let (mut harness, output, _) = transport_harness(Transport::Stopped);
+    harness.key_press(egui::Key::Space);
+    harness.step();
+    output.borrow_mut().queue = Queue::Full(1);
+    harness.key_press(egui::Key::Space);
+    harness.step();
+    harness.step();
+    assert_eq!(calls(&output), [Call::Play, Call::Stop]);
 }
 
 #[test]
@@ -1458,4 +1615,28 @@ fn a_refused_export_leaves_the_sound_that_is_playing() -> Result<(), Box<dyn Err
     export(&mut app, &host, Export::Wav, &exported);
     assert!(exported.exists());
     Ok(())
+}
+
+#[test]
+fn holding_a_key_on_the_play_button_starts_once_and_still_allows_stop() {
+    for key in [egui::Key::Space, egui::Key::Enter] {
+        let (app, output, _) = with_sound();
+        let mut harness = harness_for(app);
+        harness.get_by_label("Play").focus();
+        harness.run();
+        output.borrow_mut().calls.clear();
+        harness.key_down(key);
+        harness.step();
+        output.borrow_mut().transport = Transport::Playing;
+        harness.run_steps(3);
+        assert!(harness.get_by_label("Stop").accesskit_node().is_focused());
+        harness.key_down(key);
+        harness.step();
+        assert_eq!(calls(&output), [Call::Play]);
+        harness.key_up(key);
+        harness.step();
+        harness.key_press(key);
+        harness.run_steps(3);
+        assert_eq!(calls(&output), [Call::Play, Call::Stop]);
+    }
 }

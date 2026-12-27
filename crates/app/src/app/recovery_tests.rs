@@ -277,7 +277,8 @@ fn a_second_syzygy_does_not_decide_what_the_next_launch_starts_with() -> TestRes
     second.state_mut().ask_first(Then::Quit, &ctx);
     let hint = second
         .state()
-        .confirm
+        .window
+        .question()
         .and_then(|question| question.discard_hint);
     assert!(
         hint.is_some_and(|hint| hint.contains("will lose")),

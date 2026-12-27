@@ -4,6 +4,7 @@ use eframe::egui;
 
 use super::DrumApp;
 use crate::host::FileRequest;
+use crate::menu::MenuAction;
 use syzygy::notice::{Notice, Topic};
 use syzygy_document::model::Model;
 use syzygy_document::save_point::SavePoint;
@@ -19,9 +20,11 @@ pub(super) enum Then {
 }
 
 /// What the unsaved-changes dialog is asking about.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Confirmation {
     pub(super) then: Then,
+    /// A delayed Discard belongs only to the question the user saw.
+    opened: u64,
     /// Only Quit can keep a draft for the next launch.
     pub(super) discard_hint: Option<&'static str>,
 }
@@ -46,34 +49,70 @@ pub(super) enum Offer {
     Discard,
 }
 
-/// Whether the window is still in use or is being closed for good.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Window {
-    /// In use: closing it asks about unsaved changes first.
-    Open,
-    /// The user asked to close while an export was running. The window closes
-    /// when the export ends. Holds the pattern as it was then, so that later
-    /// changes are asked about.
-    ClosingAfterExport(Box<Model>),
-    /// Closing, with the user's say already had.
+/// The decision about the document on screen.
+#[derive(Debug, PartialEq, Default)]
+pub(super) enum Phase {
+    #[default]
+    Editing,
+    Asking(Confirmation),
+    /// The pattern as it was when the user agreed to close after export.
+    AfterExport(Box<Model>),
     Closing,
+}
+
+/// An unanswered question or an export agreement stays in force while
+/// a close waits for the window to become visible or for typing to finish.
+#[derive(Default)]
+pub(super) struct Window {
+    pub(super) phase: Phase,
+    /// Keep Quit in order. Only an Undo that came first goes to a text field.
+    pub(super) deferred: Vec<MenuAction>,
+}
+
+impl Window {
+    pub(super) fn request_quit(&mut self) {
+        if !self.deferred.contains(&MenuAction::Quit) {
+            self.deferred.push(MenuAction::Quit);
+        }
+    }
+
+    pub(super) fn question(&self) -> Option<Confirmation> {
+        match self.phase {
+            Phase::Asking(question) => Some(question),
+            Phase::Editing | Phase::AfterExport(_) | Phase::Closing => None,
+        }
+    }
+
+    /// Keep the export error visible and leave any question about Open alone.
+    pub(super) fn export_failed(&mut self) {
+        self.deferred.retain(|a| *a != MenuAction::Quit);
+        let quitting = match self.phase {
+            Phase::Editing | Phase::Closing => false,
+            Phase::AfterExport(_) => true,
+            Phase::Asking(question) => question.then == Then::Quit,
+        };
+        if quitting {
+            self.phase = Phase::Editing;
+        }
+    }
 }
 
 impl DrumApp {
     /// Whether a question is on the screen, or is about to be.
     pub(super) fn is_asking(&self) -> bool {
-        self.confirm.is_some() || self.recovered.is_some()
+        self.window.question().is_some() || self.recovered.is_some()
     }
 
     /// Shows the question that is open, if any, and acts on an answer to it:
     /// what to do with changes that are not saved, or with a recovered pattern.
     pub(super) fn show_questions(&mut self, ctx: &egui::Context) {
-        if let Some(question) = self.confirm
-            && let Some(answer) = ask_about_unsaved(ctx, &self.file_label(), question.discard_hint)
+        if let Some(question) = self.window.question()
+            && let Some(answer) = ask_about_unsaved(ctx, &self.file_label(), question)
         {
             self.answer(answer, ctx);
         }
-        if self.recovered.is_some()
+        if self.window.phase != Phase::Closing
+            && self.recovered.is_some()
             && let Some(offer) = offer_recovery(ctx)
         {
             self.settle_offer(offer);
@@ -82,7 +121,7 @@ impl DrumApp {
 
     /// Closing at the recovery offer defers it. The draft behind it already
     /// has a session copy and must not trigger a second dialog.
-    fn confirmation_for(&self, then: Then) -> Option<Confirmation> {
+    fn confirmation_for(&self, then: Then, ctx: &egui::Context) -> Option<Confirmation> {
         if self.recovered.is_some() {
             return None;
         }
@@ -93,7 +132,11 @@ impl DrumApp {
             }
             _ => return None,
         };
-        Some(Confirmation { then, discard_hint })
+        Some(Confirmation {
+            then,
+            opened: ctx.cumulative_pass_nr(),
+            discard_hint,
+        })
     }
 
     /// A blocking file may have moved since startup. Check once when the
@@ -110,23 +153,22 @@ impl DrumApp {
     }
 
     /// The action waiting for an answer to the unsaved-changes dialog.
-    #[cfg(test)]
     pub(super) fn pending_action(&self) -> Option<Then> {
-        self.confirm.map(|question| question.then)
+        self.window.question().map(|question| question.then)
     }
 
     /// Does `then` now, or first asks what to do about the unsaved changes there are.
     pub(super) fn ask_first(&mut self, then: Then, ctx: &egui::Context) {
-        // A new request replaces a close that was waiting for an export.
-        self.window = Window::Open;
-        if let Some(question) = self.confirmation_for(then) {
+        if let Some(question) = self.confirmation_for(then, ctx) {
             // A button that was pressed still has the keyboard. With a question open
             // already, that is one of its own.
-            if self.confirm.replace(question).is_none() {
+            if self.window.question().is_none() {
                 self.interrupted = ctx.memory(egui::Memory::focused);
             }
+            self.window.phase = Phase::Asking(question);
             ctx.request_repaint();
         } else {
+            self.window.phase = Phase::Editing;
             self.carry_on(then, ctx);
         }
     }
@@ -146,14 +188,14 @@ impl DrumApp {
 
     /// Closes the window, with the user's say already had.
     fn close(&mut self, ctx: &egui::Context) {
-        self.window = Window::Closing;
+        self.window.phase = Phase::Closing;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     /// Keeps the window open until the running export has finished, so that the
     /// export is not cut off and no temporary file is left behind.
     fn close_after_export(&mut self, ctx: &egui::Context) {
-        self.window = Window::ClosingAfterExport(Box::new(self.model.clone()));
+        self.window.phase = Phase::AfterExport(Box::new(self.model.clone()));
         let text = "Closing when the export has finished…";
         self.tell_about_export(Notice::info(text).until_replaced());
         ctx.request_repaint();
@@ -174,9 +216,10 @@ impl DrumApp {
 
     /// Acts on the answer to the question about unsaved changes.
     pub(super) fn answer(&mut self, answer: Answer, ctx: &egui::Context) {
-        let Some(Confirmation { then, .. }) = self.confirm.take() else {
+        let Some(then) = self.pending_action() else {
             return;
         };
+        self.window.phase = Phase::Editing;
         match answer {
             Answer::Cancel => {}
             Answer::Discard => self.carry_on(then, ctx),
@@ -207,35 +250,25 @@ impl DrumApp {
         )));
     }
 
-    /// Keeps a close request from closing a window with unsaved changes or with
-    /// an export running: the question is asked first, then the export is
-    /// waited for. A close the app sent itself goes through.
-    pub(super) fn handle_close_request(&mut self, ctx: &egui::Context) {
-        let requested = ctx.input(|input| input.viewport().close_requested());
-        if !requested || self.window == Window::Closing {
-            return;
-        }
-        if let Some(question) = self.confirmation_for(Then::Quit) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.window = Window::Open;
-            self.confirm = Some(question);
-        } else if self.export.is_some() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.close_after_export(ctx);
+    /// The pattern the user agreed to close, once the export has finished.
+    pub(super) fn agreed_after_export(&self) -> Option<&Model> {
+        match &self.window.phase {
+            Phase::AfterExport(agreed) if self.export.is_none() => Some(agreed),
+            _ => None,
         }
     }
 
-    /// Carries out a close that waited for an export, once no export is
-    /// running. A pattern changed during the wait is asked about again.
-    pub(super) fn close_if_waiting(&mut self, ctx: &egui::Context) {
-        if self.export.is_none()
-            && let Window::ClosingAfterExport(agreed) = &self.window
-        {
-            if **agreed == self.model {
-                self.close(ctx);
-            } else {
-                self.ask_first(Then::Quit, ctx);
-            }
+    /// A pattern changed during the wait is asked about again.
+    pub(super) fn close_if_waiting(&mut self, ctx: &egui::Context, field_busy: bool) {
+        let Some(agreed) = self.agreed_after_export() else {
+            return;
+        };
+        if field_busy {
+            ctx.request_repaint();
+        } else if *agreed == self.model {
+            self.close(ctx);
+        } else {
+            self.ask_first(Then::Quit, ctx);
         }
     }
 }
@@ -245,6 +278,7 @@ fn offer_recovery(ctx: &egui::Context) -> Option<Offer> {
     ask(
         ctx,
         "Unsaved pattern",
+        None,
         &["Syzygy ended while the pattern had changes that were not saved."],
         &[
             ("Restore it", Offer::Restore),
@@ -256,16 +290,16 @@ fn offer_recovery(ctx: &egui::Context) -> Option<Offer> {
 }
 
 /// Draws the question about unsaved changes and returns the answer, once given.
-fn ask_about_unsaved(
-    ctx: &egui::Context,
-    name: &str,
-    discard_hint: Option<&str>,
-) -> Option<Answer> {
+fn ask_about_unsaved(ctx: &egui::Context, name: &str, question: Confirmation) -> Option<Answer> {
     let what = format!("{name} has changes that are not saved.");
-    let lines: Vec<&str> = [what.as_str()].into_iter().chain(discard_hint).collect();
+    let lines: Vec<&str> = [what.as_str()]
+        .into_iter()
+        .chain(question.discard_hint)
+        .collect();
     ask(
         ctx,
         "Unsaved changes",
+        Some(question.opened),
         &lines,
         &[
             ("Save changes", Answer::Save),
@@ -282,6 +316,7 @@ fn ask_about_unsaved(
 fn ask<T: Copy>(
     ctx: &egui::Context,
     heading: &str,
+    opened: Option<u64>,
     lines: &[&str],
     answers: &[(&str, T)],
     escape: Option<T>,
@@ -293,12 +328,14 @@ fn ask<T: Copy>(
         for line in lines {
             ui.label(*line);
         }
-        ui.horizontal(|ui| {
-            for (label, choice) in answers {
-                if ui.button(*label).clicked() {
-                    answer = Some(*choice);
+        ui.push_id(opened, |ui| {
+            ui.horizontal(|ui| {
+                for (label, choice) in answers {
+                    if ui.button(*label).clicked() {
+                        answer = Some(*choice);
+                    }
                 }
-            }
+            })
         });
     });
     answer

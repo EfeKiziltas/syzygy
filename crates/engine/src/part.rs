@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use crate::instrument::Instrument;
+use crate::{Articulation, Hat, Instrument};
 
 /// What a track plays, as far as the music is concerned: what it is called, and
 /// the key that other music programs know it by.
@@ -11,6 +11,7 @@ use crate::instrument::Instrument;
 pub struct Part {
     name: Cow<'static, str>,
     key: PercussionKey,
+    articulation: Option<Articulation>,
 }
 
 impl Part {
@@ -20,13 +21,43 @@ impl Part {
         Self {
             name: name.into(),
             key,
+            articulation: None,
         }
+    }
+
+    /// Describes how to play the part, keeping a possibly custom export note.
+    #[must_use]
+    pub const fn with_articulation(mut self, articulation: Option<Articulation>) -> Self {
+        self.articulation = articulation;
+        self
+    }
+
+    /// The playing technique, if specified.
+    #[must_use]
+    pub const fn articulation(&self) -> Option<Articulation> {
+        self.articulation
+    }
+
+    /// How far the hi-hat is open at the stroke, independent of the sound or MIDI key.
+    #[must_use]
+    pub fn hat(&self) -> Option<Hat> {
+        self.articulation.and_then(|stroke| stroke.info().hat)
     }
 
     /// The human-readable name.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The technique distinguishes tracks even when the drum or note is
+    /// the same. A kick and cowbell each have just one way to play them.
+    #[must_use]
+    pub fn label(&self) -> Cow<'_, str> {
+        match self.articulation.and_then(Articulation::area) {
+            None => Cow::Borrowed(self.name()),
+            Some(area) => Cow::Owned(format!("{} · {area}", self.name())),
+        }
     }
 
     /// The key in the General MIDI percussion map.
@@ -38,7 +69,14 @@ impl Part {
 
 impl From<Instrument> for Part {
     fn from(instrument: Instrument) -> Self {
-        Self::new(instrument.name(), instrument.key())
+        instrument.default_stroke().into()
+    }
+}
+
+impl From<Articulation> for Part {
+    fn from(stroke: Articulation) -> Self {
+        let info = stroke.info();
+        Self::new(info.instrument.name(), info.key).with_articulation(Some(stroke))
     }
 }
 
@@ -51,9 +89,6 @@ impl PercussionKey {
     pub const FIRST: u8 = 35;
     /// The number of the highest key.
     pub const LAST: u8 = 81;
-
-    /// The key of a low tom, which is no instrument of the kit.
-    pub const LOW_TOM: Self = Self(45);
 
     /// The key with this number, or `None` if there is no percussion sound on it.
     #[must_use]

@@ -64,10 +64,11 @@ fn open(harness: &mut Shown, list: &str) {
     assert!(egui::Popup::is_any_open(&harness.ctx), "{list}");
 }
 
-const LISTS: [(&str, &str); 6] = [
+const LISTS: [(&str, &str); 7] = [
+    ("Track 1 limb", "Right hand"),
     ("Track 1 instrument", "Cowbell"),
     ("Track 1 instrument", "Make my own Ride…"),
-    ("Track 1 sound", "Dark"),
+    ("Track 1 sound", "Ride · Bell · Clear"),
     ("Track 1 step duration", "1/8"),
     ("Track 1 step duration", "Tuplet"),
     ("Track 1 sound", "Load WAV…"),
@@ -99,7 +100,9 @@ fn a_new_instrument_that_was_picked_by_key_has_the_keyboard() -> TestResult {
     let mut harness = shown(four_tracks());
     harness.set_size(MIN_SIZE);
     open(&mut harness, "New instrument");
-    go_to(&mut harness, Key::Tab, "Tom")?;
+    go_to(&mut harness, Key::Tab, "Tom presets")?;
+    press(&mut harness, Key::Enter);
+    go_to(&mut harness, Key::Tab, "Tom · High · Centre")?;
     press(&mut harness, Key::Enter);
     let (name, handle) = focused(&harness).ok_or("nowhere")?;
     assert_eq!(name, "Track 5 handle");
@@ -124,7 +127,7 @@ fn scroll_down(harness: &mut Harness<'static, DrumApp>, points: f32) {
 /// The ways to an instrument of one's own: the list, what is picked, and the
 /// track that has it then. The third track plays one that somebody made.
 const MAKERS: [(&str, &str, usize); 3] = [
-    ("New instrument", "Tom", 5),
+    ("New instrument", "Tom · High · Centre", 5),
     ("Track 4 instrument", "Make my own Kick…", 4),
     ("Track 3 instrument", "Make a copy of Shaker…", 3),
 ];
@@ -145,6 +148,15 @@ fn an_instrument_that_is_made_without_the_mouse_is_shown_as_far_as_it_fits() -> 
             glide(&harness, 0.4);
             harness.set_size(size);
             open(&mut harness, list);
+            if *list == "New instrument" {
+                if by_screen_reader {
+                    harness.get_by_label("Tom presets").click_accesskit();
+                    harness.run();
+                } else {
+                    go_to(&mut harness, Key::Tab, "Tom presets")?;
+                    press(&mut harness, Key::Enter);
+                }
+            }
             if by_screen_reader {
                 harness.get_by_label(item).click_accesskit();
                 harness.run();
@@ -174,8 +186,11 @@ fn a_card_that_is_taller_than_the_list_is_shown_from_its_top() {
     harness.get_by_label(list).focus();
     harness.run();
     // Now the list of the track is just out of sight and its steps are not.
-    scroll_down(&mut harness, 200.0);
+    let past = harness.get_by_label(list).rect().bottom()
+        - harness.get_by_label("Track 1 handle").rect().top();
+    scroll_down(&mut harness, past + 24.0);
     assert!(!in_sight(&harness, list));
+    assert!(in_sight(&harness, "Track 2 step 1: accent"));
     harness.get_by_label(list).click_accesskit();
     harness.run();
     let item = "Make my own Hi-hat…";
@@ -237,7 +252,7 @@ fn a_new_instrument_that_was_clicked_leaves_the_keyboard_alone() {
     let mut harness = shown(four_tracks());
     harness.set_size(egui::vec2(1000.0, 1200.0));
     harness.run();
-    for label in ["New instrument", "Tom"] {
+    for label in ["New instrument", "Tom presets", "Tom · High · Centre"] {
         harness.get_by_label(label).click();
         harness.run();
     }
@@ -275,17 +290,21 @@ fn the_lists_of_an_instrument_close_too() -> TestResult {
     Section::Instrument.set_open(&harness.ctx, id, true);
     harness.run();
     for (list, item) in [
-        ("Track 1 start from", "Tom"),
+        ("Track 1 load preset", "Tom · Mid · Centre"),
         ("Track 1 MIDI export note", "56 Cowbell"),
     ] {
         open(&mut harness, list);
+        if list == "Track 1 load preset" {
+            harness.get_by_label("Tom presets").click_accesskit();
+            harness.run();
+        }
         harness.get_by_label(item).click_accesskit();
         harness.run();
         assert!(!egui::Popup::is_any_open(&harness.ctx), "{item}");
         assert_eq!(focused_name(&harness).as_deref(), Some(list));
     }
     let made = row(&harness, 0)?.instrument.made().ok_or("not made")?;
-    assert_eq!(made.key.number(), 56);
+    assert_eq!(made.sounds.get(0).key.number(), 56);
     assert_eq!(made.sounds.get(0).design.kind(), "drum");
     Ok(())
 }
@@ -404,12 +423,12 @@ fn a_button_that_goes_away_leaves_the_keyboard_near_it() -> TestResult {
     let folder = tempfile::tempdir()?;
     let mut made = shaker()?;
     made.sounds.add_like(0);
-    made.sounds.add_file("/nothing.wav".into());
+    made.sounds.add_file("/nothing.wav".into(), 0);
     let mut model = four_tracks();
     let first = model.rows.first_mut().ok_or("no track")?;
     first.set_instrument(Arc::new(made));
     let id = first.id;
-    model.set_sound(0, SoundChoice::Builtin(2));
+    model.set_sound(0, SoundChoice::builtin(2));
     let host = fake::host([]);
     host.borrow_mut().data_folder = Some(folder.path().to_owned());
     let mut harness = window(with_model(host, model), 1000.0, egui::Theme::Dark);
@@ -432,7 +451,7 @@ fn a_button_that_goes_away_leaves_the_keyboard_near_it() -> TestResult {
     }
     // The track plays a file of its own, so none of the sounds is chosen.
     let model = &mut harness.state_mut().model;
-    model.set_sound(0, SoundChoice::Custom("/own.wav".into()));
+    model.set_sound(0, SoundChoice::file("/own.wav".into()));
     Section::Instrument.set_open(&harness.ctx, id, true);
     harness.run();
     harness
@@ -444,7 +463,7 @@ fn a_button_that_goes_away_leaves_the_keyboard_near_it() -> TestResult {
     harness
         .state_mut()
         .model
-        .set_sound(0, SoundChoice::Builtin(0));
+        .set_sound(0, SoundChoice::builtin(0));
     // The mouse does not move it.
     harness.ctx.memory_mut(egui::Memory::stop_text_input);
     for button in [
@@ -541,5 +560,57 @@ fn a_request_from_the_menu_leaves_the_keyboard_on_the_offer_to_restore() -> Test
     menu.send(MenuAction::Save)?;
     harness.run();
     assert_eq!(focused_name(&harness).as_deref(), Some("Restore it"));
+    Ok(())
+}
+
+#[test]
+fn the_arrows_follow_rows_and_columns_in_the_hi_hat_grids() {
+    for size in [MIN_SIZE, OPENING_SIZE] {
+        let mut harness = shown(four_tracks());
+        harness.set_size(size);
+        harness.run();
+        for list in ["Track 2 sound", "New instrument"] {
+            open(&mut harness, list);
+            if list == "New instrument" {
+                harness.get_by_label("Hi-hat presets").click_accesskit();
+                harness.run();
+            }
+            harness.get_by_label("Hi-hat · Bow · Closed").focus();
+            harness.run();
+            for (key, destination) in [
+                (Key::ArrowDown, "Hi-hat · Edge · Closed"),
+                (Key::ArrowRight, "Hi-hat · Edge · Half-open"),
+                (Key::ArrowUp, "Hi-hat · Bow · Half-open"),
+                (Key::ArrowLeft, "Hi-hat · Bow · Closed"),
+                (Key::ArrowDown, "Hi-hat · Edge · Closed"),
+                (Key::ArrowDown, "Hi-hat · Bell · Closed"),
+                (Key::ArrowDown, "Hi-hat · Pedal · Chick"),
+                (Key::ArrowRight, "Hi-hat · Foot splash"),
+            ] {
+                press(&mut harness, key);
+                assert_eq!(
+                    focused_name(&harness).as_deref(),
+                    Some(destination),
+                    "{list}, {size:?}"
+                );
+                assert!(in_sight(&harness, destination));
+            }
+            press(&mut harness, Key::Escape);
+            assert!(!egui::Popup::is_any_open(&harness.ctx));
+        }
+    }
+}
+
+#[test]
+fn the_next_column_of_ride_sounds_can_be_chosen_with_right_and_enter() -> TestResult {
+    let mut harness = shown(four_tracks());
+    open(&mut harness, "Track 1 sound");
+    go_to(&mut harness, Key::ArrowDown, "Ride · Bow · Bright")?;
+    press(&mut harness, Key::ArrowRight);
+    assert_eq!(focused_name(&harness).as_deref(), Some("Ride · Bow · Dark"));
+    press(&mut harness, Key::Enter);
+    assert!(!egui::Popup::is_any_open(&harness.ctx));
+    assert_eq!(focused_name(&harness).as_deref(), Some("Track 1 sound"));
+    assert_eq!(row(&harness, 0)?.sound.variant, 1);
     Ok(())
 }

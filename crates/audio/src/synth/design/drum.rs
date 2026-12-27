@@ -1,6 +1,6 @@
 use super::{Factory, Knob};
 use crate::sound::SoundSet;
-use crate::synth::recipe::{Glide, Recipe, burst, mode};
+use crate::synth::recipe::{Motion, Recipe, Resonance, burst, mode, resonance};
 use crate::synth::strike::strike;
 
 /// How much higher than its lowest tone the other tones of a drum head are,
@@ -16,10 +16,23 @@ const HEAD: [(f64, f64); 6] = [
     (3.6, 0.25),
 ];
 
+/// Resonant head and shell, relative to the head that is struck. Their
+/// pitches stay put while the struck head relaxes.
+const SHELL: [(f64, f64, f64); 8] = [
+    (1.043, 0.63, 0.76),
+    (1.89, 0.68, 0.71),
+    (2.38, 0.68, 0.69),
+    (2.77, 0.77, 0.53),
+    (3.08, 0.71, 0.71),
+    (3.78, 0.82, 0.65),
+    (5.50, 0.21, 0.29),
+    (9.57, 0.18, 0.32),
+];
+
 /// A drum, described by what one hears.
 ///
 /// How far each knob goes is in [`Design::knobs`](super::Design::knobs).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Drum {
     /// Its lowest tone, in Hz. A kick is near 50, a snare near 190.
     pub pitch_hz: f64,
@@ -37,47 +50,10 @@ pub struct Drum {
     pub brightness: f64,
     /// How full it is: more makes it denser at the same peak.
     pub punch: f64,
+    /// How much the shell and resonant head answer the blow.
+    pub body: f64,
     /// How loud it is next to the rest of the kit.
     pub level: f64,
-}
-
-impl Drum {
-    /// A bass drum, to start from.
-    pub const KICK: Self = Self {
-        pitch_hz: 50.0,
-        seconds: 0.6,
-        drop: 0.45,
-        overtones: 0.5,
-        click: 0.3,
-        wires: 0.0,
-        brightness: 0.25,
-        punch: 0.5,
-        level: 1.0,
-    };
-    /// A snare drum, to start from.
-    pub const SNARE: Self = Self {
-        pitch_hz: 190.0,
-        seconds: 0.2,
-        drop: 0.12,
-        overtones: 0.9,
-        click: 0.7,
-        wires: 0.7,
-        brightness: 0.55,
-        punch: 0.6,
-        level: 1.0,
-    };
-    /// A tom, to start from.
-    pub const TOM: Self = Self {
-        pitch_hz: 110.0,
-        seconds: 0.7,
-        drop: 0.2,
-        overtones: 0.7,
-        click: 0.25,
-        wires: 0.0,
-        brightness: 0.35,
-        punch: 0.3,
-        level: 1.0,
-    };
 }
 
 impl Factory for Drum {
@@ -120,6 +96,7 @@ impl Factory for Drum {
                 &mut self.brightness,
             ),
             Knob::share("punch", "Punch", "How full it is", &mut self.punch),
+            Knob::body("Bring out the shell and resonant head", &mut self.body),
             Knob::level(&mut self.level),
         ]
     }
@@ -139,23 +116,62 @@ impl Factory for Drum {
             // The higher a tone, the sooner it is gone.
             mode(hz * ratio, level, seconds * ratio.powf(-1.3))
         });
-        // The wires rattle on a little after the head.
+        let body = self.body;
+        let shell = SHELL.map(|(ratio, weight, length)| mode(hz * ratio, weight, seconds * length));
+        let head = Resonance {
+            modes: &modes,
+            level: 1.0,
+            motion: Motion::Glide {
+                amount: self.drop * 1.5,
+                seconds: seconds * 0.25,
+                rise_seconds: 0.0,
+            },
+        };
+        // The shell colours the contact more than the wires, which keep
+        // rattling a little after the head.
+        let beater = up * (-(1.9 + 0.5 * self.wires) * body).exp2();
+        let wires = up * (-1.25 * body).exp2();
+        let air = up * (-2.8 * body).exp2();
         let rattle = seconds * 1.2;
         strike(
             &Recipe {
                 seconds: rattle,
                 level: self.level,
-                modes: &modes,
-                glide: Glide {
-                    amount: self.drop * 1.5,
-                    seconds: seconds * 0.25,
-                },
+                resonances: &[head, resonance(&shell, body * overtones * 1.7, 0.0025)],
                 shimmer: &[],
                 bursts: &[
-                    burst(self.click, (800.0 * up, 3_200.0 * up), 0.02, 1.0),
-                    burst(self.wires, (600.0 * up, 3_000.0 * up), rattle, 0.7),
+                    burst(
+                        self.click,
+                        (800.0 * beater, 3_200.0 * beater),
+                        0.02 + 0.029 * body,
+                        1.0,
+                    ),
+                    burst(
+                        self.wires,
+                        (600.0 * wires, 3_000.0 * wires),
+                        rattle * (1.0 - 0.25 * body),
+                        0.7 + 0.12 * body,
+                    )
+                    .rising(0.007 * body),
+                    burst(
+                        body * (0.32 * self.wires + 0.11 * self.click),
+                        (370.0 * air, 1_000.0 * air),
+                        seconds * 0.7,
+                        0.9,
+                    )
+                    .rising(0.005),
+                    // The lower buzz of the snare bed builds after the first
+                    // snap of the wires. A drum with no wires adds neither.
+                    burst(
+                        body * 0.42 * self.wires,
+                        (310.0 * wires, 1_300.0 * wires),
+                        rattle * 0.92,
+                        0.5,
+                    )
+                    .rising(0.028),
                 ],
                 edge_hz: 500.0 * (5.0 * bright).exp2(),
+                reflections: 0.34 * body,
                 drive: 1.0 + 2.0 * self.punch,
             },
             sample_rate,
@@ -166,14 +182,14 @@ impl Factory for Drum {
 #[cfg(test)]
 mod tests {
     use super::super::Design;
-    use super::super::testing::{assert_unbroken, brightness, energy, tail};
+    use super::super::testing::{DRUM, assert_unbroken, brightness, energy, tail};
     use super::*;
     use syzygy_engine::Step;
 
     #[test]
     fn each_knob_does_what_it_says() {
         let with = |change: fn(&mut Drum)| {
-            let mut drum = Drum::TOM;
+            let mut drum = DRUM;
             change(&mut drum);
             Design::Drum(drum).sounds(48_000)
         };
@@ -203,6 +219,7 @@ mod tests {
                 wires: end,
                 brightness: end,
                 punch: end,
+                body: end,
                 level: end,
             }));
         }

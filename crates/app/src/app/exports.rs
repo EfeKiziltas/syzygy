@@ -4,14 +4,12 @@ use std::fmt::Display;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use eframe::egui;
 use syzygy_engine::Beats;
 use syzygy_export::ExportError;
 
 use super::DrumApp;
-use super::closing::Window;
 use crate::host::FileRequest;
 use crate::menu::Export;
 use crate::ui::Exports;
@@ -24,25 +22,13 @@ use syzygy_document::sound_library::Lost;
 /// The outcome of an export that ran on another thread: what to tell the user, or the problem.
 pub(super) type ExportResult = Result<String, String>;
 
-/// Wakes the window when it is dropped, which an export does when it ends,
-/// whether it finished or the thread stopped on the way.
-struct Wake(egui::Context);
-
-impl Drop for Wake {
-    fn drop(&mut self) {
-        self.0.request_repaint();
-    }
-}
-
 impl DrumApp {
     /// Which export buttons can be pressed: none while a file is being written.
     pub(super) fn exports(&self) -> Exports {
-        if self.export.is_some() {
-            Exports::Busy
-        } else {
-            Exports::Ready {
-                overview_shown: self.overview.state().overview().is_some(),
-            }
+        Exports {
+            revision: self.export_revision,
+            busy: self.export.is_some(),
+            overview_shown: self.overview.state().overview().is_some(),
         }
     }
 
@@ -138,39 +124,28 @@ impl DrumApp {
         length: Option<String>,
         render: impl FnOnce(&mut BufWriter<File>) -> Result<(), ExportError> + Send + 'static,
     ) {
-        let (sender, receiver) = mpsc::channel();
-        let wake = Wake(ctx.clone());
-        self.host.spawn(Box::new(move || {
-            // The window may be gone by now; nobody is left to tell then.
-            let _ = sender.send(export_file(&path, length, render));
-            drop(wake);
-        }));
+        let (job, receiver) =
+            syzygy::background::for_window(ctx, move || export_file(&path, length, render));
+        self.host.spawn(job);
         self.export = Some(receiver);
+        self.export_revision = self.export_revision.wrapping_add(1);
         self.tell_about_export(Notice::info("Exporting…").until_replaced());
     }
 
     /// Shows the result of the export that was running, once it has finished.
     /// An export that failed keeps the window open, so the problem can be
     /// read. A close that waited for it is carried out at the end of the
-    /// frame, by [`close_if_waiting`](Self::close_if_waiting).
-    pub(super) fn collect_export(&mut self) {
-        let Some(outcome) = self.export.as_ref().map(Receiver::try_recv) else {
-            return;
+    /// frame, by [`close_if_waiting`](Self::close_if_waiting). Returns whether
+    /// an error arrived on this pass.
+    pub(super) fn collect_export(&mut self) -> bool {
+        let Some(outcome) = syzygy::background::collect(&mut self.export) else {
+            return false;
         };
-        let result = match outcome {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                Err("The export stopped before it was finished".to_owned())
-            }
-        };
+        let result =
+            outcome.unwrap_or_else(|_| Err("The export stopped before it was finished".to_owned()));
         let failed = result.is_err();
-        self.export = None;
         self.tell_about_export(result);
-        if failed && matches!(self.window, Window::ClosingAfterExport(_)) {
-            // The window stays, so that the problem can be read.
-            self.window = Window::Open;
-        }
+        failed
     }
 }
 

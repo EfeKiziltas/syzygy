@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use closing::{Confirmation, Then, Window};
+use closing::{Phase, Then, Window};
 use eframe::egui;
 use exports::ExportResult;
 use playback::Sounds;
@@ -26,9 +26,10 @@ use crate::ui::{self, Request, Section, TopBarInfo, TopBarOutput, TrackListOutpu
 use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::seen::SeenPlaces;
 use syzygy::theme;
-use syzygy_audio::{Start, Transport};
+use syzygy_audio::Transport;
 use syzygy_document::arrangement::Layout;
 use syzygy_document::history::History;
+use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_document::instrument::shelf::{self, Shelf};
 use syzygy_document::model::{
     Model, OverviewCache, Position, latency_text, place_text, realignment_after_play_text,
@@ -68,8 +69,6 @@ pub struct DrumApp {
     notices: Notices,
     /// Where the native menu bar sends what was chosen, if there is one.
     menu_events: Option<Receiver<MenuAction>>,
-    /// What waits for the user's answer about unsaved changes, if the question is on screen.
-    confirm: Option<Confirmation>,
     /// The control that lost the keyboard to a shortcut, the menu bar or a
     /// question, and gets it back when no question is open.
     interrupted: Option<egui::Id>,
@@ -81,12 +80,14 @@ pub struct DrumApp {
     /// The local snapshot of what the next launch starts with, independent of
     /// system recovery; `None` when this run is not to write it.
     session_path: Option<PathBuf>,
-    /// Whether the window is on its way out, in which case a close request is not asked about again.
+    /// The current question, any request to quit, and the decision to close.
     window: Window,
     /// The window title last sent, so it is only sent when it changes.
     title: String,
     /// Where the result of an export that is running arrives.
-    export: Option<Receiver<ExportResult>>,
+    export: Option<syzygy::background::Reply<ExportResult>>,
+    /// Each export retires the buttons that could start it.
+    export_revision: u64,
     /// The overview of the pattern, built again only when the pattern changes.
     overview: OverviewCache,
 }
@@ -139,15 +140,15 @@ impl DrumApp {
             settings_file,
             notices: Notices::default(),
             menu_events: None,
-            confirm: None,
             interrupted: None,
             recovered: recovery.offer,
             copy: recovery.copy,
             // The first Syzygy decides what the next launch starts with.
             session_path: session_path.filter(|_| !recovery.is_second),
-            window: Window::Open,
+            window: Window::default(),
             title: String::new(),
             export: None,
+            export_revision: 0,
         };
         let warnings = [
             recovery.warning.as_deref(),
@@ -193,26 +194,34 @@ impl DrumApp {
 
     /// Draws one frame and handles everything it triggers.
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        // Only the first time: egui keeps one of a kind.
-        ctx.add_plugin(SeenPlaces);
-        let now = self.host.now();
-        if self
-            .audio
-            .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now)
-        {
-            // A stroke or click waiting for the old output must not sound on the new one.
-            self.playback.hush();
+        // eframe calls UI once more for the close that we approved.
+        // No new edit, save or export may start on that last pass.
+        if self.window.phase == Phase::Closing {
+            return;
         }
-        self.collect_export();
+        let ctx = ui.ctx().clone();
+        SeenPlaces::install(&ctx);
+        let now = self.host.now();
+        let replaced = self
+            .audio
+            .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
+        let silent = syzygy::focus::silence_old_input(&ctx, replaced);
+        let was_exporting = self.export.is_some();
+        let export_failed = self.collect_export();
+        // A second Stop can arrive while the first is being retried.
+        // Accepting the first cannot turn the second into a new Play.
+        let accept_toggle = !replaced && !self.audio.stopping();
         self.retry(Command::Stop, now);
-        // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
-        let mut input = self.read_input(&ctx);
+        let reported = self.audio.transport();
+        let shown = reported.map(|state| self.audio.button(state));
+        // A text field reads the keys of this frame as it is drawn.
+        let can_play = accept_toggle && shown == Some(Command::Play);
+        let mut input = self.read_input(&ctx, can_play, replaced, was_exporting);
         let before = Layout::of(&self.model);
         let settings_before = self.settings;
-        self.overview
-            .refresh(&before.pattern, before.has_own_tempo());
-        let transport = self.audio.transport().unwrap_or_default();
+        self.overview.refresh(&before.pattern, &self.model);
+        let transport = reported.unwrap_or_default();
+        let command = shown.unwrap_or(Command::Play);
         let running = transport != Transport::Stopped;
         // Retry may see a newer transport and clear the pending Play before
         // the window has drawn the first frame of playback.
@@ -222,34 +231,55 @@ impl DrumApp {
         self.notices.follow(Topic::Output, problem, now);
         self.notices.expire(now);
 
-        let (top_bar, tracks) = self.draw(ui, &before, position.filter(|_| running));
+        let (top_bar, tracks) = self.draw(ui, &before, command, position.filter(|_| running));
         self.hear_metronome(settings_before);
         if let Some(topic) = top_bar.dismissed {
             self.notices.take(topic);
         }
         self.hear_tracks(&tracks);
 
-        // The buttons at the top, the keys and the menu bar all end up in `perform`,
-        // and what the track list asks for in `answer_request`.
-        let mut requests = std::mem::take(&mut input.requests);
-        if top_bar.play_clicked || input.space {
-            requests.push(MenuAction::TogglePlay);
-        }
-        requests.extend(top_bar.file_action);
+        let pressed = (top_bar.play_clicked || input.space).then_some(MenuAction::TogglePlay);
+        let requests = input
+            .requests
+            .drain(..)
+            .chain(pressed)
+            .chain(top_bar.file_action);
         // Play waits until this frame's changes are known: a track muted in
         // the same frame as Play must be silent from the first beat. Stop
         // keeps its place, ahead of a file dialog that was asked for after it.
-        let (plays, others): (Vec<_>, Vec<_>) = requests
-            .into_iter()
-            .partition(|action| !running && *action == MenuAction::TogglePlay);
-        for action in others {
-            self.perform(action, &ctx, now);
+        let mut transport_requested = false;
+        // A close must see even a track request made in this frame.
+        let mut quit = false;
+        for action in requests {
+            if action == MenuAction::Quit {
+                quit = true;
+                continue;
+            }
+            if action == MenuAction::TogglePlay {
+                // A Stop for the old device must never become Play on its
+                // replacement. The menu and button may send the same press.
+                if !accept_toggle || transport_requested {
+                    continue;
+                }
+                transport_requested = true;
+                if command == Command::Play {
+                    continue;
+                }
+            }
+            self.perform_shown(action, shown, &ctx, now);
         }
         if let Some(request) = tracks.request {
             self.answer_request(request, &ctx);
         }
+        // Keep the controls behind the question inactive through this
+        // frame's input, even when an export error dismisses the question.
+        if export_failed {
+            self.window.export_failed();
+            syzygy::focus::keep_error_visible(&ctx);
+        } else if quit {
+            self.perform_shown(MenuAction::Quit, shown, &ctx, now);
+        }
         self.interrupted = input.interrupted.or(self.interrupted);
-        self.handle_close_request(&ctx);
         self.show_questions(&ctx);
         self.give_keyboard_back(&ctx);
         // All edits are in. The overview and the output must see the same layout.
@@ -259,14 +289,20 @@ impl DrumApp {
             .observe(&self.model, input.gesture(&ctx), self.host.now());
         // A Play that is tried again waits for them as well.
         self.retry(Command::Play, now);
-        for action in plays {
-            self.perform(action, &ctx, now);
+        if transport_requested && command == Command::Play {
+            self.perform_shown(MenuAction::TogglePlay, shown, &ctx, now);
         }
         let refused = self.send_wanted(&after);
-        self.send_stroke(refused, &ctx);
+        if silent && (replaced || tracks.listen.is_none()) {
+            // An old edit cannot preview itself. A fresh Listen can arrive
+            // in the same pass that finishes the edit on the new device.
+            self.playback.hush();
+        } else {
+            self.send_stroke(refused, &ctx);
+        }
         // Only now, with everything this frame changed: a close that waited
         // for an export must not miss an edit made in the frame it ended.
-        self.close_if_waiting(&ctx);
+        self.close_if_waiting(&ctx, input.field_busy);
         self.update_title(&ctx);
         self.keep_copy(&ctx);
         self.keep_settings(&ctx);
@@ -279,15 +315,21 @@ impl DrumApp {
         &mut self,
         ui: &mut egui::Ui,
         before: &Layout,
+        command: Command,
         position: Option<Position>,
     ) -> (TopBarOutput, TrackListOutput) {
+        if self.is_asking() {
+            syzygy::focus::disable_editor(ui);
+        }
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
         let realignment = self.realignment(before);
         let latency = latency_text(self.audio.latency());
         let place = position.map(|position| place_text(position, self.settings.metronome.bar()));
         let info = TopBarInfo {
+            command,
             place: place.as_deref(),
             realignment: &realignment,
+            limbs: self.overview.limb_notice(),
             latency: latency.as_deref(),
             exports: self.exports(),
             notices: &self.notices,
@@ -340,23 +382,30 @@ impl DrumApp {
         if transport == Transport::Playing {
             self.playback.changed(before, after);
         }
-        if after != before {
+        if after != before || !self.overview.same_limbs(&self.model) {
             ctx.request_repaint();
         }
     }
 
-    /// Does what a menu item, a button or a key press asked for.
+    /// Does what a menu item, a button or a key press asked for. Keep the
+    /// command on the button even if the device reports a change meanwhile.
     ///
     /// While a question is on screen (about unsaved changes, or whether to
     /// restore a pattern) only Quit and the project page work: anything else
     /// would change what is being asked about, or act behind the question.
-    pub fn perform(&mut self, action: MenuAction, ctx: &egui::Context, now: Instant) {
-        if self.is_asking() && !matches!(action, MenuAction::Quit | MenuAction::OpenWebsite) {
+    fn perform_shown(
+        &mut self,
+        action: MenuAction,
+        command: Option<Command>,
+        ctx: &egui::Context,
+        now: Instant,
+    ) {
+        if self.is_asking() && !action.allowed_during_question() {
             return;
         }
         match action {
             MenuAction::TogglePlay => {
-                self.toggle_play();
+                self.press_transport(command);
                 self.playback.expect_transport_update(now);
             }
             MenuAction::Undo => self.step_back(ctx, now, History::undo),
@@ -376,8 +425,11 @@ impl DrumApp {
     }
 
     /// Adds a track with a new instrument made from `start`, ready to be changed.
-    fn new_instrument(&mut self, start: Start, ctx: &egui::Context) {
-        let Some(place) = self.model.add_made(start, &|name| self.shelf.has(name)) else {
+    fn new_instrument(&mut self, start: Preset, ctx: &egui::Context) {
+        let Some(place) = self
+            .model
+            .add_made(Kit::shipped(), start, &|name| self.shelf.has(name))
+        else {
             self.tell(Notice::warning(
                 "There is no room for another track; make the instrument on one that is there, in its instrument list",
             ));
@@ -394,8 +446,8 @@ impl DrumApp {
     /// Does what the user asked for in the track list and that the list cannot do.
     fn answer_request(&mut self, request: Request, ctx: &egui::Context) {
         let done = match request {
-            Request::LoadSound(row) => {
-                if let Some(place) = self.model.place_of(row) {
+            Request::LoadSound(target) => {
+                if let Some(place) = target.wav_place_in(&self.model) {
                     self.run_sound_dialog(place);
                 }
                 return;
@@ -407,12 +459,17 @@ impl DrumApp {
                 added.for_each(|row| ui::pass_to_handle(ctx, row.id));
                 return;
             }
-            Request::Shelf(row, choice) => {
-                let place = self.model.place_of(row);
-                let made = place.and_then(|place| self.model.made_of(place));
-                let Some((place, before)) = place.zip(made) else {
+            Request::Shelf(row, before, choice) => {
+                let Some(place) = self.model.place_of(row) else {
                     return;
                 };
+                // Undo can put a different instrument on the very same track.
+                if self.model.made_of(place).as_ref() != Some(&before) {
+                    self.tell(Notice::warning(
+                        "The track changed. Your list of instruments is unchanged.",
+                    ));
+                    return;
+                }
                 choice
                     .carry_out(&mut self.shelf, &before)
                     .map(|(now, done)| {
@@ -473,6 +530,14 @@ impl eframe::App for DrumApp {
 
     /// Runs before every frame, and alone while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.window.phase != Phase::Closing && syzygy::focus::hold_close(ctx) {
+            self.window.request_quit();
+        }
+        if matches!(self.window.phase, Phase::AfterExport(_))
+            && let Some(reply) = &mut self.export
+        {
+            reply.show_when_ready(ctx);
+        }
         self.keep_copy(ctx);
     }
 

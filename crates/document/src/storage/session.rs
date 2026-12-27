@@ -230,7 +230,7 @@ mod tests {
     -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("last-session.json");
-        write(&path, &Model::default(), None)?;
+        write(&path, &crate::fixtures::four_tracks(), None)?;
         let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
         assert_eq!(
             data.get("session_version")

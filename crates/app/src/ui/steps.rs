@@ -35,18 +35,15 @@ pub(super) fn step_grid(
                 for (step_index, step) in row.cell.steps().iter().enumerate() {
                     let (rect, response) =
                         ui.allocate_exact_size(egui::vec2(width, STEP_HEIGHT), Sense::click());
-                    response.widget_info(|| {
-                        WidgetInfo::labeled(
-                            Role::Button,
-                            true,
-                            format!(
-                                "Track {} step {}: {}",
-                                index + 1,
-                                step_index + 1,
-                                step_name(*step)
-                            ),
+                    let label = || {
+                        format!(
+                            "Track {} step {}: {}",
+                            index + 1,
+                            step_index + 1,
+                            step_name(*step)
                         )
-                    });
+                    };
+                    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label()));
                     if response.clicked() {
                         edit = Some(RowEdit::CycleStep(step_index));
                     }
@@ -74,6 +71,14 @@ pub(super) fn step_grid(
                         (&row.instrument).into(),
                         is_playhead,
                     );
+                    if response.hovered() {
+                        response.on_hover_ui(|ui| {
+                            ui.label(format!(
+                                "{}\nClick to cycle the stroke. Right-click for a rest.",
+                                label()
+                            ));
+                        });
+                    }
                 }
             });
         });
@@ -93,9 +98,9 @@ fn paint_step(
     let theme = theme::theme_of(ui);
     let look = theme::step_look(theme, paint, step);
     let painter = ui.painter();
-    // Rings would cover the ink or the next tile. Use the gaps above
-    // and below instead, so a focused note still shows its strength.
-    if rect.width() <= 4.0 {
+    // Without a symbol, a lit rest can look just like a ghost. Use the
+    // gaps for the markers and keep the height of the stroke visible.
+    if rect.width() < MIN_WIDTH_FOR_SYMBOL {
         // A short dash keeps a rest distinct from even the quietest stroke.
         let (ink, colour) = if step.is_sounding() {
             (rect, look.fill)
@@ -103,13 +108,14 @@ fn paint_step(
             let dash = rect.shrink2(egui::vec2(0.0, rect.height() * 0.375));
             (dash, look.outline.color)
         };
-        painter.rect_filled(ink, 0.0, colour);
+        painter.rect_filled(ink, ink.width() * 0.25, colour);
         if is_playhead {
-            painter.rect_filled(
-                response.rect.with_max_y(rect.top()),
-                0.0,
-                theme::playhead_ring(theme).color,
-            );
+            let ring = theme::playhead_ring(theme);
+            if step.is_sounding() && ink.width() > 2.0 * ring.width {
+                painter.rect_stroke(ink, ink.width() * 0.25, ring, StrokeKind::Outside);
+            } else {
+                painter.rect_filled(response.rect.with_max_y(rect.top()), 0.0, ring.color);
+            }
         }
         if response.has_focus() {
             painter.rect_filled(
@@ -131,7 +137,7 @@ fn paint_step(
     }
     painter.rect_filled(rect, radius, fill);
     painter.rect_stroke(rect, radius, look.outline, StrokeKind::Inside);
-    if rect.width() >= MIN_WIDTH_FOR_SYMBOL && step.is_sounding() {
+    if step.is_sounding() {
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,

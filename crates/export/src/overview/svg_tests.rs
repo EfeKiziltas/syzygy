@@ -156,6 +156,12 @@ fn the_file_is_a_well_formed_svg_with_a_view_box() -> TestResult {
         .filter(|shape| matches!(shape.role, Role::Meeting { .. }))
         .count();
     assert_eq!(drawn, sheet.shapes.len() + 3);
+    let diamonds = document
+        .descendants()
+        .filter(|n| n.has_tag_name("path"))
+        .count();
+    // Two kick tracks call for the same foot at steps 0, 3 and 9.
+    assert_eq!(diamonds, 6);
     assert!(meetings > 0);
     Ok(())
 }
@@ -187,41 +193,50 @@ fn numbers_are_short_and_stable() {
 
 #[test]
 fn a_writer_that_fails_is_reported_whenever_it_fails() -> TestResult {
-    /// Takes `left` writes and then fails every one.
-    struct Failing {
-        left: usize,
+    use syzygy_engine::Articulation::{HatBowOpen, HatEdgeClosed};
+    // A second failure would hide a writer that ignored the first one.
+    #[derive(Default)]
+    struct FailOnce {
+        calls: usize,
+        fail_at: usize,
     }
-    impl Write for Failing {
+    impl Write for FailOnce {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.left = self
-                .left
-                .checked_sub(1)
-                .ok_or(std::io::Error::other("disk full"))?;
+            self.calls += 1;
+            if self.calls == self.fail_at {
+                return Err(std::io::Error::other("disk full"));
+            }
             Ok(bytes.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
     }
-    let tracks = [
-        ("Xg.x", StepDuration::SIXTEENTH),
-        ("X..", StepDuration::SIXTEENTH),
-    ];
-    let sheet = sheet_of(&tracks, 56.0 + 4.0 * 40.0 + MARGIN)?;
-    let mut failed = 0;
-    for left in 0.. {
-        let mut writer = Failing { left };
-        match write_overview_svg(&mut writer, &sheet, &style()) {
-            Ok(()) => break,
-            Err(error) => {
-                assert_eq!(error.to_string(), "could not write the SVG file: disk full");
-                failed += 1;
-            }
-        }
-        writer.flush()?;
+    // Two kicks give a conflict diamond. The hats give a slash and its legend.
+    let kicks = sheet_of(
+        &[("Xg", StepDuration::QUARTER), ("X.", StepDuration::QUARTER)],
+        56.0 + 40.0 + MARGIN,
+    )?;
+    let mut music = pattern(&[("X", StepDuration::QUARTER); 2])?;
+    for (track, stroke) in music.tracks.iter_mut().zip([HatEdgeClosed, HatBowOpen]) {
+        track.part = stroke.into();
     }
-    // The file takes many writes, and it failed at every one of them.
-    assert!(failed > 100);
+    let hats = layout(&Overview::new(&music)?, &options(200.0, 2));
+    assert!(hats.hat_legend().is_some());
+    let style = style();
+    for sheet in [kicks, hats] {
+        let mut counter = FailOnce::default();
+        write_overview_svg(&mut counter, &sheet, &style)?;
+        assert!(counter.calls > 100);
+        for fail_at in 1..=counter.calls {
+            let mut writer = FailOnce { calls: 0, fail_at };
+            let error = write_overview_svg(&mut writer, &sheet, &style)
+                .err()
+                .ok_or("ignored a failed write")?;
+            assert_eq!(writer.calls, fail_at);
+            assert_eq!(error.to_string(), "could not write the SVG file: disk full");
+        }
+    }
     Ok(())
 }
 
@@ -533,4 +548,54 @@ fn a_box_keeps_its_place_and_does_not_touch_the_next_one() {
     };
     let drawn = Rect { x: 5.0, ..line };
     assert_eq!(line.on_whole_units(), drawn);
+}
+
+#[test]
+fn the_svg_explains_the_hat_slash_and_dims_it_with_its_lane() -> TestResult {
+    use syzygy_engine::Articulation::{HatBowOpen, HatEdgeClosed, RideBow};
+    let mut tracks = pattern(&[("X", StepDuration::QUARTER); 3])?;
+    for (track, stroke) in tracks
+        .tracks
+        .iter_mut()
+        .zip([HatEdgeClosed, HatBowOpen, RideBow])
+    {
+        track.part = stroke.into();
+    }
+    let score = Overview::new(&tracks)?;
+    let sheet = layout(&score, &options(1_000.0, 3));
+    let rect = sheet
+        .shapes()
+        .iter()
+        .find_map(|s| match s.role {
+            Role::MeetingRing {
+                lane: 1,
+                conflict: true,
+                looser_hat: true,
+            } => Some(s.rect),
+            _ => None,
+        })
+        .ok_or("both a slash and a diamond")?;
+    let mark = rect.on_whole_units().slash();
+    let path = format!(
+        "M{} {}L{} {}",
+        number(mark.x),
+        number(mark.bottom()),
+        number(mark.right()),
+        number(mark.y)
+    );
+    let mut colours = style();
+    for audible in [true, false] {
+        colours.audible = vec![true, audible, true];
+        let output = svg(&sheet, &colours)?;
+        assert_eq!(output.matches("A slash marks").count(), 2);
+        let strokes: Vec<_> = output.lines().filter(|line| line.contains(&path)).collect();
+        assert_eq!(strokes.len(), 2);
+        assert!(
+            strokes
+                .iter()
+                .all(|line| line.contains("opacity=") != audible)
+        );
+        assert_eq!(output.matches("Z\" fill=").count(), 3);
+    }
+    Ok(())
 }

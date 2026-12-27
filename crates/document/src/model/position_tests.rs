@@ -8,7 +8,7 @@ use syzygy_engine::Instrument;
 
 use super::test_support::{ride_and_hat, tempo};
 use super::{Position, StepChoice, playhead_step, seconds_until_visible_change};
-use crate::fixtures::{four_tracks, row, sixteenths};
+use crate::fixtures::{four_tracks, row, row_mut, sixteenths};
 
 #[test]
 fn a_delayed_position_is_the_rendered_one_minus_the_latency() {
@@ -78,6 +78,43 @@ fn playhead_uses_the_effective_step() -> Result<(), Box<dyn Error>> {
     // clock counts its own beats: step 1 starts at 0.25 of them.
     assert_eq!(playhead_step(0.26, ride), 1);
     assert_eq!(playhead_step(0.13, ride), 0);
+    Ok(())
+}
+
+#[test]
+fn tuplet_playheads_and_redraws_cross_the_same_boundary() -> Result<(), Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Ride, "X.xxx")]);
+    row_mut(&mut model, 0)?.step = StepChoice::Tuplet {
+        strokes: 5,
+        beats: 4,
+    };
+    // At 120 bpm and 48 kHz, the fourth step starts at frame 57,600.
+    let ride = row(&model, 0)?;
+    for (frame, index) in [(57_599, 2), (57_600, 3), (57_601, 3)] {
+        assert_eq!(playhead_step(f64::from(frame) / 24_000.0, ride), index);
+    }
+    // From 2.4 the next change is the readout at beat 3.
+    assert_seconds(
+        seconds_until_visible_change(Position::steady(2.4), &model.rows, tempo(120)),
+        0.3,
+    )?;
+    // An awkward ratio can round either way. Check both sides of every
+    // displayed boundary, including the wrap to the start of the cell.
+    let mut model = sixteenths(&[(Instrument::Snare, "X............")]);
+    let snare = row_mut(&mut model, 0)?;
+    snare.step = StepChoice::Tuplet {
+        strokes: 13,
+        beats: 4,
+    };
+    for index in 1_u16..=52 {
+        let at = f64::from(4 * index) / 13.0;
+        assert_eq!(
+            playhead_step(at.next_down(), snare),
+            usize::from((index - 1) % 13)
+        );
+        assert_eq!(playhead_step(at, snare), usize::from(index % 13));
+        assert_eq!(playhead_step(at.next_up(), snare), usize::from(index % 13));
+    }
     Ok(())
 }
 

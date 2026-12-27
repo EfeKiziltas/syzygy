@@ -27,19 +27,34 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use syzygy_audio::Design;
-use syzygy_engine::{Instrument, PercussionKey};
+use syzygy_audio::{Design, Knob};
+use syzygy_engine::{Articulation, Instrument, PercussionKey};
 
 use super::{MadeInstrument, MadeSound, Name, SoundList, Tint, TrackInstrument};
 
 /// The instrument of a track, as a file has it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Value", into = "Written")]
-pub struct InstrumentDto(pub TrackInstrument);
+pub enum InstrumentDto {
+    /// An instrument in the current kit or made by the player.
+    Current(TrackInstrument),
+    /// Old files counted the three bell sounds separately, starting at zero.
+    RideBell,
+}
+
+impl InstrumentDto {
+    /// The current instrument even when the file uses its earlier name.
+    pub fn instrument(&self) -> &TrackInstrument {
+        match self {
+            Self::Current(instrument) => instrument,
+            Self::RideBell => &TrackInstrument::Kit(Instrument::Ride),
+        }
+    }
+}
 
 /// A made instrument, as a file has it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "MadeDto", into = "MadeDto")]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(try_from = "MadeDto")]
 pub struct MadeInstrumentDto(pub Arc<MadeInstrument>);
 
 /// The sounds of an instrument, as a file has them.
@@ -62,7 +77,7 @@ struct MadeDto {
     name: String,
     colour: String,
     midi_key: u8,
-    sounds: SoundsDto,
+    sounds: Vec<SoundDto>,
 }
 
 /// One sound: its name, the kind of instrument, where its knobs stand and the
@@ -71,6 +86,12 @@ struct MadeDto {
 #[serde(deny_unknown_fields)]
 struct SoundDto {
     name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    use_preset_name: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    articulation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    midi_key: Option<u8>,
     kind: String,
     #[serde(default)]
     knobs: BTreeMap<String, f64>,
@@ -78,40 +99,110 @@ struct SoundDto {
     file: Option<PathBuf>,
 }
 
-impl From<&MadeSound> for SoundDto {
-    fn from(sound: &MadeSound) -> Self {
-        // A knob outside its range sounds like the nearest end, so that is what is written.
-        let mut design = sound.design.settled();
-        let knobs = design.knobs();
-        let knobs = knobs.iter().map(|knob| (knob.id.to_owned(), *knob.value));
-        Self {
-            name: sound.name.to_string(),
-            knobs: knobs.collect(),
-            kind: sound.design.kind().to_owned(),
-            file: sound.file.clone(),
-        }
+impl MadeInstrument {
+    /// Patterns and lists must both flag a sound that an older reader cannot open.
+    pub(crate) fn needs_new_format(&self) -> bool {
+        let base = self.sounds.get(0).key;
+        self.sounds.iter().any(|sound| {
+            let MadeSound {
+                name: _,
+                file: _,
+                design,
+                articulation,
+                key,
+                use_preset_name,
+            } = sound;
+            design.uses_body() || articulation.is_some() || *key != base || *use_preset_name
+        })
     }
 }
 
-impl TryFrom<SoundDto> for MadeSound {
-    type Error = String;
-
-    fn try_from(dto: SoundDto) -> Result<Self, String> {
-        let name = Name::new(&dto.name).map_err(|error| error.to_string())?;
-        let knobs = dto.knobs.iter().map(|(id, value)| (id.as_str(), *value));
-        let design = Design::from_knobs(&dto.kind, knobs).map_err(|error| error.to_string())?;
-        Ok(Self {
+impl SoundDto {
+    // The kit takes its note from the stroke. A made instrument keeps the
+    // first note at the top level, where older files have their only note.
+    fn of(sound: &MadeSound, base: Option<PercussionKey>) -> Self {
+        let MadeSound {
             name,
+            use_preset_name,
+            articulation,
+            key,
             design,
-            file: dto.file,
+            file,
+        } = sound;
+        // A knob outside its range sounds like the nearest end, so that is what is written.
+        let mut design = design.settled();
+        // Older readers reject an unknown knob even at its minimum.
+        let uses_body = design.uses_body();
+        let knobs = design
+            .knobs()
+            .into_iter()
+            .filter(|knob| knob.id != Knob::BODY || uses_body)
+            .map(|knob| (knob.id.to_owned(), *knob.value));
+        Self {
+            name: name.to_string(),
+            use_preset_name: base.is_some() && *use_preset_name,
+            articulation: articulation.map(|part| part.info().id.to_owned()),
+            midi_key: base.filter(|base| base != key).map(|_| key.number()),
+            knobs: knobs.collect(),
+            kind: design.kind().to_owned(),
+            file: file.clone(),
+        }
+    }
+
+    fn read(self, base: Option<PercussionKey>) -> Result<MadeSound, String> {
+        let name = Name::new(&self.name).map_err(|error| error.to_string())?;
+        let articulation = self
+            .articulation
+            .map(|id| Articulation::from_id(&id).ok_or_else(|| format!("unknown stroke \"{id}\"")))
+            .transpose()?;
+        let key = if let Some(base) = base {
+            self.midi_key.map(read_key).transpose()?.unwrap_or(base)
+        } else {
+            if self.midi_key.is_some() || self.file.is_some() {
+                return Err(format!(
+                    "the kit sound {name} cannot override its MIDI note or use a file"
+                ));
+            }
+            articulation
+                .ok_or_else(|| format!("the kit sound {name} needs a stroke"))?
+                .info()
+                .key
+        };
+        let knobs = self.knobs.iter().map(|(id, value)| (id.as_str(), *value));
+        let design = Design::from_knobs(&self.kind, knobs).map_err(|error| error.to_string())?;
+        Ok(MadeSound {
+            name,
+            use_preset_name: base.is_none() || self.use_preset_name,
+            design,
+            file: self.file,
+            articulation,
+            key,
         })
     }
+}
+
+fn read_key(key: u8) -> Result<PercussionKey, String> {
+    PercussionKey::new(key).ok_or_else(|| {
+        format!(
+            "MIDI key {key} is not between {} and {}",
+            PercussionKey::FIRST,
+            PercussionKey::LAST
+        )
+    })
+}
+
+fn read_sounds(dtos: Vec<SoundDto>, base: Option<PercussionKey>) -> Result<SoundList, String> {
+    let sounds = dtos
+        .into_iter()
+        .map(|dto| dto.read(base))
+        .collect::<Result<Vec<_>, _>>()?;
+    SoundList::new(sounds).map_err(|error| error.to_string())
 }
 
 impl Serialize for SoundsDto {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.0.check_names().map_err(serde::ser::Error::custom)?;
-        serializer.collect_seq(self.0.iter().map(SoundDto::from))
+        serializer.collect_seq(self.0.iter().map(|sound| SoundDto::of(sound, None)))
     }
 }
 
@@ -119,21 +210,18 @@ impl TryFrom<Vec<SoundDto>> for SoundsDto {
     type Error = String;
 
     fn try_from(dtos: Vec<SoundDto>) -> Result<Self, String> {
-        let sounds = dtos
-            .into_iter()
-            .map(MadeSound::try_from)
-            .collect::<Result<Vec<_>, _>>()?;
-        SoundList::new(sounds)
-            .map(Self)
-            .map_err(|error| error.to_string())
+        read_sounds(dtos, None).map(Self)
     }
 }
 
 impl From<InstrumentDto> for Written {
-    fn from(InstrumentDto(instrument): InstrumentDto) -> Self {
-        match instrument {
-            TrackInstrument::Kit(instrument) => Self::Kit(instrument.id()),
-            TrackInstrument::Made(made) => Self::Made(MadeInstrumentDto(made)),
+    fn from(dto: InstrumentDto) -> Self {
+        match dto {
+            InstrumentDto::Current(TrackInstrument::Kit(instrument)) => Self::Kit(instrument.id()),
+            InstrumentDto::Current(TrackInstrument::Made(made)) => {
+                Self::Made(MadeInstrumentDto(made))
+            }
+            InstrumentDto::RideBell => Self::Kit("ride_bell"),
         }
     }
 }
@@ -146,24 +234,34 @@ impl TryFrom<Value> for InstrumentDto {
             // Any other shape is told what a made instrument looks like.
             let made: MadeInstrumentDto =
                 serde_json::from_value(value).map_err(|error| error.to_string())?;
-            return Ok(Self(made.0.into()));
+            return Ok(Self::Current(made.0.into()));
         };
+        if id == "ride_bell" {
+            return Ok(Self::RideBell);
+        }
         let kit = Instrument::from_id(&id).ok_or_else(|| {
             let known = Instrument::ALL.map(Instrument::id).join(", ");
             format!("unknown instrument \"{id}\"; this version knows {known}")
         })?;
-        Ok(Self(kit.into()))
+        Ok(Self::Current(kit.into()))
     }
 }
 
-impl From<MadeInstrumentDto> for MadeDto {
-    fn from(MadeInstrumentDto(made): MadeInstrumentDto) -> Self {
-        Self {
-            name: made.name.to_string(),
-            colour: made.tint.id().to_owned(),
-            midi_key: made.key.number(),
-            sounds: SoundsDto(made.sounds.clone()),
+impl Serialize for MadeInstrumentDto {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let MadeInstrument { name, tint, sounds } = self.0.as_ref();
+        sounds.check_names().map_err(serde::ser::Error::custom)?;
+        let base = sounds.get(0).key;
+        MadeDto {
+            name: name.to_string(),
+            colour: tint.id().to_owned(),
+            midi_key: base.number(),
+            sounds: sounds
+                .iter()
+                .map(|sound| SoundDto::of(sound, Some(base)))
+                .collect(),
         }
+        .serialize(serializer)
     }
 }
 
@@ -179,21 +277,8 @@ impl TryFrom<MadeDto> for MadeInstrumentDto {
                 dto.colour
             )
         })?;
-        let key = PercussionKey::new(dto.midi_key).ok_or_else(|| {
-            format!(
-                "MIDI key {} is not between {} and {}",
-                dto.midi_key,
-                PercussionKey::FIRST,
-                PercussionKey::LAST
-            )
-        })?;
-        let SoundsDto(sounds) = dto.sounds;
-        Ok(Self(Arc::new(MadeInstrument {
-            name,
-            tint,
-            key,
-            sounds,
-        })))
+        let sounds = read_sounds(dto.sounds, Some(read_key(dto.midi_key)?))?;
+        Ok(Self(Arc::new(MadeInstrument { name, tint, sounds })))
     }
 }
 
@@ -201,17 +286,20 @@ impl TryFrom<MadeDto> for MadeInstrumentDto {
 mod tests {
     use super::*;
     use crate::fixtures::shaker;
+    use crate::instrument::kit::Kit;
     use std::error::Error;
-    use syzygy_audio::Start;
 
     fn read(text: &str) -> Result<TrackInstrument, serde_json::Error> {
-        serde_json::from_str(text).map(|InstrumentDto(instrument)| instrument)
+        serde_json::from_str::<InstrumentDto>(text).map(|dto| dto.instrument().clone())
     }
 
     #[test]
     fn an_instrument_of_the_kit_is_its_id() -> Result<(), Box<dyn Error>> {
+        let old = r#""ride_bell""#;
+        let saved: InstrumentDto = serde_json::from_str(old)?;
+        assert_eq!(serde_json::to_string(&saved)?, old);
         for kit in Instrument::ALL {
-            let text = serde_json::to_string(&InstrumentDto(kit.into()))?;
+            let text = serde_json::to_string(&InstrumentDto::Current(kit.into()))?;
             assert_eq!(text, format!("\"{}\"", kit.id()));
             assert_eq!(read(&text)?, kit);
         }
@@ -221,7 +309,7 @@ mod tests {
     #[test]
     fn a_made_instrument_is_written_out_in_full() -> Result<(), Box<dyn Error>> {
         let shaker = TrackInstrument::from(Arc::new(shaker()?));
-        let text = serde_json::to_string_pretty(&InstrumentDto(shaker.clone()))?;
+        let text = serde_json::to_string_pretty(&InstrumentDto::Current(shaker.clone()))?;
         // Saved patterns depend on this: an old one must be read for ever.
         let expected = r#"{
   "name": "Shaker",
@@ -250,7 +338,7 @@ mod tests {
 
     #[test]
     fn any_place_of_a_knob_is_read_back_as_the_same_number() -> Result<(), Box<dyn Error>> {
-        for mut design in Start::ALL.map(Start::design) {
+        for mut design in Instrument::ALL.map(|i| Kit::shipped().start(i)) {
             for knob in design.knobs() {
                 let (low, high) = (*knob.range.start(), *knob.range.end());
                 *knob.value = low + (high - low) / 3.0;
@@ -283,7 +371,7 @@ mod tests {
     fn several_sounds_and_their_files_are_read_back() -> Result<(), Box<dyn Error>> {
         let mut made = shaker()?;
         made.sounds.add_like(0);
-        made.sounds.add_file("clap.wav".into());
+        made.sounds.add_file("clap.wav".into(), 0);
         let made = Arc::new(made);
         let text = serde_json::to_string(&MadeInstrumentDto(Arc::clone(&made)))?;
         // Only the one that has a file says so.
@@ -347,6 +435,14 @@ mod tests {
                 "unknown field `reversed`",
             ),
             (sounds(&[]), "an instrument needs a sound"),
+            (
+                sounds(&[r#"{ "name": "Dry", "kind": "bell", "articulation": "rim_gliss" }"#]),
+                "unknown stroke \"rim_gliss\"",
+            ),
+            (
+                sounds(&[r#"{ "name": "Dry", "kind": "bell", "midi_key": 82 }"#]),
+                "MIDI key 82 is not between 35 and 81",
+            ),
             (
                 sounds(&[bell, bell]),
                 "two sounds of an instrument are called Dry",

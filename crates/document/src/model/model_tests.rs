@@ -6,7 +6,7 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use syzygy_audio::{MAX_TRACKS, Start};
+use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::{Beats, BeatsPerBar, Cell, Instrument, Overview, Step, StepDuration, Tempo};
 
 use super::test_support::{heard, ride_and_hat, tempo};
@@ -17,7 +17,7 @@ use super::{
 };
 use crate::arrangement::Snapshot;
 use crate::fixtures::{four_tracks, row, row_mut, shaker, sixteenths};
-use crate::instrument::kit::Kit;
+use crate::instrument::kit::{Kit, Preset};
 use crate::instrument::{MadeInstrument, Name, SoundList, Tint, Voice};
 
 fn notations(model: &Model) -> Vec<String> {
@@ -26,6 +26,8 @@ fn notations(model: &Model) -> Vec<String> {
 
 #[test]
 fn the_default_is_the_starter_groove_in_the_order_of_drum_notation() {
+    use syzygy_engine::Articulation::{HatPedal, Kick, RideBow, SnareCentre};
+    use syzygy_engine::Limb::{LeftFoot, LeftHand, RightFoot, RightHand};
     let model = Model::default();
     assert_eq!(model.bpm, tempo(100));
     assert_eq!(model.master, StripChoice::default());
@@ -45,10 +47,26 @@ fn the_default_is_the_starter_groove_in_the_order_of_drum_notation() {
         ]
     );
     assert_eq!(notations(&model), ["X.x.x..", "X...", "....X...", "X.."]);
-    let choices: Vec<_> = model.rows.iter().map(|row| row.sound.clone()).collect();
-    assert_eq!(choices, [0, 2, 0, 0].map(SoundChoice::Builtin));
+    let strokes: Vec<_> = model
+        .rows
+        .iter()
+        .filter_map(|row| row.selected_sound().articulation)
+        .collect();
+    assert_eq!(strokes, [RideBow, HatPedal, SnareCentre, Kick]);
+    let limbs: Vec<_> = strokes.iter().map(|stroke| stroke.info().limb).collect();
+    assert_eq!(limbs, [RightHand, LeftFoot, LeftHand, RightFoot]);
+    let keys: Vec<_> = model
+        .pattern()
+        .tracks
+        .iter()
+        .map(|track| track.part.key().number())
+        .collect();
+    assert_eq!(keys, [51, 44, 38, 36]);
     let sounds: Vec<_> = model.rows.iter().map(TrackRow::sound_label).collect();
-    assert_eq!(sounds, ["Bright", "Open", "Crack", "Deep"]);
+    assert_eq!(
+        sounds,
+        ["Bow · Bright", "Pedal · Chick", "Centre · Crack", "Deep"]
+    );
     // The ride is a little quieter than the rest, and no equalizer is set.
     let volumes: Vec<_> = model
         .rows
@@ -96,25 +114,25 @@ fn an_added_row_starts_with_the_first_builtin_sound() {
     model.add_row();
     assert_eq!(
         model.rows.first().map(|row| &row.sound),
-        Some(&SoundChoice::Builtin(0))
+        Some(&SoundChoice::builtin(0))
     );
 }
 
 #[test]
 fn set_sound_changes_one_row() -> Result<(), Box<dyn Error>> {
     let mut model = four_tracks();
-    model.set_sound(2, SoundChoice::Builtin(2));
-    assert_eq!(row(&model, 2)?.sound, SoundChoice::Builtin(2));
+    model.set_sound(2, SoundChoice::builtin(2));
+    assert_eq!(row(&model, 2)?.sound, SoundChoice::builtin(2));
     assert_eq!(row(&model, 2)?.sound_label(), "Rim");
-    assert_eq!(row(&model, 0)?.sound, SoundChoice::Builtin(0));
+    assert_eq!(row(&model, 0)?.sound, SoundChoice::builtin(0));
     // Too big a variant is the last one; a missing row is ignored.
-    model.set_sound(2, SoundChoice::Builtin(99));
+    model.set_sound(2, SoundChoice::builtin(99));
     assert_eq!(
         row(&model, 2)?.sound,
-        SoundChoice::Builtin(Kit::shipped().sounds(Instrument::Snare).last())
+        SoundChoice::builtin(Kit::shipped().sounds(Instrument::Snare).last())
     );
     let before = model.clone();
-    model.set_sound(99, SoundChoice::Builtin(1));
+    model.set_sound(99, SoundChoice::builtin(1));
     assert_eq!(model, before);
     Ok(())
 }
@@ -122,44 +140,74 @@ fn set_sound_changes_one_row() -> Result<(), Box<dyn Error>> {
 #[test]
 fn a_custom_sound_is_labelled_with_its_file_name() -> Result<(), Box<dyn Error>> {
     let mut model = sixteenths(&[(Instrument::Kick, "X.x")]);
-    model.set_sound(
-        0,
-        SoundChoice::Custom(PathBuf::from("/samples/big kick.wav")),
-    );
+    model.set_sound(0, SoundChoice::file(PathBuf::from("/samples/big kick.wav")));
     assert_eq!(row(&model, 0)?.sound_label(), "big kick.wav");
     // A path without a file name falls back to the whole path.
     assert_eq!(
-        SoundChoice::Custom(PathBuf::from("/")).label(&Instrument::Kick.into()),
+        SoundChoice::file(PathBuf::from("/")).label(&Instrument::Kick.into()),
         "/"
     );
     Ok(())
 }
 
 #[test]
-fn changing_the_instrument_keeps_the_sound() -> Result<(), Box<dyn Error>> {
+fn choosing_a_pedal_releases_a_pinned_hand_and_the_reverse() -> Result<(), Box<dyn Error>> {
+    use syzygy_engine::Limb::{LeftFoot, LeftHand, RightFoot, RightHand};
+    let mut model = four_tracks();
+    let before = model.clone();
+    row_mut(&mut model, 1)?.limb = Some(LeftHand);
+    assert_ne!(before, model);
+    assert_eq!(before.pattern(), model.pattern());
+    assert_eq!(Snapshot::of(&before).tracks, Snapshot::of(&model).tracks);
+    model.set_sound(1, SoundChoice::builtin(2));
+    assert_eq!(row(&model, 1)?.limb, Some(LeftHand));
+    let pedal = Kit::shipped()
+        .preset(syzygy_engine::Articulation::HatPedal)
+        .ok_or("no pedal")?;
+    model.set_sound(1, SoundChoice::builtin(pedal.variant()));
+    assert_eq!(row(&model, 1)?.limb, None);
+    assert!(!row(&model, 1)?.can_use(RightHand));
+    row_mut(&mut model, 1)?.limb = Some(RightFoot);
+    model.make_instrument(1, &|_| false);
+    assert_eq!(row(&model, 1)?.limb, Some(RightFoot));
+    let made = model.made_of(1).ok_or("no copy")?;
+    let mut updated = (*made).clone();
+    updated.sounds.get_mut(0).articulation = Some(syzygy_engine::Articulation::HatBowOpen);
+    model.edit_instrument(1, &made, &updated);
+    assert_eq!(row(&model, 1)?.limb, None);
+    assert!(!row(&model, 1)?.can_use(LeftFoot));
+    row_mut(&mut model, 1)?.set_instrument(Arc::new(shaker()?));
+    assert!(
+        syzygy_engine::Limb::ALL
+            .into_iter()
+            .all(|limb| model.rows.get(1).is_some_and(|r| r.can_use(limb)))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_new_instrument_starts_on_its_first_sound_and_keeps_a_track_wav() -> Result<(), Box<dyn Error>>
+{
     let mut model = sixteenths(&[(Instrument::Kick, "X"), (Instrument::Snare, "x")]);
-    model.set_sound(0, SoundChoice::Builtin(1));
-    model.set_sound(1, SoundChoice::Custom(PathBuf::from("/a/snare.wav")));
+    model.set_sound(0, SoundChoice::builtin(1));
+    model.set_sound(1, SoundChoice::file(PathBuf::from("/a/snare.wav")));
     assert_eq!(row(&model, 0)?.sound_label(), "Punchy");
     for row in &mut model.rows {
         row.set_instrument(Instrument::Ride);
     }
-    assert_eq!(row(&model, 0)?.sound, SoundChoice::Builtin(1));
-    assert_eq!(row(&model, 0)?.sound_label(), "Dark");
+    assert_eq!(row(&model, 0)?.sound, SoundChoice::builtin(0));
+    assert_eq!(row(&model, 0)?.sound_label(), "Bow · Bright");
     assert_eq!(row(&model, 1)?.instrument, Instrument::Ride);
     assert_eq!(row(&model, 1)?.sound_label(), "snare.wav");
     Ok(())
 }
 
 #[test]
-fn an_instrument_with_fewer_sounds_gets_its_last_one() -> Result<(), Box<dyn Error>> {
-    let mut model = sixteenths(&[(Instrument::Kick, "X")]);
-    let row = model.rows.first_mut().ok_or("no row")?;
-    // As if the kick had a hundred sounds.
-    row.sound = SoundChoice::Builtin(99);
-    row.set_instrument(Instrument::Cowbell);
+fn a_choice_past_the_end_gets_the_last_sound() -> Result<(), Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Cowbell, "X")]);
+    model.set_sound(0, SoundChoice::builtin(99));
     let last = Kit::shipped().sounds(Instrument::Cowbell).last();
-    assert_eq!(row.sound, SoundChoice::Builtin(last));
+    assert_eq!(row(&model, 0)?.sound, SoundChoice::builtin(last));
     Ok(())
 }
 
@@ -373,8 +421,8 @@ fn only_a_model_with_invalid_text_is_copied_to_be_played() {
 fn add_row_picks_unused_instruments_then_stops() -> Result<(), Box<dyn Error>> {
     let mut model = four_tracks();
     model.add_row();
-    // Ride, hi-hat, snare and kick are taken; the ride bell is free.
-    assert_eq!(row(&model, 4)?.instrument, Instrument::RideBell);
+    // Ride, hi-hat, snare and kick are taken; the cowbell is free.
+    assert_eq!(row(&model, 4)?.instrument, Instrument::Cowbell);
     assert_eq!(row(&model, 4)?.notation, "X...");
     assert_eq!(row(&model, 4)?.step, StepChoice::Sixteenth);
     while model.rows.len() < Instrument::ALL.len() {
@@ -638,7 +686,7 @@ fn apply(model: &mut Model, operation: &Operation) {
             model.set_own_bpm(*row, bpm.map(Tempo::clamped));
         }
         Operation::SetSound(row, variant) => {
-            model.set_sound(*row, SoundChoice::Builtin(*variant));
+            model.set_sound(*row, SoundChoice::builtin(*variant));
         }
         Operation::SetNotation(row, text) => model.set_notation(*row, text),
         Operation::SetBpm(bpm) => model.bpm = Tempo::clamped(*bpm),
@@ -684,7 +732,7 @@ fn a_pattern_with_few_very_long_steps_is_too_long_too_and_the_reason_fits_both()
     // The reason does not name a count of steps as the cause.
     assert_eq!(
         state.summary(),
-        "Overview hidden: the pattern takes too many steps or beats to realign to draw in full"
+        "Overview hidden: the pattern takes too many steps or beats to realign to draw in full. Limbs not checked."
     );
 }
 
@@ -697,7 +745,7 @@ fn the_window_and_export_agree_when_a_track_has_its_own_tempo_at_the_master_bpm(
     assert_eq!(*cache.state(), OverviewState::of(&model));
 
     model.set_own_bpm(1, None);
-    assert!(cache.refresh(&model.pattern(), model.has_own_tempo()));
+    assert!(cache.refresh(&model.pattern(), &model));
     assert!(cache.state().overview().is_some());
     assert_eq!(*cache.state(), OverviewState::of(&model));
 }
@@ -797,7 +845,7 @@ fn a_reorder_changes_the_pattern_and_the_overview_that_is_built_from_it()
     let first = cache.state().clone();
     model.move_row(0, 3);
     // The cache is built again, because the pattern is not what it was built for.
-    assert!(cache.refresh(&model.pattern(), false));
+    assert!(cache.refresh(&model.pattern(), &model));
     assert_eq!(*cache.state(), OverviewState::of(&model));
     // The same tracks in another order are the same cycle, but the lanes follow the rows.
     assert_eq!(
@@ -814,7 +862,15 @@ fn a_reorder_changes_the_pattern_and_the_overview_that_is_built_from_it()
         })
         .take(4)
         .collect();
-    assert_eq!(labels, ["1 Hi-hat", "2 Snare", "3 Kick", "4 Ride"]);
+    assert_eq!(
+        labels,
+        [
+            "1 Hi-hat · Bow · Closed",
+            "2 Snare · Centre",
+            "3 Kick · RF",
+            "4 Ride · Bow"
+        ]
+    );
     Ok(())
 }
 
@@ -891,9 +947,7 @@ proptest::proptest! {
                     prop_assert_eq!(row.notation.clone(), row.cell.to_string());
                     prop_assert!(row.notation.chars().count() <= MAX_CELL_LEN);
                 }
-                                    if let SoundChoice::Builtin(variant) = row.sound {
-                    prop_assert!(variant <= row.instrument.sounds().last());
-                }
+                prop_assert!(row.sound.variant <= row.instrument.sounds().last());
                 let step = row.effective_step(model.bpm);
                 prop_assert!(step.beats() > Beats::from_integer(0));
                 prop_assert!(playhead_step(beats, row) < row.cell.len().get());
@@ -915,7 +969,7 @@ proptest::proptest! {
 fn a_track_gets_an_instrument_of_its_own_that_starts_like_the_one_it_had()
 -> Result<(), Box<dyn Error>> {
     let mut model = four_tracks();
-    model.set_sound(3, SoundChoice::Custom(PathBuf::from("/kick.wav")));
+    model.set_sound(3, SoundChoice::file(PathBuf::from("/kick.wav")));
     for index in 0..4 {
         model.make_instrument(index, &|name| name == "My Kick");
     }
@@ -927,7 +981,7 @@ fn a_track_gets_an_instrument_of_its_own_that_starts_like_the_one_it_had()
     let tints: HashSet<_> = made.iter().map(|made| made.tint).collect();
     assert_eq!(tints.len(), 4);
     let kick = made.last().ok_or("no kick")?;
-    assert_eq!(kick.key, Instrument::Kick.key());
+    assert_eq!(kick.sounds.get(0).key, Instrument::Kick.key());
     // One sound, which plays the file that the track played.
     assert_eq!(kick.sounds.count(), 1);
     let sound = kick.sounds.get(0);
@@ -935,22 +989,40 @@ fn a_track_gets_an_instrument_of_its_own_that_starts_like_the_one_it_had()
     let kicks = Kit::shipped().sounds(Instrument::Kick);
     assert_eq!(sound.design, kicks.get(0).design);
     assert_eq!(row(&model, 3)?.voice(), Voice::File("/kick.wav".into()));
-    assert_eq!(row(&model, 3)?.sound, SoundChoice::Builtin(0));
+    assert_eq!(row(&model, 3)?.sound, SoundChoice::builtin(0));
+    Ok(())
+}
+
+#[test]
+fn each_hat_plays_its_own_note_even_when_made_or_replaced_by_a_file() -> Result<(), Box<dyn Error>>
+{
+    let mut model = four_tracks();
+    for (place, key) in [(0, 42), (1, 46), (2, 46)] {
+        row_mut(&mut model, 1)?.set_instrument(Instrument::HiHat);
+        model.set_sound(1, SoundChoice::builtin(place));
+        assert_eq!(row(&model, 1)?.to_track(model.bpm).part.key().number(), key);
+        row_mut(&mut model, 1)?.sound.file = Some("/hat.wav".into());
+        model.make_instrument(1, &|_| false);
+        assert_eq!(row(&model, 1)?.to_track(model.bpm).part.key().number(), key);
+    }
     Ok(())
 }
 
 #[test]
 fn a_new_instrument_starts_with_the_sound_the_track_played() -> Result<(), Box<dyn Error>> {
-    let mut model = four_tracks();
-    model.set_sound(3, SoundChoice::Builtin(1));
-    let before = row(&model, 3)?.voice();
-    model.make_instrument(3, &|_| false);
-    let made = row(&model, 3)?.instrument.made().ok_or("not made")?;
-    let punchy = Kit::shipped().sounds(Instrument::Kick).get(1);
-    assert_eq!(made.sounds, SoundList::from(punchy.clone()));
-    // Nothing is heard of it yet.
-    assert_eq!(row(&model, 3)?.voice(), before);
-    assert_eq!(before, Voice::Own(punchy.design));
+    for instrument in Instrument::ALL {
+        for (place, sound) in Kit::shipped().sounds(instrument).iter().enumerate() {
+            let mut model = four_tracks();
+            row_mut(&mut model, 3)?.set_instrument(instrument);
+            model.set_sound(3, SoundChoice::builtin(place));
+            let before = row(&model, 3)?.voice();
+            model.make_instrument(3, &|_| false);
+            let made = row(&model, 3)?.instrument.made().ok_or("not made")?;
+            assert_eq!(made.sounds, SoundList::from(sound.clone()));
+            assert_eq!(row(&model, 3)?.voice(), before);
+            assert_eq!(before, Voice::Own(sound.design));
+        }
+    }
     Ok(())
 }
 
@@ -963,7 +1035,20 @@ fn an_instrument_made_from_a_made_one_starts_as_its_copy() -> Result<(), Box<dyn
     let copy = row(&model, 0)?.instrument.made().ok_or("not made")?;
     assert_eq!(copy.name.as_str(), "Shaker 2");
     assert_ne!(copy.tint, shaker.tint);
-    assert_eq!((copy.key, &copy.sounds), (shaker.key, &shaker.sounds));
+    assert_eq!(copy.sounds, shaker.sounds);
+    for i in 0..copy.sounds.count() {
+        assert_eq!(shaker.sounds.place_of(copy.sounds.id(i)), None);
+    }
+    let mut pending = (*shaker).clone();
+    pending.name = Name::new("New name")?;
+    pending
+        .sounds
+        .get_mut(0)
+        .set_articulation(Some(syzygy_engine::Articulation::HatPedal));
+    model.edit_instrument(0, &shaker, &pending);
+    let unchanged = model.made_of(0).ok_or("lost the copy")?;
+    assert_eq!(unchanged.name.as_str(), "Shaker 2");
+    assert_eq!(unchanged.sounds, shaker.sounds);
     Ok(())
 }
 
@@ -1000,6 +1085,118 @@ fn a_change_of_an_instrument_reaches_every_track_that_plays_it() -> Result<(), B
     Ok(())
 }
 
+#[test]
+fn replacing_a_sound_under_the_same_name_does_not_inherit_pending_edits()
+-> Result<(), Box<dyn Error>> {
+    let mut model = shared_sounds()?;
+    let before = model.made_of(0).ok_or("no shaker")?;
+    let mut edited = (*before).clone();
+    edited
+        .sounds
+        .get_mut(2)
+        .set_articulation(Some(syzygy_engine::Articulation::HatPedal));
+    model.remove_sound(2, 2);
+    model.add_sound(2);
+    let new = model.made_of(2).ok_or("no shaker")?;
+    assert_eq!(new.sounds.names(), before.sounds.names());
+    assert_ne!(new.sounds.get(2).design, before.sounds.get(2).design);
+    model.edit_instrument(0, &before, &edited);
+    assert_eq!(model.made_of(0), Some(new));
+    Ok(())
+}
+
+#[test]
+fn a_stroke_edit_from_a_reordered_draft_follows_the_surviving_sound() -> Result<(), Box<dyn Error>>
+{
+    let mut model = shared_sounds()?;
+    let before = model.made_of(0).ok_or("no shaker")?;
+    let mut edited = (*before).clone();
+    assert!(edited.sounds.remove(0));
+    let mut changed = before.sounds.get(1).clone();
+    changed.set_articulation(Some(syzygy_engine::Articulation::RideBell));
+    *edited.sounds.get_mut(0) = changed.clone();
+    // This is a new copy, even though its name is free again.
+    let mut copy = before.sounds.get(0).clone();
+    copy.set_articulation(Some(syzygy_engine::Articulation::HatPedal));
+    edited.sounds.add_copy(copy).ok_or("full")?;
+    model.edit_instrument(0, &before, &edited);
+    let after = model.made_of(2).ok_or("no shaker")?;
+    assert_eq!(after.sounds.get(0), before.sounds.get(0));
+    assert_eq!(after.sounds.get(1), &changed);
+    assert_eq!(after.sounds.get(2), before.sounds.get(2));
+    Ok(())
+}
+
+#[test]
+fn a_loaded_preset_follows_its_slot_and_replaces_even_the_unchanged_knobs()
+-> Result<(), Box<dyn Error>> {
+    use crate::fixtures::knob;
+    let mut model = shared_sounds()?;
+    let before = model.made_of(0).ok_or("lost shaker")?;
+    let mut turned = before.as_ref().clone();
+    *knob(&mut turned.sounds.get_mut(1).design, "level")? = 0.27;
+    model.edit_instrument(2, &before, &turned);
+    model.remove_sound(2, 0);
+
+    let mut preset = before.as_ref().clone();
+    preset.sounds.get_mut(1).name = Name::new("Quiet shaker")?;
+    preset.sounds.mark_replaced(1);
+    model.edit_instrument(0, &before, &preset);
+    let replaced = model.made_of(2).ok_or("lost shaker")?;
+    assert_eq!(replaced.sounds.get(0), preset.sounds.get(1));
+    assert_eq!(replaced.sounds.id(0), preset.sounds.id(1));
+    assert_eq!(replaced.sounds.place_of(before.sounds.id(1)), None);
+    model.edit_instrument(2, &before, &turned);
+    assert_eq!(model.made_of(2), Some(replaced));
+    Ok(())
+}
+
+#[test]
+fn a_sound_edit_follows_its_slot_when_a_neighbour_is_removed() -> Result<(), Box<dyn Error>> {
+    let mut model = shared_sounds()?;
+    let before = model.made_of(0).ok_or("no shaker")?;
+    let mut edited = (*before).clone();
+    let sound = edited.sounds.get_mut(2);
+    sound.name = Name::new("Pedal")?;
+    sound.set_articulation(Some(syzygy_engine::Articulation::HatPedal));
+    model.remove_sound(2, 0);
+    model.edit_instrument(0, &before, &edited);
+    let made = model.made_of(2).ok_or("no shaker")?;
+    assert_eq!(made.sounds.get(1), edited.sounds.get(2));
+    assert_eq!(made.sounds.get(0), before.sounds.get(1));
+    Ok(())
+}
+
+#[test]
+fn simultaneous_renames_do_not_give_two_sounds_the_same_name() -> Result<(), Box<dyn Error>> {
+    let mut model = shared_sounds()?;
+    let before = model.made_of(0).ok_or("no shaker")?;
+    for (row, place) in [(0, 0), (2, 1)] {
+        let mut edited = (*before).clone();
+        edited.sounds.get_mut(place).name = Name::new("Wet")?;
+        model.edit_instrument(row, &before, &edited);
+    }
+    let made = model.made_of(2).ok_or("no shaker")?;
+    assert_eq!(made.sounds.names(), ["Wet", "Dry 2", "Dry 3"]);
+    Ok(())
+}
+
+#[test]
+fn an_edit_for_a_removed_sound_cannot_put_its_pedal_on_another_pad() -> Result<(), Box<dyn Error>> {
+    let mut model = shared_sounds()?;
+    let before = model.made_of(0).ok_or("no shaker")?;
+    let mut edited = (*before).clone();
+    let pedal = syzygy_engine::Articulation::HatPedal;
+    let sound = edited.sounds.get_mut(2);
+    sound.articulation = Some(pedal);
+    sound.key = pedal.info().key;
+    model.remove_sound(2, 2);
+    let after_removal = model.clone();
+    model.edit_instrument(0, &before, &edited);
+    assert_eq!(model, after_removal);
+    Ok(())
+}
+
 /// A model whose first and third track share the shaker with three sounds,
 /// "Dry", "Dry 2" and "Dry 3".
 fn shared_sounds() -> Result<Model, Box<dyn Error>> {
@@ -1007,8 +1204,8 @@ fn shared_sounds() -> Result<Model, Box<dyn Error>> {
     made.sounds.add_like(0);
     made.sounds.add_like(0);
     // Each sounds different.
-    made.sounds.get_mut(1).design = Start::Ride.design();
-    made.sounds.get_mut(2).design = Start::Kick.design();
+    made.sounds.get_mut(1).design = Kit::shipped().start(Instrument::Ride);
+    made.sounds.get_mut(2).design = Kit::shipped().start(Instrument::Kick);
     let made = Arc::new(made);
     let mut model = four_tracks();
     for index in [0, 2] {
@@ -1026,7 +1223,7 @@ fn chosen(model: &Model) -> Result<[String; 2], Box<dyn Error>> {
 fn a_new_sound_is_for_all_who_share_the_instrument_and_chosen_by_one() -> Result<(), Box<dyn Error>>
 {
     let mut model = shared_sounds()?;
-    model.set_sound(2, SoundChoice::Builtin(1));
+    model.set_sound(2, SoundChoice::builtin(1));
     model.add_sound(2);
     assert_eq!(chosen(&model)?, ["Dry", "Dry 4"]);
     let shared = model.made_instruments();
@@ -1046,7 +1243,8 @@ fn a_new_sound_is_for_all_who_share_the_instrument_and_chosen_by_one() -> Result
 }
 
 #[test]
-fn a_file_is_one_sound_however_often_it_is_added() -> Result<(), Box<dyn Error>> {
+fn reloading_a_file_reuses_it_and_leaves_a_deliberate_copy_selected() -> Result<(), Box<dyn Error>>
+{
     let mut model = shared_sounds()?;
     let path = std::path::Path::new("/sounds/clap.wav");
     assert!(model.add_sound_file(0, path));
@@ -1060,8 +1258,10 @@ fn a_file_is_one_sound_however_often_it_is_added() -> Result<(), Box<dyn Error>>
         model.add_sound(0);
     }
     assert!(!model.add_sound_file(0, std::path::Path::new("/other.wav")));
+    let before = chosen(&model)?;
+    assert_ne!(before, ["clap", "clap"]);
     assert!(model.add_sound_file(0, path));
-    assert_eq!(chosen(&model)?, ["clap", "clap"]);
+    assert_eq!(chosen(&model)?, before);
     Ok(())
 }
 
@@ -1074,21 +1274,21 @@ fn every_track_keeps_its_sound_when_one_is_removed() -> Result<(), Box<dyn Error
         (2, ["Dry", "Dry 2"]),
     ] {
         let mut model = shared_sounds()?;
-        model.set_sound(2, SoundChoice::Builtin(2));
+        model.set_sound(2, SoundChoice::builtin(2));
         model.remove_sound(0, place);
         assert_eq!(chosen(&model)?, expected, "{place}");
     }
     // Also with others behind it.
     let mut model = shared_sounds()?;
     model.add_sound(0);
-    model.set_sound(0, SoundChoice::Builtin(1));
-    model.set_sound(2, SoundChoice::Builtin(2));
+    model.set_sound(0, SoundChoice::builtin(1));
+    model.set_sound(2, SoundChoice::builtin(2));
     model.remove_sound(0, 0);
     assert_eq!(chosen(&model)?, ["Dry 2", "Dry 3"]);
     // The one that played the removed one plays what took its place.
     let mut model = shared_sounds()?;
-    model.set_sound(0, SoundChoice::Builtin(1));
-    model.set_sound(2, SoundChoice::Custom("/own.wav".into()));
+    model.set_sound(0, SoundChoice::builtin(1));
+    model.set_sound(2, SoundChoice::file("/own.wav".into()));
     model.remove_sound(0, 1);
     assert_eq!(chosen(&model)?, ["Dry 3", "own.wav"]);
     // Neither the kit, nor a place with no sound, nor the only one.
@@ -1106,7 +1306,7 @@ fn every_track_keeps_its_sound_when_one_is_removed() -> Result<(), Box<dyn Error
 #[test]
 fn a_file_of_the_track_becomes_a_sound_of_a_new_instrument() -> Result<(), Box<dyn Error>> {
     let mut model = shared_sounds()?;
-    model.set_sound(0, SoundChoice::Custom("/sounds/clap.wav".into()));
+    model.set_sound(0, SoundChoice::file("/sounds/clap.wav".into()));
     model.make_instrument(0, &|_| false);
     assert_eq!(chosen(&model)?, ["clap", "Dry"]);
     let made = row(&model, 0)?.instrument.made().ok_or("not made")?;
@@ -1116,7 +1316,7 @@ fn a_file_of_the_track_becomes_a_sound_of_a_new_instrument() -> Result<(), Box<d
     for _ in 3..SoundList::MAX {
         model.add_sound(2);
     }
-    let file = SoundChoice::Custom("/sounds/clap.wav".into());
+    let file = SoundChoice::file("/sounds/clap.wav".into());
     model.set_sound(0, file.clone());
     model.make_instrument(0, &|_| false);
     assert_eq!(row(&model, 0)?.sound, file);
@@ -1124,30 +1324,122 @@ fn a_file_of_the_track_becomes_a_sound_of_a_new_instrument() -> Result<(), Box<d
 }
 
 #[test]
+fn a_sound_added_to_an_instrument_comes_from_the_same_open_kit() -> Result<(), Box<dyn Error>> {
+    let kit = Kit::default();
+    let mut model = Model::default();
+    let row = model
+        .add_made(&kit, Preset::first(Instrument::Kick), &|_| false)
+        .ok_or("no room")?;
+    let ride = Preset::first(Instrument::Ride);
+    model.add_preset(row, &kit, ride);
+    let made = model.made_of(row).ok_or("not made")?;
+    assert_eq!(made.sounds.get(1).design, ride.sound(&kit).design);
+    assert_eq!(
+        made.sounds.get(1).articulation,
+        Some(syzygy_engine::Articulation::RideBow)
+    );
+    Ok(())
+}
+
+#[test]
 fn a_new_instrument_is_made_from_each_start_while_there_is_room() -> Result<(), Box<dyn Error>> {
-    for start in Start::ALL {
-        let mut model = Model::default();
-        let place = model.add_made(start, &|_| false).ok_or("no room")?;
-        assert_eq!(place, 4);
-        let made = model.made_of(place).ok_or("not made")?;
-        assert_eq!(made.name.as_str(), format!("My {}", start.name()));
-        assert_eq!(made.key, start.key());
-        assert_eq!(made.tint, Tint::Sand);
-        let sounds: Vec<_> = made.sounds.iter().collect();
-        assert_eq!(sounds.len(), 1);
-        for sound in sounds {
-            assert_eq!(sound.name.as_str(), "Main");
-            assert_eq!((sound.design, &sound.file), (start.design(), &None));
+    for instrument in Instrument::ALL {
+        for (variant, expected) in Kit::shipped().sounds(instrument).iter().enumerate() {
+            let start = Kit::shipped()
+                .presets(instrument)
+                .nth(variant)
+                .ok_or("missing preset")?;
+            let mut model = Model::default();
+            let place = model
+                .add_made(Kit::shipped(), start, &|_| false)
+                .ok_or("no room")?;
+            assert_eq!(place, 4);
+            let made = model.made_of(place).ok_or("not made")?;
+            assert_eq!(made.name.as_str(), format!("My {}", instrument.name()));
+            assert_eq!(made.tint, Tint::Sand);
+            assert_eq!(made.sounds.iter().collect::<Vec<_>>(), [expected]);
         }
     }
     let mut model = Model::default();
     let taken = |name: &str| name == "My Tom";
-    model.add_made(Start::Tom, &taken);
-    model.add_made(Start::Tom, &taken);
+    model.add_made(Kit::shipped(), Preset::first(Instrument::Tom), &taken);
+    model.add_made(Kit::shipped(), Preset::first(Instrument::Tom), &taken);
     let names: Vec<_> = model.made_instruments();
     let names: Vec<_> = names.iter().map(|made| made.name.as_str()).collect();
     assert_eq!(names, ["My Tom 2", "My Tom 3"]);
     while model.add_row().is_some() {}
-    assert_eq!(model.add_made(Start::Kick, &|_| false), None);
+    assert_eq!(
+        model.add_made(Kit::shipped(), Preset::first(Instrument::Kick), &|_| false),
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn a_made_ride_reusing_a_wav_on_the_bell_keeps_its_note_and_stroke() -> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let kit = Kit::shipped();
+    let bell = kit
+        .preset(syzygy_engine::Articulation::RideBell)
+        .ok_or("no bell")?;
+    model.add_preset(0, kit, bell);
+    let path = std::path::Path::new("wood.wav");
+    model.set_sound(
+        0,
+        SoundChoice {
+            variant: 1,
+            file: Some(path.to_owned()),
+        },
+    );
+    model.make_instrument(0, &|_| false);
+    let first = model.rows.first().ok_or("no row")?;
+    let chosen = first.selected_sound();
+    assert_eq!(chosen.file.as_deref(), Some(path));
+    assert_eq!(
+        chosen.articulation,
+        Some(syzygy_engine::Articulation::RideBell)
+    );
+    assert_eq!(chosen.key.number(), 53);
+    assert_eq!(chosen.design, bell.sound(kit).design);
+    Ok(())
+}
+
+#[test]
+fn the_preset_name_link_can_change_on_its_own_but_stays_with_its_name() -> Result<(), Box<dyn Error>>
+{
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let before = model.made_of(0).ok_or("lost Ride")?;
+    let mut personal = before.as_ref().clone();
+    personal.sounds.get_mut(0).use_preset_name = false;
+    assert_eq!(before.with_changes(&before, &personal), personal);
+
+    let mut renamed = before.as_ref().clone();
+    renamed.sounds.get_mut(0).name = Name::new("Another name")?;
+    assert_eq!(renamed.with_changes(&before, &personal), renamed);
+    Ok(())
+}
+
+#[test]
+fn renaming_a_sound_keeps_its_personal_name_through_edits_and_reopening()
+-> Result<(), Box<dyn Error>> {
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let before = model.made_of(0).ok_or("no made instrument")?;
+    assert!(before.sounds.get(0).use_preset_name);
+    let mut now = before.as_ref().clone();
+    let sound = now.sounds.get_mut(0);
+    sound.name = Name::new("Mine")?;
+    sound.use_preset_name = false;
+    model.edit_instrument(0, &before, &now);
+    let current = model.made_of(0).ok_or("no made instrument")?;
+    assert_eq!(current.sounds.get(0).name.as_str(), "Mine");
+    assert!(!current.sounds.get(0).use_preset_name);
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("ride.json");
+    crate::storage::save(&file, &model)?;
+    let reopened = crate::storage::load(&file)?;
+    assert_eq!(reopened.made_of(0), Some(current));
     Ok(())
 }

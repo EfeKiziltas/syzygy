@@ -1,7 +1,7 @@
-use super::{Factory, Knob};
-use crate::sound::SoundSet;
-use crate::synth::recipe::{Recipe, STILL, burst, mode};
-use crate::synth::strike::strike;
+use super::{Factory, Knob, cymbal::bow_wash};
+use crate::sound::{Sound, SoundSet};
+use crate::synth::recipe::{Recipe, burst, mode, resonance};
+use crate::synth::strike::{accent, strike};
 
 /// How much higher than the lowest tone the others are: for the round cup of
 /// a cymbal, for a folded cowbell, and how loud each is.
@@ -15,10 +15,23 @@ const TONES: [(f64, f64, f64); 7] = [
     (8.37, 7.44, 0.25),
 ];
 
+/// Sympathetic vibration of the cymbal around the cup or the two sides
+/// of a cowbell. Each entry gives pitch ratio, weight and decay for both.
+const BODY: [([f64; 3], [f64; 3]); 8] = [
+    ([2.0, 0.38, 1.52], [1.05, 0.95, 0.81]),
+    ([2.49, 0.24, 1.11], [1.54, 0.56, 0.47]),
+    ([4.38, 0.49, 0.61], [2.42, 0.24, 0.35]),
+    ([4.48, 0.57, 0.53], [3.86, 0.22, 0.33]),
+    ([5.62, 0.72, 0.48], [4.87, 0.29, 0.45]),
+    ([5.69, 0.51, 0.51], [6.06, 0.87, 0.39]),
+    ([6.96, 0.68, 0.44], [6.21, 0.66, 0.31]),
+    ([7.13, 0.53, 0.42], [7.54, 0.57, 0.26]),
+];
+
 /// A bell, described by what one hears.
 ///
 /// How far each knob goes is in [`Design::knobs`](super::Design::knobs).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Bell {
     /// Its lowest tone, in Hz.
     pub pitch_hz: f64,
@@ -32,31 +45,10 @@ pub struct Bell {
     pub stick: f64,
     /// How high it sounds.
     pub brightness: f64,
+    /// How much the rest of the cymbal or the sides of the cowbell ring along.
+    pub body: f64,
     /// How loud it is next to the rest of the kit.
     pub level: f64,
-}
-
-impl Bell {
-    /// A cowbell, to start from.
-    pub const COWBELL: Self = Self {
-        pitch_hz: 562.0,
-        seconds: 0.35,
-        clank: 1.0,
-        overtones: 0.8,
-        stick: 0.35,
-        brightness: 0.5,
-        level: 0.7,
-    };
-    /// The bell of a ride cymbal, to start from.
-    pub const RIDE_BELL: Self = Self {
-        pitch_hz: 612.0,
-        seconds: 1.5,
-        clank: 0.0,
-        overtones: 1.0,
-        stick: 0.3,
-        brightness: 0.45,
-        level: 0.75,
-    };
 }
 
 impl Factory for Bell {
@@ -87,17 +79,33 @@ impl Factory for Bell {
                 "How high it sounds",
                 &mut self.brightness,
             ),
+            Knob::body(
+                "Bring out the surrounding cymbal or the sides of the cowbell",
+                &mut self.body,
+            ),
             Knob::level(&mut self.level),
         ]
     }
 
     fn sounds(&self, sample_rate: u32) -> SoundSet {
+        self.with_recipe(|recipe| strike(recipe, sample_rate))
+    }
+}
+
+impl Bell {
+    /// The two fixed pitches of each metronome sound already use settled knobs.
+    pub(crate) fn click(&self, sample_rate: u32) -> Sound {
+        self.with_recipe(|recipe| accent(recipe, sample_rate))
+    }
+
+    fn with_recipe<T>(&self, render: impl FnOnce(&Recipe<'_>) -> T) -> T {
         let hz = self.pitch_hz;
         let seconds = self.seconds;
         let clank = self.clank;
         let bright = self.brightness;
+        let blend = |cup: f64, cowbell: f64| cup + (cowbell - cup) * clank;
         let modes = TONES.map(|(cup, cowbell, level)| {
-            let ratio = cup + (cowbell - cup) * clank;
+            let ratio = blend(cup, cowbell);
             let level = if ratio > 1.0 {
                 level * self.overtones
             } else {
@@ -105,27 +113,55 @@ impl Factory for Bell {
             };
             mode(hz * ratio, level, seconds * ratio.powf(-0.8))
         });
-        let up = (2.0 * (bright - 0.5)).exp2();
-        strike(
-            &Recipe {
-                seconds,
-                level: self.level,
-                modes: &modes,
-                glide: STILL,
-                shimmer: &[],
-                bursts: &[burst(self.stick, (2_000.0 * up, 9_000.0 * up), 0.01, 0.9)],
-                edge_hz: 1_500.0 * (3.0 * bright).exp2(),
-                drive: 1.0,
+        let side = BODY.map(
+            |([cup_pitch, cup_level, cup_length], [side_pitch, side_level, side_length])| {
+                mode(
+                    hz * blend(cup_pitch, side_pitch),
+                    blend(cup_level, side_level),
+                    seconds * blend(cup_length, side_length),
+                )
             },
-            sample_rate,
-        )
+        );
+        let body = self.body;
+        let ringing = body * self.overtones;
+        // The cup shares its energy with the bow. At the cowbell end,
+        // only the folded sides answer.
+        let bow = ringing * (1.0 - clank);
+        let up = (2.0 * (bright - 0.5) - 0.32 * body).exp2();
+        render(&Recipe {
+            seconds,
+            level: self.level,
+            resonances: &[
+                resonance(&modes, 1.0 - 0.29 * bow, 0.0),
+                resonance(&side, ringing * blend(2.1, 1.49), 0.004),
+            ],
+            shimmer: &[bow_wash(bow * 1.95, hz / 660.0, seconds)],
+            bursts: &[
+                burst(
+                    self.stick * (1.0 + 1.6 * body),
+                    (2_000.0 * up, 9_000.0 * up),
+                    0.01 + 0.076 * body,
+                    0.9,
+                ),
+                burst(
+                    ringing * blend(1.26, 0.22),
+                    (1_800.0, 6_800.0),
+                    seconds * 0.89,
+                    0.62,
+                )
+                .rising(0.01),
+            ],
+            edge_hz: 1_500.0 * (3.0 * bright).exp2(),
+            reflections: 0.27 * body,
+            drive: 1.0,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::Design;
-    use super::super::testing::{assert_unbroken, brightness, energy};
+    use super::super::testing::{BELL, assert_unbroken, brightness, energy};
     use super::*;
     use syzygy_engine::Step;
 
@@ -134,7 +170,7 @@ mod tests {
         let with = |change: fn(&mut Bell)| {
             let mut bell = Bell {
                 seconds: 0.5,
-                ..Bell::RIDE_BELL
+                ..BELL
             };
             change(&mut bell);
             Design::Bell(bell).sounds(48_000)
@@ -158,7 +194,7 @@ mod tests {
             seconds: 0.5,
             overtones: 0.0,
             stick: 0.0,
-            ..Bell::RIDE_BELL
+            ..BELL
         });
         let sounds = pure.sounds(48_000);
         // Half a turn is 24 samples, and it is no shorter right after the hit.
@@ -177,6 +213,7 @@ mod tests {
                 overtones: end,
                 stick: end,
                 brightness: end,
+                body: end,
                 level: end,
             }));
         }

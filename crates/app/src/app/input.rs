@@ -4,6 +4,7 @@ use eframe::egui;
 
 use super::DrumApp;
 use crate::menu::MenuAction;
+use syzygy::focus::leave_field_on_press;
 use syzygy::widgets::space_was_pressed;
 use syzygy_document::history::{Field, Gesture};
 
@@ -17,6 +18,8 @@ pub(super) struct Input {
     /// The control that lost the keyboard so that what was typed in it counts,
     /// and that is to get it back.
     pub(super) interrupted: Option<egui::Id>,
+    /// A key still belongs to the field until the next pass.
+    pub(super) field_busy: bool,
     /// A press outside a text field ended the typing in it.
     left_field: bool,
 }
@@ -35,21 +38,32 @@ impl Input {
 
 impl DrumApp {
     /// Reads what there is to know before the window is drawn.
-    pub(super) fn read_input(&mut self, ctx: &egui::Context) -> Input {
-        let requests = self.early_requests(ctx);
+    pub(super) fn read_input(
+        &mut self,
+        ctx: &egui::Context,
+        can_play: bool,
+        replaced: bool,
+        was_exporting: bool,
+    ) -> Input {
+        let waited = !self.window.deferred.is_empty() || self.agreed_after_export().is_some();
+        let (requests, typed) = self.early_requests(ctx, can_play, was_exporting);
         let left_field = leave_field_on_press(ctx);
         // What was typed or turned just now counts first: it belongs in the file
         // that is about to be saved, and in the question about unsaved changes.
-        let closing = ctx.input(|input| input.viewport().close_requested());
-        // With a question open, nothing is typed: its buttons have the keyboard.
-        let interrupted = (!self.is_asking() && (closing || !requests.is_empty()))
-            .then(|| finish_typing(ctx))
+        // Settle a pending knob while the replacement is still silent. Leave
+        // a text field alone unless there is a command that needs its value.
+        let finish =
+            (!typed && (waited || !requests.is_empty())) || (replaced && !ctx.text_edit_focused());
+        let interrupted = (!self.is_asking() && finish)
+            .then(|| syzygy::focus::finish_edit(ctx))
             .flatten();
-        let space = ctx.input(space_was_pressed) && !ctx.egui_wants_keyboard_input();
+        let space =
+            !self.is_asking() && ctx.input(space_was_pressed) && !ctx.egui_wants_keyboard_input();
         Input {
             requests,
             space,
             interrupted,
+            field_busy: typed,
             left_field,
         }
     }
@@ -77,90 +91,79 @@ impl DrumApp {
     /// has the keyboard the request is turned back into the key press for
     /// that field. Without a native menu the key reaches egui itself, and when
     /// no text field wants it, it is Undo or Redo of the pattern.
-    fn early_requests(&mut self, ctx: &egui::Context) -> Vec<MenuAction> {
+    fn early_requests(
+        &mut self,
+        ctx: &egui::Context,
+        can_play: bool,
+        was_exporting: bool,
+    ) -> (Vec<MenuAction>, bool) {
+        let asking = self.is_asking();
+        let quitting = self.pending_action() == Some(super::Then::Quit);
+        let actions = &mut self.window.deferred;
         let typing = ctx.text_edit_focused();
-        let mut requests = Vec::new();
         if !typing {
-            // The longer shortcut first: ⌘Z also matches a press with Shift.
-            let command_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
-            if ctx.input_mut(|input| input.consume_key(command_shift, egui::Key::Z)) {
-                requests.push(MenuAction::Redo);
-            } else if ctx
-                .input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
-            {
-                requests.push(MenuAction::Undo);
-            }
+            ctx.input_mut(|input| take_history_shortcuts(input, actions));
         }
-        // What was typed before the menu was used is drawn first: a field that loses
-        // the keyboard for the menu does not read its keys any more.
-        if ctx.input(|input| input.events.iter().any(is_typed)) {
+        // A Play held back for an edit must still be Play on the same output.
+        if !can_play {
+            actions.retain(|a| *a != MenuAction::TogglePlay);
+        }
+        let incoming = self.menu_events.iter().flat_map(|events| events.try_iter());
+        actions.extend(incoming);
+        // An export requested from the menu while the buttons were disabled
+        // stays blocked even if the worker has just finished.
+        if was_exporting {
+            actions.retain(|a| !matches!(a, MenuAction::Export(_)));
+        }
+        // A key such as Escape can dismiss the question in this very
+        // pass. An action it blocked must not outlive it.
+        if asking {
+            actions
+                .retain(|a| a.allowed_during_question() && !(quitting && *a == MenuAction::Quit));
+        }
+
+        // Consume a shortcut before looking for a key that still has to
+        // reach a field. Forwarding Undo to the field adds such a key.
+        let mut typed = ctx.input(syzygy::focus::has_input_for_field);
+        let mut requests = Vec::new();
+        actions.retain(|&action| {
+            if !typed && typing && requests.is_empty() && forward_text_undo(ctx, action) {
+                typed = true;
+                return false;
+            }
+            let stop = action == MenuAction::TogglePlay && !can_play;
+            if typed && !stop {
+                return true;
+            }
+            requests.push(action);
+            false
+        });
+        if !actions.is_empty() {
             ctx.request_repaint();
-            return requests;
         }
-        let asked: Vec<MenuAction> = self
-            .menu_events
-            .as_ref()
-            .map_or_else(Vec::new, |events| events.try_iter().collect());
-        for action in asked {
-            if !(typing && forward_text_undo(ctx, action)) {
-                requests.push(action);
-            }
-        }
-        requests
+        (requests, typed)
     }
 }
 
-/// Whether `event` is a letter or the press of a key.
-fn is_typed(event: &egui::Event) -> bool {
-    matches!(
-        event,
-        egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }
-    )
-}
-
-/// Takes the keyboard from a text field when the pointer is pressed outside it,
-/// or a screen reader presses something. egui does so for a click, but not when a
-/// slider is dragged: the keys would go on writing in the field. Nor for a screen
-/// reader: a number that is typed would not count for the Save that it presses.
-/// Returns whether it did so.
-fn leave_field_on_press(ctx: &egui::Context) -> bool {
-    let pressed = ctx.input(|input| {
-        let pressed = input.pointer.any_pressed();
-        input.pointer.interact_pos().filter(|_| pressed)
+/// `consume_key` collapses matching presses into one. Keep each shortcut
+/// in order, even when Undo and Redo arrive together.
+fn take_history_shortcuts(input: &mut egui::InputState, actions: &mut Vec<MenuAction>) {
+    input.events.retain(|event| match event {
+        egui::Event::Key {
+            key: egui::Key::Z,
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.matches_logically(egui::Modifiers::COMMAND) => {
+            actions.push(if modifiers.shift {
+                MenuAction::Redo
+            } else {
+                MenuAction::Undo
+            });
+            false
+        }
+        _ => true,
     });
-    let field = ctx
-        .memory(egui::Memory::focused)
-        .filter(|_| ctx.text_edit_focused());
-    let Some(field) = field else {
-        return false;
-    };
-    let by_pointer = pressed.is_some_and(|at| {
-        let response = ctx.read_response(field);
-        !response.is_some_and(|field| field.rect.contains(at))
-    });
-    let by_reader = ctx.input(|input| {
-        input.events.iter().any(|event| {
-            matches!(event, egui::Event::AccessKitActionRequest(request)
-                if request.action == egui::accesskit::Action::Click
-                    && request.target_node != field.accesskit_id())
-        })
-    });
-    let leaves = by_pointer || by_reader;
-    if leaves {
-        ctx.memory_mut(|memory| memory.surrender_focus(field));
-    }
-    leaves
-}
-
-/// Takes the keyboard from the control that has it, so that a number that is
-/// still being typed, or a knob that the keys are moving, counts in this frame.
-/// So does a knob that the mouse still holds, which is let go of.
-/// Returns that control, to give the keyboard back afterwards.
-fn finish_typing(ctx: &egui::Context) -> Option<egui::Id> {
-    ctx.stop_dragging();
-    let focused = ctx.memory(egui::Memory::focused)?;
-    ctx.memory_mut(|memory| memory.surrender_focus(focused));
-    Some(focused)
 }
 
 /// What the user is doing that decides how changes to the pattern are grouped into undo steps.

@@ -12,9 +12,12 @@ use syzygy_document::model::{MAX_CELL_LEN, OverviewState, SoundChoice, StepChoic
 use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
-use super::test_support::{is_off, quiet, quiet_for, with_model, with_sound, with_sound_for};
+use super::test_support::{
+    delayed_click, is_off, quiet, quiet_for, with_menu, with_model, with_sound, with_sound_for,
+};
 use crate::fake::{self, Call, SharedOutput};
-use crate::menu::MenuAction;
+use crate::host::FileRequest;
+use crate::menu::{Export, MenuAction};
 use crate::theme;
 use syzygy_document::fixtures::{four_tracks, sixteenths};
 use syzygy_document::volume::Volume;
@@ -37,12 +40,12 @@ pub(super) fn model_from(json: &str) -> Result<syzygy_document::model::Model, Bo
 }
 
 pub(super) fn window(app: DrumApp, width: f32, theme: egui::Theme) -> Harness<'static, DrumApp> {
-    let harness = Harness::builder()
+    // The first click uses coordinates from the very first layout.
+    Harness::builder()
         .with_size(egui::vec2(width, 640.0))
         .with_theme(theme)
-        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app);
-    theme::install(&harness.ctx);
-    harness
+        .with_context_setup(theme::install)
+        .build_ui_state(|ui, app: &mut DrumApp| app.show(ui), app)
 }
 
 /// Whether the whole of what is called `label` is in the window. For what is
@@ -246,12 +249,12 @@ fn a_tracks_equalizer_is_folded_away_until_it_is_opened() -> TestResult {
 #[test]
 fn the_instrument_drop_down_changes_the_instrument() -> TestResult {
     let mut harness = dark();
-    assert_ne!(row(&harness, 0)?.instrument, Instrument::RideBell);
+    assert_ne!(row(&harness, 0)?.instrument, Instrument::Cowbell);
     harness.get_by_label("Track 1 instrument").click();
     harness.run();
-    harness.get_by_label("Ride bell").click();
+    harness.get_by_label("Cowbell").click();
     harness.run();
-    assert_eq!(row(&harness, 0)?.instrument, Instrument::RideBell);
+    assert_eq!(row(&harness, 0)?.instrument, Instrument::Cowbell);
     Ok(())
 }
 
@@ -271,7 +274,7 @@ fn the_step_drop_down_offers_presets_and_tuplets() -> TestResult {
     harness.run();
     assert_eq!(row(&harness, 0)?.step, StepChoice::DEFAULT_TUPLET);
     harness
-        .get_by_label("Track 1 tuplet strokes")
+        .get_by_label("Track 1 tuplet steps")
         .set_value_accesskit(7.0);
     harness
         .get_by_label("Track 1 tuplet beats")
@@ -301,10 +304,169 @@ fn the_step_drop_down_offers_presets_and_tuplets() -> TestResult {
 }
 
 #[test]
+fn choosing_another_instrument_cannot_turn_a_chick_into_a_ride_crash() -> TestResult {
+    let mut harness = tall(quiet_for(syzygy_document::model::Model::default()));
+    assert_eq!(row(&harness, 1)?.selected_sound().key.number(), 44);
+    for (instrument, label) in [
+        ("Hi-hat", "Pedal · Chick"),
+        ("Ride", "Bow · Bright"),
+        ("Hi-hat", "Bow · Closed"),
+    ] {
+        harness.get_by_label("Track 2 instrument").click();
+        harness.run();
+        harness.get_by_label(instrument).click();
+        harness.run();
+        assert_eq!(row(&harness, 1)?.sound_label(), label);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_track_wav_shows_which_stroke_and_midi_note_it_plays() -> TestResult {
+    let mut app = quiet_for(syzygy_document::model::Model::default());
+    let mut choice = app.model.rows.get(1).ok_or("no hat")?.sound.clone();
+    choice.file = Some("/music/foot.wav".into());
+    app.model.set_sound(1, choice);
+    let mut harness = tall(app);
+    harness.get_by_label("Track 2 sound").click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_label("Replaces Pedal · Chick (MIDI 44)")
+            .is_some()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_single_ride_offers_bow_bell_and_edge_without_changing_the_other_ride() -> TestResult {
+    let mut harness = tall(quiet_for(sixteenths(&[
+        (Instrument::Ride, "X."),
+        (Instrument::Ride, ".x"),
+    ])));
+    harness.get_by_label("Track 1 instrument").click();
+    harness.run();
+    assert_eq!(harness.get_all_by_label("Ride").count(), 1);
+    assert!(harness.query_by_label("Ride bell").is_none());
+    harness.get_by_label("Ride").click();
+    harness.run();
+    for (name, note) in [
+        ("Bell · Clear", 53),
+        ("Edge · Crash", 51),
+        ("Bow · Dark", 51),
+    ] {
+        harness.get_by_label("Track 1 sound").click();
+        harness.run();
+        harness.get_by_label(&format!("Ride · {name}")).click();
+        harness.run();
+        assert_eq!(row(&harness, 0)?.selected_sound().key.number(), note);
+        assert_eq!(row(&harness, 1)?.sound, SoundChoice::builtin(0));
+        assert_eq!(
+            harness
+                .get_by_label("Track 1 sound")
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some(name)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn all_three_hi_hat_positions_sit_on_one_line_per_stick_area() {
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let mut harness = window(
+            quiet_for(sixteenths(&[(Instrument::HiHat, "X")])),
+            crate::MIN_SIZE.x,
+            theme,
+        );
+        harness.set_size(crate::MIN_SIZE);
+        harness.run();
+        for menu in ["Track 1 sound", "New instrument"] {
+            harness.get_by_label(menu).click();
+            harness.run();
+            if menu == "New instrument" {
+                harness.get_by_label("Hi-hat presets").click();
+                harness.run();
+            }
+            for area in ["Bow", "Edge", "Bell"] {
+                let [closed, half, open] = ["Closed", "Half-open", "Open"].map(|position| {
+                    let name = format!("Hi-hat · {area} · {position}");
+                    assert!(in_sight(&harness, &name), "{menu} {name}");
+                    harness.get_by_label(&name).rect()
+                });
+                assert!(
+                    closed.right() < half.left() && half.right() < open.left(),
+                    "{menu} {area} {closed:?} {half:?} {open:?}"
+                );
+                assert!(
+                    closed.y_range().contains(half.center().y)
+                        && half.y_range().contains(open.center().y)
+                );
+            }
+            for pedal in ["Hi-hat · Pedal · Chick", "Hi-hat · Foot splash"] {
+                assert!(in_sight(&harness, pedal), "{menu} {pedal}");
+            }
+            harness.key_press(egui::Key::Escape);
+            harness.run();
+        }
+    }
+}
+
+#[test]
+fn the_latency_value_stays_with_its_label_beside_a_limb_warning() {
+    let mut model = syzygy_document::model::Model::default();
+    model.set_sound(1, SoundChoice::builtin(2));
+    let (app, output, _) = with_sound_for(model);
+    output.borrow_mut().latency = Some(std::time::Duration::from_micros(5_300));
+    let mut harness = window(app, crate::OPENING_SIZE.x, egui::Theme::Dark);
+    harness.run();
+    let label = "Output latency 5.3 ms";
+    let normal = harness.get_by_label(label).rect();
+    harness.set_size(crate::MIN_SIZE);
+    harness.run();
+    harness.get_by_label("9 limb conflicts");
+    let narrow = harness.get_by_label(label).rect();
+    assert!(in_sight(&harness, label));
+    assert!(
+        narrow.height() <= normal.height() + 1.0,
+        "{normal:?} {narrow:?}"
+    );
+}
+
+#[test]
+fn the_hat_menu_includes_all_three_stick_areas_and_both_pedal_strokes() -> TestResult {
+    let mut harness = tall(quiet_for(sixteenths(&[(Instrument::HiHat, "X")])));
+    for (label, note) in [
+        ("Bow · Closed", 42),
+        ("Edge · Half-open", 46),
+        ("Bell · Open", 46),
+        ("Pedal · Chick", 44),
+        ("Foot splash", 46),
+    ] {
+        harness.get_by_label("Track 1 sound").click();
+        harness.run();
+        harness.get_by_label(&format!("Hi-hat · {label}")).click();
+        harness.run();
+        assert_eq!(row(&harness, 0)?.selected_sound().key.number(), note);
+        assert_eq!(
+            harness
+                .get_by_label("Track 1 sound")
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some(label)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_custom_sound_is_listed_as_chosen_and_can_be_replaced() -> TestResult {
     let mut app = quiet();
     app.model
-        .set_sound(0, SoundChoice::Custom("/music/snap.wav".into()));
+        .set_sound(0, SoundChoice::file("/music/snap.wav".into()));
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
     harness.get_by_label("Track 1 sound").click();
@@ -314,13 +476,13 @@ fn a_custom_sound_is_listed_as_chosen_and_can_be_replaced() -> TestResult {
     file.ok_or("it is not in the list")?.click();
     harness.run();
     assert!(!egui::Popup::is_any_open(&harness.ctx));
-    let kept = SoundChoice::Custom("/music/snap.wav".into());
+    let kept = SoundChoice::file("/music/snap.wav".into());
     assert_eq!(row(&harness, 0)?.sound, kept);
     harness.get_by_label("Track 1 sound").click();
     harness.run();
-    harness.get_by_label("Dark").click();
+    harness.get_by_label("Ride · Bow · Dark").click();
     harness.run();
-    assert_eq!(row(&harness, 0)?.sound, SoundChoice::Builtin(1));
+    assert_eq!(row(&harness, 0)?.sound, SoundChoice::builtin(1));
     Ok(())
 }
 
@@ -445,9 +607,11 @@ fn the_playhead_is_drawn_for_every_kind_of_row() {
     for theme in theme::THEMES {
         let mut harness = window(
             with_model(fake::host([Ok(Rc::clone(&output))]), model.clone()),
-            1000.0,
+            crate::OPENING_SIZE.x,
             theme,
         );
+        // The extra tuplet controls wrap. Keep all four rows on screen.
+        harness.set_size(crate::OPENING_SIZE);
         {
             let mut state = output.borrow_mut();
             state.transport = Transport::Playing;
@@ -456,23 +620,45 @@ fn the_playhead_is_drawn_for_every_kind_of_row() {
         harness.step();
         harness.step();
         harness.get_by_label("Stop");
-        // The ring is around one square of every track, a little outside it.
+        // The snare's faster clock leaves room for a marker above the step.
+        // The other tracks use a ring around their step.
         let ring = theme::playhead_ring(theme);
         let (_, boxes) = painted(&harness);
         let rings: Vec<_> = boxes.iter().filter(|drawn| drawn.stroke == ring).collect();
-        assert_eq!(rings.len(), 4);
+        assert_eq!(rings.len(), 3);
         for square in [
             "Track 1 step 2: stroke",
             "Track 2 step 2: rest",
-            "Track 3 step 2: rest",
             "Track 4 step 3: rest",
         ] {
+            assert!(in_sight(&harness, square), "{square}");
             let square = harness.get_by_label(square).rect();
             assert!(
                 rings.iter().any(|ring| square.contains(ring.rect.center())),
                 "{square:?}"
             );
         }
+        let label = "Track 3 step 2: rest";
+        assert!(in_sight(&harness, label));
+        let snare = harness.get_by_label(label).rect();
+        let markers = boxes
+            .iter()
+            .filter(|b| b.fill == ring.color && snare.contains_rect(b.rect));
+        assert_eq!(markers.count(), 1);
+        // At a slower tempo the same row has room for the full outline.
+        harness
+            .state_mut()
+            .model
+            .set_own_bpm(2, Some(Tempo::clamped(110)));
+        harness.run_steps(2);
+        let snare = harness.get_by_label(label).rect();
+        let (_, boxes) = painted(&harness);
+        assert_eq!(boxes.iter().filter(|b| b.stroke == ring).count(), 4);
+        assert!(
+            boxes
+                .iter()
+                .any(|b| b.stroke == ring && snare.contains(b.rect.center()))
+        );
     }
 }
 
@@ -532,7 +718,7 @@ fn the_tuplet_wraps_as_one_phrase_clear_of_the_volume_slider() -> TestResult {
             .with_context_setup(theme::install)
             .build_eframe(|_| app);
         harness.run();
-        let strokes = harness.get_by_label("Track 2 tuplet strokes").rect();
+        let strokes = harness.get_by_label("Track 2 tuplet steps").rect();
         let beats = harness.get_by_label("beats").rect();
         // The percentage field and the slider have the same accessible name.
         let slider = harness
@@ -576,7 +762,7 @@ fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult
         harness.set_size(egui::vec2(width, crate::MIN_SIZE.y));
         harness.run();
         // A control that is not found fails the test, or a new name would leave it unchecked.
-        let phrase = ["strokes over", "beats"].map(|text| {
+        let phrase = ["steps over", "beats"].map(|text| {
             let rects: Vec<_> = harness
                 .query_all_by_label(text)
                 .map(|node| node.rect())
@@ -597,7 +783,7 @@ fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult
                 "notation",
             ];
             if matches!(step, StepChoice::Tuplet { .. }) {
-                names.extend(["tuplet strokes", "tuplet beats"]);
+                names.extend(["tuplet steps", "tuplet beats"]);
             }
             if index >= steps.len() {
                 names.push("own tempo BPM");
@@ -685,6 +871,7 @@ pub(super) struct Painted {
 pub(super) struct Boxed {
     rect: egui::Rect,
     corners: egui::CornerRadius,
+    stroke_kind: egui::StrokeKind,
     fill: egui::Color32,
     pub(super) stroke: egui::Stroke,
 }
@@ -704,6 +891,7 @@ fn collect(shape: &egui::Shape, lines: &mut Vec<Painted>, boxes: &mut Vec<Boxed>
         egui::Shape::Rect(rect) => boxes.push(Boxed {
             rect: rect.rect,
             corners: rect.corner_radius,
+            stroke_kind: rect.stroke_kind,
             fill: rect.fill,
             stroke: rect.stroke,
         }),
@@ -811,6 +999,162 @@ fn the_overview_says_in_words_what_it_shows() {
     let mut harness = dark();
     harness.run();
     harness.get_by_label("Overview: 15 beats, 4 tracks, limbs meet 22 times");
+}
+
+#[test]
+fn choosing_a_limb_changes_the_score_and_undo_but_sends_no_audio() -> TestResult {
+    use syzygy_engine::Limb::RightHand;
+    let (app, output, _) = with_sound_for(sixteenths(&[
+        (Instrument::Ride, "X"),
+        (Instrument::HiHat, "g"),
+    ]));
+    let mut harness = tall(app);
+    output.borrow_mut().calls.clear();
+    for track in [1, 2] {
+        harness.get_by_label(&format!("Track {track} limb")).click();
+        harness.run();
+        assert!(harness.query_by_label("Left foot").is_none());
+        harness.get_by_label("Right hand").click();
+        harness.run();
+        assert_eq!(row(&harness, track - 1)?.limb, Some(RightHand));
+    }
+    let warning = "Beat 1 · Tracks 1, 2 need the same right hand";
+    let hint = "Choose Either hand on one track or move a hit.";
+    harness.get_by_label(hint);
+    harness.get_by_label(warning);
+    assert!(harness.query_by_label("Next conflict").is_none());
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert_eq!(row(&harness, 1)?.limb, None);
+    assert!(harness.query_by_label(hint).is_none());
+    assert!(harness.query_by_label(warning).is_none());
+    harness.get_by_label("Redo").click();
+    harness.run();
+    harness.get_by_label(warning);
+    harness.get_by_label("Track 1 limb").click();
+    harness.run();
+    harness.get_by_label("Either hand").click();
+    harness.run();
+    assert_eq!(row(&harness, 0)?.limb, None);
+    assert!(harness.query_by_label(warning).is_none());
+    assert!(
+        output.borrow().calls.is_empty(),
+        "{:?}",
+        output.borrow().calls
+    );
+    Ok(())
+}
+
+#[test]
+fn choosing_a_limb_on_a_pedal_reaches_only_feet() -> TestResult {
+    let mut harness = tall(quiet_for(syzygy_document::model::Model::default()));
+    harness.get_by_label("Track 2 limb").click();
+    harness.run();
+    harness.get_by_label("Automatic · Left foot");
+    assert!(harness.query_by_label("Right hand").is_none());
+    harness.get_by_label("Right foot").click_accesskit();
+    harness.run();
+    assert_eq!(row(&harness, 1)?.limb, Some(syzygy_engine::Limb::RightFoot));
+    harness.get_by_label("Choose the other foot on one track or move a hit.");
+    harness.get_by_label("Beat 1 · Tracks 2, 4 need the same right foot");
+    Ok(())
+}
+
+#[test]
+fn hovering_a_step_shows_the_track_and_step_used_in_limb_warnings() {
+    let mut harness = tall(quiet_for(syzygy_document::model::Model::default()));
+    harness.get_by_label("Track 3 step 5: accent").hover();
+    harness.run_steps(8);
+    harness.get_by_label_contains("Track 3 step 5: accent\nClick to cycle");
+}
+
+#[test]
+fn the_limb_warning_reaches_the_reason_and_the_exact_steps_at_both_window_sizes() {
+    for size in [crate::MIN_SIZE, crate::OPENING_SIZE] {
+        let mut model = syzygy_document::model::Model::default();
+        model.set_sound(1, SoundChoice::builtin(2));
+        let heading = OverviewState::of(&model).summary();
+        let mut harness = window(quiet_for(model), size.x, egui::Theme::Dark);
+        harness.set_size(size);
+        harness.run();
+        let warning = "9 limb conflicts";
+        assert!(in_sight(&harness, warning), "{size:?}");
+        for _ in 0..2 {
+            harness.get_by_label(warning).click_accesskit();
+            harness.run();
+            assert!(harness.get_by_label(&heading).accesskit_node().is_focused());
+            for label in [
+                "Beat 2 · Tracks 1, 2, 3 need more than two hands",
+                "Track 1 step 5 (Ride · Bow)   /   Track 2 step 1 (Hi-hat · Bow · Open)   /   Track 3 step 5 (Snare · Centre)",
+                "Next conflict",
+            ] {
+                assert!(
+                    in_sight(&harness, label),
+                    "{label} at {size:?}, heading {:?}, target {:?}",
+                    harness.get_by_label(&heading).rect(),
+                    harness.query_by_label(label).map(|node| node.rect())
+                );
+            }
+            harness.get_by_label(&heading).click();
+            harness.run();
+            assert!(harness.query_by_label("Next conflict").is_none());
+        }
+    }
+}
+
+#[test]
+fn reading_the_same_limb_check_and_steps_again_needs_no_allocation() {
+    let mut model = syzygy_document::model::Model::default();
+    model.set_sound(1, SoundChoice::builtin(2));
+    let mut cache = syzygy_document::model::OverviewCache::of(&model);
+    assert!(cache.conflict_at(0).is_some());
+    let measured = allocation_counter::measure(|| {
+        std::hint::black_box(cache.summary());
+        std::hint::black_box(cache.limb_notice());
+        std::hint::black_box(cache.conflict_at(0));
+    });
+    assert_eq!(measured.count_total, 0);
+}
+
+#[test]
+fn the_limb_notice_distinguishes_unchecked_from_clear_and_follows_undo() {
+    let mut harness = window(
+        quiet_for(syzygy_document::model::Model::default()),
+        1000.0,
+        egui::Theme::Dark,
+    );
+    harness.run();
+    let text = "Limbs not checked";
+    assert!(harness.query_by_label(text).is_none());
+    harness.get_by_label("Track 1 own tempo").click();
+    harness.run();
+    assert!(in_sight(&harness, text));
+    harness.get_by_label(text).click();
+    harness.run();
+    let reason = OverviewState::OwnTempo.summary();
+    assert!(in_sight(&harness, &reason));
+    harness.get_by_label("Undo").click();
+    harness.run();
+    assert!(harness.query_by_label(text).is_none());
+}
+
+#[test]
+fn limb_conflicts_can_be_read_one_by_one_without_seeing_the_chart() {
+    let mut model = syzygy_document::model::Model::default();
+    model.set_sound(1, syzygy_document::model::SoundChoice::builtin(2));
+    let mut harness = tall(quiet_for(model));
+    harness.get_by_label("Move a hit to another step or use a pedal stroke.");
+    harness.get_by_label("Beat 2 · Tracks 1, 2, 3 need more than two hands");
+    harness.get_by_label("Next conflict").click();
+    harness.run();
+    harness.get_by_label("Beat 8 · Tracks 1, 2, 3 need more than two hands");
+    harness.get_by_label("Track 1 step 1 (Ride · Bow)   /   Track 2 step 1 (Hi-hat · Bow · Open)   /   Track 3 step 5 (Snare · Centre)");
+    harness.get_by_label("Previous conflict").click();
+    harness.run();
+    harness.get_by_label("Beat 2 · Tracks 1, 2, 3 need more than two hands");
+    harness.get_by_label("Previous conflict").click();
+    harness.run();
+    harness.get_by_label("Beat 40 · Tracks 1, 2, 3 need more than two hands");
 }
 
 #[test]
@@ -955,6 +1299,21 @@ fn a_track_with_its_own_tempo_hides_the_overview_and_the_export_says_why() {
 }
 
 #[test]
+fn losing_the_overview_cannot_cancel_a_press_on_another_export() {
+    for format in [Export::Midi, Export::Wav] {
+        let (mut harness, _menu, _output, host) = with_menu();
+        let press = delayed_click(harness.get_by_label(format.label()));
+        harness
+            .state_mut()
+            .model
+            .set_own_bpm(1, Some(Tempo::clamped(133)));
+        harness.event(press);
+        harness.run();
+        assert_eq!(host.borrow().asked, [FileRequest::Export(format)]);
+    }
+}
+
+#[test]
 fn a_pattern_that_takes_too_long_hides_the_overview_and_says_why() {
     let mut app = quiet();
     for (row, length) in [32, 31, 29, 27].into_iter().enumerate() {
@@ -1077,7 +1436,12 @@ fn the_lanes_are_named_and_the_beats_counted_in_the_picture() {
     let harness = tall(quiet_for(three_lines()));
     let words = texts(&harness);
     // 42 beats on three lines: each lane's name is at the left of each.
-    for name in ["1 Ride", "2 Hi-hat", "3 Snare", "4 Kick"] {
+    for name in [
+        "1 Ride · Bow",
+        "2 Hi-hat · Bow · Closed",
+        "3 Snare · Centre",
+        "4 Kick · RF",
+    ] {
         assert_eq!(
             words.iter().filter(|word| *word == name).count(),
             3,
@@ -1266,7 +1630,7 @@ fn many_missing_sounds_leave_the_tracks_in_sight() -> TestResult {
     }
     for index in 0..MAX_TRACKS {
         let path = directory.path().join(format!("{long}{index}.wav"));
-        model.set_sound(index, SoundChoice::Custom(path));
+        model.set_sound(index, SoundChoice::file(path));
     }
     for size in [
         crate::MIN_SIZE,
@@ -1276,7 +1640,7 @@ fn many_missing_sounds_leave_the_tracks_in_sight() -> TestResult {
         let harness = small_window(model.clone(), size);
         let status = harness.state().shown().ok_or("no status")?;
         let start = format!(
-            "16 sound files could not be loaded; using the default sounds instead (first: could not read {long}0.wav"
+            "16 sound files could not be loaded; using synthesised sounds instead (first: could not read {long}0.wav"
         );
         assert!(status.text.starts_with(&start), "{}", status.text);
         assert!(!status.text.contains(&format!("{long}1.wav")));
@@ -1443,11 +1807,23 @@ fn a_narrow_rest_is_shorter_than_a_ghost() -> TestResult {
 
 #[test]
 fn the_marks_on_a_narrow_rest_stay_at_the_edges_of_the_step() -> TestResult {
-    let mut model = sixteenths(&[(Instrument::Ride, ".g")]);
-    model.bpm = Tempo::clamped(40);
-    model.set_own_bpm(0, Some(Tempo::clamped(240)));
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let mut fast = sixteenths(&[(Instrument::Ride, ".g")]);
+        fast.bpm = Tempo::clamped(40);
+        fast.set_own_bpm(0, Some(Tempo::clamped(240)));
+        check_narrow_rest(fast, theme)?;
+        let mut thirty_seconds = sixteenths(&[(Instrument::Ride, ".g")]);
+        syzygy_document::fixtures::row_mut(&mut thirty_seconds, 0)?.step = StepChoice::Tuplet {
+            strokes: 8,
+            beats: 1,
+        };
+        check_narrow_rest(thirty_seconds, theme)?;
+    }
+    Ok(())
+}
+
+fn check_narrow_rest(model: syzygy_document::model::Model, theme: egui::Theme) -> TestResult {
     let (app, output, _) = with_sound_for(model);
-    let theme = egui::Theme::Light;
     let mut harness = window(app, crate::OPENING_SIZE.x, theme);
     harness.run();
     let label = "Track 1 step 1: rest";
@@ -1495,10 +1871,11 @@ fn the_focus_of_a_wide_step_is_painted_over_its_tile() -> TestResult {
 #[test]
 fn each_number_of_a_tuplet_has_its_own_word() -> TestResult {
     for (strokes, beats, words) in [
-        (1, 3, ["stroke over", "beats"]),
-        (3, 1, ["strokes over", "beat"]),
+        (1, 3, ["step over", "beats"]),
+        (3, 1, ["steps over", "beat"]),
+        (5, 4, ["steps over", "beats"]),
     ] {
-        let mut model = sixteenths(&[(Instrument::Ride, "Xx")]);
+        let mut model = sixteenths(&[(Instrument::Ride, "X.")]);
         syzygy_document::fixtures::row_mut(&mut model, 0)?.step =
             StepChoice::Tuplet { strokes, beats };
         let harness = small_window(model, crate::MIN_SIZE);
@@ -1510,14 +1887,14 @@ fn each_number_of_a_tuplet_has_its_own_word() -> TestResult {
 }
 
 #[test]
-fn one_stroke_over_one_beat_is_one_step() -> TestResult {
+fn a_one_step_tuplet_and_a_one_step_cell_both_use_the_singular() -> TestResult {
     let mut model = sixteenths(&[(Instrument::Ride, "X")]);
     syzygy_document::fixtures::row_mut(&mut model, 0)?.step = StepChoice::Tuplet {
         strokes: 1,
         beats: 1,
     };
     let harness = small_window(model, crate::MIN_SIZE);
-    for label in ["stroke over", "beat", "1 step"] {
+    for label in ["step over", "beat", "1 step"] {
         harness.get_by_label(label);
     }
     Ok(())
@@ -1545,5 +1922,223 @@ fn a_clipped_step_is_painted_once_focus_scrolls_it_into_view() -> TestResult {
     assert!(in_sight(&harness, &last));
     assert!(drawn(&harness, &last));
     assert!(!drawn(&harness, "Track 1 step 1: accent"));
+    Ok(())
+}
+
+#[test]
+fn editing_the_pattern_moves_a_missing_conflict_back_to_the_last_remaining_one() {
+    let model = sixteenths(&[
+        (Instrument::Ride, "X...X...X..."),
+        (Instrument::Snare, "X..."),
+        (Instrument::Tom, "X..."),
+    ]);
+    let mut harness = tall(quiet_for(model));
+    harness.get_by_label("Previous conflict").click();
+    harness.run();
+    harness.get_by_label("Beat 3 · Tracks 1, 2, 3 need more than two hands");
+    harness.state_mut().model.set_notation(0, "X...X...");
+    harness.run();
+    harness.get_by_label("2 of 2");
+    harness.get_by_label("Beat 2 · Tracks 1, 2, 3 need more than two hands");
+}
+
+#[test]
+fn only_conflicting_hands_get_diamonds_in_the_window() -> TestResult {
+    fn diamonds(shape: &egui::Shape, ink: egui::Color32) -> usize {
+        match shape {
+            egui::Shape::Vec(children) => children.iter().map(|s| diamonds(s, ink)).sum(),
+            egui::Shape::Path(path)
+                if path.closed && path.fill == ink && path.points.len() == 4 =>
+            {
+                1
+            }
+            _ => 0,
+        }
+    }
+    let mut model = sixteenths(&[
+        (Instrument::Ride, "X"),
+        (Instrument::HiHat, "X"),
+        (Instrument::Kick, "X"),
+    ]);
+    for index in 0..2 {
+        syzygy_document::fixtures::row_mut(&mut model, index)?.limb =
+            Some(syzygy_engine::Limb::RightHand);
+    }
+    let mut harness = tall(quiet_for(model));
+    let ink = theme::palette(egui::Theme::Dark).warn;
+    let count = |h: &Harness<'static, DrumApp>| {
+        h.output()
+            .shapes
+            .iter()
+            .map(|clipped| diamonds(&clipped.shape, ink))
+            .sum::<usize>()
+    };
+    assert_eq!(count(&harness), 2);
+    syzygy_document::fixtures::row_mut(&mut harness.state_mut().model, 1)?.limb = None;
+    harness.run();
+    assert_eq!(count(&harness), 0);
+    Ok(())
+}
+
+#[test]
+fn undoing_a_stick_hat_never_turns_a_right_hand_choice_into_a_right_foot() -> TestResult {
+    let mut model = four_tracks();
+    model.set_sound(1, SoundChoice::builtin(9));
+    let mut harness = tall(quiet_for(model));
+    for label in ["Track 2 sound", "Hi-hat · Bow · Open", "Track 2 limb"] {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+    let old = delayed_click(harness.get_by_label("Right hand"));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    assert_eq!(row(&harness, 1)?.sound_label(), "Pedal · Chick");
+    assert_eq!(row(&harness, 1)?.limb, None);
+    harness.event(old);
+    harness.run();
+    assert_eq!(row(&harness, 1)?.limb, None);
+    harness.get_by_label("Right foot").click_accesskit();
+    harness.run();
+    assert_eq!(row(&harness, 1)?.limb, Some(syzygy_engine::Limb::RightFoot));
+    Ok(())
+}
+
+#[test]
+fn undoing_an_instrument_change_never_turns_a_rimshot_into_a_ride_bell() -> TestResult {
+    let mut harness = tall(quiet_for(four_tracks()));
+    for label in ["Track 1 instrument", "Snare", "Track 1 sound"] {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+    let old = delayed_click(harness.get_by_label("Snare · Rimshot"));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    assert_eq!(row(&harness, 0)?.sound_label(), "Bow · Bright");
+    harness.event(old);
+    harness.run();
+    assert_eq!(row(&harness, 0)?.sound_label(), "Bow · Bright");
+    harness
+        .get_by_label("Ride · Bell · Clear")
+        .click_accesskit();
+    harness.run();
+    assert_eq!(row(&harness, 0)?.sound_label(), "Bell · Clear");
+    Ok(())
+}
+
+#[test]
+fn the_reason_limbs_cannot_be_checked_receives_keyboard_focus() {
+    let mut harness = tall(quiet_for(four_tracks()));
+    harness.get_by_label("Track 1 own tempo").click();
+    harness.run();
+    harness.get_by_label("Limbs not checked").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let reason = OverviewState::OwnTempo.summary();
+    assert!(harness.get_by_label(&reason).accesskit_node().is_focused());
+}
+
+#[test]
+fn the_playhead_surrounds_a_quintuplet_hit_and_leaves_a_rest_short() -> TestResult {
+    use syzygy_engine::Step;
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        for (symbol, name, step) in [
+            ("X", "accent", Step::Accent),
+            ("g", "ghost", Step::Ghost),
+            (".", "rest", Step::Rest),
+        ] {
+            let text = format!("{symbol}X...");
+            let mut model = sixteenths(&[(Instrument::Ride, &text)]);
+            syzygy_document::fixtures::row_mut(&mut model, 0)?.step = StepChoice::Tuplet {
+                strokes: 5,
+                beats: 1,
+            };
+            let (app, output, _) = with_sound_for(model);
+            let mut harness = window(app, crate::OPENING_SIZE.x, theme);
+            harness.run();
+            output.borrow_mut().transport = Transport::Playing;
+            harness.run_steps(3);
+            let (_, boxes) = painted(&harness);
+            let square = harness
+                .get_by_label(&format!("Track 1 step 1: {name}"))
+                .rect();
+            let ring = theme::playhead_ring(theme);
+            let outline = boxes
+                .iter()
+                .find(|b| square.contains(b.rect.center()) && b.stroke == ring);
+            if step == Step::Rest {
+                assert!(outline.is_none());
+                assert!(boxes.iter().any(|b| b.fill == ring.color
+                    && square.contains_rect(b.rect)
+                    && b.rect.bottom() < square.center().y));
+            } else {
+                let outline = outline.ok_or("no ring around the quintuplet hit")?;
+                assert_eq!(outline.stroke_kind, egui::StrokeKind::Outside);
+                assert!(
+                    square
+                        .expand(0.01)
+                        .contains_rect(outline.rect.expand(ring.width))
+                );
+                let ink = theme::step_look(theme, Instrument::Ride, step).fill;
+                assert!(
+                    boxes
+                        .iter()
+                        .any(|b| b.rect == outline.rect && b.fill == ink)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_hat_slash_follows_the_written_strokes_in_both_themes() -> TestResult {
+    use syzygy_document::fixtures::row_mut;
+    use syzygy_document::instrument::kit::Kit;
+    use syzygy_engine::Articulation::{HatBowOpen, HatPedal};
+
+    let mut model = sixteenths(&[(Instrument::HiHat, "XX"), (Instrument::HiHat, "X.")]);
+    for (index, stroke) in [HatBowOpen, HatPedal].into_iter().enumerate() {
+        let preset = Kit::shipped().preset(stroke).ok_or("no hi-hat stroke")?;
+        model.set_sound(index, SoundChoice::builtin(preset.variant()));
+    }
+    model.make_instrument(0, &|_| false);
+    let width = crate::MIN_SIZE.x;
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let mut harness = window(quiet_for(model.clone()), width, theme);
+        harness.set_size(egui::vec2(width, 1500.0));
+        let marks = |h: &Harness<'static, DrumApp>| {
+            lines_of(
+                h,
+                syzygy_export::look::SLASH_WIDTH,
+                theme::palette(theme).text,
+            )
+            .into_iter()
+            .filter(|line| {
+                (line.to.x - line.from.x - 7.0).abs() < 0.01
+                    && (line.from.y - line.to.y - 7.0).abs() < 0.01
+            })
+            .count()
+        };
+        for (muted, solo, volume) in [
+            (false, false, 100),
+            (true, false, 100),
+            (false, true, 100),
+            (false, false, 0),
+        ] {
+            let model = &mut harness.state_mut().model;
+            row_mut(model, 0)?.solo = solo;
+            let pedal = row_mut(model, 1)?;
+            pedal.muted = muted;
+            pedal.strip.volume = Volume::clamped(volume);
+            harness.run();
+            harness.get_by_label_contains("A slash marks");
+            assert_eq!(marks(&harness), 1);
+        }
+        harness.state_mut().model.set_notation(1, "..");
+        harness.run();
+        assert!(harness.query_by_label_contains("A slash marks").is_none());
+        assert_eq!(marks(&harness), 0);
+    }
     Ok(())
 }

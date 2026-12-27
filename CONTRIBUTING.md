@@ -3,29 +3,36 @@
 ## Make or change a sound by ear
 
 ```bash
-cargo run -p syzygy --example sound_lab
+cargo run --release -p syzygy --example sound_lab
 ```
 
-The sound lab is the instrument panel of the app, on its own. Every sound that comes
-with the app is made in it. Pick a start under **New instrument**, or one that comes
-with the app under **Open**, move the sliders, and **Listen**, or press **Play** to
-hear it alone or in the starter groove. You can compare it with the sounds of the
-kit. Then:
+Sound Lab uses the app's instrument editor. **New instrument** starts a copy
+of a kit sound. Use **Add from kit…** to give your instrument more sounds.
+**Open** edits a kit instrument, an instrument supplied with the app or a
+draft from this session. Save any drafts you want before closing the lab.
 
-- **Save to the kit**, for an instrument of the kit, changes its sounds for every
-  user, by writing them into `crates/document/assets/kit.json`. Patterns that use
-  them sound different from then on, so say so in the release notes.
-- **Save to the app**, for any other, makes it an instrument that every user has, by
-  writing it into `crates/document/assets/instruments.json`. A sound there cannot play
-  a WAV file. **Replace the saved one**, **Save as X 2** and **Remove from the app**
+Use **Listen** for one accent. Press **Play** with **Alone** for ghosts,
+strokes and accents, or **In the groove** for the starter backing.
+Switch between **This instrument** and a **Kit sound…**
+to compare the same part with the same backing. The backing uses the starter
+groove, leaving out parts that would double the instrument or need a third
+hand. Try both stick and pedal sounds on the hi-hat.
+
+- **Save Ride to the kit**, for example, writes the Ride sounds to
+  `crates/document/assets/kit.json`. This changes how existing patterns
+  sound for everyone who installs the next build. Mention it in release notes.
+- **Save to the app** puts a made instrument in
+  `crates/document/assets/instruments.json`. It cannot use personal WAV
+  files. **Replace the saved one**, **Save as X 2** and **Remove from the app**
   work as they do in the app.
-- **Copy code** gives you the chosen sound as Rust code, for a sound that is no
-  instrument.
+- **Copy code** puts the sound's design on the clipboard, for example to
+  use for a metronome click.
 
-Start the app again to hear what you saved.
+While the lab checks and writes a file, you can still stop playback. If
+another window has changed the same instrument, compare the two before
+trying again. Rebuild the app to hear the changes there.
 
-There are three kinds of instrument, each with its own knobs. They are in
-`crates/audio/src/synth/design/`:
+The three kinds of sound live in `crates/audio/src/synth/design/`.
 
 | Kind | For | Knobs |
 |---|---|---|
@@ -33,26 +40,32 @@ There are three kinds of instrument, each with its own knobs. They are in
 | `Bell` | Cowbells, ride bells | pitch, length, clank, overtones, stick, brightness |
 | `Cymbal` | Rides, hi-hats, crashes | length, brightness, stick, ping, wash, ring |
 
-All of them also have a `level`: how loud the sound is next to the rest of the kit.
+Each also has **Body** for resonance and **Level** for loudness in the kit.
+Ghosts, strokes and accents each have their own tone. Where the strike has
+a noise burst, each track cycles through three attacks at each strength.
+Only the first 20 ms vary. They share the ringing tail. **Listen** uses the
+first attack so you can compare small changes.
 
-Every user gets what is saved to the app, so it has to be good enough: heard next
-to the kit, at once, and brighter the harder it is hit. The lab says what is wrong
-when you save, and the tests check it again, for the kit too. The rules are in
-`crates/audio/src/synth/flaw.rs`. Only your ears can tell whether it sounds good.
+The lab and tests check the sounds at six sample rates from 44.1 to 192 kHz.
+See `crates/audio/src/synth/flaw.rs` for the checks on attack, level and
+brightness. Judge the sound by ear too. Listen to single hits and repeated
+ones. A ride that sounds good once can whistle after several bars. Try
+sixteenths at 140 BPM and eighths at 164 BPM in the app. Check that the
+hi-hat pedal cuts an open stroke short in both playback and WAV.
 
 ## Add a sound to an instrument of the kit
 
-**Open** the instrument in the sound lab, choose the sound that comes nearest, **Add a
-sound**, give it a name and **Save to the kit**. No code changes: the menu, playback,
-export and saved files ask the kit what there is, and the tests check every sound in it.
+**Open** the kit instrument and **Duplicate** the closest sound. Give the
+copy a name and choose its technique. **Load knobs…** borrows another
+sound's settings while preserving the technique and MIDI note. Adjust the
+knobs and save. Sounds must have distinct designs and menu labels. A new
+sound with an existing technique needs no new code.
 
-**Do not reorder, rename or remove sounds.** A saved pattern refers to a sound by its
-place in the list, so the lab saves only a list in which the sounds that were there
-are where they were. The name of a sound is in no pattern. To give it another one,
-change it in the file, and in `crates/document/src/storage.rs`, where a test lists the
-released names. A sound that has not been released yet can be taken out of the file.
-
-When the knobs are not enough, the kind of instrument lacks one, or a kind is missing.
+**Append only.** A pattern stores a kit sound by position. The lab protects
+existing names, positions and techniques. The tests in
+`crates/document/src/instrument/kit.rs` check the slot order, technique and
+note. The tests in `crates/document/src/storage.rs` also open older patterns,
+including the former separate ride bell.
 
 ## Add a kind of instrument
 
@@ -63,8 +76,8 @@ all of it is in one folder, `crates/audio/src/synth/design/`:
    is the shortest one to copy. The `knobs` list is the only place that says
    what a knob is called, what it does and how far it goes: the sliders and the
    saved files go by it.
-2. In `design.rs`, a variant of `Design` and a line in `factory` and `factory_mut`,
-   and in `start.rs` at least one `Start` that uses it.
+2. In `design.rs`, a variant of `Design`, a blank design in `from_knobs` and an
+   arm in each match. Add a fixed example for the knob tests.
 3. The name of the struct in the `pub use` lines of `design.rs` and, one folder
    up, of `synth.rs`.
 
@@ -77,12 +90,20 @@ What a kind makes of its knobs is what the kit sounds like, and every instrument
 somebody made. A test in `design.rs` holds it to what it was. If you change it on
 purpose, change the numbers there and say so in the release notes.
 
-After a release, a new knob, kind or colour also needs a new file version, and so
-does a new step unit or anything else new in a track, so that older releases say
-that a file is from a later one instead of calling it broken. Let `version_for` in
-`crates/document/src/storage.rs` choose a new version for the patterns that have it, and
-for a knob, kind or colour raise `LIST_VERSION` in
-`crates/document/src/instrument/shelf.rs` as well. Both must still read the older ones.
+Choose the oldest file version that carries all the settings. In
+`crates/document/src/storage.rs`, `version_for` uses pattern version 3 for
+an explicit limb, a WAV over a non-first kit sound, or a made instrument
+that needs the new format. The latter uses **Body**, a name that follows
+the preset, a named technique or different MIDI notes across sounds.
+`MadeInstrument::needs_new_format`
+also selects version 2 of the instrument list. A kit preset alone saves
+its index, even if its design uses **Body**.
+
+When a release adds a new kind, knob, colour or track setting, check
+`FORMAT_VERSION` there and `LIST_VERSION` in
+`crates/document/src/instrument/shelf.rs` for anything saved on the list.
+Raise each affected version once per release. Test reading the older files
+and refusing a newer version without overwriting it.
 
 ## List every choice
 
@@ -97,28 +118,31 @@ Check any promised order independently. Keep deliberate subsets such as
 
 ## Add an instrument to the kit
 
-Make it in the sound lab and **Save to the app** if you can: it needs no code then. The
-kit is only for an instrument that the code has to name, as the starter groove does.
+Prefer **Save to the app** for an instrument that needs no new playing
+technique. Use a kit instrument when the code needs to name it, for example
+in the starter groove.
 
-There are three places in the code, one for each thing that has to be decided:
+1. For a new instrument add its variant, `ALL` entry, name, permanent file
+   ID and default stroke in `crates/engine/src/instrument.rs`.
+2. For a new way to play it, add an `Articulation` and its `ALL` entry in
+   `crates/engine/src/articulation.rs`. Its `info` gives the instrument,
+   permanent ID, label, usual limb, General MIDI note and any hi-hat closure.
+   Check `area` if a single-area instrument gains a second one. Two strokes
+   can share a MIDI note. Use the technique to identify them.
+3. For a new instrument add a field to `KitFile` in
+   `crates/document/src/instrument/kit.rs` and follow the compiler. Put its
+   sounds in `crates/document/assets/kit.json` under the instrument ID. Keep
+   presets in this file alone. Playback and both editors use the same
+   `Kit`. The first sound is the default. `Kit::preset` finds the first
+   sound for a particular technique.
+4. Give a new instrument a colour for each theme in `shades` in
+   `crates/document/src/colours.rs`. The overview file uses them too.
+   The tests tell you which colours are too close. Bright green marks
+   where tracks meet.
 
-1. **What it is**, in `crates/engine/src/instrument.rs`: a variant of the enum, a
-   place in `ALL` (and one more in its length), and a line in `facts` with its
-   name, the id that saved files use, and its key in the General MIDI
-   percussion map. The id can never change after a release.
-2. **How it sounds**, in `crates/document/src/instrument/kit.rs`: a field of `Kit`
-   named after the id, and what the compiler asks for then. The file needs it too: copy
-   the sounds of another instrument in `crates/document/assets/kit.json` to its id, and
-   make them its own in the sound lab.
-3. **Its colour**, in `shades` in `crates/document/src/colours.rs`: one for the
-   dark theme and one for the light one, which the overview file has too. The tests
-   say which colour it is too close to. Bright green is taken: it marks where tracks meet.
-
-Then add it to the list of instruments under "Using it" in `README.md`.
-
-Leave the list in `version_for` in `crates/document/src/storage.rs` as it is. It has what
-Syzygy 0.5.5 and older know, so that a pattern with anything newer tells them so.
-Later versions say by themselves which instrument or sound they do not know.
+Update the instrument list in `README.md`. Leave the original instruments
+and sounds in `version_for` alone. They describe what versions up to 0.5.5
+could open. Later readers can report an unknown instrument or sound.
 
 ## Make a sound that is not an instrument
 

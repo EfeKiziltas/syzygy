@@ -1,9 +1,10 @@
 //! The sounds that are ringing.
 
-use syzygy_engine::Step;
+use syzygy_engine::{Hat, Step};
 
-use super::MAX_TRACKS;
+use super::{Lane, MAX_TRACKS};
 use crate::arrangement::Arrangement;
+use crate::sound::Contact;
 
 /// One sound currently playing.
 #[derive(Debug, Clone, Copy)]
@@ -14,6 +15,11 @@ pub(super) struct Voice {
     pub(super) track: usize,
     /// How hard the stroke was: which of the track's sounds this is.
     pub(super) step: Step,
+    /// A scheduled stroke waiting to sound or still playing its short
+    /// attack. Previews and ringing tails use the original samples.
+    pub(super) scheduled: Option<Contact>,
+    /// Retain the position at the strike, even if a later edit reuses its WAV.
+    pub(super) hat: Option<Hat>,
     /// How many samples of the sound have been played; also its age.
     pub(super) position: usize,
     pub(super) gain: f32,
@@ -27,17 +33,49 @@ impl Voice {
         active: false,
         track: 0,
         step: Step::Rest,
+        scheduled: None,
+        hat: None,
         position: 0,
         gain: 0.0,
         fade_left: 0,
     };
 }
 
-/// The samples that `voice` plays; empty if its track has none.
-pub(super) fn sound_of<'a>(arrangement: &'a Arrangement, voice: &Voice) -> &'a [f32] {
-    arrangement
-        .sound(voice.track)
-        .map_or(&[][..], |sounds| sounds.of(voice.step))
+/// A short alternative contact joins the same long tail. A buffer or
+/// a fade can end before, at, or after the join.
+pub(super) fn mix_voice(
+    voice: &mut Voice,
+    arrangement: &Arrangement,
+    target: &mut [f32],
+    fade: u16,
+) {
+    let Some(sounds) = arrangement.sound(voice.track) else {
+        voice.active = false;
+        return;
+    };
+    let add = |voice: &mut Voice, samples: &[f32], out: &mut [f32]| {
+        if fade == 0 {
+            add_voice(voice, samples, out);
+        } else {
+            add_fading_voice(voice, samples, out, fade);
+        }
+    };
+    let mut tail = target;
+    if let Some(contact) = voice.scheduled {
+        if let Some(attack) = sounds.attack(voice.step, contact) {
+            let left = attack.len().saturating_sub(voice.position);
+            let (first, rest) = tail.split_at_mut(left.min(tail.len()));
+            add(voice, attack, first);
+            if first.len() < left {
+                return;
+            }
+            tail = rest;
+        }
+        voice.scheduled = None;
+    }
+    // Even an empty remainder advances the active flag from the end of
+    // the contact to the end of the full sound.
+    add(voice, sounds.of(voice.step), tail);
 }
 
 /// How loud a stroke of the given strength is played, from 0.0 (silent) to 1.0.
@@ -97,13 +135,22 @@ pub(super) fn add_fading_voice(
 ///
 /// Returns the sound that was taken over, if it was still ringing, so it can
 /// fade out instead of stopping with a click.
-pub(super) fn start_voice(voices: &mut [Voice], track: usize, step: Step) -> Option<Voice> {
-    let any_free = voices.iter().any(|voice| !voice.active);
-    let slot = if any_free {
-        voices.iter_mut().find(|voice| !voice.active)
+pub(super) fn start_voice(
+    voices: &mut [Voice],
+    track: usize,
+    step: Step,
+    hat: Option<Hat>,
+    lane: Option<&mut Lane>,
+) -> Option<Voice> {
+    let slot = if let Some(free) = voices.iter_mut().find(|voice| !voice.active) {
+        free
     } else {
+        // An accent and a burst of previews can be equally new. The
+        // previews can give up a slot before their first sample, but
+        // never displace a scheduled stroke due on this very frame.
+        let available = |voice: &Voice| voice.position > 0 || voice.scheduled.is_none();
         let mut held = [0_usize; MAX_TRACKS];
-        for voice in voices.iter() {
+        for voice in voices.iter().filter(|v| available(v)) {
             for count in held.iter_mut().skip(voice.track).take(1) {
                 *count += 1;
             }
@@ -111,13 +158,10 @@ pub(super) fn start_voice(voices: &mut [Voice], track: usize, step: Step) -> Opt
         let most = held.iter().copied().max().unwrap_or(0);
         voices
             .iter_mut()
+            .filter(|v| available(v))
             .filter(|voice| held.get(voice.track).is_some_and(|&count| count == most))
-            .max_by_key(|voice| voice.position)
+            .max_by_key(|voice| voice.position)?
     };
-    // A pool that is not empty always has a slot; a pool with none starts
-    // the sound in a stand-in voice that is thrown away.
-    let mut stand_in = Voice::IDLE;
-    let slot = slot.unwrap_or(&mut stand_in);
     // A sound that has not made a sound yet has nothing to fade.
     let stolen = (slot.active && slot.position > 0).then_some(*slot);
     *slot = Voice {
@@ -125,6 +169,8 @@ pub(super) fn start_voice(voices: &mut [Voice], track: usize, step: Step) -> Opt
         track,
         step,
         gain: gain(step),
+        hat,
+        scheduled: lane.map(|lane| lane.next_contact(step)),
         ..Voice::IDLE
     };
     stolen

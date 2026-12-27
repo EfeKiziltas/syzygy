@@ -39,16 +39,14 @@ impl Host for RealSound {
     fn data_folder(&self) -> Option<PathBuf> {
         None
     }
-    fn spawn(&mut self, job: Box<dyn FnOnce() + Send>) {
+    fn spawn(&mut self, job: syzygy::background::Job) {
         self.0.spawn(job);
     }
 }
 
 /// The real machine, as far as these tests need it.
 fn native() -> RealSound {
-    RealSound(NativeHost {
-        ctx: egui::Context::default(),
-    })
+    RealSound(NativeHost::default())
 }
 
 /// An app without sound output, for the pictures.
@@ -261,7 +259,7 @@ fn snapshot_of_a_busy_light_ui() {
 fn snapshot_of_notices(theme: egui::Theme, name: &str) {
     let mut app = silent();
     let now = app.host.now();
-    let sounds = "could not read ride.wav: file not found; using the default sound instead";
+    let sounds = "could not read ride.wav: file not found; using a synthesised sound instead";
     app.notices
         .post(Topic::Sounds, Notice::warning(sounds), now);
     app.tell(Notice::info("Saved pattern.json"));
@@ -331,7 +329,7 @@ fn three_limbs(hat: &str, snare: &str, kick: &str) -> DrumApp {
         (Instrument::Kick, kick),
     ]);
     app.model
-        .set_sound(0, syzygy_document::model::SoundChoice::Builtin(2));
+        .set_sound(0, syzygy_document::model::SoundChoice::builtin(2));
     app
 }
 
@@ -403,9 +401,11 @@ fn snapshot_making(theme: egui::Theme, name: &str) {
     harness.run();
     harness.get_by_label("Make my own Ride…").click();
     harness.run();
-    // A few sounds, to see them side by side.
-    for _ in 0..2 {
-        harness.get_by_label("Track 1 add a sound").click();
+    // One ride with bow, edge and bell. The editor shows the bell's MIDI note.
+    for sound in ["Ride · Edge · Crash", "Ride · Bell · Ping"] {
+        harness.get_by_label("Track 1 add from kit").click();
+        harness.run();
+        harness.get_by_label(sound).click();
         harness.run();
     }
     harness.snapshot(name);

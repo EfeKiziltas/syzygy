@@ -11,13 +11,12 @@ mod tail;
 mod voice;
 
 use std::mem;
-use std::sync::Arc;
 
 use clock::{Clock, Lane, replace_lane};
 use num_traits::{CheckedSub as _, ToPrimitive as _};
-use syzygy_engine::{Beats, Step, StepDuration, Tempo};
+use syzygy_engine::{Beats, Hat, Part, Step, StepDuration, Tempo};
 use tail::Tails;
-use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, sound_of, start_voice};
+use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, mix_voice, start_voice};
 
 use crate::arrangement::Arrangement;
 use crate::metronome::Metronome;
@@ -52,6 +51,58 @@ fn sources(old: &Arrangement, new: &Arrangement) -> Sources {
     })
 }
 
+/// A ringing voice or a preview waiting for the next sample survives a
+/// reorder when the same track still plays the very same buffer.
+fn retained_slot(
+    old: &Arrangement,
+    new: &Arrangement,
+    sources: &Sources,
+    track: usize,
+    step: Step,
+) -> Option<usize> {
+    let slot = sources.iter().position(|source| *source == Some(track))?;
+    old.sound(track)?
+        .same_hit(new.sound(slot)?, step)
+        .then_some(slot)
+}
+
+/// Strokes in a single frame share one hi-hat position. Until we know
+/// which of them can sound, none of them may steal another drum's voice.
+#[derive(Debug, Clone, Copy)]
+struct Strike {
+    track: usize,
+    step: Step,
+    hat: Option<Hat>,
+}
+
+impl Strike {
+    fn new(track: usize, step: Step, part: &Part, strip: &ChannelStrip) -> Option<Self> {
+        (step.is_sounding() && !strip.is_silent()).then(|| Self {
+            track,
+            step,
+            hat: part.hat(),
+        })
+    }
+
+    fn start(
+        self,
+        voices: &mut [Voice],
+        tightest: Option<Hat>,
+        lane: Option<&mut Lane>,
+    ) -> Option<Voice> {
+        if self.hat.is_some() && self.hat != tightest {
+            return None;
+        }
+        start_voice(
+            voices,
+            self.track,
+            self.step,
+            self.hat.map(Hat::ringing),
+            lane,
+        )
+    }
+}
+
 /// Where the sounds of a track are added up: straight in `out` if its strip
 /// does nothing (`direct`), else in the track's own bus, as many frames of it.
 fn input_of<'a>(
@@ -64,22 +115,6 @@ fn input_of<'a>(
     match buses.get_mut(track) {
         Some(bus) if !is_direct => bus.get_mut(..out.len()).unwrap_or_default(),
         _ => out,
-    }
-}
-
-/// Starts the voice of a stroke of `track`, and returns the sound that had to
-/// make room for it. A rest starts nothing, and neither does a silenced track,
-/// so it takes no voice from the sounds that can be heard.
-fn sound_stroke(
-    voices: &mut [Voice],
-    strip: &ChannelStrip,
-    track: usize,
-    step: Step,
-) -> Option<Voice> {
-    if step.is_sounding() && !strip.is_silent() {
-        start_voice(voices, track, step)
-    } else {
-        None
     }
 }
 
@@ -107,10 +142,14 @@ pub struct Sequencer {
     count: u64,
     /// The click that is ringing. It belongs to no track.
     click: Voice,
+    /// A manual click due at the next sample, unless a beat takes its place.
+    preview_click: bool,
     voices: [Voice; MAX_VOICES],
+    /// Manual strikes due at the next sample.
+    previews: Vec<Strike>,
     /// Sounds that were cut off to make room, fading out. Mixed after `voices`.
     fading: [Voice; MAX_FADING],
-    /// Ends of sounds whose buffers left with an old arrangement.
+    /// Ends of sounds cut short by an edit or by closing the hi-hat.
     tails: Tails,
     /// How long a sound fades out, in frames; 0 cuts it off at once.
     fade_frames: u16,
@@ -146,7 +185,9 @@ impl Sequencer {
             metronome: None,
             count: 0,
             click: Voice::IDLE,
+            preview_click: false,
             voices: [Voice::IDLE; MAX_VOICES],
+            previews: Vec::with_capacity(MAX_VOICES),
             fading: [Voice::IDLE; MAX_FADING],
             tails: Tails::new(fade_frames),
             fade_frames,
@@ -159,6 +200,7 @@ impl Sequencer {
 
     /// Starts playing from beat 0, after the count-in of the metronome if there is one.
     pub fn play(&mut self) {
+        self.cancel_previews();
         self.count = self.metronome.as_ref().map_or(0, Metronome::beats_before);
         if self.count == 0 {
             self.start_tracks();
@@ -207,6 +249,7 @@ impl Sequencer {
     ///
     /// While it counts in the pattern has not begun, so the position is its start.
     pub fn stop(&mut self) {
+        self.cancel_previews();
         if self.transport == Transport::CountingIn {
             self.count = 0;
             self.rewind();
@@ -214,20 +257,43 @@ impl Sequencer {
         self.transport = Transport::Stopped;
     }
 
-    /// Starts the sound of `track` once, now, through its strip, whether playing
-    /// or not. The position and what is scheduled stay as they are.
+    /// Several commands can arrive before the first sample. Discard only
+    /// previews that have not started. A ringing cymbal or click keeps its tail.
+    fn cancel_previews(&mut self) {
+        self.previews.clear();
+        self.preview_click = false;
+    }
+
+    /// Plays `track` once through its strip at the next sample. A Play or Stop
+    /// before then cancels the preview. The scheduled pattern stays as it is.
     ///
     /// Nothing is heard of a rest, of a track that does not exist or of one
     /// that is silenced.
     pub fn strike(&mut self, track: usize, step: Step) {
-        let tracks = self.arrangement.pattern().tracks.len();
-        if let Some(strip) = self.strips.get(track)
-            && track < tracks
+        let Some(strip) = self.strips.get(track) else {
+            return;
+        };
+        let Some(row) = self.arrangement.pattern().tracks.get(track) else {
+            return;
+        };
+        let Some(hit) = Strike::new(track, step, &row.part, strip) else {
+            return;
+        };
+        // Reserved in new(). A burst of manual strikes cannot grow the pool,
+        // crowd out a closer hat or use space needed for a scheduled stroke.
+        if self.previews.len() < MAX_VOICES {
+            self.previews.push(hit);
+        } else if let Some(hat) = hit.hat.filter(|position| *position != Hat::Open)
+            && self
+                .previews
+                .iter()
+                .filter_map(|h| h.hat)
+                .all(|other| other > hat)
+            && let Some(slot) = self.previews.iter_mut().max_by_key(|h| h.hat)
         {
-            let stolen = sound_stroke(&mut self.voices, strip, track, step);
-            if let Some(stolen) = stolen {
-                fade_out(&mut self.fading, stolen, self.fade_frames);
-            }
+            // Replace a looser hat first, otherwise the last preview.
+            // A second close at the same instant would close nothing more.
+            *slot = hit;
         }
     }
 
@@ -307,29 +373,31 @@ impl Sequencer {
     /// Keeps the sounds that still play the same buffer, on the slot their
     /// track has now, and turns the others into tails.
     fn carry_voices(&mut self, old: &Arrangement, sources: &Sources) {
+        let new = &self.arrangement;
+        self.previews.retain_mut(|hit| {
+            let Some(slot) = retained_slot(old, new, sources, hit.track, hit.step) else {
+                return false;
+            };
+            hit.track = slot;
+            let position = new
+                .pattern()
+                .tracks
+                .get(slot)
+                .and_then(|track| track.part.hat());
+            position == hit.hat && new.strip(slot).gain() > 0.0
+        });
         // A sound that was fading already goes on from where it was.
         for voice in &mut self.voices {
             voice.fade_left = self.fade_frames;
         }
         let voices = self.voices.iter_mut().chain(&mut self.fading);
         for voice in voices.filter(|voice| voice.active) {
-            let now = sources
-                .iter()
-                .position(|source| *source == Some(voice.track));
-            let unchanged = now.is_some_and(|slot| {
-                old.sound(voice.track)
-                    .zip(self.arrangement.sound(slot))
-                    .is_some_and(|(before, after)| {
-                        Arc::ptr_eq(before.of(voice.step), after.of(voice.step))
-                    })
-            });
-            match now {
-                Some(slot) if unchanged => voice.track = slot,
-                _ => {
-                    let end = self.tails.open(voice.track);
-                    add_fading_voice(voice, sound_of(old, voice), end, self.fade_frames);
-                    voice.active = false;
-                }
+            if let Some(slot) = retained_slot(old, new, sources, voice.track, voice.step) {
+                voice.track = slot;
+            } else {
+                let end = self.tails.open(voice.track);
+                mix_voice(voice, old, end, self.fade_frames);
+                voice.active = false;
             }
         }
         self.tails.carry(sources, &mut self.strips);
@@ -343,13 +411,17 @@ impl Sequencer {
     pub fn set_track_strip(&mut self, track: usize, settings: StripSettings) {
         if let Some(strip) = self.strips.get_mut(track) {
             strip.set(settings);
+            if strip.is_silent() {
+                self.previews.retain(|hit| hit.track != track);
+            }
         }
     }
 
-    /// Has the click of the first beat of a bar heard once, now, whether playing or
-    /// not. Without a metronome there is none.
+    /// Previews the first beat of a bar, if a metronome is set. Like
+    /// [`strike`](Self::strike), this lasts only until the next Play or Stop
+    /// if the click has not sounded yet.
     pub fn click(&mut self) {
-        self.start_click(0);
+        self.preview_click = true;
     }
 
     /// Puts another metronome in place of the one there is, or none.
@@ -495,6 +567,7 @@ impl Sequencer {
         }
         // Not playing: what is still ringing rings out.
         if !rest.is_empty() {
+            self.start_previews(None);
             self.mix(rest);
         }
     }
@@ -597,12 +670,15 @@ impl Sequencer {
                 self.start_click(beat);
             }
         }
+        let tightest = self.start_previews(self.scheduled_hat(now));
         let tracks = self.arrangement.pattern().tracks.iter();
         let slots = tracks.zip(&mut self.lanes).zip(&self.strips);
         for (index, ((track, lane), strip)) in slots.enumerate() {
             while lane.is_due(now) {
                 let step = track.cell.step_at(lane.next_index);
-                if let Some(stolen) = sound_stroke(&mut self.voices, strip, index, step) {
+                if let Some(hit) = Strike::new(index, step, &track.part, strip)
+                    && let Some(stolen) = hit.start(&mut self.voices, tightest, Some(lane))
+                {
                     fade_out(&mut self.fading, stolen, self.fade_frames);
                     #[cfg(test)]
                     self.steals.push(now);
@@ -629,6 +705,7 @@ impl Sequencer {
     /// Fades out the click that is ringing, so that another can take its place or its
     /// samples can go. One of which nobody has heard anything yet has nothing to fade.
     fn end_click(&mut self) {
+        self.preview_click = false;
         self.click.active &= self.click.position > 0;
         if let Some(metronome) = self.metronome.as_ref().filter(|_| self.click.active) {
             self.click.fade_left = self.fade_frames;
@@ -636,6 +713,63 @@ impl Sequencer {
             let samples = metronome.samples(self.click.step);
             add_fading_voice(&mut self.click, samples, end, self.fade_frames);
         }
+    }
+
+    /// Look ahead only on hat lanes that are due. Other strokes still take
+    /// voices in track order, including when the pool is full.
+    fn scheduled_hat(&self, now: u64) -> Option<Hat> {
+        let tracks = self.arrangement.pattern().tracks.iter();
+        tracks
+            .zip(&self.lanes)
+            .zip(&self.strips)
+            .filter_map(|((track, lane), strip)| {
+                if !lane.is_due(now) || strip.is_silent() {
+                    return None;
+                }
+                let hat = track.part.hat()?;
+                // Several steps can round onto one frame at very low rates.
+                let mut probe = *lane;
+                while probe.is_due(now) {
+                    if track.cell.step_at(probe.next_index).is_sounding() {
+                        return Some(hat);
+                    }
+                    probe.point_at(probe.next_index.checked_add(1));
+                }
+                None
+            })
+            .min()
+    }
+
+    /// A scheduled click has first choice. Fade looser hat strokes through
+    /// their own strips before taking any voices.
+    fn start_previews(&mut self, scheduled: Option<Hat>) -> Option<Hat> {
+        if self.preview_click {
+            self.start_click(0);
+        }
+        let tightest = self
+            .previews
+            .iter()
+            .filter_map(|hit| hit.hat)
+            .chain(scheduled)
+            .min();
+        if let Some(tightest) = tightest.filter(|hat| *hat != Hat::Open) {
+            for voice in self
+                .voices
+                .iter_mut()
+                .filter(|v| v.active && v.hat.is_some_and(|position| position > tightest))
+            {
+                voice.fade_left = self.fade_frames;
+                let end = self.tails.open(voice.track);
+                mix_voice(voice, &self.arrangement, end, self.fade_frames);
+                voice.active = false;
+            }
+        }
+        for hit in self.previews.drain(..) {
+            if let Some(stolen) = hit.start(&mut self.voices, tightest, None) {
+                fade_out(&mut self.fading, stolen, self.fade_frames);
+            }
+        }
+        tightest
     }
 
     /// Adds every active voice to `out`.
@@ -653,12 +787,10 @@ impl Sequencer {
             .all(ChannelStrip::is_bypassed);
         if all_direct {
             for voice in self.voices.iter_mut().filter(|voice| voice.active) {
-                let sound = sound_of(&self.arrangement, voice);
-                add_voice(voice, sound, out);
+                mix_voice(voice, &self.arrangement, out, 0);
             }
             for voice in self.fading.iter_mut().filter(|voice| voice.active) {
-                let sound = sound_of(&self.arrangement, voice);
-                add_fading_voice(voice, sound, out, self.fade_frames);
+                mix_voice(voice, &self.arrangement, out, self.fade_frames);
             }
             for tail in self.tails.active() {
                 tail.add_to(out);
@@ -706,13 +838,8 @@ impl Sequencer {
         ];
         for (voices, fade_len) in pools {
             for voice in voices.iter_mut().filter(|voice| voice.active) {
-                let sound = sound_of(&self.arrangement, voice);
                 let target = input_of(voice.track, &direct, &mut self.buses, out);
-                if fade_len == 0 {
-                    add_voice(voice, sound, target);
-                } else {
-                    add_fading_voice(voice, sound, target, fade_len);
-                }
+                mix_voice(voice, &self.arrangement, target, fade_len);
             }
         }
         for tail in self.tails.active() {
@@ -729,6 +856,9 @@ impl Sequencer {
         }
     }
 }
+
+#[cfg(test)]
+mod hat_tests;
 
 #[cfg(test)]
 mod metronome_tests;

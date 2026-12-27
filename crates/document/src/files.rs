@@ -123,6 +123,58 @@ pub(crate) fn real_path(path: &Path) -> std::io::Result<PathBuf> {
     })
 }
 
+/// An exclusive lock. A process started by another thread can briefly
+/// share the handle, so closing our own copy need not release the lock.
+#[derive(Debug)]
+pub(crate) struct FileLock(File);
+
+impl FileLock {
+    pub(crate) fn acquire(file: File) -> Result<Self, fs::TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inherited_handle(&self) -> std::io::Result<File> {
+        self.0.try_clone()
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Hold this file from the last read through the atomic replacement of a
+/// shared list. Locking the list itself would lock yesterday's file after
+/// a rename. Keep the empty neighbour so every writer sees the same lock.
+pub(crate) fn lock_changes(path: &Path) -> std::io::Result<FileLock> {
+    let name = real_path(path)?.with_added_extension("lock");
+    File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&name)
+        .map_err(fs::TryLockError::Error)
+        .and_then(FileLock::acquire)
+        .map_err(|error| lock_error(&name, error))
+}
+
+fn lock_error(name: &Path, error: fs::TryLockError) -> std::io::Error {
+    match error {
+        fs::TryLockError::WouldBlock => std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "another window is saving changes. Try again in a moment",
+        ),
+        fs::TryLockError::Error(error) => std::io::Error::new(
+            error.kind(),
+            format!("could not lock {}: {error}", display_name(name)),
+        ),
+    }
+}
+
 /// Writes `bytes` to the file at `path`, replacing it if it exists.
 ///
 /// The bytes go to a temporary file in the same folder, which is then moved
@@ -282,6 +334,36 @@ mod tests {
             names.push(entry?.file_name());
         }
         Ok(names)
+    }
+
+    #[test]
+    fn a_lock_error_is_preserved_when_the_file_system_does_not_support_locking() {
+        let error = std::io::Error::from(std::io::ErrorKind::Unsupported);
+        assert_eq!(
+            lock_error(Path::new("kit.json.lock"), fs::TryLockError::Error(error)).kind(),
+            std::io::ErrorKind::Unsupported
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_link_and_its_target_share_one_lock_even_after_a_rename() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let target = folder.path().join("kit.json");
+        let link = folder.path().join("link.json");
+        fs::write(&target, b"before")?;
+        std::os::unix::fs::symlink(&target, &link)?;
+        let guard = lock_changes(&link)?;
+        write_atomically(&target, b"after")?;
+        let busy = lock_changes(&target).err().ok_or("lost the lock")?;
+        assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);
+        assert!(busy.to_string().contains("Try again"));
+        // A child process starting on another thread can still have this handle.
+        let _inherited = guard.inherited_handle()?;
+        drop(guard);
+        let _guard = lock_changes(&target)?;
+        assert_eq!(fs::read(&link)?, b"after");
+        Ok(())
     }
 
     #[test]

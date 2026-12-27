@@ -61,39 +61,59 @@ impl Flaw {
     /// Below 44.1 kHz there may be no room for the tones that make a harder stroke
     /// brighter, so a good sound can be [`Dull`](Self::Dull) there.
     pub(super) fn at(sounds: &SoundSet, sample_rate: u32) -> Option<Self> {
-        let strokes = [Step::Ghost, Step::Stroke, Step::Accent].map(|step| &**sounds.of(step));
-        if strokes
-            .iter()
-            .any(|stroke| stroke.iter().any(|sample| !sample.is_finite()))
-        {
-            return Some(Self::Broken);
-        }
-        let [_, _, loudest] = strokes.map(peak);
-        let longest_wait = usize::try_from(sample_rate / WAITS_PER_SECOND).unwrap_or(usize::MAX);
-        let late = |stroke: &&[f32]| {
-            let mut start = stroke.iter().take(longest_wait);
-            start.all(|sample| sample.abs() < loudest / 2.0)
-        };
-        let cut_off = |stroke: &&[f32]| stroke.last().is_some_and(|end| end.abs() >= SILENCE);
-        let [ghost, stroke, accent] = strokes.map(brightness);
+        Self::check(sounds, sample_rate).err()
+    }
+
+    fn check(sounds: &SoundSet, sample_rate: u32) -> Result<(), Self> {
+        let loudest = peak(sounds.of(Step::Accent));
         if loudest <= QUIETEST {
-            Some(Self::Quiet)
-        } else if loudest > PEAK + ROUNDING {
-            Some(Self::Loud)
-        } else if strokes
-            .iter()
-            .any(|stroke| (peak(stroke) - loudest).abs() >= ROUNDING)
-        {
-            Some(Self::Uneven)
-        } else if strokes.iter().any(cut_off) {
-            Some(Self::CutOff)
-        } else if strokes.iter().any(late) {
-            Some(Self::Late)
-        } else if ghost >= stroke || stroke >= accent {
-            Some(Self::Dull)
-        } else {
-            None
+            return Err(Self::Quiet);
         }
+        if loudest > PEAK + ROUNDING {
+            return Err(Self::Loud);
+        }
+        let wait = usize::try_from(sample_rate / WAITS_PER_SECOND).unwrap_or(usize::MAX);
+        // Even the dullest hit must be brighter than the brightest softer hit.
+        let mut previous = f32::NEG_INFINITY;
+        for step in Step::strengths() {
+            let sound = sounds.of(step);
+            let others = sounds.alternatives(step);
+            let length = others.first().map_or(sound.len(), |attack| attack.len());
+            let (first, tail) = sound.split_at_checked(length).ok_or(Self::Broken)?;
+            // Each alternative joins the same, often much longer, ringing sound.
+            let shared = Signal::of(tail)?;
+            let mut brightest = 0.0_f32;
+            for attack in std::iter::once(first).chain(others.iter().map(AsRef::as_ref)) {
+                let contact = Signal::of(attack)?;
+                let end = tail.last().or_else(|| attack.last());
+                if (contact.peak.max(shared.peak) - loudest).abs() >= ROUNDING {
+                    return Err(Self::Uneven);
+                }
+                if end.is_some_and(|sample| sample.abs() >= SILENCE) {
+                    return Err(Self::CutOff);
+                }
+                if attack
+                    .iter()
+                    .chain(tail)
+                    .take(wait)
+                    .all(|x| x.abs() < loudest / 2.0)
+                {
+                    return Err(Self::Late);
+                }
+                let boundary = attack
+                    .last()
+                    .zip(tail.first())
+                    .map_or(0.0, |(a, b)| (b - a).powi(2));
+                let brightness =
+                    (contact.jumps + shared.jumps + boundary) / (contact.power + shared.power);
+                if brightness <= previous {
+                    return Err(Self::Dull);
+                }
+                brightest = brightest.max(brightness);
+            }
+            previous = brightest;
+        }
+        Ok(())
     }
 }
 
@@ -103,13 +123,30 @@ fn peak(sound: &[f32]) -> f32 {
         .fold(0.0, |peak, sample| peak.max(sample.abs()))
 }
 
-/// How much of a sound is high: how far it jumps from sample to sample, for how
-/// loud it is.
+struct Signal {
+    peak: f32,
+    power: f32,
+    jumps: f32,
+}
+
+impl Signal {
+    fn of(sound: &[f32]) -> Result<Self, Flaw> {
+        if sound.iter().any(|sample| !sample.is_finite()) {
+            return Err(Flaw::Broken);
+        }
+        let after = sound.iter().skip(1);
+        Ok(Self {
+            peak: peak(sound),
+            power: sound.iter().map(|sample| sample.powi(2)).sum(),
+            jumps: sound.iter().zip(after).map(|(a, b)| (b - a).powi(2)).sum(),
+        })
+    }
+}
+
+/// How far a sound jumps from sample to sample, for how loud it is.
+#[cfg(test)]
 pub(super) fn brightness(sound: &[f32]) -> f32 {
-    let after = sound.iter().skip(1);
-    let jumps: f32 = sound.iter().zip(after).map(|(a, b)| (b - a).powi(2)).sum();
-    let loudness: f32 = sound.iter().map(|sample| sample.powi(2)).sum();
-    jumps / loudness
+    Signal::of(sound).map_or(f32::NAN, |s| s.jumps / s.power)
 }
 
 #[cfg(test)]
@@ -145,6 +182,38 @@ mod tests {
             }
         });
         Flaw::at(&sounds, RATE)
+    }
+
+    #[test]
+    fn the_second_and_third_stick_contacts_have_to_pass_the_same_checks() {
+        let flaw = |place: usize, change: fn(&mut Vec<f32>)| {
+            let set = SoundSet::from_hits([2, 4, 8].map(|high| {
+                let mut hit = stroke(high);
+                hit.resize(20, 0.0);
+                let mut repeat = hit.clone();
+                if high == 2 {
+                    change(&mut repeat);
+                }
+                let mut attacks = [Arc::from(hit.clone()), Arc::from(repeat)];
+                attacks.rotate_left(place);
+                (Arc::from(hit), Some(attacks))
+            }));
+            Flaw::at(&set, RATE)
+        };
+        for place in 0..2 {
+            assert_eq!(flaw(place, |_| {}), None);
+            assert_eq!(flaw(place, |hit| hit.fill(f32::NAN)), Some(Flaw::Broken));
+            assert_eq!(flaw(place, |hit| hit.fill(0.1)), Some(Flaw::Uneven));
+            assert_eq!(flaw(place, |hit| hit.rotate_right(10)), Some(Flaw::Late));
+            // A single bright ghost must stay below even the softest normal hit.
+            assert_eq!(
+                flaw(place, |hit| {
+                    *hit = stroke(8);
+                    hit.resize(20, 0.0);
+                }),
+                Some(Flaw::Dull)
+            );
+        }
     }
 
     #[test]

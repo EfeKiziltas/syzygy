@@ -7,7 +7,7 @@
 //!
 //! - A [`Design`] makes the sound of an instrument from a few knobs: a [`Drum`], a
 //!   [`Bell`] or a [`Cymbal`]. It is a [`SoundSet`]: one [`Sound`] for each strength
-//!   of stroke. A [`Start`] is one of them that is known well.
+//!   of stroke. The kit supplies the knob settings.
 //! - [`decode_wav`] turns a WAV file into a user's own [`Sound`], which all
 //!   strengths then share.
 //! - An [`Arrangement`] is a pattern plus one [`SoundSet`] per track.
@@ -44,5 +44,5 @@ pub use mixer::Mixer;
 pub use sequencer::{MAX_TRACKS, Sequencer};
 pub use sound::{Sound, SoundSet};
 pub use strip::{ChannelStrip, StripSettings};
-pub use synth::{Bell, Cymbal, Design, DesignError, Drum, Flaw, Knob, Start, Unit};
+pub use synth::{Bell, Cymbal, Design, DesignError, Drum, Flaw, Knob, Unit};
 pub use transport::Transport;

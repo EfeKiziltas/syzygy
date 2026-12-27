@@ -1,7 +1,7 @@
 //! What the overview of a pattern shows, and the page it is laid out on.
 
-use syzygy_engine::{Overview, OverviewError, Pattern};
-use syzygy_export::{LayoutOptions, Sheet, layout};
+use syzygy_engine::{Assignment, Conflict, ConflictKind, Limb, Overview, OverviewError, Pattern};
+use syzygy_export::{LayoutOptions, Sheet, layout, look};
 
 use super::{Model, mixed_number, unit};
 
@@ -25,16 +25,14 @@ impl OverviewState {
     /// What to show for `model`.
     #[must_use]
     pub fn of(model: &Model) -> Self {
-        Self::new(&model.pattern(), model.has_own_tempo())
+        Self::new(&model.pattern(), model.has_own_tempo(), &limbs(model))
     }
 
-    /// What to show for `pattern`, whose tracks have an own tempo or not.
-    #[must_use]
-    pub fn new(pattern: &Pattern, has_own_tempo: bool) -> Self {
+    fn new(pattern: &Pattern, has_own_tempo: bool, limbs: &[Option<Limb>]) -> Self {
         if has_own_tempo {
             return Self::OwnTempo;
         }
-        match Overview::new(pattern) {
+        match Overview::with_limbs(pattern, limbs) {
             Ok(overview) => Self::Shown(overview),
             Err(OverviewError::Empty) => Self::Empty,
             Err(OverviewError::TooLong) => Self::TooLong,
@@ -65,6 +63,19 @@ impl OverviewState {
         }
     }
 
+    /// One shared description for the transport and overview.
+    fn limb_notice(&self) -> Option<String> {
+        match self {
+            Self::Shown(score) => match score.conflicts().len() {
+                0 => None,
+                1 => Some("1 limb conflict".to_owned()),
+                n => Some(format!("{n} limb conflicts")),
+            },
+            Self::OwnTempo | Self::TooLong => Some("Limbs not checked".to_owned()),
+            Self::Empty => None,
+        }
+    }
+
     /// One sentence for the panel: what the overview holds, or why it is not
     /// shown. It is also what a screen reader reads, since the picture is not.
     #[must_use]
@@ -72,14 +83,17 @@ impl OverviewState {
         match self {
             Self::Shown(overview) => {
                 let tracks = overview.lanes().len();
-                let meetings = overview.meetings().len();
+                let meetings = overview.limb_meetings();
                 let meet = match meetings {
                     0 => "limbs never meet".to_owned(),
                     1 => "limbs meet once".to_owned(),
                     many => format!("limbs meet {many} times"),
                 };
+                let conflicts = self
+                    .limb_notice()
+                    .map_or_else(String::new, |text| format!(" · {text}"));
                 format!(
-                    "Overview: {} {}, {tracks} {}, {meet}",
+                    "Overview: {} {}, {tracks} {}, {meet}{conflicts}",
                     mixed_number(overview.cycle()),
                     unit(overview.cycle(), "beat"),
                     if tracks == 1 { "track" } else { "tracks" },
@@ -87,16 +101,55 @@ impl OverviewState {
             }
             Self::Empty => "Overview: add a track to see it".to_owned(),
             Self::OwnTempo | Self::TooLong => {
-                format!("Overview hidden: {}", self.reason().unwrap_or_default())
+                format!(
+                    "Overview hidden: {}. {}.",
+                    self.reason().unwrap_or_default(),
+                    self.limb_notice().unwrap_or_default()
+                )
             }
         }
     }
 }
 
+/// The first beat of the score is beat one. The engine counts from zero.
+#[must_use]
+pub fn conflict_text(conflict: &Conflict) -> String {
+    let tracks: Vec<_> = conflict
+        .lanes
+        .iter()
+        .map(|n| n.saturating_add(1).to_string())
+        .collect();
+    let reason = match conflict.kind {
+        ConflictKind::DoubleBooked(limb) => format!("need the same {}", limb.name().to_lowercase()),
+        ConflictKind::TooManyHands => "need more than two hands".to_owned(),
+    };
+    let beat = super::wording::beat_number(conflict.time);
+    format!("Beat {beat} · Tracks {} {reason}", tracks.join(", "))
+}
+
+fn limbs(model: &Model) -> Vec<Option<Limb>> {
+    model.rows.iter().map(|row| row.limb).collect()
+}
+
 /// The least room for the track names at the left of every line of the overview.
 const OVERVIEW_LABEL_WIDTH: f32 = 76.0;
-/// The room for one character of a track name: enough for all but the widest.
-const OVERVIEW_CHARACTER_WIDTH: f32 = 6.3;
+
+/// Estimate the space in ems because SVG viewers choose their own font.
+/// Capitals and wide glyphs need more than the average lower-case letter.
+fn label_width(label: &str) -> f32 {
+    let ems: f32 = label
+        .chars()
+        .map(|c| match c {
+            ' ' | '·' | 'l' | 'i' | 'I' | '-' => 0.38,
+            'm' | 'w' | 'W' | 'M' => 1.0,
+            'A'..='Z' => 0.82,
+            'a'..='z' | '0'..='9' => 0.65,
+            // Some capitals outside ASCII (e.g. Ж) exceed one em.
+            _ => 1.1,
+        })
+        .sum();
+    5.0 + ems * look::LANE_LABEL_SIZE
+}
 
 /// The overview laid out on a page `width` units wide, with `header_height`
 /// units free above it for a title. Each lane is named by its track number and
@@ -107,21 +160,39 @@ pub fn overview_sheet(overview: &Overview, width: f32, header_height: f32) -> Sh
         .lanes()
         .iter()
         .enumerate()
-        .map(|(index, lane)| format!("{} {}", index + 1, lane.part.name()))
+        .map(|(index, lane)| {
+            let name = lane.part.label();
+            let number = index + 1;
+            match lane.assignment {
+                Assignment::EitherHand => format!("{number} {name}"),
+                Assignment::Fixed(limb) => format!("{number} {name} · {}", limb.code()),
+            }
+        })
         .collect::<Vec<_>>();
-    let longest = labels.iter().map(|label| label.chars().count()).max();
-    let needed: f32 = (0..longest.unwrap_or(0))
-        .map(|_| OVERVIEW_CHARACTER_WIDTH)
-        .sum();
+    let label_width = labels
+        .iter()
+        .map(|label| label_width(label))
+        .fold(OVERVIEW_LABEL_WIDTH, f32::max);
     layout(
         overview,
         &LayoutOptions {
             width,
-            label_width: OVERVIEW_LABEL_WIDTH.max(needed),
+            label_width,
             header_height,
             labels,
         },
     )
+}
+
+/// What happened, which strokes collided and what the player can change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictAdvice {
+    /// Beat, track numbers and the limb constraint they break.
+    pub reason: String,
+    /// One-based step numbers in each repeating cell, including the stroke.
+    pub steps: String,
+    /// A change that may make the passage playable.
+    pub suggestion: &'static str,
 }
 
 /// The overview for the window, built when the pattern changes and not on every frame.
@@ -131,8 +202,12 @@ pub fn overview_sheet(overview: &Overview, width: f32, header_height: f32) -> Sh
 #[derive(Debug, Clone)]
 pub struct OverviewCache {
     pattern: Pattern,
-    own_tempo: bool,
+    limbs: Vec<Option<Limb>>,
     state: OverviewState,
+    summary: String,
+    notice: Option<String>,
+    /// Only the conflict in view needs a description and step numbers.
+    conflict: Option<(usize, ConflictAdvice)>,
     /// The width the sheet was laid out for, and the sheet.
     sheet: Option<(f32, Sheet)>,
 }
@@ -141,26 +216,41 @@ impl OverviewCache {
     /// Builds the initial window overview for `model`.
     #[must_use]
     pub fn of(model: &Model) -> Self {
-        Self::new(&model.pattern(), model.has_own_tempo())
+        Self::new(model.pattern(), model)
     }
 
-    /// Builds the overview of `pattern`; see [`OverviewState::new`].
-    #[must_use]
-    pub fn new(pattern: &Pattern, has_own_tempo: bool) -> Self {
+    fn new(pattern: Pattern, model: &Model) -> Self {
+        let limbs = limbs(model);
+        let state = OverviewState::new(&pattern, model.has_own_tempo(), &limbs);
         Self {
-            pattern: pattern.clone(),
-            own_tempo: has_own_tempo,
-            state: OverviewState::new(pattern, has_own_tempo),
+            pattern,
+            limbs,
+            summary: state.summary(),
+            notice: state.limb_notice(),
+            conflict: None,
+            state,
             sheet: None,
         }
     }
 
-    /// Builds the overview again if `pattern` or `has_own_tempo` is not what
-    /// it was built for. Returns whether it did.
-    pub fn refresh(&mut self, pattern: &Pattern, has_own_tempo: bool) -> bool {
-        let changed = self.pattern != *pattern || self.own_tempo != has_own_tempo;
+    /// The hands and feet are part of the score, separate from the audio.
+    #[must_use]
+    pub fn same_limbs(&self, model: &Model) -> bool {
+        self.limbs
+            .iter()
+            .copied()
+            .eq(model.rows.iter().map(|row| row.limb))
+    }
+
+    /// Reuse the pattern already prepared for playback. Only a change to
+    /// that pattern, the tempo mode or a limb assignment needs a new score.
+    pub fn refresh(&mut self, pattern: &Pattern, model: &Model) -> bool {
+        let own_tempo = matches!(self.state, OverviewState::OwnTempo);
+        let changed = self.pattern != *pattern
+            || own_tempo != model.has_own_tempo()
+            || !self.same_limbs(model);
         if changed {
-            *self = Self::new(pattern, has_own_tempo);
+            *self = Self::new(pattern.clone(), model);
         }
         changed
     }
@@ -169,6 +259,62 @@ impl OverviewCache {
     #[must_use]
     pub const fn state(&self) -> &OverviewState {
         &self.state
+    }
+
+    /// The heading of the overview, including its availability.
+    #[must_use]
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    /// The short limb warning, if the score has one.
+    #[must_use]
+    pub fn limb_notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// Take all the advice from one score, even in a frame that changes the tracks.
+    pub fn conflict_at(&mut self, index: usize) -> Option<&ConflictAdvice> {
+        if self.conflict.as_ref().is_none_or(|(i, _)| *i != index) {
+            let overview = self.state.overview()?;
+            let conflict = overview.conflicts().get(index)?;
+            let steps: Vec<_> = conflict
+                .lanes
+                .iter()
+                .filter_map(|&i| {
+                    let lane = overview.lanes().get(i)?;
+                    let track = self.pattern.tracks.get(i)?;
+                    // Each lane can have looped a different number of times.
+                    let at = lane
+                        .steps
+                        .partition_point(|step| step.start < conflict.time);
+                    let place = at % track.cell.len() + 1;
+                    Some(format!(
+                        "Track {} step {place} ({})",
+                        i + 1,
+                        lane.part.label()
+                    ))
+                })
+                .collect();
+            let suggestion = match conflict.kind {
+                ConflictKind::DoubleBooked(limb) if limb.is_hand() => {
+                    "Choose Either hand on one track or move a hit."
+                }
+                ConflictKind::DoubleBooked(_) => {
+                    "Choose the other foot on one track or move a hit."
+                }
+                ConflictKind::TooManyHands => "Move a hit to another step or use a pedal stroke.",
+            };
+            self.conflict = Some((
+                index,
+                ConflictAdvice {
+                    reason: conflict_text(conflict),
+                    steps: steps.join("   /   "),
+                    suggestion,
+                },
+            ));
+        }
+        self.conflict.as_ref().map(|(_, advice)| advice)
     }
 
     /// The sheet for a panel `width` units wide, if the overview is shown.

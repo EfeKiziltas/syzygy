@@ -29,6 +29,7 @@ use syzygy::notice::Level;
 use syzygy_document::arrangement::Snapshot;
 use syzygy_document::exports::{EXPORT_SAMPLE_RATE, OVERVIEW_FILE_WIDTH, WavFile};
 use syzygy_document::fixtures::{row, row_mut, shaker};
+use syzygy_document::instrument::MadeInstrument;
 use syzygy_document::model::{Model, OverviewState, SoundChoice, overview_sheet};
 use syzygy_document::save_point::SavePoint;
 use syzygy_document::volume::Volume;
@@ -44,11 +45,25 @@ fn exporting_midi_writes_a_midi_file() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+// A known ring-out keeps status text tests independent of kit tuning.
+fn cymbal(seconds: f64) -> Result<Arc<MadeInstrument>, Box<dyn Error>> {
+    let mut made = shaker()?;
+    made.sounds.get_mut(0).design = Design::Cymbal(Cymbal {
+        seconds,
+        stick: 0.6,
+        wash: 0.9,
+        level: 1.0,
+        ..Cymbal::default()
+    });
+    Ok(Arc::new(made))
+}
+
 #[test]
 fn exporting_wav_writes_a_wav_file() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("groove.wav");
     let (mut app, host) = quiet_with_host();
+    row_mut(&mut app.model, 0)?.set_instrument(cymbal(2.2)?);
     export(&mut app, &host, Export::Wav, &path);
     assert!(std::fs::read(&path)?.starts_with(b"RIFF"));
     assert_eq!(
@@ -121,7 +136,7 @@ fn exporting_the_overview_writes_an_svg_page() -> Result<(), Box<dyn Error>> {
     assert!(text.contains("<title>Untitled</title>"));
     assert!(text.contains("<desc>100 bpm, realigns every 15 beats</desc>"));
     // The four tracks are named by number and instrument.
-    assert!(text.contains(">4 Kick</text>"));
+    assert!(text.contains(">4 Kick · RF</text>"));
     assert_eq!(status_text(&app)?, "Exported overview.svg");
     assert_eq!(app.shown().map(|s| s.level), Some(Level::Info));
     assert_eq!(
@@ -154,7 +169,7 @@ fn the_overview_file_leaves_room_for_its_title_above_the_first_line() -> Result<
     // And the lane labels start below the subtitle, which ends at y = 54.
     let first_label = text
         .lines()
-        .find(|line| line.contains(">1 Ride</text>"))
+        .find(|line| line.contains(">1 Ride · Bow</text>"))
         .ok_or("no label")?;
     let y: f32 = first_label
         .split(r#" y=""#)
@@ -226,7 +241,11 @@ fn the_file_dims_the_lanes_that_are_not_heard_like_the_panel() -> Result<(), Box
     let dimmed: Vec<Vec<String>> = reports.iter().map(|report| report.0.clone()).collect();
     assert_eq!(
         dimmed,
-        [vec![], vec!["1 Snare"], vec!["1 Snare", "3 Hi-hat"]]
+        [
+            vec![],
+            vec!["1 Snare · Centre"],
+            vec!["1 Snare · Centre", "3 Hi-hat · Bow · Closed"]
+        ]
     );
     // Everything is where it was, and the same meetings are marked.
     assert!(
@@ -315,7 +334,7 @@ fn a_warning_built_again_does_not_hide_why_nothing_was_exported() -> Result<(), 
     let (mut app, output, host) = with_sound();
     app.send_changes();
     let missing = directory.path().join("missing.wav");
-    app.model.set_sound(0, SoundChoice::Custom(missing));
+    app.model.set_sound(0, SoundChoice::file(missing));
     output.borrow_mut().queue = Queue::Full(2);
     export(&mut app, &host, Export::Wav, &exported);
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
@@ -330,7 +349,7 @@ fn a_warning_built_again_does_not_hide_why_nothing_was_exported() -> Result<(), 
     // again at the next Play, which then reports it.
     assert!(matches!(app.sounds, Sounds::StandIn(_)));
     app.toggle_play();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     Ok(())
 }
 
@@ -354,7 +373,7 @@ fn a_new_output_does_not_hide_why_nothing_was_exported() -> Result<(), Box<dyn E
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
     // Play asks about the sound again, and is told.
     app.toggle_play();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     Ok(())
 }
 
@@ -369,7 +388,7 @@ fn an_output_that_comes_back_after_a_refused_export_does_not_hide_why() -> Resul
     let (mut app, output, host) = with_sound();
     app.set_custom_sound(0, broken);
     app.send_changes();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     // The device goes away, and nothing takes its place yet.
     output.borrow_mut().failed = true;
     let exported = directory.path().join("loop.wav");
@@ -389,7 +408,7 @@ fn an_output_that_comes_back_after_a_refused_export_does_not_hide_why() -> Resul
     assert!(status_text(&app)?.starts_with("Could not export loop.wav"));
     // Play asks about the sound, and is told.
     app.toggle_play();
-    assert!(sound_text(&app)?.ends_with("using the default sound instead"));
+    assert!(sound_text(&app)?.ends_with("using a synthesised sound instead"));
     Ok(())
 }
 
@@ -626,12 +645,7 @@ fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), B
         app.model.rows.truncate(2);
         let muted = app.model.rows.first_mut().ok_or("no track")?;
         muted.muted = true;
-        let mut made = shaker()?;
-        made.sounds.get_mut(0).design = Design::Cymbal(Cymbal {
-            seconds,
-            ..Cymbal::RIDE
-        });
-        muted.set_instrument(Arc::new(made));
+        muted.set_instrument(cymbal(seconds)?);
         let ring_out = WavFile::of(&app.model, &mut app.library)?.ring_out();
         let (all, _) = app.resolve_arrangement(&Snapshot::of(&app.model), 8_000);
         assert!(all.sound(0).ok_or("no sound")?.frames() > 0);
@@ -639,6 +653,23 @@ fn a_track_that_is_not_heard_does_not_make_the_wav_file_longer() -> Result<(), B
         Ok((ring_out, std::fs::metadata(&path)?.len()))
     };
     assert_eq!(length(0.5)?, length(6.0)?);
+    Ok(())
+}
+
+#[test]
+fn a_track_wav_keeps_the_chosen_sound_across_save_and_reopen() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut app = quiet();
+    app.model.set_sound(0, SoundChoice::builtin(1));
+    let dark = row(&app.model, 0)?.stand_in();
+    let wav = dir.path().join("unplugged.wav");
+    app.set_custom_sound(0, wav.clone());
+    let path = dir.path().join("pattern.json");
+    syzygy_document::storage::save(&path, &app.model)?;
+    let reopened = syzygy_document::storage::load(&path)?;
+    let track = row(&reopened, 0)?;
+    assert_eq!(track.voice(), syzygy_document::instrument::Voice::File(wav));
+    assert_eq!(track.stand_in(), dark);
     Ok(())
 }
 
@@ -667,7 +698,7 @@ fn an_export_lets_go_of_a_sound_file_that_no_track_uses_any_more() -> Result<(),
     app.set_custom_sound(0, write_wav(directory.path(), "hit.wav")?);
     export(&mut app, &host, Export::Wav, &path);
     assert_eq!(app.library.cached_files(), 1);
-    app.model.set_sound(0, SoundChoice::Builtin(0));
+    app.model.set_sound(0, SoundChoice::builtin(0));
     export(&mut app, &host, Export::Wav, &path);
     assert_eq!(app.library.cached_files(), 0);
     Ok(())
@@ -726,7 +757,8 @@ fn a_pattern_the_exporter_refuses_shows_the_reason() -> Result<(), Box<dyn Error
 fn an_export_runs_in_the_background_and_reports_when_it_is_done() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("beat.wav");
-    let (app, host) = quiet_with_host();
+    let (mut app, host) = quiet_with_host();
+    row_mut(&mut app.model, 0)?.set_instrument(cymbal(2.2)?);
     let mut harness = harness_for(app);
     harness.run();
     answer(&host, path.clone());

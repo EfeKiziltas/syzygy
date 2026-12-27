@@ -289,7 +289,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let missing = dir.path().join("ride.wav");
         let mut model = with_first_own_tempo(&four_tracks(), 80)?;
-        model.set_sound(0, SoundChoice::Custom(missing.clone()));
+        model.set_sound(0, SoundChoice::file(missing.clone()));
         crate::fixtures::row_mut(&mut model, 0)?.muted = true;
         let wanted = Snapshot::of(&model);
         let mut library = SoundLibrary::new();

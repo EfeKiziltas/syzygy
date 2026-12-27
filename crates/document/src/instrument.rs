@@ -14,13 +14,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use syzygy_audio::Design;
-use syzygy_engine::{Instrument, Part, PercussionKey};
+use syzygy_engine::{Instrument, Part};
 use thiserror::Error;
 
 use crate::files::is_direction_control;
-use kit::Kit;
+use kit::{Kit, Preset};
 
-pub use sounds::{MadeSound, SoundList, SoundListError};
+pub use sounds::{MadeSound, SoundChecks, SoundId, SoundList, SoundListError};
 
 /// What a name is made of when nothing of what was wanted can be seen.
 const UNNAMED: &str = "Unnamed";
@@ -54,6 +54,16 @@ impl TrackInstrument {
         }
     }
 
+    /// The kit spells out where to strike. A player's own names are shown verbatim.
+    #[must_use]
+    pub fn sound_label(&self, variant: usize) -> std::borrow::Cow<'_, str> {
+        let sound = self.sounds().get(variant);
+        match self {
+            Self::Kit(_) => sound.kit_label(),
+            Self::Made(_) => std::borrow::Cow::Borrowed(sound.name.as_str()),
+        }
+    }
+
     /// What the sound at `variant` plays: its file if it has one. A `variant` past
     /// the last one is the last one.
     #[must_use]
@@ -61,6 +71,17 @@ impl TrackInstrument {
         let sound = self.sounds().get(variant);
         let file = sound.file.clone();
         file.map_or(Voice::Own(sound.design), Voice::File)
+    }
+
+    /// The musical part of this sound, including the stroke behind a WAV.
+    #[must_use]
+    pub fn part(&self, variant: usize) -> Part {
+        let sound = self.sounds().get(variant);
+        let part = match self {
+            Self::Kit(instrument) => Part::new(instrument.name(), sound.key),
+            Self::Made(made) => Part::new(made.part_name(sound), sound.key),
+        };
+        part.with_articulation(sound.articulation)
     }
 
     /// The instrument that somebody made, if it is one.
@@ -82,15 +103,6 @@ impl From<Instrument> for TrackInstrument {
 impl From<Arc<MadeInstrument>> for TrackInstrument {
     fn from(made: Arc<MadeInstrument>) -> Self {
         Self::Made(made)
-    }
-}
-
-impl From<&TrackInstrument> for Part {
-    fn from(instrument: &TrackInstrument) -> Self {
-        match instrument {
-            TrackInstrument::Kit(instrument) => (*instrument).into(),
-            TrackInstrument::Made(made) => Self::new(made.name.as_str().to_owned(), made.key),
-        }
     }
 }
 
@@ -116,13 +128,69 @@ pub struct MadeInstrument {
     pub name: Name,
     /// The colour its tracks are drawn in.
     pub tint: Tint,
-    /// The key that exported MIDI files play it on.
-    pub key: PercussionKey,
     /// The sounds to choose from.
     pub sounds: SoundList,
 }
 
 impl MadeInstrument {
+    /// Take a sound list off the shelf into an independent draft. Subsequent
+    /// tracks using the draft share it, and Undo preserves its slot identities.
+    #[must_use]
+    pub fn independent_copy(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            tint: self.tint,
+            sounds: self.sounds.independent_copy(),
+        }
+    }
+
+    /// Two strokes in the same instrument can both be called Edge, or have
+    /// no area at all. Name the drum too when the player has mixed families.
+    fn part_name(&self, sound: &MadeSound) -> String {
+        let family = |sound: &MadeSound| sound.articulation.map(|stroke| stroke.info().instrument);
+        if let Some(drum) = family(sound)
+            && self.sounds.iter().any(|other| family(other) != Some(drum))
+        {
+            return format!("{} · {drum}", self.name);
+        }
+        self.name.to_string()
+    }
+
+    /// Start with the chosen sound, including its name, stroke and MIDI note.
+    /// Both the editor and Sound Lab pass the kit they are listening to.
+    #[must_use]
+    pub fn from_preset(
+        kit: &Kit,
+        start: Preset,
+        in_use: &[Arc<Self>],
+        taken: &dyn Fn(&str) -> bool,
+    ) -> Self {
+        Self::newcomer(
+            &TrackInstrument::Kit(start.instrument),
+            SoundList::from(start.sound(kit).clone()),
+            in_use,
+            taken,
+        )
+    }
+
+    /// Avoid the names on the shelf as well as the names and colours already in play.
+    pub(crate) fn newcomer(
+        source: &TrackInstrument,
+        sounds: SoundList,
+        in_use: &[Arc<Self>],
+        taken: &dyn Fn(&str) -> bool,
+    ) -> Self {
+        let like = match source {
+            TrackInstrument::Kit(instrument) => format!("My {instrument}"),
+            TrackInstrument::Made(made) => made.name.to_string(),
+        };
+        let name = Name::free(&like, |name| {
+            taken(name) || in_use.iter().any(|made| made.name.as_str() == name)
+        });
+        let tint = Tint::free(|tint| in_use.iter().any(|made| made.tint == tint));
+        Self { name, tint, sounds }
+    }
+
     /// The same instrument with the paths of its sound files put through `map`,
     /// as when it is written to a file or read from one.
     ///
@@ -142,19 +210,20 @@ impl MadeInstrument {
 
     /// This instrument with everything that differs between `before` and `now`
     /// as it is in `now`. The rest stays, as somebody may have changed it in
-    /// another place since `before`.
+    /// another place since `before`. Edits follow the sound the player saw,
+    /// even after another track removed a sound or reused its name. Adding
+    /// and removing sounds are separate operations on the model.
     #[must_use]
     pub fn with_changes(&self, before: &Self, now: &Self) -> Self {
         let mut made = self.clone();
-        change(&mut made.name, &before.name, &now.name);
-        change(&mut made.tint, &before.tint, &now.tint);
-        change(&mut made.key, &before.key, &now.key);
-        let changes = before.sounds.iter().zip(now.sounds.iter());
-        for (place, (before, now)) in changes.enumerate() {
-            let sound = made.sounds.get_mut(place);
-            change(&mut sound.name, &before.name, &now.name);
-            change(&mut sound.file, &before.file, &now.file);
-            sound.design = sound.design.with_changes(before.design, now.design);
+        let Self { name, tint, sounds } = &mut made;
+        let related = sounds.merge_edits(&before.sounds, &now.sounds);
+        // A caller can supply a value read back from disk for a name or
+        // colour change. Its sounds have fresh IDs. A different instrument
+        // with no common sound must never inherit either edit.
+        if related || self == before {
+            change(name, &before.name, &now.name);
+            change(tint, &before.tint, &now.tint);
         }
         made
     }
@@ -352,7 +421,6 @@ impl Tint {
 mod tests {
     use super::*;
     use crate::fixtures::shaker;
-    use syzygy_audio::Drum;
 
     #[test]
     fn a_kit_instrument_answers_for_the_kit() {
@@ -360,7 +428,7 @@ mod tests {
             let instrument = TrackInstrument::from(kit);
             assert_eq!(instrument, kit);
             assert_eq!(instrument.name(), kit.name());
-            assert_eq!(Part::from(&instrument), Part::from(kit));
+            assert_eq!(instrument.part(0), Part::from(kit));
             assert_eq!(instrument.sounds(), Kit::shipped().sounds(kit));
             assert!(instrument.made().is_none());
         }
@@ -375,7 +443,7 @@ mod tests {
         assert_eq!(instrument.voice(0), Voice::Own(made.sounds.get(0).design));
         assert_eq!(instrument.made(), Some(&made));
         assert_ne!(instrument, Instrument::Kick);
-        let part = Part::from(&instrument);
+        let part = instrument.part(0);
         assert_eq!((part.name(), part.key().number()), ("Shaker", 70));
         Ok(())
     }
@@ -394,10 +462,13 @@ mod tests {
             ..made.clone()
         };
         let mut other = made.clone();
-        other.sounds.get_mut(0).design = Design::Drum(Drum::TOM);
+        other.sounds.get_mut(0).design = Kit::shipped().start(Instrument::Tom);
         let voice = |made: &MadeInstrument| TrackInstrument::from(Arc::new(made.clone())).voice(0);
         assert_eq!(voice(&made), voice(&renamed));
-        assert_eq!(voice(&other), Voice::Own(Design::Drum(Drum::TOM)));
+        assert_eq!(
+            voice(&other),
+            Voice::Own(Kit::shipped().start(Instrument::Tom))
+        );
         // The file is heard, and not the knobs that stand in for it.
         other.sounds.get_mut(0).file = Some("clap.wav".into());
         assert_eq!(voice(&other), Voice::File("clap.wav".into()));
@@ -447,7 +518,7 @@ mod tests {
     fn a_sound_with_a_file_plays_it_and_keeps_its_own_sound_to_stand_in()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut made = shaker()?;
-        made.sounds.add_file("/clap.wav".into());
+        made.sounds.add_file("/clap.wav".into(), 0);
         let instrument = TrackInstrument::from(Arc::new(made));
         assert_eq!(instrument.sounds().names(), ["Dry", "clap"]);
         assert_eq!(instrument.voice(1), Voice::File("/clap.wav".into()));

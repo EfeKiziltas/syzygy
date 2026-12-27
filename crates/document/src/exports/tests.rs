@@ -115,11 +115,94 @@ fn a_wav_file_is_as_loud_as_the_master_is_set() -> TestResult {
 }
 
 #[test]
+fn playback_and_export_close_the_same_hat_even_when_both_tracks_use_one_wav() -> TestResult {
+    use crate::instrument::kit::Kit;
+    use syzygy_audio::Mixer;
+    use syzygy_engine::Articulation::{HatBowOpen, HatPedal};
+
+    // At 120 bpm, the pedal is 6,000 frames after the open stroke. A
+    // constant sample makes the three millisecond fade directly measurable.
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("both.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&path, spec)?;
+    for _ in 0..30_000 {
+        writer.write_sample(4_096_i16)?;
+    }
+    writer.finalize()?;
+    let mut model = sixteenths(&[(Instrument::HiHat, "X..."), (Instrument::HiHat, ".X..")]);
+    model.bpm = Tempo::new(120)?;
+    for (row, stroke) in [HatBowOpen, HatPedal].into_iter().enumerate() {
+        let variant = Kit::shipped().preset(stroke).ok_or("no hat")?.variant();
+        model.set_sound(
+            row,
+            SoundChoice {
+                variant,
+                file: Some(path.clone()),
+            },
+        );
+    }
+    let mut library = SoundLibrary::new();
+    for (muted, solo, close) in [
+        (false, false, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        row_mut(&mut model, 0)?.solo = solo;
+        row_mut(&mut model, 1)?.muted = muted;
+        let (mix, issues) = arrange(&Snapshot::of(&model), &mut library, 48_000);
+        assert_eq!(issues, []);
+        let mut player = Mixer::new(48_000, model.bpm);
+        let _ = player.sequencer_mut().set_arrangement(mix);
+        player.snap_master(model.master.to_settings());
+        player.sequencer_mut().play();
+        let mut live = vec![0.0; 72_000];
+        let (beat, tail) = live.split_at_mut(24_000);
+        for chunk in beat.chunks_mut(127) {
+            player.render(chunk);
+        }
+        player.sequencer_mut().stop();
+        for chunk in tail.chunks_mut(503) {
+            player.render(chunk);
+        }
+        let first = *live.first().ok_or("no hit")?;
+        assert!(first > 0.0);
+        let levels = if close {
+            [2.0, 1.5, 1.0, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 0.0]
+        };
+        for (frame, level) in [6_000, 6_072, 6_144, 34_000].into_iter().zip(levels) {
+            let actual = *live.get(frame).ok_or("missing frame")?;
+            assert!(
+                (actual - first * level).abs() < 1e-6,
+                "frame {frame}, close {close}: {actual}"
+            );
+        }
+        let mut bytes = Cursor::new(Vec::new());
+        WavFile::of(&model, &mut library)?.write(&mut bytes)?;
+        bytes.set_position(0);
+        let mut wav = hound::WavReader::new(bytes)?;
+        assert_eq!(usize::try_from(wav.duration())?, live.len());
+        for (frame, (heard, sample)) in live.iter().zip(wav.samples::<i16>()).enumerate() {
+            let pcm = (heard * f32::from(i16::MAX)).round();
+            assert!((pcm - f32::from(sample?)).abs() < 0.5, "frame {frame}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_wav_file_is_not_made_with_another_sound_than_the_one_chosen() -> TestResult {
     let folder = tempfile::tempdir()?;
     let gone = folder.path().join("gone.wav");
     let mut model = four_tracks();
-    model.set_sound(0, SoundChoice::Custom(gone.clone()));
+    model.set_sound(0, SoundChoice::file(gone.clone()));
     let mut library = SoundLibrary::new();
     let refusal = WavFile::of(&model, &mut library).err().ok_or("a file")?;
     assert!(refusal.to_string().starts_with("could not read gone.wav"));
@@ -137,7 +220,7 @@ fn a_sound_file_that_is_gone_stops_a_wav_file_even_if_its_sound_is_known() -> Te
     let hit = folder.path().join("hit.wav");
     let mut model = four_tracks();
     WavFile::of(&model, &mut SoundLibrary::new())?.write(std::fs::File::create(&hit)?)?;
-    model.set_sound(0, SoundChoice::Custom(hit.clone()));
+    model.set_sound(0, SoundChoice::file(hit.clone()));
     let mut library = SoundLibrary::new();
     WavFile::of(&model, &mut library)?;
 
@@ -148,6 +231,73 @@ fn a_sound_file_that_is_gone_stops_a_wav_file_even_if_its_sound_is_known() -> Te
     let (playing, problems) = arrange(&Snapshot::of(&model), &mut library, EXPORT_SAMPLE_RATE);
     assert_eq!(problems, []);
     assert!(playing.sound(0).ok_or("no sound")?.frames() > 0);
+    Ok(())
+}
+
+#[test]
+fn a_mixed_instrument_names_each_drum_in_both_the_score_and_midi() -> TestResult {
+    use crate::instrument::{MadeInstrument, Name, SoundList, Tint, kit::Kit};
+    use std::sync::Arc;
+    use syzygy_engine::Articulation::{Cowbell, Kick, RideEdge, SnareEdge};
+
+    let kit = Kit::shipped();
+    let mut sounds = Vec::new();
+    for stroke in [SnareEdge, RideEdge, Kick, Cowbell] {
+        sounds.push(
+            kit.preset(stroke)
+                .ok_or("missing preset")?
+                .sound(kit)
+                .clone(),
+        );
+    }
+    let session = Arc::new(MadeInstrument {
+        name: Name::new("Session")?,
+        tint: Tint::Sand,
+        sounds: SoundList::new(sounds)?,
+    });
+    let mut model = sixteenths(&[(Instrument::Ride, "X"); 4]);
+    for i in 0..model.rows.len() {
+        row_mut(&mut model, i)?.set_instrument(Arc::clone(&session));
+        model.set_sound(i, SoundChoice::builtin(i));
+    }
+    let mut midi = Vec::new();
+    MidiFile::of(&model)?.write(&mut midi)?;
+    let svg = page(&OverviewFile::of(&model, "Mixed kit".to_owned())?, 800.0)?;
+    for label in [
+        "Session · Snare · Edge",
+        "Session · Ride · Edge",
+        "Session · Kick",
+        "Session · Cowbell",
+    ] {
+        assert!(svg.contains(label), "{label}");
+        assert!(
+            midi.windows(label.len())
+                .any(|name| name == label.as_bytes()),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_svg_marks_only_the_strokes_in_a_limb_conflict() -> TestResult {
+    let mut model = sixteenths(&[
+        (Instrument::Ride, "Xx"),
+        (Instrument::Snare, "g."),
+        (Instrument::HiHat, "XX"),
+        (Instrument::Kick, "XX"),
+    ]);
+    row_mut(&mut model, 1)?.muted = true;
+    let svg = page(&OverviewFile::of(&model, "Hands".to_owned())?, 800.0)?;
+    assert!(svg.contains("Diamonds mark limb conflicts"));
+    let diamonds: Vec<_> = svg.lines().filter(|s| s.contains("<path ")).collect();
+    assert_eq!(diamonds.len(), 3);
+    assert_eq!(diamonds.iter().filter(|s| s.contains("opacity")).count(), 1);
+
+    model.set_notation(1, "..");
+    let playable = page(&OverviewFile::of(&model, "Hands".to_owned())?, 800.0)?;
+    assert!(!playable.contains("Diamonds"));
+    assert!(!playable.contains("<path "));
     Ok(())
 }
 

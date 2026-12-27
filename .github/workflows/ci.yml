@@ -26,16 +26,13 @@ env:
 # is made for macOS: the tests are the same on every platform, and Clippy
 # also reads the code that only exists on macOS (the native menu).
 #
-# The checks are one job, so everything is built once. The steps run in
-# order, and the first that fails names the problem.
-#
-# Every job has a time limit, many times what it takes with a warm cache (a
-# few minutes), so a job that hangs is stopped and one that builds everything
-# afresh is not.
+# Run the code checks in order on one runner, sharing the build cache. Leave
+# time for two full test runs, one with coverage and one on the oldest Rust
+# we support. Coverage instruments even the per-sample work in sound checks.
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # The oldest Rust the workspace claims to support (rust-version in
       # Cargo.toml). Keep it in step with that.
@@ -64,18 +61,19 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # Clippy above reads the code as Linux compiles it. This reads the lines
-      # that only a Mac compiles. It needs no SDK. The app and its libraries
-      # alone: the benchmarks bring a dependency with a C file, and nothing
-      # here compiles C for a Mac.
+      # Include the Mac-specific test helpers and Sound Lab. The C file in
+      # Criterion's alloca dependency uses just Clang's built-in headers.
       - name: Clippy, for the Mac
-        run: cargo clippy --workspace --locked --target aarch64-apple-darwin -- -D warnings
+        env:
+          CC_aarch64_apple_darwin: clang
+          CFLAGS_aarch64_apple_darwin: -ffreestanding
+        run: cargo clippy --workspace --all-targets --locked --target aarch64-apple-darwin -- -D warnings
       # Runs every test but the doc tests. The files left out and the reason
       # for each are listed in COVERAGE.md.
       - name: Tests, with coverage at 100% of lines and functions
         run: >
           cargo llvm-cov --workspace --all-targets --locked
-          --ignore-filename-regex '(benches/|examples/|crates/app/src/main\.rs|crates/app/src/dialogs\.rs|crates/app/src/native_menu\.rs|crates/app/src/app/hardware_tests\.rs|crates/player/src/device\.rs)'
+          --ignore-filename-regex '(benches/|examples/|crates/app/src/main\.rs|crates/app/src/dialogs\.rs|crates/app/src/(apple_menu|native_menu)\.rs|crates/app/src/app/hardware_tests\.rs|crates/player/src/device\.rs)'
           --summary-only --fail-under-lines 100 --fail-under-functions 100
       - name: Doc tests
         run: cargo test --workspace --doc --locked
@@ -119,4 +117,6 @@ jobs:
         with:
           tool: cargo-audit
       - name: Known vulnerabilities in dependencies
-        run: cargo audit
+        # AccessKit needs zbus 5 on Linux. Neither macOS target includes it.
+        # Remove this exception once AccessKit uses zbus 6.9 or later.
+        run: cargo audit --ignore RUSTSEC-2026-0724

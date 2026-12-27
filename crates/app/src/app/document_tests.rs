@@ -111,6 +111,27 @@ fn opening_a_pattern_reads_a_replaced_sound_file_again() -> Result<(), Box<dyn E
 }
 
 #[test]
+fn cancelling_a_waiting_play_precedes_a_file_dialog() -> Result<(), Box<dyn Error>> {
+    for refused in [false, true] {
+        let (mut harness, menu, output, host) = with_menu();
+        host.borrow_mut().watched = Some(Rc::clone(&output));
+        if refused {
+            output.borrow_mut().queue = Queue::Full(1);
+        }
+        menu.send(MenuAction::TogglePlay)?;
+        harness.step();
+        output.borrow_mut().calls.clear();
+        menu.send(MenuAction::TogglePlay)?;
+        menu.send(MenuAction::SaveAs)?;
+        harness.step();
+        assert_eq!(host.borrow().heard_when_asked, [vec![Call::Stop]]);
+        harness.step();
+        assert_eq!(calls(&output), [Call::Stop]);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_stop_asked_for_before_a_file_dialog_is_sent_before_it_opens() -> Result<(), Box<dyn Error>> {
     for transport in [Transport::CountingIn, Transport::Playing] {
         let (mut harness, menu, output, host) = with_menu();
@@ -200,10 +221,10 @@ fn a_save_with_invalid_notation_says_what_it_left_out_and_the_pattern_stays_edit
     // Asking to open another pattern or to quit asks about it first.
     app.ask_first(Then::Open, &ctx);
     assert_eq!(app.pending_action(), Some(Then::Open));
-    app.confirm = None;
+    app.answer(super::closing::Answer::Cancel, &ctx);
     app.ask_first(Then::Quit, &ctx);
     assert_eq!(app.pending_action(), Some(Then::Quit));
-    app.confirm = None;
+    app.answer(super::closing::Answer::Cancel, &ctx);
 
     // Two and three tracks are named in words.
     app.model.set_notation(0, "?");
@@ -337,7 +358,7 @@ fn choosing_load_wav_asks_for_a_file_and_uses_it() -> Result<(), Box<dyn Error>>
     harness.run();
     assert_eq!(
         row(&harness.state().model, 1)?.sound,
-        SoundChoice::Custom(sound)
+        SoundChoice::file(sound)
     );
     // The new sounds are sent, and the track is heard once.
     let sent = calls(&output);
@@ -351,6 +372,16 @@ fn choosing_load_wav_asks_for_a_file_and_uses_it() -> Result<(), Box<dyn Error>>
     harness.get_by_label("Track 2 sound");
     assert_eq!(host.borrow().asked, vec![FileRequest::LoadSound; 2]);
     Ok(())
+}
+
+#[test]
+fn a_wav_for_a_removed_last_track_has_no_effect() {
+    let (mut app, output, _) = with_sound();
+    app.model.remove_row(3);
+    let before = app.model.clone();
+    app.set_custom_sound(3, "unused.wav".into());
+    assert_eq!(app.model, before);
+    assert_eq!(calls(&output).len(), 0);
 }
 
 #[test]

@@ -1,8 +1,12 @@
 //! The list of tracks: its rows, moving them by drag, and adding more.
 
-use eframe::egui::{self, Rect, ScrollArea};
-use syzygy_audio::{MAX_TRACKS, Start};
+use std::sync::Arc;
 
+use eframe::egui::{self, Rect, ScrollArea};
+use syzygy_audio::MAX_TRACKS;
+use syzygy_document::instrument::kit::{Kit, Preset};
+
+use super::audible_tracks;
 use super::handle::{Drag, Grip, drag_of, paint_drop_line, scroll_towards};
 use super::overview::overview_panel;
 use super::pickers::Choices;
@@ -14,21 +18,89 @@ use syzygy::maker::new_instrument_list;
 use syzygy::maker_footer::Choice;
 use syzygy::theme;
 use syzygy::widgets::leave_list;
-use syzygy_document::instrument::Voice;
 use syzygy_document::instrument::shelf::Shelf;
-use syzygy_document::model::{Model, OverviewCache, Position, RowId, playhead_step};
+use syzygy_document::instrument::{MadeInstrument, MadeSound, TrackInstrument, Voice};
+use syzygy_document::model::{
+    Model, OverviewCache, Position, RowId, SoundChoice, TrackRow, playhead_step,
+};
+
+/// The stroke a player asked to hear or replace. A delayed request follows the
+/// track and sound across reordering, but never moves to a different stroke.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundTarget {
+    row: RowId,
+    instrument: TrackInstrument,
+    sound: SoundChoice,
+}
+
+impl SoundTarget {
+    pub fn of(row: &TrackRow) -> Self {
+        Self {
+            row: row.id,
+            instrument: row.instrument.clone(),
+            sound: row.sound.clone(),
+        }
+    }
+
+    /// A Listen in the same frame as an edit may take the finished
+    /// knobs, but not a different slot or a newly selected track WAV.
+    fn still_selected(&self, model: &Model) -> Option<usize> {
+        let place = model.place_of(self.row)?;
+        let row = model.rows.get(place)?;
+        (self.sound.source(&self.instrument) == row.sound.source(&row.instrument)).then_some(place)
+    }
+
+    /// A change of name, colour or MIDI note leaves the audible stroke alone.
+    pub fn place_in(&self, model: &Model) -> Option<usize> {
+        let place = self.still_selected(model)?;
+        let MadeSound {
+            file,
+            design,
+            articulation,
+            name: _,
+            use_preset_name: _,
+            key: _,
+        } = self.instrument.sounds().get(self.sound.variant);
+        let now = model.rows.get(place)?.selected_sound();
+        (file == &now.file && *design == now.design && *articulation == now.articulation)
+            .then_some(place)
+    }
+
+    /// A track WAV also inherits the selected sound's MIDI note.
+    pub fn wav_place_in(&self, model: &Model) -> Option<usize> {
+        let place = self.place_in(model)?;
+        let original = self.instrument.sounds().get(self.sound.variant);
+        (original.key == model.rows.get(place)?.selected_sound().key).then_some(place)
+    }
+}
 
 /// What the user asked for that the app has to do: it is about files, or there is
 /// something to tell the user about it. It is answered after the edits of the same
 /// frame, so it names a track by its id: its place may be another one by then.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
-    /// Load a WAV file for this track.
-    LoadSound(RowId),
-    /// Do this with the instrument of this track and the user's own list.
-    Shelf(RowId, Choice),
+    /// The WAV takes the stroke, note and stand-in that the player chose.
+    LoadSound(SoundTarget),
+    /// Do this only if the track still holds the instrument shown to the user.
+    Shelf(RowId, Arc<MadeInstrument>, Choice),
     /// Add a track with a new instrument made from this start.
-    NewInstrument(Start),
+    NewInstrument(Preset),
+}
+
+impl Request {
+    /// Saving from one track can end a knob edit on another. Take the
+    /// finished sound after all rows have been read, before a possible Undo.
+    /// Removal always requires the exact instrument shown on the button.
+    fn include_edits(&mut self, model: &Model) {
+        if let Self::Shelf(row, shown, Choice::Keep | Choice::KeepAs(_)) = self
+            && let Some(place) = model.place_of(*row)
+            && let Some(finished) = model.made_of(place)
+            && finished.name == shown.name
+            && finished.sounds.same_sound_ids(&shown.sounds)
+        {
+            *shown = finished;
+        }
+    }
 }
 
 /// What the track list says after one frame.
@@ -78,20 +150,28 @@ fn list_ui(
         paint_landing(ui, &rows.cards, drag);
     }
     let dropped = drag.filter(|drag| drag.dropped);
-    rows.edits
-        .extend(dropped.map(|drag| (drag.from, RowEdit::MoveTo(drag.to))));
+    if let Some(drag) = dropped
+        && let Some(row) = model.rows.get(drag.from)
+    {
+        rows.edits.push((row.id, RowEdit::MoveTo(drag.to)));
+    }
     apply_edits(ui, model, shelf, rows.edits);
+    if let Some(request) = &mut rows.request {
+        request.include_edits(model);
+    }
     let changed = first_changed(model, &rows.touched);
     let new = add_controls(ui, model);
-    overview_panel(ui, overview, model, position.map(|position| position.beats));
+    let score = overview_panel(ui, overview, model, position.map(|position| position.beats));
     ui.add_space(theme::GRID);
-    scroll_list(ui, rows.shown);
+    scroll_list(ui, score.or(rows.shown));
     if let Some(drag) = lifted {
         scroll_towards(ui, drag.pointer, &rows.cards);
     }
     TrackListOutput {
         request: new.map(Request::NewInstrument).or(rows.request),
-        listen: rows.listen,
+        listen: rows
+            .listen
+            .and_then(|target| target.still_selected(model).map(|_| target.row)),
         changed,
     }
 }
@@ -105,12 +185,12 @@ struct Rows {
     grips: Vec<Grip>,
     /// Where their handles were grabbed, see [`drag_of`].
     grabs: Vec<f32>,
-    /// The changes for the model, each with the place of its row.
-    edits: Vec<(usize, RowEdit)>,
+    /// The changes for the model, each with its row.
+    edits: Vec<(RowId, RowEdit)>,
     /// What the app is asked for, if anything.
     request: Option<Request>,
     /// The track that is to be heard once.
-    listen: Option<RowId>,
+    listen: Option<SoundTarget>,
     /// What the list is to be scrolled to, if anything asked for it.
     shown: Option<Rect>,
     /// The rows that the user did something to, as they sounded before.
@@ -118,17 +198,20 @@ struct Rows {
 }
 
 impl Rows {
-    /// Takes in what the row at `index`, which is `id`, says.
-    fn add(&mut self, index: usize, id: RowId, output: RowOutput) {
+    /// Takes in what the row says.
+    fn add(&mut self, row: &TrackRow, output: RowOutput) {
+        let id = row.id;
         let done = output.done;
         self.cards.push(output.card);
         self.grips.push(done.grip);
         self.grabs.push(output.grab);
-        self.listen = done.listen.then_some(id).or(self.listen);
+        if done.listen {
+            self.listen = Some(SoundTarget::of(row));
+        }
         self.shown = output.shown.or(self.shown);
         self.request = done.request.or(self.request.take());
         self.edits
-            .extend(done.edits.into_iter().map(|edit| (index, edit)));
+            .extend(done.edits.into_iter().map(|edit| (id, edit)));
     }
 }
 
@@ -139,9 +222,12 @@ fn rows_ui(
     shelf: &Shelf,
     position: Option<Position>,
 ) -> Rows {
-    let audible: Vec<bool> = model.audibility().collect();
+    let audible = audible_tracks(model);
     let choices = Choices {
-        pattern: model.made_instruments(),
+        pattern: model
+            .made_with_track()
+            .map(|(i, made)| (i, Arc::clone(made)))
+            .collect(),
         shelf,
     };
     let mut rows = Rows::default();
@@ -161,7 +247,7 @@ fn rows_ui(
         if !output.done.edits.is_empty() || row.voice() != before {
             rows.touched.push((row.id, before));
         }
-        rows.add(index, row.id, output);
+        rows.add(row, output);
     }
     rows
 }
@@ -190,7 +276,7 @@ fn no_room() -> String {
 
 /// The button that adds a track, and the list that adds one with a new
 /// instrument. Returns the start that was picked for such a one.
-fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Start> {
+fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Preset> {
     let has_room = model.rows.len() < MAX_TRACKS;
     ui.horizontal(|ui| {
         ui.add_space(f32::from(theme::SIDE_MARGIN));
@@ -201,13 +287,99 @@ fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Start> {
         {
             model.add_row();
         }
-        let list = ui.add_enabled_ui(has_room, new_instrument_list).inner;
+        let list = ui
+            .add_enabled_ui(has_room, |ui| new_instrument_list(ui, Kit::shipped()))
+            .inner;
         // The track that it adds gets the keyboard.
         if list.inner.is_some() {
-            leave_list(ui, &list.response);
+            let _ = leave_list(ui, &list.response);
         }
         list.response.on_disabled_hover_text(no_room());
         list.inner
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+    use syzygy_document::fixtures::{four_tracks, knob, row, shared_ride};
+    use syzygy_engine::Articulation;
+
+    #[test]
+    fn the_cards_and_overview_can_read_all_mutes_and_solos_without_allocating()
+    -> Result<(), Box<dyn Error>> {
+        use syzygy_document::fixtures::{row_mut, sixteenths};
+        use syzygy_engine::Instrument;
+
+        let mut model = sixteenths(&[(Instrument::Ride, "X"); MAX_TRACKS]);
+        row_mut(&mut model, 0)?.muted = true;
+        row_mut(&mut model, 1)?.solo = true;
+        row_mut(&mut model, MAX_TRACKS - 1)?.solo = true;
+        for count in [MAX_TRACKS, 4, 1, 0] {
+            model.rows.truncate(count);
+            let mut heard = [false; MAX_TRACKS];
+            let measured = allocation_counter::measure(|| {
+                heard = audible_tracks(&model);
+            });
+            assert_eq!(measured.count_total, 0);
+            for (index, active) in heard.into_iter().enumerate() {
+                assert_eq!(active, model.is_audible(index));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changing_just_the_row_wav_cancels_the_old_target() -> Result<(), Box<dyn Error>> {
+        let mut model = four_tracks();
+        model.set_sound(0, SoundChoice::file("first.wav".into()));
+        let target = SoundTarget::of(row(&model, 0)?);
+        assert_eq!(target.place_in(&model), Some(0));
+        model.set_sound(0, SoundChoice::file("next.wav".into()));
+        assert_eq!(target.place_in(&model), None);
+        Ok(())
+    }
+
+    #[test]
+    fn changing_only_the_playing_area_invalidates_a_waiting_preview() -> Result<(), Box<dyn Error>>
+    {
+        let mut model = four_tracks();
+        model.make_instrument(0, &|_| false);
+        let target = SoundTarget::of(row(&model, 0)?);
+        let before = model.made_of(0).ok_or("no instrument")?;
+        let mut edited = before.as_ref().clone();
+        edited
+            .sounds
+            .get_mut(0)
+            .set_articulation(Some(Articulation::RideEdge));
+        model.edit_instrument(0, &before, &edited);
+        let now = model.made_of(0).ok_or("no instrument")?;
+        assert_eq!(before.sounds.id(0), now.sounds.id(0));
+        assert_eq!(before.sounds.get(0).key, now.sounds.get(0).key);
+        assert_eq!(before.sounds.get(0).design, now.sounds.get(0).design);
+        assert_eq!(target.place_in(&model), None);
+        Ok(())
+    }
+
+    #[test]
+    fn remove_refers_to_what_was_shown_even_if_another_row_edits_it() -> Result<(), Box<dyn Error>>
+    {
+        let mut model = shared_ride(1)?;
+        let before = model.made_of(0).ok_or("no instrument")?;
+        let id = row(&model, 0)?.id;
+        let mut remove = Request::Shelf(id, Arc::clone(&before), Choice::Forget);
+        let mut save = Request::Shelf(id, Arc::clone(&before), Choice::Keep);
+        let mut edited = before.as_ref().clone();
+        *knob(&mut edited.sounds.get_mut(0).design, "level")? = 0.37;
+        model.edit_instrument(1, &before, &edited);
+        let current = model.made_of(0).ok_or("no instrument")?;
+        assert_ne!(before, current);
+        remove.include_edits(&model);
+        save.include_edits(&model);
+        assert_eq!(remove, Request::Shelf(id, before, Choice::Forget));
+        assert_eq!(save, Request::Shelf(id, current, Choice::Keep));
+        Ok(())
+    }
 }
