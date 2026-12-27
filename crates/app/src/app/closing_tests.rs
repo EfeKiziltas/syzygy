@@ -373,11 +373,27 @@ fn failing_export_with(
     Ok(())
 }
 
+fn click_while_exporting(label: &str) -> Result<(), Box<dyn Error>> {
+    for typing in [false, true] {
+        failing_export_with(|harness| {
+            if typing {
+                // A click following a digit reaches the next pass.
+                harness.get_by_label("Tempo in beats per minute").click();
+                harness.run();
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::Text("93".into()));
+            }
+            harness.get_by_label(label).click_accesskit();
+        })?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_disabled_export_cannot_retry_when_the_failure_arrives() -> Result<(), Box<dyn Error>> {
-    failing_export_with(|harness| {
-        harness.get_by_label("Export MIDI…").click_accesskit();
-    })
+    click_while_exporting("Export MIDI…")
 }
 
 #[test]
@@ -393,11 +409,7 @@ fn a_menu_export_cannot_retry_when_the_failure_arrives() -> Result<(), Box<dyn E
 #[test]
 fn dismissing_the_progress_notice_cannot_dismiss_an_incoming_failure() -> Result<(), Box<dyn Error>>
 {
-    failing_export_with(|harness| {
-        harness
-            .get_by_label(Topic::Export.dismiss_name())
-            .click_accesskit();
-    })
+    click_while_exporting(Topic::Export.dismiss_name())
 }
 
 #[test]

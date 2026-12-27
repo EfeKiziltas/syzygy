@@ -176,7 +176,11 @@ fn file_buttons(ui: &mut egui::Ui, info: TopBarInfo<'_>) -> Option<MenuAction> {
     let buttons = files.into_iter().chain(exports).chain(history);
     let mut action = None;
     for (label, file_action, enabled) in buttons {
-        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+        if !enabled {
+            // Give the inactive button its own identity so a delayed press
+            // cannot trigger it just as it becomes available.
+            ui.add_enabled_ui(false, |ui| ui.button(label));
+        } else if ui.button(label).clicked() {
             action = Some(file_action);
         }
     }

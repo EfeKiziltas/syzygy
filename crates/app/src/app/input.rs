@@ -43,10 +43,11 @@ impl DrumApp {
         ctx: &egui::Context,
         shown: Option<Command>,
         replaced: bool,
+        was_exporting: bool,
     ) -> Input {
         let waited = !self.pending_actions.is_empty() || self.agreed_after_export().is_some();
         let can_play = !replaced && shown == Some(Command::Play);
-        let (requests, typed) = self.early_requests(ctx, can_play);
+        let (requests, typed) = self.early_requests(ctx, can_play, was_exporting);
         let left_field = leave_field_on_press(ctx);
         // What was typed or turned just now counts first: it belongs in the file
         // that is about to be saved, and in the question about unsaved changes.
@@ -91,7 +92,12 @@ impl DrumApp {
     /// has the keyboard the request is turned back into the key press for
     /// that field. Without a native menu the key reaches egui itself, and when
     /// no text field wants it, it is Undo or Redo of the pattern.
-    fn early_requests(&mut self, ctx: &egui::Context, can_play: bool) -> (Vec<MenuAction>, bool) {
+    fn early_requests(
+        &mut self,
+        ctx: &egui::Context,
+        can_play: bool,
+        was_exporting: bool,
+    ) -> (Vec<MenuAction>, bool) {
         let typing = ctx.text_edit_focused();
         if !typing {
             // The longer shortcut first: ⌘Z also matches a press with Shift.
@@ -111,7 +117,9 @@ impl DrumApp {
         }
         let incoming = self.menu_events.iter().flat_map(|events| events.try_iter());
         self.pending_actions.extend(incoming);
-        if self.export.is_some() {
+        // An export requested from the menu while the buttons were disabled
+        // stays blocked even if the worker has just finished.
+        if was_exporting {
             self.pending_actions
                 .retain(|a| !matches!(a, MenuAction::Export(_)));
         }

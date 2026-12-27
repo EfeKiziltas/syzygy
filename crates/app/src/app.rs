@@ -208,12 +208,13 @@ impl DrumApp {
         let replaced = self
             .audio
             .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
-        let exporting = self.export.is_some();
+        let was_exporting = self.export.is_some();
+        let export_failed = self.collect_export();
         self.retry(Command::Stop, now);
         let reported = self.audio.transport();
         let shown = reported.map(|state| self.audio.button(state));
         // A text field reads the keys of this frame as it is drawn.
-        let mut input = self.read_input(&ctx, shown, replaced);
+        let mut input = self.read_input(&ctx, shown, replaced, was_exporting);
         let before = Layout::of(&self.model);
         let settings_before = self.settings;
         self.overview.refresh(&before.pattern, &self.model);
@@ -268,13 +269,8 @@ impl DrumApp {
         if let Some(request) = tracks.request {
             self.answer_request(request, &ctx);
         }
-        // A press on a disabled export or its progress notice belongs to
-        // the old controls. Only now can the result replace them.
-        let export_failed = exporting && self.collect_export();
-        let finished_export = exporting && self.export.is_none();
-        if finished_export {
-            syzygy::background::show_result(&ctx);
-        }
+        // Keep the controls behind the question inactive through this
+        // frame's input, even when an export error dismisses the question.
         if export_failed {
             self.cancel_quit_after_export_error();
             syzygy::focus::keep_error_visible(&ctx);
@@ -303,9 +299,7 @@ impl DrumApp {
         }
         // Only now, with everything this frame changed: a close that waited
         // for an export must not miss an edit made in the frame it ended.
-        if !finished_export {
-            self.close_if_waiting(&ctx, input.field_busy);
-        }
+        self.close_if_waiting(&ctx, input.field_busy);
         self.update_title(&ctx);
         self.keep_copy(&ctx);
         self.keep_settings(&ctx);
