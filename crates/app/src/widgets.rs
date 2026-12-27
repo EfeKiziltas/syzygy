@@ -119,7 +119,7 @@ pub fn play_button(ui: &mut egui::Ui, theme: Theme, command: crate::transport::C
     // A press on Stop belongs to Stop, even if a replacement device is
     // ready to play before the press reaches this frame.
     let (button, rect) = ui.allocate_space(theme::PLAY_SIZE);
-    let button = button.with(crate::focus::output_revision(ui.ctx()));
+    let button = button.with((crate::focus::output_revision(ui.ctx()), ui.is_enabled()));
     let response = ui.interact(rect, button.with(playing), Sense::click());
     if ui.memory(|memory| memory.has_focus(button.with(!playing))) {
         response.request_focus();

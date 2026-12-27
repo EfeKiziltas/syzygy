@@ -1337,3 +1337,24 @@ fn a_space_behind_an_edit_stays_with_its_device() {
         assert_eq!(calls(&next).contains(&Call::Play), fresh, "fresh={fresh}");
     }
 }
+
+#[test]
+fn a_press_on_the_covered_play_button_cannot_start_after_cancel() {
+    let (app, output, _) = with_sound();
+    let mut harness = shown(app);
+    harness.state_mut().model.cycle_step(0, 1);
+    press_close(&mut harness);
+    steps(&mut harness, 4);
+    harness.get_by_label("Unsaved changes");
+    let play = delayed_click(harness.get_by_label("Play"));
+    harness.get_by_label("Cancel").click_accesskit();
+    steps(&mut harness, 4);
+    assert_eq!(harness.state().window, Window::Open);
+    output.borrow_mut().calls.clear();
+    harness.input_mut().events.push(play);
+    steps(&mut harness, 3);
+    assert!(!calls(&output).iter().any(makes_sound));
+    harness.get_by_label("Play").click_accesskit();
+    steps(&mut harness, 3);
+    assert_eq!(calls(&output).iter().filter(|c| makes_sound(c)).count(), 1);
+}
