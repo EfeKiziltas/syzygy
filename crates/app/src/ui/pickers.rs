@@ -1,5 +1,6 @@
 //! The controls at the left of a track: its instrument, sound, step duration, tempo and length.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use eframe::egui::{self, Atom, Button, ComboBox, IdSalt, RichText, TextStyle};
@@ -117,31 +118,45 @@ fn made_instruments(
         let namesake = choices
             .pattern
             .iter()
-            .any(|(i, other)| i != index && other.name == made.name);
+            .map(|(_, other)| other)
+            .chain(choices.shelf.own())
+            .chain(choices.shelf.shipped())
+            .any(|other| other.name == made.name && other != made);
         let label = if namesake {
-            format!("{} · Track {}", made.name, index + 1)
+            Cow::Owned(format!("{} · Track {}", made.name, index + 1))
         } else {
-            made.name.to_string()
+            Cow::Borrowed(made.name.as_str())
         };
         let selected = row.instrument.made() == Some(made);
         if made_entry(ui, selected, made, &label).clicked() {
             picked = Some(Arc::clone(made));
         }
     }
-    for (title, list) in [
-        ("My instruments", choices.shelf.own()),
-        ("More instruments", choices.shelf.shipped()),
+    for (title, source, list) in [
+        ("My instruments", "Saved", choices.shelf.own()),
+        ("More instruments", "App", choices.shelf.shipped()),
     ] {
         let start = seen.len();
         for made in list {
-            if seen.contains(&made) {
+            // Shelf names are unique within each list. Only earlier
+            // sections can have an identical instrument or a namesake.
+            let mut namesakes = seen
+                .iter()
+                .take(start)
+                .filter(|other| other.name == made.name);
+            if namesakes.clone().any(|&other| other == made) {
                 continue;
             }
+            let label = if namesakes.next().is_some() {
+                Cow::Owned(format!("{} · {source}", made.name))
+            } else {
+                Cow::Borrowed(made.name.as_str())
+            };
             if seen.len() == start {
                 heading(ui, title);
             }
             seen.push(made);
-            if made_entry(ui, false, made, made.name.as_str()).clicked() {
+            if made_entry(ui, false, made, &label).clicked() {
                 picked = Some(Arc::new(made.independent_copy()));
             }
         }

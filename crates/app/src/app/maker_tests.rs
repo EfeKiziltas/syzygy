@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui;
+use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use egui_kittest::{Harness, Node};
 use syzygy::notice::Level;
 use syzygy::theme::instrument_accent;
 use syzygy_audio::MAX_TRACKS;
@@ -596,21 +596,24 @@ fn a_sound_loaded_from_the_shelf_keeps_edits_separate_from_the_pattern_copy() ->
     let mut harness = shown(with_model(host.clone(), four_tracks()));
     choose(&mut harness, 1, "Make my own Ride…");
     click(&mut harness, "Track 1 save to my instruments");
-    click(&mut harness, "Track 1 colour forest");
+    harness
+        .get_by(|node| {
+            node.role() == egui::Role::Slider && node.label().as_deref() == Some("Track 1 stick")
+        })
+        .set_value_accesskit(0.51);
+    harness.run();
     click(&mut harness, "Track 1 done with the instrument");
     click(&mut harness, "Track 2 instrument");
-    harness
-        .get_all_by_label("My Ride")
-        .last()
-        .ok_or("no saved ride")?
-        .click_accesskit();
+    harness.get_by_label("My Ride · Track 1");
+    harness.get_by_label("My Ride · Saved").click_accesskit();
     harness.run();
     let played = row(&harness, 0)?
         .instrument
         .made()
         .ok_or("no changed ride")?;
     let saved = row(&harness, 1)?.instrument.made().ok_or("no saved ride")?;
-    assert_ne!(played.tint, saved.tint);
+    assert_eq!(played.tint, saved.tint);
+    assert_ne!(played.sounds.get(0).design, saved.sounds.get(0).design);
     assert_ne!(played.sounds.id(0), saved.sounds.id(0));
     let saved = Arc::clone(saved);
     choose(&mut harness, 2, "My Ride · Track 1");
@@ -776,32 +779,22 @@ fn two_instruments_of_one_name_can_be_told_apart_and_chosen() -> TestResult {
     let mut harness = shown(app_in(folder.path(), model));
     click(&mut harness, "Track 2 instrument");
     // One in the pattern, one in the user's own list, each with its own dot.
-    let colours: Vec<_> = [&theirs, &mine]
-        .map(|made| instrument_accent(made.tint, egui::Theme::Dark))
-        .into();
-    let in_menu = |harness: &Harness<'static, DrumApp>, place: usize| {
-        let menu = harness.get_by_label("Make my own Hi-hat…").rect().bottom();
-        let entries = harness.get_all_by_label("Shaker");
-        let mut entries = entries.filter(|node: &Node<'_>| node.rect().top() > menu);
-        entries.nth(place).map(|node| {
-            // The list may be longer than its window.
-            node.scroll_to_me();
-            node.rect()
-        })
-    };
-    for (place, colour) in colours.into_iter().enumerate() {
-        in_menu(&harness, place).ok_or("no entry")?;
+    for (name, tint) in [
+        ("Shaker · Track 1", theirs.tint),
+        ("Shaker · Saved", mine.tint),
+    ] {
+        let colour = instrument_accent(tint, egui::Theme::Dark);
+        harness.get_by_label(name).scroll_to_me();
         harness.run();
-        let entry = in_menu(&harness, place).ok_or("no entry")?;
+        let entry = harness.get_by_label(name).rect();
         let has_dot = harness.output().shapes.iter().any(|clipped| {
             matches!(&clipped.shape, egui::Shape::Circle(circle)
                 if circle.fill == colour && entry.contains(circle.center))
         });
         assert!(has_dot, "{entry}");
     }
-    assert_eq!(in_menu(&harness, 2), None);
-    let mine_in_list = harness.get_all_by_label("Shaker").last();
-    mine_in_list.ok_or("no entry")?.click_accesskit();
+    assert!(harness.query_by_label("Shaker").is_none());
+    harness.get_by_label("Shaker · Saved").click_accesskit();
     harness.run();
     assert_eq!(row(&harness, 1)?.instrument.made(), Some(&mine));
     assert_eq!(row(&harness, 0)?.instrument.made(), Some(&theirs));
