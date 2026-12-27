@@ -119,6 +119,41 @@ fn the_section_closes_and_opens_again() -> TestResult {
 }
 
 #[test]
+fn a_press_on_the_previous_family_cannot_load_an_unrelated_preset() -> TestResult {
+    let mut harness = shown(quiet_for(four_tracks()));
+    click(&mut harness, "New instrument");
+    together(&mut harness, ["Ride presets", "Kick · Deep"]);
+    assert_eq!(harness.state().model.rows.len(), 4);
+    click(&mut harness, "Ride · Bow · Bright");
+    let before = harness.state().model.clone();
+    click(&mut harness, "Track 5 load preset");
+    together(&mut harness, ["Kick presets", "Ride · Bow · Dark"]);
+    assert_eq!(harness.state().model, before);
+    click(&mut harness, "Kick · Punchy");
+    assert_ne!(harness.state().model, before);
+    Ok(())
+}
+
+#[test]
+fn the_kit_and_a_custom_instrument_of_the_same_name_are_distinct() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mine = Arc::new(MadeInstrument {
+        name: Name::new("Ride")?,
+        ..shaker()?
+    });
+    let (mut shelf, _) = Shelf::open(Some(folder.path().join("instruments.json")));
+    shelf.keep(Arc::clone(&mine))?;
+    let mut harness = shown(app_in(folder.path(), four_tracks()));
+    choose(&mut harness, 2, "Ride · Saved");
+    assert_eq!(row(&harness, 1)?.instrument.made(), Some(&mine));
+    choose(&mut harness, 3, "Ride · Track 2");
+    assert_eq!(row(&harness, 2)?.instrument.made(), Some(&mine));
+    choose(&mut harness, 3, "Ride");
+    assert_eq!(row(&harness, 2)?.instrument, Instrument::Ride);
+    Ok(())
+}
+
+#[test]
 fn a_changed_instrument_is_heard() -> TestResult {
     let mut model = four_tracks();
     row_mut(&mut model, 0)?.set_instrument(Arc::new(shaker()?));

@@ -106,6 +106,11 @@ fn made_instruments(
 ) -> Option<Arc<MadeInstrument>> {
     let mut picked = None;
     let mut seen = Vec::new();
+    let in_kit = |made: &MadeInstrument| {
+        Instrument::ALL
+            .iter()
+            .any(|instrument| instrument.name() == made.name.as_str())
+    };
     let heading = |ui: &mut egui::Ui, title| {
         ui.separator();
         ui.label(RichText::new(title).small().weak());
@@ -122,7 +127,7 @@ fn made_instruments(
             .chain(choices.shelf.own())
             .chain(choices.shelf.shipped())
             .any(|other| other.name == made.name && other != made);
-        let label = if namesake {
+        let label = if namesake || in_kit(made) {
             Cow::Owned(format!("{} · Track {}", made.name, index + 1))
         } else {
             Cow::Borrowed(made.name.as_str())
@@ -147,7 +152,7 @@ fn made_instruments(
             if namesakes.clone().any(|&other| other == made) {
                 continue;
             }
-            let label = if namesakes.next().is_some() {
+            let label = if namesakes.next().is_some() || in_kit(made) {
                 Cow::Owned(format!("{} · {source}", made.name))
             } else {
                 Cow::Borrowed(made.name.as_str())

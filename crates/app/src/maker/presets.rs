@@ -248,7 +248,10 @@ fn browse<T>(
                     }
                 }
             });
-            ui.vertical(|ui| contents(ui, family)).inner
+            // A queued press on a previous family must not pick the new
+            // sound occupying the same place in the grid.
+            ui.vertical(|ui| ui.push_id(family, |ui| contents(ui, family)).inner)
+                .inner
         })
         .inner
     })
