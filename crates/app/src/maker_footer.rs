@@ -93,6 +93,22 @@ pub fn listen_button(ui: &mut egui::Ui, scope: &str, audible: bool) -> bool {
     button.clicked()
 }
 
+/// A button that writes the kit or an instrument list. A reader can
+/// activate it while the mouse still holds an uncommitted knob, even on a
+/// different track that shares this instrument.
+pub fn write_button(ui: &mut egui::Ui, label: &str, unavailable: Option<&str>) -> egui::Response {
+    let reason = unavailable.or_else(|| {
+        ui.ctx()
+            .dragged_id()
+            .map(|_| "Finish dragging before saving changes.")
+    });
+    let button = ui.add_enabled(reason.is_none(), egui::Button::new(label));
+    match reason {
+        Some(why) => button.on_disabled_hover_text(why),
+        None => button,
+    }
+}
+
 /// Where the instrument stands with the list that `shelf` changes, and the
 /// buttons that put it there or take it off.
 ///
@@ -115,12 +131,11 @@ pub fn shelf_footer(
         // A click belongs to the action and the instrument the player saw.
         // Choosing another instrument can leave the very same button in place.
         let button = ui.push_id((made.sounds.id(0), made.name.as_str(), label), |ui| {
-            ui.add_enabled(shelf.can_keep(), egui::Button::new(label))
+            write_button(ui, label, (!shelf.can_keep()).then_some(words.unusable))
         });
         button
             .inner
             .on_hover_text(help)
-            .on_disabled_hover_text(words.unusable)
             .accessible_name(format!("{scope} {}", said.to_lowercase()))
             .clicked()
     };

@@ -38,7 +38,7 @@ use syzygy::background::{self, Job};
 use syzygy::maker::{
     SoundEdit, instrument_maker, kit_sound_list, new_instrument_list, pass_to_chosen_sound,
 };
-use syzygy::maker_footer::{listen_button, shelf_footer};
+use syzygy::maker_footer::{listen_button, shelf_footer, write_button};
 use syzygy::theme;
 use syzygy::transport::{Command, RETRY_INTERVAL};
 use syzygy::widgets::{drop_down, space_was_pressed};
@@ -395,7 +395,7 @@ impl Session {
             return None;
         }
         ui.weak("Not as in the kit");
-        ui.button(format!("Save {instrument} to the kit"))
+        write_button(ui, &format!("Save {instrument} to the kit"), None)
             .on_hover_text("Writes it into crates/document/assets/kit.json")
             .clicked()
             .then_some(Save::Kit)

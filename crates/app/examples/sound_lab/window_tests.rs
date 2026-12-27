@@ -79,22 +79,77 @@ fn sent(window: &Window, command: &egui::ViewportCommand) -> bool {
         .is_some_and(|output| output.commands.contains(command))
 }
 
-#[test]
-fn closing_during_a_slider_drag_keeps_the_change_and_asks() -> TestResult {
-    let mut window = shown()?;
-    let before = window.state().lab.work.selected().design;
+fn drag_stick(window: &mut Window) -> egui::Pos2 {
     let from = window.get_by_label("Lab stick").rect().left_center() + egui::vec2(12., 0.);
     window.drag_at(from);
     window.run();
     let to = from + egui::vec2(36., 0.);
     window.hover_at(to);
     window.run();
+    to
+}
+
+#[test]
+fn closing_during_a_slider_drag_keeps_the_change_and_asks() -> TestResult {
+    let mut window = shown()?;
+    let before = window.state().lab.work.selected().design;
+    let to = drag_stick(&mut window);
     close_requested(&mut window);
     assert!(sent(&window, &egui::ViewportCommand::CancelClose));
     window.drop_at(to);
     window.run();
     click(&mut window, "Keep editing");
     assert_ne!(before, window.state().lab.work.selected().design);
+    Ok(())
+}
+
+#[test]
+fn a_kit_save_waits_for_the_held_knob_too() -> TestResult {
+    let mut window = shown()?;
+    for label in ["Open", "Ride (the kit)", "Lab duplicate sound"] {
+        click(&mut window, label);
+    }
+    let before = window.state().lab.work.selected().design;
+    let to = drag_stick(&mut window);
+    let button = "Save Ride to the kit";
+    window.get_by_label(button).click_accesskit();
+    window.run();
+    assert!(window.state().job.is_none());
+    window.drop_at(to);
+    window.run();
+    let after = window.state().lab.work.selected().design;
+    assert_ne!(before, after);
+    click(&mut window, button);
+    complete_save(&mut window)?;
+    let lab = &window.state().lab;
+    assert!(lab.files.is_saved(&lab.work), "{:?}", lab.said);
+    assert_eq!(lab.work.selected().design, after);
+    Ok(())
+}
+
+#[test]
+fn an_assisted_save_cannot_take_the_value_before_a_drag() -> TestResult {
+    let mut window = shown()?;
+    let before = window.state().lab.work.selected().design;
+    let to = drag_stick(&mut window);
+    window.get_by_label("Lab save to the app").click_accesskit();
+    window.run();
+    assert!(window.state().job.is_none());
+    window.drop_at(to);
+    window.run();
+    let after = window.state().lab.work.selected().design;
+    assert_ne!(before, after);
+    click(&mut window, "Lab save to the app");
+    complete_save(&mut window)?;
+    let kept = window
+        .state()
+        .lab
+        .files
+        .shelf
+        .own()
+        .first()
+        .ok_or("lost save")?;
+    assert_eq!(kept.sounds.get(0).design, after);
     Ok(())
 }
 
@@ -136,6 +191,13 @@ fn a_save_keeps_stop_available_and_waits_for_the_write_before_closing() -> TestR
     );
     window.get_by_label("Checking and saving…");
     let before = Arc::clone(&window.state().lab.work.made);
+    window
+        .get_by(|node| {
+            node.role() == egui::Role::Slider && node.label().as_deref() == Some("Lab stick")
+        })
+        .set_value_accesskit(0.9);
+    window.run();
+    assert_eq!(window.state().lab.work.made, before);
     for label in ["Lab duplicate sound", "Open", "Lab save to the app"] {
         window.get_by_label(label).click_accesskit();
         window.run();

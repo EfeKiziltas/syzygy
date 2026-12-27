@@ -675,7 +675,9 @@ fn knob_slider(ui: &mut egui::Ui, scope: &str, knob: Knob<'_>) -> bool {
             .add(slider)
             .on_hover_text(knob.help)
             .accessible_name(name);
-        if (turned - shown).abs() > f64::EPSILON {
+        // A SetValue request from the last enabled frame can still arrive
+        // while the lab is saving a snapshot of this instrument.
+        if response.enabled() && (turned - shown).abs() > f64::EPSILON {
             *knob.value = turned;
         }
         response.dragged()

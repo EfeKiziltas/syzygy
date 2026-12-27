@@ -607,6 +607,31 @@ fn stick_of(harness: &Shown, name: &str) -> Result<f64, Box<dyn Error>> {
 }
 
 #[test]
+fn saving_a_shared_instrument_waits_until_its_other_track_lets_go() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut harness = two_open(folder.path())?;
+    let before = design(&harness.state().model)?;
+    let place = slider(&harness, "Track 1 stick").rect().center();
+    let end = place + egui::vec2(20.0, 0.0);
+    pointer(&mut harness, place, true);
+    harness.event(egui::Event::PointerMoved(end));
+    steps(&mut harness, 3);
+    let button = "Track 3 save to my instruments";
+    harness.get_by_label(button).click_accesskit();
+    harness.step();
+    assert_eq!(harness.state().shelf.own().len(), 0);
+    pointer(&mut harness, end, false);
+    steps(&mut harness, 3);
+    let after = design(&harness.state().model)?;
+    assert_ne!(before, after);
+    harness.get_by_label(button).click_accesskit();
+    harness.step();
+    let kept = harness.state().shelf.own().first().ok_or("lost the save")?;
+    assert_eq!(kept.sounds.get(0).design, after);
+    Ok(())
+}
+
+#[test]
 fn saving_from_either_track_keeps_the_last_knob_edit_on_the_other() -> TestResult {
     for (number, place, other) in [(1, 0, 3), (3, 2, 1)] {
         let folder = tempfile::tempdir()?;
