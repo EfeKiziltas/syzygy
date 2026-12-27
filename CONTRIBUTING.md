@@ -7,9 +7,9 @@ cargo run --release -p syzygy --example sound_lab
 ```
 
 Sound Lab uses the app's instrument editor. **New instrument** starts a copy
-of a kit sound. **Open** edits a kit instrument, an instrument supplied with
-the app or a draft from this session. Keep the window open until you have
-saved any drafts you want to keep.
+of a kit sound. Use **Add from kit…** to give your instrument more sounds.
+**Open** edits a kit instrument, an instrument supplied with the app or a
+draft from this session. Save any drafts you want before closing the lab.
 
 Use **Listen** for one hit, or **Play** to hear different strengths **Alone**
 or **In the groove**. Switch between **This instrument** and a **Kit sound…**
@@ -54,11 +54,11 @@ hi-hat pedal cuts an open stroke short in both playback and WAV.
 
 ## Add a sound to an instrument of the kit
 
-**Open** the instrument, then **Duplicate** a sound or use **Add from kit…**.
-Choose the new sound's name and technique on that instrument, adjust its
-knobs and save. **Load knobs…** borrows another sound's settings while
-preserving the technique and MIDI note. Sounds must have distinct designs
-and menu labels. A new sound with an existing technique needs no new code.
+**Open** the kit instrument and **Duplicate** the closest sound. Give the
+copy a name and choose its technique. **Load knobs…** borrows another
+sound's settings while preserving the technique and MIDI note. Adjust the
+knobs and save. Sounds must have distinct designs and menu labels. A new
+sound with an existing technique needs no new code.
 
 **Append only.** A pattern stores a kit sound by position. The lab protects
 existing names, positions and techniques. The tests in
