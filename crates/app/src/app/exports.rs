@@ -11,7 +11,6 @@ use syzygy_engine::Beats;
 use syzygy_export::ExportError;
 
 use super::DrumApp;
-use super::closing::Window;
 use crate::host::FileRequest;
 use crate::menu::Export;
 use crate::ui::Exports;
@@ -153,9 +152,8 @@ impl DrumApp {
         let failed = result.is_err();
         self.export = None;
         self.tell_about_export(result);
-        if failed && matches!(self.window, Window::ClosingAfterExport(_)) {
-            // The window stays, so that the problem can be read.
-            self.window = Window::Open;
+        if failed {
+            self.cancel_quit_after_export_error();
         }
     }
 }

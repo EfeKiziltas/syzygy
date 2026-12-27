@@ -197,6 +197,11 @@ impl DrumApp {
 
     /// Draws one frame and handles everything it triggers.
     pub fn show(&mut self, ui: &mut egui::Ui) {
+        // eframe calls UI once more for the close that we approved.
+        // No new edit, save or export may start on that last pass.
+        if self.window == Window::Closing {
+            return;
+        }
         let ctx = ui.ctx().clone();
         // Only the first time: egui keeps one of a kind.
         ctx.add_plugin(SeenPlaces);
@@ -289,7 +294,7 @@ impl DrumApp {
         }
         // Only now, with everything this frame changed: a close that waited
         // for an export must not miss an edit made in the frame it ended.
-        self.close_if_waiting(&ctx);
+        self.close_if_waiting(&ctx, input.field_busy);
         self.update_title(&ctx);
         self.keep_copy(&ctx);
         self.keep_settings(&ctx);

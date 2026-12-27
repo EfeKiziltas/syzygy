@@ -4,6 +4,7 @@ use eframe::egui;
 
 use super::DrumApp;
 use crate::host::FileRequest;
+use crate::menu::MenuAction;
 use syzygy::notice::{Notice, Topic};
 use syzygy_document::model::Model;
 use syzygy_document::save_point::SavePoint;
@@ -207,17 +208,41 @@ impl DrumApp {
         )));
     }
 
-    /// Carries out a close that waited for an export, once no export is
-    /// running. A pattern changed during the wait is asked about again.
-    pub(super) fn close_if_waiting(&mut self, ctx: &egui::Context) {
-        if self.export.is_none()
-            && let Window::ClosingAfterExport(agreed) = &self.window
+    /// Leave the failure visible even if Quit is still waiting for a UI
+    /// pass, a field to commit or an answer to the unsaved-changes question.
+    pub(super) fn cancel_quit_after_export_error(&mut self) {
+        self.pending_actions
+            .retain(|action| *action != MenuAction::Quit);
+        if self
+            .confirm
+            .is_some_and(|request| request.then == Then::Quit)
         {
-            if **agreed == self.model {
-                self.close(ctx);
-            } else {
-                self.ask_first(Then::Quit, ctx);
-            }
+            self.confirm = None;
+        }
+        if matches!(self.window, Window::ClosingAfterExport(_)) {
+            self.window = Window::Open;
+        }
+    }
+
+    /// The pattern the user agreed to close, once the export has finished.
+    pub(super) fn agreed_after_export(&self) -> Option<&Model> {
+        match &self.window {
+            Window::ClosingAfterExport(agreed) if self.export.is_none() => Some(agreed),
+            _ => None,
+        }
+    }
+
+    /// A pattern changed during the wait is asked about again.
+    pub(super) fn close_if_waiting(&mut self, ctx: &egui::Context, field_busy: bool) {
+        let Some(agreed) = self.agreed_after_export() else {
+            return;
+        };
+        if field_busy {
+            ctx.request_repaint();
+        } else if *agreed == self.model {
+            self.close(ctx);
+        } else {
+            self.ask_first(Then::Quit, ctx);
         }
     }
 }

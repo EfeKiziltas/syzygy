@@ -127,7 +127,6 @@ fn close_while_hidden(harness: &mut Harness<'static, DrumApp>) -> Result<(), Box
     assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
     assert!(commands.contains(&egui::ViewportCommand::Focus));
     assert!(!commands.contains(&egui::ViewportCommand::Close));
-    harness.step();
     Ok(())
 }
 
@@ -150,6 +149,7 @@ fn quitting_a_hidden_pattern_waits_for_its_export() -> Result<(), Box<dyn Error>
     let directory = tempfile::tempdir()?;
     let (mut harness, host) = exporting(directory.path(), "notes.mid");
     close_while_hidden(&mut harness)?;
+    harness.step();
     assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
     fake::run_jobs(&host);
     harness.step();
@@ -207,6 +207,74 @@ fn a_failed_export_keeps_the_window_that_waited_for_it_open() -> Result<(), Box<
 }
 
 #[test]
+fn a_failed_export_keeps_the_window_open_when_discard_arrives_with_it() -> Result<(), Box<dyn Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let (mut harness, host) = exporting(directory.path(), "never.mid");
+    harness.state_mut().model.cycle_step(0, 1);
+    press_close(&mut harness);
+    harness.run();
+    harness.get_by_label("Discard changes").click_accesskit();
+    host.borrow_mut().jobs.clear();
+    harness.step();
+    assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    harness.run();
+    assert_eq!(harness.state().window, Window::Open);
+    assert!(harness.state().is_edited());
+    assert!(harness.state().pending_action().is_none());
+    assert_eq!(
+        status_text(harness.state())?,
+        "The export stopped before it was finished"
+    );
+    Ok(())
+}
+
+#[test]
+fn quitting_while_hidden_cannot_hide_a_failed_export() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (mut harness, host) = exporting(directory.path(), "never.mid");
+    close_while_hidden(&mut harness)?;
+    host.borrow_mut().jobs.clear();
+    harness.step();
+    assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    harness.run();
+    assert_eq!(harness.state().window, Window::Open);
+    assert_eq!(
+        status_text(harness.state())?,
+        "The export stopped before it was finished"
+    );
+    press_close(&mut harness);
+    assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    Ok(())
+}
+
+#[test]
+fn a_close_waiting_for_export_sees_the_last_tempo_digit() -> Result<(), Box<dyn Error>> {
+    for same_frame in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let (mut harness, host) = exporting(directory.path(), "after.mid");
+        press_close(&mut harness);
+        harness.run();
+        harness.get_by_label("Tempo in beats per minute").click();
+        harness.run();
+        harness.event(egui::Event::Text("9".into()));
+        harness.step();
+        harness.event(egui::Event::Text("3".into()));
+        if !same_frame {
+            harness.step();
+        }
+        fake::run_jobs(&host);
+        harness.step();
+        assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+        harness.run();
+        assert_eq!(harness.state().model.bpm.bpm(), 93);
+        assert_eq!(harness.state().pending_action(), Some(Then::Quit));
+        harness.get_by_label("Unsaved changes");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_change_made_while_waiting_to_close_is_asked_about() -> Result<(), Box<dyn Error>> {
     use eframe::App as _;
     let directory = tempfile::tempdir()?;
@@ -259,6 +327,9 @@ fn an_edit_in_the_frame_an_export_ends_is_asked_about() -> Result<(), Box<dyn Er
     fake::run_jobs(&host);
     harness.step();
     assert_ne!(harness.state().model, before);
+    assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    // Let the field commit the last key before making the decision.
+    harness.step();
     assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
     assert_eq!(harness.state().pending_action(), Some(Then::Quit));
     harness.run();
@@ -444,6 +515,23 @@ fn closes_without_a_question(mut harness: Harness<'static, DrumApp>) {
     press_close(&mut harness);
     assert!(!window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
     assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+}
+
+#[test]
+fn an_approved_close_cannot_start_another_export() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (app, host) = quiet_with_host();
+    let mut harness = harness_for(app);
+    harness.run();
+    press_close(&mut harness);
+    assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    answer(&host, directory.path().join("late.mid"));
+    harness.get_by_label("Export MIDI…").click_accesskit();
+    press_close(&mut harness);
+    assert!(host.borrow().jobs.is_empty());
+    assert_eq!(host.borrow().asked, []);
+    assert!(!window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
+    Ok(())
 }
 
 #[test]
