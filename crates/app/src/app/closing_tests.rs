@@ -355,6 +355,61 @@ fn a_repeated_close_cannot_outlive_escape_on_the_quit_question() {
     assert_eq!(harness.state().window, Window::Open);
 }
 
+fn failing_export_with(
+    press: impl FnOnce(&mut Harness<'static, DrumApp>),
+) -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (mut harness, host) = exporting(directory.path(), "fail.mid");
+    press(&mut harness);
+    host.borrow_mut().jobs.clear();
+    harness.run();
+    assert_eq!(host.borrow().asked.len(), 1);
+    assert_eq!(
+        status_text(harness.state())?,
+        "The export stopped before it was finished"
+    );
+    assert_eq!(harness.state().window, Window::Open);
+    assert!(harness.state().pending_action().is_none());
+    Ok(())
+}
+
+#[test]
+fn a_disabled_export_cannot_retry_when_the_failure_arrives() -> Result<(), Box<dyn Error>> {
+    failing_export_with(|harness| {
+        harness.get_by_label("Export MIDI…").click_accesskit();
+    })
+}
+
+#[test]
+fn a_menu_export_cannot_retry_when_the_failure_arrives() -> Result<(), Box<dyn Error>> {
+    failing_export_with(|harness| {
+        harness
+            .state_mut()
+            .pending_actions
+            .push(MenuAction::Export(Export::Midi));
+    })
+}
+
+#[test]
+fn dismissing_the_progress_notice_cannot_dismiss_an_incoming_failure() -> Result<(), Box<dyn Error>>
+{
+    failing_export_with(|harness| {
+        harness
+            .get_by_label(Topic::Export.dismiss_name())
+            .click_accesskit();
+    })
+}
+
+#[test]
+fn an_export_failure_cancels_quit_waiting_for_a_tempo_edit() -> Result<(), Box<dyn Error>> {
+    failing_export_with(|harness| {
+        harness.get_by_label("Tempo in beats per minute").click();
+        harness.run();
+        harness.event(egui::Event::Text("93".into()));
+        harness.state_mut().pending_actions.push(MenuAction::Quit);
+    })
+}
+
 #[test]
 fn an_export_failure_dismissing_quit_keeps_covered_controls_inactive() -> Result<(), Box<dyn Error>>
 {

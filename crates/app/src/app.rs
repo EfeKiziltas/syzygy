@@ -208,7 +208,7 @@ impl DrumApp {
         let replaced = self
             .audio
             .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
-        let export_failed = self.collect_export();
+        let exporting = self.export.is_some();
         self.retry(Command::Stop, now);
         let reported = self.audio.transport();
         let shown = reported.map(|state| self.audio.button(state));
@@ -268,8 +268,13 @@ impl DrumApp {
         if let Some(request) = tracks.request {
             self.answer_request(request, &ctx);
         }
-        // Keep the controls behind the question inactive through this
-        // frame's input, even when an export error dismisses the question.
+        // A press on a disabled export or its progress notice belongs to
+        // the old controls. Only now can the result replace them.
+        let export_failed = exporting && self.collect_export();
+        let finished_export = exporting && self.export.is_none();
+        if finished_export {
+            syzygy::background::show_result(&ctx);
+        }
         if export_failed {
             self.cancel_quit_after_export_error();
             syzygy::focus::keep_error_visible(&ctx);
@@ -298,7 +303,9 @@ impl DrumApp {
         }
         // Only now, with everything this frame changed: a close that waited
         // for an export must not miss an edit made in the frame it ended.
-        self.close_if_waiting(&ctx, input.field_busy);
+        if !finished_export {
+            self.close_if_waiting(&ctx, input.field_busy);
+        }
         self.update_title(&ctx);
         self.keep_copy(&ctx);
         self.keep_settings(&ctx);
