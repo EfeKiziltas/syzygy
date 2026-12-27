@@ -102,15 +102,7 @@ impl DrumApp {
         let actions = &mut self.window.deferred;
         let typing = ctx.text_edit_focused();
         if !typing {
-            // The longer shortcut first: ⌘Z also matches a press with Shift.
-            let command_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
-            if ctx.input_mut(|input| input.consume_key(command_shift, egui::Key::Z)) {
-                actions.push(MenuAction::Redo);
-            } else if ctx
-                .input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
-            {
-                actions.push(MenuAction::Undo);
-            }
+            ctx.input_mut(|input| take_history_shortcuts(input, actions));
         }
         // A Play held back for an edit must still be Play on the same output.
         if !can_play {
@@ -151,6 +143,27 @@ impl DrumApp {
         }
         (requests, typed)
     }
+}
+
+/// `consume_key` collapses matching presses into one. Keep each shortcut
+/// in order, even when Undo and Redo arrive together.
+fn take_history_shortcuts(input: &mut egui::InputState, actions: &mut Vec<MenuAction>) {
+    input.events.retain(|event| match event {
+        egui::Event::Key {
+            key: egui::Key::Z,
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.matches_logically(egui::Modifiers::COMMAND) => {
+            actions.push(if modifiers.shift {
+                MenuAction::Redo
+            } else {
+                MenuAction::Undo
+            });
+            false
+        }
+        _ => true,
+    });
 }
 
 /// What the user is doing that decides how changes to the pattern are grouped into undo steps.

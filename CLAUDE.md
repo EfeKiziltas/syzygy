@@ -78,7 +78,7 @@ starts silent. Discard old Play requests and previews wherever they are held.
 - Only the last scroll request counts. Cards and handles return what they need
   in view. `focus::scroll_list` decides once per frame.
 - Use `RowId` and `SoundId`. Keep focus through edits. Replacing a preset
-  retires old actions. Hand the keyboard on with `focus::pass_to`.
+  retires old actions. Use `focus::pass_to`. Test the first fresh key after Undo.
 - Test mouse, keys and screen reader after changing any one path. They diverge
   at `by_key`. Test numbers by dragging and typing.
 

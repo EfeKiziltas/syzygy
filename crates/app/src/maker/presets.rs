@@ -5,6 +5,7 @@ use syzygy_document::instrument::MadeSound;
 use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_engine::{Articulation, Instrument, Part};
 
+use super::sound_menu;
 use crate::focus::{Reminder, pass_to};
 use crate::theme;
 use crate::widgets::{drop_down, leave_list};
@@ -135,7 +136,7 @@ pub(super) fn add_preset(
     current: Option<&MadeSound>,
     kit: &Kit,
 ) -> Option<Preset> {
-    let list = ComboBox::from_id_salt(id.with("add preset"))
+    let list = sound_menu(ui, id.with("add preset"))
         .selected_text("Add from kit…")
         .width(132.0);
     browse(
@@ -160,7 +161,7 @@ pub(super) fn load_preset(
     set_note: bool,
 ) -> Option<Preset> {
     let what = if set_note { "preset" } else { "knobs" };
-    let list = ComboBox::from_id_salt(id.with("preset"))
+    let list = sound_menu(ui, id.with("preset"))
         .selected_text(format!("Load {what}…"))
         .width(132.0);
     let note = if !set_note {
@@ -211,7 +212,7 @@ pub(super) fn stroke_picker(
         || "Other".to_owned(),
         |stroke| Part::from(stroke).label().into_owned(),
     );
-    let list = ComboBox::from_id_salt(id.with("stroke"))
+    let list = sound_menu(ui, id.with("stroke"))
         .selected_text(label)
         .width(212.0);
     let name = format!("{scope} playing technique");

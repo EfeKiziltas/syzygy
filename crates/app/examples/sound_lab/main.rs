@@ -405,7 +405,7 @@ impl Session {
         }
     }
 
-    fn save_controls(&self, ui: &mut egui::Ui, draft: DraftId) -> Option<Save> {
+    fn save_controls(&self, ui: &mut egui::Ui, panel: Id, draft: DraftId) -> Option<Save> {
         let Some(instrument) = self.work.target() else {
             return shelf_footer(
                 ui,
@@ -422,7 +422,8 @@ impl Session {
             return None;
         }
         ui.weak("Not as in the kit");
-        write_button(ui, &format!("Save {instrument} to the kit"), None)
+        let place = panel.with(("save kit", instrument));
+        write_button(ui, place, &format!("Save {instrument} to the kit"), None)
             .on_hover_text("Writes it into crates/document/assets/kit.json")
             .clicked()
             .then_some(Save::Kit)
@@ -451,7 +452,9 @@ impl Session {
                 // Committing a knob can put Save where Copy code was.
                 // Keep both buttons' identities stable across that edit.
                 let target = ("saving", self.work_revision, draft);
-                let save = ui.push_id(target, |ui| self.save_controls(ui, draft)).inner;
+                let save = ui
+                    .push_id(target, |ui| self.save_controls(ui, panel, draft))
+                    .inner;
                 if save.is_some() {
                     pass_to_chosen_sound(ui.ctx(), panel);
                 }

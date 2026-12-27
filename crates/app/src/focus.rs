@@ -231,12 +231,19 @@ pub fn disable_editor(ui: &mut Ui) {
 /// Takes the keyboard from the control that has it, so that a number that is
 /// still being typed, or a knob that the keys are moving, counts in this frame.
 /// So does a knob that the mouse still holds, which is let go of.
-/// Returns that control, to give the keyboard back afterwards.
+/// Returns the interrupted control to restore later. Buttons that hand
+/// focus to their successor while drawing need no interruption.
 pub fn finish_edit(ctx: &Context) -> Option<Id> {
     ctx.stop_dragging();
     let focused = ctx.memory(Memory::focused)?;
-    ctx.memory_mut(|memory| memory.surrender_focus(focused));
-    Some(focused)
+    ctx.memory_mut(|memory| {
+        let buttons = memory.caches.cache::<VisibleButtons>();
+        if buttons.get(&focused).is_some() {
+            return None;
+        }
+        memory.surrender_focus(focused);
+        Some(focused)
+    })
 }
 
 /// Takes the keyboard from a text field when the pointer is pressed outside it,
@@ -285,6 +292,35 @@ pub(crate) fn by_key(ctx: &Context) -> bool {
 pub fn pass_to(ctx: &Context, id: Id) {
     if by_key(ctx) {
         ctx.memory_mut(|memory| memory.request_focus(id));
+    }
+}
+
+/// A button can change its click target on every edit. Only the keyboard
+/// follows the same action on the same panel while it remains visible.
+struct ButtonPlace(Id);
+type VisibleButtons = egui::cache::FramePublisher<Id, ButtonPlace>;
+
+/// Hand over before egui checks the next button for Space or Enter.
+pub(crate) fn keep_button_focus(ui: &Ui, place: Id) {
+    keep_focus(ui, place, ui.next_auto_id());
+}
+
+pub(crate) fn keep_focus(ui: &Ui, place: Id, target: Id) {
+    if !ui.is_enabled() {
+        return;
+    }
+    let follows = ui.memory_mut(|memory| {
+        let focused = memory.focused();
+        let buttons = memory.caches.cache::<VisibleButtons>();
+        let previous = focused.filter(|&old| old != target);
+        let follows = previous
+            .and_then(|id| buttons.get(&id))
+            .is_some_and(|p| p.0 == place);
+        buttons.set(target, ButtonPlace(place));
+        follows
+    });
+    if follows {
+        pass_to(ui.ctx(), target);
     }
 }
 

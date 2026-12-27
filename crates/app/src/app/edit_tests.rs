@@ -145,6 +145,24 @@ fn the_keyboard_undoes_and_redoes_when_no_text_field_has_it() -> TestResult {
 }
 
 #[test]
+fn shortcuts_in_one_frame_keep_their_order() -> TestResult {
+    let (mut harness, _) = with_menu(quiet());
+    let (before, after) = edit_step(&mut harness)?;
+    let undo = egui::Modifiers::COMMAND;
+    let redo = undo | egui::Modifiers::SHIFT;
+    // At the end of the history a leading Redo has no effect.
+    for (keys, expected) in [([undo, redo], after), ([redo, undo], before)] {
+        harness
+            .input_mut()
+            .events
+            .extend(keys.into_iter().flat_map(super::test_support::history_keys));
+        harness.run();
+        assert_eq!(notation(&harness)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_drag_is_one_step() -> TestResult {
     let (mut harness, menu) = with_menu(quiet());
     harness.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));

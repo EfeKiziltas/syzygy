@@ -143,6 +143,17 @@ pub(super) fn space_bar() -> egui::Event {
     key_down(egui::Key::Space)
 }
 
+/// A complete shortcut in one input pass. `Harness::key_press` would split it across frames.
+pub(super) fn history_keys(modifiers: egui::Modifiers) -> [egui::Event; 2] {
+    [true, false].map(|pressed| egui::Event::Key {
+        key: egui::Key::Z,
+        physical_key: Some(egui::Key::Z),
+        pressed,
+        repeat: false,
+        modifiers,
+    })
+}
+
 /// A press in this input pass, without queuing a release in another.
 pub(super) fn key_down(key: egui::Key) -> egui::Event {
     egui::Event::Key {

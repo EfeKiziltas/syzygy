@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
 
+use crate::focus::keep_button_focus;
 use crate::maker::DraftId;
 use crate::widgets::action_button;
 use syzygy_document::instrument::shelf::{List, Shelf, ShelfError};
@@ -92,9 +93,15 @@ pub fn listen_button(
     sound: impl egui::AsIdSalt,
     audible: bool,
 ) -> bool {
-    let target = (crate::focus::output_revision(ui.ctx()), sound);
+    let output = crate::focus::output_revision(ui.ctx());
+    let place = ui.scope_id().with(("listen", output));
     let button = ui
-        .push_id(target, |ui| action_button(ui, "Listen", audible))
+        .push_id((output, sound), |ui| {
+            if audible {
+                keep_button_focus(ui, place);
+            }
+            action_button(ui, "Listen", audible)
+        })
         .inner
         .accessible_name(format!("{scope} listen"));
     if !audible {
@@ -106,12 +113,21 @@ pub fn listen_button(
 /// A button that writes the kit or an instrument list. A reader can
 /// activate it while the mouse still holds an uncommitted knob, even on a
 /// different track that shares this instrument.
-pub fn write_button(ui: &mut egui::Ui, label: &str, unavailable: Option<&str>) -> egui::Response {
+/// `place` identifies this action across revisions of the same draft.
+pub fn write_button(
+    ui: &mut egui::Ui,
+    place: egui::Id,
+    label: &str,
+    unavailable: Option<&str>,
+) -> egui::Response {
     let reason = unavailable.or_else(|| {
         ui.ctx()
             .dragged_id()
             .map(|_| "Finish dragging before saving changes.")
     });
+    if reason.is_none() {
+        keep_button_focus(ui, place);
+    }
     let button = action_button(ui, label, reason.is_none());
     match reason {
         Some(why) => button.on_disabled_hover_text(why),
@@ -144,10 +160,9 @@ pub fn shelf_footer(
     // `said` is the name for screen readers, which has no line of status before it.
     let button = |ui: &mut egui::Ui, label: &str, said: &str, help: &str| {
         let target = (draft, made.name.as_str(), saved, label);
-        let button = ui.push_id(target, |ui| {
-            write_button(ui, label, (!shelf.can_keep()).then_some(words.unusable))
-        });
-        button
+        let place = ui.scope_id().with(label);
+        let unavailable = (!shelf.can_keep()).then_some(words.unusable);
+        ui.push_id(target, |ui| write_button(ui, place, label, unavailable))
             .inner
             .on_hover_text(help)
             .accessible_name(format!("{scope} {}", said.to_lowercase()))

@@ -1784,3 +1784,131 @@ fn replacing_a_saved_instrument_cannot_take_a_preset_chosen_at_the_same_time() -
     }
     Ok(())
 }
+
+#[test]
+fn undoing_a_loaded_preset_keeps_the_keyboard_when_the_saved_buttons_change() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut harness = shown(app_in(folder.path(), shared_ride(1)?));
+    click(&mut harness, "Track 1 edit the instrument");
+    click(&mut harness, "Track 1 save to my instruments");
+    let load = "Track 1 load preset";
+    for label in [
+        load,
+        "Track 1 playing technique",
+        "Track 1 MIDI export note",
+        "Track 1 done with the instrument",
+    ] {
+        click(&mut harness, load);
+        click(&mut harness, "Ride · Bell · Ping");
+        assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 53);
+        harness.get_by_label(label).focus();
+        harness.run();
+        assert!(harness.get_by_label(label).accesskit_node().is_focused());
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        assert_eq!(row(&harness, 0)?.selected_sound().key.number(), 51);
+        assert!(
+            harness.get_by_label(label).accesskit_node().is_focused(),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn undo_and_redo_keep_the_keyboard_on_the_instrument_action() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut model = four_tracks();
+    model.rows.truncate(2);
+    let mut made = shaker()?;
+    made.sounds.add_like(0);
+    let shared = Arc::new(made);
+    for track in &mut model.rows {
+        track.set_instrument(Arc::clone(&shared));
+    }
+    let output = fake::output();
+    let host = fake::host([Ok(std::rc::Rc::clone(&output))]);
+    host.borrow_mut().data_folder = Some(folder.path().to_owned());
+    let (menu, events) = std::sync::mpsc::channel();
+    let mut harness = shown(with_model(host, model.clone()).with_menu_events(events));
+    harness.set_size(egui::vec2(1100.0, 1700.0));
+    harness.run();
+    click(&mut harness, "Track 1 edit the instrument");
+    click(&mut harness, "Track 2 edit the instrument");
+    click(&mut harness, "Track 1 colour forest");
+    let coloured = harness.state().model.clone();
+    harness
+        .get_by(|node| {
+            node.role() == egui::Role::Slider && node.label().as_deref() == Some("Track 1 stick")
+        })
+        .set_value_accesskit(0.51);
+    harness.run();
+    let edited = harness.state().model.clone();
+    assert_ne!(coloured, model);
+    assert_ne!(edited, coloured);
+
+    let listen = "Track 2 listen";
+    for label in [
+        listen,
+        "Track 2 sound Dry",
+        "Track 2 sound Dry 2",
+        "Track 2 add from kit",
+        "Track 2 duplicate sound",
+        "Track 2 remove the sound",
+        "Track 2 save to my instruments",
+        "Track 2 load preset",
+        "Track 2 done with the instrument",
+    ] {
+        harness.get_by_label(label).focus();
+        harness.run();
+        assert!(
+            harness.get_by_label(label).accesskit_node().is_focused(),
+            "{label}"
+        );
+        let mut check = |action, by_key: bool, frames: &[usize], expected: &Model| -> TestResult {
+            let mut keys = egui::Modifiers::COMMAND;
+            keys.shift = action == MenuAction::Redo;
+            for &presses in frames {
+                for _ in 0..presses {
+                    if by_key {
+                        harness
+                            .input_mut()
+                            .events
+                            .extend(super::test_support::history_keys(keys));
+                    } else {
+                        menu.send(action)?;
+                    }
+                }
+                harness.step();
+            }
+            let case = format!("{label} {action:?} by_key={by_key} frames={frames:?}");
+            if label == listen {
+                // Compare on the first frame after Undo, before the window settles.
+                output.borrow_mut().calls.clear();
+                harness.key_press(egui::Key::Space);
+            }
+            harness.run();
+            assert_eq!(&harness.state().model, expected, "{case}");
+            assert!(
+                harness.get_by_label(label).accesskit_node().is_focused(),
+                "{case}"
+            );
+            if label == listen {
+                let calls = &output.borrow().calls;
+                assert!(
+                    matches!(calls.as_slice(), [fake::Call::Strike(1, _)]),
+                    "{case} {calls:?}"
+                );
+            }
+            Ok(())
+        };
+
+        for by_key in [false, true] {
+            for (frames, undone) in [(&[1][..], &coloured), (&[2], &model), (&[1, 1], &model)] {
+                check(MenuAction::Undo, by_key, frames, undone)?;
+                check(MenuAction::Redo, by_key, frames, &edited)?;
+            }
+        }
+    }
+    Ok(())
+}

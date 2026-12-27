@@ -18,7 +18,7 @@ use syzygy_audio::{Design, Knob, Unit};
 use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_engine::{Instrument, PercussionKey};
 
-use crate::focus::{Reminder, by_key};
+use crate::focus::{Reminder, by_key, keep_button_focus};
 use crate::theme;
 use crate::widgets::{drop_down, paint_dot, paint_focus, problem_line, style_sliders};
 use syzygy_document::files::display_name;
@@ -361,6 +361,14 @@ pub fn instrument_maker(
     }
 }
 
+/// Keep the same menu within a panel when Undo restores another sound slot.
+/// Match the button ID that egui builds from the combo box's salt.
+fn sound_menu<'a>(ui: &egui::Ui, place: Id) -> ComboBox<'a> {
+    let target = ui.make_persistent_id(egui::IdSalt::new(place));
+    crate::focus::keep_focus(ui, place, target);
+    ComboBox::from_id_salt(place)
+}
+
 /// That the keyboard is to go to the chosen sound of the panel `id`.
 fn keyboard_to_sound(id: Id) -> Reminder {
     Reminder::new(id, "keyboard to the chosen sound")
@@ -394,6 +402,7 @@ fn sound_list(
             Parts::Kit { .. } => sound.kit_label(),
         };
         let button = Button::selectable(selected, label.as_ref()).frame_when_inactive(true);
+        keep_button_focus(ui, id.with(("sound", sounds.id(place))));
         let response = ui.add(button);
         let name = format!("{scope} sound {label}");
         response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, &name));
@@ -414,8 +423,12 @@ fn sound_list(
             edit = Some(SoundEdit::AddPreset(preset));
         }
     }
+    let can_duplicate = room && chosen.is_some();
+    if can_duplicate {
+        keep_button_focus(ui, id.with("duplicate"));
+    }
     if ui
-        .add_enabled(room && chosen.is_some(), Button::new("Duplicate"))
+        .add_enabled(can_duplicate, Button::new("Duplicate"))
         .on_hover_text("Make a copy of the chosen sound to change separately")
         .on_disabled_hover_text(full)
         .accessible_name(format!("{scope} duplicate sound"))
@@ -500,14 +513,17 @@ fn sound_controls(
         if sound.file.is_none() {
             load = load_preset(ui, id, scope, sound, kit, all);
         }
-        if sounds.count() > 1
-            && ui
-                .push_id(version, |ui| ui.button("Remove this sound"))
+        if sounds.count() > 1 {
+            let remove = ui
+                .push_id(version, |ui| {
+                    keep_button_focus(ui, id.with("remove"));
+                    ui.button("Remove this sound")
+                })
                 .inner
-                .accessible_name(format!("{scope} remove the sound"))
-                .clicked()
-        {
-            edit = Some(SoundAction::Remove);
+                .accessible_name(format!("{scope} remove the sound"));
+            if remove.clicked() {
+                edit = Some(SoundAction::Remove);
+            }
         }
     });
     name_problem(ui, &edit_name.field, &name, &others);
@@ -701,7 +717,7 @@ fn tint_picker(ui: &mut egui::Ui, scope: &str, tint: &mut Tint) {
 fn key_picker(ui: &mut egui::Ui, id: Id, scope: &str, key: &mut PercussionKey) {
     let text = |key: PercussionKey| format!("{} {}", key.number(), key.name());
     ui.label("MIDI export note");
-    let list = ComboBox::from_id_salt(id.with("key"))
+    let list = sound_menu(ui, id.with("key"))
         .selected_text(text(*key))
         .width(160.0);
     let picked = drop_down(ui, list, &format!("{scope} MIDI export note"), |ui| {
