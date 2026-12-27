@@ -133,6 +133,8 @@ impl DrumApp {
             }
             ctx.request_repaint();
         } else {
+            // Open can be asking about a resumed draft that Quit may leave intact.
+            self.confirm = None;
             self.carry_on(then, ctx);
         }
     }

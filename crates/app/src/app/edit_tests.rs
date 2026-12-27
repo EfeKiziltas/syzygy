@@ -1553,3 +1553,48 @@ fn a_restored_pattern_that_is_discarded_lives_on_in_the_session() -> TestResult 
     assert_eq!((app.recovered, app.model), (None, lost));
     Ok(())
 }
+
+#[test]
+fn an_unchanged_resumed_draft_leaves_no_open_question_while_quitting_after_export() -> TestResult {
+    use super::closing_tests::press_close;
+    use super::test_support::{answer, harness_for, window_commands};
+    let directory = tempfile::tempdir()?;
+    let recovery = directory.path().join("recovery.json");
+    let midi = directory.path().join("practice.mid");
+    let ctx = egui::Context::default();
+    let (mut first, _) = with_recovery(&recovery);
+    first.model.bpm = Tempo::clamped(61);
+    first.ask_first(super::Then::Quit, &ctx);
+    first.answer(Answer::Discard, &ctx);
+    quit(&mut first);
+
+    let (next, host) = with_recovery(&recovery);
+    assert_eq!(next.model, first.model);
+    assert!(next.is_edited());
+    let mut harness = harness_for(next);
+    answer(&host, midi.clone());
+    harness.get_by_label("Export MIDI…").click();
+    harness.run();
+    assert_eq!(host.borrow().jobs.len(), 1);
+    host.borrow_mut().asked.clear();
+    harness.get_by_label("Open…").click();
+    harness.run();
+    assert_eq!(harness.state().pending_action(), Some(super::Then::Open));
+    harness.get_by_label("Unsaved changes");
+
+    press_close(&mut harness);
+    harness.run();
+    assert!(harness.query_by_label("Unsaved changes").is_none());
+    assert_eq!(harness.state().pending_action(), None);
+    assert_eq!(host.borrow().asked, []);
+    assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    fake::run_jobs(&host);
+    harness.step();
+    assert!(midi.exists());
+    assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
+    quit(harness.state_mut());
+    let (again, _) = with_recovery(&recovery);
+    assert_eq!(again.model, first.model);
+    assert!(again.recovered.is_none());
+    Ok(())
+}

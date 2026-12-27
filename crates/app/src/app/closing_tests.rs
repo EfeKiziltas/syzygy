@@ -963,3 +963,26 @@ fn a_discard_cannot_answer_a_later_quit_question() {
     harness.step();
     assert!(matches!(harness.state().window, Window::Closing));
 }
+#[test]
+fn quit_during_open_when_export_fails_keeps_the_open_question() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (mut harness, host) = exporting(directory.path(), "never.mid");
+    harness.state_mut().model.cycle_step(0, 1);
+    harness.get_by_label("Open…").click();
+    harness.run();
+    assert_eq!(harness.state().pending_action(), Some(Then::Open));
+    close_while_hidden(&mut harness)?;
+    host.borrow_mut().jobs.clear();
+    harness.run();
+    harness.get_by_label("Unsaved changes");
+    assert_eq!(harness.state().pending_action(), Some(Then::Open));
+    assert_eq!(
+        status_text(harness.state())?,
+        "The export stopped before it was finished"
+    );
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(harness.state().pending_action().is_none());
+    assert_eq!(harness.state().window, Window::Open);
+    Ok(())
+}
