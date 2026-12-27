@@ -516,6 +516,9 @@ impl Session {
         player: &mut impl Output,
         status: Option<Transport>,
     ) -> Option<Job> {
+        if self.closing == Closing::Approved {
+            return None;
+        }
         let typing = ui.ctx().egui_wants_keyboard_input();
         let closing = self.closing == Closing::Requested && self.saving.is_none();
         let wait_for_field = closing && ui.input(syzygy::focus::has_input_for_field);

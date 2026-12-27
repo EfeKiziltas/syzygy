@@ -571,6 +571,7 @@ fn name_field(
         .add(
             TextEdit::singleline(&mut draft.text)
                 .id(field.id)
+                .interactive(ui.is_enabled())
                 .char_limit(Name::MAX_LEN)
                 .desired_width(112.0),
         )

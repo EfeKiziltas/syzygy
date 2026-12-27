@@ -21,11 +21,14 @@ pub fn hold_close(ctx: &Context) -> bool {
         return false;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-    let minimised = ctx.input(|i| i.viewport().minimized == Some(true));
-    if minimised {
+    // On macOS egui-winit queries minimisation only at startup. A hidden
+    // window can report just occlusion, and cannot take focus until restored.
+    let hidden = ctx.input(|i| {
+        let window = i.viewport();
+        window.minimized == Some(true) || window.occluded == Some(true) || !i.raw.focused
+    });
+    if hidden {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-    }
-    if minimised || ctx.input(|i| i.viewport().occluded == Some(true) || !i.raw.focused) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
     true

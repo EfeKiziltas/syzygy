@@ -176,7 +176,7 @@ fn quit_while_hidden(window: &mut Window, minimised: bool) -> TestResult {
     assert!(commands.contains(&CancelClose));
     assert!(!commands.contains(&Close));
     assert!(commands.contains(&Focus));
-    assert_eq!(commands.contains(&Minimized(false)), minimised);
+    assert!(commands.contains(&Minimized(false)));
     Ok(())
 }
 
@@ -274,6 +274,13 @@ fn a_save_keeps_stop_available_and_waits_for_the_write_before_closing() -> TestR
         .set_value_accesskit(0.9);
     window.run();
     assert_eq!(window.state().lab.work.made, before);
+    for label in ["Lab instrument name", "Lab sound name"] {
+        window
+            .get_by_label(label)
+            .set_text_value_accesskit("Renamed");
+        window.run();
+        assert_eq!(window.state().lab.work.made, before, "{label}");
+    }
     for label in ["Lab duplicate sound", "Open", "Lab save to the app"] {
         window.get_by_label(label).click_accesskit();
         window.run();
@@ -404,22 +411,26 @@ fn replacing_an_instrument_checks_the_version_the_draft_started_from() -> TestRe
     Ok(())
 }
 
-fn closes_without_a_question(mut window: Window) {
+fn closes_without_a_question(mut window: Window, late_action: &str) {
     close_requested(&mut window);
     assert!(sent(&window, &egui::ViewportCommand::CancelClose));
     assert!(sent(&window, &egui::ViewportCommand::Close));
+    let before = Arc::clone(&window.state().lab.work.made);
+    window.get_by_label(late_action).click_accesskit();
     close_requested(&mut window);
+    assert!(window.state().job.is_none());
+    assert_eq!(window.state().lab.work.made, before);
     assert!(!sent(&window, &egui::ViewportCommand::CancelClose));
     assert!(!sent(&window, &egui::ViewportCommand::Close));
 }
 
 #[test]
 fn a_fresh_or_saved_lab_can_close_without_a_question() -> TestResult {
-    closes_without_a_question(shown()?);
+    closes_without_a_question(shown()?, "Lab save to the app");
     let mut window = shown()?;
     click(&mut window, "Lab save to the app");
     complete_save(&mut window)?;
-    closes_without_a_question(window);
+    closes_without_a_question(window, "Lab duplicate sound");
     Ok(())
 }
 
