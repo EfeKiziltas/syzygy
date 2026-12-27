@@ -72,6 +72,25 @@ impl Rig {
         tracks
     }
 
+    /// A replacement gets the latest arrangement and starts silent.
+    fn replace_output(&mut self) {
+        let next = fake::output();
+        self.host
+            .borrow_mut()
+            .outputs
+            .push_back(Ok(Rc::clone(&next)));
+        self.output.borrow_mut().failed = true;
+        self.harness.run_steps(3);
+        let sent = calls(&next);
+        assert!(sent.iter().any(|call| call.arrangement().is_some()));
+        assert!(
+            !sent
+                .iter()
+                .any(|call| matches!(call, Call::Play | Call::Strike(..) | Call::Click))
+        );
+        self.output = next;
+    }
+
     fn open_panel(&mut self, track: usize) {
         self.click(&format!("Track {track} edit the instrument"));
     }
@@ -462,17 +481,23 @@ fn a_press_on_stop_cannot_start_the_replacement_output() {
     let mut rig = Rig::new(four_tracks());
     rig.output.borrow_mut().transport = Transport::Playing;
     rig.harness.step();
-    let next = fake::output();
-    rig.host
-        .borrow_mut()
-        .outputs
-        .push_back(Ok(Rc::clone(&next)));
     rig.harness.get_by_label("Stop").click_accesskit();
-    rig.output.borrow_mut().failed = true;
-    rig.harness.run_steps(3);
-    let received = calls(&next);
-    assert!(received.iter().any(|call| call.arrangement().is_some()));
-    assert!(!received.contains(&Call::Play));
+    rig.replace_output();
+}
+
+#[test]
+fn neither_listen_nor_a_sound_change_in_the_replacement_frame_plays_a_stroke() -> TestResult {
+    for (label, chosen) in [("Track 1 listen", 0), ("Track 1 sound Dry 2", 1)] {
+        let mut rig = Rig::new(shared_shaker()?);
+        rig.open_panel(1);
+        rig.harness.get_by_label(label).click_accesskit();
+        rig.replace_output();
+        let first = rig.harness.state().model.rows.first().ok_or("no track")?;
+        assert_eq!(first.sound.variant, chosen);
+        rig.click("Track 1 listen");
+        assert_eq!(rig.heard(), [0]);
+    }
+    Ok(())
 }
 
 #[test]
@@ -484,16 +509,7 @@ fn a_refused_stroke_is_not_heard_on_a_replacement_output() {
     rig.harness.step();
     assert_eq!(rig.output.borrow().queue, Queue::Open);
 
-    let next = fake::output();
-    rig.host
-        .borrow_mut()
-        .outputs
-        .push_back(Ok(Rc::clone(&next)));
-    rig.output.borrow_mut().failed = true;
-    rig.harness.run_steps(3);
-    let received = calls(&next);
-    assert!(received.iter().any(|call| call.arrangement().is_some()));
-    assert!(!received.iter().any(|call| matches!(call, Call::Strike(..))));
+    rig.replace_output();
 }
 
 #[test]

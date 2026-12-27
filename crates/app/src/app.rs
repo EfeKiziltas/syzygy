@@ -69,6 +69,8 @@ pub struct DrumApp {
     notices: Notices,
     /// Where the native menu bar sends what was chosen, if there is one.
     menu_events: Option<Receiver<MenuAction>>,
+    /// Menu actions that must see the keystroke still waiting for its field.
+    after_typing: Vec<MenuAction>,
     /// What waits for the user's answer about unsaved changes, if the question is on screen.
     confirm: Option<Confirmation>,
     /// The control that lost the keyboard to a shortcut, the menu bar or a
@@ -140,6 +142,7 @@ impl DrumApp {
             settings_file,
             notices: Notices::default(),
             menu_events: None,
+            after_typing: Vec::new(),
             confirm: None,
             interrupted: None,
             recovered: recovery.offer,
@@ -201,10 +204,6 @@ impl DrumApp {
         let replaced = self
             .audio
             .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
-        if replaced {
-            // A stroke or click waiting for the old output must not sound on the new one.
-            self.playback.hush();
-        }
         self.collect_export();
         self.retry(Command::Stop, now);
         // Before anything is drawn: a text field reads the keys of this frame as it is drawn.
@@ -274,7 +273,12 @@ impl DrumApp {
             self.perform_shown(MenuAction::TogglePlay, shown, &ctx, now);
         }
         let refused = self.send_wanted(&after);
-        self.send_stroke(refused, &ctx);
+        if replaced {
+            // This includes Listen and edits still in the old window's input.
+            self.playback.hush();
+        } else {
+            self.send_stroke(refused, &ctx);
+        }
         // Only now, with everything this frame changed: a close that waited
         // for an export must not miss an edit made in the frame it ended.
         self.close_if_waiting(&ctx);

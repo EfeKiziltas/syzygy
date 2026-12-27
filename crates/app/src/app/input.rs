@@ -37,13 +37,14 @@ impl Input {
 impl DrumApp {
     /// Reads what there is to know before the window is drawn.
     pub(super) fn read_input(&mut self, ctx: &egui::Context) -> Input {
-        let requests = self.early_requests(ctx);
+        let typed = ctx.input(|input| input.events.iter().any(is_typed));
+        let requests = self.early_requests(ctx, typed);
         let left_field = leave_field_on_press(ctx);
         // What was typed or turned just now counts first: it belongs in the file
         // that is about to be saved, and in the question about unsaved changes.
         let closing = ctx.input(|input| input.viewport().close_requested());
         // With a question open, nothing is typed: its buttons have the keyboard.
-        let interrupted = (!self.is_asking() && (closing || !requests.is_empty()))
+        let interrupted = (!self.is_asking() && (closing || (!typed && !requests.is_empty())))
             .then(|| syzygy::focus::finish_edit(ctx))
             .flatten();
         let space = ctx.input(space_was_pressed) && !ctx.egui_wants_keyboard_input();
@@ -78,7 +79,7 @@ impl DrumApp {
     /// has the keyboard the request is turned back into the key press for
     /// that field. Without a native menu the key reaches egui itself, and when
     /// no text field wants it, it is Undo or Redo of the pattern.
-    fn early_requests(&mut self, ctx: &egui::Context) -> Vec<MenuAction> {
+    fn early_requests(&mut self, ctx: &egui::Context, typed: bool) -> Vec<MenuAction> {
         let typing = ctx.text_edit_focused();
         let mut requests = Vec::new();
         if !typing {
@@ -92,17 +93,23 @@ impl DrumApp {
                 requests.push(MenuAction::Undo);
             }
         }
-        // What was typed before the menu was used is drawn first: a field that loses
-        // the keyboard for the menu does not read its keys any more.
-        if ctx.input(|input| input.events.iter().any(is_typed)) {
-            ctx.request_repaint();
+        let incoming = self.menu_events.iter().flat_map(|events| events.try_iter());
+        if typed {
+            // A menu Stop belongs to the displayed command and output, just
+            // like Space. Other actions wait for the field to read its keys.
+            for action in incoming {
+                if action == MenuAction::TogglePlay {
+                    requests.push(action);
+                } else {
+                    self.after_typing.push(action);
+                }
+            }
+            if !self.after_typing.is_empty() {
+                ctx.request_repaint();
+            }
             return requests;
         }
-        let asked: Vec<MenuAction> = self
-            .menu_events
-            .as_ref()
-            .map_or_else(Vec::new, |events| events.try_iter().collect());
-        for action in asked {
+        for action in self.after_typing.drain(..).chain(incoming) {
             if !(typing && forward_text_undo(ctx, action)) {
                 requests.push(action);
             }
