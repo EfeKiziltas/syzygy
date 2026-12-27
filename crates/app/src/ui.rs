@@ -5,7 +5,7 @@
 //! - A value that no other one depends on, such as a volume, mute or the step
 //!   duration, is written to its row or to the model as its control is drawn.
 //! - What has a rule to keep, between the parts of a row or between rows, is a
-//!   `RowEdit`. It goes to a method of [`Model`](syzygy_document::model::Model) once every
+//!   `RowEdit`. It goes to a method of [`Model`] once every
 //!   row is drawn, which keeps the rules in one place.
 //! - What is about files, the user's own instruments or a notice is a [`Request`],
 //!   which the app answers after the frame's edits.
@@ -31,11 +31,20 @@ mod tracks;
 use eframe::egui::{self, Theme};
 
 use syzygy::theme;
+use syzygy_audio::MAX_TRACKS;
+use syzygy_document::model::Model;
 
 pub use handle::pass_to_handle;
 pub use section::Section;
 pub use top_bar::{Exports, TopBarInfo, TopBarOutput, top_bar};
 pub use tracks::{Request, SoundTarget, TrackListOutput, track_list};
+
+/// The cards need the mix before editing. Read it again afterwards so
+/// the overview sees this frame’s edits without scanning for solos per mark.
+fn audible_tracks(model: &Model) -> [bool; MAX_TRACKS] {
+    let mut heard = model.audibility();
+    std::array::from_fn(|_| heard.next().unwrap_or(false))
+}
 
 /// What screen readers and tests call the track at this place in the list.
 fn track_name(index: usize) -> String {

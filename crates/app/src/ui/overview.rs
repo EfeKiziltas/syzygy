@@ -133,7 +133,8 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
         )
     };
     // How strongly a lane is drawn: a track that is not heard is dimmed.
-    let strength = |lane: usize| look::lane_strength(model.is_audible(lane));
+    let audible = super::audible_tracks(model);
+    let strength = |lane: usize| look::lane_strength(audible.get(lane) == Some(&true));
     // The beat lines and the rules between lines are drawn alike.
     let grid = Stroke::new(look::GRID_WIDTH, colours.text_muted.gamma_multiply(0.3));
     let paint = |lane: usize| {

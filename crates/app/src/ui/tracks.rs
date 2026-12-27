@@ -6,6 +6,7 @@ use eframe::egui::{self, Rect, ScrollArea};
 use syzygy_audio::MAX_TRACKS;
 use syzygy_document::instrument::kit::{Kit, Preset};
 
+use super::audible_tracks;
 use super::handle::{Drag, Grip, drag_of, paint_drop_line, scroll_towards};
 use super::overview::overview_panel;
 use super::pickers::Choices;
@@ -209,7 +210,7 @@ fn rows_ui(
     shelf: &Shelf,
     position: Option<Position>,
 ) -> Rows {
-    let audible: Vec<bool> = model.audibility().collect();
+    let audible = audible_tracks(model);
     let choices = Choices {
         pattern: model
             .made_with_track()
@@ -293,6 +294,30 @@ mod tests {
     use std::error::Error;
     use syzygy_document::fixtures::{four_tracks, knob, row};
     use syzygy_engine::Articulation;
+
+    #[test]
+    fn the_cards_and_overview_can_read_all_mutes_and_solos_without_allocating()
+    -> Result<(), Box<dyn Error>> {
+        use syzygy_document::fixtures::{row_mut, sixteenths};
+        use syzygy_engine::Instrument;
+
+        let mut model = sixteenths(&[(Instrument::Ride, "X"); MAX_TRACKS]);
+        row_mut(&mut model, 0)?.muted = true;
+        row_mut(&mut model, 1)?.solo = true;
+        row_mut(&mut model, MAX_TRACKS - 1)?.solo = true;
+        for count in [MAX_TRACKS, 4, 1, 0] {
+            model.rows.truncate(count);
+            let mut heard = [false; MAX_TRACKS];
+            let measured = allocation_counter::measure(|| {
+                heard = audible_tracks(&model);
+            });
+            assert_eq!(measured.count_total, 0);
+            for (index, active) in heard.into_iter().enumerate() {
+                assert_eq!(active, model.is_audible(index));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn changing_just_the_row_wav_cancels_the_old_target() -> Result<(), Box<dyn Error>> {
