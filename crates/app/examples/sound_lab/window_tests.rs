@@ -108,6 +108,34 @@ fn closing_during_a_slider_drag_keeps_the_change_and_asks() -> TestResult {
 }
 
 #[test]
+fn copying_a_typed_kit_edit_cannot_press_the_save_button_that_appears() -> TestResult {
+    let mut window = shown()?;
+    for label in ["Open", "Ride (the kit)", "Lab stick"] {
+        click(&mut window, label);
+    }
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.event(egui::Event::Text("40".into()));
+    window.run();
+    assert!(window.query_by_label("Save Ride to the kit").is_none());
+    window.get_by_label("Copy code").click_accesskit();
+    window.step();
+    assert!(window.state().job.is_none());
+    let mut design = window.state().lab.work.selected().design;
+    let stick = syzygy_document::fixtures::knob(&mut design, "stick")?;
+    assert!((*stick - 0.4).abs() < 1e-6);
+    let expected = super::code(design);
+    assert!(
+        window
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == &expected))
+    );
+    Ok(())
+}
+
+#[test]
 fn a_kit_save_waits_for_the_held_knob_too() -> TestResult {
     let mut window = shown()?;
     for label in ["Open", "Ride (the kit)", "Lab duplicate sound"] {

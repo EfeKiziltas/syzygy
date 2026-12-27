@@ -405,7 +405,9 @@ impl Session {
                 self.listen = ui
                     .add_enabled_ui(online, |ui| listen_button(ui, "Lab", true))
                     .inner;
-                let save = self.save_controls(ui);
+                // Committing a knob can put Save where Copy code was.
+                // Keep both buttons' identities stable across that edit.
+                let save = ui.push_id("saving", |ui| self.save_controls(ui)).inner;
                 if save.is_some() {
                     pass_to_chosen_sound(ui.ctx(), panel);
                 }
