@@ -54,8 +54,6 @@ pub(super) fn overview_panel(
                 .show(ui, |ui| {
                     show_conflicts(ui, cache);
                     let width = ui.available_width();
-                    // The panel only gets here when there is an overview, and so a sheet.
-                    // (Not an `if let`: its else would be a line that no test can reach.)
                     cache
                         .sheet(width)
                         .into_iter()
@@ -96,10 +94,13 @@ fn show_conflicts(ui: &mut egui::Ui, cache: &mut OverviewCache) {
         }
     });
     ui.data_mut(|data| *data.get_temp_mut_or_default(id) = index);
-    if let Some((reason, steps)) = cache.conflict_at(index) {
-        ui.label(RichText::new(reason).strong());
-        ui.label(steps);
-    }
+    cache
+        .conflict_at(index)
+        .into_iter()
+        .for_each(|(reason, steps)| {
+            ui.label(RichText::new(reason).strong());
+            ui.label(steps);
+        });
 }
 
 /// Paints `sheet` where the next free space is. Only the lines in view are painted.

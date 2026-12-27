@@ -118,3 +118,31 @@ fn apply(model: &mut Model, shelf: &Shelf, row: usize, edit: &RowEdit) {
         RowEdit::MoveTo(place) => model.move_row(row, *place),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syzygy_document::fixtures::{four_tracks, row};
+
+    #[test]
+    fn a_drag_ending_after_removal_does_not_move_the_neighbour_or_drop_later_edits()
+    -> Result<(), &'static str> {
+        let model = four_tracks();
+        let gone = row(&model, 0)?.id;
+        let last = row(&model, 3)?.id;
+        let mut edits = vec![
+            (gone, RowEdit::Remove),
+            (gone, RowEdit::MoveTo(2)),
+            (last, RowEdit::MoveTo(0)),
+        ];
+        let mut expected = model.clone();
+        expected.remove_row(0);
+        expected.move_row(2, 0);
+        let window = egui_kittest::Harness::builder().build_ui_state(
+            move |ui, model| apply_edits(ui, model, &Shelf::default(), std::mem::take(&mut edits)),
+            model,
+        );
+        assert_eq!(window.state(), &expected);
+        Ok(())
+    }
+}

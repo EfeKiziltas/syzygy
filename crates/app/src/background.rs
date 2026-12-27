@@ -61,9 +61,10 @@ mod tests {
             let reply = Mutex::new(reply);
             let (report, seen) = mpsc::channel();
             window.ctx.set_request_repaint_callback(move |_| {
-                if let Ok(receiver) = reply.lock() {
-                    let _ = report.send(receiver.try_recv());
-                }
+                let receiver = reply
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _ = report.send(receiver.try_recv());
             });
             if run {
                 job();

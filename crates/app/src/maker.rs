@@ -869,6 +869,14 @@ mod tests {
             added.articulation,
             Some(syzygy_engine::Articulation::RideBell)
         );
+        // A new kit slot can still be renamed and reassigned. Loading
+        // another drum's knobs must keep those choices just as a saved slot does.
+        let mut expected = added.clone();
+        expected.design = kit.sounds(Instrument::Kick).get(1).design;
+        click(&mut harness, "Lab load preset");
+        click(&mut harness, "Kick presets");
+        click(&mut harness, "Kick · Punchy");
+        assert_eq!(harness.state().made.sounds.iter().last(), Some(&expected));
         click(&mut harness, "Lab remove the sound");
         assert_eq!(
             harness.state().made.sounds.count(),

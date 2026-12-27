@@ -375,6 +375,16 @@ fn choosing_load_wav_asks_for_a_file_and_uses_it() -> Result<(), Box<dyn Error>>
 }
 
 #[test]
+fn a_wav_for_a_removed_last_track_has_no_effect() {
+    let (mut app, output, _) = with_sound();
+    app.model.remove_row(3);
+    let before = app.model.clone();
+    app.set_custom_sound(3, "unused.wav".into());
+    assert_eq!(app.model, before);
+    assert_eq!(calls(&output).len(), 0);
+}
+
+#[test]
 fn dialogs_propose_the_name_and_folder_of_the_open_file() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("seven.json");
