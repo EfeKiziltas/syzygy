@@ -926,6 +926,44 @@ fn two_presses_on_the_same_displayed_command_only_send_it_once() -> Result<(), B
 }
 
 #[test]
+fn a_stop_by_space_or_menu_cannot_play_the_new_device() -> Result<(), Box<dyn Error>> {
+    for started in [false, true] {
+        for by_menu in [false, true] {
+            let (mut harness, menu, output, host) = with_menu();
+            harness.key_press(egui::Key::Space);
+            harness.step();
+            assert_eq!(calls(&output), [Call::Play]);
+            if started {
+                output.borrow_mut().transport = Transport::Playing;
+            }
+            harness.step();
+            harness.get_by_label("Stop");
+            let next = fake::output();
+            host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+            if by_menu {
+                menu.send(MenuAction::TogglePlay)?;
+            } else {
+                harness.key_press(egui::Key::Space);
+            }
+            output.borrow_mut().failed = true;
+            harness.run_steps(3);
+            let sent = calls(&next);
+            assert!(sent.iter().any(|call| call.arrangement().is_some()));
+            assert!(
+                !sent.contains(&Call::Play),
+                "started {started}, menu {by_menu}"
+            );
+
+            // A fresh press on the new output still starts it.
+            harness.key_press(egui::Key::Space);
+            harness.step();
+            assert_eq!(calls(&next).iter().filter(|c| **c == Call::Play).count(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_menu_choice_plays_and_stops_like_the_button() -> Result<(), Box<dyn Error>> {
     let (mut harness, menu, output, _host) = with_menu();
     menu.send(MenuAction::TogglePlay)?;

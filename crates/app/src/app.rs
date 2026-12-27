@@ -198,10 +198,10 @@ impl DrumApp {
         // Only the first time: egui keeps one of a kind.
         ctx.add_plugin(SeenPlaces);
         let now = self.host.now();
-        if self
+        let replaced = self
             .audio
-            .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now)
-        {
+            .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
+        if replaced {
             // A stroke or click waiting for the old output must not sound on the new one.
             self.playback.hush();
         }
@@ -244,8 +244,9 @@ impl DrumApp {
         let mut transport_requested = false;
         for action in requests {
             if action == MenuAction::TogglePlay {
-                // The menu and the button can both ask for the same press.
-                if transport_requested {
+                // A Stop for the old device must never become Play on its
+                // replacement. The menu and button may send the same press.
+                if replaced || transport_requested {
                     continue;
                 }
                 transport_requested = true;
