@@ -66,6 +66,8 @@ fn for_field(event: &egui::Event) -> bool {
 #[derive(Default)]
 struct WindowEvents {
     after_edit: Vec<egui::Event>,
+    output_revision: u64,
+    deferred_on_old_output: bool,
     keep_open: bool,
 }
 
@@ -108,6 +110,45 @@ impl egui::Plugin for WindowEvents {
                 .retain(|c| *c != egui::ViewportCommand::Close);
         }
     }
+}
+
+/// Start a pass on the current audio output. A press queued behind a
+/// digit still needs to finish the edit. Keep its automatic preview
+/// silent, and retire the buttons it hit before the device changed.
+#[must_use]
+pub fn silence_old_input(ctx: &Context, replaced: bool) -> bool {
+    let plugin = ctx.plugin_or_default::<WindowEvents>();
+    let mut events = plugin.lock();
+    let silent = replaced || events.deferred_on_old_output;
+    if replaced {
+        // Space is a transport shortcut once the queued press leaves the
+        // field. Keep text events and any keys pressed on the new device.
+        events.after_edit.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Space,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+    }
+    if silent {
+        // A replayed pointer press is hit-tested against the preceding
+        // pass, so give the buttons new identities on that pass too.
+        events.output_revision = events.output_revision.wrapping_add(1);
+        events.deferred_on_old_output = !events.after_edit.is_empty();
+    }
+    silent
+}
+
+/// Scope Play and Listen to the device the user saw when pressing them.
+#[must_use]
+pub fn output_revision(ctx: &Context) -> u64 {
+    ctx.plugin_or_default::<WindowEvents>()
+        .lock()
+        .output_revision
 }
 
 /// A menu or shortcut can have issued Close before a worker reported a

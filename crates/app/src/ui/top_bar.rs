@@ -195,6 +195,7 @@ fn play_button(ui: &mut egui::Ui, theme: Theme, playing: bool) -> bool {
     // A press on Stop belongs to Stop, even if a replacement device is
     // ready to play before the press reaches this frame.
     let (button, rect) = ui.allocate_space(theme::PLAY_SIZE);
+    let button = button.with(syzygy::focus::output_revision(ui.ctx()));
     let response = ui.interact(rect, button.with(playing), Sense::click());
     if ui.memory(|memory| memory.has_focus(button.with(!playing))) {
         response.request_focus();

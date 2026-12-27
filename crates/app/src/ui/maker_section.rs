@@ -72,7 +72,8 @@ pub(super) fn maker_section(
         listen: false,
     };
     ui.horizontal_wrapped(|ui| {
-        output.listen = listen_button(ui, &scope, audible);
+        let sound = now.sounds.id(row.sound.variant);
+        output.listen = listen_button(ui, &scope, sound, audible);
         output.request = shelf_footer(ui, &scope, now, choices.shelf, &taken)
             .map(|choice| Request::Shelf(row.id, Arc::clone(now), choice));
         // The button that was pressed is another one now.

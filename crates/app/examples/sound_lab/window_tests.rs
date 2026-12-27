@@ -980,3 +980,21 @@ fn switching_instruments_during_a_drag_parks_the_value_of_the_held_knob() -> Tes
     assert_ne!(before, window.state().lab.work.selected().design);
     Ok(())
 }
+
+#[test]
+fn a_delayed_listen_stays_with_its_side_of_a_comparison() -> TestResult {
+    let mut window = shown()?;
+    let old = delayed_click(window.get_by_label("Lab listen"));
+    click(&mut window, "Comparison sound");
+    click(&mut window, "Ride · Bell · Ping");
+    window.state_mut().audio.calls.clear();
+    window.event(old);
+    window.run();
+    assert!(window.state().audio.calls.is_empty());
+    click(&mut window, "Lab listen");
+    assert_eq!(
+        window.state().audio.calls,
+        [Heard::Listen(Some(Articulation::RideBell))]
+    );
+    Ok(())
+}

@@ -407,8 +407,16 @@ impl Session {
     fn finished(&mut self, ui: &mut egui::Ui, panel: Id, online: bool) -> Option<Save> {
         let save = ui
             .horizontal_wrapped(|ui| {
+                let sound = match self.comparison {
+                    Comparison::Own(_) => self.work.made.sounds.id(self.work.chosen),
+                    Comparison::Kit(preset) => self
+                        .files
+                        .kit
+                        .sounds(preset.instrument)
+                        .id(preset.variant()),
+                };
                 self.listen = ui
-                    .add_enabled_ui(online, |ui| listen_button(ui, "Lab", true))
+                    .add_enabled_ui(online, |ui| listen_button(ui, "Lab", sound, true))
                     .inner;
                 // Committing a knob can put Save where Copy code was.
                 // Keep both buttons' identities stable across that edit.

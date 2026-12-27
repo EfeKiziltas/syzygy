@@ -211,6 +211,7 @@ impl DrumApp {
         let replaced = self
             .audio
             .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
+        let silent = syzygy::focus::silence_old_input(&ctx, replaced);
         let was_exporting = self.export.is_some();
         let export_failed = self.collect_export();
         self.retry(Command::Stop, now);
@@ -294,7 +295,7 @@ impl DrumApp {
             self.perform_shown(MenuAction::TogglePlay, shown, &ctx, now);
         }
         let refused = self.send_wanted(&after);
-        if replaced {
+        if silent {
             // This includes Listen and edits still in the old window's input.
             self.playback.hush();
         } else {

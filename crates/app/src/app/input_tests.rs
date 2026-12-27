@@ -1214,3 +1214,126 @@ fn a_press_in_the_field_that_is_typed_in_does_not_leave_it() -> TestResult {
     assert_eq!(harness.ctx.memory(egui::Memory::focused), Some(field));
     Ok(())
 }
+
+fn audible_maker() -> Result<(Shown, fake::SharedOutput, SharedHost), Box<dyn Error>> {
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::new(shaker()?));
+    let (app, output, host) = with_sound_for(model);
+    let mut harness = shown(app);
+    harness.get_by_label("Track 1 edit the instrument").click();
+    steps(&mut harness, 30);
+    Ok((harness, output, host))
+}
+
+fn makes_sound(call: &Call) -> bool {
+    matches!(call, Call::Play | Call::Strike(..) | Call::Click)
+}
+
+#[test]
+fn a_new_device_ignores_old_play_and_listen_presses_until_a_fresh_one() -> TestResult {
+    use super::test_support::mouse_button;
+
+    for label in ["Play", "Track 1 listen"] {
+        for delayed in [false, true] {
+            let (mut harness, old, host) = audible_maker()?;
+            let button = harness.get_by_label(label);
+            let pos = button.rect().center();
+            let reader = delayed_click(button);
+            harness
+                .input_mut()
+                .events
+                .extend([egui::Event::PointerMoved(pos), mouse_button(pos, true)]);
+            harness.step();
+
+            old.borrow_mut().failed = true;
+            if delayed {
+                host.borrow_mut()
+                    .outputs
+                    .push_back(Err("offline".to_owned()));
+                steps(&mut harness, 2);
+                fake::advance(&host, RECONNECT_INTERVAL);
+            }
+            let next = fake::output();
+            host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+            harness.step();
+            harness.input_mut().events.push(mouse_button(pos, false));
+            steps(&mut harness, 3);
+            assert!(!calls(&next).iter().any(makes_sound), "held {label}");
+            harness.event(reader);
+            steps(&mut harness, 3);
+            assert!(!calls(&next).iter().any(makes_sound), "late {label}");
+            harness.get_by_label(label).click_accesskit();
+            steps(&mut harness, 3);
+            assert!(calls(&next).iter().any(makes_sound), "fresh {label}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_press_queued_behind_the_last_digit_commits_the_knob_silently_on_reconnect() -> TestResult {
+    use super::test_support::mouse_button;
+
+    for label in ["Play", "Track 1 listen"] {
+        for reader in [false, true] {
+            let (mut harness, old, host) = audible_maker()?;
+            type_stick(&mut harness, "3");
+            let button = harness.get_by_label(label);
+            let pos = button.rect().center();
+            let click = delayed_click(button);
+            let events = &mut harness.input_mut().events;
+            events.push(egui::Event::Text("5".into()));
+            if reader {
+                events.push(click);
+            } else {
+                events.extend([egui::Event::PointerMoved(pos), mouse_button(pos, true)]);
+            }
+            let next = fake::output();
+            old.borrow_mut().failed = true;
+            host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+            steps(&mut harness, 2);
+            if !reader {
+                harness.input_mut().events.push(mouse_button(pos, false));
+            }
+            steps(&mut harness, 5);
+            assert!((stick(&harness.state().model)? - 0.35).abs() < 1e-9);
+            assert!(
+                !calls(&next).iter().any(makes_sound),
+                "{label}, reader={reader}"
+            );
+            harness.get_by_label(label).click();
+            steps(&mut harness, 5);
+            assert!(calls(&next).iter().any(makes_sound), "fresh {label}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_space_behind_an_edit_stays_with_its_device() {
+    use super::test_support::space_bar;
+
+    for fresh in [false, true] {
+        let (app, old, host) = with_sound();
+        let mut harness = shown(app);
+        harness.get_by_label(TEMPO).click();
+        steps(&mut harness, 5);
+        type_text(&mut harness, "9");
+        let press = delayed_click(harness.get_by_label("Play"));
+        let events = &mut harness.input_mut().events;
+        events.extend([egui::Event::Text("3".into()), press]);
+        if !fresh {
+            events.push(space_bar());
+        }
+        let next = fake::output();
+        old.borrow_mut().failed = true;
+        host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+        harness.step();
+        if fresh {
+            harness.input_mut().events.push(space_bar());
+        }
+        steps(&mut harness, 4);
+        assert_eq!(harness.state().model.bpm.bpm(), 93);
+        assert_eq!(calls(&next).contains(&Call::Play), fresh, "fresh={fresh}");
+    }
+}

@@ -11,7 +11,7 @@ use eframe::egui::{self, RichText};
 
 use crate::widgets::action_button;
 use syzygy_document::instrument::shelf::{List, Shelf, ShelfError};
-use syzygy_document::instrument::{MadeInstrument, Name};
+use syzygy_document::instrument::{MadeInstrument, Name, SoundId};
 
 /// What the footer says about a list, besides its name.
 struct Words {
@@ -83,10 +83,13 @@ impl Choice {
 
 /// The button that has it heard once; `audible` says whether it can be heard at
 /// all, and if not, the reason stands beside it. Returns whether it was clicked.
-/// `scope` names it for screen readers.
-pub fn listen_button(ui: &mut egui::Ui, scope: &str, audible: bool) -> bool {
+/// `scope` names it for screen readers. A delayed press belongs only to
+/// this sound on this output.
+pub fn listen_button(ui: &mut egui::Ui, scope: &str, sound: SoundId, audible: bool) -> bool {
+    let target = (crate::focus::output_revision(ui.ctx()), sound);
     let button = ui
-        .add_enabled(audible, egui::Button::new("Listen"))
+        .push_id(target, |ui| action_button(ui, "Listen", audible))
+        .inner
         .accessible_name(format!("{scope} listen"));
     if !audible {
         ui.label(RichText::new("Silent: muted, or another track plays solo.").weak());
@@ -209,7 +212,12 @@ mod tests {
         Ok(builder.build_ui_state(
             |ui, bench: &mut Bench| {
                 ui.horizontal_wrapped(|ui| {
-                    bench.heard += usize::from(listen_button(ui, "Lab", bench.audible));
+                    bench.heard += usize::from(listen_button(
+                        ui,
+                        "Lab",
+                        bench.made.sounds.id(0),
+                        bench.audible,
+                    ));
                     let taken = |name: &str| name == "Shaker 2";
                     let choice = shelf_footer(ui, "Lab", &bench.made, &bench.shelf, &taken);
                     if let Some(choice) = choice {
