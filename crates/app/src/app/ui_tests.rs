@@ -1019,11 +1019,14 @@ fn choosing_a_limb_changes_the_score_and_undo_but_sends_no_audio() -> TestResult
         assert_eq!(row(&harness, track - 1)?.limb, Some(RightHand));
     }
     let warning = "Beat 1 · Tracks 1, 2 need the same right hand";
+    let hint = "Choose Either hand on one track or move a hit.";
+    harness.get_by_label(hint);
     harness.get_by_label(warning);
     assert!(harness.query_by_label("Next conflict").is_none());
     harness.get_by_label("Undo").click();
     harness.run();
     assert_eq!(row(&harness, 1)?.limb, None);
+    assert!(harness.query_by_label(hint).is_none());
     assert!(harness.query_by_label(warning).is_none());
     harness.get_by_label("Redo").click();
     harness.run();
@@ -1052,6 +1055,7 @@ fn choosing_a_limb_on_a_pedal_reaches_only_feet() -> TestResult {
     harness.get_by_label("Right foot").click_accesskit();
     harness.run();
     assert_eq!(row(&harness, 1)?.limb, Some(syzygy_engine::Limb::RightFoot));
+    harness.get_by_label("Choose the other foot on one track or move a hit.");
     harness.get_by_label("Beat 1 · Tracks 2, 4 need the same right foot");
     Ok(())
 }
@@ -1139,6 +1143,7 @@ fn limb_conflicts_can_be_read_one_by_one_without_seeing_the_chart() {
     let mut model = syzygy_document::model::Model::default();
     model.set_sound(1, syzygy_document::model::SoundChoice::builtin(2));
     let mut harness = tall(quiet_for(model));
+    harness.get_by_label("Move a hit to another step or use a pedal stroke.");
     harness.get_by_label("Beat 2 · Tracks 1, 2, 3 need more than two hands");
     harness.get_by_label("Next conflict").click();
     harness.run();

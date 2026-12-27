@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind};
 use syzygy::focus::Reminder;
-use syzygy_engine::Instrument;
+use syzygy_engine::{ConflictKind, Instrument};
 use syzygy_export::{Piece, Role as Mark, Sheet, look};
 
 use super::glass_card;
@@ -68,7 +68,7 @@ pub(super) fn overview_panel(
         };
         paint_focus(ui, &heading, heading.rect, 4.0);
         jump.then(|| {
-            heading.request_focus();
+            syzygy::focus::pass_to(ui.ctx(), heading.id);
             ui.min_rect()
         })
     })
@@ -96,13 +96,23 @@ fn show_conflicts(ui: &mut egui::Ui, cache: &mut OverviewCache) {
         }
     });
     ui.data_mut(|data| *data.get_temp_mut_or_default(id) = index);
-    cache
-        .conflict_at(index)
-        .into_iter()
-        .for_each(|(reason, steps)| {
-            ui.label(RichText::new(reason).strong());
-            ui.label(steps);
+    if let Some((reason, steps)) = cache.conflict_at(index) {
+        ui.label(RichText::new(reason).strong());
+        ui.label(steps);
+    }
+    if let Some(conflict) = cache
+        .state()
+        .overview()
+        .and_then(|o| o.conflicts().get(index))
+    {
+        ui.weak(match conflict.kind {
+            ConflictKind::DoubleBooked(limb) if limb.is_hand() => {
+                "Choose Either hand on one track or move a hit."
+            }
+            ConflictKind::DoubleBooked(_) => "Choose the other foot on one track or move a hit.",
+            ConflictKind::TooManyHands => "Move a hit to another step or use a pedal stroke.",
         });
+    }
 }
 
 /// Paints `sheet` where the next free space is. Only the lines in view are painted.

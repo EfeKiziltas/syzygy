@@ -465,10 +465,12 @@ fn clicking_the_limb_warning_leaves_space_free_to_stop_playback() {
     assert!(rig.harness.query_by_label("Next conflict").is_none());
     rig.output.borrow_mut().transport = Transport::Playing;
     rig.harness.step();
-    rig.harness.get_by_label("9 limb conflicts").click();
-    for _ in 0..5 {
-        rig.harness.step();
-        assert!(!rig.harness.ctx.egui_wants_keyboard_input());
+    for _ in 0..2 {
+        rig.harness.get_by_label("9 limb conflicts").click();
+        for _ in 0..5 {
+            rig.harness.step();
+            assert!(!rig.harness.ctx.egui_wants_keyboard_input());
+        }
     }
     rig.harness.get_by_label("Next conflict");
     rig.harness.key_press(egui::Key::Space);
