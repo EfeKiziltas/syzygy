@@ -98,6 +98,10 @@ the preset, a named technique or different MIDI notes across sounds.
 `MadeInstrument::needs_new_format`
 also selects version 2 of the instrument list. A kit preset alone saves
 its index, even if its design uses **Body**.
+Only independent copies with identical settings need pattern version 4.
+They carry a local `instrument_copy` label so edits stay separate after
+reopening. Tracks sharing one instrument keep the same label. The first
+copy has no label, as in older files.
 
 When a release adds a new kind, knob, colour or track setting, check
 `FORMAT_VERSION` there and `LIST_VERSION` in

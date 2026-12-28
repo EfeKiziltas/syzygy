@@ -324,7 +324,7 @@ impl SoundList {
 
     /// Compare and keep the values the file will actually contain. Distinct
     /// knob inputs can settle on the same end of a slider.
-    pub(super) fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         for sound in self.iter_mut() {
             sound.design = sound.design.settled();
         }

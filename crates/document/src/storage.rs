@@ -25,7 +25,9 @@
 //! ```
 //!
 //! A track's `"instrument"` is one of the kit, or one that somebody made,
-//! written out in full (see `instrument/file.rs`).
+//! written out in full (see `instrument/file.rs`). Tracks with identical made
+//! instruments share edits unless they have different `"instrument_copy"` labels.
+//! The label is local to this pattern. An absent label means the original.
 //!
 //! A track's `"sound"` is `{ "builtin": 1 }` (its place in the instrument's
 //! list of sounds, counted from 0), `{ "file": "sounds/kick.wav" }` for a file
@@ -46,6 +48,7 @@
 //!
 //! The `"version"` is 1 for the original kit, 2 for newer instruments and
 //! 3 for a fixed limb, per-sound strokes, notes, Body or a WAV replacing a later sound.
+//! Only independent copies of identical instruments need version 4.
 //!
 //! A track may also have `"muted": true` and `"solo": true`. They are only
 //! written when true, and a file without them loads with both off.
@@ -70,8 +73,12 @@ use crate::model::{
 use crate::sound_path::{self, SoundPathError};
 use crate::volume::Volume;
 
+/// Version 4 distinguishes independent copies of the same made instrument.
+const COPY_VERSION: u32 = 4;
+/// The newest version the reader understands.
+const FORMAT_VERSION: u32 = COPY_VERSION;
 /// Version 3 adds fixed limbs, strokes, per-sound notes, Body and WAV replacements by slot.
-const FORMAT_VERSION: u32 = 3;
+const STROKE_VERSION: u32 = 3;
 /// Version 2 covers made instruments and any newer instrument or sound of
 /// the kit. Its readers can say which instrument or sound they don't know.
 const INSTRUMENT_VERSION: u32 = 2;
@@ -204,6 +211,8 @@ fn strip_choice(owner: &str, volume: i64, eq: EqDto) -> Result<StripChoice, Stri
 #[serde(deny_unknown_fields)]
 struct TrackDto {
     instrument: InstrumentDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instrument_copy: Option<usize>,
     cell: String,
     step: StepDto,
     /// Left out or `null` when the track follows the master tempo.
@@ -385,10 +394,11 @@ fn track_error(index: usize, problem: &str) -> StorageError {
 }
 
 /// Checks one track from the file and builds the model row for it.
-fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
+fn row_from_dto(dto: &TrackDto, dir: &Path, version: u32) -> Result<TrackRow, String> {
     // Every field by its name, so that one that is written cannot be forgotten here.
     let TrackDto {
         instrument,
+        instrument_copy,
         cell,
         step,
         own_bpm,
@@ -399,6 +409,13 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
         muted,
         solo,
     } = dto;
+    if instrument_copy.is_some()
+        && (version < COPY_VERSION || instrument.instrument().made().is_none())
+    {
+        return Err(
+            "only a made instrument in pattern version 4 or later can have a copy label".into(),
+        );
+    }
     let cell: Cell = cell.parse().map_err(|error| format!("{error}"))?;
     check_cell(&cell)?;
     let own_bpm = own_bpm.map(|bpm| tempo(bpm, "own tempo")).transpose()?;
@@ -432,7 +449,7 @@ fn row_from_dto(dto: &TrackDto, dir: &Path) -> Result<TrackRow, String> {
 /// A reader that meets a version it does not know says so, and keeps a recovery
 /// copy. One that meets an instrument it does not know calls the file broken, and
 /// Syzygy 0.5.5 and older then delete a recovery copy.
-fn version_for(model: &Model) -> u32 {
+fn version_for(model: &Model, tracks: &[TrackDto]) -> u32 {
     // Here and below, each setting, unit, stroke and kind of sound by its name, so
     // that a new one cannot be added without a decision here. What no release knows
     // yet is not `FORMAT_VERSION` as it was released, but one more.
@@ -498,7 +515,9 @@ fn version_for(model: &Model) -> u32 {
         strokes && step && sound && instruments.iter().any(|one| *instrument == *one)
     };
     // Built-in sounds are saved by index. Only made instruments carry knobs.
-    if rows.iter().any(|row| {
+    if tracks.iter().any(|track| track.instrument_copy.is_some()) {
+        COPY_VERSION
+    } else if rows.iter().any(|row| {
         row.limb.is_some()
             || (row.sound.file.is_some() && row.sound.variant != 0)
             || row
@@ -506,7 +525,7 @@ fn version_for(model: &Model) -> u32 {
                 .made()
                 .is_some_and(|made| made.needs_new_format())
     }) {
-        FORMAT_VERSION
+        STROKE_VERSION
     } else if rows.iter().all(known) {
         FIRST_VERSION
     } else {
@@ -546,43 +565,56 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
         bpm,
         master: StripChoice { volume, eq },
     } = model;
-    let tracks = rows
-        .iter()
-        .map(|row| {
-            let TrackRow {
-                id: _,
-                instrument,
-                // The cell is written, not the text field, which may hold unfinished typing.
-                cell,
-                step,
-                notation: _,
-                notation_error: _,
-                own_bpm,
-                sound,
-                limb,
-                strip: StripChoice { volume, eq },
-                muted,
-                solo,
-            } = row;
-            let instrument = with_files(instrument, |path| {
-                sound_path::to_text(path, Some(dir)).map(PathBuf::from)
-            })?;
-            Ok(TrackDto {
-                instrument: InstrumentDto::Current(instrument),
-                cell: cell.to_string(),
-                step: (*step).into(),
-                own_bpm: own_bpm.map(Tempo::bpm),
-                sound: SoundDto::new(sound, dir)?,
-                limb: limb.map(|limb| limb.code().to_owned()),
-                volume: i64::from(volume.percent()),
-                eq: (*eq).into(),
-                muted: *muted,
-                solo: *solo,
-            })
-        })
-        .collect::<Result<_, StorageError>>()?;
+    let mut tracks = Vec::<TrackDto>::with_capacity(rows.len());
+    for (row, link) in rows.iter().zip(model.instrument_links()) {
+        let TrackRow {
+            id: _,
+            instrument,
+            // The cell is written, not the text field, which may hold unfinished typing.
+            cell,
+            step,
+            notation: _,
+            notation_error: _,
+            own_bpm,
+            sound,
+            limb,
+            strip: StripChoice { volume, eq },
+            muted,
+            solo,
+        } = row;
+        let mut instrument = with_files(instrument, |path| {
+            sound_path::to_text(path, Some(dir)).map(PathBuf::from)
+        })?;
+        // Compare the values as written. Two WAV paths or knob settings
+        // that differ in memory can become identical in the file.
+        if let TrackInstrument::Made(made) = &mut instrument {
+            Arc::make_mut(made).sounds.settle();
+        }
+        let instrument_copy = if let Some(first) = link {
+            tracks.get(first).and_then(|track| track.instrument_copy)
+        } else {
+            (instrument.made().is_some()
+                && tracks
+                    .iter()
+                    .any(|track| track.instrument.instrument() == &instrument))
+            .then_some(tracks.len())
+        };
+        tracks.push(TrackDto {
+            instrument: InstrumentDto::Current(instrument),
+            instrument_copy,
+            cell: cell.to_string(),
+            step: (*step).into(),
+            own_bpm: own_bpm.map(Tempo::bpm),
+            sound: SoundDto::new(sound, dir)?,
+            limb: limb.map(|limb| limb.code().to_owned()),
+            volume: i64::from(volume.percent()),
+            eq: (*eq).into(),
+            muted: *muted,
+            solo: *solo,
+        });
+    }
     let file = FileDto {
-        version: version_for(model),
+        version: version_for(model, &tracks),
         bpm: bpm.bpm(),
         eq: (*eq).into(),
         volume: i64::from(volume.percent()),
@@ -623,15 +655,21 @@ fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
             "there are more than {MAX_TRACKS} tracks"
         )));
     }
-    let rows = file
-        .tracks
-        .iter()
-        .enumerate()
-        .map(|(index, dto)| row_from_dto(dto, dir).map_err(|problem| track_error(index, &problem)))
-        .collect::<Result<_, _>>()?;
-    let mut model = Model { rows, bpm, master };
-    model.share_instruments();
-    Ok(model)
+    let mut rows = Vec::<TrackRow>::with_capacity(file.tracks.len());
+    for (index, dto) in file.tracks.iter().enumerate() {
+        let mut row =
+            row_from_dto(dto, dir, file.version).map_err(|problem| track_error(index, &problem))?;
+        // After a move, different paths in the file may resolve to the same WAV.
+        if row.instrument.made().is_some()
+            && let Some((earlier, _)) = rows.iter().zip(&file.tracks).find(|(_, saved)| {
+                saved.instrument_copy == dto.instrument_copy && saved.instrument == dto.instrument
+            })
+        {
+            row.instrument = earlier.instrument.clone();
+        }
+        rows.push(row);
+    }
+    Ok(Model { rows, bpm, master })
 }
 
 /// Relative sound names are resolved exactly once, even when the caller
@@ -655,20 +693,27 @@ fn sound_folder(path: &Path) -> std::io::Result<PathBuf> {
 /// [`StorageError::Io`] if the file cannot be written, or an error that says
 /// why the pattern cannot be written as text.
 pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
+    let (real, text) = prepare_save(path, model)?;
+    Ok(write_atomically(&real, text.as_bytes())?)
+}
+
+/// Quit checks the same encoding and size limits before offering recovery.
+pub(crate) fn prepare_save(path: &Path, model: &Model) -> Result<(PathBuf, String), StorageError> {
     let real = real_path(path)?;
     let text = to_json(model, &sound_folder(&real)?)?;
-    write_pattern(&real, text.as_bytes())
+    check_size(text.len())?;
+    Ok((real, text))
 }
 
 /// Both pattern and session readers bound their input. Never replace a
 /// readable copy with one too big for the next launch.
-fn write_pattern(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
-    if bytes.len() as u64 > MAX_PATTERN_BYTES {
+fn check_size(bytes: usize) -> Result<(), StorageError> {
+    if bytes as u64 > MAX_PATTERN_BYTES {
         return Err(StorageError::Invalid(format!(
             "the file would be larger than {MAX_PATTERN_BYTES} bytes"
         )));
     }
-    Ok(write_atomically(path, bytes)?)
+    Ok(())
 }
 
 /// Loads a model from the file at `path`. When `path` is a symbolic link,
@@ -699,6 +744,14 @@ fn load_with_folder(path: &Path) -> Result<(Model, PathBuf), StorageError> {
     Ok((from_json(text, &dir)?, dir))
 }
 
+/// Compare as written, since a WAV can have more than one path. A missing
+/// file is safe to save over but cannot be offered for recovery.
+pub(crate) fn file_matches(path: &Path, expected: &Model) -> Result<bool, StorageError> {
+    let (found, dir) = load_with_folder(path)?;
+    Ok(matches!((to_json(&found, &dir), to_json(expected, &dir)),
+            (Ok(a), Ok(b)) if a == b))
+}
+
 /// Whether the file at `path`, which had the pattern `expected`, has something
 /// else by now. A file that is gone has nothing that could be lost.
 ///
@@ -706,13 +759,8 @@ fn load_with_folder(path: &Path) -> Result<(Model, PathBuf), StorageError> {
 ///
 /// The error of the system if it is there but cannot be looked at.
 pub fn holds_something_else(path: &Path, expected: &Model) -> std::io::Result<bool> {
-    // As they are written: the same sound file can have more than one path.
-    match load_with_folder(path) {
-        Ok((found, dir)) => {
-            // When either comparison fails, ask before overwriting.
-            Ok(!matches!((to_json(&found, &dir), to_json(expected, &dir)),
-                (Ok(a), Ok(b)) if a == b))
-        }
+    match file_matches(path, expected) {
+        Ok(same) => Ok(!same),
         Err(StorageError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(StorageError::Io(error)) => Err(error),
         Err(_) => Ok(true),
@@ -769,6 +817,138 @@ mod tests {
             bpm: Tempo::clamped(90),
             master: StripChoice::new(70, EqChoice::new(-3, 0, 6)),
         })
+    }
+
+    #[test]
+    fn equal_instruments_keep_separate_edit_groups_in_files_and_sessions()
+    -> Result<(), Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("groove.json");
+        let session = dir.path().join("last.json");
+        let mut model = four_tracks();
+        let first = Arc::new(crate::fixtures::shaker()?);
+        let second = Arc::new(first.independent_copy());
+        for (row, made) in model
+            .rows
+            .iter_mut()
+            .zip([&first, &second, &first, &second])
+        {
+            row.set_instrument(Arc::clone(made));
+        }
+        save(&file, &model)?;
+        let text = std::fs::read_to_string(&file)?;
+        assert!(text.contains("\"version\": 4"));
+        assert!(!holds_something_else(&file, &model)?);
+        model.set_notation(1, "Xx?");
+        session::write(&session, &model, None)?;
+        let resumed = session::read(&session)?.ok_or("no session")?.model;
+        assert_eq!(resumed, model);
+        for mut opened in [load(&file)?, resumed] {
+            opened.add_sound(3);
+            let counts: Vec<_> = opened
+                .rows
+                .iter()
+                .map(|row| row.instrument.sounds().count())
+                .collect();
+            assert_eq!(counts, [1, 2, 1, 2]);
+            opened.add_sound(0);
+            assert_eq!(opened.made_instruments().len(), 2);
+            for row in &opened.rows {
+                assert_eq!(row.instrument.sounds().count(), 2);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn moving_a_pattern_can_make_two_wav_paths_match_without_linking_edits()
+    -> Result<(), Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        std::fs::create_dir(&old)?;
+        std::fs::create_dir(&new)?;
+        let shaker = |folder: &Path| -> Result<_, Box<dyn Error>> {
+            let mut made = crate::fixtures::shaker()?;
+            made.sounds.get_mut(0).file = Some(folder.join("kick.wav"));
+            Ok(Arc::new(made))
+        };
+        let first = shaker(&old)?;
+        let second = shaker(&new)?;
+        let mut model = four_tracks();
+        for (row, made) in model.rows.iter_mut().zip([&first, &second, &first]) {
+            row.set_instrument(Arc::clone(made));
+        }
+
+        // Only the first instrument's WAV is relative to the pattern.
+        let path = new.join("groove.json");
+        save(&old.join("groove.json"), &model)?;
+        std::fs::rename(old.join("groove.json"), &path)?;
+        let moved = load(&path)?;
+        assert_eq!(moved.made_of(0), moved.made_of(1));
+        assert!(!holds_something_else(&path, &moved)?);
+
+        // Both WAVs are now relative. Only tracks 1 and 3 share edits.
+        save(&path, &moved)?;
+        let session_path = new.join("last-session.json");
+        session::write(&session_path, &moved, None)?;
+        let resumed = session::read(&session_path)?.ok_or("no session")?.model;
+        for mut opened in [moved, load(&path)?, resumed] {
+            opened.add_sound(0);
+            let counts: Vec<_> = opened
+                .rows
+                .iter()
+                .take(3)
+                .map(|row| row.instrument.sounds().count())
+                .collect();
+            assert_eq!(counts, [2, 1, 2]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn separate_instruments_can_reach_the_same_knob_limit_on_disk() -> Result<(), Box<dyn Error>> {
+        let mut model = four_tracks();
+        for (row, value) in model.rows.iter_mut().zip([1.0, 1.1]) {
+            let mut made = crate::fixtures::shaker()?;
+            let design = &mut made.sounds.get_mut(0).design;
+            *crate::fixtures::knob(design, "brightness")? = value;
+            row.set_instrument(Arc::new(made));
+        }
+        let dir = Path::new("");
+        let text = to_json(&model, dir)?;
+        let mut opened = from_json(&text, dir)?;
+        assert_eq!(opened.made_of(0), opened.made_of(1));
+        opened.add_sound(0);
+        let other = opened.made_of(1).ok_or("no second instrument")?;
+        assert_eq!(other.sounds.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_instruments_keep_the_old_format_and_bad_copy_labels_are_refused()
+    -> Result<(), Box<dyn Error>> {
+        let mut model = four_tracks();
+        let first = Arc::new(crate::fixtures::shaker()?);
+        for row in model.rows.iter_mut().take(2) {
+            row.set_instrument(Arc::clone(&first));
+        }
+        let text = to_json(&model, Path::new(""))?;
+        assert!(text.contains("\"version\": 2"));
+        assert!(!text.contains("instrument_copy"));
+        assert_eq!(from_json(&text, Path::new(""))?, model);
+
+        let labelled = text.replacen("\"cell\":", "\"instrument_copy\": 1, \"cell\":", 1);
+        let kit = r#"{"version":4,"bpm":100,"tracks":[
+            {"instrument":"kick","instrument_copy":1,"cell":"X","step":"eighth"}
+        ]}"#;
+        for invalid in [labelled.as_str(), kit] {
+            assert_eq!(
+                invalid_message(invalid)?,
+                "track 1: only a made instrument in pattern version 4 or later can have a copy label"
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -1109,7 +1289,7 @@ mod tests {
 
     #[test]
     fn an_unknown_version_is_refused() {
-        for version in [0, 4] {
+        for version in [0, 5] {
             let text = format!(r#"{{ "version": {version}, "something": "new" }}"#);
             assert!(matches!(
                 from_json(&text, Path::new("")),
@@ -1239,7 +1419,9 @@ mod tests {
                 },
             );
             let text = to_json(&model, dir.path())?;
-            assert_eq!(version_for(&model), expected);
+            let file: serde_json::Value = serde_json::from_str(&text)?;
+            let version = file.get("version").and_then(serde_json::Value::as_u64);
+            assert_eq!(version, Some(expected));
             assert!(!text.contains(dir.path().to_string_lossy().as_ref()));
             assert_eq!(from_json(&text, dir.path())?, model);
             session::write(&session, &model, None)?;
@@ -1833,6 +2015,8 @@ mod tests {
             .join(std::ffi::OsStr::from_bytes(b"\xff.wav"));
         let model = model_with_sound(inside);
         let target = directory.path().join("kept.json");
+        let recovery = crate::recovery::prepare(Some(target.clone())).copy;
+        assert!(!recovery.can_offer(&model));
         let error = save(&target, &model).err().ok_or("it saved")?;
         assert!(matches!(error, StorageError::SoundPath(_)), "{error:?}");
         assert!(error.to_string().contains("not text"), "{error}");
@@ -2134,6 +2318,7 @@ mod tests {
     -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("practice.json");
+        let recovery = crate::recovery::prepare(Some(directory.path().join("recovery.json"))).copy;
         let good = four_tracks();
         save(&path, &good)?;
         for sound in [
@@ -2141,6 +2326,7 @@ mod tests {
             "x".repeat(usize::try_from(MAX_PATTERN_BYTES)?),
         ] {
             let model = model_with_sound(sound.into());
+            assert!(!recovery.can_offer(&model));
             assert!(save(&path, &model).is_err());
             assert_eq!(load(&path)?, good);
         }
@@ -2152,7 +2338,8 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("practice.json");
         let longest = " ".repeat(usize::try_from(MAX_PATTERN_BYTES)?);
-        write_pattern(&path, longest.as_bytes())?;
+        check_size(longest.len())?;
+        write_atomically(&path, longest.as_bytes())?;
         // It is read, and only then found to be no pattern.
         assert!(matches!(load(&path), Err(StorageError::Json(_))));
         Ok(())

@@ -80,15 +80,15 @@ starts silent. Discard old Play requests and previews wherever they are held.
 - Use `RowId` and `SoundId`. Keep focus through edits. Replacing a preset
   retires old actions. Use `focus::pass_to`. Discover surviving controls in tests.
   Check the first fresh key after Undo or reconnect. Test numbers by dragging and typing.
-- Paths split at `by_key`. After changing one, test mouse, keys and screen reader.
+- Test both `by_key` paths with mouse, keys and screen reader. Check selected and unselected items.
 
 ## Tests
 
 - State the initial conditions, observable result, how to break it and what must survive
   a refactor. For a fix, see the test fail for the right reason. Derive expected values
   independently. Check the exact error, conflict or stroke and which tracks it affects.
-- Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a
-  second writer between open and save. Give invalid data just one fault per test.
+- Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a second writer
+  between open and save. Give invalid data one fault. Reopen and edit equal and shared copies.
 - Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.
 - Check both themes at and around drawing thresholds with focus and playhead.
   At the narrowest step a rest must still show and be less prominent than a ghost stroke.

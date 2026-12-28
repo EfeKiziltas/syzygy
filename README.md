@@ -234,9 +234,10 @@ screens, scroll down to reach the lower tracks and the overview.
   - A pattern stores the instrument, including its sounds. If you use WAV
     files, send those along with the pattern. Use this version or later to
     open patterns with the new sounds, techniques or limb choices.
-  - Choose distinct instrument names within a pattern. If you bring in
-    another of the same name from your list, look for the track number and
-    colour in the menu.
+  - Choose an instrument under **In this pattern** to share edits with the
+    tracks already using it. Separate copies stay separate after reopening,
+    even when every setting matches. If names match, use the track numbers
+    and colours in the menu to tell them apart.
   - **Save to my instruments** lets you use it in other patterns. Changing
     or removing it there leaves existing patterns alone. If a different one
     has the same name, choose **Replace the saved one** or save under a new
@@ -333,8 +334,11 @@ screens, scroll down to reach the lower tracks and the overview.
   `~/Library/Application Support/Syzygy/last-session.json`. If a pattern or
   another unrecognized file is already there, Syzygy warns at startup and
   leaves it untouched. If it still blocks the session when you quit and
-  discard, your changes are offered at the next launch instead. When that is
-  not possible either, the dialog warns that discarding will lose them. Move
+  discard, Syzygy can keep a recovery copy of the playable changes.
+  If a previous copy needs moving aside, the offer to restore yours may
+  wait until the following launch.
+  Unfinished notation is lost. If recovery is also unavailable, the dialog
+  warns that discarding will lose all the changes. Move
   the file aside to let Syzygy keep a new session.
   Use Save to keep a permanent copy.
 - **System recovery**. While there are unsaved playable changes, Syzygy keeps

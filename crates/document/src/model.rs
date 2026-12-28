@@ -46,7 +46,7 @@ pub const TUPLET_RANGE: std::ops::RangeInclusive<u64> = 1..=32;
 pub const BPM_RANGE: std::ops::RangeInclusive<u16> = Tempo::MIN_BPM..=Tempo::MAX_BPM;
 
 /// Everything the user can edit.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Model {
     /// The tracks, top to bottom.
     pub rows: Vec<TrackRow>,
@@ -54,6 +54,18 @@ pub struct Model {
     pub bpm: Tempo,
     /// The master volume and equalizer, applied to the whole mix.
     pub master: StripChoice,
+}
+
+impl PartialEq for Model {
+    fn eq(&self, other: &Self) -> bool {
+        let Self { rows, bpm, master } = self;
+        *bpm == other.bpm
+            && *master == other.master
+            && *rows == other.rows
+            // Linking two identical instruments changes which tracks the next
+            // edit reaches. Undo and the saved mark must notice that alone.
+            && self.instrument_links().eq(other.instrument_links())
+    }
 }
 
 impl Default for Model {
@@ -219,29 +231,31 @@ impl Model {
             .collect()
     }
 
-    /// The first track playing each made instrument. Two instruments can have
-    /// the same name and colour but different settings.
-    pub fn made_with_track(&self) -> impl Iterator<Item = (usize, &Arc<MadeInstrument>)> {
-        self.rows.iter().enumerate().filter_map(|(index, row)| {
+    /// For each track, the first earlier track sharing its edits, if any.
+    /// Only the grouping matters across a save, never an address or a sound ID.
+    pub(crate) fn instrument_links(&self) -> impl Iterator<Item = Option<usize>> {
+        self.rows.iter().enumerate().map(|(index, row)| {
             let made = row.instrument.made()?;
-            let mut earlier = self.rows.iter().take(index);
-            (!earlier.any(|row| row.instrument.made() == Some(made))).then_some((index, made))
+            self.rows.iter().take(index).position(|earlier| {
+                earlier
+                    .instrument
+                    .made()
+                    .is_some_and(|one| Arc::ptr_eq(one, made))
+            })
         })
     }
 
-    /// Has tracks whose made instruments are equal share one, as when a pattern was
-    /// read from a file: that is how the tracks that play the same one are known.
-    pub(crate) fn share_instruments(&mut self) {
-        let known = self.made_instruments();
-        for row in &mut self.rows {
-            let same = row
-                .instrument
-                .made()
-                .and_then(|made| known.iter().find(|one| *one == made));
-            if let Some(same) = same {
-                row.instrument = Arc::clone(same).into();
-            }
-        }
+    /// The first track playing each made instrument, including separate
+    /// copies that happen to have identical settings.
+    pub fn made_with_track(&self) -> impl Iterator<Item = (usize, &Arc<MadeInstrument>)> {
+        self.rows
+            .iter()
+            .zip(self.instrument_links())
+            .enumerate()
+            .filter_map(|(index, (row, link))| {
+                let made = row.instrument.made()?;
+                link.is_none().then_some((index, made))
+            })
     }
 
     /// Gives a track an instrument of its own to change, which starts out with the

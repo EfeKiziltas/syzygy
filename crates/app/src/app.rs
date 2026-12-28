@@ -464,7 +464,11 @@ impl DrumApp {
                     return;
                 };
                 // Undo can put a different instrument on the very same track.
-                if self.model.made_of(place).as_ref() != Some(&before) {
+                if self
+                    .model
+                    .made_of(place)
+                    .is_none_or(|current| !std::sync::Arc::ptr_eq(&current, &before))
+                {
                     self.tell(Notice::warning(
                         "The track changed. Your list of instruments is unchanged.",
                     ));

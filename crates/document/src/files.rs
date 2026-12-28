@@ -175,6 +175,31 @@ fn lock_error(name: &Path, error: fs::TryLockError) -> std::io::Error {
     }
 }
 
+/// The destination and its temporary neighbour, for both a write and the
+/// check before Quit. A rename could replace even a read-only file.
+fn write_paths(path: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
+    let path = real_path(path)?;
+    let name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the path has no file name",
+        )
+    })?;
+    if let Ok(metadata) = fs::metadata(&path) {
+        if metadata.is_dir() {
+            return Err(std::io::ErrorKind::IsADirectory.into());
+        }
+        if metadata.permissions().readonly() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the file is read-only",
+            ));
+        }
+    }
+    let temporary = path.with_file_name(temporary_name(name));
+    Ok((path, temporary))
+}
+
 /// Writes `bytes` to the file at `path`, replacing it if it exists.
 ///
 /// The bytes go to a temporary file in the same folder, which is then moved
@@ -212,21 +237,7 @@ pub fn write_atomically_with(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let path = real_path(path)?;
-    let name = path.file_name().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the path has no file name",
-        )
-    })?;
-    if fs::metadata(&path).is_ok_and(|metadata| metadata.permissions().readonly()) {
-        // Moving a file over it would work all the same.
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "the file is read-only",
-        ));
-    }
-    let temporary = path.with_file_name(temporary_name(name));
+    let (path, temporary) = write_paths(path)?;
     let written = File::create(&temporary)
         .map(BufWriter::new)
         .and_then(|mut writer| {
@@ -260,12 +271,14 @@ fn forgive_no_sync(synced: std::io::Result<()>) -> std::io::Result<()> {
     })
 }
 
-/// Whether a file can be written beside `path`, whose folder is made if need be.
+/// Check the destination and try the temporary file without replacing anything.
 #[must_use]
-pub(crate) fn can_write_beside(path: &Path) -> bool {
-    let probe = path.with_file_name(temporary_name(OsStr::new("probe")));
-    fs::create_dir_all(path.parent().unwrap_or(Path::new("")))
-        .and_then(|()| File::create(&probe))
+pub(crate) fn can_be_written(path: &Path) -> bool {
+    let Ok((target, probe)) = write_paths(path) else {
+        return false;
+    };
+    fs::create_dir_all(target.parent().unwrap_or(Path::new("")))
+        .and_then(|()| File::create_new(&probe))
         .and_then(|_| fs::remove_file(&probe))
         .is_ok()
 }
@@ -402,10 +415,10 @@ mod tests {
     fn whether_a_file_can_be_written_is_found_out_without_a_trace() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let folder = directory.path().join("not there yet");
-        assert!(can_write_beside(&folder.join("out.bin")));
+        assert!(can_be_written(&folder.join("out.bin")));
         assert_eq!(names(&folder)?, Vec::<std::ffi::OsString>::new());
         fs::write(directory.path().join("file"), "")?;
-        assert!(!can_write_beside(&directory.path().join("file/out.bin")));
+        assert!(!can_be_written(&directory.path().join("file/out.bin")));
         Ok(())
     }
 
@@ -417,11 +430,16 @@ mod tests {
         let missing = directory.path().join("no").join("out.bin");
         assert!(write_atomically(&missing, b"new").is_err());
         assert_eq!(names(directory.path())?, Vec::<std::ffi::OsString>::new());
-        // A folder cannot be replaced by a file: the move fails after the write,
-        // and the temporary file is cleaned up.
+        // A folder cannot be replaced by a file.
         let target = directory.path().join("folder");
         fs::create_dir(&target)?;
-        assert!(write_atomically(&target, b"new").is_err());
+        assert!(!can_be_written(&target));
+        assert_eq!(
+            write_atomically(&target, b"new")
+                .err()
+                .map(|error| error.kind()),
+            Some(std::io::ErrorKind::IsADirectory)
+        );
         assert!(target.is_dir());
         assert_eq!(
             names(directory.path())?,
@@ -708,10 +726,25 @@ mod tests {
         let path = directory.path().join("groove.json");
         fs::write(&path, b"old")?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+        assert!(!can_be_written(&path));
         let kind = write_atomically(&path, b"new").map_err(|error| error.kind());
         assert_eq!(kind, Err(std::io::ErrorKind::PermissionDenied));
         assert_eq!(fs::read(&path)?, b"old");
         assert_eq!(names(directory.path())?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_read_only_folder_is_noticed_before_anything_is_written() -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("groove.json");
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o555))?;
+        let promised = can_be_written(&path);
+        let written = write_atomically(&path, b"new").is_ok();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755))?;
+        // Both are false, except for root, which may write here all the same.
+        assert_eq!(promised, written);
         Ok(())
     }
 }
