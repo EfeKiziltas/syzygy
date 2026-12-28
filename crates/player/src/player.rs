@@ -606,7 +606,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
-    use syzygy_audio::{ClickSound, CountIn, EqSettings, Sound};
+    use syzygy_audio::{ChannelStrip, ClickSound, CountIn, EqSettings, Sound};
     use syzygy_engine::{BeatsPerBar, Cell, Instrument, Pattern, StepDuration, Track};
 
     use super::*;
@@ -830,14 +830,79 @@ mod tests {
         Ok(())
     }
 
+    /// One sample per hit, with opposite signs so we can tell the tracks apart.
+    fn kick_and_snare() -> Result<Arrangement, Box<dyn Error>> {
+        let kick = Track {
+            part: Instrument::Kick.into(),
+            cell: "X.".parse()?,
+            step: StepDuration::QUARTER,
+        };
+        let snare = Track {
+            part: Instrument::Snare.into(),
+            cell: ".X".parse()?,
+            step: StepDuration::QUARTER,
+        };
+        Ok(Arrangement::from_tracks([
+            (kick, Arc::from(vec![0.25_f32])),
+            (snare, Arc::from(vec![-0.5_f32])),
+        ])?)
+    }
+
     #[test]
-    fn a_strike_is_heard_without_playing() -> TestResult {
+    fn a_preview_plays_the_chosen_track_and_strength_while_stopped() -> TestResult {
         let (mut callback, mut player) = wired()?;
-        player.set_arrangement(arrangement()?)?;
-        player.strike(0, Step::Accent)?;
-        let out = render(&mut callback, 128);
-        assert!(out.iter().any(|sample| *sample > 0.0));
-        assert!(!published_playing(&callback));
+        player.set_arrangement(kick_and_snare()?)?;
+        for (track, sound) in [(0, 0.25), (1, -0.5)] {
+            for step in Step::ALL {
+                let peak = sound
+                    * match step {
+                        Step::Rest => 0.0,
+                        Step::Ghost => 0.2,
+                        Step::Stroke => 0.55,
+                        Step::Accent => 1.0,
+                    };
+                player.strike(track, step)?;
+                assert_eq!(
+                    render(&mut callback, 2),
+                    [peak, peak, 0.0, 0.0],
+                    "{track} {step}"
+                );
+                assert_eq!(player.transport(), Transport::Stopped);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changing_the_snare_volume_or_eq_leaves_the_kick_alone() -> TestResult {
+        for settings in [
+            StripSettings::new(0.5, EqSettings::FLAT),
+            StripSettings::new(1.0, EqSettings::new(0.0, 0.0, -12.0)),
+        ] {
+            let (mut callback, mut player) = wired()?;
+            player.set_arrangement(kick_and_snare()?)?;
+            player.play()?;
+            // At 120 bpm, a beat lasts 24 000 frames. Turn the knob after
+            // the first kick and let the strip settle before the snare.
+            let kick = render(&mut callback, 2);
+            assert_eq!(kick, [0.25, 0.25, 0.0, 0.0]);
+            player.set_track_strip(1, settings)?;
+            render(&mut callback, 24_000 - 2);
+
+            // Compare with the snare through a strip on its own.
+            let mut strip = ChannelStrip::new(RATE);
+            strip.snap(settings);
+            let mut snare = [-0.5, 0.0];
+            strip.process(&mut snare);
+            let [hit, tail] = snare;
+            assert_eq!(
+                render(&mut callback, 2),
+                [hit, hit, tail, tail],
+                "{settings:?}"
+            );
+            render(&mut callback, 24_000 - 2);
+            assert_eq!(render(&mut callback, 2), kick, "{settings:?}");
+        }
         Ok(())
     }
 
