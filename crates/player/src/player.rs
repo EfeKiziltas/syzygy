@@ -41,9 +41,9 @@ pub(crate) const REQUESTED_BUFFER_FRAMES: u32 = 256;
 /// Called when the audio system reports an error that ends the output, so
 /// the creator of a [`Player`] can react at once, for example by repainting.
 ///
-/// It runs on a thread of the audio system, not on the caller's, and never
-/// on the audio thread that renders sound: keep it short, and let it do
-/// nothing but wake something up.
+/// On a Mac, a separate thread reports a lost device. On Linux the thread
+/// that renders sound can report it. Keep the notifier short and use it
+/// only to wake the caller.
 pub type Notifier = Arc<dyn Fn() + Send + Sync>;
 
 /// Stored in [`Shared::latency_micros`] until the first callback reports.
@@ -170,11 +170,9 @@ impl Shared {
 
     /// Called by the audio system's error callback.
     ///
-    /// That callback can run on the real-time thread (`CoreAudio` reports an
-    /// overload from it), so this never prints, allocates or locks: it only
-    /// updates atomics. The notifier is called only for an error that ends
-    /// the output, and those come from a thread of the audio system that is
-    /// not the real-time one.
+    /// The callback can run on the real-time thread for an overload on a
+    /// Mac or a lost device on Linux. It updates atomics and calls the
+    /// [notifier](Notifier) only for an error that ends the output.
     ///
     /// A buffer underrun is counted in [`Player::overruns`]. A refused
     /// real-time priority or an automatic switch to another device leave the
@@ -1529,7 +1527,7 @@ mod tests {
     fn a_lost_device_wakes_the_creator() -> TestResult {
         let (notifier, calls) = counting_notifier();
         let (mut callback, mut player) = connect(RATE, 2, Tempo::new(120)?, Some(notifier));
-        // Rendering sound never calls it.
+        // A successful buffer needs no notification.
         player.set_arrangement(arrangement()?)?;
         player.play()?;
         render(&mut callback, 256);
