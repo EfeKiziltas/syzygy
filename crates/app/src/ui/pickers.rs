@@ -21,6 +21,7 @@ use syzygy_document::model::{MAX_CELL_LEN, SoundChoice, StepChoice, TUPLET_RANGE
 const MENU_HEIGHT: f32 = 420.0;
 /// Room for "32 steps over 32 beats" with both draggable numbers.
 const TUPLET_WIDTH: f32 = 216.0;
+const TUPLET_HELP: &str = "How far apart the steps are. The pattern length is set separately.";
 
 /// What the user did in a row's sound drop-down.
 pub(super) enum SoundPick {
@@ -329,13 +330,16 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
             ui.end_row();
         }
         whole_number(ui, strokes, TUPLET_RANGE)
+            .on_hover_text(TUPLET_HELP)
             .accessible_name(control_name(index, "tuplet steps"));
         ui.label(if *strokes == 1 {
             "step over"
         } else {
             "steps over"
         });
-        whole_number(ui, beats, TUPLET_RANGE).accessible_name(control_name(index, "tuplet beats"));
+        whole_number(ui, beats, TUPLET_RANGE)
+            .on_hover_text(TUPLET_HELP)
+            .accessible_name(control_name(index, "tuplet beats"));
         ui.label(if *beats == 1 { "beat" } else { "beats" });
     }
 }
@@ -373,7 +377,10 @@ pub(super) fn own_tempo_controls(
 
 /// The length with its minus and plus buttons; returns the new length if one was pressed.
 pub(super) fn length_buttons(ui: &mut egui::Ui, index: usize, length: usize) -> Option<usize> {
-    let label = format!("{length} {}", if length == 1 { "step" } else { "steps" });
+    let label = format!(
+        "Repeats after {length} {}",
+        if length == 1 { "step" } else { "steps" }
+    );
     // The three parts are one group: if they do not fit in what is left of the
     // line, the whole group moves to the next line instead of being cut in two
     // (a lone "+" at the start of a line).

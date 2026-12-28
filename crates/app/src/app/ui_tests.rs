@@ -1923,6 +1923,29 @@ fn the_focus_of_a_wide_step_is_painted_over_its_tile() -> TestResult {
 }
 
 #[test]
+fn tuplet_spacing_and_repeat_length_are_independent() -> TestResult {
+    for number in ["tuplet steps", "tuplet beats"] {
+        let mut model = sixteenths(&[(Instrument::Ride, "X...")]);
+        syzygy_document::fixtures::row_mut(&mut model, 0)?.step = StepChoice::DEFAULT_TUPLET;
+        let mut harness = small_window(model, crate::MIN_SIZE);
+        let control = format!("Track 1 {number}");
+        harness.get_by_label(&control).hover();
+        harness.run_steps(8);
+        harness.get_by_label("How far apart the steps are. The pattern length is set separately.");
+        harness.get_by_label(&control).set_value_accesskit(7.0);
+        harness.run();
+        harness.get_by_label("Repeats after 4 steps");
+        let spacing = row(&harness, 0)?.step;
+        assert_ne!(spacing, StepChoice::DEFAULT_TUPLET);
+        harness.get_by_label("Track 1 longer cell").click();
+        harness.run();
+        harness.get_by_label("Repeats after 5 steps");
+        assert_eq!(row(&harness, 0)?.step, spacing);
+    }
+    Ok(())
+}
+
+#[test]
 fn each_number_of_a_tuplet_has_its_own_word() -> TestResult {
     for (strokes, beats, words) in [
         (1, 3, ["step over", "beats"]),
@@ -1933,7 +1956,7 @@ fn each_number_of_a_tuplet_has_its_own_word() -> TestResult {
         syzygy_document::fixtures::row_mut(&mut model, 0)?.step =
             StepChoice::Tuplet { strokes, beats };
         let harness = small_window(model, crate::MIN_SIZE);
-        for label in words.into_iter().chain(["2 steps"]) {
+        for label in words.into_iter().chain(["Repeats after 2 steps"]) {
             harness.get_by_label(label);
         }
     }
@@ -1948,7 +1971,7 @@ fn a_one_step_tuplet_and_a_one_step_cell_both_use_the_singular() -> TestResult {
         beats: 1,
     };
     let harness = small_window(model, crate::MIN_SIZE);
-    for label in ["step over", "beat", "1 step"] {
+    for label in ["step over", "beat", "Repeats after 1 step"] {
         harness.get_by_label(label);
     }
     Ok(())

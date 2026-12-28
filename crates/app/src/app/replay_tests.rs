@@ -238,7 +238,12 @@ fn muting_dense_tracks_while_a_long_sound_rings_does_not_cut_it() -> TestResult 
     rig.click("Play");
     let mut heard = rig.render(0.3);
     for track in 2..=4 {
-        rig.click(&format!("Track {track} mute"));
+        // The tuplet controls and repeat length can wrap onto another line.
+        let mute = format!("Track {track} mute");
+        rig.harness.get_by_label(&mute).scroll_to_me();
+        rig.run();
+        rig.click(&mute);
+        assert!(row(&rig.harness, track - 1)?.muted);
     }
     let muted_from = heard.len();
     heard.extend(rig.render(1.6));

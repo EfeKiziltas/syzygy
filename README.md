@@ -190,7 +190,10 @@ screens, scroll down to reach the lower tracks and the overview.
   stroke, `g` ghost, `.` rest). Hover over the notation field to see the key.
   If you type an unknown symbol, the error lists the symbols you can use.
 - **Step duration**: pick a note value, or "Tuplet" for N steps over M beats.
-  Rests count as steps. For example, `X.x..` over four beats gives two hits.
+  Hover over either number for help. They set the spacing between steps.
+  The − and + buttons set the length shown as "Repeats after 4 steps".
+  For example, with 5 steps over 4 beats, a four-step pattern repeats after
+  3⅕ beats. Rests count as steps.
   Step widths follow their duration. At extreme tempo ratios the grid limits
   the width for readability, so the squares may no longer line up across
   tracks. Playback timing stays exact. On narrow steps a mark above shows

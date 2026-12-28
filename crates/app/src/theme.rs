@@ -58,7 +58,7 @@ pub struct Palette {
     pub backdrop: [Color32; 9],
     /// Normal text.
     pub text: Color32,
-    /// Secondary text such as "4 steps".
+    /// Secondary text such as "Repeats after 4 steps".
     pub text_muted: Color32,
     /// Fill of a glass card; translucent, so the backdrop shows through.
     pub card_fill: Color32,
