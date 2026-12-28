@@ -1,7 +1,7 @@
 //! Reading and writing the files the user (or a pattern file) points at.
 //!
-//! Writing is done in one piece: `write_atomically` and
-//! [`write_atomically_with`] never leave a half-written file behind.
+//! `write_atomically` and [`write_atomically_with`] write to a temporary file
+//! and replace the destination in a single rename.
 //!
 //! A path can name anything: a huge file, a device such as `/dev/zero` that
 //! never ends, or a named pipe that blocks the reader forever. Reading such a
@@ -202,10 +202,15 @@ fn write_paths(path: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
 
 /// Writes `bytes` to the file at `path`, replacing it if it exists.
 ///
-/// The bytes go to a temporary file in the same folder, which is then moved
-/// over `path`. A failure, a power cut, or a program that is stopped half way, never
-/// leaves a broken or half-written file at `path`: it is either the old file
-/// or the whole new one. The temporary file is removed again if anything fails.
+/// We write and flush a temporary file in the same folder and ask the disk
+/// to sync it before renaming it over `path`. We tolerate some sync errors
+/// and do not sync the folder after the rename, so even a successful save
+/// may be lost in a power cut.
+///
+/// On error the original stays in place. We try to remove the temporary file
+/// and report the save error even if removal fails. An interruption before
+/// the rename can also leave the temporary file behind.
+///
 /// A file that is replaced keeps its permissions, and a symbolic link stays a
 /// link: the file it points to is the one replaced. A link to a file that
 /// cannot be found is left alone, and nothing is written.
