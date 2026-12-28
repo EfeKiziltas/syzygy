@@ -620,3 +620,36 @@ fn listen_cannot_follow_a_preset_chosen_in_the_same_slot_and_frame() -> TestResu
     }
     Ok(())
 }
+
+#[test]
+fn a_refused_listen_survives_a_new_preset_on_other_tracks() -> TestResult {
+    let mut model = shared_ride(2)?;
+    row_mut(&mut model, 1)?.set_instrument(Arc::new(shaker()?));
+    let mut rig = Rig::new(model);
+    rig.open_panel(1);
+    rig.open_panel(2);
+    rig.click("Track 1 load preset");
+    rig.output.borrow_mut().transport = Transport::Playing;
+    rig.output.borrow_mut().queue = Queue::Full(1);
+    rig.harness.get_by_label("Track 2 listen").click_accesskit();
+    rig.harness.step();
+    assert_eq!(calls(&rig.output), []);
+
+    // The shared ride changes on tracks 1 and 3 before the retry.
+    rig.harness
+        .get_by_label("Ride · Bell · Ping")
+        .click_accesskit();
+    rig.harness.run_steps(5);
+    for index in [0, 2] {
+        let row = rig
+            .harness
+            .state()
+            .model
+            .rows
+            .get(index)
+            .ok_or("no track")?;
+        assert_eq!(row.selected_sound().key.number(), 53);
+    }
+    assert_eq!(rig.heard(), [1]);
+    Ok(())
+}

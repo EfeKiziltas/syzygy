@@ -17,11 +17,11 @@ use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_document::instrument::shelf::Shelf;
 use syzygy_document::instrument::{MadeInstrument, Name, Tint};
 use syzygy_document::model::{Model, SoundChoice};
-use syzygy_engine::Instrument;
+use syzygy_engine::{Instrument, Tempo};
 
 use super::DrumApp;
 use super::test_support::{
-    delayed_click, quiet_for, sound_text, with_model, with_sound_for, write_wav,
+    delayed_click, quiet_for, sound_text, status_text, with_model, with_sound_for, write_wav,
 };
 use super::ui_tests::{in_sight, row, window};
 use crate::fake;
@@ -2143,5 +2143,30 @@ fn replacing_a_namesake_on_another_track_expires_a_waiting_replace() -> TestResu
     assert_eq!(saved()?, Tint::Forest);
     click(&mut harness, replace);
     assert_eq!(saved()?, Tint::Brown);
+    Ok(())
+}
+
+#[test]
+fn save_keeps_another_windows_change_to_who_shares_an_instrument() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("groove.json");
+    let made = Arc::new(shaker()?);
+    let mut model = four_tracks();
+    row_mut(&mut model, 0)?.set_instrument(Arc::clone(&made));
+    row_mut(&mut model, 1)?.set_instrument(Arc::new(shaker()?));
+    row_mut(&mut model, 2)?.set_instrument(Arc::clone(&made));
+    let mut app = quiet_for(model.clone());
+    assert!(app.save_to(&path));
+
+    // The other window moves the third track to the second one's copy.
+    let other = model.made_of(1).ok_or("no second instrument")?;
+    row_mut(&mut model, 2)?.set_instrument(other);
+    syzygy_document::storage::save(&path, &model)?;
+    let theirs = std::fs::read(&path)?;
+
+    app.model.bpm = Tempo::clamped(66);
+    assert!(!app.save(&egui::Context::default()));
+    assert!(status_text(&app)?.contains("it was changed outside this window"));
+    assert_eq!(std::fs::read(&path)?, theirs);
     Ok(())
 }
