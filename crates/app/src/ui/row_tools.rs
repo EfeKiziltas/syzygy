@@ -75,10 +75,24 @@ fn mute_and_solo(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
     let theme = theme::theme_of(ui);
     let mute = theme::mute_look(theme);
     let solo = theme::solo_look(theme);
-    if toggle_button(ui, "M", row.muted, mute, &control_name(index, "mute")) {
+    if toggle_button(
+        ui,
+        "M",
+        row.muted,
+        mute,
+        &control_name(index, "mute"),
+        "Mute this track",
+    ) {
         row.muted = !row.muted;
     }
-    if toggle_button(ui, "S", row.solo, solo, &control_name(index, "solo")) {
+    if toggle_button(
+        ui,
+        "S",
+        row.solo,
+        solo,
+        &control_name(index, "solo"),
+        "Solo: hear only the soloed tracks",
+    ) {
         row.solo = !row.solo;
     }
 }
@@ -124,6 +138,7 @@ fn toggle_button(
     on: bool,
     look: theme::ToggleLook,
     name: &str,
+    help: &str,
 ) -> bool {
     let saved = ui.visuals().selection;
     let selection = &mut ui.visuals_mut().selection;
@@ -134,6 +149,7 @@ fn toggle_button(
             [theme::CONTROL_HEIGHT, theme::CONTROL_HEIGHT],
             egui::Button::selectable(on, letter).frame_when_inactive(true),
         )
+        .on_hover_text(help)
         .accessible_name(name);
     ui.visuals_mut().selection = saved;
     response.clicked()

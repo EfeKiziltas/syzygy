@@ -168,9 +168,9 @@ screens, scroll down to reach the lower tracks and the overview.
   or a stretch of typing counts as one change. Playback keeps going. Opening
   a file starts a new history; saving does not. While you type in a text
   field, Undo and Redo apply to that text first.
-- **Mute and solo**: every track has an M and an S button. A muted track is
-  silent. While any track is soloed, only the soloed tracks are heard; a
-  track that is both muted and soloed is silent. Volume and equalizer are
+- **Mute and solo**: hover over **M** (mute) or **S** (solo) on any track
+  for a reminder. A muted track is silent, even if soloed. While any track
+  is soloed, only the soloed tracks are heard. Volume and equalizer are
   not changed. Both are saved in the pattern (older pattern files load with
   both off) and WAV export applies them. MIDI export leaves out silent
   tracks. A silent track starts no sounds at all, so it never takes a voice

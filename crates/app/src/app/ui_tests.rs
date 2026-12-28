@@ -1067,6 +1067,19 @@ fn choosing_a_limb_on_a_pedal_reaches_only_feet() -> TestResult {
 }
 
 #[test]
+fn the_track_controls_explain_themselves_on_hover() {
+    for (control, help) in [
+        ("mute", "Mute this track"),
+        ("solo", "Solo: hear only the soloed tracks"),
+    ] {
+        let mut harness = dark();
+        harness.get_by_label(&format!("Track 1 {control}")).hover();
+        harness.run_steps(8);
+        harness.get_by_label(help);
+    }
+}
+
+#[test]
 fn hovering_a_step_shows_the_track_and_step_used_in_limb_warnings() {
     let mut harness = tall(quiet_for(syzygy_document::model::Model::default()));
     harness.get_by_label("Track 3 step 5: accent").hover();
