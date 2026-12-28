@@ -4,7 +4,8 @@ Two tracks can look and sound identical. Turn a knob on one. Should the other
 change? That next action can reveal a bug that a screenshot, a file comparison
 and a listening test all miss.
 
-Use the scenarios that exercise the change. The [shared guide](CLAUDE.md#done-means)
+Use the scenarios that exercise the change. Most of these steps already run as
+tests. If one you need has no test, add it. The [shared guide](CLAUDE.md#done-means)
 lists the required checks. Keep fixtures in temporary folders and use fake clocks,
 dialogs and audio outputs for precise timing and failures.
 
@@ -19,10 +20,6 @@ conversion preserves, normalises, derives or drops.
   must stay independently editable? Check cloning, equality, selection and caches.
 - Which identity belongs to the track, the slot or its contents? When does each
   expire? Make invalid combinations impossible in the type where practical.
-- Try two likely additions on paper, such as a new stroke and a new sound setting.
-  Count the files and decisions each touches. Which omissions would compile?
-  Consolidate repeated decisions before building on them. Leave future features
-  for when they are needed.
 
 ## Sharing that survives a move
 
@@ -37,10 +34,10 @@ groups independent of model equality, file labels and menu code.
 2. Move B above A. Save and reopen. Find each track by its cell. Edit each
    instrument in turn and check all three tracks. Repeat through session resume
    with an unfinished draft, identifying tracks by their last playable cells.
-3. In a separate case, give A and C a relative WAV path and B an absolute path
-   to a WAV with the same name in another folder. Keep all other instrument
-   settings equal. Move just the pattern into that folder and open it. Both
-   paths now resolve to the same WAV. Change only the tempo, save while the
+3. In a separate case, put the WAV of A and C in the pattern's folder and give B
+   a WAV of the same name from another folder. Keep all other instrument
+   settings equal. Move just the pattern into B's folder and open it. Both
+   paths now lead to the same WAV. Change only the tempo, save while the
    instruments are still identical and reopen. Add a sound on A. It must appear
    on C and leave B alone. Repeat through session resume.
 4. Have a second writer change only the sharing on disk. Change the tempo in
@@ -102,6 +99,7 @@ steps, the actual text in the editor and the unchanged original file bytes.
 | Session blocked, recovery succeeds | Restore offers the playable edits. The warning named the lost notation. |
 | Session blocked, read-only recovery already matches the playable edits | Restore still has those edits. |
 | Session blocked, read-only recovery is stale | Quit warned of loss. An older copy cannot supply the latest edit. |
+| Folder read-only, neither copy has the latest edit | Quit warned of loss. At most an older draft or copy returns. |
 
 Repeat with only playable edits. A warning about unfinished text should disappear.
 Cancel Quit, change permissions or replace a file, then ask again. Also change
@@ -152,15 +150,3 @@ For example, changing metronome volume must change the gain while reusing the
 click buffers. Changing sample rate must supply suitable buffers for the new rate.
 Changing a limb can change conflict markers while leaving the samples alone.
 Check retained memory after repeated replacements and release of old resources.
-
-## Review a large change in stages
-
-Review the model before other code depends on it. Check round trips once storage
-works and measure costs once the changed paths run. Try the interface as a drummer,
-including keys and the smallest window. Have an independent reviewer trace the
-whole diff and combine actions in an unexpected order. Record the first wrong
-observation, the test that catches it and what remains unverified.
-
-For a release, identify the tag, workflow commit and downloaded asset. Verify the
-published bytes and bundle. Report separately what ran from the package, what ran
-from source and which native device or listening checks remain.

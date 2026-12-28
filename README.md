@@ -538,7 +538,12 @@ The SDK and rcodesign are downloaded at a fixed version, and the release stops
 if either file is not the one whose SHA-256 the workflow names. Linux cannot
 start a Mac app, so `scripts/build-macos-universal.sh` reads the binary instead:
 it has to hold both architectures, no path of the machine that built it, and
-load nothing but libraries of macOS. Open the published app once after a release.
+load nothing but libraries of macOS.
+
+After a release, download the published zip. Compare its SHA-256 with the one on
+the release page, check the version of the app and open it once. Note what you
+tried in that app, what was only tested from source and what nobody has listened
+to yet.
 
 To try the build without releasing, start the Release workflow by hand on the
 Actions page ("Run workflow"). It builds the app and keeps the zip with the
