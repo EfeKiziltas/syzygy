@@ -376,7 +376,7 @@ fn set_notation_keeps_the_old_cell_on_error() -> Result<(), Box<dyn Error>> {
     assert_eq!(hihat.notation, "X.q");
     assert_eq!(
         hihat.notation_error.as_deref(),
-        Some("unknown step symbol 'q'")
+        Some("'q' is not a step. Use X accent, x stroke, g ghost or . rest.")
     );
 
     model.set_notation(1, "");

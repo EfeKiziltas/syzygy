@@ -29,7 +29,7 @@ pub fn realignment_after_play_text(pattern: &Pattern) -> String {
 /// With a `bar` the pattern is lined up now, else from the next Play.
 fn realignment(pattern: &Pattern, bar: Option<BeatsPerBar>) -> String {
     if pattern.tracks.is_empty() {
-        return "Add a track to begin".to_owned();
+        return "Overview needs a track".to_owned();
     }
     let Some(cycle) = pattern.cycle() else {
         return "Never realigns in a reasonable time".to_owned();

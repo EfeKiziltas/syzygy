@@ -40,7 +40,7 @@ pub(super) fn step_grid(
                             "Track {} step {}: {}",
                             index + 1,
                             step_index + 1,
-                            step_name(*step)
+                            step.name()
                         )
                     };
                     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label()));
@@ -170,14 +170,4 @@ fn step_width(step: StepDuration) -> f32 {
 #[expect(clippy::cast_possible_truncation)]
 const fn to_f32(value: f64) -> f32 {
     value as f32
-}
-
-/// A step's strength in words, for screen readers and tests.
-const fn step_name(step: Step) -> &'static str {
-    match step {
-        Step::Rest => "rest",
-        Step::Ghost => "ghost",
-        Step::Stroke => "stroke",
-        Step::Accent => "accent",
-    }
 }

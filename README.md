@@ -133,9 +133,10 @@ screens, scroll down to reach the lower tracks and the overview.
 - **Play / Stop**: the button or the space bar. While you type in a text field,
   or the keyboard is on a control that you went to with Tab, the space bar belongs
   to that; Escape takes the keyboard off it.
-- **Metronome**: tick "Metronome" beside the tempo for a click on every beat, which
-  is a quarter note. It is off until you do. While it is on, a line below has its
-  settings:
+- **Metronome and count-in**: tick "Metronome" beside the tempo to set a
+  count-in, a click while playing, or both. Hover over the switch for a reminder.
+  The click marks each quarter note. The switch starts off. Tick it to see
+  these settings below it.
   - **Sound**: Click, Wood block or Beep. While stopped, you hear the one you pick.
   - The slider is how loud it clicks. The master volume and equalizer act on it too.
   - **Beats in a bar**, from 1 to 16. The first beat of a bar clicks higher, and
@@ -168,9 +169,9 @@ screens, scroll down to reach the lower tracks and the overview.
   or a stretch of typing counts as one change. Playback keeps going. Opening
   a file starts a new history; saving does not. While you type in a text
   field, Undo and Redo apply to that text first.
-- **Mute and solo**: every track has an M and an S button. A muted track is
-  silent. While any track is soloed, only the soloed tracks are heard; a
-  track that is both muted and soloed is silent. Volume and equalizer are
+- **Mute and solo**: hover over **M** (mute) or **S** (solo) on any track
+  for a reminder. A muted track is silent, even if soloed. While any track
+  is soloed, only the soloed tracks are heard. Volume and equalizer are
   not changed. Both are saved in the pattern (older pattern files load with
   both off) and WAV export applies them. MIDI export leaves out silent
   tracks. A silent track starts no sounds at all, so it never takes a voice
@@ -186,9 +187,13 @@ screens, scroll down to reach the lower tracks and the overview.
   when all 64 voices are ringing can the order decide which one is cut off.
 - **Steps**: left click cycles rest, stroke, accent and ghost. Right click
   clears a step. You can also type a cell such as `X.xx.` (`X` accent, `x`
-  stroke, `g` ghost, `.` rest).
+  stroke, `g` ghost, `.` rest). Hover over the notation field to see the key.
+  If you type an unknown symbol, the error lists the symbols you can use.
 - **Step duration**: pick a note value, or "Tuplet" for N steps over M beats.
-  Rests count as steps. For example, `X.x..` over four beats gives two hits.
+  Hover over either number for help. They set the spacing between steps.
+  The − and + buttons set the length shown as "Repeats after 4 steps".
+  For example, with 5 steps over 4 beats, a four-step pattern repeats after
+  3⅕ beats. Rests count as steps.
   Step widths follow their duration. At extreme tempo ratios the grid limits
   the width for readability, so the squares may no longer line up across
   tracks. Playback timing stays exact. On narrow steps a mark above shows
@@ -277,7 +282,11 @@ screens, scroll down to reach the lower tracks and the overview.
   three milliseconds, so it does not click.
 - **Realignment**: the top bar shows after how many beats every track is back
   at its first step together, and how many bars that is: bars of the metronome while
-  it is on, and of 4/4 while it is off.
+  it is on, and of 4/4 while it is off. Click the underlined "Realigns every …"
+  to open the overview and scroll it into view. Using Enter on the link
+  also moves the keyboard to the heading. If the overview is unavailable,
+  the link takes you to the explanation instead. With no tracks, the link
+  reads "Overview needs a track".
 - **Overview**: the panel below the tracks lays the pattern out over one whole
   cycle, until every track is back at its first step. Each track is a lane of
   boxes as wide as its steps last, so a triplet step is wider than a sixteenth.
@@ -290,9 +299,11 @@ screens, scroll down to reach the lower tracks and the overview.
   - The heading counts the times two or more different limbs meet. A
     diamond marks a stroke involved in a conflict. Click the conflict
     count above the tracks to see the beat, tracks and steps, then step
-    through the conflicts. The check covers the whole written pattern,
-    even tracks you mute for practice. It checks simultaneous strokes.
-    It cannot tell how fast you can move between drums.
+    through the conflicts. The overview names a track and a hand, foot or
+    pedal sound to choose if that clears the conflict without adding another
+    anywhere in the cycle. Otherwise it suggests moving a hit. The check
+    includes muted tracks. It checks simultaneous strokes and cannot tell
+    how fast you can move between drums.
   - A line at the end marks where everything realigns.
   - Long cycles wrap into lines of equal length that each start on a beat. A
     step cut at the end of a line continues on the next line as a thin bar, so

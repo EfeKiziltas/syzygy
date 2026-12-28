@@ -12,7 +12,28 @@ use syzygy_document::colours::Paint;
 use syzygy_document::model::{Model, OverviewCache, OverviewState};
 
 fn reveal() -> Reminder {
-    Reminder::new(egui::Id::NULL, "show the limb check")
+    Reminder::new(egui::Id::NULL, "show the overview")
+}
+
+/// Use the normal text colour for contrast on both cards. The underline
+/// stays visible before the pointer or keyboard reaches the link.
+pub(super) fn realignment_link(ui: &mut egui::Ui, label: &str) {
+    let text = RichText::new(label)
+        .small()
+        .color(ui.visuals().text_color())
+        .underline();
+    // A wrapping label in this row would give each line its own Tab stop.
+    let text = egui::WidgetText::from(text).into_galley(
+        ui,
+        None,
+        ui.available_width(),
+        egui::TextStyle::Small,
+    );
+    let link = ui.link(text).on_hover_text("Show the overview");
+    paint_focus(ui, &link, link.rect.expand(3.0), 4.0);
+    if link.clicked() {
+        reveal().leave(ui.ctx());
+    }
 }
 
 /// The transport is visible even when the overview is below the window.
@@ -101,7 +122,7 @@ fn show_conflicts(ui: &mut egui::Ui, cache: &mut OverviewCache) {
     cache.conflict_at(index).into_iter().for_each(|advice| {
         ui.label(RichText::new(&advice.reason).strong());
         ui.label(&advice.steps);
-        ui.weak(advice.suggestion);
+        ui.weak(&advice.suggestion);
     });
 }
 

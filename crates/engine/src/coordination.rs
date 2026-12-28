@@ -1,7 +1,7 @@
 //! Which simultaneous strokes one drummer can play. This checks the
 //! hands and feet needed at each instant, not travel between strokes.
 
-use crate::{Articulation, Beats, Lane, Limb, Meeting};
+use crate::{Articulation, Beats, Lane, Limb, Meeting, Overview};
 
 /// What a track asks of the drummer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,16 +62,18 @@ impl Coordination {
     pub(crate) fn of(lanes: &[Lane], meetings: &[Meeting]) -> Self {
         let mut result = Self::default();
         for meeting in meetings {
-            result.check(lanes, meeting);
+            result.check(lanes, meeting, None);
         }
         result
     }
 
-    fn check(&mut self, lanes: &[Lane], meeting: &Meeting) {
-        let players = meeting
-            .lanes
-            .iter()
-            .filter_map(|&index| lanes.get(index).map(|lane| (index, lane.assignment)));
+    fn check(&mut self, lanes: &[Lane], meeting: &Meeting, change: Option<(usize, Assignment)>) {
+        let players = meeting.lanes.iter().filter_map(|&index| {
+            if change.is_some_and(|(lane, _)| lane == index) {
+                return change;
+            }
+            lanes.get(index).map(|lane| (index, lane.assignment))
+        });
         let mut occupied = 0;
         let mut free_hands = 2;
         for limb in Limb::ALL {
@@ -111,6 +113,39 @@ impl Coordination {
         if occupied + flexible.min(free_hands) >= 2 {
             self.meetings += 1;
         }
+    }
+}
+
+impl Overview {
+    /// Would changing this lane's assignment for the whole cycle remove
+    /// conflict `index` without introducing any new conflicts? Returns false
+    /// for a missing conflict or a lane not involved in it.
+    #[must_use]
+    pub fn resolves(&self, index: usize, lane: usize, assignment: Assignment) -> bool {
+        let Some(shown) = self.conflicts().get(index) else {
+            return false;
+        };
+        if !shown.lanes.contains(&lane) {
+            return false;
+        }
+        // Only meetings involving this lane can change. Both lists are in
+        // score order, so look through the old conflicts just once. A changed
+        // set of tracks counts as a new conflict, even at the same beat.
+        let mut allowed = self.conflicts().iter().filter(|&c| c != shown);
+        let mut trial = Coordination::default();
+        for meeting in self.meetings().iter().filter(|m| m.lanes.contains(&lane)) {
+            trial.check(self.lanes(), meeting, Some((lane, assignment)));
+            for conflict in trial.conflicts.drain(..) {
+                if !allowed
+                    .by_ref()
+                    .take_while(|old| old.time <= conflict.time)
+                    .any(|old| *old == conflict)
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
 }
 
@@ -205,12 +240,31 @@ mod tests {
                 kind: ConflictKind::DoubleBooked(RightFoot)
             }]
         );
+        assert!(fixed.resolves(0, 1, Assignment::Fixed(LeftFoot)));
+        assert!(!fixed.resolves(0, 1, Assignment::Fixed(RightFoot)));
+        assert!(!fixed.resolves(1, 1, Assignment::Fixed(LeftFoot)));
+        assert!(!fixed.resolves(0, 2, Assignment::Fixed(LeftFoot)));
         let double = Overview::with_limbs(&feet, &[None, Some(LeftFoot)])?;
         assert_eq!(double.limb_meetings(), 1);
         assert_eq!(double.conflicts(), []);
         let full = Overview::new(&simultaneous(&[Kick, HatPedal, SnareCentre, RideBow])?)?;
         assert_eq!(full.limb_meetings(), 1);
         assert_eq!(full.conflicts(), []);
+        Ok(())
+    }
+
+    #[test]
+    fn freeing_a_foot_can_leave_an_unrelated_hand_conflict_in_place() -> TestResult {
+        let pattern = simultaneous(&[Kick, Kick, SnareCentre, RideBow])?;
+        let limbs = [None, None, Some(RightHand), Some(RightHand)];
+        let score = Overview::with_limbs(&pattern, &limbs)?;
+        assert_eq!(score.conflicts().len(), 2);
+        let kicks = score
+            .conflicts()
+            .iter()
+            .position(|c| c.kind == ConflictKind::DoubleBooked(RightFoot))
+            .ok_or("no kick conflict")?;
+        assert!(score.resolves(kicks, 1, Assignment::Fixed(LeftFoot)));
         Ok(())
     }
 

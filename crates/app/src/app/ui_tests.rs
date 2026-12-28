@@ -93,6 +93,125 @@ fn the_window_draws_in_both_themes_and_at_every_width() {
 }
 
 #[test]
+fn the_realignment_link_is_underlined_before_hover_in_both_themes() {
+    for theme in theme::THEMES {
+        let mut harness = window(quiet(), crate::OPENING_SIZE.x, theme);
+        harness.run();
+        assert!(harness.output().shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text)
+            if text.galley.text().starts_with("Realigns every")
+            && text.galley.job.sections.iter().any(|section| {
+                !section.format.underline.is_empty()
+                    && section.format.color == theme::palette(theme).text
+            }))
+        }));
+    }
+}
+
+#[test]
+fn the_realignment_link_keeps_keyboard_and_reader_actions_when_the_beat_appears() {
+    for reader in [false, true] {
+        let (mut harness, output) = dark_with_sound();
+        let heading = OverviewState::of(&harness.state().model).summary();
+        harness.get_by_label("Play").click();
+        harness.run();
+        let link = harness.get_by_label_contains("Realigns every");
+        if reader {
+            harness.event(delayed_click(link));
+        } else {
+            link.focus();
+            harness.run();
+        }
+        output.borrow_mut().transport = Transport::Playing;
+        harness.run_steps(3);
+        if !reader {
+            harness.key_press(egui::Key::Space);
+            harness.run_steps(5);
+        }
+        assert_eq!(output.borrow().calls, [Call::Play]);
+        assert!(harness.get_by_label(&heading).accesskit_node().is_focused());
+    }
+}
+
+#[test]
+fn the_realignment_link_is_one_tab_stop_even_when_the_text_wraps() {
+    let (mut harness, output) = dark_with_sound();
+    harness.set_size(crate::MIN_SIZE);
+    output.borrow_mut().transport = Transport::Playing;
+    output.borrow_mut().position = 121.0;
+    harness.run_steps(3);
+    harness.get_by_label("Track 1 own tempo").click_accesskit();
+    harness.run_steps(4);
+    let link = harness.get_by_label_contains("Realigns every");
+    link.focus();
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(4);
+    assert!(
+        harness
+            .get_by_label("Limbs not checked")
+            .accesskit_node()
+            .is_focused()
+    );
+    let link = harness.get_by_label_contains("Realigns every").rect();
+    assert!(!link.intersects(harness.get_by_label("Metronome").rect()));
+}
+
+#[test]
+fn the_realignment_link_scrolls_with_a_mouse_too() {
+    let model = syzygy_document::model::Model::default();
+    let heading = OverviewState::of(&model).summary();
+    let mut harness = small_window(model, crate::MIN_SIZE);
+    super::test_support::glide(&harness, 0.4);
+    assert!(!in_sight(&harness, &heading));
+    harness.get_by_label_contains("Realigns every").click();
+    harness.run();
+    assert!(in_sight(&harness, &heading));
+    assert!(!harness.get_by_label(&heading).accesskit_node().is_focused());
+}
+
+#[test]
+fn the_realignment_link_opens_and_focuses_the_overview_or_its_explanation() {
+    for size in [crate::MIN_SIZE, crate::OPENING_SIZE] {
+        for theme in theme::THEMES {
+            for own_tempo in [false, true] {
+                let mut model = syzygy_document::model::Model::default();
+                if own_tempo {
+                    model.set_own_bpm(0, Some(Tempo::clamped(113)));
+                }
+                let heading = OverviewState::of(&model).summary();
+                let mut harness = window(quiet_for(model), size.x, theme);
+                harness.set_size(size);
+                super::test_support::glide(&harness, 0.4);
+                harness.run();
+                let expanded = |h: &Harness<'static, DrumApp>| {
+                    h.get_by_label(&heading)
+                        .accesskit_node()
+                        .data()
+                        .is_expanded()
+                };
+                if !own_tempo {
+                    harness.get_by_label(&heading).click_accesskit();
+                    harness.run();
+                    assert_eq!(expanded(&harness), Some(false));
+                }
+                let link = harness.get_by_label_contains("Realigns every");
+                assert_eq!(link.accesskit_node().role(), egui::Role::Link);
+                link.focus();
+                harness.run();
+                harness.key_press(egui::Key::Enter);
+                harness.run();
+                assert!(in_sight(&harness, &heading), "{size:?} {heading}");
+                assert!(harness.get_by_label(&heading).accesskit_node().is_focused());
+                if !own_tempo {
+                    assert_eq!(expanded(&harness), Some(true));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_long_realignment_text_never_overlaps_the_buttons_or_leaves_the_window() {
     // Odd lengths and own tempos give a long realignment text.
     let mut app = quiet();
@@ -1019,7 +1138,7 @@ fn choosing_a_limb_changes_the_score_and_undo_but_sends_no_audio() -> TestResult
         assert_eq!(row(&harness, track - 1)?.limb, Some(RightHand));
     }
     let warning = "Beat 1 · Tracks 1, 2 need the same right hand";
-    let hint = "Choose Either hand on one track or move a hit.";
+    let hint = "Choose Either hand on track 1.";
     harness.get_by_label(hint);
     harness.get_by_label(warning);
     assert!(harness.query_by_label("Next conflict").is_none());
@@ -1055,9 +1174,53 @@ fn choosing_a_limb_on_a_pedal_reaches_only_feet() -> TestResult {
     harness.get_by_label("Right foot").click_accesskit();
     harness.run();
     assert_eq!(row(&harness, 1)?.limb, Some(syzygy_engine::Limb::RightFoot));
-    harness.get_by_label("Choose the other foot on one track or move a hit.");
-    harness.get_by_label("Beat 1 · Tracks 2, 4 need the same right foot");
+    harness.get_by_label("Choose Left foot on track 2.");
+    let warning = "Beat 1 · Tracks 2, 4 need the same right foot";
+    harness.get_by_label(warning);
+    harness.get_by_label("Track 2 limb").click_accesskit();
+    harness.run();
+    harness.get_by_label("Left foot").click_accesskit();
+    harness.run();
+    assert!(harness.query_by_label(warning).is_none());
     Ok(())
+}
+
+#[test]
+fn the_notation_key_leaves_the_invalid_symbol_and_its_correction_in_sight() {
+    for size in [crate::MIN_SIZE, crate::OPENING_SIZE] {
+        let model = sixteenths(&[(Instrument::Ride, "X...")]);
+        let mut harness = small_window(model, size);
+        let field = "Track 1 notation";
+        harness.get_by_label(field).click();
+        harness.run();
+        harness.event(egui::Event::Text("?".into()));
+        harness.run();
+        harness.hover_at(egui::Pos2::ZERO);
+        harness.run_steps(6);
+        harness.get_by_label(field).hover();
+        harness.run_steps(8);
+        let key = harness
+            .get_by_label("X accent · x stroke · g ghost · . rest")
+            .rect();
+        let error = harness
+            .get_by_label("'?' is not a step. Use X accent, x stroke, g ghost or . rest.")
+            .rect();
+        assert!(!key.intersects(error), "{key:?} over {error:?}");
+    }
+}
+
+#[test]
+fn the_track_controls_explain_themselves_on_hover() {
+    for (control, help) in [
+        ("mute", "Mute this track"),
+        ("solo", "Solo: hear only the soloed tracks"),
+        ("notation", "X accent · x stroke · g ghost · . rest"),
+    ] {
+        let mut harness = dark();
+        harness.get_by_label(&format!("Track 1 {control}")).hover();
+        harness.run_steps(8);
+        harness.get_by_label(help);
+    }
 }
 
 #[test]
@@ -1107,8 +1270,11 @@ fn reading_the_same_limb_check_and_steps_again_needs_no_allocation() {
     let mut model = syzygy_document::model::Model::default();
     model.set_sound(1, SoundChoice::builtin(2));
     let mut cache = syzygy_document::model::OverviewCache::of(&model);
+    let pattern = model.pattern();
     assert!(cache.conflict_at(0).is_some());
     let measured = allocation_counter::measure(|| {
+        assert!(cache.same_limbs(&model));
+        assert!(!cache.refresh(&pattern, &model));
         std::hint::black_box(cache.summary());
         std::hint::black_box(cache.limb_notice());
         std::hint::black_box(cache.conflict_at(0));
@@ -1143,7 +1309,7 @@ fn limb_conflicts_can_be_read_one_by_one_without_seeing_the_chart() {
     let mut model = syzygy_document::model::Model::default();
     model.set_sound(1, syzygy_document::model::SoundChoice::builtin(2));
     let mut harness = tall(quiet_for(model));
-    harness.get_by_label("Move a hit to another step or use a pedal stroke.");
+    harness.get_by_label("Choose the sound Pedal · Chick on track 2.");
     harness.get_by_label("Beat 2 · Tracks 1, 2, 3 need more than two hands");
     harness.get_by_label("Next conflict").click();
     harness.run();
@@ -1155,6 +1321,13 @@ fn limb_conflicts_can_be_read_one_by_one_without_seeing_the_chart() {
     harness.get_by_label("Previous conflict").click();
     harness.run();
     harness.get_by_label("Beat 40 · Tracks 1, 2, 3 need more than two hands");
+    harness.get_by_label("Track 2 sound").click_accesskit();
+    harness.run();
+    harness
+        .get_by_label("Hi-hat · Pedal · Chick")
+        .click_accesskit();
+    harness.run();
+    harness.get_by_label("Overview: 42 beats, 4 tracks, limbs meet 52 times");
 }
 
 #[test]
@@ -1869,6 +2042,29 @@ fn the_focus_of_a_wide_step_is_painted_over_its_tile() -> TestResult {
 }
 
 #[test]
+fn tuplet_spacing_and_repeat_length_are_independent() -> TestResult {
+    for number in ["tuplet steps", "tuplet beats"] {
+        let mut model = sixteenths(&[(Instrument::Ride, "X...")]);
+        syzygy_document::fixtures::row_mut(&mut model, 0)?.step = StepChoice::DEFAULT_TUPLET;
+        let mut harness = small_window(model, crate::MIN_SIZE);
+        let control = format!("Track 1 {number}");
+        harness.get_by_label(&control).hover();
+        harness.run_steps(8);
+        harness.get_by_label("How far apart the steps are. The pattern length is set separately.");
+        harness.get_by_label(&control).set_value_accesskit(7.0);
+        harness.run();
+        harness.get_by_label("Repeats after 4 steps");
+        let spacing = row(&harness, 0)?.step;
+        assert_ne!(spacing, StepChoice::DEFAULT_TUPLET);
+        harness.get_by_label("Track 1 longer cell").click();
+        harness.run();
+        harness.get_by_label("Repeats after 5 steps");
+        assert_eq!(row(&harness, 0)?.step, spacing);
+    }
+    Ok(())
+}
+
+#[test]
 fn each_number_of_a_tuplet_has_its_own_word() -> TestResult {
     for (strokes, beats, words) in [
         (1, 3, ["step over", "beats"]),
@@ -1879,7 +2075,7 @@ fn each_number_of_a_tuplet_has_its_own_word() -> TestResult {
         syzygy_document::fixtures::row_mut(&mut model, 0)?.step =
             StepChoice::Tuplet { strokes, beats };
         let harness = small_window(model, crate::MIN_SIZE);
-        for label in words.into_iter().chain(["2 steps"]) {
+        for label in words.into_iter().chain(["Repeats after 2 steps"]) {
             harness.get_by_label(label);
         }
     }
@@ -1894,7 +2090,7 @@ fn a_one_step_tuplet_and_a_one_step_cell_both_use_the_singular() -> TestResult {
         beats: 1,
     };
     let harness = small_window(model, crate::MIN_SIZE);
-    for label in ["step over", "beat", "1 step"] {
+    for label in ["step over", "beat", "Repeats after 1 step"] {
         harness.get_by_label(label);
     }
     Ok(())

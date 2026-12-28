@@ -120,8 +120,11 @@ fn transport_card(
                 metronome_switch(ui, metronome);
                 if let Some(place) = info.place {
                     ui.label(RichText::new(place).strong());
+                } else {
+                    // Keep the link's focus and queued clicks when the first beat arrives.
+                    ui.skip_ahead_auto_ids(1);
                 }
-                ui.label(RichText::new(info.realignment).small().weak());
+                super::overview::realignment_link(ui, info.realignment);
                 if let Some(label) = info.limbs {
                     super::overview::limb_link(ui, label);
                 }
