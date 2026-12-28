@@ -102,8 +102,11 @@ pub fn wav_bytes(
 ///
 /// The audio comes from the same [`Mixer`] that plays the pattern live,
 /// with the sounds the arrangement holds for each track. Those sounds must
-/// already be at `sample_rate`. After the span, scheduling stops and the tail
-/// is rendered so the last hits ring out: as long as the longest sound of the
+/// already be at `sample_rate`. For tracks with their own tempo, use an
+/// arrangement converted for `tempo` as in [`Arrangement::with_own_tempo_tracks`].
+/// Strokes before `span` play even if they round
+/// to the first frame of the tail. Strokes at or after `span` stay out.
+/// The tail lets the last hits ring out for as long as the longest sound of the
 /// arrangement, but at least [`TAIL_SECONDS`] and at most [`MAX_TAIL_SECONDS`]. The volume and equalizer of each
 /// track come from the arrangement; the `master` strip then shapes the whole
 /// mix, tail included, as in live playback. All of them take effect from the
@@ -153,7 +156,7 @@ pub fn write_wav<W: Write + Seek>(
     };
     let mut writer = WavWriter::new(out, spec)?;
     render_into(&mut mixer, &mut writer, span_frames)?;
-    mixer.sequencer_mut().stop();
+    mixer.sequencer_mut().finish_export(span);
     render_into(&mut mixer, &mut writer, tail_frames)?;
     writer.finalize()?;
     Ok(())
@@ -262,6 +265,137 @@ mod tests {
         let (_, samples) = read(four_beats(&with_sound("X...", long)?)?)?;
         let cap = u64::from(MAX_TAIL_SECONDS) * u64::from(RATE);
         assert_eq!(u64::try_from(samples.len())?, span_frames + cap);
+        Ok(())
+    }
+
+    #[test]
+    fn wav_and_midi_keep_the_last_ride_that_rounds_to_the_first_tail_frame() -> TestResult {
+        use midly::{MidiMessage, Smf, TrackEventKind};
+
+        let (master, own) = (Tempo::new(397)?, Tempo::new(396)?);
+        let ride = Track {
+            part: Instrument::Ride.into(),
+            cell: (".".repeat(29) + "X").parse()?,
+            step: StepDuration::tuplet(31, 1)?
+                .at_tempo(own, master)
+                .ok_or("step")?,
+        };
+        let kick = Track {
+            part: Instrument::Kick.into(),
+            cell: ".".parse()?,
+            step: StepDuration::QUARTER,
+        };
+        let hit: Sound = Arc::from(vec![0.25, -0.5]);
+        let mix = Arrangement::from_tracks([(ride, hit.clone()), (kick, hit)])?
+            .with_own_tempo_tracks(master, vec![Some(own), None]);
+        let span = crate::export_span(mix.pattern());
+        assert_eq!(span, Beats::from_integer(64));
+
+        let bytes = crate::midi_bytes(mix.pattern(), master, span)?;
+        let midi = Smf::parse(&bytes)?;
+        let notes = midi.tracks.iter().flatten().filter(|event| {
+            matches!(
+                event.kind, TrackEventKind::Midi {
+                    message: MidiMessage::NoteOn { key, vel }, ..
+                } if key.as_int() == 51 && vel.as_int() > 0
+            )
+        });
+        assert_eq!(notes.count(), 66);
+
+        // Hit 66 is step 29 + 65 × 30, at beat 785663/12276.
+        // At 48 kHz it falls at frame 464281.525, the end at 464282.116.
+        let mut player = Mixer::new(48_000, master);
+        let _ = player.sequencer_mut().set_arrangement(mix.clone());
+        player.sequencer_mut().play();
+        let mut live = vec![0.0; 464_284];
+        for chunk in live.chunks_mut(256) {
+            player.render(chunk);
+        }
+        assert_eq!(live.iter().filter(|&&s| s > 0.0).count(), 66);
+        assert_eq!(live.get(464_282..), Some([0.25, -0.5].as_slice()));
+
+        let (_, wav) = read(wav_bytes(
+            &mix,
+            master,
+            span,
+            48_000,
+            StripSettings::NEUTRAL,
+        )?)?;
+        assert_eq!(wav.len(), 464_282 + 48_000);
+        assert_eq!(wav.iter().filter(|&&s| s > 0).count(), 66);
+        assert!(
+            wav.iter()
+                .zip(live)
+                .all(|(&sample, heard)| sample == to_pcm(heard))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_pedal_before_the_end_closes_the_ringing_hat() -> TestResult {
+        use syzygy_engine::Articulation::{HatBowOpen, HatPedal};
+
+        let open = Track {
+            part: HatBowOpen.into(),
+            cell: "X.".parse()?,
+            step: StepDuration::QUARTER,
+        };
+        let pedal = Track {
+            part: HatPedal.into(),
+            cell: ".X".parse()?,
+            step: StepDuration::QUARTER,
+        };
+        let master = Tempo::new(120)?;
+        let mix = Arrangement::from_tracks([
+            (open, Arc::from(vec![0.25_f32; 600])),
+            (pedal, Arc::from(vec![0.125_f32])),
+        ])?
+        .with_own_tempo_tracks(master, vec![None, Some(Tempo::new(240)?)]);
+        // Two beats at the pedal's tempo take one master beat. At 1 kHz
+        // the pedal falls on frame 500 and the fade lasts three frames.
+        // All three spans round to 500 frames.
+        for (end, first, after) in [
+            (4_999, 8_192, 8_192),
+            (5_000, 8_192, 8_192),
+            (5_001, 12_288, 0),
+        ] {
+            let span = Beats::new(end, 5_000);
+            let bytes = wav_bytes(&mix, master, span, 1_000, StripSettings::NEUTRAL)?;
+            let (_, wav) = read(bytes)?;
+            assert_eq!(wav.len(), 1_500);
+            assert_eq!(wav.get(500), Some(&first), "{span}");
+            assert_eq!(wav.get(503), Some(&after), "{span}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn several_steps_rounding_to_one_frame_still_obey_the_end() -> TestResult {
+        use syzygy_engine::Articulation::{HatBowOpen, HatPedal};
+
+        let open = Track {
+            part: HatBowOpen.into(),
+            cell: "X".parse()?,
+            step: StepDuration::new(1, 32)?,
+        };
+        let pedal = Track {
+            part: HatPedal.into(),
+            cell: "...X".parse()?,
+            step: open.step,
+        };
+        let mix = Arrangement::from_tracks([
+            (open, Arc::from(vec![0.125_f32])),
+            (pedal, Arc::from(vec![0.25_f32])),
+        ])?;
+        let master = Tempo::new(120)?;
+        // At 1 Hz everything lands on frame zero. The fourth step
+        // closes the hats and takes the place of all three open strokes.
+        for (steps, expected) in [(0, 0), (3, 12_288), (4, 8_192)] {
+            let span = Beats::new(steps, 32);
+            let bytes = wav_bytes(&mix, master, span, 1, StripSettings::NEUTRAL)?;
+            let (_, wav) = read(bytes)?;
+            assert_eq!(wav, [expected], "{span}");
+        }
         Ok(())
     }
 
