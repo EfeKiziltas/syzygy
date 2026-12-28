@@ -162,14 +162,14 @@ and test or lint. Run strict Clippy on production code. Report gaps and partial 
 
 ## Reviews
 
-Review each feature, fix and refactor, and review again if fixes change the design.
-One relevant view suffices for a small change. For large changes review the model
-before building on it, storage and performance as soon as testable, then the full diff
-and user journeys. Include Tests from the first review of a large change or move.
-Include Performance from the first review for new or moved work per frame, edit,
-buffer or retry. Choose the views needed. Give a fresh agent on the strongest model
-the code and goal without the author's verdict. It works in a copy and changes,
-posts and starts nothing in the project itself.
+Review each feature, fix and refactor, and review again if fixes change the design. One
+relevant view suffices for a small change. Split a large one. Give its model or groundwork
+a pull request of its own when it can stand alone. Review the model before building on it,
+storage and performance as soon as testable, then the full diff and user journeys. Include
+Tests from the first review of a large change or move. Include Performance from the first
+review for new or moved work per frame, edit, buffer or retry. Choose the views needed.
+Give a fresh agent on the strongest model the code and goal without the author's verdict.
+It works in a copy and changes, posts and starts nothing in the project itself.
 
 | View | Asks |
 |---|---|
