@@ -1,7 +1,7 @@
 //! One track of the list: its card, with the controls, the sections and the steps.
 
 use eframe::egui::{self, Align, Color32, Layout, Rect, TextEdit, TextStyle, Theme};
-use syzygy_engine::Tempo;
+use syzygy_engine::{Step, Tempo};
 
 use super::handle::{Grip, grab_of, grip_handle, is_held};
 use super::maker_section::{MakerOutput, closes_panel, maker_section};
@@ -291,6 +291,12 @@ fn notation_field(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<Str
             .desired_width(128.0),
     );
     let changed = response.changed();
+    // Leave the line below the field clear for a notation error.
+    let mut key = egui::Tooltip::for_enabled(&response);
+    key.popup = key.popup.align(egui::RectAlign::TOP_START);
+    key.show(|ui| {
+        ui.label(Step::notation_key());
+    });
     response.accessible_name(control_name(index, "notation"));
     changed.then_some(draft)
 }

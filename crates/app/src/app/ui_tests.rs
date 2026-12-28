@@ -1067,10 +1067,35 @@ fn choosing_a_limb_on_a_pedal_reaches_only_feet() -> TestResult {
 }
 
 #[test]
+fn the_notation_key_leaves_the_invalid_symbol_and_its_correction_in_sight() {
+    for size in [crate::MIN_SIZE, crate::OPENING_SIZE] {
+        let model = sixteenths(&[(Instrument::Ride, "X...")]);
+        let mut harness = small_window(model, size);
+        let field = "Track 1 notation";
+        harness.get_by_label(field).click();
+        harness.run();
+        harness.event(egui::Event::Text("?".into()));
+        harness.run();
+        harness.hover_at(egui::Pos2::ZERO);
+        harness.run_steps(6);
+        harness.get_by_label(field).hover();
+        harness.run_steps(8);
+        let key = harness
+            .get_by_label("X accent · x stroke · g ghost · . rest")
+            .rect();
+        let error = harness
+            .get_by_label("'?' is not a step. Use X accent, x stroke, g ghost or . rest.")
+            .rect();
+        assert!(!key.intersects(error), "{key:?} over {error:?}");
+    }
+}
+
+#[test]
 fn the_track_controls_explain_themselves_on_hover() {
     for (control, help) in [
         ("mute", "Mute this track"),
         ("solo", "Solo: hear only the soloed tracks"),
+        ("notation", "X accent · x stroke · g ghost · . rest"),
     ] {
         let mut harness = dark();
         harness.get_by_label(&format!("Track 1 {control}")).hover();

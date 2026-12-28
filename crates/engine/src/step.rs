@@ -30,6 +30,38 @@ impl Step {
         Self::ALL.into_iter().filter(|step| step.is_sounding())
     }
 
+    /// The name used in the notation key and by screen readers.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Rest => "rest",
+            Self::Ghost => "ghost",
+            Self::Stroke => "stroke",
+            Self::Accent => "accent",
+        }
+    }
+
+    /// The symbols a player can type, from the loudest stroke to silence.
+    #[must_use]
+    pub fn notation_key() -> String {
+        Self::list(" · ", " · ")
+    }
+
+    fn list(separator: &str, last_separator: &str) -> String {
+        let mut text = String::new();
+        for (index, step) in Self::ALL.into_iter().enumerate().rev() {
+            text.push(step.symbol());
+            text.push(' ');
+            text.push_str(step.name());
+            text.push_str(match index {
+                0 => "",
+                1 => last_separator,
+                _ => separator,
+            });
+        }
+        text
+    }
+
     /// Returns the notation character for this step.
     #[must_use]
     pub const fn symbol(self) -> char {
@@ -44,7 +76,7 @@ impl Step {
 
 /// Error returned when a character is not a known step symbol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("unknown step symbol '{0}'")]
+#[error("'{0}' is not a step. Use {key}.", key = Step::list(", ", " or "))]
 pub struct ParseStepError(
     /// The character that could not be understood.
     pub char,
@@ -54,13 +86,10 @@ impl TryFrom<char> for Step {
     type Error = ParseStepError;
 
     fn try_from(symbol: char) -> Result<Self, Self::Error> {
-        match symbol {
-            '.' => Ok(Self::Rest),
-            'g' => Ok(Self::Ghost),
-            'x' => Ok(Self::Stroke),
-            'X' => Ok(Self::Accent),
-            other => Err(ParseStepError(other)),
-        }
+        Self::ALL
+            .into_iter()
+            .find(|step| step.symbol() == symbol)
+            .ok_or(ParseStepError(symbol))
     }
 }
 
@@ -85,7 +114,10 @@ mod tests {
     #[test]
     fn unknown_char_errors() {
         assert_eq!(Step::try_from('q'), Err(ParseStepError('q')));
-        assert_eq!(ParseStepError('q').to_string(), "unknown step symbol 'q'");
+        assert_eq!(
+            ParseStepError('q').to_string(),
+            "'q' is not a step. Use X accent, x stroke, g ghost or . rest."
+        );
     }
 
     #[test]

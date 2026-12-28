@@ -186,7 +186,8 @@ screens, scroll down to reach the lower tracks and the overview.
   when all 64 voices are ringing can the order decide which one is cut off.
 - **Steps**: left click cycles rest, stroke, accent and ghost. Right click
   clears a step. You can also type a cell such as `X.xx.` (`X` accent, `x`
-  stroke, `g` ghost, `.` rest).
+  stroke, `g` ghost, `.` rest). Hover over the notation field to see the key.
+  If you type an unknown symbol, the error lists the symbols you can use.
 - **Step duration**: pick a note value, or "Tuplet" for N steps over M beats.
   Rests count as steps. For example, `X.x..` over four beats gives two hits.
   Step widths follow their duration. At extreme tempo ratios the grid limits
