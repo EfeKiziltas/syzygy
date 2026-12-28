@@ -57,33 +57,38 @@ impl Factory for Bell {
     }
 
     fn knobs(&mut self) -> Vec<Knob<'_>> {
+        let Self {
+            pitch_hz,
+            seconds,
+            clank,
+            overtones,
+            stick,
+            brightness,
+            body,
+            level,
+        } = self;
         vec![
-            Knob::pitch(100.0..=3_000.0, &mut self.pitch_hz),
-            Knob::length(4.0, &mut self.seconds),
+            Knob::pitch(100.0..=3_000.0, pitch_hz),
+            Knob::length(4.0, seconds),
             Knob::share(
                 "clank",
                 "Clank",
                 "None rings like a cup, all of it clanks like a cowbell",
-                &mut self.clank,
+                clank,
             ),
             Knob::share(
                 "overtones",
                 "Overtones",
                 "The tones above the lowest one",
-                &mut self.overtones,
+                overtones,
             ),
-            Knob::share("stick", "Stick", "The stick landing", &mut self.stick),
-            Knob::share(
-                "brightness",
-                "Brightness",
-                "How high it sounds",
-                &mut self.brightness,
-            ),
+            Knob::share("stick", "Stick", "The stick landing", stick),
+            Knob::share("brightness", "Brightness", "How high it sounds", brightness),
             Knob::body(
                 "Bring out the surrounding cymbal or the sides of the cowbell",
-                &mut self.body,
+                body,
             ),
-            Knob::level(&mut self.level),
+            Knob::level(level),
         ]
     }
 

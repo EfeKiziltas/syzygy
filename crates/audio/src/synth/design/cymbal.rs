@@ -93,33 +93,35 @@ impl Factory for Cymbal {
     }
 
     fn knobs(&mut self) -> Vec<Knob<'_>> {
+        let Self {
+            seconds,
+            brightness,
+            stick,
+            ping,
+            wash,
+            ring,
+            body,
+            level,
+        } = self;
         vec![
-            Knob::length(6.0, &mut self.seconds),
+            Knob::length(6.0, seconds),
             Knob::share(
                 "brightness",
                 "Brightness",
                 "None is dark, all of it is crisp",
-                &mut self.brightness,
+                brightness,
             ),
-            Knob::share(
-                "stick",
-                "Stick",
-                "The sound of the stick landing",
-                &mut self.stick,
-            ),
-            Knob::share("ping", "Ping", "The ting right after it", &mut self.ping),
-            Knob::share("wash", "Wash", "The hiss that stays", &mut self.wash),
+            Knob::share("stick", "Stick", "The sound of the stick landing", stick),
+            Knob::share("ping", "Ping", "The ting right after it", ping),
+            Knob::share("wash", "Wash", "The hiss that stays", wash),
             Knob::share(
                 "ring",
                 "Ring",
                 "Tones that keep ringing: much of it sounds metallic",
-                &mut self.ring,
+                ring,
             ),
-            Knob::body(
-                "Bring out the bow of the cymbal and warm the wash",
-                &mut self.body,
-            ),
-            Knob::level(&mut self.level),
+            Knob::body("Bring out the bow of the cymbal and warm the wash", body),
+            Knob::level(level),
         ]
     }
 
