@@ -14,7 +14,7 @@ use std::mem;
 
 use clock::{Clock, Lane, replace_lane};
 use num_traits::{CheckedSub as _, ToPrimitive as _};
-use syzygy_engine::{Beats, Hat, Part, Step, StepDuration, Tempo};
+use syzygy_engine::{Beats, Hat, Part, Step, StepDuration, Tempo, Track};
 use tail::Tails;
 use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, mix_voice, start_voice};
 
@@ -255,6 +255,23 @@ impl Sequencer {
             self.rewind();
         }
         self.transport = Transport::Stopped;
+    }
+
+    /// Ends a fixed export after rendering `frame_at(span, tempo, sample_rate)`
+    /// frames from beat zero, without a metronome or any edits. Tracks with
+    /// their own tempo must have been converted for this master tempo as
+    /// in [`Arrangement::with_own_tempo_tracks`].
+    ///
+    /// A step just before `span` can round to the first frame of the tail.
+    /// Start it there, using the pattern's master beats even for a track
+    /// with its own clock. Further rendering lets the last hits ring out.
+    pub fn finish_export(&mut self, span: Beats) {
+        self.schedule_tracks(self.elapsed, |track, index| {
+            track
+                .first_step_at_or_after(span)
+                .is_some_and(|end| index < end)
+        });
+        self.stop();
     }
 
     /// Several commands can arrive before the first sample. Discard only
@@ -670,11 +687,16 @@ impl Sequencer {
                 self.start_click(beat);
             }
         }
-        let tightest = self.start_previews(self.scheduled_hat(now));
+        self.schedule_tracks(now, |_, _| true);
+    }
+
+    fn schedule_tracks(&mut self, now: u64, include: impl Fn(&Track, u64) -> bool) {
+        let due = |track: &Track, lane: &Lane| lane.is_due(now) && include(track, lane.next_index);
+        let tightest = self.start_previews(self.scheduled_hat(due));
         let tracks = self.arrangement.pattern().tracks.iter();
         let slots = tracks.zip(&mut self.lanes).zip(&self.strips);
         for (index, ((track, lane), strip)) in slots.enumerate() {
-            while lane.is_due(now) {
+            while due(track, lane) {
                 let step = track.cell.step_at(lane.next_index);
                 if let Some(hit) = Strike::new(index, step, &track.part, strip)
                     && let Some(stolen) = hit.start(&mut self.voices, tightest, Some(lane))
@@ -717,19 +739,19 @@ impl Sequencer {
 
     /// Look ahead only on hat lanes that are due. Other strokes still take
     /// voices in track order, including when the pool is full.
-    fn scheduled_hat(&self, now: u64) -> Option<Hat> {
+    fn scheduled_hat(&self, due: impl Fn(&Track, &Lane) -> bool) -> Option<Hat> {
         let tracks = self.arrangement.pattern().tracks.iter();
         tracks
             .zip(&self.lanes)
             .zip(&self.strips)
             .filter_map(|((track, lane), strip)| {
-                if !lane.is_due(now) || strip.is_silent() {
+                if !due(track, lane) || strip.is_silent() {
                     return None;
                 }
                 let hat = track.part.hat()?;
                 // Several steps can round onto one frame at very low rates.
                 let mut probe = *lane;
-                while probe.is_due(now) {
+                while due(track, &probe) {
                     if track.cell.step_at(probe.next_index).is_sounding() {
                         return Some(hat);
                     }

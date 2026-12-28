@@ -62,42 +62,49 @@ impl Factory for Drum {
     }
 
     fn knobs(&mut self) -> Vec<Knob<'_>> {
+        let Self {
+            pitch_hz,
+            seconds,
+            drop,
+            overtones,
+            click,
+            wires,
+            brightness,
+            punch,
+            body,
+            level,
+        } = self;
         vec![
-            Knob::pitch(25.0..=600.0, &mut self.pitch_hz),
-            Knob::length(3.0, &mut self.seconds),
+            Knob::pitch(25.0..=600.0, pitch_hz),
+            Knob::length(3.0, seconds),
             Knob::share(
                 "drop",
                 "Pitch drop",
                 "How far the pitch falls right after the hit",
-                &mut self.drop,
+                drop,
             ),
             Knob::share(
                 "overtones",
                 "Overtones",
                 "None is a pure boom, all of them an open drum",
-                &mut self.overtones,
+                overtones,
             ),
-            Knob::share(
-                "click",
-                "Click",
-                "The beater or the stick landing",
-                &mut self.click,
-            ),
+            Knob::share("click", "Click", "The beater or the stick landing", click),
             Knob::share(
                 "wires",
                 "Snare wires",
                 "The rattle under a snare drum",
-                &mut self.wires,
+                wires,
             ),
             Knob::share(
                 "brightness",
                 "Brightness",
                 "How high all but the lowest tone sounds",
-                &mut self.brightness,
+                brightness,
             ),
-            Knob::share("punch", "Punch", "How full it is", &mut self.punch),
-            Knob::body("Bring out the shell and resonant head", &mut self.body),
-            Knob::level(&mut self.level),
+            Knob::share("punch", "Punch", "How full it is", punch),
+            Knob::body("Bring out the shell and resonant head", body),
+            Knob::level(level),
         ]
     }
 

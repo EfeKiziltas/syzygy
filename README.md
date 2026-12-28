@@ -370,12 +370,14 @@ screens, scroll down to reach the lower tracks and the overview.
   strokes when they coincide. How they ring depends on the receiving kit.
   WAV preserves the sounds, hit variations, hi-hat closures, volume and EQ.
   Exports run in the background, a notice says "Exporting…", and
-  the export buttons wait until it is done. The file is written to disk as it
-  is made, a piece at a time, so even a very long export needs only a few
-  megabytes of memory. It goes under a temporary name next to the file and is
-  moved into place when complete, so there is never a partly written file (an
-  existing file of that name stays as it was). Quitting or closing the window
-  during an export waits for it to finish first. If the system ends the app
+  the export buttons wait until it is done. Once the sounds are ready,
+  writing a WAV file takes only a few megabytes of extra memory, even for
+  a long recording. MIDI export holds the notes of one track at a time
+  and can need more memory for patterns with very many strokes.
+  Both formats use a temporary file next to the destination. The new file
+  moves into place only when complete, so an existing file stays intact if
+  the export fails. Quitting or closing the window during an export waits
+  for it to finish first. If the system ends the app
   (Quit in the Dock menu, logging out), the temporary file can be left behind.
   With every track muted or not soloed, neither export writes a file.
   A WAV file goes on after the last beat for as long as the longest sound rings
@@ -444,9 +446,10 @@ latency is shown in the top bar (7.6 ms on the built-in output of the test
 machine), and the playhead is delayed by it so it matches what is heard.
 Bluetooth output adds its own delay, typically 100 ms or more.
 
-Two tests guard this: one fails if rendering a worst-case buffer takes more
-than a quarter of its deadline, and a hardware test (not run in CI) fails if
-the reported output latency exceeds 20 ms:
+The local timing test measures 2,000 busy buffers. The median time to render
+one must stay below a quarter of its deadline. CI and coverage runs render
+the same buffers without enforcing that limit. The hardware test runs only
+when requested and fails if the reported output latency exceeds 20 ms.
 
 ```bash
 cargo test -p syzygy -- --ignored real_output

@@ -33,8 +33,9 @@ impl Player {
     /// reports that the output can no longer be used, so the caller can wake
     /// up and look at [`Player::has_failed`].
     ///
-    /// The notifier runs on a thread of the audio system, never on the thread
-    /// that renders sound, and never for a buffer underrun.
+    /// On a Mac, a separate thread calls the notifier for a lost device.
+    /// On Linux the thread that renders sound can call it. A buffer
+    /// underrun alone never calls the notifier.
     ///
     /// # Errors
     ///
@@ -85,8 +86,8 @@ fn open(
             let latency = time.playback.checked_duration_since(time.callback);
             callback.process_with_latency(data, latency);
         },
-        // Some hosts call this on the real-time thread (an overload is reported
-        // there), so it does no I/O and no allocation: see `record_error`.
+        // An overload on a Mac or a lost device on Linux can reach this
+        // callback on the real-time thread. See `record_error`.
         move |error| shared.record_error(&error),
         None,
     )?;
