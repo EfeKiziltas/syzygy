@@ -11,7 +11,7 @@ use syzygy_document::metronome::MetronomeChoice;
 /// The switch. What can be set is drawn by [`metronome_settings`], on a line of its own.
 pub(super) fn metronome_switch(ui: &mut egui::Ui, choice: &mut MetronomeChoice) {
     ui.checkbox(&mut choice.on, "Metronome")
-        .on_hover_text("Clicks on the beat: before the tracks start, while they play, or both");
+        .on_hover_text("Set a count-in, a click while playing, or both");
 }
 
 /// What can be set, on a line that wraps.

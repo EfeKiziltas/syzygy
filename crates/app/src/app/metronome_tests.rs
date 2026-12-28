@@ -91,6 +91,14 @@ fn while_it_is_off_nothing_is_different() {
 }
 
 #[test]
+fn the_switch_explains_where_to_set_a_count_in() {
+    let (mut harness, _, _host) = window();
+    harness.get_by_label("Metronome").hover();
+    harness.run_steps(8);
+    harness.get_by_label("Set a count-in, a click while playing, or both");
+}
+
+#[test]
 fn the_switch_shows_what_can_be_set_and_takes_it_away() {
     let (mut harness, output, _host) = window();
     click(&mut harness, "Metronome");

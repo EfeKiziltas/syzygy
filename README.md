@@ -133,9 +133,10 @@ screens, scroll down to reach the lower tracks and the overview.
 - **Play / Stop**: the button or the space bar. While you type in a text field,
   or the keyboard is on a control that you went to with Tab, the space bar belongs
   to that; Escape takes the keyboard off it.
-- **Metronome**: tick "Metronome" beside the tempo for a click on every beat, which
-  is a quarter note. It is off until you do. While it is on, a line below has its
-  settings:
+- **Metronome and count-in**: tick "Metronome" beside the tempo to set a
+  count-in, a click while playing, or both. Hover over the switch for a reminder.
+  The click marks each quarter note. The switch starts off. Tick it to see
+  these settings below it.
   - **Sound**: Click, Wood block or Beep. While stopped, you hear the one you pick.
   - The slider is how loud it clicks. The master volume and equalizer act on it too.
   - **Beats in a bar**, from 1 to 16. The first beat of a bar clicks higher, and
