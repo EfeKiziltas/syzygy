@@ -27,24 +27,31 @@ conversion preserves, normalises, derives or drops.
 ## Sharing that survives a move
 
 Start with three tracks. A and C share an instrument. B has an independent copy
-with the same settings. Keep the expected groups in the fixture, independent
-of the model's equality, file labels and menu code.
+with the same settings. Give the tracks distinct playable cells so you can
+recognise them after reopening. Files do not store `RowId`. Keep the expected
+groups independent of model equality, file labels and menu code.
 
-1. Before clicking anything, open B's picker. Only B's copy should be selected.
+1. Save and open B's picker. Before choosing, check that only B's copy is selected.
    Choose A's instrument. Check the edited mark even though the sound is unchanged.
    Undo the link. Turn a knob on A and check that only A and C change. Undo again.
-2. Move B above A. Save and reopen. Edit each instrument in turn and check all
-   three tracks by identity. Repeat through session resume with an unfinished draft.
-3. In a separate case, save in an old folder with one relative WAV path and one
-   absolute path into a new folder. Move the pattern so the paths now resolve to
-   the same WAV. Edit, save again and reopen. The two instruments must stay separate.
-4. Have a second writer change only the sharing on disk. Try to save from the
-   first window. Check the warning and compare the file bytes with the second
-   writer's copy.
+2. Move B above A. Save and reopen. Find each track by its cell. Edit each
+   instrument in turn and check all three tracks. Repeat through session resume
+   with an unfinished draft, identifying tracks by their last playable cells.
+3. In a separate case, give A and C a relative WAV path and B an absolute path
+   to a WAV with the same name in another folder. Keep all other instrument
+   settings equal. Move just the pattern into that folder and open it. Both
+   paths now resolve to the same WAV. Change only the tempo, save while the
+   instruments are still identical and reopen. Add a sound on A. It must appear
+   on C and leave B alone. Repeat through session resume.
+4. Have a second writer change only the sharing on disk. Change the tempo in
+   the first window and use **Save**. Check the warning and compare the file
+   bytes with the second writer's copy.
 
 Check the [oldest sufficient file version](CONTRIBUTING.md#add-a-kind-of-instrument)
-and what happens to missing fields when defaults change. Give newer unsupported
-files a read and a refused overwrite test.
+and what happens to missing fields when defaults change. Check that opening a
+newer unsupported version fails. Repeat step 4 with the second writer replacing
+the open file with that version. Ordinary Save must protect it. **Save as** can
+explicitly replace a file.
 
 For small cases, enumerate the relationships. Four tracks assigned to four
 instrument labels give 256 assignments, including repeats of the same grouping.
@@ -57,22 +64,37 @@ See the [picker tests](crates/app/src/app/maker_tests.rs) and
 
 ## A control survives while its contents change
 
-Press Listen, replace the preset before release and let the old press finish.
-It must play neither preset. Try the replacement from a second panel sharing
-the same instrument. An unrelated track's pending preview should survive.
+Use two audible tracks sharing an instrument and a third with its own sound.
+Count preview requests separately from the groove as in the
+[preview tests](crates/app/src/app/hearing_tests.rs).
 
-With the keyboard on a surviving button, Undo once, then try two quick Undos
-and Redo. Check focus and send a fresh Space. The intended button should act once
-without starting the groove. Discover the enabled controls present before and
-after each edit so the next button joins the test automatically. Exercise shared
-controls in [Sound Lab](crates/app/examples/sound_lab) too.
+- While playing, delay a Listen click until the preset in that slot changes.
+  Try the change from either panel. The stale click must trigger no preview.
+  Check that a fresh Listen triggers exactly one on the intended track.
+- In a separate run while playing, have the queue refuse Listen on the third
+  track. Replace the shared preset before the retry. Once the queue recovers,
+  the third track's request should still play once.
+- While stopped, changing the preset itself should preview the new sound once
+  on the edited track. A new preview can replace one still waiting.
+
+Make two undoable edits while stopped. Focus a surviving button. Try one Undo,
+then in separate runs two quick Undos and Undo followed by Redo. Check focus
+and send a fresh Space. The intended button should act once without starting
+the groove. Discover the enabled buttons present before and after each edit so
+new buttons join the test automatically. Exercise shared controls in
+[Sound Lab](crates/app/examples/sound_lab) too.
 
 ## What Discard keeps
 
-Start from a saved pattern, make a playable edit, then type invalid notation.
-Try Save and check that the original file is untouched. On Quit, compare the
-message with the outcome of Discard and a fresh launch. Inspect the restored
-steps and the actual text in the editor.
+Test **Save** separately. Open a pattern, change `X..` to `Xxx`, then append
+`?`. Save. Read the file back and check for `Xxx`. The warning should name
+the affected track. The editor should still show `Xxx?` and the edited mark.
+The saved playable cell no longer needs a recovery copy.
+
+For **each Discard case**, start again with a saved pattern. Make a playable
+change, then add invalid text. Leave both edits unsaved. On Quit, compare the
+warning with what happens after Discard and a fresh launch. Check the playable
+steps, the actual text in the editor and the unchanged original file bytes.
 
 | Situation at Quit | What to check on reopening |
 |---|---|
@@ -88,26 +110,29 @@ Use the writer's destination rules for the prediction. Check the actual result
 and which prior bytes survive. When a recovery offer appears, try Restore and
 Discard in separate runs.
 
-For concurrent writers, hold a lock while another writer tries, release it and
-try again while a child process is running. Synchronise the steps explicitly.
-Check when the resource becomes available instead of sleeping for a guessed delay.
+For concurrent writers, check that a second writer sees a busy lock. On Unix,
+use `FileLock::inherited_handle` in a unit test to model a child holding the same
+handle. Drop the lock guard and try again with that handle still open. The
+second writer should acquire the lock immediately. This avoids timing guesses.
 
 See the [session tests](crates/app/src/app/edit_tests.rs) and
 [file operations](crates/document/src/files.rs).
 
 ## From a missing WAV to the first hit
 
-Start with a working custom WAV. Stop, remove the file and trigger a fresh load.
+Use an audible track with a custom WAV and a hit on the first step. Stop,
+remove the file and reopen the saved pattern to trigger a fresh load.
 Check the fallback warning. Attempt a WAV export over a known file. Check the
 refusal and unchanged bytes. Restore the sound without editing the pattern.
 
-- Refuse the updated sounds once. Let the queue recover. Check that the restored
-  sound reaches playback before Play, the first hit uses it and Play arrives once.
-  Clear the obsolete fallback warning while preserving any later export error.
+- Set the fake queue to refuse the updated sounds once, then press Play. Let it
+  recover. Check that the sound arrives before Play, the first hit uses it and
+  Play arrives once.
+  Check that the obsolete fallback warning clears and the export error remains.
 - Repeat with a device replacement during the wait, both immediate and delayed.
   The new device gets the pattern and settings, stays silent and responds to a
   fresh Play. Try Stop while the queue is full.
-- Compare a complete cycle and the restart against the expected stroke times.
+- Compare a fresh WAV export and one live cycle against expected stroke times.
   Use a short known sample, matching rates and a common start for live and WAV
   comparisons. Allow for PCM conversion and the exported tail. Check the first
   hit of the next live cycle separately. Check MIDI note, strength and timing,
