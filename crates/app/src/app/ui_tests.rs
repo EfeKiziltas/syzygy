@@ -1019,7 +1019,7 @@ fn choosing_a_limb_changes_the_score_and_undo_but_sends_no_audio() -> TestResult
         assert_eq!(row(&harness, track - 1)?.limb, Some(RightHand));
     }
     let warning = "Beat 1 · Tracks 1, 2 need the same right hand";
-    let hint = "Choose Either hand on one track or move a hit.";
+    let hint = "Choose Either hand on track 1.";
     harness.get_by_label(hint);
     harness.get_by_label(warning);
     assert!(harness.query_by_label("Next conflict").is_none());
@@ -1055,8 +1055,14 @@ fn choosing_a_limb_on_a_pedal_reaches_only_feet() -> TestResult {
     harness.get_by_label("Right foot").click_accesskit();
     harness.run();
     assert_eq!(row(&harness, 1)?.limb, Some(syzygy_engine::Limb::RightFoot));
-    harness.get_by_label("Choose the other foot on one track or move a hit.");
-    harness.get_by_label("Beat 1 · Tracks 2, 4 need the same right foot");
+    harness.get_by_label("Choose Left foot on track 2.");
+    let warning = "Beat 1 · Tracks 2, 4 need the same right foot";
+    harness.get_by_label(warning);
+    harness.get_by_label("Track 2 limb").click_accesskit();
+    harness.run();
+    harness.get_by_label("Left foot").click_accesskit();
+    harness.run();
+    assert!(harness.query_by_label(warning).is_none());
     Ok(())
 }
 
@@ -1107,8 +1113,11 @@ fn reading_the_same_limb_check_and_steps_again_needs_no_allocation() {
     let mut model = syzygy_document::model::Model::default();
     model.set_sound(1, SoundChoice::builtin(2));
     let mut cache = syzygy_document::model::OverviewCache::of(&model);
+    let pattern = model.pattern();
     assert!(cache.conflict_at(0).is_some());
     let measured = allocation_counter::measure(|| {
+        assert!(cache.same_limbs(&model));
+        assert!(!cache.refresh(&pattern, &model));
         std::hint::black_box(cache.summary());
         std::hint::black_box(cache.limb_notice());
         std::hint::black_box(cache.conflict_at(0));
@@ -1143,7 +1152,7 @@ fn limb_conflicts_can_be_read_one_by_one_without_seeing_the_chart() {
     let mut model = syzygy_document::model::Model::default();
     model.set_sound(1, syzygy_document::model::SoundChoice::builtin(2));
     let mut harness = tall(quiet_for(model));
-    harness.get_by_label("Move a hit to another step or use a pedal stroke.");
+    harness.get_by_label("Choose the sound Pedal · Chick on track 2.");
     harness.get_by_label("Beat 2 · Tracks 1, 2, 3 need more than two hands");
     harness.get_by_label("Next conflict").click();
     harness.run();
@@ -1155,6 +1164,13 @@ fn limb_conflicts_can_be_read_one_by_one_without_seeing_the_chart() {
     harness.get_by_label("Previous conflict").click();
     harness.run();
     harness.get_by_label("Beat 40 · Tracks 1, 2, 3 need more than two hands");
+    harness.get_by_label("Track 2 sound").click_accesskit();
+    harness.run();
+    harness
+        .get_by_label("Hi-hat · Pedal · Chick")
+        .click_accesskit();
+    harness.run();
+    harness.get_by_label("Overview: 42 beats, 4 tracks, limbs meet 52 times");
 }
 
 #[test]

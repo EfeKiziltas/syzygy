@@ -108,10 +108,7 @@ fn a_fixed_hand_changes_the_score_without_changing_the_played_pattern() -> Resul
         advice.steps,
         "Track 1 step 2 (Ride · Bow)   /   Track 2 step 2 (Hi-hat · Bow · Closed)",
     );
-    assert_eq!(
-        advice.suggestion,
-        "Choose Either hand on one track or move a hit."
-    );
+    assert_eq!(advice.suggestion, "Choose Either hand on track 1.");
     assert_eq!(cache.conflict_at(1), None);
     row_mut(&mut model, 1)?.limb = Some(LeftHand);
     assert!(cache.refresh(&pattern, &model));
@@ -296,5 +293,203 @@ fn a_long_name_gets_more_room_in_the_overview() -> Result<(), Box<dyn Error>> {
     };
     row_mut(&mut model, 0)?.set_instrument(Arc::new(long));
     assert!(grid_left(&model)? > before);
+    Ok(())
+}
+
+#[test]
+fn the_other_hand_and_foot_may_already_be_busy() -> Result<(), Box<dyn Error>> {
+    use syzygy_engine::Instrument::{Cowbell, HiHat, Kick, Ride, Snare};
+    use syzygy_engine::Limb::{LeftHand, RightHand};
+    let mut hands = sixteenths(&[(Ride, "X"), (Snare, "g"), (Cowbell, "x")]);
+    for (row, limb) in hands.rows.iter_mut().zip([RightHand, RightHand, LeftHand]) {
+        row.limb = Some(limb);
+    }
+    let mut feet = sixteenths(&[(Kick, "X"), (Kick, "g"), (HiHat, "x")]);
+    let pedal = crate::instrument::kit::Kit::shipped()
+        .preset(syzygy_engine::Articulation::HatPedal)
+        .ok_or("no pedal")?;
+    feet.set_sound(2, super::SoundChoice::builtin(pedal.variant()));
+    for model in [hands, feet] {
+        let mut cache = OverviewCache::of(&model);
+        let advice = cache.conflict_at(0).ok_or("no double booking")?;
+        assert_eq!(
+            advice.suggestion, "Move a hit to another step.",
+            "{}",
+            advice.reason
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_other_foot_must_be_free_each_time_that_track_plays() -> Result<(), Box<dyn Error>> {
+    use syzygy_engine::Instrument::Kick;
+    use syzygy_engine::Limb::LeftFoot;
+    let mut model = sixteenths(&[(Kick, "Xg"), (Kick, "x."), (Kick, ".x")]);
+    row_mut(&mut model, 2)?.limb = Some(LeftFoot);
+    let mut cache = OverviewCache::of(&model);
+    let advice = cache.conflict_at(0).ok_or("no conflict")?;
+    assert_eq!(advice.suggestion, "Choose Left foot on track 2.");
+    model.set_notation(1, "xx");
+    assert!(cache.refresh(&model.pattern(), &model));
+    let advice = cache.conflict_at(0).ok_or("no conflict")?;
+    assert_eq!(advice.suggestion, "Move a hit to another step.");
+    Ok(())
+}
+
+#[test]
+fn a_pedal_must_be_available_on_the_track_and_free_throughout_the_cycle()
+-> Result<(), Box<dyn Error>> {
+    use syzygy_engine::Instrument::{HiHat, Kick, Ride, Snare};
+    use syzygy_engine::Limb::{LeftFoot, RightFoot};
+    let mut model = sixteenths(&[(Ride, "X."), (HiHat, "gx"), (Snare, "X."), (Kick, ".x")]);
+    let mut cache = OverviewCache::of(&model);
+    for (foot, expected) in [
+        (RightFoot, "Choose the sound Pedal · Chick on track 2."),
+        (LeftFoot, "Move a hit to another step."),
+    ] {
+        row_mut(&mut model, 3)?.limb = Some(foot);
+        assert!(cache.refresh(&model.pattern(), &model));
+        assert_eq!(
+            cache.conflict_at(0).ok_or("no triple")?.suggestion,
+            expected
+        );
+    }
+    // A stick hi-hat can also be the only sound on a made instrument.
+    row_mut(&mut model, 3)?.limb = None;
+    model.make_instrument(1, &|_| false);
+    assert!(cache.refresh(&model.pattern(), &model));
+    assert_eq!(
+        cache.conflict_at(0).ok_or("no triple")?.suggestion,
+        "Move a hit to another step."
+    );
+    Ok(())
+}
+
+// Play the advice back through the editor, then build a fresh score. A shared
+// limb that still has two bookings after losing a third is still in trouble.
+#[test]
+fn every_small_chord_gets_a_safe_choice_or_needs_a_move() -> Result<(), Box<dyn Error>> {
+    use super::SoundChoice;
+    use syzygy_engine::ConflictKind::{DoubleBooked, TooManyHands};
+    use syzygy_engine::Instrument::{HiHat, Kick, Ride};
+    use syzygy_engine::Limb::{LeftFoot, LeftHand, RightFoot, RightHand};
+
+    let pedal = crate::instrument::kit::Kit::shipped()
+        .preset(syzygy_engine::Articulation::HatPedal)
+        .ok_or("no pedal")?
+        .variant();
+    // Every assignment, with and without a pedal sound on the stick track.
+    // A rest also covers chords of fewer than four strokes.
+    let mut choices = vec![(Kick, ".", 0, None)];
+    for instrument in [Ride, HiHat] {
+        for pin in [None, Some(RightHand), Some(LeftHand)] {
+            choices.push((instrument, "x", 0, pin));
+        }
+    }
+    for (instrument, variant) in [(Kick, 0), (HiHat, pedal)] {
+        for pin in [None, Some(RightFoot), Some(LeftFoot)] {
+            choices.push((instrument, "X", variant, pin));
+        }
+    }
+    for mut n in 0..choices.len().pow(4) {
+        let mut chord = Vec::new();
+        for _ in 0..4 {
+            chord.push(*choices.get(n % choices.len()).ok_or("missing choice")?);
+            n /= choices.len();
+        }
+        let mut model = sixteenths(
+            &chord
+                .iter()
+                .map(|&(i, cell, _, _)| (i, cell))
+                .collect::<Vec<_>>(),
+        );
+        for (row, &(_, _, variant, pin)) in model.rows.iter_mut().zip(&chord) {
+            row.set_sound(SoundChoice::builtin(variant));
+            row.limb = pin;
+        }
+        let mut cache = OverviewCache::of(&model);
+        let state = OverviewState::of(&model);
+        let before = state.overview().ok_or("no score")?.conflicts();
+        for (index, problem) in before.iter().enumerate() {
+            let mut expected = "Move a hit to another step.".to_owned();
+            for &lane in &problem.lanes {
+                let mut changed = model.clone();
+                let row = row_mut(&mut changed, lane)?;
+                let action = match problem.kind {
+                    DoubleBooked(RightHand | LeftHand) => {
+                        row.limb = None;
+                        "Either hand"
+                    }
+                    DoubleBooked(foot @ (RightFoot | LeftFoot)) => {
+                        let other = if foot == RightFoot {
+                            LeftFoot
+                        } else {
+                            RightFoot
+                        };
+                        row.limb = Some(other);
+                        other.name()
+                    }
+                    TooManyHands => {
+                        if row.instrument != HiHat {
+                            continue;
+                        }
+                        row.set_sound(SoundChoice::builtin(pedal));
+                        "the sound Pedal · Chick"
+                    }
+                };
+                let after = OverviewState::of(&changed);
+                if after
+                    .overview()
+                    .ok_or("lost score")?
+                    .conflicts()
+                    .iter()
+                    .all(|c| before.contains(c) && (c.time, c.kind) != (problem.time, problem.kind))
+                {
+                    expected = format!("Choose {action} on track {}.", lane + 1);
+                    break;
+                }
+            }
+            let advice = cache.conflict_at(index).ok_or("missing advice")?;
+            assert_eq!(advice.suggestion, expected, "{chord:?}, {problem:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_advice_follows_edits_to_an_unselected_pedal_sound() -> Result<(), Box<dyn Error>> {
+    use crate::instrument::SoundList;
+    use syzygy_engine::Articulation::{HatPedal, Kick as Beater};
+    use syzygy_engine::Instrument::{Kick, Ride, Snare};
+    let mut model = sixteenths(&[(Ride, "X"), (Ride, "X"), (Snare, "X"), (Kick, "X")]);
+    let mut instrument = shaker()?;
+    let stick = instrument.sounds.get(0).clone();
+    let mut blocked = stick.clone();
+    blocked.name = Name::new("Thump")?;
+    blocked.set_articulation(Some(Beater));
+    let mut pedal = stick.clone();
+    let mut cache = OverviewCache::of(&model);
+    for (name, stroke, expected) in [
+        ("Chick", HatPedal, "Choose the sound Chick on track 1."),
+        ("Short", HatPedal, "Choose the sound Short on track 1."),
+        ("Short", Beater, "Move a hit to another step."),
+    ] {
+        pedal.name = Name::new(name)?;
+        pedal.set_articulation(Some(stroke));
+        instrument.sounds = SoundList::new(vec![stick.clone(), blocked.clone(), pedal.clone()])?;
+        row_mut(&mut model, 0)?.set_instrument(Arc::new(instrument.clone()));
+        let pattern = model.pattern();
+        assert!(!cache.same_limbs(&model));
+        assert!(cache.refresh(&pattern, &model));
+        assert_eq!(
+            cache.conflict_at(0).ok_or("no triple")?.suggestion,
+            expected
+        );
+        // An independent copy with the same menu keeps the advice.
+        row_mut(&mut model, 0)?.set_instrument(Arc::new(instrument.clone()));
+        assert!(cache.same_limbs(&model));
+        assert!(!cache.refresh(&pattern, &model));
+    }
     Ok(())
 }

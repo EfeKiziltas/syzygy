@@ -1,9 +1,12 @@
 //! What the overview of a pattern shows, and the page it is laid out on.
 
+use std::borrow::Cow;
+
 use syzygy_engine::{Assignment, Conflict, ConflictKind, Limb, Overview, OverviewError, Pattern};
 use syzygy_export::{LayoutOptions, Sheet, layout, look};
 
 use super::{Model, mixed_number, unit};
+use crate::instrument::TrackInstrument;
 
 /// What the Overview panel shows for a pattern, and if it shows nothing, why.
 ///
@@ -191,8 +194,61 @@ pub struct ConflictAdvice {
     pub reason: String,
     /// One-based step numbers in each repeating cell, including the stroke.
     pub steps: String,
-    /// A change that may make the passage playable.
-    pub suggestion: &'static str,
+    /// A checked menu choice, or a request to move a hit.
+    pub suggestion: String,
+}
+
+// Changing from a stick stroke to a pedal releases a pinned hand. Use the
+// automatic foot and the actual menu label, including on made instruments.
+fn pedals(instrument: &TrackInstrument) -> impl Iterator<Item = (Assignment, Cow<'_, str>)> {
+    // Several sounds can use the same foot. Try that change just once.
+    Limb::ALL
+        .into_iter()
+        .filter(|limb| !limb.is_hand())
+        .filter_map(move |foot| {
+            let assignment = Assignment::Fixed(foot);
+            let variant = instrument
+                .sounds()
+                .iter()
+                .position(|sound| Assignment::automatic(sound.articulation) == assignment)?;
+            Some((assignment, instrument.sound_label(variant)))
+        })
+}
+
+fn same_pedals(a: &TrackInstrument, b: &TrackInstrument) -> bool {
+    std::ptr::eq(a.sounds(), b.sounds()) || pedals(a).eq(pedals(b))
+}
+
+fn suggestion(
+    overview: &Overview,
+    index: usize,
+    conflict: &Conflict,
+    instruments: &[TrackInstrument],
+) -> String {
+    for &lane in &conflict.lanes {
+        let track = lane + 1;
+        let resolves = |assignment| overview.resolves(index, lane, assignment);
+        match conflict.kind {
+            ConflictKind::DoubleBooked(limb) => {
+                let (choice, label) = match limb {
+                    Limb::LeftHand | Limb::RightHand => (Assignment::EitherHand, "Either hand"),
+                    Limb::RightFoot => (Assignment::Fixed(Limb::LeftFoot), Limb::LeftFoot.name()),
+                    Limb::LeftFoot => (Assignment::Fixed(Limb::RightFoot), Limb::RightFoot.name()),
+                };
+                if resolves(choice) {
+                    return format!("Choose {label} on track {track}.");
+                }
+            }
+            ConflictKind::TooManyHands => {
+                if let Some(instrument) = instruments.get(lane)
+                    && let Some((_, name)) = pedals(instrument).find(|&(foot, _)| resolves(foot))
+                {
+                    return format!("Choose the sound {name} on track {track}.");
+                }
+            }
+        }
+    }
+    "Move a hit to another step.".to_owned()
 }
 
 /// The overview for the window, built when the pattern changes and not on every frame.
@@ -203,6 +259,7 @@ pub struct ConflictAdvice {
 pub struct OverviewCache {
     pattern: Pattern,
     limbs: Vec<Option<Limb>>,
+    instruments: Vec<TrackInstrument>,
     state: OverviewState,
     summary: String,
     notice: Option<String>,
@@ -225,6 +282,11 @@ impl OverviewCache {
         Self {
             pattern,
             limbs,
+            instruments: model
+                .rows
+                .iter()
+                .map(|row| row.instrument.clone())
+                .collect(),
             summary: state.summary(),
             notice: state.limb_notice(),
             conflict: None,
@@ -233,9 +295,18 @@ impl OverviewCache {
         }
     }
 
-    /// The hands and feet are part of the score, separate from the audio.
+    /// The assignments and available pedal strokes both affect the advice.
     #[must_use]
     pub fn same_limbs(&self, model: &Model) -> bool {
+        self.same_assignments(model)
+            && self
+                .instruments
+                .iter()
+                .zip(&model.rows)
+                .all(|(old, row)| same_pedals(old, &row.instrument))
+    }
+
+    fn same_assignments(&self, model: &Model) -> bool {
         self.limbs
             .iter()
             .copied()
@@ -246,11 +317,24 @@ impl OverviewCache {
     /// that pattern, the tempo mode or a limb assignment needs a new score.
     pub fn refresh(&mut self, pattern: &Pattern, model: &Model) -> bool {
         let own_tempo = matches!(self.state, OverviewState::OwnTempo);
-        let changed = self.pattern != *pattern
+        if self.pattern != *pattern
             || own_tempo != model.has_own_tempo()
-            || !self.same_limbs(model);
-        if changed {
+            || !self.same_assignments(model)
+        {
             *self = Self::new(pattern.clone(), model);
+            return true;
+        }
+        // An unselected sound can be renamed or changed to a pedal without
+        // changing the score. Only the advice needs to be renewed then.
+        let mut changed = false;
+        for (old, row) in self.instruments.iter_mut().zip(&model.rows) {
+            if !std::ptr::eq(old.sounds(), row.instrument.sounds()) {
+                changed |= !same_pedals(old, &row.instrument);
+                old.clone_from(&row.instrument);
+            }
+        }
+        if changed {
+            self.conflict = None;
         }
         changed
     }
@@ -296,21 +380,12 @@ impl OverviewCache {
                     ))
                 })
                 .collect();
-            let suggestion = match conflict.kind {
-                ConflictKind::DoubleBooked(limb) if limb.is_hand() => {
-                    "Choose Either hand on one track or move a hit."
-                }
-                ConflictKind::DoubleBooked(_) => {
-                    "Choose the other foot on one track or move a hit."
-                }
-                ConflictKind::TooManyHands => "Move a hit to another step or use a pedal stroke.",
-            };
             self.conflict = Some((
                 index,
                 ConflictAdvice {
                     reason: conflict_text(conflict),
                     steps: steps.join("   /   "),
-                    suggestion,
+                    suggestion: suggestion(overview, index, conflict, &self.instruments),
                 },
             ));
         }

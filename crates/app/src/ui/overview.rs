@@ -101,7 +101,7 @@ fn show_conflicts(ui: &mut egui::Ui, cache: &mut OverviewCache) {
     cache.conflict_at(index).into_iter().for_each(|advice| {
         ui.label(RichText::new(&advice.reason).strong());
         ui.label(&advice.steps);
-        ui.weak(advice.suggestion);
+        ui.weak(&advice.suggestion);
     });
 }
 

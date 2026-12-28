@@ -290,9 +290,11 @@ screens, scroll down to reach the lower tracks and the overview.
   - The heading counts the times two or more different limbs meet. A
     diamond marks a stroke involved in a conflict. Click the conflict
     count above the tracks to see the beat, tracks and steps, then step
-    through the conflicts. The check covers the whole written pattern,
-    even tracks you mute for practice. It checks simultaneous strokes.
-    It cannot tell how fast you can move between drums.
+    through the conflicts. The overview names a track and a hand, foot or
+    pedal sound to choose if that clears the conflict without adding another
+    anywhere in the cycle. Otherwise it suggests moving a hit. The check
+    includes muted tracks. It checks simultaneous strokes and cannot tell
+    how fast you can move between drums.
   - A line at the end marks where everything realigns.
   - Long cycles wrap into lines of equal length that each start on a beat. A
     step cut at the end of a line continues on the next line as a thin bar, so
