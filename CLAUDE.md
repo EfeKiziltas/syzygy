@@ -4,27 +4,25 @@ Syzygy is a Rust drum machine for practising polymetry and polyrhythm, built wit
 egui for macOS first. Start with what a drummer should see, hear or do. Keep the
 steps short, use plain words and write in British English.
 
-- [README.md](README.md) covers the app, its architecture and releases.
-- [CONTRIBUTING.md](CONTRIBUTING.md) covers sounds, settings and file versions.
-- [COVERAGE.md](COVERAGE.md) lists the coverage command and exclusions.
+- [App, architecture and releases](README.md) · [Sounds, settings and file versions](CONTRIBUTING.md)
+- [Test scenarios](TESTING.md) · [Coverage command and exclusions](COVERAGE.md)
 
 ## Before every change
 
-Check base, head and the full diff. Preserve unrelated work. Ask these at each step.
+Check base, head and the full diff. Preserve unrelated work. Before choosing types,
+state what must stay true and trace two likely additions. Ask at each step.
 
-1. **Whose job is it?** One type owns a rule and its state. Trace the decision
-   through every caller. Group fields that must stay in step.
-2. **Is it already said somewhere?** Sliders and files both get a knob's name
-   and range from the same `knobs` list.
+1. **Whose job is it?** One type owns a rule and its state. Group fields that must stay in step.
+   Trace every caller. Use the same rules to predict an outcome and carry it out.
+2. **Is it already said somewhere?** Sliders and files use one `knobs` list for names and ranges.
 3. **One more case?** Prefer code where the compiler flags each place to change.
 4. **Which way does it depend?** engine ← audio ← export ← document ← app, and
    audio ← player ← app. Only the player knows the sound card. Keep sound out
    of the engine and windows out of the document. Question new dependencies.
    Tests fake the clock, dialogs and output through `Host` and `AudioOutput`.
-5. **Is it simpler afterwards?** Avoid abstractions for imaginary cases.
-   Judge a file by how many jobs it does.
-6. **What runs again?** Follow a slider drag, a frame with no change and a full
-   queue. Which inputs changed, and which work does that actually justify?
+5. **Is it simpler?** Avoid speculative abstractions. Judge a file by how many jobs it does.
+6. **What runs again?** Trace a slider drag, an unchanged frame and a full queue.
+   Which inputs changed and what work does that justify?
 
 Fix the cause where the rule lives. If the same kind of bug recurs, identify
 the structural cause and propose the smallest change that prevents it.
@@ -40,8 +38,9 @@ intentional omissions with `_` and leave out `..`. Where new variants need a dec
 use `match` without a catch-all. Build complete lists of unit variants with `all_variants!`.
 `dead_code` can miss exported variants and those constructed elsewhere.
 
-**Use stable identities.** A row can move or go away. Carry `RowId` across delays
-and use `Model::place_of`. Can Undo put a different draft in the same sound slot?
+**Use stable identities.** Equal settings can belong to independent copies. What survives replacement?
+Carry `RowId` across delays and use `Model::place_of` to detect moves and removal. Recheck
+the target before acting. Undo can put a different draft in the same sound slot.
 
 **Let the type hold the rule.** Validate once at construction, as `Tempo::new`
 does. Prefer an enum for flags that change together or when a third case is near.
@@ -54,17 +53,17 @@ Send finished values through `retired` for disposal elsewhere. Keep the Clippy
 restrictions in audio, player and engine. Test each new command for allocations.
 
 **Derive changes from the model.** Undo, title, audio and recovery follow from
-comparisons. Compare a whole value such as `Tracks` and derive the result from
-that same value. See the three paths in `ui.rs`.
+comparisons. Compare a whole value such as `Tracks` and derive the result from that
+same value (three paths in `ui.rs`). Model equality includes who shares the next edit.
 
 **Keep lints active.** For a false positive, put `#[expect(…)]` on the smallest item
 with a `reason` unless the preceding line explains it. Comments explain behaviour and
 intent, never what the code already says. Leave change history to commits.
 
-**Separate preparation from delivery.** Trace work on the window thread too.
-Volume changes reuse clicks while the sound and sample rate stay the same.
-Bound retained data. In a copy, bypass reuse. Restore it and omit each cache
-key input in turn. Tests must catch both needless work and stale results.
+**Separate preparation from delivery.** Trace work on the window thread too. Name each costly
+result's owner, lifetime and inputs. Bound retained data. Volume changes reuse
+clicks for the same sound and sample rate. In a copy, bypass reuse, then restore it and
+omit each cache key input in turn. Tests must catch both needless work and stale results.
 
 **Waiting, accepted and reported are distinct.** The output can still say
 Stopped after accepting Play. Never retry an accepted command. Retry only
@@ -77,18 +76,20 @@ starts silent. Discard old Play requests and previews wherever they are held.
 - Request a repaint when a click changes what the next frame will show.
 - Only the last scroll request counts. Cards and handles return what they need
   in view. `focus::scroll_list` decides once per frame.
-- Use `RowId` and `SoundId`. Keep focus through edits. Replacing a preset
-  retires old actions. Use `focus::pass_to`. Discover surviving controls in tests.
+- Use `RowId` and `SoundId`. Edits keep focus and selection on surviving controls.
+  Replacing a preset retires old actions. Use `focus::pass_to`. Discover surviving controls in tests.
   Check the first fresh key after Undo or reconnect. Test numbers by dragging and typing.
 - Test both `by_key` paths with mouse, keys and screen reader. Check selected and unselected items.
 
 ## Tests
 
-- State the initial conditions, observable result, how to break it and what must survive
-  a refactor. For a fix, see the test fail for the right reason. Derive expected values
-  independently. Check the exact error, conflict or stroke and which tracks it affects.
+- State the setup, observable result, how to break it and what must survive a refactor.
+  For a fix, see the test fail for the right reason. Derive expected values independently.
+  Check the exact error, conflict or stroke, affected tracks and what must stay unchanged.
 - Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a second writer
   between open and save. Give invalid data one fault. Reopen and edit equal and shared copies.
+- Follow [TESTING.md](TESTING.md) across components. Combine failures, check UI promises
+  against outcomes and try the next action. Vary relationships and test round trips.
 - Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.
 - Check both themes at and around drawing thresholds with focus and playhead.
   At the narrowest step a rest must still show and be less prominent than a ghost stroke.
@@ -161,14 +162,14 @@ and test or lint. Run strict Clippy on production code. Report gaps and partial 
 
 ## Reviews
 
-Review each feature, fix and refactor, and review again if fixes change the
-design. One relevant view suffices for a small change. Include Tests from the
-first review of a large change or move. Include Performance from the first
-review when a change adds or moves work per frame, edit, buffer or retry.
-
-Give a fresh agent on the strongest model the code and goal without the
-author's verdict. It works in a copy and changes, posts and starts nothing
-in the project itself. Choose the views the change needs.
+Review each feature, fix and refactor, and review again if fixes change the design.
+One relevant view suffices for a small change. For large changes review the model
+before building on it, storage and performance as soon as testable, then the full diff
+and user journeys. Include Tests from the first review of a large change or move.
+Include Performance from the first review for new or moved work per frame, edit,
+buffer or retry. Choose the views needed. Give a fresh agent on the strongest model
+the code and goal without the author's verdict. It works in a copy and changes,
+posts and starts nothing in the project itself.
 
 | View | Asks |
 |---|---|
@@ -184,10 +185,9 @@ the smallest fix. If there is no issue, say so and never invent one. For design,
 two likely additions, count the places to change and identify those the compiler
 misses. Give the cost, size, risk and timing of any recommendation.
 
-**Follow-up.** Verify findings against the code. Fix defects in the change
-and recurring bugs promptly, starting with a failing test. Recommend what
-to do about other findings. Defer only for a technical reason, never for
-effort alone. If a weakness has caused a bug, fix it now.
+**Follow-up.** Verify findings in code. For defects in the change and recurring bugs,
+start with a failing test and fix promptly. Recommend action on others. Defer only for
+technical reasons, never effort alone. If a weakness caused a bug, fix it now.
 
 **Learn from misses.** If the previous review could have caught a finding,
 replace the weaker check here or add a question about that class of mistake.
