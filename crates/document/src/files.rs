@@ -223,19 +223,29 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()>
 ///
 /// `write` gets a buffered writer on the temporary file and writes the whole
 /// of the new contents to it, a little at a time, so a long file never has to
-/// be in memory. When it returns `Ok`, the buffer is flushed (a failure here
-/// is reported like any other) and the file is moved over `path`; when it
-/// returns an error, nothing is moved and the temporary file is removed.
+/// be in memory. When it returns `Ok`, the buffer is flushed and the disk
+/// is asked to sync before the file is moved over `path`. A timeout or a
+/// reported write failure stops the save. Drives that cannot sync are allowed.
+/// On error the original stays in place and we try to remove the temporary file.
 /// Permissions and symbolic links are kept as in `write_atomically`.
 ///
 /// # Errors
 ///
-/// What `write` returns, or the error of the system when the temporary file
-/// cannot be made, flushed or moved, the error of `real_path`, `PermissionDenied`
-/// when the file at `path` is read-only, or `InvalidInput` when `path` has no file name.
+/// Returns errors from `write` and `real_path`, a sync failure as above or
+/// the system error if the temporary file cannot be made, flushed or moved.
+/// A read-only file gives `PermissionDenied` and a path with no file name
+/// gives `InvalidInput`.
 pub fn write_atomically_with(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    write_and_sync(path, write, File::sync_all)
+}
+
+fn write_and_sync(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+    sync: impl FnOnce(&File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let (path, temporary) = write_paths(path)?;
     let written = File::create(&temporary)
@@ -244,7 +254,7 @@ pub fn write_atomically_with(
             write(&mut writer)?;
             writer.flush()?;
             // Or a power cut soon after the move could leave an empty file.
-            forgive_no_sync(writer.get_ref().sync_all())
+            forgive_no_sync(sync(writer.get_ref()))
         })
         .and_then(|()| copy_permissions(&path, &temporary))
         .and_then(|()| fs::rename(&temporary, &path));
@@ -255,17 +265,17 @@ pub fn write_atomically_with(
     written
 }
 
-/// The result of having a file put on its disk, without the error of a disk that
-/// cannot be asked to: some network drives cannot, each with an error of its own,
-/// and that is no reason not to save there. What is left are the errors that say
-/// that the contents did not get there.
+/// Keep known write failures and timeouts. Some network drives have no sync
+/// operation and each may report that with a different error.
 fn forgive_no_sync(synced: std::io::Result<()>) -> std::io::Result<()> {
     /// `EIO`, which has no [`ErrorKind`](std::io::ErrorKind).
     const INPUT_OUTPUT_ERROR: i32 = 5;
     synced.or_else(|error| {
         let lost = matches!(
             error.kind(),
-            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+            std::io::ErrorKind::StorageFull
+                | std::io::ErrorKind::QuotaExceeded
+                | std::io::ErrorKind::TimedOut
         ) || error.raw_os_error() == Some(INPUT_OUTPUT_ERROR);
         if lost { Err(error) } else { Ok(()) }
     })
@@ -713,10 +723,42 @@ mod tests {
         for error in [
             Error::from(ErrorKind::StorageFull),
             Error::from(ErrorKind::QuotaExceeded),
+            Error::from(ErrorKind::TimedOut),
             Error::from_raw_os_error(5),
         ] {
             assert!(forgive_no_sync(Err(error)).is_err());
         }
+    }
+
+    #[test]
+    fn a_sync_timeout_leaves_the_original_and_no_temporary_file() -> Result<(), Box<dyn Error>> {
+        use std::io::ErrorKind;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("out.bin");
+        fs::write(&path, b"old")?;
+        let save = |kind: ErrorKind| {
+            write_and_sync(
+                &path,
+                |writer| writer.write_all(b"replacement"),
+                |file| {
+                    // The buffer has reached the temporary file, but the
+                    // original is still in place when we ask for a sync.
+                    assert_eq!(file.metadata()?.len(), 11);
+                    assert_eq!(fs::read(&path)?, b"old");
+                    Err(kind.into())
+                },
+            )
+        };
+        let result = save(ErrorKind::TimedOut).map_err(|error| error.kind());
+        assert_eq!(result, Err(ErrorKind::TimedOut));
+        assert_eq!(fs::read(&path)?, b"old");
+        assert_eq!(names(directory.path())?, ["out.bin"]);
+
+        // A network drive may have its own way to say sync is unsupported.
+        save(ErrorKind::Other)?;
+        assert_eq!(fs::read(&path)?, b"replacement");
+        assert_eq!(names(directory.path())?, ["out.bin"]);
+        Ok(())
     }
 
     #[test]
