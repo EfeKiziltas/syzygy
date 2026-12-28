@@ -161,7 +161,7 @@ fn realignment_fractions() {
 fn realignment_without_tracks() {
     assert_eq!(
         realignment_text(&Pattern::default(), BeatsPerBar::FOUR),
-        "Add a track to begin"
+        "Overview needs a track"
     );
 }
 

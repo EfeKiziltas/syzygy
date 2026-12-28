@@ -282,7 +282,11 @@ screens, scroll down to reach the lower tracks and the overview.
   three milliseconds, so it does not click.
 - **Realignment**: the top bar shows after how many beats every track is back
   at its first step together, and how many bars that is: bars of the metronome while
-  it is on, and of 4/4 while it is off.
+  it is on, and of 4/4 while it is off. Click the underlined "Realigns every …"
+  to open the overview and scroll it into view. Using Enter on the link
+  also moves the keyboard to the heading. If the overview is unavailable,
+  the link takes you to the explanation instead. With no tracks, the link
+  reads "Overview needs a track".
 - **Overview**: the panel below the tracks lays the pattern out over one whole
   cycle, until every track is back at its first step. Each track is a lane of
   boxes as wide as its steps last, so a triplet step is wider than a sixteenth.
