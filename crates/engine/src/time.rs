@@ -55,13 +55,17 @@ impl StepDuration {
     ///
     /// Returns [`TimeError::ZeroDuration`] when `strokes` or `beats` is zero.
     pub fn tuplet(strokes: u64, beats: u64) -> Result<Self, TimeError> {
-        Self::new(beats, strokes)
+        Ok(Self(Self::new(beats, strokes)?.0, StepTiming::Tuplet))
     }
 
     /// Apply swing in the track's own beats, before [`at_tempo`](Self::at_tempo).
-    /// Other subdivisions keep their even spacing.
+    /// Explicit tuplets keep their even spacing even if their length is
+    /// the same as an eighth or a sixteenth.
     #[must_use]
     pub fn swung(self, swing: Swing) -> Self {
+        if self.1 == StepTiming::Tuplet {
+            return self;
+        }
         let timing = match swing {
             Swing::Eighth(amount) if self.0 == Self::EIGHTH.0 => StepTiming::Eighths(amount),
             Swing::Eighth(amount) if self.0 == Self::SIXTEENTH.0 => StepTiming::Fours(amount),
@@ -77,7 +81,7 @@ impl StepDuration {
     #[must_use]
     pub const fn swing(self) -> Swing {
         match self.1 {
-            StepTiming::Straight => Swing::Straight,
+            StepTiming::Straight | StepTiming::Tuplet => Swing::Straight,
             StepTiming::Eighths(amount) | StepTiming::Fours(amount) => Swing::Eighth(amount),
             StepTiming::Sixteenths(amount) => Swing::Sixteenth(amount),
         }
@@ -92,7 +96,7 @@ impl StepDuration {
     /// Actual length of step `index`, or `None` on overflow.
     #[must_use]
     pub fn duration_at(self, index: u64) -> Option<Beats> {
-        if self.1 == StepTiming::Straight {
+        if self.period() == 1 {
             return Some(self.0);
         }
         let phase = index % self.period();
@@ -139,7 +143,7 @@ impl StepDuration {
         }
         let next = u64::try_from(numerator.div_ceil(denominator)).ok()?;
         // Only the preceding step could have been delayed into this range.
-        if self.1 != StepTiming::Straight && next > 0 && self.time_of(next - 1)? >= time {
+        if self.period() > 1 && next > 0 && self.time_of(next - 1)? >= time {
             return Some(next - 1);
         }
         Some(next)

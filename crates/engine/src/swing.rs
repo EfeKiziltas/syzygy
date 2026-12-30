@@ -52,6 +52,7 @@ pub enum Swing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) enum StepTiming {
     Straight,
+    Tuplet,
     Eighths(SwingAmount),
     Sixteenths(SwingAmount),
     // Both sixteenths in the same eighth last equally long.
@@ -61,7 +62,7 @@ pub(super) enum StepTiming {
 impl StepTiming {
     pub(super) const fn period(self) -> u64 {
         match self {
-            Self::Straight => 1,
+            Self::Straight | Self::Tuplet => 1,
             Self::Eighths(_) | Self::Sixteenths(_) => 2,
             Self::Fours(_) => 4,
         }
@@ -72,7 +73,7 @@ impl StepTiming {
     /// one step, even at 75%.
     pub(super) fn offset(self, index: u64) -> Beats {
         let amount = match self {
-            Self::Straight => return Beats::from_integer(0),
+            Self::Straight | Self::Tuplet => return Beats::from_integer(0),
             Self::Eighths(amount) | Self::Sixteenths(amount) | Self::Fours(amount) => amount,
         };
         let period = self.period();
@@ -154,6 +155,8 @@ mod tests {
             StepDuration::QUARTER,
             StepDuration::EIGHTH_TRIPLET,
             StepDuration::tuplet(5, 4)?,
+            StepDuration::tuplet(2, 1)?,
+            StepDuration::tuplet(4, 1)?,
         ] {
             assert_eq!(plain.swung(swing), plain);
             assert_eq!(plain.swung(Swing::Sixteenth(SwingAmount::DEFAULT)), plain);
