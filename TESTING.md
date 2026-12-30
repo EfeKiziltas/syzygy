@@ -20,6 +20,14 @@ conversion preserves, normalises, derives or drops.
   must stay independently editable? Check cloning, equality, selection and caches.
 - Which identity belongs to the track, the slot or its contents? When does each
   expire? Make invalid combinations impossible in the type where practical.
+  Remove, restore and reorder a track before another frame plays. Check that
+  restoring its ID preserves its clock and a replacement gets a fresh one.
+- Does the engine supply each sounding step's absolute index, boundary and
+  duration? Check playback, export and display against the same hand-counted
+  pattern with rests. Use the nominal length for the editing grid.
+- Before adding history, can an existing owner keep or move the state instead?
+  Name its owner and bound. Test what survives an empty buffer, what expires
+  on the next frame and what a restart clears.
 
 ## Swing through the next edit
 
@@ -55,6 +63,27 @@ conversion preserves, normalises, derives or drops.
    at 96 ms. The callback at 92 ms still shows quarters. Expect the new
    grid at 138 ms. Overlap a clock read with publication and check that
    the window asks for another draw even if the cached grid was slow.
+9. In case 2, remove the track at frame 14,000 and undo the removal
+   before another frame plays. Check both directions through the window,
+   the queue and the sequencer. An empty buffer preserves the old clock.
+   A frame played without the track or a different ID starts a fresh grid.
+10. Save the screen reader target for a track's swing amount. Choose a
+    tuplet and send 71 to the old target. The percentage must change to 71
+    and the tuplet must stay at five over four. Try a move as well.
+11. With half a beat of the count left at 20 BPM, change to 400 BPM.
+    For 46 ms buffers the window should check again within 63 ms of
+    acceptance, even after a full queue. Check the first audible downbeat
+    and both adjacent frames with a delay that crosses zero.
+12. At 60 BPM, set one track to 240 BPM and use 60% sixteenth swing.
+    At 120 MIDI ticks per beat, `.X..` starts at 9 and ends at 15.
+    `X..` has gates from 0 to 9 and 24 to 30. Include the rests when
+    counting the steps. Verify off before on at a shared tick.
+13. Try 5,333,500 ns of output delay at 48 kHz. A change at frame zero
+    of a buffer is still unheard 256 frames later. Check the next frame.
+    For a seven-over-one tuplet at 400 BPM, subtract 10 ms from frame
+    27,933,696 at 44.1 kHz. Expect step six, counting from one.
+    Scale swung eighths from 300 to 120 BPM. At beat 1.2 the next change
+    with 60% swing is 120 ms away. Check the playhead and the redraw.
 
 ## Sharing that survives a move
 

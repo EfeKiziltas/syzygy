@@ -42,11 +42,19 @@ use `match` without a catch-all. Build complete lists of unit variants with `all
 Carry `RowId` across delays and use `Model::place_of` to detect moves and removal. Recheck
 the target before acting. Undo can put a different draft in the same sound slot.
 
+**Preserve identity across temporary absence.** When several edits can arrive
+before processing advances, remove, restore, replace and reorder the same ID.
+Try a genuinely new ID and a restore after one frame has passed. A delayed
+control action must still belong to the same setting when other controls appear.
+
 **Let the type hold the rule.** Validate once at construction, as `Tempo::new`
 does. Prefer an enum for flags that change together or when a third case is near.
 
-**Musical time is exact.** Beats and steps are fractions (`Beats`, `StepDuration`).
-Floats are for drawing and for sample positions, at the very end.
+**The engine owns musical timing.** Beats and steps are exact fractions
+(`Beats`, `StepDuration`). Preserve absolute step indices when filtering rests.
+Use actual boundaries and durations for playback, export and display. Nominal
+duration describes the editing grid. Floats are for display queries and final
+sample positions.
 
 **The audio callback never allocates, frees, locks, logs, panics or touches a file.**
 Send finished values through `retired` for disposal elsewhere. Keep the Clippy
@@ -59,6 +67,11 @@ same value (three paths in `ui.rs`). Model equality includes who shares the next
 **Keep lints active.** For a false positive, put `#[expect(…)]` on the smallest item
 with a `reason` unless the preceding line explains it. Comments explain behaviour and
 intent, never what the code already says. Leave change history to commits.
+
+**Challenge every additional history.** Identify its owner, lifetime, what
+invalidates it and the memory bound. Can existing state move or be reused?
+Test the first change, several changes before processing and the first frame
+that makes the old state obsolete.
 
 **Separate preparation from delivery.** Trace work on the window thread too. Name each costly
 result's owner, lifetime and inputs. Bound retained data. Volume changes reuse

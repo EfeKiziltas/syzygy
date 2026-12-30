@@ -115,7 +115,15 @@ still use the oldest version sufficient for the remaining settings.
 Apply `StepDuration::swung` before converting the track to master beats.
 Use `time_of` and `duration_at` for actual positions and widths. The nominal
 `beats` is for the editing grid. The cycle includes the swing phase as
-well as the cell.
+well as the cell. Use `Track::indexed_strokes` when filtering out rests but
+keeping each hit's place in the cycle. For display, `StepDuration::position_at`
+gives the absolute step and next boundary in beats.
+
+The sequencer keeps the clocks from before a batch of edits, keyed by
+track ID for at most `MAX_TRACKS` tracks. Removing and restoring a track
+in that batch preserves the offbeat it still owes. A nonempty render or
+a restart ends the batch. Each lane separately keeps the grids needed
+to show the audio still travelling to the speakers.
 
 Read the clocks, grids and output delay together with `Player::playback`.
 Match each row to its track ID in that reading. While the callback is

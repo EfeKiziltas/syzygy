@@ -379,7 +379,7 @@ impl Sequencer {
 
     /// Swaps in a new arrangement, keeping the current musical position.
     ///
-    /// Tracks are matched by their [`TrackId`](crate::TrackId), not by position: a track that
+    /// Tracks are matched by [`TrackId`]. A track that
     /// is still there keeps its strip, its clock and its ringing sounds even
     /// when tracks above it were removed. Removing and restoring the same
     /// ID before the next frame retains its clock. A frame played without
