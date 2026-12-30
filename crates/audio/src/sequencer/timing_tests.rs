@@ -711,7 +711,7 @@ fn swing_survives_several_changes_on_the_way_to_the_speakers() -> TestResult {
     let mut player = sequencer(48_000, 400, pattern(vec![track(".X", step)?]))?;
     player.play();
     render(&mut player, 4_320);
-    let first = Swing::Eighth(SwingAmount::new(75).ok_or_else(|| TestCaseError::fail("amount"))?);
+    let first = Swing::Eighth(SwingAmount::new(75).ok_or(TestCaseError::fail("amount"))?);
     let second = Swing::Eighth(SwingAmount::DEFAULT);
     let third = Swing::Eighth(SwingAmount::TRIPLET);
     for swing in [first, second, third] {

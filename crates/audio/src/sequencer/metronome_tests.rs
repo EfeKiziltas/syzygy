@@ -790,7 +790,7 @@ fn swing_starts_after_the_count_in_and_leaves_the_click_on_each_beat() -> TestRe
     for frame in [10_400, 14_400] {
         let hit = expected
             .get_mut(frame)
-            .ok_or_else(|| TestCaseError::fail("missing frame"))?;
+            .ok_or(TestCaseError::fail("missing frame"))?;
         *hit += 1.0;
     }
     assert_eq!(render(&mut player, 4 * BEAT), expected);

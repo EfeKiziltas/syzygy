@@ -280,13 +280,10 @@ mod tests {
         };
         let impulse: Sound = Arc::from([0.5]);
         let arrangement = Arrangement::new(pattern, vec![impulse])?;
-        let bytes = wav_bytes(
-            &arrangement,
-            Tempo::new(120)?,
-            Beats::new(3, 2),
-            48_000,
-            StripSettings::NEUTRAL,
-        )?;
+        let tempo = Tempo::new(120)?;
+        let span = arrangement.pattern().cycle().ok_or("missing cycle")?;
+        assert_eq!(span, Beats::new(3, 2));
+        let bytes = wav_bytes(&arrangement, tempo, span, 48_000, StripSettings::NEUTRAL)?;
         let (_, samples) = read(bytes)?;
         let frames: Vec<_> = samples
             .iter()
@@ -294,7 +291,7 @@ mod tests {
             .filter_map(|(i, s)| (*s != 0).then_some(i))
             .collect();
         assert_eq!(frames, [0, 19_200]);
-        let mut player = Mixer::new(48_000, Tempo::new(120)?);
+        let mut player = Mixer::new(48_000, tempo);
         let _ = player.sequencer_mut().set_arrangement(arrangement);
         player.sequencer_mut().play();
         let mut live = vec![0.0; 36_001];

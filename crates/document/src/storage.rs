@@ -2561,14 +2561,16 @@ mod swing_tests {
         row_mut(&mut model, 3)?.swing = Some(Swing::Eighth(SwingAmount::TRIPLET));
         save(&path, &model)?;
         session::write(&draft, &model, None)?;
-        recovery::write(&copy, &model)?;
-        let recovery::Found::Pattern(recovered) = recovery::read(&copy) else {
-            return Err("missing recovery".into());
+        let recovered = || match recovery::read(&copy) {
+            recovery::Found::Pattern(model) => Some(model),
+            recovery::Found::Nothing | recovery::Found::Kept(_) | recovery::Found::Blocked => None,
         };
+        assert_eq!(recovered(), None);
+        recovery::write(&copy, &model)?;
         for mut opened in [
             load(&path)?,
             session::read(&draft)?.ok_or("no draft")?.model,
-            recovered,
+            recovered().ok_or("missing recovery")?,
         ] {
             assert_eq!(opened, model);
             opened.swing = Swing::Sixteenth(SwingAmount::new(75).ok_or("amount")?);

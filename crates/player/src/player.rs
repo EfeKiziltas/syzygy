@@ -602,7 +602,10 @@ impl Player {
     /// keep the previous complete reading without waiting on either thread.
     #[must_use]
     pub fn playback(&self) -> Playback {
-        let generation = self.shared.generation.load(Ordering::Acquire);
+        self.read_playback(self.shared.generation.load(Ordering::Acquire))
+    }
+
+    fn read_playback(&self, generation: u64) -> Playback {
         if generation == 0 || !generation.is_multiple_of(2) {
             return self.last_playback.get();
         }
@@ -1302,8 +1305,11 @@ mod tests {
         assert_eq!(names(&player).first(), Some(&Some(TrackId(0))));
         assert_eq!(names(&player).get(1), Some(&None));
         let before = player.playback();
+        let initial = player.shared.generation.load(Ordering::Acquire);
         player.set_tempo(Tempo::new(80)?)?;
         callback.process_with_latency(&mut [0.0; 128], Some(Duration::from_millis(7)));
+        // A callback that finished during a read invalidates that read.
+        assert_eq!(player.read_playback(initial), before);
         // The last reading remains available midway through publication.
         let generation = player.shared.generation.load(Ordering::Relaxed);
         player
