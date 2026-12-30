@@ -747,3 +747,34 @@ fn swing_survives_several_changes_on_the_way_to_the_speakers() -> TestResult {
     assert_eq!(timing.at(8.0), first);
     Ok(())
 }
+
+#[test]
+fn swing_edits_finish_the_offbeat_when_rejoining_a_different_clock() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let straight = StepDuration::EIGHTH;
+    let triplet = straight.swung(Swing::Eighth(SwingAmount::TRIPLET));
+    let (own, master) = (Tempo::new(125)?, Tempo::new(120)?);
+    for (before, after, expected) in [
+        (straight, triplet, [0, 11_520, 24_000, 40_000]),
+        (triplet, straight, [0, 16_000, 24_000, 36_000]),
+    ] {
+        let local = |step: StepDuration| -> Result<Arrangement, TestCaseError> {
+            let converted = step
+                .at_tempo(own, master)
+                .ok_or(TestCaseError::fail("step"))?;
+            Ok(impulse_arrangement(pattern(vec![track("X", converted)?]))?
+                .with_own_tempo_tracks(master, vec![Some(own)]))
+        };
+        let mut player = Sequencer::new(48_000, master);
+        let _ = player.set_arrangement(local(before)?);
+        player.play();
+        // Both clocks have passed the straight eighth and neither has
+        // reached the triplet. Rejoining must leave that distinction intact.
+        let mut out = render(&mut player, 14_000);
+        let _ = player.set_arrangement(local(after)?);
+        let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track("X", after)?]))?);
+        out.extend(render(&mut player, 30_000));
+        assert_eq!(frames_of(&out), expected);
+    }
+    Ok(())
+}

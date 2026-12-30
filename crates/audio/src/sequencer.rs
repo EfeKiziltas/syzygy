@@ -12,7 +12,7 @@ mod voice;
 
 use std::mem;
 
-use clock::{Clock, Lane, replace_lane};
+use clock::{Clock, Lane, Transition, replace_lane};
 use num_traits::{CheckedSub as _, ToPrimitive as _};
 use syzygy_engine::{Beats, Hat, Part, Step, StepDuration, Swing, Tempo, Track};
 use tail::Tails;
@@ -366,7 +366,7 @@ impl Sequencer {
         let tracks = self.arrangement.pattern().tracks.iter();
         for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
             if self.arrangement.own_timing(index).is_none() {
-                replace_lane(lane, Some(track.step), master, now, true);
+                replace_lane(lane, Some(track.step), master, now, Transition::Continue);
             }
         }
     }
@@ -685,7 +685,13 @@ impl Sequencer {
         }
         self.clock.tempo = tempo;
         let step = Some(self.beats.step);
-        replace_lane(&mut self.beats, step, self.clock, self.elapsed, true);
+        replace_lane(
+            &mut self.beats,
+            step,
+            self.clock,
+            self.elapsed,
+            Transition::Continue,
+        );
     }
 
     /// Places every lane on its new clock after a swap of arrangement.
@@ -707,12 +713,17 @@ impl Sequencer {
             let was_own = source.map(|slot| old.own_timing(slot).is_some());
             match self.arrangement.own_timing(index) {
                 None => {
-                    // Rejoining at the same position keeps pending offbeats.
-                    let continues = was_own.is_some_and(|own| {
-                        !own || lane.clock.position_after(now.saturating_sub(lane.base))
-                            == Some(master.anchor)
-                    });
-                    replace_lane(lane, Some(track.step), master, now, continues);
+                    let transition = match was_own {
+                        None => Transition::New,
+                        Some(true)
+                            if lane.clock.position_after(now.saturating_sub(lane.base))
+                                != Some(master.anchor) =>
+                        {
+                            Transition::Rejoin
+                        }
+                        Some(_) => Transition::Continue,
+                    };
+                    replace_lane(lane, Some(track.step), master, now, transition);
                 }
                 Some((own, step)) => {
                     let position = if was_own == Some(true) {
@@ -726,7 +737,12 @@ impl Sequencer {
                             tempo: own,
                             ..master
                         };
-                        replace_lane(lane, step, clock, now, was_own.is_some());
+                        let transition = if was_own.is_some() {
+                            Transition::Continue
+                        } else {
+                            Transition::New
+                        };
+                        replace_lane(lane, step, clock, now, transition);
                     } else {
                         fits = false;
                     }

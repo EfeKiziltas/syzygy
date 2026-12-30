@@ -200,18 +200,24 @@ impl Lane {
     }
 }
 
+/// A rejoining track moves to the master position, but still finishes
+/// the current beat with the same swing. Only a new track starts afresh.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Transition {
+    New,
+    Continue,
+    Rejoin,
+}
+
 /// Puts a track on a new clock from `now` (frames since playback began).
-///
-/// `continues` says whether the new clock keeps the beats of the lane it
-/// replaces, so a stroke that lane had not rendered yet may be carried over.
 pub(super) fn replace_lane(
     lane: &mut Lane,
     step: Option<StepDuration>,
     clock: Clock,
     now: u64,
-    continues: bool,
+    transition: Transition,
 ) {
-    let due_from = if !continues {
+    let due_from = if transition != Transition::Continue {
         clock.anchor
     } else if now == lane.base {
         // Nothing was rendered since the last change, so what was due still is.
@@ -222,7 +228,8 @@ pub(super) fn replace_lane(
     };
     // Moving an offbeat across the playhead could repeat or lose it. Finish
     // this local beat with its existing spacing, even across further edits.
-    let same_grid = continues && step.is_some_and(|new| new.beats() == lane.step.beats());
+    let same_grid =
+        transition != Transition::New && step.is_some_and(|new| new.beats() == lane.step.beats());
     let pending = step.and_then(|new| {
         if same_grid && now > 0 && lane.step.swing() != new.swing() {
             // A beat just before the anchor may round up to this very frame.
@@ -244,7 +251,11 @@ pub(super) fn replace_lane(
     };
     *lane = Lane {
         pending,
-        previous: if same_grid { lane.previous } else { None },
+        previous: if same_grid && transition == Transition::Continue {
+            lane.previous
+        } else {
+            None
+        },
         contacts: lane.contacts,
         ..Lane::start(clock, now, active, due_from)
     };
