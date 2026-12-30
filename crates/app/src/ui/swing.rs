@@ -1,6 +1,6 @@
 //! The pattern and each track share a swing menu. Only tracks can follow.
 
-use eframe::egui::{ComboBox, Ui};
+use eframe::egui::{ComboBox, Ui, UiBuilder};
 use syzygy::widgets::{drop_down, whole_number};
 use syzygy_engine::{Swing, SwingAmount};
 
@@ -69,9 +69,16 @@ fn picker(ui: &mut Ui, track: Option<usize>, current: Option<Swing>) -> Option<S
     if let Some(Swing::Eighth(value) | Swing::Sixteenth(value)) = &mut next
         && let Some(mut number) = value.percent()
     {
-        whole_number(ui, &mut number, SwingAmount::RANGE)
-            .accessible_name(format!("{name} percentage"))
-            .on_hover_text("Share of the pair taken by its first note. Drag or type a percentage.");
+        // The row keeps its scope when moved. Inserting tuplet or tempo
+        // controls must never give them a delayed edit of this percentage.
+        let id = ui.scope_id().with("swing percentage");
+        ui.scope_builder(UiBuilder::new().scope_id(id), |ui| {
+            whole_number(ui, &mut number, SwingAmount::RANGE)
+                .accessible_name(format!("{name} percentage"))
+                .on_hover_text(
+                    "Share of the pair taken by its first note. Drag or type a percentage.",
+                );
+        });
         ui.label("%");
         *value = SwingAmount::new(number).unwrap_or(*value);
     } else {

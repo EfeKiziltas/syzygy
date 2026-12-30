@@ -646,3 +646,46 @@ fn the_swing_amount_stays_beside_its_menu_as_the_card_wraps() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_delayed_swing_edit_still_reaches_the_percentage_after_inserting_a_tuplet() -> TestResult {
+    use egui::accesskit::{Action, ActionData, ActionRequest};
+    use syzygy_engine::{Swing, SwingAmount};
+    for target in [0, 1] {
+        let mut model = four_tracks();
+        let other = Some(Swing::Sixteenth(SwingAmount::DEFAULT));
+        model.rows.get_mut(1).ok_or("second track")?.swing = other;
+        let mut h = shown(model);
+        for item in ["Track 1 swing", "1/16 swing"] {
+            h.get_by_label(item).click();
+            h.run();
+        }
+        let (target_node, target_tree) = h
+            .get_by_label("Track 1 swing percentage")
+            .accesskit_node()
+            .locate();
+        for item in ["Track 1 step duration", "Tuplet"] {
+            h.get_by_label(item).click();
+            h.run();
+        }
+        assert_eq!(row(&h, 0)?.step, StepChoice::DEFAULT_TUPLET);
+        if target == 1 {
+            h.state_mut().model.move_row(0, 1);
+            h.run();
+        }
+        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetValue,
+            target_node,
+            target_tree,
+            data: Some(ActionData::NumericValue(71.0)),
+        }));
+        h.run();
+        assert_eq!(row(&h, target)?.step, StepChoice::DEFAULT_TUPLET);
+        assert_eq!(
+            row(&h, target)?.swing,
+            Some(Swing::Sixteenth(SwingAmount::new(71).ok_or("amount")?))
+        );
+        assert_eq!(row(&h, 1 - target)?.swing, other);
+    }
+    Ok(())
+}
