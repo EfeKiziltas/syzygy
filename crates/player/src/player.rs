@@ -1,12 +1,14 @@
 use std::any::Any;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
-use syzygy_audio::{Arrangement, MAX_TRACKS, Metronome, Mixer, StripSettings, Transport};
-use syzygy_engine::{Step, Tempo};
+use syzygy_audio::{
+    Arrangement, MAX_TRACKS, Metronome, Mixer, StripSettings, TrackSwing, Transport,
+};
+use syzygy_engine::{Step, Swing, SwingAmount, Tempo};
 use thiserror::Error;
 
 /// How many commands can wait for the audio thread, a Stop aside.
@@ -103,6 +105,28 @@ enum Retired {
     Metronome(Metronome),
 }
 
+/// One byte per beat. The high bit selects sixteenths, zero is straight
+/// and a percentage of one stands for the exact triplet.
+fn swing_code(swing: Swing) -> u8 {
+    match swing {
+        Swing::Straight => 0,
+        Swing::Eighth(amount) => amount.percent().unwrap_or(1),
+        Swing::Sixteenth(amount) => amount.percent().unwrap_or(1) | 0x80,
+    }
+}
+
+fn swing_from(code: u8) -> Swing {
+    if code == 0 {
+        return Swing::Straight;
+    }
+    let amount = SwingAmount::new(code & 0x7f).unwrap_or(SwingAmount::TRIPLET);
+    if code & 0x80 == 0 {
+        Swing::Eighth(amount)
+    } else {
+        Swing::Sixteenth(amount)
+    }
+}
+
 /// Values the audio thread publishes for the UI to read without locking.
 pub(crate) struct Shared {
     /// The `f64` position in beats, stored as its bits.
@@ -110,6 +134,7 @@ pub(crate) struct Shared {
     /// The `f64` position of each track on its own clock, in its own beats,
     /// stored as bits.
     track_position_bits: [AtomicU64; MAX_TRACKS],
+    track_swing: [AtomicU16; MAX_TRACKS],
     /// The `f64` position at which the last Play began, stored as its bits.
     start_bits: AtomicU64,
     /// How many frames the last buffer held.
@@ -131,6 +156,7 @@ impl Shared {
         Self {
             position_bits: AtomicU64::new(0.0_f64.to_bits()),
             track_position_bits: std::array::from_fn(|_| AtomicU64::new(0.0_f64.to_bits())),
+            track_swing: std::array::from_fn(|_| AtomicU16::new(0)),
             start_bits: AtomicU64::new(0.0_f64.to_bits()),
             buffer_frames: AtomicU32::new(0),
             transport: AtomicU8::new(0),
@@ -227,9 +253,20 @@ impl Callback {
             self.mixer.sequencer().position_beats_f64().to_bits(),
             Ordering::Relaxed,
         );
-        for (track, bits) in self.shared.track_position_bits.iter().enumerate() {
+        for (track, (bits, swing)) in self
+            .shared
+            .track_position_bits
+            .iter()
+            .zip(&self.shared.track_swing)
+            .enumerate()
+        {
             let position = self.mixer.sequencer().track_position_beats_f64(track);
             bits.store(position.to_bits(), Ordering::Relaxed);
+            let TrackSwing { current, previous } = self.mixer.sequencer().track_swing(track);
+            swing.store(
+                u16::from_le_bytes([swing_code(current), swing_code(previous)]),
+                Ordering::Relaxed,
+            );
         }
         self.shared.start_bits.store(
             self.mixer.sequencer().start_beats_f64().to_bits(),
@@ -483,6 +520,19 @@ impl Player {
             || self.position_beats(),
             |bits| f64::from_bits(bits.load(Ordering::Relaxed)),
         )
+    }
+
+    /// The swing being heard on this track as of the last buffer.
+    #[must_use]
+    pub fn track_swing(&self, track: usize) -> TrackSwing {
+        self.shared
+            .track_swing
+            .get(track)
+            .map_or(TrackSwing::STRAIGHT, |code| {
+                let [current, previous] =
+                    code.load(Ordering::Relaxed).to_le_bytes().map(swing_from);
+                TrackSwing { current, previous }
+            })
     }
 
     /// The [position](Self::position_beats) at which the last Play began: 0, or before
@@ -1106,6 +1156,56 @@ mod tests {
         player.stop()?;
         render(&mut callback, 64);
         assert_eq!(player.transport(), Transport::Stopped);
+        Ok(())
+    }
+
+    #[test]
+    fn swing_is_published_on_the_local_beat_without_allocating_or_freeing() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let (own, master) = (Tempo::new(60)?, Tempo::new(120)?);
+        let make = |swing| -> Result<Arrangement, Box<dyn Error>> {
+            let step = StepDuration::SIXTEENTH
+                .swung(swing)
+                .at_tempo(own, master)
+                .ok_or("step")?;
+            let track = Track {
+                part: Instrument::Kick.into(),
+                cell: "X".parse()?,
+                step,
+            };
+            Ok(Arrangement::new(
+                Pattern {
+                    tracks: vec![track],
+                },
+                vec![Arc::from([1.0_f32])],
+            )?
+            .with_own_tempo_tracks(master, vec![Some(own)]))
+        };
+        let mut current = Swing::Straight;
+        player.set_arrangement(make(current)?)?;
+        player.play()?;
+        render(&mut callback, 24_000);
+        let mut out = vec![0.0; 48_000];
+        for amount in [SwingAmount::DEFAULT, SwingAmount::TRIPLET] {
+            for new in [Swing::Eighth(amount), Swing::Sixteenth(amount)] {
+                player.set_arrangement(make(new)?)?;
+                let used = allocation_counter::measure(|| callback.process(&mut out));
+                assert_eq!((used.count_total, used.count_current), (0, 0));
+                assert_eq!(player.track_swing(0).current, current);
+                // The beat itself falls on the first frame of the next buffer.
+                render(&mut callback, 1);
+                render(&mut callback, 23_999);
+                assert_eq!(
+                    player.track_swing(0),
+                    TrackSwing {
+                        current: new,
+                        previous: current
+                    }
+                );
+                assert_eq!(player.track_swing(MAX_TRACKS), TrackSwing::STRAIGHT);
+                current = new;
+            }
+        }
         Ok(())
     }
 

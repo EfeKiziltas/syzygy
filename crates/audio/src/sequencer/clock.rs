@@ -2,7 +2,7 @@
 
 use crate::sound::Contact;
 use num_traits::{CheckedAdd as _, CheckedSub as _};
-use syzygy_engine::{Beats, Step, StepDuration, Tempo, frame_at};
+use syzygy_engine::{Beats, Step, StepDuration, Swing, Tempo, frame_at};
 
 /// Maps musical time to frames since the last anchor.
 #[derive(Debug, Clone, Copy)]
@@ -70,6 +70,10 @@ pub(super) struct Lane {
     due_from: Beats,
     /// One step of the track, in the beats of `clock`.
     pub(super) step: StepDuration,
+    /// Change the spacing after this beat boundary has actually sounded.
+    pending: Option<(u64, StepDuration)>,
+    /// The preceding beat can still be on its way to the speakers.
+    previous: Option<(u64, Swing)>,
     pub(super) next_index: u64,
     /// The frame, counted from `base`, of the next step.
     ///
@@ -86,6 +90,8 @@ impl Lane {
             due_from: clock.anchor,
             step: StepDuration::QUARTER,
             contacts: [Contact::First; 3],
+            pending: None,
+            previous: None,
             next_index: 0,
             next_frame: None,
         }
@@ -136,9 +142,27 @@ impl Lane {
         Some(due.saturating_sub(now))
     }
 
+    pub(super) fn swing(&self) -> super::TrackSwing {
+        let current = self.step.swing();
+        let previous = self
+            .previous
+            .filter(|(until, _)| self.next_index <= *until)
+            .map_or(current, |(_, swing)| swing);
+        super::TrackSwing { current, previous }
+    }
+
     /// Points at step `index`, or at nothing.
     pub(super) fn point_at(&mut self, index: Option<u64>) {
         self.next_index = index.unwrap_or(0);
+        if let Some((beat, step)) = self.pending
+            && self.next_index > beat
+        {
+            // Swing is chosen in local beats, with two or four steps per beat.
+            let until = beat.saturating_add(*step.beats().denom());
+            self.previous = Some((until, self.step.swing()));
+            self.step = step;
+            self.pending = None;
+        }
         self.next_frame = index
             .and_then(|index| self.step.time_of(index))
             .and_then(|time| self.clock.frame_of(time));
@@ -165,8 +189,27 @@ pub(super) fn replace_lane(
         let rendered = now.saturating_sub(lane.base);
         lane.clock.unrendered_from(rendered).unwrap_or(clock.anchor)
     };
+    // Moving an offbeat across the playhead could repeat or lose it. Finish
+    // this local beat with its existing spacing, even across further edits.
+    let same_grid = continues && step.is_some_and(|new| new.beats() == lane.step.beats());
+    let pending = step.and_then(|new| {
+        if same_grid && now > 0 && lane.step.swing() != new.swing() {
+            // A beat just before the anchor may round up to this very frame.
+            let beat = Beats::from_integer(due_from.numer().div_ceil(*due_from.denom()));
+            Some((new.first_index_at_or_after(beat)?, new))
+        } else {
+            None
+        }
+    });
+    let active = if pending.is_some() {
+        Some(lane.step)
+    } else {
+        step
+    };
     *lane = Lane {
+        pending,
+        previous: if same_grid { lane.previous } else { None },
         contacts: lane.contacts,
-        ..Lane::start(clock, now, step, due_from)
+        ..Lane::start(clock, now, active, due_from)
     };
 }

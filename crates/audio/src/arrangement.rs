@@ -238,7 +238,7 @@ fn check_steps(pattern: &Pattern) -> Result<(), ArrangementError> {
     match pattern
         .tracks
         .iter()
-        .position(|track| track.step.beats() < MIN_STEP)
+        .position(|track| track.step.shortest().is_none_or(|gap| gap < MIN_STEP))
     {
         Some(track) => Err(ArrangementError::StepTooShort { track }),
         None => Ok(()),
@@ -342,6 +342,25 @@ mod tests {
         let tracks = tiny.tracks.into_iter().zip([sound(1.0), sound(1.0)]);
         assert_eq!(
             Arrangement::from_tracks(tracks),
+            Err(ArrangementError::StepTooShort { track: 1 })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_short_gap_of_a_swung_pair_must_fit_too() -> Result<(), Box<dyn Error>> {
+        use syzygy_engine::{Swing, SwingAmount};
+        let (own, master) = (Tempo::new(320)?, Tempo::new(20)?);
+        let swing = Swing::Sixteenth(SwingAmount::new(75).ok_or("swing")?);
+        let step = StepDuration::SIXTEENTH
+            .swung(swing)
+            .at_tempo(own, master)
+            .ok_or("step")?
+            .at_tempo(own, master)
+            .ok_or("step")?;
+        assert_eq!(step.beats(), MIN_STEP);
+        assert_eq!(
+            Arrangement::new(fast(step)?, vec![sound(1.0), sound(1.0)]),
             Err(ArrangementError::StepTooShort { track: 1 })
         );
         Ok(())

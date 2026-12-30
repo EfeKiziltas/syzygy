@@ -768,3 +768,31 @@ fn a_track_with_its_own_tempo_starts_with_the_others_after_a_count() -> TestResu
     assert!((counts.track_position_beats_f64(1) - place).abs() < 1e-9);
     Ok(())
 }
+
+#[test]
+fn swing_starts_after_the_count_in_and_leaves_the_click_on_each_beat() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let step = StepDuration::EIGHTH.swung(Swing::Eighth(SwingAmount::DEFAULT));
+    let mut player = sequencer(RATE, 120, pattern(vec![track(".X", step)?]))?;
+    let click = metronome(CountIn::OneBar, 2)?;
+    let mut expected = clicks_at(
+        &click,
+        &[
+            (0, Step::Accent),
+            (BEAT, Step::Stroke),
+            (2 * BEAT, Step::Accent),
+            (3 * BEAT, Step::Stroke),
+        ],
+        4 * BEAT,
+    );
+    let _ = player.set_metronome(Some(click));
+    player.play();
+    for frame in [10_400, 14_400] {
+        let hit = expected
+            .get_mut(frame)
+            .ok_or_else(|| TestCaseError::fail("missing frame"))?;
+        *hit += 1.0;
+    }
+    assert_eq!(render(&mut player, 4 * BEAT), expected);
+    Ok(())
+}

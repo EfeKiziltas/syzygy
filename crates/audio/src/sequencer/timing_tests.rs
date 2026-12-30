@@ -608,3 +608,68 @@ fn several_tempo_changes_at_one_moment_lose_and_repeat_no_stroke() -> TestResult
     }
     Ok(())
 }
+
+#[test]
+fn swing_edits_do_not_double_or_skip_the_current_offbeat() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let straight = StepDuration::EIGHTH;
+    let triplet = straight.swung(Swing::Eighth(SwingAmount::TRIPLET));
+    let moderate = straight.swung(Swing::Eighth(SwingAmount::DEFAULT));
+    for (before, after, expected) in [
+        (straight, triplet, [0, 12_000, 24_000, 40_000, 48_000]),
+        (triplet, straight, [0, 16_000, 24_000, 36_000, 48_000]),
+        (triplet, triplet, [0, 16_000, 24_000, 40_000, 48_000]),
+    ] {
+        let mut player = sequencer(48_000, 120, pattern(vec![track("X", before)?]))?;
+        player.play();
+        // Both directions, with more than one edit between the two possible hits.
+        let mut out = render(&mut player, 14_000);
+        for step in [moderate, after] {
+            let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track("X", step)?]))?);
+            out.extend(render(&mut player, 50));
+        }
+        out.extend(render(&mut player, 33_901));
+        assert_eq!(frames_of(&out), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn swing_starts_on_a_beat_rounded_up_to_the_next_buffer() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let straight = StepDuration::EIGHTH;
+    let triplet = straight.swung(Swing::Eighth(SwingAmount::TRIPLET));
+    let mut player = sequencer(44_100, 76, pattern(vec![track("X", straight)?]))?;
+    player.play();
+    let mut out = render(&mut player, 20_000);
+    let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track("X", triplet)?]))?);
+    out.extend(render(&mut player, 14_816));
+    // Beat 1 falls at frame 34,815.789, still due on the first frame here.
+    player.set_tempo(Tempo::new(76)?);
+    out.extend(render(&mut player, 24_000));
+    assert_eq!(frames_of(&out), [0, 17_408, 34_816, 58_026]);
+    Ok(())
+}
+
+#[test]
+fn swing_survives_rejoining_an_identical_master_clock() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let straight = StepDuration::EIGHTH;
+    let triplet = straight.swung(Swing::Eighth(SwingAmount::TRIPLET));
+    let tempo = Tempo::new(120)?;
+    for (before, after, offbeat) in [(straight, triplet, 12_000), (triplet, straight, 16_000)] {
+        let own = |step| -> Result<Arrangement, TestCaseError> {
+            Ok(impulse_arrangement(pattern(vec![track("X", step)?]))?
+                .with_own_tempo_tracks(tempo, vec![Some(tempo)]))
+        };
+        let mut player = Sequencer::new(48_000, tempo);
+        let _ = player.set_arrangement(own(before)?);
+        player.play();
+        let mut out = render(&mut player, 14_000);
+        let _ = player.set_arrangement(own(after)?);
+        let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track("X", after)?]))?);
+        out.extend(render(&mut player, 10_001));
+        assert_eq!(frames_of(&out), [0, offbeat, 24_000]);
+    }
+    Ok(())
+}

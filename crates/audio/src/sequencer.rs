@@ -14,7 +14,7 @@ use std::mem;
 
 use clock::{Clock, Lane, replace_lane};
 use num_traits::{CheckedSub as _, ToPrimitive as _};
-use syzygy_engine::{Beats, Hat, Part, Step, StepDuration, Tempo, Track};
+use syzygy_engine::{Beats, Hat, Part, Step, StepDuration, Swing, Tempo, Track};
 use tail::Tails;
 use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, mix_voice, start_voice};
 
@@ -22,6 +22,23 @@ use crate::arrangement::Arrangement;
 use crate::metronome::Metronome;
 use crate::strip::{ChannelStrip, StripSettings};
 use crate::transport::Transport;
+
+/// The local swing on either side of the most recent beat boundary.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TrackSwing {
+    /// The spacing in effect now.
+    pub current: Swing,
+    /// The preceding beat, for a playhead delayed by output latency.
+    pub previous: Swing,
+}
+
+impl TrackSwing {
+    /// Even spacing on both beats.
+    pub const STRAIGHT: Self = Self {
+        current: Swing::Straight,
+        previous: Swing::Straight,
+    };
+}
 
 /// How many tracks play at once; further tracks are ignored.
 pub const MAX_TRACKS: usize = 16;
@@ -531,6 +548,15 @@ impl Sequencer {
         )
     }
 
+    /// The spacing in effect on the track's local clock. A live edit can
+    /// be waiting for the next beat while this still gives the old swing.
+    #[must_use]
+    pub fn track_swing(&self, track: usize) -> TrackSwing {
+        self.lanes
+            .get(track)
+            .map_or(TrackSwing::STRAIGHT, Lane::swing)
+    }
+
     /// What it is doing.
     #[must_use]
     pub const fn transport(&self) -> Transport {
@@ -643,9 +669,12 @@ impl Sequencer {
             let was_own = source.map(|slot| old.own_timing(slot).is_some());
             match self.arrangement.own_timing(index) {
                 None => {
-                    // Rejoins the master beat; a stroke is carried over only
-                    // from a lane that already used master beats.
-                    replace_lane(lane, Some(track.step), master, now, was_own == Some(false));
+                    // Rejoining at the same position keeps pending offbeats.
+                    let continues = was_own.is_some_and(|own| {
+                        !own || lane.clock.position_after(now.saturating_sub(lane.base))
+                            == Some(master.anchor)
+                    });
+                    replace_lane(lane, Some(track.step), master, now, continues);
                 }
                 Some((own, step)) => {
                     let position = if was_own == Some(true) {
