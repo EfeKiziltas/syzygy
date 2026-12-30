@@ -100,6 +100,7 @@ pub(super) fn with_quieter_ride() -> Result<(DrumApp, SharedOutput, SharedHost),
 
 pub(super) fn with_sound_for(model: Model) -> (DrumApp, SharedOutput, SharedHost) {
     let output = fake::output();
+    output.borrow_mut().tempo = model.bpm;
     let host = fake::host([Ok(Rc::clone(&output))]);
     (with_model(Rc::clone(&host), model), output, host)
 }
@@ -278,7 +279,7 @@ pub(super) fn fresh_sound(path: &Path, rate: u32) -> Result<SoundSet, Box<dyn Er
     Ok(arrangement.sound(0).ok_or("no sound")?.clone())
 }
 
-pub(super) fn activity(transport: Transport, position: Option<Position>) -> Activity {
+pub(super) fn activity(transport: Transport, position: Option<&Position>) -> Activity<'_> {
     Activity {
         transport,
         awaiting_play: false,

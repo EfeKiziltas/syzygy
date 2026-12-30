@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use syzygy_audio::{Arrangement, ClickCache, StripSettings, Transport};
 use syzygy_document::arrangement::{Snapshot, Tracks};
 use syzygy_document::metronome::MetronomeChoice;
-use syzygy_document::model::{Position, StripChoice};
+use syzygy_document::model::{Position, StripChoice, TrackTiming};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
 
@@ -260,8 +260,7 @@ impl AudioLink {
         self.waiting.can_preview(self.transport())
     }
 
-    /// Rewind each clock by the output latency before choosing the swing
-    /// that was playing at that position.
+    /// Rewind each clock to the position heard on its published grid.
     #[must_use]
     pub fn heard_position(&self, model: &syzygy_document::model::Model) -> Option<Position> {
         let output = self.usable()?;
@@ -281,6 +280,8 @@ impl AudioLink {
             beats: clocks.beats,
             tracks: tracks.map(|slot| slot.map_or(clocks.beats, |clock| clock.beats)),
             start: clocks.start,
+            master: Some(clocks.tempo),
+            grid_change: clocks.grid_change,
             ..Position::steady(0.0)
         };
         if let Some(delay) = clocks.latency {
@@ -288,13 +289,12 @@ impl AudioLink {
                 tracks.get(i).copied().flatten().map(|clock| clock.tempo)
             });
         }
-        for ((track, swing), heard) in tracks
-            .into_iter()
-            .zip(&mut position.swing)
-            .zip(position.tracks)
-        {
+        for (track, timing) in tracks.into_iter().zip(&mut position.timing) {
             if let Some(clock) = track {
-                *swing = clock.swing.at(heard);
+                *timing = Some(TrackTiming {
+                    tempo: clock.tempo,
+                    step: clock.step,
+                });
             }
         }
         Some(position)
@@ -322,6 +322,12 @@ impl AudioLink {
         self.usable()
             .filter(|_| !self.sent.has_arrangement(wanted))
             .map(AudioOutput::sample_rate)
+    }
+
+    /// Last master tempo the output took, even if it has yet to publish it.
+    #[must_use]
+    pub fn accepted_tempo(&self) -> Option<Tempo> {
+        self.sent.tempo
     }
 
     /// Whether the arrangement given last is the one `wanted` asks for.

@@ -4,7 +4,7 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use syzygy_document::model::{
-    Model, Position, SoundChoice, realignment_text, seconds_until_visible_change,
+    Model, Position, SoundChoice, TrackTiming, realignment_text, seconds_until_visible_change,
 };
 use syzygy_document::sound_library::SoundLibrary;
 use syzygy_engine::{BeatsPerBar, Swing, SwingAmount};
@@ -51,10 +51,15 @@ fn benches(criterion: &mut Criterion) {
         });
     });
     criterion.bench_function("seconds_until_visible_change", |bencher| {
-        bencher.iter(|| seconds_until_visible_change(position, &model.rows, model.bpm));
+        bencher.iter(|| seconds_until_visible_change(&position, &model.rows, model.bpm));
     });
     let mut swung = position;
-    swung.swing.fill(Swing::Eighth(SwingAmount::DEFAULT));
+    for (timing, row) in swung.timing.iter_mut().zip(&model.rows) {
+        *timing = Some(TrackTiming {
+            step: row.timing(Swing::Eighth(SwingAmount::DEFAULT)),
+            tempo: model.bpm,
+        });
+    }
     criterion.bench_function("swung_playhead_all_rows", |bencher| {
         bencher.iter(|| {
             model
@@ -66,7 +71,7 @@ fn benches(criterion: &mut Criterion) {
         });
     });
     criterion.bench_function("swung_seconds_until_visible_change", |bencher| {
-        bencher.iter(|| seconds_until_visible_change(swung, &model.rows, model.bpm));
+        bencher.iter(|| seconds_until_visible_change(&swung, &model.rows, model.bpm));
     });
     // Looking up the sounds of every row, once they have been made.
     let mut library = SoundLibrary::new();

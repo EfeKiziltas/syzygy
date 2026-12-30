@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use syzygy_audio::MAX_TRACKS;
-use syzygy_engine::{StepDuration, Swing, Tempo};
+use syzygy_engine::{StepDuration, Tempo};
 
 use super::TrackRow;
 
@@ -58,6 +58,16 @@ fn swung_boundary(index: f64, step: StepDuration) -> f64 {
     })
 }
 
+/// The local grid and clock rate in the same buffer as the position.
+/// Both are needed to draw and to predict when the drawing will change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackTiming {
+    /// Effective spacing, including the swing heard after the output delay.
+    pub step: StepDuration,
+    /// Beats per minute of the track's clock.
+    pub tempo: Tempo,
+}
+
 /// Where playback is: the master position and the position of every track on its own clock.
 ///
 /// A track that follows the master tempo is at the master position. A track
@@ -70,8 +80,12 @@ pub struct Position {
     pub beats: f64,
     /// The same for each track, counted at its own tempo, by track number.
     pub tracks: [f64; MAX_TRACKS],
-    /// What each clock is playing, including a beat finishing with its old swing.
-    pub swing: [Swing; MAX_TRACKS],
+    /// Published master rate. A synthetic position can use the model instead.
+    pub master: Option<Tempo>,
+    /// How long until the next grid already in the output is heard.
+    pub grid_change: Option<Duration>,
+    /// Clocks matched by track identity, absent for a row not yet published.
+    pub timing: [Option<TrackTiming>; MAX_TRACKS],
     /// The master beat at which Play began: 0, or before that by the count-in of the
     /// metronome. Until beat 0 the metronome counts and no track plays.
     pub start: f64,
@@ -84,7 +98,9 @@ impl Position {
         Self {
             beats,
             tracks: [beats; MAX_TRACKS],
-            swing: [Swing::Straight; MAX_TRACKS],
+            master: None,
+            grid_change: None,
+            timing: [None; MAX_TRACKS],
             start: 0.0,
         }
     }
@@ -118,14 +134,24 @@ impl Position {
         master: Tempo,
         tempo: impl Fn(usize) -> Option<Tempo>,
     ) -> Self {
+        const UNITS: f64 = 60_000_000_000.0;
         if latency.is_zero() {
             return self;
         }
         let delay = latency.as_secs_f64();
         let earlier = |beats: f64, tempo: Tempo| {
-            // Divide last. Subtracting three beats directly from 4.6 can
-            // otherwise put the playhead just before the offbeat at 1.6.
-            ((beats * 60.0 - delay * f64::from(tempo.bpm())) / 60.0).max(self.start)
+            let offset = delay * f64::from(tempo.bpm()) / 60.0;
+            let heard = beats - offset;
+            // A nanosecond of delay at one BPM is 1/60 billion of a beat.
+            // Recover an integral number of these units only within the
+            // rounding error of the rewind. Leave other fractions alone.
+            let rounded = (heard * UNITS).round() / UNITS;
+            let error = 2.0 * f64::EPSILON * (beats.abs() + offset);
+            if (heard - rounded).abs() <= error {
+                rounded.max(self.start)
+            } else {
+                heard.max(self.start)
+            }
         };
         let mut tracks = self.tracks;
         for (index, beats) in tracks.iter_mut().enumerate() {
@@ -145,11 +171,13 @@ impl Position {
     }
 
     fn step_at_track(&self, index: usize, row: &TrackRow) -> (f64, f64) {
-        let swing = self.swing.get(index).copied().unwrap_or_default();
-        step_at(
-            self.of_track(index),
-            row.step.duration().with_playing_swing(swing),
-        )
+        let step = self
+            .timing
+            .get(index)
+            .copied()
+            .flatten()
+            .map_or_else(|| row.step.duration(), |clock| clock.step);
+        step_at(self.of_track(index), step)
     }
 
     /// The index of the step that is sounding when the row's clock is here.
@@ -176,13 +204,14 @@ impl Position {
 /// sensible number or there is no track and no readout to wait for.
 #[must_use]
 pub fn seconds_until_visible_change(
-    position: Position,
+    position: &Position,
     rows: &[TrackRow],
     master: Tempo,
 ) -> Option<f64> {
     if !position.beats.is_finite() {
         return None;
     }
+    let master = position.master.unwrap_or(master);
     let seconds_per_beat = |tempo: Tempo| 60.0 / f64::from(tempo.bpm());
     // The playhead of a row, which has none before beat 0, moves at each step
     // boundary on its own clock; the beat readout, which shows whole beats, at every whole
@@ -190,7 +219,12 @@ pub fn seconds_until_visible_change(
     let readout = Some((position.beats.floor() + 1.0 - position.beats) * seconds_per_beat(master));
     let playheads = rows.iter().enumerate().filter_map(|(index, row)| {
         let beats = position.of_track(index);
-        let tempo = row.own_bpm.unwrap_or(master);
+        let tempo = position
+            .timing
+            .get(index)
+            .copied()
+            .flatten()
+            .map_or_else(|| row.own_bpm.unwrap_or(master), |clock| clock.tempo);
         (beats.is_finite() && beats >= 0.0).then(|| {
             let (_, next) = position.step_at_track(index, row);
             (next - beats) * seconds_per_beat(tempo)
@@ -198,6 +232,7 @@ pub fn seconds_until_visible_change(
     });
     playheads
         .chain(readout)
+        .chain(position.grid_change.map(|delay| delay.as_secs_f64()))
         .filter(|left| left.is_finite() && *left > 0.0)
         .min_by(f64::total_cmp)
 }

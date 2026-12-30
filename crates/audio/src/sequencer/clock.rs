@@ -1,9 +1,8 @@
 //! Musical time in frames, for the whole pattern and for each track.
 
-use super::TrackSwing;
 use crate::sound::Contact;
 use num_traits::{CheckedAdd as _, CheckedSub as _};
-use syzygy_engine::{Beats, Step, StepDuration, Swing, Tempo, frame_at, lcm};
+use syzygy_engine::{Beats, Step, StepDuration, Tempo, frame_at, lcm};
 
 /// Maps musical time to frames since the last anchor.
 #[derive(Debug, Clone, Copy)]
@@ -53,7 +52,6 @@ impl Clock {
 /// A swing edit waiting for the start of a local beat.
 #[derive(Debug, Clone, Copy)]
 struct Change {
-    beat: u64,
     index: u64,
     step: StepDuration,
 }
@@ -63,7 +61,7 @@ impl Change {
     /// local eighths or sixteenths this is the next beat. A caller supplying
     /// a scaled grid directly may have a pair spanning several master beats.
     fn between(old: StepDuration, step: StepDuration, due_from: Beats) -> Option<Self> {
-        if old.swing() == step.swing() {
+        if old.resolved() == step.resolved() {
             return None;
         }
         let length = step.beats();
@@ -73,11 +71,60 @@ impl Change {
         let first = due_from.numer().div_ceil(*due_from.denom());
         let groups = first.div_ceil(beats);
         Some(Self {
-            beat: groups.checked_mul(beats)?,
             index: groups.checked_mul(steps)?,
             step,
         })
     }
+}
+
+/// The step on this grid and the earlier spacing still on its way to the speakers.
+#[derive(Debug, Clone, Copy)]
+struct Spacing {
+    step: StepDuration,
+    /// Frame of each change and the grid just before it, newest first.
+    previous: [(u64, StepDuration); 3],
+}
+
+impl Spacing {
+    const fn new(step: StepDuration) -> Self {
+        Self {
+            step,
+            previous: [(0, step); 3],
+        }
+    }
+
+    fn changed(self, frame: u64, step: StepDuration) -> Self {
+        let [last, earlier, _] = self.previous;
+        Self {
+            step,
+            previous: [(frame, self.step), last, earlier],
+        }
+    }
+
+    /// Rewind the changes that are still travelling to the speakers.
+    /// The last change we cross is the first one the listener will hear.
+    fn heard(self, now: u64, delay: u64) -> (StepDuration, Option<u64>) {
+        let mut step = self.step;
+        let mut next = None;
+        for (start, old) in self.previous {
+            let age = now.saturating_sub(start);
+            if start == 0 || age >= delay {
+                break;
+            }
+            step = old;
+            next = Some(delay - age);
+        }
+        (step, next)
+    }
+}
+
+/// State immediately before the first edit at a frame. Undoing a switch
+/// to the master must restore the local position as well as the old grid.
+#[derive(Debug, Clone, Copy)]
+struct Before {
+    anchor: Beats,
+    due_from: Beats,
+    spacing: Spacing,
 }
 
 /// Where one track is: its own clock and the next step to play.
@@ -98,16 +145,15 @@ pub(super) struct Lane {
     pub(super) base: u64,
     /// Strokes from this time on have not sounded before `base`. It is the
     /// anchor or up to half a frame before it.
-    due_from: Beats,
+    pub(super) due_from: Beats,
     /// One step of the track, in the beats of `clock`.
-    pub(super) step: StepDuration,
+    spacing: Spacing,
     /// Spacing before any edits at this frame. Several arrangements can
-    /// arrive together, including an edit and its Undo.
-    before_edits: StepDuration,
+    /// arrive together, including an edit and its Undo. A new lane has
+    /// no earlier spacing until it has actually played.
+    before_edits: Option<Before>,
     /// Change the spacing after this beat boundary has actually sounded.
     pending: Option<Change>,
-    /// Local beat of the last change and the spacing before it.
-    previous: Option<(u64, [Swing; 3])>,
     pub(super) next_index: u64,
     /// The frame, counted from `base`, of the next step.
     ///
@@ -122,11 +168,10 @@ impl Lane {
             clock,
             base: 0,
             due_from: clock.anchor,
-            step: StepDuration::QUARTER,
-            before_edits: StepDuration::QUARTER,
+            spacing: Spacing::new(StepDuration::QUARTER),
+            before_edits: None,
             contacts: [Contact::First; 3],
             pending: None,
-            previous: None,
             next_index: 0,
             next_frame: None,
         }
@@ -147,11 +192,27 @@ impl Lane {
         lane.base = base;
         lane.due_from = due_from;
         if let Some(step) = step {
-            lane.before_edits = step;
-            lane.step = step;
+            lane.spacing = Spacing::new(step);
             lane.point_at(step.first_index_at_or_after(due_from));
         }
         lane
+    }
+
+    /// Repeated edits at the same instant all start from the last audible clock.
+    pub(super) fn anchor_at_edit(&self, now: u64) -> Option<Beats> {
+        if self.base == now {
+            Some(
+                self.before_edits
+                    .map_or(self.clock.anchor, |old| old.anchor),
+            )
+        } else {
+            self.clock.position_after(now.saturating_sub(self.base))
+        }
+    }
+
+    /// Step in beats of this track's clock.
+    pub(super) fn step(&self) -> StepDuration {
+        self.spacing.step
     }
 
     pub(super) fn next_contact(&mut self, step: Step) -> Contact {
@@ -178,37 +239,16 @@ impl Lane {
         Some(due.saturating_sub(now))
     }
 
-    fn changed(&self, change: Change) -> TrackSwing {
-        let current = self.step.swing();
-        let (since, [last, earlier, _]) = self.previous.unwrap_or((0, [current; 3]));
-        let previous = match change.beat.saturating_sub(since) {
-            1 => [current, last, earlier],
-            2 => [current, current, last],
-            _ => [current; 3],
-        };
-        TrackSwing {
-            current: change.step.swing(),
-            previous,
-            since: change.beat,
-        }
-    }
-
-    pub(super) fn swing(&self, now: u64) -> TrackSwing {
-        // The player publishes before rendering the buffer. Include a
-        // change due on its first frame, even when the beat rounded up.
+    /// Spacing heard at the output, including a change due on the first
+    /// frame of the buffer about to be rendered.
+    pub(super) fn heard_step(&self, now: u64, delay: u64) -> (StepDuration, Option<u64>) {
         if let Some(change) = self.pending
             && self.next_index == change.index
             && self.is_due(now)
         {
-            return self.changed(change);
+            return self.spacing.changed(now, change.step).heard(now, delay);
         }
-        let current = self.step.swing();
-        let (since, previous) = self.previous.unwrap_or((0, [current; 3]));
-        TrackSwing {
-            current,
-            previous,
-            since,
-        }
+        self.spacing.heard(now, delay)
     }
 
     /// Points at step `index`, or at nothing.
@@ -217,12 +257,12 @@ impl Lane {
         if let Some(change) = self.pending
             && self.next_index > change.index
         {
-            self.previous = Some((change.beat, self.changed(change).previous));
-            self.step = change.step;
+            let frame = self.base.saturating_add(self.next_frame.unwrap_or(0));
+            self.spacing = self.spacing.changed(frame, change.step);
             self.pending = None;
         }
         self.next_frame = index
-            .and_then(|index| self.step.time_of(index))
+            .and_then(|index| self.spacing.step.time_of(index))
             .and_then(|time| self.clock.frame_of(time));
     }
 }
@@ -231,9 +271,10 @@ impl Lane {
 /// the current beat with the same swing. Only a new track starts afresh.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Transition {
-    New,
+    New(Beats),
     Continue,
-    Rejoin,
+    /// Earliest time still due on the master, including rounding at the boundary.
+    Rejoin(Beats),
 }
 
 /// Puts a track on a new clock from `now` (frames since playback began).
@@ -244,48 +285,44 @@ pub(super) fn replace_lane(
     now: u64,
     transition: Transition,
 ) {
-    let due_from = if transition != Transition::Continue {
-        clock.anchor
-    } else if now == lane.base {
-        // Nothing was rendered since the last change, so what was due still is.
-        lane.due_from
-    } else {
-        let rendered = now.saturating_sub(lane.base);
-        lane.clock.unrendered_from(rendered).unwrap_or(clock.anchor)
+    let before = match transition {
+        Transition::New(_) => None,
+        Transition::Continue | Transition::Rejoin(_) if now == lane.base => lane.before_edits,
+        Transition::Continue | Transition::Rejoin(_) => {
+            let anchor = match transition {
+                Transition::Rejoin(_) => lane.anchor_at_edit(now).unwrap_or(clock.anchor),
+                Transition::Continue | Transition::New(_) => clock.anchor,
+            };
+            let rendered = now.saturating_sub(lane.base);
+            Some(Before {
+                anchor,
+                due_from: lane.clock.unrendered_from(rendered).unwrap_or(anchor),
+                spacing: lane.spacing,
+            })
+        }
     };
-    let before = if lane.base == now {
-        lane.before_edits
-    } else {
-        lane.step
+    let due_from = match transition {
+        Transition::New(due) | Transition::Rejoin(due) => due,
+        Transition::Continue => before.map_or(lane.due_from, |old| old.due_from),
     };
-    let established = transition != Transition::New && now > 0;
-    let same_grid = established && step.is_some_and(|new| new.beats() == before.beats());
-    let pending = step.and_then(|new| {
-        // A written grid can change immediately. While a swing edit waits,
-        // keep the spacing already heard where the new grid supports it.
-        let active = if same_grid {
-            before
-        } else if established && lane.pending.is_some() {
-            new.swung(before.swing())
-        } else {
-            return None;
-        };
-        Change::between(active, new, due_from).map(|change| (active, change))
-    });
-    let (active, pending) = pending.map_or((step, None), |(old, change)| (Some(old), Some(change)));
-    *lane = Lane {
-        before_edits: if established {
-            before
-        } else {
-            active.unwrap_or(StepDuration::QUARTER)
-        },
-        pending,
-        previous: if same_grid && transition == Transition::Continue {
-            lane.previous
-        } else {
-            None
-        },
-        contacts: lane.contacts,
-        ..Lane::start(clock, now, active, due_from)
+    // Finish the current beat on the same grid. A new note length takes
+    // effect immediately, including its own swing eligibility. An edit
+    // undone in the queue has neither sounded nor erased earlier history.
+    let mut next = match (before.map(|old| old.spacing), step) {
+        (Some(old), Some(new)) if old.step.beats() == new.beats() => {
+            let mut next = Lane::start(clock, now, Some(old.step), due_from);
+            next.spacing = old;
+            next.pending = Change::between(old.step, new, due_from);
+            next
+        }
+        (Some(old), Some(new)) => {
+            let mut next = Lane::start(clock, now, step, due_from);
+            next.spacing = old.changed(now, new);
+            next
+        }
+        (None, _) | (_, None) => Lane::start(clock, now, step, due_from),
     };
+    next.before_edits = before;
+    next.contacts = lane.contacts;
+    *lane = next;
 }

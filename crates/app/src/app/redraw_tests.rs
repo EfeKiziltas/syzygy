@@ -110,7 +110,7 @@ fn playing_waits_for_the_next_visible_change() {
     let app = quiet();
     // At 100 bpm each sixteenth lasts 150 ms.
     assert_eq!(
-        app.repaint_wait(activity(Transport::Playing, Some(steady(0.0)))),
+        app.repaint_wait(activity(Transport::Playing, Some(&steady(0.0)))),
         Some(Duration::from_millis(150))
     );
 }
@@ -118,9 +118,10 @@ fn playing_waits_for_the_next_visible_change() {
 #[test]
 fn playing_waits_one_buffer_longer_for_the_position_to_be_published() {
     let app = quiet();
+    let start = steady(0.0);
     let buffered = Activity {
         buffer: Duration::from_millis(5),
-        ..activity(Transport::Playing, Some(steady(0.0)))
+        ..activity(Transport::Playing, Some(&start))
     };
     assert_eq!(app.repaint_wait(buffered), Some(Duration::from_millis(155)));
 }
@@ -128,10 +129,11 @@ fn playing_waits_one_buffer_longer_for_the_position_to_be_published() {
 #[test]
 fn playing_draws_once_more_when_the_new_order_is_due_even_if_the_next_change_is_far() {
     let app = quiet();
+    let start = steady(0.0);
     let due = |look_again| Activity {
         look_again,
         buffer: Duration::from_millis(46),
-        ..activity(Transport::Playing, Some(steady(0.0)))
+        ..activity(Transport::Playing, Some(&start))
     };
     let soon = Duration::from_millis(60);
     assert_eq!(app.repaint_wait(due(Some(soon))), Some(soon));
@@ -157,7 +159,7 @@ fn playing_never_draws_faster_than_the_frame_interval() {
     let app = quiet();
     // A hair before a step: the wait would be microseconds, but is capped.
     assert_eq!(
-        app.repaint_wait(activity(Transport::Playing, Some(steady(0.249_999)))),
+        app.repaint_wait(activity(Transport::Playing, Some(&steady(0.249_999)))),
         Some(FRAME_INTERVAL)
     );
     let settling = Activity {
@@ -179,7 +181,7 @@ fn playing_without_a_known_position_still_polls() {
         Some(MAX_WAIT)
     );
     assert_eq!(
-        app.repaint_wait(activity(Transport::Playing, Some(steady(f64::NAN)))),
+        app.repaint_wait(activity(Transport::Playing, Some(&steady(f64::NAN)))),
         Some(MAX_WAIT)
     );
 }
@@ -216,7 +218,7 @@ fn play_for(
         let wait = app
             .repaint_wait(Activity {
                 buffer,
-                ..activity(Transport::Playing, Some(heard))
+                ..activity(Transport::Playing, Some(&heard))
             })
             .ok_or("no wake-up")?;
         now += wait.as_secs_f64();

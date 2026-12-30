@@ -226,12 +226,12 @@ impl DrumApp {
         // Retry may see a newer transport and clear the pending Play before
         // the window has drawn the first frame of playback.
         let awaiting_play = self.audio.awaiting_play();
-        let position = self.heard_position();
+        let position = if running { self.heard_position() } else { None };
         let problem = self.audio.notice().map(Notice::error);
         self.notices.follow(Topic::Output, problem, now);
         self.notices.expire(now);
 
-        let (top_bar, tracks) = self.draw(ui, &before, command, position.filter(|_| running));
+        let (top_bar, tracks) = self.draw(ui, &before, command, position.as_ref());
         self.hear_metronome(settings_before);
         if let Some(topic) = top_bar.dismissed {
             self.notices.take(topic);
@@ -311,7 +311,7 @@ impl DrumApp {
         self.update_title(&ctx);
         self.keep_copy(&ctx);
         self.keep_settings(&ctx);
-        self.schedule_repaint(&ctx, now, transport, awaiting_play, position);
+        self.schedule_repaint(&ctx, now, transport, awaiting_play, position.as_ref());
     }
 
     /// Draws the window. `before` is the pattern as this frame found it, and
@@ -321,7 +321,7 @@ impl DrumApp {
         ui: &mut egui::Ui,
         before: &Layout,
         command: Command,
-        position: Option<Position>,
+        position: Option<&Position>,
     ) -> (TopBarOutput, TrackListOutput) {
         if self.is_asking() {
             syzygy::focus::disable_editor(ui);

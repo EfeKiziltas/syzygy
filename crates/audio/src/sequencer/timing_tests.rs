@@ -674,6 +674,14 @@ fn swing_survives_rejoining_an_identical_master_clock() -> TestResult {
     Ok(())
 }
 
+fn heard_swing(player: &Sequencer, millis: u64) -> Result<syzygy_engine::Swing, TestCaseError> {
+    let clock = player
+        .track_clocks(std::time::Duration::from_millis(millis))
+        .next()
+        .ok_or(TestCaseError::fail("no clock"))?;
+    Ok(clock.step.swing())
+}
+
 #[test]
 fn swing_report_matches_the_start_of_the_buffer_before_rendering() -> TestResult {
     use syzygy_engine::{Swing, SwingAmount};
@@ -689,17 +697,13 @@ fn swing_report_matches_the_start_of_the_buffer_before_rendering() -> TestResult
             straight.swung(new),
         )?]))?);
         render(&mut player, first - 1_001);
-        assert_eq!(player.track_swing(0), super::TrackSwing::STRAIGHT);
+        assert_eq!(heard_swing(&player, 0)?, Swing::Straight);
         render(&mut player, 1);
-        let edited = super::TrackSwing {
-            current: new,
-            previous: [Swing::Straight; 3],
-            since: 1,
-        };
-        assert_eq!(player.track_swing(0), edited);
+        assert_eq!(heard_swing(&player, 0)?, new);
+        assert_eq!(heard_swing(&player, 1)?, Swing::Straight);
         render(&mut player, second - first);
-        assert_eq!(player.track_swing(0).at(1.8), new);
-        assert_eq!(player.track_swing(0).at(0.5), Swing::Straight);
+        assert_eq!(heard_swing(&player, 1)?, new);
+        assert_eq!(heard_swing(&player, 1_000)?, Swing::Straight);
     }
     Ok(())
 }
@@ -722,29 +726,27 @@ fn swing_survives_several_changes_on_the_way_to_the_speakers() -> TestResult {
         render(&mut player, 7_200);
     }
     // Here 450 ms of output latency spans three local beats.
-    let timing = player.track_swing(0);
-    assert_eq!(timing.at(0.6), Swing::Straight);
-    assert_eq!(timing.at(1.6), first);
-    assert_eq!(timing.at(2.6), second);
-    assert_eq!(timing.at(3.6), third);
+    assert_eq!(heard_swing(&player, 450)?, Swing::Straight);
+    assert_eq!(heard_swing(&player, 300)?, first);
+    assert_eq!(heard_swing(&player, 150)?, second);
+    assert_eq!(heard_swing(&player, 0)?, third);
     render(&mut player, 7_200);
     let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track(".X", step)?]))?);
     render(&mut player, 7_200);
-    let timing = player.track_swing(0);
-    assert_eq!(timing.at(2.6), second);
-    assert_eq!(timing.at(3.6), third);
-    assert_eq!(timing.at(4.6), third);
-    assert_eq!(timing.at(5.6), Swing::Straight);
-    // A longer gap leaves no trace of the earlier changes.
+    assert_eq!(heard_swing(&player, 450)?, second);
+    assert_eq!(heard_swing(&player, 300)?, third);
+    assert_eq!(heard_swing(&player, 150)?, third);
+    assert_eq!(heard_swing(&player, 0)?, Swing::Straight);
     render(&mut player, 14_400);
     let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track(
         ".X",
         step.swung(first),
     )?]))?);
     render(&mut player, 7_200);
-    let timing = player.track_swing(0);
-    assert_eq!(timing.previous, [Swing::Straight; 3]);
-    assert_eq!(timing.at(8.0), first);
+    assert_eq!(heard_swing(&player, 450)?, Swing::Straight);
+    assert_eq!(heard_swing(&player, 0)?, first);
+    // Anything earlier than three changes uses the oldest known grid.
+    assert_eq!(heard_swing(&player, 2_000)?, second);
     Ok(())
 }
 
@@ -827,5 +829,222 @@ fn a_scaled_swung_grid_waits_for_a_shared_boundary() -> TestResult {
     let _ = player.set_arrangement(scaled(swing)?);
     out.extend(render(&mut player, 55_000));
     assert_eq!(frames_of(&out), [0, 24_000, 48_000, 84_000]);
+    Ok(())
+}
+
+#[test]
+fn an_unrendered_grid_edit_preserves_the_swing_already_on_its_way() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let eighth = StepDuration::EIGHTH;
+    let swing = Swing::Eighth(SwingAmount::new(75).ok_or(TestCaseError::fail("amount"))?);
+    let mut player = sequencer(48_000, 120, pattern(vec![track("X", eighth)?]))?;
+    player.play();
+    render(&mut player, 14_000);
+    let arrangement = |grid: StepDuration| -> Result<_, TestCaseError> {
+        impulse_arrangement(pattern(vec![track("X", grid.swung(swing))?]))
+    };
+    let _ = player.set_arrangement(arrangement(eighth)?);
+    render(&mut player, 11_200);
+    assert_eq!(heard_swing(&player, 225)?, Swing::Straight);
+    assert_eq!(heard_swing(&player, 0)?, swing);
+    let _ = player.set_arrangement(arrangement(StepDuration::SIXTEENTH)?);
+    let _ = player.set_arrangement(arrangement(eighth)?);
+    assert_eq!(heard_swing(&player, 225)?, Swing::Straight);
+    assert_eq!(heard_swing(&player, 0)?, swing);
+    Ok(())
+}
+
+#[test]
+fn a_new_tuplet_never_inherits_pending_swing() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let eighth = StepDuration::EIGHTH;
+    let swung = eighth.swung(Swing::Eighth(SwingAmount::TRIPLET));
+    let mut player = sequencer(48_000, 120, pattern(vec![track("X", swung)?]))?;
+    player.play();
+    let mut out = render(&mut player, 14_000);
+    for step in [eighth, StepDuration::tuplet(4, 1)?.resolved()] {
+        let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track("X", step)?]))?);
+    }
+    out.extend(render(&mut player, 9_999));
+    assert_eq!(frames_of(&out), [0, 18_000]);
+    Ok(())
+}
+
+#[test]
+fn a_scaled_phase_change_with_the_same_amount_cannot_repeat_a_hit() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let swing = Swing::Eighth(SwingAmount::new(75).ok_or(TestCaseError::fail("amount"))?);
+    let old = StepDuration::EIGHTH.swung(swing);
+    let new = StepDuration::SIXTEENTH
+        .swung(swing)
+        .at_tempo(Tempo::clamped(60), Tempo::clamped(120))
+        .ok_or(TestCaseError::fail("step"))?;
+    let mut player = sequencer(48_000, 120, pattern(vec![track("X", old)?]))?;
+    player.play();
+    let mut out = render(&mut player, 28_800);
+    let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track("X", new)?]))?);
+    out.extend(render(&mut player, 41_200));
+    assert_eq!(frames_of(&out), [0, 18_000, 24_000, 42_000, 48_000, 66_000]);
+    Ok(())
+}
+
+#[test]
+fn rejoining_swing_keeps_the_rounded_master_beat() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let (own, master) = (Tempo::new(75)?, Tempo::new(76)?);
+    let straight = StepDuration::EIGHTH;
+    let triplet = straight.swung(Swing::Eighth(SwingAmount::TRIPLET));
+    let local = |step: StepDuration| -> Result<_, TestCaseError> {
+        let converted = step
+            .at_tempo(own, master)
+            .ok_or(TestCaseError::fail("step"))?;
+        Ok(impulse_arrangement(pattern(vec![track("X", converted)?]))?
+            .with_own_tempo_tracks(master, vec![Some(own)]))
+    };
+    let mut player = Sequencer::new(44_100, master);
+    let _ = player.set_arrangement(local(straight)?);
+    player.play();
+    let mut out = render(&mut player, 20_000);
+    let _ = player.set_arrangement(local(triplet)?);
+    out.extend(render(&mut player, 14_816));
+    // The local eighth was at 17,640. Beat one of the master, at 34,815.789,
+    // is still due at the start of this buffer. Its offbeat is at 5/3 beats.
+    let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track("X", triplet)?]))?);
+    out.extend(render(&mut player, 24_000));
+    assert_eq!(frames_of(&out), [0, 17_640, 34_816, 58_026]);
+    Ok(())
+}
+
+#[test]
+fn a_new_track_starts_with_the_last_swing_queued_before_its_first_frame() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let straight = StepDuration::EIGHTH;
+    let triplet = straight.swung(Swing::Eighth(SwingAmount::TRIPLET));
+    for steps in [vec![triplet], vec![straight, triplet]] {
+        let mut player = Sequencer::new(48_000, Tempo::new(120)?);
+        player.play();
+        let mut out = render(&mut player, 14_000);
+        for step in steps {
+            let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track("X", step)?]))?);
+        }
+        out.extend(render(&mut player, 11_000));
+        assert_eq!(frames_of(&out), [16_000, 24_000]);
+    }
+    Ok(())
+}
+
+#[test]
+fn stopped_own_clocks_keep_their_position_on_tempo_and_order_edits() -> TestResult {
+    let own = Tempo::new(60)?;
+    for change_master in [true, false] {
+        let mut player = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = player.set_arrangement(named(120, &[(1, "X", Some(own)), (2, "X", None)])?);
+        player.play();
+        render(&mut player, 12_000);
+        player.stop();
+        let slot = if change_master {
+            player.set_tempo(Tempo::new(100)?);
+            0
+        } else {
+            let _ = player.set_arrangement(named(120, &[(2, "X", None), (1, "X", Some(own))])?);
+            1
+        };
+        assert!((player.track_position_beats_f64(slot) - 0.25).abs() < 1e-9);
+        assert!((player.position_beats_f64() - 0.5).abs() < 1e-9);
+    }
+    Ok(())
+}
+
+#[test]
+fn undoing_a_rejoin_before_a_buffer_keeps_the_local_swing_phase() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let (own, master) = (Tempo::new(60)?, Tempo::new(120)?);
+    let step = StepDuration::EIGHTH.swung(Swing::Eighth(SwingAmount::TRIPLET));
+    let converted = step
+        .at_tempo(own, master)
+        .ok_or(TestCaseError::fail("step"))?;
+    let local = impulse_arrangement(pattern(vec![track("X", converted)?]))?
+        .with_own_tempo_tracks(master, vec![Some(own)]);
+    let mut player = Sequencer::new(48_000, master);
+    let _ = player.set_arrangement(local.clone());
+    player.play();
+    let mut out = render(&mut player, 24_000);
+    let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track("X", step)?]))?);
+    let _ = player.set_arrangement(local);
+    out.extend(render(&mut player, 12_000));
+    assert_eq!(frames_of(&out), [0, 32_000]);
+    Ok(())
+}
+
+#[test]
+fn a_fractional_output_frame_still_belongs_to_the_old_swing_grid() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let step = StepDuration::EIGHTH.swung(Swing::Eighth(SwingAmount::TRIPLET));
+    let mut player = sequencer(48_000, 120, pattern(vec![track("X", step)?]))?;
+    player.play();
+    render(&mut player, 12_000);
+    let new = StepDuration::SIXTEENTH;
+    let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track("X", new)?]))?);
+    let heard = |player: &Sequencer| {
+        player
+            .track_clocks(std::time::Duration::from_micros(5_333))
+            .next()
+            .map(|clock| (clock.step, clock.change_in))
+    };
+    render(&mut player, 255);
+    assert_eq!(heard(&player), Some((step, Some(1))));
+    render(&mut player, 1);
+    assert_eq!(heard(&player), Some((new, None)));
+    Ok(())
+}
+
+#[test]
+fn a_new_swing_track_gets_the_rounded_downbeat_once_even_after_repeated_edits() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let step = StepDuration::EIGHTH.swung(Swing::Eighth(SwingAmount::TRIPLET));
+    for copies in [1, 2] {
+        let mut player = Sequencer::new(44_100, Tempo::new(76)?);
+        player.play();
+        render(&mut player, 34_816);
+        for _ in 0..copies {
+            let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track("X", step)?]))?);
+        }
+        let out = render(&mut player, 23_211);
+        assert_eq!(frames_of(&out), [0, 23_210]);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_next_swing_grid_change_is_the_first_unheard_one() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let old = StepDuration::EIGHTH.swung(Swing::Eighth(
+        SwingAmount::new(75).ok_or(TestCaseError::fail("amount"))?,
+    ));
+    let mut player = sequencer(44_100, 355, pattern(vec![track("X", old)?]))?;
+    player.play();
+    render(&mut player, 5_000);
+    let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track(
+        "X",
+        StepDuration::EIGHTH,
+    )?]))?);
+    render(&mut player, 2_680);
+    // The listener has reached frame 7453.9875. Beat 1 starts at frame 7454.
+    let clock = |player: &Sequencer| {
+        player
+            .track_clocks(std::time::Duration::from_micros(5_125))
+            .next()
+            .map(|clock| (clock.step, clock.change_in))
+    };
+    assert_eq!(clock(&player), Some((old, Some(1))));
+    let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track(
+        "X",
+        StepDuration::QUARTER,
+    )?]))?);
+    assert_eq!(clock(&player), Some((old, Some(1))));
+    render(&mut player, 1);
+    assert_eq!(clock(&player), Some((StepDuration::EIGHTH, Some(226))));
+    render(&mut player, 226);
+    assert_eq!(clock(&player), Some((StepDuration::QUARTER, None)));
     Ok(())
 }

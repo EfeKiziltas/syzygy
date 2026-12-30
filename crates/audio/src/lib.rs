@@ -41,7 +41,7 @@ pub use eq::{EqSettings, Equalizer, MAX_GAIN_DB};
 pub use limiter::{LIMITER_THRESHOLD, limit};
 pub use metronome::{ClickCache, ClickSound, CountIn, Metronome};
 pub use mixer::Mixer;
-pub use sequencer::{MAX_TRACKS, Sequencer, TrackSwing};
+pub use sequencer::{MAX_TRACKS, Sequencer, TrackClock};
 pub use sound::{Sound, SoundSet};
 pub use strip::{ChannelStrip, StripSettings};
 pub use synth::{Bell, Cymbal, Design, DesignError, Drum, Flaw, Knob, Unit};

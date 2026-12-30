@@ -2338,3 +2338,82 @@ fn the_hat_slash_follows_the_written_strokes_in_both_themes() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn the_swing_playhead_waits_for_the_published_grid() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = four_tracks();
+    model.rows.truncate(1);
+    model.set_notation(0, "X...");
+    let row = model.rows.first_mut().ok_or("row")?;
+    row.step = StepChoice::Eighth;
+    let swing = Swing::Eighth(SwingAmount::new(75).ok_or("amount")?);
+    row.swing = Some(swing);
+    let output = fake::output();
+    {
+        let mut state = output.borrow_mut();
+        state.transport = Transport::Playing;
+        state.position = 0.6;
+        state.ids = vec![syzygy_audio::TrackId(row.id.get())];
+        state.steps = vec![syzygy_engine::StepDuration::EIGHTH.swung(swing)];
+    }
+    let mut harness = window(
+        with_model(fake::host([Ok(Rc::clone(&output))]), model),
+        crate::OPENING_SIZE.x,
+        egui::Theme::Dark,
+    );
+    let check = |harness: &Harness<'static, DrumApp>, name: &str| {
+        let target = harness.get_by_label(name).rect();
+        let (_, boxes) = painted(harness);
+        assert!(
+            boxes
+                .iter()
+                .any(|b| b.stroke == theme::playhead_ring(egui::Theme::Dark)
+                    && target.contains(b.rect.center())),
+            "{name}"
+        );
+    };
+    harness.run();
+    let first = "Track 1 step 1: accent";
+    check(&harness, first);
+    output.borrow_mut().queue = fake::Queue::Full(100);
+    harness
+        .state_mut()
+        .model
+        .rows
+        .first_mut()
+        .ok_or("row")?
+        .step = StepChoice::Tuplet {
+        strokes: 4,
+        beats: 1,
+    };
+    harness.run();
+    check(&harness, first);
+    output.borrow_mut().queue = fake::Queue::Open;
+    harness.run();
+    check(&harness, first);
+    output.borrow_mut().steps = vec![syzygy_engine::StepDuration::SIXTEENTH];
+    harness.run();
+    check(&harness, "Track 1 step 3: rest");
+    Ok(())
+}
+
+#[test]
+fn swing_meets_a_triplet_in_the_window_only_at_the_exact_ratio() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = sixteenths(&[(Instrument::Kick, ".X"), (Instrument::Kick, "..X")]);
+    model.rows.first_mut().ok_or("eighth")?.step = StepChoice::Eighth;
+    model.rows.last_mut().ok_or("triplet")?.step = StepChoice::EighthTriplet;
+    model.swing = Swing::Eighth(SwingAmount::TRIPLET);
+    let mut harness = tall(quiet_for(model));
+    assert_eq!(meeting_rings(&harness).len(), 2);
+    assert_eq!(
+        harness.state().overview.limb_notice(),
+        Some("1 limb conflict")
+    );
+    harness.state_mut().model.swing = Swing::Eighth(SwingAmount::new(67).ok_or("amount")?);
+    harness.run();
+    assert_eq!(meeting_rings(&harness), [] as [egui::Rect; 0]);
+    assert_eq!(harness.state().overview.limb_notice(), None);
+    Ok(())
+}

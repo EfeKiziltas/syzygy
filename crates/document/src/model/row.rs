@@ -337,7 +337,7 @@ impl TrackRow {
         Track {
             part: self.instrument.part(self.sound.variant),
             cell: self.cell.clone(),
-            step: self.in_master_beats(self.timing(swing), master),
+            step: self.in_master_beats(self.timing(swing).resolved(), master),
         }
     }
 

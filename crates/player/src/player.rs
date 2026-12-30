@@ -8,10 +8,8 @@ use std::time::Duration;
 
 use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
-use syzygy_audio::{
-    Arrangement, MAX_TRACKS, Metronome, Mixer, StripSettings, TrackId, TrackSwing, Transport,
-};
-use syzygy_engine::{Step, Swing, SwingAmount, Tempo};
+use syzygy_audio::{Arrangement, MAX_TRACKS, Metronome, Mixer, StripSettings, TrackId, Transport};
+use syzygy_engine::{Step, StepDuration, Swing, SwingAmount, Tempo};
 use thiserror::Error;
 
 /// How many commands can wait for the audio thread, a Stop aside.
@@ -130,20 +128,62 @@ fn swing_from(code: u8) -> Swing {
     }
 }
 
+/// Fields of one published track. The shared generation protects the
+/// complete reading, including the two halves of the nominal step length.
+#[derive(Default)]
+struct SharedTrack {
+    id: AtomicU64,
+    bpm: AtomicU16,
+    numerator: AtomicU64,
+    denominator: AtomicU64,
+    position_bits: AtomicU64,
+    swing: AtomicU8,
+    four_steps: AtomicBool,
+}
+
+impl SharedTrack {
+    fn position(&self) -> f64 {
+        f64::from_bits(self.position_bits.load(Ordering::Relaxed))
+    }
+
+    fn read(&self) -> TrackPosition {
+        let step = StepDuration::new(
+            self.numerator.load(Ordering::Relaxed),
+            self.denominator.load(Ordering::Relaxed),
+        );
+        // A scaled grid cannot be inferred from its length. Restore the
+        // original subdivision before scaling it to the published length.
+        let swing = swing_from(self.swing.load(Ordering::Relaxed));
+        let grid =
+            if self.four_steps.load(Ordering::Relaxed) || matches!(swing, Swing::Sixteenth(_)) {
+                StepDuration::SIXTEENTH
+            } else {
+                StepDuration::EIGHTH
+            };
+        TrackPosition {
+            id: TrackId(self.id.load(Ordering::Relaxed)),
+            beats: self.position(),
+            tempo: Tempo::clamped(self.bpm.load(Ordering::Relaxed)),
+            // A slot can be uninitialised during its first publication.
+            // That generation will be discarded by the reader.
+            step: grid
+                .swung(swing)
+                .scaled_to(step.unwrap_or(StepDuration::QUARTER)),
+        }
+    }
+}
+
 /// Values the audio thread publishes for the UI to read without locking.
 pub(crate) struct Shared {
     /// Odd while the single writer publishes a new set of clocks.
     generation: AtomicU64,
     master_bpm: AtomicU16,
-    track_bpm: [AtomicU16; MAX_TRACKS],
+    tracks: [SharedTrack; MAX_TRACKS],
     /// The `f64` position in beats, stored as its bits.
     position_bits: AtomicU64,
-    /// The `f64` position of each track on its own clock, in its own beats,
-    /// stored as bits.
-    track_position_bits: [AtomicU64; MAX_TRACKS],
-    track_swing: [AtomicU64; MAX_TRACKS],
-    track_ids: [AtomicU64; MAX_TRACKS],
     track_count: AtomicUsize,
+    /// First unheard change in frames, zero when there is none.
+    grid_frames: AtomicU64,
     /// The `f64` position at which the last Play began, stored as its bits.
     start_bits: AtomicU64,
     /// How many frames the last buffer held.
@@ -165,12 +205,10 @@ impl Shared {
         Self {
             generation: AtomicU64::new(0),
             master_bpm: AtomicU16::new(0),
-            track_bpm: std::array::from_fn(|_| AtomicU16::new(0)),
+            tracks: std::array::from_fn(|_| SharedTrack::default()),
             position_bits: AtomicU64::new(0.0_f64.to_bits()),
-            track_position_bits: std::array::from_fn(|_| AtomicU64::new(0.0_f64.to_bits())),
-            track_swing: std::array::from_fn(|_| AtomicU64::new(0)),
-            track_ids: std::array::from_fn(|_| AtomicU64::new(0)),
             track_count: AtomicUsize::new(0),
+            grid_frames: AtomicU64::new(0),
             start_bits: AtomicU64::new(0.0_f64.to_bits()),
             buffer_frames: AtomicU32::new(0),
             transport: AtomicU8::new(0),
@@ -206,6 +244,13 @@ impl Shared {
             .unwrap_or(LATENCY_UNKNOWN - 1)
             .min(LATENCY_UNKNOWN - 1);
         self.latency_micros.store(micros, Ordering::Relaxed);
+    }
+
+    fn latency(&self) -> Option<Duration> {
+        match self.latency_micros.load(Ordering::Relaxed) {
+            LATENCY_UNKNOWN => None,
+            micros => Some(Duration::from_micros(micros)),
+        }
     }
 
     /// Called by the audio system's error callback.
@@ -274,44 +319,35 @@ impl Callback {
         self.shared
             .master_bpm
             .store(sequencer.tempo().bpm(), Ordering::Relaxed);
-        let clocks = sequencer.track_clocks();
+        let clocks = sequencer.track_clocks(self.shared.latency().unwrap_or_default());
         self.shared
             .track_count
             .store(clocks.len(), Ordering::Relaxed);
-        for ((id, bpm), (name, tempo)) in self
-            .shared
-            .track_ids
-            .iter()
-            .zip(&self.shared.track_bpm)
-            .zip(clocks)
-        {
-            id.store(name.0, Ordering::Relaxed);
-            bpm.store(tempo.bpm(), Ordering::Relaxed);
+        self.shared
+            .position_bits
+            .store(sequencer.position_beats_f64().to_bits(), Ordering::Relaxed);
+        let mut next = None;
+        for (index, (slot, clock)) in self.shared.tracks.iter().zip(clocks).enumerate() {
+            if let Some(frames) = clock.change_in {
+                next = Some(frames.min(next.unwrap_or(frames)));
+            }
+            slot.id.store(clock.id.0, Ordering::Relaxed);
+            slot.bpm.store(clock.tempo.bpm(), Ordering::Relaxed);
+            let step = clock.step;
+            slot.numerator
+                .store(*step.beats().numer(), Ordering::Relaxed);
+            slot.denominator
+                .store(*step.beats().denom(), Ordering::Relaxed);
+            let position = sequencer.track_position_beats_f64(index);
+            slot.position_bits
+                .store(position.to_bits(), Ordering::Relaxed);
+            slot.swing
+                .store(swing_code(step.swing()), Ordering::Relaxed);
+            slot.four_steps.store(step.period() == 4, Ordering::Relaxed);
         }
-        self.shared.position_bits.store(
-            self.mixer.sequencer().position_beats_f64().to_bits(),
-            Ordering::Relaxed,
-        );
-        for (track, (bits, swing)) in self
-            .shared
-            .track_position_bits
-            .iter()
-            .zip(&self.shared.track_swing)
-            .enumerate()
-        {
-            let position = self.mixer.sequencer().track_position_beats_f64(track);
-            bits.store(position.to_bits(), Ordering::Relaxed);
-            let TrackSwing {
-                current,
-                previous,
-                since,
-            } = self.mixer.sequencer().track_swing(track);
-            // One atomic load gives the whole change. The high 32 bits
-            // cover over 20 years of continuous playback at 400 BPM.
-            let [last, earlier, oldest] = previous;
-            let codes = u32::from_le_bytes([current, last, earlier, oldest].map(swing_code));
-            swing.store((since << 32) | u64::from(codes), Ordering::Relaxed);
-        }
+        self.shared
+            .grid_frames
+            .store(next.unwrap_or(0), Ordering::Relaxed);
         self.shared.start_bits.store(
             self.mixer.sequencer().start_beats_f64().to_bits(),
             Ordering::Relaxed,
@@ -403,6 +439,8 @@ pub struct Playback {
     pub start: f64,
     /// Output delay reported for this position, when known.
     pub latency: Option<Duration>,
+    /// Time until the next already rendered grid change reaches the speakers.
+    pub grid_change: Option<Duration>,
     /// Master tempo in the callback.
     pub tempo: Tempo,
     /// Tracks in the order actually playing.
@@ -418,8 +456,8 @@ pub struct TrackPosition {
     pub beats: f64,
     /// Local clock rate.
     pub tempo: Tempo,
-    /// Swing history for the output delay.
-    pub swing: TrackSwing,
+    /// The resolved grid at the audible frame, including swing and the output delay.
+    pub step: StepDuration,
 }
 
 /// Plays an [`Arrangement`] through the default audio output.
@@ -592,10 +630,15 @@ impl Player {
     /// gets the master position.
     #[must_use]
     pub fn track_position_beats(&self, track: usize) -> f64 {
-        self.shared.track_position_bits.get(track).map_or_else(
-            || self.position_beats(),
-            |bits| f64::from_bits(bits.load(Ordering::Relaxed)),
-        )
+        self.track(track)
+            .map_or_else(|| self.position_beats(), SharedTrack::position)
+    }
+
+    fn track(&self, index: usize) -> Option<&SharedTrack> {
+        self.shared
+            .tracks
+            .get(index)
+            .filter(|_| index < self.shared.track_count.load(Ordering::Relaxed))
     }
 
     /// All clocks from one publication. If the callback is updating them,
@@ -614,19 +657,17 @@ impl Player {
             beats: self.position_beats(),
             start: self.start_beats(),
             latency: self.output_latency(),
+            grid_change: self.duration_of(self.shared.grid_frames.load(Ordering::Relaxed)),
             tempo: Tempo::clamped(self.shared.master_bpm.load(Ordering::Relaxed)),
             tracks: [None; MAX_TRACKS],
         };
-        let names = self.shared.track_ids.iter().zip(&self.shared.track_bpm);
-        for (index, (slot, (id, bpm))) in
-            reading.tracks.iter_mut().zip(names).take(count).enumerate()
+        for (slot, track) in reading
+            .tracks
+            .iter_mut()
+            .zip(&self.shared.tracks)
+            .take(count)
         {
-            *slot = Some(TrackPosition {
-                id: TrackId(id.load(Ordering::Relaxed)),
-                beats: self.track_position_beats(index),
-                tempo: Tempo::clamped(bpm.load(Ordering::Relaxed)),
-                swing: self.track_swing(index),
-            });
+            *slot = Some(track.read());
         }
         // Pair with the writer's release fence. Seeing any data from a
         // newer publication also makes its generation visible here.
@@ -635,23 +676,6 @@ impl Player {
             self.last_playback.set(reading);
         }
         self.last_playback.get()
-    }
-
-    /// The swing being heard on this track as of the last buffer.
-    #[must_use]
-    pub fn track_swing(&self, track: usize) -> TrackSwing {
-        self.shared
-            .track_swing
-            .get(track)
-            .map_or(TrackSwing::STRAIGHT, |code| {
-                let value = code.load(Ordering::Relaxed);
-                let [current, last, earlier, oldest, ..] = value.to_le_bytes();
-                TrackSwing {
-                    current: swing_from(current),
-                    previous: [last, earlier, oldest].map(swing_from),
-                    since: value >> 32,
-                }
-            })
     }
 
     /// The [position](Self::position_beats) at which the last Play began: 0, or before
@@ -668,7 +692,10 @@ impl Player {
     /// published, or `None` until the first buffer was rendered.
     #[must_use]
     pub fn buffer_duration(&self) -> Option<Duration> {
-        let frames = u64::from(self.shared.buffer_frames.load(Ordering::Relaxed));
+        self.duration_of(u64::from(self.shared.buffer_frames.load(Ordering::Relaxed)))
+    }
+
+    fn duration_of(&self, frames: u64) -> Option<Duration> {
         (frames > 0 && self.sample_rate > 0).then(|| {
             Duration::from_nanos(frames.saturating_mul(1_000_000_000) / u64::from(self.sample_rate))
         })
@@ -701,10 +728,7 @@ impl Player {
     /// reported by the audio system, or `None` until it has reported.
     #[must_use]
     pub fn output_latency(&self) -> Option<Duration> {
-        match self.shared.latency_micros.load(Ordering::Relaxed) {
-            LATENCY_UNKNOWN => None,
-            micros => Some(Duration::from_micros(micros)),
-        }
+        self.shared.latency()
     }
 
     /// The sample rate of the output device, in Hz.
@@ -764,6 +788,7 @@ pub(crate) fn connect(
             beats: 0.0,
             start: 0.0,
             latency: None,
+            grid_change: None,
             tempo,
             tracks: [None; MAX_TRACKS],
         }),
@@ -781,7 +806,7 @@ mod tests {
     use std::time::Instant;
 
     use syzygy_audio::{ChannelStrip, ClickSound, CountIn, EqSettings, Sound};
-    use syzygy_engine::{BeatsPerBar, Cell, Instrument, Pattern, StepDuration, Track};
+    use syzygy_engine::{BeatsPerBar, Cell, Instrument, Pattern, Track};
 
     use super::*;
 
@@ -1326,6 +1351,117 @@ mod tests {
         Ok(())
     }
 
+    fn one_step(step: StepDuration) -> Result<Arrangement, Box<dyn Error>> {
+        let track = Track {
+            part: Instrument::Kick.into(),
+            cell: "X".parse()?,
+            step,
+        };
+        Ok(Arrangement::new(
+            Pattern {
+                tracks: vec![track],
+            },
+            vec![Arc::from([1.0_f32])],
+        )?)
+    }
+
+    fn published_grid(player: &Player) -> Result<StepDuration, Box<dyn Error>> {
+        let track = player
+            .playback()
+            .tracks
+            .first()
+            .copied()
+            .flatten()
+            .ok_or("track")?;
+        Ok(track.step)
+    }
+
+    #[test]
+    fn swing_grid_is_the_one_heard_across_an_output_delay() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let old = StepDuration::EIGHTH.swung(Swing::Eighth(SwingAmount::new(75).ok_or("amount")?));
+        player.set_arrangement(one_step(old)?)?;
+        player.play()?;
+        render(&mut callback, 19_200);
+        player.set_arrangement(one_step(StepDuration::SIXTEENTH)?)?;
+        let delay = Duration::from_millis(100);
+        // The listener is at .6 beats when the callback switches grids at .8.
+        callback.process_with_latency(&mut [0.0; 128], Some(delay));
+        assert_eq!(published_grid(&player)?, old);
+        assert_eq!(player.playback().grid_change, Some(delay));
+        render(&mut callback, 4_735);
+        callback.process_with_latency(&mut [0.0; 2], Some(delay));
+        assert_eq!(published_grid(&player)?, old);
+        assert_eq!(
+            player.playback().grid_change,
+            Some(Duration::from_nanos(20_833))
+        );
+        callback.process_with_latency(&mut [0.0; 2], Some(delay));
+        assert_eq!(published_grid(&player)?, StepDuration::SIXTEENTH);
+        assert_eq!(player.playback().grid_change, None);
+        Ok(())
+    }
+
+    #[test]
+    fn scaled_swing_retains_the_original_phase_in_the_published_grid() -> TestResult {
+        let swing = Swing::Eighth(SwingAmount::new(75).ok_or("amount")?);
+        for step in [StepDuration::EIGHTH, StepDuration::SIXTEENTH] {
+            let (mut callback, mut player) = wired()?;
+            let scaled = step
+                .swung(swing)
+                .at_tempo(Tempo::new(60)?, Tempo::new(120)?)
+                .ok_or("step")?;
+            player.set_arrangement(one_step(scaled)?)?;
+            player.play()?;
+            render(&mut callback, 128);
+            assert_eq!(published_grid(&player)?, scaled);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_swing_clock_is_ready_on_the_first_frame_after_a_count() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let own = Tempo::new(400)?;
+        let master = Tempo::new(120)?;
+        let grid = StepDuration::SIXTEENTH.swung(Swing::Sixteenth(SwingAmount::DEFAULT));
+        let converted = grid.at_tempo(own, master).ok_or("step")?;
+        player
+            .set_arrangement(one_step(converted)?.with_own_tempo_tracks(master, vec![Some(own)]))?;
+        player.set_metronome(Some(metronome(ClickSound::Click, 1)?))?;
+        player.play()?;
+        render(&mut callback, 24_000);
+        render(&mut callback, 128);
+        assert_eq!(player.transport(), Transport::Playing);
+        assert_eq!(published_grid(&player)?, grid);
+        assert_eq!(
+            player
+                .playback()
+                .tracks
+                .first()
+                .copied()
+                .flatten()
+                .ok_or("track")?
+                .tempo,
+            own
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn swing_codes_preserve_every_amount_and_the_exact_ratio() -> TestResult {
+        let percentages =
+            SwingAmount::RANGE.map(|percent| SwingAmount::new(percent).ok_or("percent"));
+        for amount in percentages.chain([Ok(SwingAmount::TRIPLET)]) {
+            let amount = amount?;
+            for setting in [Swing::Eighth(amount), Swing::Sixteenth(amount)] {
+                assert_eq!(swing_from(swing_code(setting)), setting);
+            }
+        }
+        assert_eq!(swing_from(swing_code(Swing::Straight)), Swing::Straight);
+        Ok(())
+    }
+
     #[test]
     fn stopped_replacement_publishes_the_new_tracks_clock_and_swing() -> TestResult {
         let (mut callback, mut player) = wired()?;
@@ -1360,7 +1496,7 @@ mod tests {
             .flatten()
             .ok_or("old track")?;
         assert_eq!(
-            (previous.id, previous.tempo, previous.swing.current),
+            (previous.id, previous.tempo, previous.step.swing()),
             (TrackId(7), own, swing)
         );
         player.set_arrangement(arrangement()?.with_track_ids(vec![TrackId(3)]))?;
@@ -1376,7 +1512,8 @@ mod tests {
             .ok_or("new track")?;
         assert_eq!(current.id, TrackId(3));
         assert_eq!(current.tempo, master);
-        assert_eq!(current.swing, TrackSwing::STRAIGHT);
+        assert_eq!(current.step, StepDuration::QUARTER);
+        assert_eq!(current.step.swing(), Swing::Straight);
         assert_eq!(current.beats, reading.beats);
         Ok(())
     }
@@ -1404,7 +1541,6 @@ mod tests {
             .with_own_tempo_tracks(master, vec![Some(own)]))
         };
         let mut current = Swing::Straight;
-        let mut previous = [current; 3];
         player.set_arrangement(make(current)?)?;
         player.play()?;
         render(&mut callback, 24_000);
@@ -1414,27 +1550,18 @@ mod tests {
                 player.set_arrangement(make(new)?)?;
                 let used = allocation_counter::measure(|| callback.process(&mut out));
                 assert_eq!((used.count_total, used.count_current), (0, 0));
-                assert_eq!(player.track_swing(0).current, current);
+                assert_eq!(published_grid(&player)?.swing(), current);
                 // The beat itself falls on the first frame of the next buffer.
                 let mut frame = [0.0; 2];
                 let used = allocation_counter::measure(|| callback.process(&mut frame));
                 assert_eq!((used.count_total, used.count_current), (0, 0));
                 render(&mut callback, 23_999);
-                let timing = player.track_swing(0);
                 let reading = player.playback();
                 let track = reading.tracks.first().copied().flatten().ok_or("track")?;
                 assert_eq!(reading.tempo, master);
                 assert_eq!(track.tempo, own);
-                assert_eq!(track.swing, timing);
+                assert_eq!(track.step, StepDuration::SIXTEENTH.swung(new));
                 assert_eq!(track.beats, player.track_position_beats(0));
-                assert_eq!(timing.current, new);
-                let [last, earlier, _] = previous;
-                previous = [current, last, earlier];
-                assert_eq!(timing.previous, previous);
-                let heard = player.track_position_beats(0);
-                assert_eq!(timing.at(heard), new);
-                assert_eq!(timing.at(heard - 0.1), current);
-                assert_eq!(player.track_swing(MAX_TRACKS), TrackSwing::STRAIGHT);
                 current = new;
             }
         }

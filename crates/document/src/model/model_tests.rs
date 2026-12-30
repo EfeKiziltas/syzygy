@@ -957,7 +957,7 @@ proptest::proptest! {
             // These must not panic, whatever the tuplets and tempos are.
             let _ = realignment_text(&pattern, BeatsPerBar::FOUR);
             let _ = seconds_until_visible_change(
-                Position::steady(beats),
+                &Position::steady(beats),
                 &model.rows,
                 model.bpm,
             );
@@ -1511,5 +1511,24 @@ fn swing_uses_each_tracks_clock_and_leaves_explicit_tuplets_even() -> Result<(),
         row(&model, 0)?.effective_step(model.bpm),
         StepDuration::EIGHTH
     );
+    Ok(())
+}
+
+#[test]
+fn equivalent_tuplets_keep_the_same_overview_and_arrangement() -> Result<(), Box<dyn Error>> {
+    use crate::arrangement::Snapshot;
+    let mut model = four_tracks();
+    for (grid, strokes) in [
+        (StepChoice::Eighth, 2),
+        (StepChoice::Sixteenth, 4),
+        (StepChoice::EighthTriplet, 3),
+    ] {
+        row_mut(&mut model, 0)?.step = grid;
+        let mut cache = OverviewCache::of(&model);
+        let before = Snapshot::of(&model).tracks;
+        row_mut(&mut model, 0)?.step = StepChoice::Tuplet { strokes, beats: 1 };
+        assert!(!cache.refresh(&model.pattern(), &model));
+        assert_eq!(Snapshot::of(&model).tracks, before);
+    }
     Ok(())
 }

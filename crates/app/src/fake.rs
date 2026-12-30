@@ -67,7 +67,7 @@ pub struct OutputState {
     pub ids: Vec<syzygy_audio::TrackId>,
     pub tempo: Tempo,
     pub track_tempos: Vec<Tempo>,
-    pub swings: Vec<syzygy_audio::TrackSwing>,
+    pub steps: Vec<syzygy_engine::StepDuration>,
     /// The position of each track on its own clock; a track without an entry is at `position`.
     pub track_positions: Vec<f64>,
     /// How often the positions are published; `None` is not known yet.
@@ -77,6 +77,7 @@ pub struct OutputState {
     pub sample_rate: u32,
     /// What the output reports as its latency; `None` is not known yet.
     pub latency: Option<Duration>,
+    pub grid_change: Option<Duration>,
     pub queue: Queue,
 }
 
@@ -94,12 +95,13 @@ pub fn output() -> SharedOutput {
         ids: Vec::new(),
         tempo: Tempo::clamped(100),
         track_tempos: Vec::new(),
-        swings: Vec::new(),
+        steps: Vec::new(),
         track_positions: Vec::new(),
         buffer: None,
         failed: false,
         sample_rate: 44_100,
         latency: None,
+        grid_change: None,
         queue: Queue::Open,
     }))
 }
@@ -171,6 +173,7 @@ impl AudioOutput for FakeOutput {
             beats: state.position,
             start: state.start,
             latency: state.latency,
+            grid_change: state.grid_change,
             tempo: state.tempo,
             tracks: std::array::from_fn(|i| {
                 Some(syzygy_player::TrackPosition {
@@ -181,7 +184,11 @@ impl AudioOutput for FakeOutput {
                         .copied()
                         .unwrap_or(state.position),
                     tempo: state.track_tempos.get(i).copied().unwrap_or(state.tempo),
-                    swing: state.swings.get(i).copied().unwrap_or_default(),
+                    step: state
+                        .steps
+                        .get(i)
+                        .copied()
+                        .unwrap_or(syzygy_engine::StepDuration::EIGHTH),
                 })
             }),
         }

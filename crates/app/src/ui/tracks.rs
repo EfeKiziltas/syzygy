@@ -119,7 +119,7 @@ pub fn track_list(
     ui: &mut egui::Ui,
     model: &mut Model,
     shelf: &Shelf,
-    position: Option<Position>,
+    position: Option<&Position>,
     overview: &mut OverviewCache,
 ) -> TrackListOutput {
     egui::CentralPanel::default()
@@ -137,7 +137,7 @@ fn list_ui(
     ui: &mut egui::Ui,
     model: &mut Model,
     shelf: &Shelf,
-    position: Option<Position>,
+    position: Option<&Position>,
     overview: &mut OverviewCache,
 ) -> TrackListOutput {
     ui.spacing_mut().item_spacing.y = theme::GRID;
@@ -218,7 +218,7 @@ fn rows_ui(
     ui: &mut egui::Ui,
     model: &mut Model,
     shelf: &Shelf,
-    position: Option<Position>,
+    position: Option<&Position>,
 ) -> Rows {
     let audible = audible_tracks(model);
     let choices = Choices {

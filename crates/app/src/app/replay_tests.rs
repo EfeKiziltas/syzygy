@@ -445,8 +445,24 @@ fn swing_follows_the_pattern_until_overridden_and_undo_restores_the_link() -> Te
     assert_eq!(rig.harness.state().model.swing, global);
     rig.click("Play");
     let audio = rig.render(0.25);
-    assert_eq!(rig.sequencer.track_swing(0).current, global);
-    assert_eq!(rig.sequencer.track_swing(1).current, Swing::Straight);
+    assert_eq!(
+        rig.sequencer
+            .track_clocks(std::time::Duration::ZERO)
+            .next()
+            .ok_or("clock")?
+            .step
+            .swing(),
+        global
+    );
+    assert_eq!(
+        rig.sequencer
+            .track_clocks(std::time::Duration::ZERO)
+            .nth(1)
+            .ok_or("clock")?
+            .step
+            .swing(),
+        Swing::Straight
+    );
     // 100 bpm at 8 kHz, half a beat is 2400 frames. No earlier sound.
     assert!(audio.iter().take(1_560).all(|s| *s == 0.0));
     assert!(audio.iter().skip(1_560).any(|s| *s != 0.0));
@@ -456,10 +472,23 @@ fn swing_follows_the_pattern_until_overridden_and_undo_restores_the_link() -> Te
         row(&rig.harness, 0)?.swing,
         Some(Swing::Eighth(SwingAmount::TRIPLET))
     );
-    assert_eq!(rig.sequencer.track_swing(0).current, global);
+    assert_eq!(
+        rig.sequencer
+            .track_clocks(std::time::Duration::ZERO)
+            .next()
+            .ok_or("clock")?
+            .step
+            .swing(),
+        global
+    );
     rig.render(0.4);
     assert_eq!(
-        rig.sequencer.track_swing(0).current,
+        rig.sequencer
+            .track_clocks(std::time::Duration::ZERO)
+            .next()
+            .ok_or("clock")?
+            .step
+            .swing(),
         Swing::Eighth(SwingAmount::TRIPLET)
     );
     rig.click("Stop");
@@ -474,7 +503,15 @@ fn swing_follows_the_pattern_until_overridden_and_undo_restores_the_link() -> Te
     rig.click("Follow pattern");
     assert_eq!(row(&rig.harness, 0)?.swing, None);
     rig.click("Play");
-    assert_eq!(rig.sequencer.track_swing(0).current, global);
+    assert_eq!(
+        rig.sequencer
+            .track_clocks(std::time::Duration::ZERO)
+            .next()
+            .ok_or("clock")?
+            .step
+            .swing(),
+        global
+    );
     Ok(())
 }
 
@@ -567,18 +604,15 @@ fn swing_moves_with_the_track_while_the_audio_queue_is_full() -> TestResult {
     // The device is still publishing the old order at 0.6 beats.
     let publish = |rig: &Rig| -> TestResult {
         let mut state = rig.output.borrow_mut();
-        let arrangement = state
-            .calls
-            .iter()
-            .rev()
-            .find_map(Call::arrangement)
-            .ok_or("tracks")?;
-        state.ids = (0..2).map(|i| arrangement.track_id(i)).collect();
+        let clocks = || rig.sequencer.track_clocks(std::time::Duration::ZERO);
+        state.ids = clocks().map(|clock| clock.id).collect();
+        state.track_tempos = clocks().map(|clock| clock.tempo).collect();
+        state.steps = clocks().map(|clock| clock.step).collect();
+        state.tempo = rig.sequencer.tempo();
         state.position = rig.sequencer.position_beats_f64();
         state.track_positions = (0..2)
             .map(|i| rig.sequencer.track_position_beats_f64(i))
             .collect();
-        state.swings = (0..2).map(|i| rig.sequencer.track_swing(i)).collect();
         Ok(())
     };
     publish(&rig)?;
@@ -636,10 +670,39 @@ fn a_swing_edit_that_misses_a_beat_waits_for_the_next_one() -> TestResult {
     assert!(straight.iter().skip(800).take(200).any(|s| *s != 0.0));
     let swung = rig.render(0.25);
     assert_eq!(
-        rig.sequencer.track_swing(0).current,
+        rig.sequencer
+            .track_clocks(std::time::Duration::ZERO)
+            .next()
+            .ok_or("clock")?
+            .step
+            .swing(),
         Swing::Sixteenth(SwingAmount::TRIPLET)
     );
     assert!(swung.iter().take(1_600).all(|s| *s == 0.0));
     assert!(swung.iter().skip(1_600).any(|s| *s != 0.0));
+    Ok(())
+}
+
+#[test]
+fn the_swing_amount_survives_changing_the_subdivision() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut rig = Rig::new(one_track())?;
+    for (name, first, second) in [
+        ("Pattern swing", "1/8 swing", "1/16 swing"),
+        ("Track 1 swing", "1/16 swing", "1/8 swing"),
+    ] {
+        rig.click(name);
+        rig.click(first);
+        rig.set(&format!("{name} percentage"), 71.0);
+        rig.click(name);
+        rig.click(second);
+    }
+    let amount = SwingAmount::new(71).ok_or("amount")?;
+    let model = &rig.harness.state().model;
+    assert_eq!(model.swing, Swing::Sixteenth(amount));
+    assert_eq!(
+        model.rows.first().ok_or("track")?.swing,
+        Some(Swing::Eighth(amount))
+    );
     Ok(())
 }

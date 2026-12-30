@@ -66,14 +66,6 @@ impl StepDuration {
         if self.1 == StepTiming::Tuplet {
             return self;
         }
-        self.with_playing_swing(swing)
-    }
-
-    /// Place the playhead with the spacing already chosen by the player.
-    /// An edit to an equal-length tuplet can leave a swung beat to finish.
-    /// To choose the spacing for a new pattern use [`Self::swung`].
-    #[must_use]
-    pub fn with_playing_swing(self, swing: Swing) -> Self {
         let timing = match swing {
             Swing::Eighth(amount) if self.0 == Self::EIGHTH.0 => StepTiming::Eighths(amount),
             Swing::Eighth(amount) if self.0 == Self::SIXTEENTH.0 => StepTiming::Fours(amount),
@@ -83,6 +75,27 @@ impl StepDuration {
             Swing::Straight | Swing::Eighth(_) | Swing::Sixteenth(_) => StepTiming::Straight,
         };
         Self(self.0, timing)
+    }
+
+    /// Keep only the spacing the audio and overview need. Once the grid
+    /// has chosen its swing, a straight tuplet needs no special treatment.
+    #[must_use]
+    pub const fn resolved(self) -> Self {
+        match self.1 {
+            StepTiming::Tuplet => Self(self.0, StepTiming::Straight),
+            StepTiming::Straight
+            | StepTiming::Eighths(_)
+            | StepTiming::Sixteenths(_)
+            | StepTiming::Fours(_) => self,
+        }
+    }
+
+    /// Rescale a resolved grid to a new nominal length without reinterpreting
+    /// its pairs. A scaled eighth and two scaled sixteenths can have the same
+    /// nominal step length but a different phase within the pair.
+    #[must_use]
+    pub const fn scaled_to(self, length: Self) -> Self {
+        Self(length.0, self.1)
     }
 
     /// The swing being played, expressed in the original track's notes.

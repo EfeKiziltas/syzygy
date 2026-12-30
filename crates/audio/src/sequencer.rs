@@ -14,7 +14,7 @@ use std::mem;
 
 use clock::{Clock, Lane, Transition, replace_lane};
 use num_traits::{CheckedSub as _, ToPrimitive as _};
-use syzygy_engine::{Beats, Hat, Part, Step, StepDuration, Swing, Tempo, Track};
+use syzygy_engine::{Beats, Hat, Part, Step, StepDuration, Tempo, Track};
 use tail::Tails;
 use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, mix_voice, start_voice};
 
@@ -23,44 +23,17 @@ use crate::metronome::Metronome;
 use crate::strip::{ChannelStrip, StripSettings};
 use crate::transport::Transport;
 
-/// The most recent swing change on a local clock.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct TrackSwing {
-    /// The spacing in effect now.
-    pub current: Swing,
-    /// The three beats before the change, newest first. Even at 400 BPM
-    /// this covers 450 ms of output latency during continuous edits.
-    pub previous: [Swing; 3],
-    /// The local beat from which the current spacing applies.
-    pub since: u64,
-}
-
-impl TrackSwing {
-    /// Even spacing on both beats.
-    pub const STRAIGHT: Self = Self {
-        current: Swing::Straight,
-        previous: [Swing::Straight; 3],
-        since: 0,
-    };
-
-    /// The spacing to draw at a position adjusted for output latency.
-    /// Before the retained history, use the oldest known spacing.
-    #[must_use]
-    pub fn at(self, beats: f64) -> Swing {
-        // Display only. The published beat number fits in 32 bits.
-        #[expect(clippy::cast_precision_loss)]
-        let start = self.since as f64;
-        let [last, two_back, oldest] = self.previous;
-        if beats < start - 2.0 {
-            oldest
-        } else if beats < start - 1.0 {
-            two_back
-        } else if beats < start {
-            last
-        } else {
-            self.current
-        }
-    }
+/// A track in one published buffer, identified across moves in the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackClock {
+    /// Stable track identity.
+    pub id: crate::TrackId,
+    /// Tempo of this local clock.
+    pub tempo: Tempo,
+    /// Resolved step being heard, including its original swing subdivision.
+    pub step: StepDuration,
+    /// Frames until the next grid change already rendered but still unheard.
+    pub change_in: Option<u64>,
 }
 
 /// How many tracks play at once; further tracks are ignored.
@@ -246,8 +219,8 @@ impl Sequencer {
             self.start_tracks();
         } else {
             self.rewind();
-            self.lanes = [Lane::idle(self.clock); MAX_TRACKS];
             self.transport = Transport::CountingIn;
+            self.reset_lanes();
         }
     }
 
@@ -288,6 +261,12 @@ impl Sequencer {
                 None => (master, Some(track.step)),
             };
             *lane = Lane::start(clock, self.elapsed, step, clock.anchor);
+            // The first playing buffer needs these clocks even when it
+            // starts exactly at the end of the count. Only the click is
+            // scheduled until start_tracks arms the lanes at beat zero.
+            if self.transport == Transport::CountingIn {
+                lane.next_frame = None;
+            }
         }
     }
 
@@ -299,6 +278,7 @@ impl Sequencer {
         if self.transport == Transport::CountingIn {
             self.count = 0;
             self.rewind();
+            self.reset_lanes();
         }
         self.transport = Transport::Stopped;
     }
@@ -366,15 +346,20 @@ impl Sequencer {
     pub fn set_tempo(&mut self, tempo: Tempo) {
         self.rebase(tempo);
         match self.transport {
-            Transport::Stopped => return self.reset_lanes(),
-            Transport::CountingIn => return,
-            Transport::Playing => {}
+            Transport::CountingIn => return self.reset_lanes(),
+            Transport::Stopped | Transport::Playing => {}
         }
         let (master, now) = (self.clock, self.elapsed);
         let tracks = self.arrangement.pattern().tracks.iter();
         for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
             if self.arrangement.own_timing(index).is_none() {
-                replace_lane(lane, Some(track.step), master, now, Transition::Continue);
+                replace_lane(
+                    lane,
+                    Some(track.step),
+                    master,
+                    now,
+                    Transition::Rejoin(self.beats.due_from),
+                );
             }
         }
     }
@@ -412,9 +397,8 @@ impl Sequencer {
         self.carry_voices(&old, &sources);
         self.carry_strips(&sources);
         match self.transport {
-            Transport::Playing => self.place_lanes(&old, &sources),
-            Transport::Stopped => self.reset_lanes(),
-            Transport::CountingIn => {}
+            Transport::Playing | Transport::Stopped => self.place_lanes(&sources),
+            Transport::CountingIn => self.reset_lanes(),
         }
         old
     }
@@ -587,22 +571,30 @@ impl Sequencer {
         self.clock.tempo
     }
 
-    /// The names and clock rates of the tracks in playback order.
-    pub fn track_clocks(&self) -> impl ExactSizeIterator<Item = (crate::TrackId, Tempo)> + '_ {
+    /// Track names, current tempos and the exact grids heard after the
+    /// output delay. Retains the last three changes per track, including
+    /// changes of note length. Earlier frames use the oldest known grid.
+    pub fn track_clocks(
+        &self,
+        latency: std::time::Duration,
+    ) -> impl ExactSizeIterator<Item = TrackClock> + '_ {
+        // A fractional frame before a grid change is still on the old grid.
+        let frames =
+            (latency.as_nanos() * u128::from(self.clock.sample_rate)).div_ceil(1_000_000_000);
+        let delay = u64::try_from(frames).unwrap_or(u64::MAX);
         self.lanes
             .iter()
             .take(self.arrangement.pattern().tracks.len())
             .enumerate()
-            .map(|(index, lane)| (self.arrangement.track_id(index), lane.clock.tempo))
-    }
-
-    /// The spacing in effect on the track's local clock. A live edit can
-    /// be waiting for the next beat while this still gives the old swing.
-    #[must_use]
-    pub fn track_swing(&self, track: usize) -> TrackSwing {
-        self.lanes
-            .get(track)
-            .map_or(TrackSwing::STRAIGHT, |lane| lane.swing(self.elapsed))
+            .map(move |(index, lane)| {
+                let (step, change_in) = lane.heard_step(self.elapsed, delay);
+                TrackClock {
+                    id: self.arrangement.track_id(index),
+                    tempo: lane.clock.tempo,
+                    step: step.resolved(),
+                    change_in,
+                }
+            })
     }
 
     /// What it is doing.
@@ -694,7 +686,7 @@ impl Sequencer {
             self.stop();
         }
         self.clock.tempo = tempo;
-        let step = Some(self.beats.step);
+        let step = Some(self.beats.step());
         replace_lane(
             &mut self.beats,
             step,
@@ -706,9 +698,8 @@ impl Sequencer {
 
     /// Places every lane on its new clock after a swap of arrangement.
     ///
-    /// `old` is the arrangement that was replaced. The lane of a track is the
-    /// one of the track with the same name in it (`sources`), wherever that was.
-    fn place_lanes(&mut self, old: &Arrangement, sources: &Sources) {
+    /// Match clocks by track name even when a track has moved.
+    fn place_lanes(&mut self, sources: &Sources) {
         let (master, now) = (self.clock, self.elapsed);
         let before = self.lanes;
         let mut fits = true;
@@ -719,44 +710,42 @@ impl Sequencer {
                 .and_then(|slot| before.get(slot))
                 .copied()
                 .unwrap_or_else(|| Lane::idle(master));
-            // Whether the track had its own tempo, if it was there.
-            let was_own = source.map(|slot| old.own_timing(slot).is_some());
-            match self.arrangement.own_timing(index) {
-                None => {
-                    let transition = match was_own {
-                        None => Transition::New,
-                        Some(true)
-                            if lane.clock.position_after(now.saturating_sub(lane.base))
-                                != Some(master.anchor) =>
-                        {
-                            Transition::Rejoin
-                        }
-                        Some(_) => Transition::Continue,
-                    };
-                    replace_lane(lane, Some(track.step), master, now, transition);
-                }
-                Some((own, step)) => {
-                    let position = if was_own == Some(true) {
-                        lane.clock.position_after(now.saturating_sub(lane.base))
+            let (clock, step, transition) = match self.arrangement.own_timing(index) {
+                None => (
+                    master,
+                    Some(track.step),
+                    Transition::Rejoin(self.beats.due_from),
+                ),
+                Some((tempo, step)) => {
+                    let position = if source.is_some() {
+                        lane.anchor_at_edit(now)
                     } else {
                         Some(master.anchor)
                     };
-                    if let Some(anchor) = position {
-                        let clock = Clock {
-                            anchor,
-                            tempo: own,
-                            ..master
-                        };
-                        let transition = if was_own.is_some() {
-                            Transition::Continue
-                        } else {
-                            Transition::New
-                        };
-                        replace_lane(lane, step, clock, now, transition);
-                    } else {
+                    let Some(anchor) = position else {
                         fits = false;
-                    }
+                        continue;
+                    };
+                    (
+                        Clock {
+                            anchor,
+                            tempo,
+                            ..master
+                        },
+                        step,
+                        Transition::Continue,
+                    )
                 }
+            };
+            if self.transport == Transport::Stopped {
+                *lane = Lane::start(clock, now, step, clock.anchor);
+            } else {
+                let transition = if source.is_some() {
+                    transition
+                } else {
+                    Transition::New(self.beats.due_from)
+                };
+                replace_lane(lane, step, clock, now, transition);
             }
         }
         if !fits {

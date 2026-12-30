@@ -51,7 +51,7 @@ fn realignment(pattern: &Pattern, bar: Option<BeatsPerBar>) -> String {
 /// Musicians count from beat 1. Whole beats only: what changed every tenth would
 /// force ten redraws per beat.
 #[must_use]
-pub fn place_text(position: Position, bar: BeatsPerBar) -> String {
+pub fn place_text(position: &Position, bar: BeatsPerBar) -> String {
     let beat = position.beats.floor();
     if position.is_counting_in() {
         // As the metronome stresses it: the tracks start with the first beat of a bar.
