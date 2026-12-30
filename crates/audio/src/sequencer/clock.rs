@@ -82,7 +82,7 @@ pub(super) struct Lane {
     /// Change the spacing after this beat boundary has actually sounded.
     pending: Option<Change>,
     /// Local beat of the last change and the spacing before it.
-    previous: Option<(u64, Swing)>,
+    previous: Option<(u64, [Swing; 3])>,
     pub(super) next_index: u64,
     /// The frame, counted from `base`, of the next step.
     ///
@@ -151,21 +151,32 @@ impl Lane {
         Some(due.saturating_sub(now))
     }
 
-    pub(super) fn swing(&self, now: u64) -> TrackSwing {
+    fn changed(&self, change: Change) -> TrackSwing {
         let current = self.step.swing();
+        let (since, [last, earlier, _]) = self.previous.unwrap_or((0, [current; 3]));
+        let previous = match change.beat.saturating_sub(since) {
+            1 => [current, last, earlier],
+            2 => [current, current, last],
+            _ => [current; 3],
+        };
+        TrackSwing {
+            current: change.step.swing(),
+            previous,
+            since: change.beat,
+        }
+    }
+
+    pub(super) fn swing(&self, now: u64) -> TrackSwing {
         // The player publishes before rendering the buffer. Include a
         // change due on its first frame, even when the beat rounded up.
         if let Some(change) = self.pending
             && self.next_index == change.index
             && self.is_due(now)
         {
-            return TrackSwing {
-                current: change.step.swing(),
-                previous: current,
-                since: change.beat,
-            };
+            return self.changed(change);
         }
-        let (since, previous) = self.previous.unwrap_or((0, current));
+        let current = self.step.swing();
+        let (since, previous) = self.previous.unwrap_or((0, [current; 3]));
         TrackSwing {
             current,
             previous,
@@ -179,7 +190,7 @@ impl Lane {
         if let Some(change) = self.pending
             && self.next_index > change.index
         {
-            self.previous = Some((change.beat, self.step.swing()));
+            self.previous = Some((change.beat, self.changed(change).previous));
             self.step = change.step;
             self.pending = None;
         }

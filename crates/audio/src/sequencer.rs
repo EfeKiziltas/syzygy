@@ -28,8 +28,9 @@ use crate::transport::Transport;
 pub struct TrackSwing {
     /// The spacing in effect now.
     pub current: Swing,
-    /// The spacing before that change, for a delayed playhead.
-    pub previous: Swing,
+    /// The three beats before the change, newest first. Even at 400 BPM
+    /// this covers 450 ms of output latency during continuous edits.
+    pub previous: [Swing; 3],
     /// The local beat from which the current spacing applies.
     pub since: u64,
 }
@@ -38,18 +39,24 @@ impl TrackSwing {
     /// Even spacing on both beats.
     pub const STRAIGHT: Self = Self {
         current: Swing::Straight,
-        previous: Swing::Straight,
+        previous: [Swing::Straight; 3],
         since: 0,
     };
 
     /// The spacing to draw at a position adjusted for output latency.
+    /// Before the retained history, use the oldest known spacing.
     #[must_use]
     pub fn at(self, beats: f64) -> Swing {
-        // Display only. The published beat number fits in 48 bits.
+        // Display only. The published beat number fits in 32 bits.
         #[expect(clippy::cast_precision_loss)]
         let start = self.since as f64;
-        if beats < start {
-            self.previous
+        let [last, two_back, oldest] = self.previous;
+        if beats < start - 2.0 {
+            oldest
+        } else if beats < start - 1.0 {
+            two_back
+        } else if beats < start {
+            last
         } else {
             self.current
         }
@@ -562,6 +569,21 @@ impl Sequencer {
                     .unwrap_or(0.0)
             },
         )
+    }
+
+    /// The tempo of the master clock for the published position.
+    #[must_use]
+    pub const fn tempo(&self) -> Tempo {
+        self.clock.tempo
+    }
+
+    /// The names and clock rates of the tracks in playback order.
+    pub fn track_clocks(&self) -> impl ExactSizeIterator<Item = (crate::TrackId, Tempo)> + '_ {
+        self.lanes
+            .iter()
+            .take(self.arrangement.pattern().tracks.len())
+            .enumerate()
+            .map(|(index, lane)| (self.arrangement.track_id(index), lane.clock.tempo))
     }
 
     /// The spacing in effect on the track's local clock. A live edit can

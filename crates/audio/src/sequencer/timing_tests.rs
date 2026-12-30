@@ -693,7 +693,7 @@ fn swing_report_matches_the_start_of_the_buffer_before_rendering() -> TestResult
         render(&mut player, 1);
         let edited = super::TrackSwing {
             current: new,
-            previous: Swing::Straight,
+            previous: [Swing::Straight; 3],
             since: 1,
         };
         assert_eq!(player.track_swing(0), edited);
@@ -701,5 +701,49 @@ fn swing_report_matches_the_start_of_the_buffer_before_rendering() -> TestResult
         assert_eq!(player.track_swing(0).at(1.8), new);
         assert_eq!(player.track_swing(0).at(0.5), Swing::Straight);
     }
+    Ok(())
+}
+
+#[test]
+fn swing_survives_several_changes_on_the_way_to_the_speakers() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let step = StepDuration::EIGHTH;
+    let mut player = sequencer(48_000, 400, pattern(vec![track(".X", step)?]))?;
+    player.play();
+    render(&mut player, 4_320);
+    let first = Swing::Eighth(SwingAmount::new(75).ok_or_else(|| TestCaseError::fail("amount"))?);
+    let second = Swing::Eighth(SwingAmount::DEFAULT);
+    let third = Swing::Eighth(SwingAmount::TRIPLET);
+    for swing in [first, second, third] {
+        let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track(
+            ".X",
+            step.swung(swing),
+        )?]))?);
+        render(&mut player, 7_200);
+    }
+    // Here 450 ms of output latency spans three local beats.
+    let timing = player.track_swing(0);
+    assert_eq!(timing.at(0.6), Swing::Straight);
+    assert_eq!(timing.at(1.6), first);
+    assert_eq!(timing.at(2.6), second);
+    assert_eq!(timing.at(3.6), third);
+    render(&mut player, 7_200);
+    let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track(".X", step)?]))?);
+    render(&mut player, 7_200);
+    let timing = player.track_swing(0);
+    assert_eq!(timing.at(2.6), second);
+    assert_eq!(timing.at(3.6), third);
+    assert_eq!(timing.at(4.6), third);
+    assert_eq!(timing.at(5.6), Swing::Straight);
+    // A longer gap leaves no trace of the earlier changes.
+    render(&mut player, 14_400);
+    let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track(
+        ".X",
+        step.swung(first),
+    )?]))?);
+    render(&mut player, 7_200);
+    let timing = player.track_swing(0);
+    assert_eq!(timing.previous, [Swing::Straight; 3]);
+    assert_eq!(timing.at(8.0), first);
     Ok(())
 }

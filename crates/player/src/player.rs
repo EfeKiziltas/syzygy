@@ -1,12 +1,15 @@
 use std::any::Any;
+use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
+};
 use std::time::Duration;
 
 use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use syzygy_audio::{
-    Arrangement, MAX_TRACKS, Metronome, Mixer, StripSettings, TrackSwing, Transport,
+    Arrangement, MAX_TRACKS, Metronome, Mixer, StripSettings, TrackId, TrackSwing, Transport,
 };
 use syzygy_engine::{Step, Swing, SwingAmount, Tempo};
 use thiserror::Error;
@@ -129,12 +132,18 @@ fn swing_from(code: u8) -> Swing {
 
 /// Values the audio thread publishes for the UI to read without locking.
 pub(crate) struct Shared {
+    /// Odd while the single writer publishes a new set of clocks.
+    generation: AtomicU64,
+    master_bpm: AtomicU16,
+    track_bpm: [AtomicU16; MAX_TRACKS],
     /// The `f64` position in beats, stored as its bits.
     position_bits: AtomicU64,
     /// The `f64` position of each track on its own clock, in its own beats,
     /// stored as bits.
     track_position_bits: [AtomicU64; MAX_TRACKS],
     track_swing: [AtomicU64; MAX_TRACKS],
+    track_ids: [AtomicU64; MAX_TRACKS],
+    track_count: AtomicUsize,
     /// The `f64` position at which the last Play began, stored as its bits.
     start_bits: AtomicU64,
     /// How many frames the last buffer held.
@@ -154,9 +163,14 @@ pub(crate) struct Shared {
 impl Shared {
     fn new(notifier: Option<Notifier>) -> Self {
         Self {
+            generation: AtomicU64::new(0),
+            master_bpm: AtomicU16::new(0),
+            track_bpm: std::array::from_fn(|_| AtomicU16::new(0)),
             position_bits: AtomicU64::new(0.0_f64.to_bits()),
             track_position_bits: std::array::from_fn(|_| AtomicU64::new(0.0_f64.to_bits())),
             track_swing: std::array::from_fn(|_| AtomicU64::new(0)),
+            track_ids: std::array::from_fn(|_| AtomicU64::new(0)),
+            track_count: AtomicUsize::new(0),
             start_bits: AtomicU64::new(0.0_f64.to_bits()),
             buffer_frames: AtomicU32::new(0),
             transport: AtomicU8::new(0),
@@ -233,22 +247,47 @@ pub(crate) struct Callback {
 }
 
 impl Callback {
-    /// Fills one device buffer, and publishes `latency` (the time from now
-    /// until the first frame is heard) when the audio system knows it.
-    pub(crate) fn process_with_latency(&mut self, data: &mut [f32], latency: Option<Duration>) {
-        if let Some(latency) = latency {
-            self.shared.record_latency(latency);
-        }
-        self.process(data);
+    #[cfg(test)]
+    fn process(&mut self, data: &mut [f32]) {
+        self.process_with_latency(data, None);
     }
 
-    /// Fills one device buffer of interleaved frames, of any length.
-    pub(crate) fn process(&mut self, data: &mut [f32]) {
+    /// Fills a device buffer. Publish the time until its first frame is
+    /// heard together with the clocks for that same frame.
+    pub(crate) fn process_with_latency(&mut self, data: &mut [f32], latency: Option<Duration>) {
         self.handle_commands();
         // The position of the first frame of this buffer, not of its end: the
         // output latency is the time until that first frame is heard (cpal's
         // `playback` instant is when the first sample is played), so the
         // position minus the latency is what is heard right now.
+        let generation = self.shared.generation.load(Ordering::Relaxed);
+        self.shared
+            .generation
+            .store(generation.wrapping_add(1), Ordering::Relaxed);
+        // Keep every field between the two generation changes. The UI can
+        // use its last complete set if it reads during this publication.
+        fence(Ordering::Release);
+        if let Some(latency) = latency {
+            self.shared.record_latency(latency);
+        }
+        let sequencer = self.mixer.sequencer();
+        self.shared
+            .master_bpm
+            .store(sequencer.tempo().bpm(), Ordering::Relaxed);
+        let clocks = sequencer.track_clocks();
+        self.shared
+            .track_count
+            .store(clocks.len(), Ordering::Relaxed);
+        for ((id, bpm), (name, tempo)) in self
+            .shared
+            .track_ids
+            .iter()
+            .zip(&self.shared.track_bpm)
+            .zip(clocks)
+        {
+            id.store(name.0, Ordering::Relaxed);
+            bpm.store(tempo.bpm(), Ordering::Relaxed);
+        }
         self.shared.position_bits.store(
             self.mixer.sequencer().position_beats_f64().to_bits(),
             Ordering::Relaxed,
@@ -267,15 +306,19 @@ impl Callback {
                 previous,
                 since,
             } = self.mixer.sequencer().track_swing(track);
-            // Publish the last change as a unit. The high 48 bits hold
-            // over a million years of beats at the fastest tempo.
-            let codes = u16::from_le_bytes([swing_code(current), swing_code(previous)]);
-            swing.store((since << 16) | u64::from(codes), Ordering::Relaxed);
+            // One atomic load gives the whole change. The high 32 bits
+            // cover over 20 years of continuous playback at 400 BPM.
+            let [last, earlier, oldest] = previous;
+            let codes = u32::from_le_bytes([current, last, earlier, oldest].map(swing_code));
+            swing.store((since << 32) | u64::from(codes), Ordering::Relaxed);
         }
         self.shared.start_bits.store(
             self.mixer.sequencer().start_beats_f64().to_bits(),
             Ordering::Relaxed,
         );
+        self.shared
+            .generation
+            .store(generation.wrapping_add(2), Ordering::Release);
         let frames = data.len() / self.channels;
         self.shared
             .buffer_frames
@@ -351,6 +394,34 @@ impl Callback {
     }
 }
 
+/// Clocks at the start of one output buffer, for drawing the playheads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Playback {
+    /// Master position in beats.
+    pub beats: f64,
+    /// Position where Play began, including any count-in.
+    pub start: f64,
+    /// Output delay reported for this position, when known.
+    pub latency: Option<Duration>,
+    /// Master tempo in the callback.
+    pub tempo: Tempo,
+    /// Tracks in the order actually playing.
+    pub tracks: [Option<TrackPosition>; MAX_TRACKS],
+}
+
+/// One local clock and its swing, identified across moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrackPosition {
+    /// The name given to this track in its arrangement.
+    pub id: TrackId,
+    /// Position in local beats.
+    pub beats: f64,
+    /// Local clock rate.
+    pub tempo: Tempo,
+    /// Swing history for the output delay.
+    pub swing: TrackSwing,
+}
+
 /// Plays an [`Arrangement`] through the default audio output.
 ///
 /// All methods are meant for the UI thread. They talk to the audio thread
@@ -361,6 +432,7 @@ pub struct Player {
     _stream: Box<dyn Any>,
     commands: Producer<Command>,
     retired: Consumer<Retired>,
+    last_playback: Cell<Playback>,
     shared: Arc<Shared>,
     sample_rate: u32,
 }
@@ -526,6 +598,42 @@ impl Player {
         )
     }
 
+    /// All clocks from one publication. If the callback is updating them,
+    /// keep the previous complete reading without waiting on either thread.
+    #[must_use]
+    pub fn playback(&self) -> Playback {
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        if generation == 0 || !generation.is_multiple_of(2) {
+            return self.last_playback.get();
+        }
+        let count = self.shared.track_count.load(Ordering::Relaxed);
+        let mut reading = Playback {
+            beats: self.position_beats(),
+            start: self.start_beats(),
+            latency: self.output_latency(),
+            tempo: Tempo::clamped(self.shared.master_bpm.load(Ordering::Relaxed)),
+            tracks: [None; MAX_TRACKS],
+        };
+        let names = self.shared.track_ids.iter().zip(&self.shared.track_bpm);
+        for (index, (slot, (id, bpm))) in
+            reading.tracks.iter_mut().zip(names).take(count).enumerate()
+        {
+            *slot = Some(TrackPosition {
+                id: TrackId(id.load(Ordering::Relaxed)),
+                beats: self.track_position_beats(index),
+                tempo: Tempo::clamped(bpm.load(Ordering::Relaxed)),
+                swing: self.track_swing(index),
+            });
+        }
+        // Pair with the writer's release fence. Seeing any data from a
+        // newer publication also makes its generation visible here.
+        fence(Ordering::Acquire);
+        if self.shared.generation.load(Ordering::Relaxed) == generation {
+            self.last_playback.set(reading);
+        }
+        self.last_playback.get()
+    }
+
     /// The swing being heard on this track as of the last buffer.
     #[must_use]
     pub fn track_swing(&self, track: usize) -> TrackSwing {
@@ -534,11 +642,11 @@ impl Player {
             .get(track)
             .map_or(TrackSwing::STRAIGHT, |code| {
                 let value = code.load(Ordering::Relaxed);
-                let [current, previous, ..] = value.to_le_bytes();
+                let [current, last, earlier, oldest, ..] = value.to_le_bytes();
                 TrackSwing {
                     current: swing_from(current),
-                    previous: swing_from(previous),
-                    since: value >> 16,
+                    previous: [last, earlier, oldest].map(swing_from),
+                    since: value >> 32,
                 }
             })
     }
@@ -649,6 +757,13 @@ pub(crate) fn connect(
         _stream: Box::new(()),
         commands: command_tx,
         retired: retired_rx,
+        last_playback: Cell::new(Playback {
+            beats: 0.0,
+            start: 0.0,
+            latency: None,
+            tempo,
+            tracks: [None; MAX_TRACKS],
+        }),
         shared,
         sample_rate,
     };
@@ -1168,6 +1283,44 @@ mod tests {
     }
 
     #[test]
+    fn track_names_change_only_after_the_callback_takes_the_arrangement() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let ids = [TrackId(7), TrackId(0)];
+        let names = |p: &Player| p.playback().tracks.map(|track| track.map(|t| t.id));
+        player.set_arrangement(kick_and_snare()?.with_track_ids(ids.to_vec()))?;
+        assert_eq!(names(&player), [None; MAX_TRACKS]);
+        callback.handle_commands();
+        assert_eq!(names(&player), [None; MAX_TRACKS]);
+        render(&mut callback, 64);
+        let mut published = names(&player).into_iter();
+        assert_eq!(published.next(), Some(Some(TrackId(7))));
+        assert_eq!(published.next(), Some(Some(TrackId(0))));
+        assert!(published.all(|id| id.is_none()));
+        player.set_arrangement(arrangement()?.with_track_ids(vec![TrackId(0)]))?;
+        assert_eq!(names(&player).first(), Some(&Some(TrackId(7))));
+        render(&mut callback, 64);
+        assert_eq!(names(&player).first(), Some(&Some(TrackId(0))));
+        assert_eq!(names(&player).get(1), Some(&None));
+        let before = player.playback();
+        player.set_tempo(Tempo::new(80)?)?;
+        callback.process_with_latency(&mut [0.0; 128], Some(Duration::from_millis(7)));
+        // The last reading remains available midway through publication.
+        let generation = player.shared.generation.load(Ordering::Relaxed);
+        player
+            .shared
+            .generation
+            .store(generation - 1, Ordering::Relaxed);
+        assert_eq!(player.playback(), before);
+        player
+            .shared
+            .generation
+            .store(generation, Ordering::Relaxed);
+        assert_eq!(player.playback().tempo.bpm(), 80);
+        assert_eq!(player.playback().latency, Some(Duration::from_millis(7)));
+        Ok(())
+    }
+
+    #[test]
     fn swing_is_published_on_the_local_beat_without_allocating_or_freeing() -> TestResult {
         let (mut callback, mut player) = wired()?;
         let (own, master) = (Tempo::new(60)?, Tempo::new(120)?);
@@ -1190,6 +1343,7 @@ mod tests {
             .with_own_tempo_tracks(master, vec![Some(own)]))
         };
         let mut current = Swing::Straight;
+        let mut previous = [current; 3];
         player.set_arrangement(make(current)?)?;
         player.play()?;
         render(&mut callback, 24_000);
@@ -1201,11 +1355,21 @@ mod tests {
                 assert_eq!((used.count_total, used.count_current), (0, 0));
                 assert_eq!(player.track_swing(0).current, current);
                 // The beat itself falls on the first frame of the next buffer.
-                render(&mut callback, 1);
+                let mut frame = [0.0; 2];
+                let used = allocation_counter::measure(|| callback.process(&mut frame));
+                assert_eq!((used.count_total, used.count_current), (0, 0));
                 render(&mut callback, 23_999);
                 let timing = player.track_swing(0);
+                let reading = player.playback();
+                let track = reading.tracks.first().copied().flatten().ok_or("track")?;
+                assert_eq!(reading.tempo, master);
+                assert_eq!(track.tempo, own);
+                assert_eq!(track.swing, timing);
+                assert_eq!(track.beats, player.track_position_beats(0));
                 assert_eq!(timing.current, new);
-                assert_eq!(timing.previous, current);
+                let [last, earlier, _] = previous;
+                previous = [current, last, earlier];
+                assert_eq!(timing.previous, previous);
                 let heard = player.track_position_beats(0);
                 assert_eq!(timing.at(heard), new);
                 assert_eq!(timing.at(heard - 0.1), current);

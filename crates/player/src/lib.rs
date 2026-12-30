@@ -13,4 +13,4 @@
 mod device;
 mod player;
 
-pub use player::{AudioError, Notifier, Player};
+pub use player::{AudioError, Notifier, Playback, Player, TrackPosition};
