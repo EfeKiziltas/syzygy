@@ -23,13 +23,15 @@ use crate::metronome::Metronome;
 use crate::strip::{ChannelStrip, StripSettings};
 use crate::transport::Transport;
 
-/// The local swing on either side of the most recent beat boundary.
+/// The most recent swing change on a local clock.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TrackSwing {
     /// The spacing in effect now.
     pub current: Swing,
-    /// The preceding beat, for a playhead delayed by output latency.
+    /// The spacing before that change, for a delayed playhead.
     pub previous: Swing,
+    /// The local beat from which the current spacing applies.
+    pub since: u64,
 }
 
 impl TrackSwing {
@@ -37,7 +39,21 @@ impl TrackSwing {
     pub const STRAIGHT: Self = Self {
         current: Swing::Straight,
         previous: Swing::Straight,
+        since: 0,
     };
+
+    /// The spacing to draw at a position adjusted for output latency.
+    #[must_use]
+    pub fn at(self, beats: f64) -> Swing {
+        // Display only. The published beat number fits in 48 bits.
+        #[expect(clippy::cast_precision_loss)]
+        let start = self.since as f64;
+        if beats < start {
+            self.previous
+        } else {
+            self.current
+        }
+    }
 }
 
 /// How many tracks play at once; further tracks are ignored.
@@ -554,7 +570,7 @@ impl Sequencer {
     pub fn track_swing(&self, track: usize) -> TrackSwing {
         self.lanes
             .get(track)
-            .map_or(TrackSwing::STRAIGHT, Lane::swing)
+            .map_or(TrackSwing::STRAIGHT, |lane| lane.swing(self.elapsed))
     }
 
     /// What it is doing.

@@ -673,3 +673,33 @@ fn swing_survives_rejoining_an_identical_master_clock() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn swing_report_matches_the_start_of_the_buffer_before_rendering() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let straight = StepDuration::SIXTEENTH;
+    let new = Swing::Sixteenth(SwingAmount::DEFAULT);
+    for (rate, bpm, first, second) in [(48_000, 240, 12_000, 24_000), (44_100, 76, 34_816, 69_632)]
+    {
+        let mut player = sequencer(rate, bpm, pattern(vec![track("X", straight)?]))?;
+        player.play();
+        render(&mut player, 1_000);
+        let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track(
+            "X",
+            straight.swung(new),
+        )?]))?);
+        render(&mut player, first - 1_001);
+        assert_eq!(player.track_swing(0), super::TrackSwing::STRAIGHT);
+        render(&mut player, 1);
+        let edited = super::TrackSwing {
+            current: new,
+            previous: Swing::Straight,
+            since: 1,
+        };
+        assert_eq!(player.track_swing(0), edited);
+        render(&mut player, second - first);
+        assert_eq!(player.track_swing(0).at(1.8), new);
+        assert_eq!(player.track_swing(0).at(0.5), Swing::Straight);
+    }
+    Ok(())
+}

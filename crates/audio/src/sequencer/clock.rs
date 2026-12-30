@@ -1,5 +1,6 @@
 //! Musical time in frames, for the whole pattern and for each track.
 
+use super::TrackSwing;
 use crate::sound::Contact;
 use num_traits::{CheckedAdd as _, CheckedSub as _};
 use syzygy_engine::{Beats, Step, StepDuration, Swing, Tempo, frame_at};
@@ -49,6 +50,14 @@ impl Clock {
     }
 }
 
+/// A swing edit waiting for the start of a local beat.
+#[derive(Debug, Clone, Copy)]
+struct Change {
+    beat: u64,
+    index: u64,
+    step: StepDuration,
+}
+
 /// Where one track is: its own clock and the next step to play.
 ///
 /// A track that follows the master tempo has a copy of the master clock. A
@@ -71,8 +80,8 @@ pub(super) struct Lane {
     /// One step of the track, in the beats of `clock`.
     pub(super) step: StepDuration,
     /// Change the spacing after this beat boundary has actually sounded.
-    pending: Option<(u64, StepDuration)>,
-    /// The preceding beat can still be on its way to the speakers.
+    pending: Option<Change>,
+    /// Local beat of the last change and the spacing before it.
     previous: Option<(u64, Swing)>,
     pub(super) next_index: u64,
     /// The frame, counted from `base`, of the next step.
@@ -142,25 +151,36 @@ impl Lane {
         Some(due.saturating_sub(now))
     }
 
-    pub(super) fn swing(&self) -> super::TrackSwing {
+    pub(super) fn swing(&self, now: u64) -> TrackSwing {
         let current = self.step.swing();
-        let previous = self
-            .previous
-            .filter(|(until, _)| self.next_index <= *until)
-            .map_or(current, |(_, swing)| swing);
-        super::TrackSwing { current, previous }
+        // The player publishes before rendering the buffer. Include a
+        // change due on its first frame, even when the beat rounded up.
+        if let Some(change) = self.pending
+            && self.next_index == change.index
+            && self.is_due(now)
+        {
+            return TrackSwing {
+                current: change.step.swing(),
+                previous: current,
+                since: change.beat,
+            };
+        }
+        let (since, previous) = self.previous.unwrap_or((0, current));
+        TrackSwing {
+            current,
+            previous,
+            since,
+        }
     }
 
     /// Points at step `index`, or at nothing.
     pub(super) fn point_at(&mut self, index: Option<u64>) {
         self.next_index = index.unwrap_or(0);
-        if let Some((beat, step)) = self.pending
-            && self.next_index > beat
+        if let Some(change) = self.pending
+            && self.next_index > change.index
         {
-            // Swing is chosen in local beats, with two or four steps per beat.
-            let until = beat.saturating_add(*step.beats().denom());
-            self.previous = Some((until, self.step.swing()));
-            self.step = step;
+            self.previous = Some((change.beat, self.step.swing()));
+            self.step = change.step;
             self.pending = None;
         }
         self.next_frame = index
@@ -195,8 +215,13 @@ pub(super) fn replace_lane(
     let pending = step.and_then(|new| {
         if same_grid && now > 0 && lane.step.swing() != new.swing() {
             // A beat just before the anchor may round up to this very frame.
-            let beat = Beats::from_integer(due_from.numer().div_ceil(*due_from.denom()));
-            Some((new.first_index_at_or_after(beat)?, new))
+            let beat = due_from.numer().div_ceil(*due_from.denom());
+            let index = new.first_index_at_or_after(Beats::from_integer(beat))?;
+            Some(Change {
+                beat,
+                index,
+                step: new,
+            })
         } else {
             None
         }

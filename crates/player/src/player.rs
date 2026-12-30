@@ -1,6 +1,6 @@
 use std::any::Any;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize};
@@ -134,7 +134,7 @@ pub(crate) struct Shared {
     /// The `f64` position of each track on its own clock, in its own beats,
     /// stored as bits.
     track_position_bits: [AtomicU64; MAX_TRACKS],
-    track_swing: [AtomicU16; MAX_TRACKS],
+    track_swing: [AtomicU64; MAX_TRACKS],
     /// The `f64` position at which the last Play began, stored as its bits.
     start_bits: AtomicU64,
     /// How many frames the last buffer held.
@@ -156,7 +156,7 @@ impl Shared {
         Self {
             position_bits: AtomicU64::new(0.0_f64.to_bits()),
             track_position_bits: std::array::from_fn(|_| AtomicU64::new(0.0_f64.to_bits())),
-            track_swing: std::array::from_fn(|_| AtomicU16::new(0)),
+            track_swing: std::array::from_fn(|_| AtomicU64::new(0)),
             start_bits: AtomicU64::new(0.0_f64.to_bits()),
             buffer_frames: AtomicU32::new(0),
             transport: AtomicU8::new(0),
@@ -262,11 +262,15 @@ impl Callback {
         {
             let position = self.mixer.sequencer().track_position_beats_f64(track);
             bits.store(position.to_bits(), Ordering::Relaxed);
-            let TrackSwing { current, previous } = self.mixer.sequencer().track_swing(track);
-            swing.store(
-                u16::from_le_bytes([swing_code(current), swing_code(previous)]),
-                Ordering::Relaxed,
-            );
+            let TrackSwing {
+                current,
+                previous,
+                since,
+            } = self.mixer.sequencer().track_swing(track);
+            // Publish the last change as a unit. The high 48 bits hold
+            // over a million years of beats at the fastest tempo.
+            let codes = u16::from_le_bytes([swing_code(current), swing_code(previous)]);
+            swing.store((since << 16) | u64::from(codes), Ordering::Relaxed);
         }
         self.shared.start_bits.store(
             self.mixer.sequencer().start_beats_f64().to_bits(),
@@ -529,9 +533,13 @@ impl Player {
             .track_swing
             .get(track)
             .map_or(TrackSwing::STRAIGHT, |code| {
-                let [current, previous] =
-                    code.load(Ordering::Relaxed).to_le_bytes().map(swing_from);
-                TrackSwing { current, previous }
+                let value = code.load(Ordering::Relaxed);
+                let [current, previous, ..] = value.to_le_bytes();
+                TrackSwing {
+                    current: swing_from(current),
+                    previous: swing_from(previous),
+                    since: value >> 16,
+                }
             })
     }
 
@@ -1195,13 +1203,12 @@ mod tests {
                 // The beat itself falls on the first frame of the next buffer.
                 render(&mut callback, 1);
                 render(&mut callback, 23_999);
-                assert_eq!(
-                    player.track_swing(0),
-                    TrackSwing {
-                        current: new,
-                        previous: current
-                    }
-                );
+                let timing = player.track_swing(0);
+                assert_eq!(timing.current, new);
+                assert_eq!(timing.previous, current);
+                let heard = player.track_position_beats(0);
+                assert_eq!(timing.at(heard), new);
+                assert_eq!(timing.at(heard - 0.1), current);
                 assert_eq!(player.track_swing(MAX_TRACKS), TrackSwing::STRAIGHT);
                 current = new;
             }
