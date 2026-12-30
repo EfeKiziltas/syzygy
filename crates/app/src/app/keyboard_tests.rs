@@ -626,7 +626,12 @@ fn the_swing_amount_stays_beside_its_menu_as_the_card_wraps() -> TestResult {
     model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
     model.rows.first_mut().ok_or("track")?.swing = Some(Swing::Eighth(SwingAmount::DEFAULT));
     let mut harness = shown(model);
-    for size in [MIN_SIZE, OPENING_SIZE, egui::vec2(1_120.0, OPENING_SIZE.y)] {
+    for size in [
+        MIN_SIZE,
+        OPENING_SIZE,
+        egui::vec2(1_120.0, OPENING_SIZE.y),
+        egui::vec2(1_150.0, OPENING_SIZE.y),
+    ] {
         harness.set_size(size);
         harness.run();
         for name in ["Pattern swing", "Track 1 swing"] {
