@@ -1004,3 +1004,81 @@ fn the_window_looks_again_when_the_new_swing_grid_reaches_the_speakers() -> Test
     assert_eq!(heard.playhead_step(0, row(&harness, 0)?), 1);
     Ok(())
 }
+
+#[test]
+fn a_faster_count_in_gets_a_new_reading_when_the_queue_opens() -> TestResult {
+    let slow = Tempo::new(20)?;
+    let fast = Tempo::new(400)?;
+    for replace in [false, true] {
+        let mut model = four_tracks();
+        model.rows.truncate(1);
+        model.bpm = slow;
+        model.swing = syzygy_engine::Swing::Sixteenth(syzygy_engine::SwingAmount::DEFAULT);
+        let id = TrackId(model.rows.first().ok_or("no track")?.id.get());
+        let (app, output, host) = with_sound_for(model);
+        let mut harness = window(app, 1000.0, egui::Theme::Dark);
+        harness.run();
+        {
+            let mut state = output.borrow_mut();
+            state.buffer = Some(BUFFER);
+            state.transport = Transport::CountingIn;
+            state.start = -4.0;
+            state.position = -0.5;
+            state.tempo = slow;
+            state.ids = vec![id];
+            state.track_tempos = vec![slow];
+            state.queue = Queue::Full(100);
+        }
+        if replace {
+            let mut next = four_tracks();
+            next.bpm = fast;
+            harness
+                .state_mut()
+                .replace_pattern(next, syzygy_document::save_point::SavePoint::Recovered);
+        } else {
+            harness.state_mut().model.bpm = fast;
+        }
+        harness.run();
+        assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+        fake::advance(&host, MAX_WAIT);
+        {
+            let mut state = output.borrow_mut();
+            state.queue = Queue::Open;
+            state.position += 0.25 / 3.0;
+        }
+        harness.run();
+        let soon = repaint_delay(&harness).ok_or("no repaint")?;
+        assert_eq!(harness.state().audio.accepted_tempo(), Some(fast));
+        assert!(
+            soon <= BUFFER + FRAME_INTERVAL,
+            "waits {soon:?}, expected max {:?}",
+            BUFFER + FRAME_INTERVAL
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tempo_edit_during_the_count_in_rechecks_before_the_first_beat() -> TestResult {
+    let mut m = four_tracks();
+    m.bpm = Tempo::new(20)?;
+    let (app, out, _) = with_sound_for(m);
+    let mut h = window(app, 1000.0, egui::Theme::Dark);
+    h.run();
+    {
+        let mut s = out.borrow_mut();
+        s.tempo = Tempo::new(20)?;
+        s.buffer = Some(BUFFER);
+        s.transport = Transport::CountingIn;
+        s.start = -4.;
+        s.position = -0.5;
+    }
+    h.run();
+    h.get_by_label("Tempo in beats per minute")
+        .set_value_accesskit(400.0);
+    h.run();
+    assert!(out.borrow().calls.contains(&Call::Tempo(400)));
+    let wait = repaint_delay(&h).ok_or("wait")?;
+    assert!(wait <= BUFFER + FRAME_INTERVAL, "waits {wait:?}");
+    Ok(())
+}

@@ -205,10 +205,15 @@ impl DrumApp {
         let refused = self.audio.send(wanted, arrangement);
         if self.audio.has_arrangement(&wanted.pattern) {
             // A tempo can be accepted in a later frame than its arrangement.
-            let tempo_changed = previous.is_some() && self.audio.accepted_tempo() != previous;
+            // Replacing a pattern forgets the old tempo even while the count runs.
+            let tempo_changed = self.audio.accepted_tempo() != previous;
             let seen_by = self.host.now() + self.audio.buffer_duration() + FRAME_INTERVAL;
-            let playing = self.audio.transport() == Some(Transport::Playing);
-            self.playback.accepted(playing, seen_by, tempo_changed);
+            // The count can finish before the next draw at the old tempo.
+            let running = matches!(
+                self.audio.transport(),
+                Some(Transport::CountingIn | Transport::Playing)
+            );
+            self.playback.accepted(running, seen_by, tempo_changed);
         }
         refused
     }

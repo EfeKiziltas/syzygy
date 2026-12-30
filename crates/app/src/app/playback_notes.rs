@@ -112,9 +112,9 @@ impl PlaybackNotes {
 
     /// The output has the requested arrangement. The master tempo travels
     /// separately. Both can shorten a wait based on the last published buffer.
-    pub(super) fn accepted(&mut self, playing: bool, seen_by: Instant, tempo_changed: bool) {
+    pub(super) fn accepted(&mut self, running: bool, seen_by: Instant, tempo_changed: bool) {
         let clocks = std::mem::take(&mut self.clocks);
-        if playing && (clocks == ClockChange::Unsent || tempo_changed) {
+        if running && (clocks == ClockChange::Unsent || tempo_changed) {
             self.look_again = Some(seen_by);
         }
     }
