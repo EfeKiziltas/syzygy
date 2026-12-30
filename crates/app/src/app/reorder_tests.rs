@@ -930,9 +930,16 @@ fn a_faster_swing_clock_wakes_the_window_after_acceptance() -> TestResult {
     harness.run();
     let soon = repaint_delay(&harness).ok_or("no repaint")?;
     assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
+    // Publication overlaps the scheduled read. The last complete
+    // reading still has the old rate and no change deadline.
+    fake::advance(&host, BUFFER + FRAME_INTERVAL);
+    output.borrow_mut().cached = true;
+    harness.run();
+    assert_eq!(repaint_delay(&harness), Some(FRAME_INTERVAL));
+    output.borrow_mut().cached = false;
     output.borrow_mut().tempo = fast;
     output.borrow_mut().track_tempos = vec![fast];
-    fake::advance(&host, BUFFER + FRAME_INTERVAL);
+    fake::advance(&host, FRAME_INTERVAL);
     harness.run();
     assert!(!looks_again(&harness));
     assert_eq!(

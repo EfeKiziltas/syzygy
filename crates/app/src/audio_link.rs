@@ -282,6 +282,7 @@ impl AudioLink {
             start: clocks.start,
             master: Some(clocks.tempo),
             grid_change: clocks.grid_change,
+            cached: clocks.cached,
             ..Position::steady(0.0)
         };
         if let Some(delay) = clocks.latency {

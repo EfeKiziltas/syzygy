@@ -84,6 +84,8 @@ pub struct Position {
     pub master: Option<Tempo>,
     /// How long until the next grid already in the output is heard.
     pub grid_change: Option<Duration>,
+    /// The output was publishing and the last complete reading was reused.
+    pub cached: bool,
     /// Clocks matched by track identity, absent for a row not yet published.
     pub timing: [Option<TrackTiming>; MAX_TRACKS],
     /// The master beat at which Play began: 0, or before that by the count-in of the
@@ -100,6 +102,7 @@ impl Position {
             tracks: [beats; MAX_TRACKS],
             master: None,
             grid_change: None,
+            cached: false,
             timing: [None; MAX_TRACKS],
             start: 0.0,
         }

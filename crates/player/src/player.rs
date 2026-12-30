@@ -441,6 +441,8 @@ pub struct Playback {
     pub latency: Option<Duration>,
     /// Time until the next already rendered grid change reaches the speakers.
     pub grid_change: Option<Duration>,
+    /// A publication overlapped this read. Draw again for a fresh deadline.
+    pub cached: bool,
     /// Master tempo in the callback.
     pub tempo: Tempo,
     /// Tracks in the order actually playing.
@@ -649,14 +651,19 @@ impl Player {
     }
 
     fn read_playback(&self, generation: u64) -> Playback {
+        let cached = || Playback {
+            cached: true,
+            ..self.last_playback.get()
+        };
         if generation == 0 || !generation.is_multiple_of(2) {
-            return self.last_playback.get();
+            return cached();
         }
         let count = self.shared.track_count.load(Ordering::Relaxed);
         let mut reading = Playback {
             beats: self.position_beats(),
             start: self.start_beats(),
             latency: self.output_latency(),
+            cached: false,
             grid_change: self.duration_of(self.shared.grid_frames.load(Ordering::Relaxed)),
             tempo: Tempo::clamped(self.shared.master_bpm.load(Ordering::Relaxed)),
             tracks: [None; MAX_TRACKS],
@@ -672,10 +679,11 @@ impl Player {
         // Pair with the writer's release fence. Seeing any data from a
         // newer publication also makes its generation visible here.
         fence(Ordering::Acquire);
-        if self.shared.generation.load(Ordering::Relaxed) == generation {
-            self.last_playback.set(reading);
+        if self.shared.generation.load(Ordering::Relaxed) != generation {
+            return cached();
         }
-        self.last_playback.get()
+        self.last_playback.set(reading);
+        reading
     }
 
     /// The [position](Self::position_beats) at which the last Play began: 0, or before
@@ -789,6 +797,7 @@ pub(crate) fn connect(
             start: 0.0,
             latency: None,
             grid_change: None,
+            cached: false,
             tempo,
             tracks: [None; MAX_TRACKS],
         }),
@@ -1334,18 +1343,24 @@ mod tests {
         player.set_tempo(Tempo::new(80)?)?;
         callback.process_with_latency(&mut [0.0; 128], Some(Duration::from_millis(7)));
         // A callback that finished during a read invalidates that read.
-        assert_eq!(player.read_playback(initial), before);
+        assert!(!before.cached);
+        let cached = Playback {
+            cached: true,
+            ..before
+        };
+        assert_eq!(player.read_playback(initial), cached);
         // The last reading remains available midway through publication.
         let generation = player.shared.generation.load(Ordering::Relaxed);
         player
             .shared
             .generation
             .store(generation - 1, Ordering::Relaxed);
-        assert_eq!(player.playback(), before);
+        assert_eq!(player.playback(), cached);
         player
             .shared
             .generation
             .store(generation, Ordering::Relaxed);
+        assert!(!player.playback().cached);
         assert_eq!(player.playback().tempo.bpm(), 80);
         assert_eq!(player.playback().latency, Some(Duration::from_millis(7)));
         Ok(())

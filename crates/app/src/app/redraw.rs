@@ -87,6 +87,11 @@ impl DrumApp {
     /// Otherwise a stopped window waits for input or a file action.
     pub(super) fn repaint_wait(&self, activity: Activity<'_>) -> Option<Duration> {
         if activity.transport != Transport::Stopped {
+            // A cached clock may predate an accepted edit, including the
+            // deadline for its first audible frame. Read again promptly.
+            if activity.position.is_some_and(|position| position.cached) {
+                return Some(FRAME_INTERVAL);
+            }
             let wait = activity
                 .position
                 .and_then(|position| {
