@@ -6,7 +6,7 @@ use syzygy_engine::{Swing, SwingAmount};
 
 use super::control_name;
 
-const HELP: &str = "1/8 swing delays the second eighth of each beat, including on a 1/16 grid. 1/16 swing delays every second sixteenth. Quarters and tuplets stay straight. Changes start on the next beat of each track.";
+const HELP: &str = "1/8 swing delays the second eighth of each beat, including on a 1/16 grid. 1/16 swing delays every second sixteenth. Quarters and tuplets stay straight. Each track changes swing on a beat.";
 
 pub(super) fn pattern_swing(ui: &mut Ui, swing: &mut Swing) {
     *swing = picker(ui, None, Some(*swing)).unwrap_or_default();

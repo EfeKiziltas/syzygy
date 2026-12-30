@@ -145,10 +145,12 @@ screens, scroll down to reach the lower tracks and the overview.
   - Tracks start on **Follow pattern**. To keep the kick even, choose
     **Straight (50%)** on its own Swing menu. Give the ride its own amount
     in the same way. Choose **Follow pattern** to link it again.
-  - Each track uses its own beat. During playback a change to swing starts
-    on that track's next beat. Rests count and the pair continues across the
-    end of the cell. With 1/16 swing, a three-step kick repeats its complete
-    timing after six steps. Saving, Undo, MIDI and WAV all keep the feel.
+  - Each track uses its own beat. Once the audio thread receives a change,
+    it applies it on that track's next beat. If the audio queue fills up,
+    the change may arrive a beat later.
+  - Rests count and the pair continues across the end of the cell. With
+    1/16 swing, a three-step kick repeats its complete timing after six
+    steps. Saving, Undo, MIDI and WAV all keep the feel.
   - Patterns with swing or a track override need file version 5. To share
     a pattern with Syzygy 2.1, set the pattern to **Straight** and all
     tracks to **Follow pattern** first.

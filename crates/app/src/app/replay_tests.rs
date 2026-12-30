@@ -612,3 +612,34 @@ fn swing_moves_with_the_track_while_the_audio_queue_is_full() -> TestResult {
     assert!(audio.iter().skip(720).any(|s| *s != 0.0));
     Ok(())
 }
+
+#[test]
+fn a_swing_edit_that_misses_a_beat_waits_for_the_next_one() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut rig = Rig::new(sixteenths(&[(Instrument::HiHat, ".X..")]))?;
+    rig.click("Play");
+    // At 100 BPM the beat at 0.6 seconds passes while the queue is full.
+    rig.render(0.45);
+    let before = rig.heard;
+    rig.output.borrow_mut().queue = fake::Queue::Full(1000);
+    rig.click("Pattern swing");
+    rig.click("1/16 swing · exact 2:1");
+    rig.render(0.2);
+    assert_eq!(rig.heard, before);
+    rig.output.borrow_mut().queue = fake::Queue::Open;
+    rig.run();
+    assert_eq!(rig.heard, before + 1);
+    // The step at 0.75 seconds is still straight. After the following
+    // beat at 1.2 seconds, triplet swing puts the stroke at 1.4 seconds.
+    let straight = rig.render(0.55);
+    assert!(straight.iter().take(800).all(|s| *s == 0.0));
+    assert!(straight.iter().skip(800).take(200).any(|s| *s != 0.0));
+    let swung = rig.render(0.25);
+    assert_eq!(
+        rig.sequencer.track_swing(0).current,
+        Swing::Sixteenth(SwingAmount::TRIPLET)
+    );
+    assert!(swung.iter().take(1_600).all(|s| *s == 0.0));
+    assert!(swung.iter().skip(1_600).any(|s| *s != 0.0));
+    Ok(())
+}
