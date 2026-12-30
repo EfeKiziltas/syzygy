@@ -1,12 +1,21 @@
 use crate::swing::{StepTiming, Swing};
 use num_rational::Ratio;
-use num_traits::{CheckedAdd, CheckedMul};
+use num_traits::{CheckedAdd, CheckedMul, ToPrimitive};
 use thiserror::Error;
 
 /// A point in time or a duration, measured in beats (quarter notes).
 ///
 /// Musical time is kept as an exact fraction, so polyrhythms never drift.
 pub type Beats = Ratio<u64>;
+
+/// A display reading on a track's grid, before wrapping to its cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepPosition {
+    /// Step containing the supplied beat, starting at zero.
+    pub index: u64,
+    /// First beat of the following step, strictly after the supplied beat.
+    pub next_boundary: f64,
+}
 
 /// Nominal length of a step in beats, with its placement within a swing pair.
 /// The length is always greater than zero.
@@ -135,6 +144,44 @@ impl StepDuration {
     #[must_use]
     pub const fn beats(self) -> Beats {
         self.0
+    }
+
+    /// Nominal width in beats for drawing the editing grid.
+    #[must_use]
+    pub fn nominal_beats_f64(self) -> f64 {
+        self.0.to_f64().unwrap_or(f64::INFINITY)
+    }
+
+    /// The step containing `beats` and the next change, for display only.
+    /// A boundary belongs to the step starting there. Negative, non-finite
+    /// and unrepresentable positions give `None`. Scheduling and export use
+    /// the exact fractions from [`Self::time_of`] and [`Self::duration_at`].
+    #[must_use]
+    pub fn position_at(self, beats: f64) -> Option<StepPosition> {
+        if beats < 0.0 {
+            return None;
+        }
+        // Division only estimates the index (1.2 / 0.2 can fall below 6).
+        // Start at the nearest nominal edge and walk back over actual
+        // boundaries. Swing can delay an edge by at most one nominal step.
+        let mut index = (beats / self.nominal_beats_f64()).round().to_u64()?;
+        let mut edge = self.time_of(index)?.to_f64()?;
+        while edge > beats {
+            index = index.checked_sub(1)?;
+            let previous = self.time_of(index)?.to_f64()?;
+            if previous <= beats {
+                return Some(StepPosition {
+                    index,
+                    next_boundary: edge,
+                });
+            }
+            edge = previous;
+        }
+        let next_boundary = self.time_of(index.checked_add(1)?)?.to_f64()?;
+        (next_boundary > beats).then_some(StepPosition {
+            index,
+            next_boundary,
+        })
     }
 
     /// The start time of the step with the given absolute `index`, or `None` on overflow.

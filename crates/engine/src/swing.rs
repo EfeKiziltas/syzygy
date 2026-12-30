@@ -93,6 +93,45 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
+    fn displayed_boundaries_follow_exact_durations_after_scaling() -> TestResult {
+        use num_traits::ToPrimitive as _;
+        for amount in (51..=75)
+            .filter_map(SwingAmount::new)
+            .chain([SwingAmount::TRIPLET])
+        {
+            for (step, swing, half) in [
+                (StepDuration::EIGHTH, Swing::Eighth(amount), 1),
+                (StepDuration::SIXTEENTH, Swing::Sixteenth(amount), 1),
+                (StepDuration::SIXTEENTH, Swing::Eighth(amount), 2),
+            ] {
+                for (own, master) in [(300, 120), (77, 131), (20, 400), (400, 20)] {
+                    let grid = step
+                        .swung(swing)
+                        .at_tempo(Tempo::new(own)?, Tempo::new(master)?)
+                        .ok_or("grid")?;
+                    let nominal = step.beats() * Beats::new(u64::from(master), u64::from(own));
+                    let share = amount
+                        .percent()
+                        .map_or(Beats::new(2, 3), |n| Beats::new(u64::from(n), 100));
+                    let long = nominal * 2 * share;
+                    let short = nominal * 2 - long;
+                    let mut time = Beats::from_integer(0);
+                    for i in 0..12 {
+                        let at = time.to_f64().ok_or("beat")?;
+                        time += if (i / half) % 2 == 0 { long } else { short };
+                        let end = time.to_f64().ok_or("end")?;
+                        for beat in [at, at.next_up(), end.next_down()] {
+                            let shown = grid.position_at(beat).ok_or("position")?;
+                            assert_eq!((shown.index, shown.next_boundary), (i, end));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn swing_positions_and_inverse_include_both_sides_of_every_boundary() -> TestResult {
         assert_eq!(SwingAmount::new(50), None);
         assert_eq!(SwingAmount::new(76), None);

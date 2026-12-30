@@ -52,7 +52,7 @@ pub use part::{Part, PercussionKey};
 pub use pattern::{Event, Pattern};
 pub use step::{ParseStepError, Step};
 pub use swing::{Swing, SwingAmount};
-pub use time::{Beats, StepDuration, Tempo, TimeError, frame_at};
+pub use time::{Beats, StepDuration, StepPosition, Tempo, TimeError, frame_at};
 pub use track::{IndexedStroke, Track};
 
 /// Lists every unit variant of an enum once, in the chosen order.

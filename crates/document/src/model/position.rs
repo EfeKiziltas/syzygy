@@ -3,59 +3,14 @@
 use std::time::Duration;
 
 use syzygy_audio::MAX_TRACKS;
-use syzygy_engine::{StepDuration, Tempo};
+use syzygy_engine::{StepDuration, StepPosition, Tempo};
 
 use super::TrackRow;
 
 /// A step duration in beats as a float, for display only.
 #[must_use]
 pub fn step_beats(step: StepDuration) -> f64 {
-    boundary(1.0, step)
-}
-
-fn boundary(index: f64, step: StepDuration) -> f64 {
-    let beats = step.beats();
-    // Step durations stay small, so these conversions never saturate in practice.
-    let numer = u32::try_from(*beats.numer()).unwrap_or(u32::MAX);
-    let denom = u32::try_from(*beats.denom()).unwrap_or(1).max(1);
-    index * f64::from(numer) / f64::from(denom)
-}
-
-/// Index and end beat of the step containing the displayed position.
-/// Compare against the nearest boundary, rounding only after multiplying
-/// the numerator. Dividing 2.4 by a rounded 4/5 would still show step 3
-/// just as step 4 starts, then wake the window again straight away.
-fn step_at(position: f64, step: StepDuration) -> (f64, f64) {
-    if step.period() > 1 {
-        // A swung boundary can be a whole step late. The most recent
-        // straight boundary has either sounded or is still to come.
-        let index = (position / step_beats(step)).floor();
-        let at = swung_boundary(index, step);
-        return if position < at {
-            (index - 1.0, at)
-        } else {
-            (index, swung_boundary(index + 1.0, step))
-        };
-    }
-    let nearest = (position / step_beats(step)).round();
-    let at = boundary(nearest, step);
-    if position < at {
-        (nearest - 1.0, at)
-    } else {
-        (nearest, boundary(nearest + 1.0, step))
-    }
-}
-
-// The index is already floored. Only the displayed position is approximate.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-fn swung_boundary(index: f64, step: StepDuration) -> f64 {
-    step.time_of(index as u64).map_or(f64::INFINITY, |time| {
-        *time.numer() as f64 / *time.denom() as f64
-    })
+    step.nominal_beats_f64()
 }
 
 /// The local grid and clock rate in the same buffer as the position.
@@ -173,14 +128,14 @@ impl Position {
         self.beats < 0.0
     }
 
-    fn step_at_track(&self, index: usize, row: &TrackRow) -> (f64, f64) {
+    fn step_at_track(&self, index: usize, row: &TrackRow) -> Option<StepPosition> {
         let step = self
             .timing
             .get(index)
             .copied()
             .flatten()
             .map_or_else(|| row.step.duration(), |clock| clock.step);
-        step_at(self.of_track(index), step)
+        step.position_at(self.of_track(index))
     }
 
     /// The index of the step that is sounding when the row's clock is here.
@@ -189,13 +144,9 @@ impl Position {
     /// not a sensible position (NaN, negative, infinite) gives step 0.
     #[must_use]
     pub fn playhead_step(&self, index: usize, row: &TrackRow) -> usize {
-        let length = row.cell.len().get();
-        let (steps, _) = self.step_at_track(index, row);
-        if !steps.is_finite() || steps < 0.0 {
-            return 0;
-        }
-        let length_f64 = f64::from(u32::try_from(length).unwrap_or(u32::MAX));
-        float_to_index(steps.rem_euclid(length_f64), length)
+        self.step_at_track(index, row)
+            .and_then(|at| usize::try_from(at.index).ok())
+            .map_or(0, |step| step % row.cell.len())
     }
 }
 
@@ -228,21 +179,12 @@ pub fn seconds_until_visible_change(
             .copied()
             .flatten()
             .map_or_else(|| row.own_bpm.unwrap_or(master), |clock| clock.tempo);
-        (beats.is_finite() && beats >= 0.0).then(|| {
-            let (_, next) = position.step_at_track(index, row);
-            (next - beats) * seconds_per_beat(tempo)
-        })
+        let at = position.step_at_track(index, row)?;
+        Some((at.next_boundary - beats) * seconds_per_beat(tempo))
     });
     playheads
         .chain(readout)
         .chain(position.grid_change.map(|delay| delay.as_secs_f64()))
         .filter(|left| left.is_finite() && *left > 0.0)
         .min_by(f64::total_cmp)
-}
-
-// The value is already floored, non-negative and below `length`, so neither
-// the truncation nor the sign change can lose anything.
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn float_to_index(value: f64, length: usize) -> usize {
-    (value as usize).min(length.saturating_sub(1))
 }

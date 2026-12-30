@@ -395,3 +395,26 @@ fn the_readout_waits_for_the_published_master_even_without_tracks() -> Result<()
         0.125,
     )
 }
+
+#[test]
+fn scaled_swing_changes_the_playhead_and_redraw_at_the_same_instant() -> Result<(), Box<dyn Error>>
+{
+    use syzygy_engine::{StepDuration, Swing, SwingAmount};
+    let model = sixteenths(&[(Instrument::Kick, "X...")]);
+    let kick = row(&model, 0)?;
+    let mut pos = Position::steady(1.2);
+    let step = StepDuration::EIGHTH
+        .swung(Swing::Eighth(SwingAmount::DEFAULT))
+        .at_tempo(tempo(300), tempo(120))
+        .ok_or("step")?;
+    *pos.timing.first_mut().ok_or("timing")? = Some(TrackTiming {
+        step,
+        tempo: tempo(120),
+    });
+    *pos.tracks.first_mut().ok_or("track")? = 1.2_f64.next_down();
+    assert_eq!(pos.playhead_step(0, kick), 1);
+    *pos.tracks.first_mut().ok_or("track")? = 1.2;
+    let wait = seconds_until_visible_change(&pos, &model.rows, tempo(120));
+    assert_eq!(pos.playhead_step(0, kick), 2);
+    assert_seconds(wait, 0.12)
+}
