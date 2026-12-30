@@ -208,7 +208,7 @@ fn play_for(
         frames += 1;
         let rendered = Position::steady(published(now));
         let heard = rendered.delayed(latency, app.model.bpm, &app.model.rows);
-        let step = syzygy_document::model::playhead_step(heard.of_track(0), ride);
+        let step = heard.playhead_step(0, ride);
         if shown != Some(step) {
             moves += u32::from(shown.is_some());
             shown = Some(step);
@@ -413,4 +413,27 @@ fn a_limb_only_edit_asks_for_a_frame_while_stopped() -> Result<(), &'static str>
     assert_eq!(layout, Layout::of(&app.model));
     assert_eq!(delay(&mut app), Some(Duration::ZERO));
     Ok(())
+}
+
+#[test]
+fn a_refused_swing_edit_gets_another_frame_without_play_or_a_preview() {
+    use syzygy_engine::{Swing, SwingAmount};
+    let (app, output, host) = with_sound();
+    let mut harness = harness_for(app);
+    harness.run();
+    output.borrow_mut().calls.clear();
+    output.borrow_mut().queue = fake::Queue::Full(20);
+    harness.state_mut().model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    for _ in 0..8 {
+        fake::advance(&host, RETRY_INTERVAL);
+        harness.step();
+    }
+    assert_eq!(output.borrow().calls, []);
+    assert_eq!(repaint_delay(&harness), Some(RETRY_INTERVAL));
+    output.borrow_mut().queue = fake::Queue::Open;
+    fake::advance(&host, RETRY_INTERVAL);
+    harness.step();
+    harness.run();
+    assert_eq!(output.borrow().calls.len(), 1);
+    assert_eq!(repaint_delay(&harness), Some(Duration::MAX));
 }

@@ -293,6 +293,10 @@ impl DrumApp {
             self.perform_shown(MenuAction::TogglePlay, shown, &ctx, now);
         }
         let refused = self.send_wanted(&after);
+        if refused {
+            // A timing edit has no preview to wake a stopped window.
+            ctx.request_repaint_after(crate::audio_link::RETRY_INTERVAL);
+        }
         if silent && (replaced || tracks.listen.is_none()) {
             // An old edit cannot preview itself. A fresh Listen can arrive
             // in the same pass that finishes the edit on the new device.
@@ -339,6 +343,7 @@ impl DrumApp {
         let top_bar = ui::top_bar(
             ui,
             &mut self.model.bpm,
+            &mut self.model.swing,
             &mut self.model.master,
             &mut self.settings.metronome,
             info,

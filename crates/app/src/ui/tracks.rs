@@ -20,9 +20,7 @@ use syzygy::theme;
 use syzygy::widgets::leave_list;
 use syzygy_document::instrument::shelf::Shelf;
 use syzygy_document::instrument::{MadeInstrument, MadeSound, TrackInstrument, Voice};
-use syzygy_document::model::{
-    Model, OverviewCache, Position, RowId, SoundChoice, TrackRow, playhead_step,
-};
+use syzygy_document::model::{Model, OverviewCache, Position, RowId, SoundChoice, TrackRow};
 
 /// The stroke a player asked to hear or replace. A delayed request follows the
 /// track and sound across reordering, but never moves to a different stroke.
@@ -238,7 +236,7 @@ fn rows_ui(
             index,
             count,
             audible: audible.get(index) == Some(&true),
-            playhead: position.map(|position| playhead_step(position.of_track(index), row)),
+            playhead: position.map(|position| position.playhead_step(index, row)),
             master_bpm,
             choices: &choices,
         };

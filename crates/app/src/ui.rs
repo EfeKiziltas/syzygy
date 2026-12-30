@@ -25,6 +25,7 @@ mod row_tools;
 mod section;
 mod steps;
 mod strip;
+mod swing;
 mod top_bar;
 mod tracks;
 

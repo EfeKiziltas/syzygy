@@ -416,3 +416,199 @@ fn moving_a_track_while_playing_changes_nothing_that_is_heard_and_keeps_every_cl
     }
     Ok(())
 }
+
+#[test]
+fn swing_follows_the_pattern_until_overridden_and_undo_restores_the_link() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut rig = Rig::new(sixteenths(&[
+        (Instrument::Kick, ".X.."),
+        (Instrument::Snare, "...."),
+    ]))?;
+    let changes = |rig: &Rig| {
+        rig.output
+            .borrow()
+            .calls
+            .iter()
+            .filter_map(Call::arrangement)
+            .count()
+    };
+    let before = changes(&rig);
+    rig.click("Track 2 swing");
+    rig.click("Straight (50%)");
+    assert_eq!(row(&rig.harness, 1)?.swing, Some(Swing::Straight));
+    assert_eq!(changes(&rig), before);
+    rig.click("Pattern swing");
+    rig.click("1/16 swing");
+    assert_eq!(changes(&rig), before + 1);
+    rig.set("Pattern swing percentage", 65.0);
+    let global = Swing::Sixteenth(SwingAmount::new(65).ok_or("amount")?);
+    assert_eq!(rig.harness.state().model.swing, global);
+    rig.click("Play");
+    let audio = rig.render(0.25);
+    assert_eq!(rig.sequencer.track_swing(0).current, global);
+    assert_eq!(rig.sequencer.track_swing(1).current, Swing::Straight);
+    // 100 bpm at 8 kHz, half a beat is 2400 frames. No earlier sound.
+    assert!(audio.iter().take(1_560).all(|s| *s == 0.0));
+    assert!(audio.iter().skip(1_560).any(|s| *s != 0.0));
+    rig.click("Track 1 swing");
+    rig.click("1/8 swing · exact 2:1");
+    assert_eq!(
+        row(&rig.harness, 0)?.swing,
+        Some(Swing::Eighth(SwingAmount::TRIPLET))
+    );
+    assert_eq!(rig.sequencer.track_swing(0).current, global);
+    rig.render(0.4);
+    assert_eq!(
+        rig.sequencer.track_swing(0).current,
+        Swing::Eighth(SwingAmount::TRIPLET)
+    );
+    rig.click("Stop");
+    rig.click("Undo");
+    assert_eq!(row(&rig.harness, 0)?.swing, None);
+    rig.click("Redo");
+    assert_eq!(
+        row(&rig.harness, 0)?.swing,
+        Some(Swing::Eighth(SwingAmount::TRIPLET))
+    );
+    rig.click("Track 1 swing");
+    rig.click("Follow pattern");
+    assert_eq!(row(&rig.harness, 0)?.swing, None);
+    rig.click("Play");
+    assert_eq!(rig.sequencer.track_swing(0).current, global);
+    Ok(())
+}
+
+#[test]
+fn swing_retries_only_the_last_edit_until_the_queue_accepts_it() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut rig = Rig::new(one_track())?;
+    let before = rig.heard;
+    rig.output.borrow_mut().queue = fake::Queue::Full(1000);
+    rig.click("Pattern swing");
+    rig.click("1/8 swing");
+    rig.set("Pattern swing percentage", 75.0);
+    rig.click("Track 1 swing");
+    rig.click("1/16 swing · exact 2:1");
+    assert_eq!(rig.heard, before);
+    rig.output.borrow_mut().queue = fake::Queue::Open;
+    rig.run();
+    rig.run();
+    let calls = rig.output.borrow();
+    let edits = calls
+        .calls
+        .iter()
+        .skip(before)
+        .filter_map(Call::arrangement)
+        .collect::<Vec<_>>();
+    assert_eq!(edits.len(), 1);
+    let track = edits
+        .first()
+        .ok_or("missing edit")?
+        .pattern()
+        .tracks
+        .first()
+        .ok_or("track")?;
+    assert_eq!(track.step.swing(), Swing::Sixteenth(SwingAmount::TRIPLET));
+    Ok(())
+}
+
+#[test]
+fn swing_percentages_can_be_typed_and_dragged_on_an_independent_track() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut rig = Rig::new(one_track())?;
+    rig.click("Track 1 swing");
+    rig.click("1/8 swing");
+    let name = "Track 1 swing percentage";
+    rig.click(name);
+    rig.harness.event(egui::Event::Text("75".to_owned()));
+    rig.harness.run_steps(2);
+    assert_eq!(
+        row(&rig.harness, 0)?.swing,
+        Some(Swing::Eighth(SwingAmount::DEFAULT))
+    );
+    rig.harness.key_press(egui::Key::Enter);
+    rig.run();
+    assert_eq!(
+        row(&rig.harness, 0)?.swing,
+        Some(Swing::Eighth(SwingAmount::new(75).ok_or("amount")?))
+    );
+    let mut at = rig.harness.get_by_label(name).rect().center();
+    rig.harness.drag_at(at);
+    rig.harness.step();
+    for _ in 0..20 {
+        at.x -= 12.0;
+        rig.harness.hover_at(at);
+        rig.harness.step();
+    }
+    rig.harness.drop_at(at);
+    rig.run();
+    assert_eq!(
+        row(&rig.harness, 0)?.swing,
+        Some(Swing::Eighth(SwingAmount::new(51).ok_or("amount")?))
+    );
+    assert_eq!(rig.harness.state().model.swing, Swing::Straight);
+    Ok(())
+}
+
+#[test]
+fn swing_moves_with_the_track_while_the_audio_queue_is_full() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = sixteenths(&[(Instrument::Kick, ".X"), (Instrument::Snare, "..")]);
+    for track in &mut model.rows {
+        track.step = StepChoice::Eighth;
+    }
+    model.set_own_bpm(1, Some(Tempo::new(140)?));
+    model.rows.first_mut().ok_or("track")?.swing =
+        Some(Swing::Eighth(SwingAmount::new(75).ok_or("swing")?));
+    let mut rig = Rig::new(model)?;
+    rig.click("Play");
+    let opening = rig.render(0.36);
+    assert!(opening.iter().all(|sample| *sample == 0.0));
+    // The device is still publishing the old order at 0.6 beats.
+    let publish = |rig: &Rig| -> TestResult {
+        let mut state = rig.output.borrow_mut();
+        let arrangement = state
+            .calls
+            .iter()
+            .rev()
+            .find_map(Call::arrangement)
+            .ok_or("tracks")?;
+        state.ids = (0..2).map(|i| arrangement.track_id(i)).collect();
+        state.position = rig.sequencer.position_beats_f64();
+        state.track_positions = (0..2)
+            .map(|i| rig.sequencer.track_position_beats_f64(i))
+            .collect();
+        state.swings = (0..2).map(|i| rig.sequencer.track_swing(i)).collect();
+        Ok(())
+    };
+    publish(&rig)?;
+    let heads = |rig: &Rig| -> Result<_, Box<dyn Error>> {
+        let app = rig.harness.state();
+        let heard = app.heard_position().ok_or("output")?;
+        Ok(app
+            .model
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| heard.playhead_step(i, row))
+            .collect::<Vec<_>>())
+    };
+    assert_eq!(heads(&rig)?, [0, 1]);
+    let before = rig.heard;
+    rig.output.borrow_mut().queue = fake::Queue::Full(1000);
+    rig.harness.state_mut().model.move_row(0, 1);
+    rig.run();
+    assert_eq!(rig.heard, before);
+    assert_eq!(heads(&rig)?, [1, 0]);
+    rig.output.borrow_mut().queue = fake::Queue::Open;
+    rig.run();
+    assert!(rig.heard > before);
+    assert_eq!(heads(&rig)?, [1, 0]);
+    publish(&rig)?;
+    assert_eq!(heads(&rig)?, [1, 0]);
+    // The kick survives the move and starts at 0.75 beats, 720 frames away.
+    let audio = rig.render(0.15);
+    assert!(audio.iter().take(720).all(|s| *s == 0.0));
+    assert!(audio.iter().skip(720).any(|s| *s != 0.0));
+    Ok(())
+}

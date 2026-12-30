@@ -66,6 +66,14 @@ impl StepDuration {
         if self.1 == StepTiming::Tuplet {
             return self;
         }
+        self.with_playing_swing(swing)
+    }
+
+    /// Place the playhead with the spacing already chosen by the player.
+    /// An edit to an equal-length tuplet can leave a swung beat to finish.
+    /// To choose the spacing for a new pattern use [`Self::swung`].
+    #[must_use]
+    pub fn with_playing_swing(self, swing: Swing) -> Self {
         let timing = match swing {
             Swing::Eighth(amount) if self.0 == Self::EIGHTH.0 => StepTiming::Eighths(amount),
             Swing::Eighth(amount) if self.0 == Self::SIXTEENTH.0 => StepTiming::Fours(amount),

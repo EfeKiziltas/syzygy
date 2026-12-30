@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use syzygy_audio::MAX_TRACKS;
-use syzygy_engine::{StepDuration, Tempo};
+use syzygy_engine::{StepDuration, Swing, Tempo};
 
 use super::TrackRow;
 
@@ -26,6 +26,17 @@ fn boundary(index: f64, step: StepDuration) -> f64 {
 /// the numerator. Dividing 2.4 by a rounded 4/5 would still show step 3
 /// just as step 4 starts, then wake the window again straight away.
 fn step_at(position: f64, step: StepDuration) -> (f64, f64) {
+    if step.period() > 1 {
+        // A swung boundary can be a whole step late. The most recent
+        // straight boundary has either sounded or is still to come.
+        let index = (position / step_beats(step)).floor();
+        let at = swung_boundary(index, step);
+        return if position < at {
+            (index - 1.0, at)
+        } else {
+            (index, swung_boundary(index + 1.0, step))
+        };
+    }
     let nearest = (position / step_beats(step)).round();
     let at = boundary(nearest, step);
     if position < at {
@@ -33,6 +44,18 @@ fn step_at(position: f64, step: StepDuration) -> (f64, f64) {
     } else {
         (nearest, boundary(nearest + 1.0, step))
     }
+}
+
+// The index is already floored. Only the displayed position is approximate.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn swung_boundary(index: f64, step: StepDuration) -> f64 {
+    step.time_of(index as u64).map_or(f64::INFINITY, |time| {
+        *time.numer() as f64 / *time.denom() as f64
+    })
 }
 
 /// Where playback is: the master position and the position of every track on its own clock.
@@ -47,6 +70,8 @@ pub struct Position {
     pub beats: f64,
     /// The same for each track, counted at its own tempo, by track number.
     pub tracks: [f64; MAX_TRACKS],
+    /// What each clock is playing, including a beat finishing with its old swing.
+    pub swing: [Swing; MAX_TRACKS],
     /// The master beat at which Play began: 0, or before that by the count-in of the
     /// metronome. Until beat 0 the metronome counts and no track plays.
     pub start: f64,
@@ -59,6 +84,7 @@ impl Position {
         Self {
             beats,
             tracks: [beats; MAX_TRACKS],
+            swing: [Swing::Straight; MAX_TRACKS],
             start: 0.0,
         }
     }
@@ -78,14 +104,32 @@ impl Position {
     /// before the first sound is heard, nothing moved.
     #[must_use]
     pub fn delayed(self, latency: Duration, master: Tempo, rows: &[TrackRow]) -> Self {
+        self.delayed_by(latency, master, |index| {
+            rows.get(index).and_then(|row| row.own_bpm)
+        })
+    }
+
+    /// Rewind with the clock rates the output has taken, including while
+    /// the editor is waiting for it to take a tempo change.
+    #[must_use]
+    pub fn delayed_by(
+        self,
+        latency: Duration,
+        master: Tempo,
+        tempo: impl Fn(usize) -> Option<Tempo>,
+    ) -> Self {
+        if latency.is_zero() {
+            return self;
+        }
         let delay = latency.as_secs_f64();
         let earlier = |beats: f64, tempo: Tempo| {
-            (beats - delay * f64::from(tempo.bpm()) / 60.0).max(self.start)
+            // Divide last. Subtracting three beats directly from 4.6 can
+            // otherwise put the playhead just before the offbeat at 1.6.
+            ((beats * 60.0 - delay * f64::from(tempo.bpm())) / 60.0).max(self.start)
         };
         let mut tracks = self.tracks;
         for (index, beats) in tracks.iter_mut().enumerate() {
-            let own = rows.get(index).and_then(|row| row.own_bpm);
-            *beats = earlier(*beats, own.unwrap_or(master));
+            *beats = earlier(*beats, tempo(index).unwrap_or(master));
         }
         Self {
             beats: earlier(self.beats, master),
@@ -99,21 +143,29 @@ impl Position {
     pub fn is_counting_in(&self) -> bool {
         self.beats < 0.0
     }
-}
 
-/// The index of the step that is sounding when the row's own clock is at `beats`.
-///
-/// This is for the playhead on screen, so floats are fine. Anything that is
-/// not a sensible position (NaN, negative, infinite) gives step 0.
-#[must_use]
-pub fn playhead_step(beats: f64, row: &TrackRow) -> usize {
-    let length = row.cell.len().get();
-    let (steps, _) = step_at(beats, row.step.duration());
-    if !steps.is_finite() || steps < 0.0 {
-        return 0;
+    fn step_at_track(&self, index: usize, row: &TrackRow) -> (f64, f64) {
+        let swing = self.swing.get(index).copied().unwrap_or_default();
+        step_at(
+            self.of_track(index),
+            row.step.duration().with_playing_swing(swing),
+        )
     }
-    let length_f64 = f64::from(u32::try_from(length).unwrap_or(u32::MAX));
-    float_to_index(steps.rem_euclid(length_f64), length)
+
+    /// The index of the step that is sounding when the row's clock is here.
+    ///
+    /// This is for the playhead on screen, so floats are fine. Anything that is
+    /// not a sensible position (NaN, negative, infinite) gives step 0.
+    #[must_use]
+    pub fn playhead_step(&self, index: usize, row: &TrackRow) -> usize {
+        let length = row.cell.len().get();
+        let (steps, _) = self.step_at_track(index, row);
+        if !steps.is_finite() || steps < 0.0 {
+            return 0;
+        }
+        let length_f64 = f64::from(u32::try_from(length).unwrap_or(u32::MAX));
+        float_to_index(steps.rem_euclid(length_f64), length)
+    }
 }
 
 /// How long until the playhead or the beat readout shows something new, in seconds.
@@ -132,15 +184,15 @@ pub fn seconds_until_visible_change(
         return None;
     }
     let seconds_per_beat = |tempo: Tempo| 60.0 / f64::from(tempo.bpm());
-    // The playhead of a row, which has none before beat 0, moves on at every multiple
-    // of its step length on its own clock; the beat readout, which shows whole beats, at every whole
+    // The playhead of a row, which has none before beat 0, moves at each step
+    // boundary on its own clock; the beat readout, which shows whole beats, at every whole
     // beat of the master.
     let readout = Some((position.beats.floor() + 1.0 - position.beats) * seconds_per_beat(master));
     let playheads = rows.iter().enumerate().filter_map(|(index, row)| {
         let beats = position.of_track(index);
         let tempo = row.own_bpm.unwrap_or(master);
         (beats.is_finite() && beats >= 0.0).then(|| {
-            let (_, next) = step_at(beats, row.step.duration());
+            let (_, next) = position.step_at_track(index, row);
             (next - beats) * seconds_per_beat(tempo)
         })
     });

@@ -58,14 +58,8 @@ impl AudioOutput for Player {
     fn click(&mut self) -> Result<(), AudioError> {
         Self::click(self)
     }
-    fn position_beats(&self) -> f64 {
-        Self::position_beats(self)
-    }
-    fn start_beats(&self) -> f64 {
-        Self::start_beats(self)
-    }
-    fn track_position_beats(&self, track: usize) -> f64 {
-        Self::track_position_beats(self, track)
+    fn playback(&self) -> syzygy_player::Playback {
+        Self::playback(self)
     }
     fn buffer_duration(&self) -> Option<Duration> {
         Self::buffer_duration(self)

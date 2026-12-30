@@ -64,7 +64,11 @@ fn open(harness: &mut Shown, list: &str) {
     assert!(egui::Popup::is_any_open(&harness.ctx), "{list}");
 }
 
-const LISTS: [(&str, &str); 7] = [
+const LISTS: [(&str, &str); 11] = [
+    ("Pattern swing", "Straight (50%)"),
+    ("Pattern swing", "1/8 swing · exact 2:1"),
+    ("Track 1 swing", "Follow pattern"),
+    ("Track 1 swing", "1/16 swing"),
     ("Track 1 limb", "Right hand"),
     ("Track 1 instrument", "Cowbell"),
     ("Track 1 instrument", "Make my own Ride…"),

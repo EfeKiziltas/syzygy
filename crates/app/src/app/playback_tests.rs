@@ -1583,7 +1583,18 @@ fn every_track_is_heard_at_its_own_published_position() -> Result<(), Box<dyn Er
         let mut state = output.borrow_mut();
         state.position = 4.0;
         // The third track runs on its own clock; the others have no entry of their own.
+        state.ids = app
+            .model
+            .rows
+            .iter()
+            .map(|row| syzygy_audio::TrackId(row.id.get()))
+            .collect();
+        state.track_tempos = vec![tempo(100), tempo(100), tempo(200)];
         state.track_positions = vec![4.0, 4.0, 6.5];
+        state.swings = vec![syzygy_audio::TrackSwing::STRAIGHT; 3];
+        state.swings.get_mut(2).ok_or("timing")?.since = 6;
+        state.swings.get_mut(2).ok_or("timing")?.previous =
+            [syzygy_engine::Swing::Sixteenth(syzygy_engine::SwingAmount::TRIPLET); 3];
         state.latency = Some(Duration::from_millis(300));
     }
     let heard = app.heard_position().ok_or("no output")?;
@@ -1591,6 +1602,10 @@ fn every_track_is_heard_at_its_own_published_position() -> Result<(), Box<dyn Er
     assert!((heard.beats - 3.5).abs() < 1e-9);
     assert!((heard.of_track(1) - 3.5).abs() < 1e-9);
     assert!((heard.of_track(2) - 5.5).abs() < 1e-9);
+    assert_eq!(
+        *heard.swing.get(2).ok_or("track")?,
+        syzygy_engine::Swing::Sixteenth(syzygy_engine::SwingAmount::TRIPLET)
+    );
     Ok(())
 }
 
@@ -1639,4 +1654,47 @@ fn holding_a_key_on_the_play_button_starts_once_and_still_allows_stop() {
         harness.run_steps(3);
         assert_eq!(calls(&output), [Call::Play, Call::Stop]);
     }
+}
+
+#[test]
+fn a_new_track_cannot_inherit_swing_from_a_removed_track() -> Result<(), Box<dyn Error>> {
+    let (app, output, _host) = with_sound();
+    let mut state = output.borrow_mut();
+    state.position = 0.6;
+    state.track_positions = vec![0.9];
+    state.swings = vec![syzygy_audio::TrackSwing {
+        current: syzygy_engine::Swing::Eighth(syzygy_engine::SwingAmount::TRIPLET),
+        ..syzygy_audio::TrackSwing::STRAIGHT
+    }];
+    drop(state);
+    let heard = app.heard_position().ok_or("output")?;
+    assert_eq!(heard.swing.first(), Some(&syzygy_engine::Swing::Straight));
+    assert_eq!(heard.of_track(0), 0.6);
+    Ok(())
+}
+
+#[test]
+fn swing_uses_the_published_tempo_until_the_callback_takes_an_edit() -> Result<(), Box<dyn Error>> {
+    use syzygy_engine::{Swing, SwingAmount};
+    let (mut app, output, _host) = with_sound();
+    app.model.bpm = tempo(60);
+    let row = app.model.rows.first_mut().ok_or("row")?;
+    row.step = syzygy_document::model::StepChoice::Eighth;
+    let id = syzygy_audio::TrackId(row.id.get());
+    let mut state = output.borrow_mut();
+    state.ids = vec![id];
+    state.position = 1.45;
+    state.latency = Some(Duration::from_millis(300));
+    state.swings = vec![syzygy_audio::TrackSwing {
+        current: Swing::Straight,
+        previous: [Swing::Eighth(SwingAmount::new(75).ok_or("swing")?); 3],
+        since: 1,
+    }];
+    state.queue = Queue::Full(100);
+    drop(state);
+    let heard = app.heard_position().ok_or("output")?;
+    let row = app.model.rows.first().ok_or("track")?;
+    assert!((heard.beats - 0.95).abs() < 1e-9);
+    assert_eq!(heard.playhead_step(0, row), 1);
+    Ok(())
 }

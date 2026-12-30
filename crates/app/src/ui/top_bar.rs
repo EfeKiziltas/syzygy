@@ -69,6 +69,7 @@ pub struct TopBarOutput {
 pub fn top_bar(
     ui: &mut egui::Ui,
     bpm: &mut Tempo,
+    swing: &mut syzygy_engine::Swing,
     master: &mut StripChoice,
     metronome: &mut MetronomeChoice,
     info: TopBarInfo<'_>,
@@ -84,7 +85,8 @@ pub fn top_bar(
         }))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = theme::GRID;
-            let (play_clicked, file_action) = transport_card(ui, theme, bpm, metronome, info);
+            let (play_clicked, file_action) =
+                transport_card(ui, theme, bpm, swing, metronome, info);
             master_card(ui, theme, master);
             let dismissed = notice_chips(ui, theme, info.notices);
             // Room below the last card for its shadow, which the panel would clip.
@@ -108,6 +110,7 @@ fn transport_card(
     ui: &mut egui::Ui,
     theme: Theme,
     bpm: &mut Tempo,
+    swing: &mut syzygy_engine::Swing,
     metronome: &mut MetronomeChoice,
     info: TopBarInfo<'_>,
 ) -> (bool, Option<MenuAction>) {
@@ -117,6 +120,7 @@ fn transport_card(
                 let clicked = play_button(ui, theme, info.command);
                 ui.label(RichText::new("BPM").weak());
                 tempo_control(ui, bpm).accessible_name("Tempo in beats per minute");
+                super::swing::pattern_swing(ui, swing);
                 metronome_switch(ui, metronome);
                 if let Some(place) = info.place {
                     ui.label(RichText::new(place).strong());

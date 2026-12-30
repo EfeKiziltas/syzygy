@@ -64,6 +64,10 @@ pub struct OutputState {
     pub position: f64,
     /// Where the last Play began: 0, or before that by the count-in.
     pub start: f64,
+    pub ids: Vec<syzygy_audio::TrackId>,
+    pub tempo: Tempo,
+    pub track_tempos: Vec<Tempo>,
+    pub swings: Vec<syzygy_audio::TrackSwing>,
     /// The position of each track on its own clock; a track without an entry is at `position`.
     pub track_positions: Vec<f64>,
     /// How often the positions are published; `None` is not known yet.
@@ -87,6 +91,10 @@ pub fn output() -> SharedOutput {
         then: None,
         position: 0.0,
         start: 0.0,
+        ids: Vec::new(),
+        tempo: Tempo::clamped(100),
+        track_tempos: Vec::new(),
+        swings: Vec::new(),
         track_positions: Vec::new(),
         buffer: None,
         failed: false,
@@ -157,19 +165,26 @@ impl AudioOutput for FakeOutput {
     fn click(&mut self) -> Result<(), AudioError> {
         self.accept(Call::Click)
     }
-    fn position_beats(&self) -> f64 {
-        self.0.borrow().position
-    }
-    fn start_beats(&self) -> f64 {
-        self.0.borrow().start
-    }
-    fn track_position_beats(&self, track: usize) -> f64 {
+    fn playback(&self) -> syzygy_player::Playback {
         let state = self.0.borrow();
-        state
-            .track_positions
-            .get(track)
-            .copied()
-            .unwrap_or(state.position)
+        syzygy_player::Playback {
+            beats: state.position,
+            start: state.start,
+            latency: state.latency,
+            tempo: state.tempo,
+            tracks: std::array::from_fn(|i| {
+                Some(syzygy_player::TrackPosition {
+                    id: *state.ids.get(i)?,
+                    beats: state
+                        .track_positions
+                        .get(i)
+                        .copied()
+                        .unwrap_or(state.position),
+                    tempo: state.track_tempos.get(i).copied().unwrap_or(state.tempo),
+                    swing: state.swings.get(i).copied().unwrap_or_default(),
+                })
+            }),
+        }
     }
     fn buffer_duration(&self) -> Option<Duration> {
         self.0.borrow().buffer

@@ -12,8 +12,7 @@ use syzygy_engine::{Beats, BeatsPerBar, Cell, Instrument, Overview, Step, StepDu
 use super::test_support::{heard, ride_and_hat, tempo};
 use super::{
     EqChoice, MAX_CELL_LEN, MAX_DRAFT_LEN, Model, OverviewCache, OverviewState, Position, RowId,
-    SoundChoice, StepChoice, StripChoice, TrackRow, playhead_step, realignment_text,
-    seconds_until_visible_change,
+    SoundChoice, StepChoice, StripChoice, TrackRow, realignment_text, seconds_until_visible_change,
 };
 use crate::arrangement::Snapshot;
 use crate::fixtures::{four_tracks, row, row_mut, shaker, sixteenths};
@@ -951,7 +950,7 @@ proptest::proptest! {
                 prop_assert!(row.sound.variant <= row.instrument.sounds().last());
                 let step = row.effective_step(model.bpm);
                 prop_assert!(step.beats() > Beats::from_integer(0));
-                prop_assert!(playhead_step(beats, row) < row.cell.len().get());
+                prop_assert!(Position::steady(beats).playhead_step(0, row) < row.cell.len().get());
             }
             let pattern = model.pattern();
             prop_assert_eq!(pattern.tracks.len(), model.rows.len());

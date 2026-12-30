@@ -260,15 +260,44 @@ impl AudioLink {
         self.waiting.can_preview(self.transport())
     }
 
-    /// The position the audio thread published for the master and for every
-    /// track; `None` without an output that works.
+    /// Rewind each clock by the output latency before choosing the swing
+    /// that was playing at that position.
     #[must_use]
-    pub fn rendered_position(&self) -> Option<Position> {
-        self.usable().map(|output| Position {
-            beats: output.position_beats(),
-            tracks: std::array::from_fn(|track| output.track_position_beats(track)),
-            start: output.start_beats(),
-        })
+    pub fn heard_position(&self, model: &syzygy_document::model::Model) -> Option<Position> {
+        let output = self.usable()?;
+        let clocks = output.playback();
+        // Track order may still be waiting for queue space or the next buffer.
+        let tracks: [_; syzygy_audio::MAX_TRACKS] = std::array::from_fn(|i| {
+            let id = syzygy_audio::TrackId(model.rows.get(i)?.id.get());
+            let matches = |clock: &&syzygy_player::TrackPosition| clock.id == id;
+            clocks
+                .tracks
+                .get(i)
+                .and_then(Option::as_ref)
+                .filter(matches)
+                .or_else(|| clocks.tracks.iter().flatten().find(matches))
+        });
+        let mut position = Position {
+            beats: clocks.beats,
+            tracks: tracks.map(|slot| slot.map_or(clocks.beats, |clock| clock.beats)),
+            start: clocks.start,
+            ..Position::steady(0.0)
+        };
+        if let Some(delay) = clocks.latency {
+            position = position.delayed_by(delay, clocks.tempo, |i| {
+                tracks.get(i).copied().flatten().map(|clock| clock.tempo)
+            });
+        }
+        for ((track, swing), heard) in tracks
+            .into_iter()
+            .zip(&mut position.swing)
+            .zip(position.tracks)
+        {
+            if let Some(clock) = track {
+                *swing = clock.swing.at(heard);
+            }
+        }
+        Some(position)
     }
 
     /// How long a sound takes to be heard, if an output that works knows.

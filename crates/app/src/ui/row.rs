@@ -257,6 +257,7 @@ fn row_controls(
         row.own_bpm,
         context.master_bpm,
     ));
+    super::swing::track_swing(ui, index, &mut row.swing);
     edits.extend(length_buttons(ui, index, row.cell.len().get()).map(RowEdit::SetLength));
     edits.extend(notation_field(ui, index, row).map(RowEdit::SetNotation));
     if row.instrument.made().is_some() {

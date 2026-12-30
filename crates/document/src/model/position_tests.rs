@@ -7,7 +7,7 @@ use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::Instrument;
 
 use super::test_support::{ride_and_hat, tempo};
-use super::{Position, StepChoice, playhead_step, seconds_until_visible_change};
+use super::{Position, StepChoice, seconds_until_visible_change};
 use crate::fixtures::{four_tracks, row, row_mut, sixteenths};
 
 #[test]
@@ -46,9 +46,9 @@ fn the_playhead_and_the_wake_up_follow_the_delayed_position() -> Result<(), Box<
     // 100 bpm, sixteenths of 0.25 beat = 150 ms. Rendered 0.30 s in
     // (step 2); with 100 ms latency the listener hears 0.20 s (step 1).
     let rendered = Position::steady(0.5);
-    assert_eq!(playhead_step(rendered.of_track(0), ride), 2);
+    assert_eq!(rendered.playhead_step(0, ride), 2);
     let heard = rendered.delayed(Duration::from_millis(100), tempo(100), &model.rows);
-    assert_eq!(playhead_step(heard.of_track(0), ride), 1);
+    assert_eq!(heard.playhead_step(0, ride), 1);
     // The next change is 100 ms away for the delayed position (0.20 s -> 0.30 s),
     // and the same step edge arrives 100 ms later than for the rendered one.
     let wait = seconds_until_visible_change(heard, &model.rows, tempo(100)).ok_or("no wake-up")?;
@@ -61,11 +61,11 @@ fn playhead_follows_the_position() -> Result<(), Box<dyn Error>> {
     let model = ride_and_hat();
     let hihat = row(&model, 1)?;
     // 1/16 steps: step 0 for the first quarter beat, then 1, 2, 3, then wrap.
-    assert_eq!(playhead_step(0.0, hihat), 0);
-    assert_eq!(playhead_step(0.26, hihat), 1);
-    assert_eq!(playhead_step(0.99, hihat), 3);
-    assert_eq!(playhead_step(1.0, hihat), 0);
-    assert_eq!(playhead_step(1.5, hihat), 2);
+    assert_eq!(Position::steady(0.0).playhead_step(0, hihat), 0);
+    assert_eq!(Position::steady(0.26).playhead_step(0, hihat), 1);
+    assert_eq!(Position::steady(0.99).playhead_step(0, hihat), 3);
+    assert_eq!(Position::steady(1.0).playhead_step(0, hihat), 0);
+    assert_eq!(Position::steady(1.5).playhead_step(0, hihat), 2);
     Ok(())
 }
 
@@ -76,8 +76,8 @@ fn playhead_uses_the_effective_step() -> Result<(), Box<dyn Error>> {
     let ride = row(&model, 0)?;
     // At 200 against 100 a 1/16 step is 1/8 master beat, but the row's own
     // clock counts its own beats: step 1 starts at 0.25 of them.
-    assert_eq!(playhead_step(0.26, ride), 1);
-    assert_eq!(playhead_step(0.13, ride), 0);
+    assert_eq!(Position::steady(0.26).playhead_step(0, ride), 1);
+    assert_eq!(Position::steady(0.13).playhead_step(0, ride), 0);
     Ok(())
 }
 
@@ -91,7 +91,10 @@ fn tuplet_playheads_and_redraws_cross_the_same_boundary() -> Result<(), Box<dyn 
     // At 120 bpm and 48 kHz, the fourth step starts at frame 57,600.
     let ride = row(&model, 0)?;
     for (frame, index) in [(57_599, 2), (57_600, 3), (57_601, 3)] {
-        assert_eq!(playhead_step(f64::from(frame) / 24_000.0, ride), index);
+        assert_eq!(
+            Position::steady(f64::from(frame) / 24_000.0).playhead_step(0, ride),
+            index
+        );
     }
     // From 2.4 the next change is the readout at beat 3.
     assert_seconds(
@@ -109,11 +112,17 @@ fn tuplet_playheads_and_redraws_cross_the_same_boundary() -> Result<(), Box<dyn 
     for index in 1_u16..=52 {
         let at = f64::from(4 * index) / 13.0;
         assert_eq!(
-            playhead_step(at.next_down(), snare),
+            Position::steady(at.next_down()).playhead_step(0, snare),
             usize::from((index - 1) % 13)
         );
-        assert_eq!(playhead_step(at, snare), usize::from(index % 13));
-        assert_eq!(playhead_step(at.next_up(), snare), usize::from(index % 13));
+        assert_eq!(
+            Position::steady(at).playhead_step(0, snare),
+            usize::from(index % 13)
+        );
+        assert_eq!(
+            Position::steady(at.next_up()).playhead_step(0, snare),
+            usize::from(index % 13)
+        );
     }
     Ok(())
 }
@@ -141,10 +150,10 @@ fn playhead_survives_nonsense() -> Result<(), Box<dyn Error>> {
     let model = four_tracks();
     let kick = row(&model, 3)?;
     for position in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -3.2, -0.0] {
-        assert_eq!(playhead_step(position, kick), 0);
+        assert_eq!(Position::steady(position).playhead_step(0, kick), 0);
     }
-    assert!(playhead_step(1.0e300, kick) < kick.cell.len().get());
-    assert!(playhead_step(f64::MAX, kick) < kick.cell.len().get());
+    assert!(Position::steady(1.0e300).playhead_step(0, kick) < kick.cell.len().get());
+    assert!(Position::steady(f64::MAX).playhead_step(0, kick) < kick.cell.len().get());
     Ok(())
 }
 
@@ -249,5 +258,71 @@ fn while_it_counts_only_the_number_changes_and_the_tracks_wait() -> Result<(), B
         let next = seconds_until_visible_change(counting(left), &rows, tempo(100));
         assert_seconds(next, wait)?;
     }
+    Ok(())
+}
+
+#[test]
+fn swing_follows_the_published_pair_through_a_cell_and_wakes_on_its_boundary()
+-> Result<(), Box<dyn Error>> {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = sixteenths(&[(Instrument::Kick, "X..")]);
+    row_mut(&mut model, 0)?.own_bpm = Some(tempo(60));
+    let kick = row(&model, 0)?;
+    let mut position = Position::steady(0.7);
+    *position.swing.first_mut().ok_or("swing")? =
+        Swing::Eighth(SwingAmount::new(75).ok_or("amount")?);
+    assert_eq!(position.playhead_step(0, kick), 1);
+    assert_eq!(
+        seconds_until_visible_change(position, &model.rows, tempo(120)),
+        Some(0.75 - 0.7)
+    );
+    *position.tracks.first_mut().ok_or("clock")? = 0.75;
+    assert_eq!(position.playhead_step(0, kick), 2);
+    assert_eq!(
+        seconds_until_visible_change(position, &model.rows, tempo(120)),
+        Some(0.125)
+    );
+    *position.swing.first_mut().ok_or("swing")? = Swing::Sixteenth(SwingAmount::TRIPLET);
+    for (i, n) in (1..).zip([2, 3, 5, 6, 8, 9, 11]) {
+        let beat = f64::from(n) / 6.0;
+        *position.tracks.first_mut().ok_or("clock")? = beat.next_down();
+        assert_eq!(position.playhead_step(0, kick), (i - 1) % 3);
+        *position.tracks.first_mut().ok_or("clock")? = beat;
+        assert_eq!(position.playhead_step(0, kick), i % 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn swing_finishes_the_beat_when_the_new_grid_is_an_equivalent_tuplet() -> Result<(), Box<dyn Error>>
+{
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = sixteenths(&[(Instrument::Kick, ".X")]);
+    let kick = row_mut(&mut model, 0)?;
+    for strokes in [2, 4] {
+        kick.step = StepChoice::Tuplet { strokes, beats: 1 };
+        let (beat, swing) = if strokes == 2 {
+            (0.6, Swing::Eighth(SwingAmount::TRIPLET))
+        } else {
+            (0.3, Swing::Sixteenth(SwingAmount::TRIPLET))
+        };
+        let mut position = Position::steady(beat);
+        *position.swing.first_mut().ok_or("track")? = swing;
+        assert_eq!(position.playhead_step(0, kick), 0);
+        assert_eq!(Position::steady(beat).playhead_step(0, kick), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_swing_boundary_survives_three_beats_of_output_latency() -> Result<(), Box<dyn Error>> {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = sixteenths(&[(Instrument::Kick, ".X")]);
+    let kick = row_mut(&mut model, 0)?;
+    kick.step = StepChoice::Eighth;
+    // At 48 kHz, frame 33,120 minus 21,600 frames lands at 11,520.
+    let mut position = Position::steady(4.6).delayed(Duration::from_millis(450), tempo(400), &[]);
+    *position.swing.first_mut().ok_or("track")? = Swing::Eighth(SwingAmount::DEFAULT);
+    assert_eq!(position.playhead_step(0, kick), 1);
     Ok(())
 }

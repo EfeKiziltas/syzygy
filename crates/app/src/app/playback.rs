@@ -48,10 +48,7 @@ impl DrumApp {
     /// published for the master and for every track, one output latency ago.
     /// `None` without an output that works.
     pub(super) fn heard_position(&self) -> Option<Position> {
-        let rendered = self.audio.rendered_position()?;
-        Some(self.audio.latency().map_or(rendered, |latency| {
-            rendered.delayed(latency, self.model.bpm, &self.model.rows)
-        }))
+        self.audio.heard_position(&self.model)
     }
 
     /// Starts playback, or stops it if it is running. Does nothing without sound.
