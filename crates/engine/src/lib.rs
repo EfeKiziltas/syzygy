@@ -53,7 +53,7 @@ pub use pattern::{Event, Pattern};
 pub use step::{ParseStepError, Step};
 pub use swing::{Swing, SwingAmount};
 pub use time::{Beats, StepDuration, Tempo, TimeError, frame_at};
-pub use track::Track;
+pub use track::{IndexedStroke, Track};
 
 /// Lists every unit variant of an enum once, in the chosen order.
 ///

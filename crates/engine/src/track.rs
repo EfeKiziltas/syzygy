@@ -6,6 +6,17 @@ use crate::part::Part;
 use crate::step::Step;
 use crate::time::{Beats, StepDuration};
 
+/// A sounding step with its position in the full sequence, including rests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexedStroke {
+    /// Absolute index since the start of playback, across every cell repeat.
+    pub index: u64,
+    /// Onset in beats.
+    pub time: Beats,
+    /// Strength of the stroke.
+    pub step: Step,
+}
+
 /// One limb: what it plays, a looping cell, and how long each step lasts.
 ///
 /// Tracks with the same step duration but different cell lengths make
@@ -52,6 +63,18 @@ impl Track {
     /// strokes end where a step time overflows. Nothing is stored, so they can be
     /// counted however many there are.
     pub fn strokes(&self, from: Beats, to: Beats) -> impl Iterator<Item = (Beats, Step)> + '_ {
+        self.indexed_strokes(from, to)
+            .map(|stroke| (stroke.time, stroke.step))
+    }
+
+    /// Like [`Self::strokes`], but also yields each step's absolute index.
+    /// Use it for [`StepDuration::duration_at`]. Counting just the strokes
+    /// would lose the swing phase across rests and odd-length cells.
+    pub fn indexed_strokes(
+        &self,
+        from: Beats,
+        to: Beats,
+    ) -> impl Iterator<Item = IndexedStroke> + '_ {
         // Comparing a malformed fraction would divide by zero.
         let first = if *to.denom() == 0 {
             None
@@ -59,9 +82,15 @@ impl Track {
             self.first_step_at_or_after(from)
         };
         std::iter::successors(first, |index| index.checked_add(1))
-            .map_while(|index| Some((self.step_time(index)?, self.cell.step_at(index))))
-            .take_while(move |(time, _)| *time < to)
-            .filter(|(_, step)| step.is_sounding())
+            .map_while(|index| {
+                Some(IndexedStroke {
+                    index,
+                    time: self.step_time(index)?,
+                    step: self.cell.step_at(index),
+                })
+            })
+            .take_while(move |stroke| stroke.time < to)
+            .filter(|stroke| stroke.step.is_sounding())
     }
 }
 
@@ -76,6 +105,32 @@ mod tests {
             cell: text.parse()?,
             step,
         })
+    }
+
+    #[test]
+    fn indices_survive_a_late_start_rests_and_odd_repeats() -> Result<(), crate::CellError> {
+        use crate::{Swing, SwingAmount};
+        let grid = StepDuration::EIGHTH.swung(Swing::Eighth(SwingAmount::DEFAULT));
+        let ride = track(".X.", grid)?;
+        let hits: Vec<_> = ride
+            .indexed_strokes(Beats::new(1, 1), Beats::new(5, 1))
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                IndexedStroke {
+                    index: 4,
+                    time: Beats::new(2, 1),
+                    step: Step::Accent
+                },
+                IndexedStroke {
+                    index: 7,
+                    time: Beats::new(18, 5),
+                    step: Step::Accent
+                },
+            ]
+        );
+        Ok(())
     }
 
     #[test]

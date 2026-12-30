@@ -5,7 +5,7 @@ use midly::{
     Format, Header, MetaMessage, MidiMessage, Timing, Track as MidiTrack, TrackEvent,
     TrackEventKind,
 };
-use syzygy_engine::{Beats, Pattern, Step, Tempo, lcm};
+use syzygy_engine::{Beats, IndexedStroke, Pattern, Step, StepDuration, Tempo, lcm};
 
 use crate::error::ExportError;
 
@@ -131,34 +131,35 @@ fn delta(from: u32, to: u32) -> Result<u28, ExportError> {
 
 /// The notes of one pattern track: every stroke with its note-off.
 ///
-/// `strokes` are the times and strengths of its strokes, and `key` is what it
+/// `strokes` are the absolute step indices, times and strengths, and `key` is what it
 /// plays. Nothing lies after `end_tick`, the end of the span, so that the file is as long as the span: a
 /// note that would end later ends there, and a stroke that rounds to the end
 /// or past it is moved one tick before it.
 fn track_notes(
-    strokes: &[(Beats, Step)],
+    strokes: impl Iterator<Item = IndexedStroke>,
     key: u7,
-    step_beats: Beats,
+    grid: StepDuration,
     ticks_per_beat: u16,
     end_tick: u32,
 ) -> Result<Vec<Note>, ExportError> {
-    let length = tick_at(step_beats.min(MAX_NOTE_BEATS), ticks_per_beat)
-        .ok_or(ExportError::TooLong)?
-        .max(1);
     let mut hits = Vec::new();
-    for (time, step) in strokes {
-        let tick = tick_at(*time, ticks_per_beat).ok_or(ExportError::TooLong)?;
-        hits.push((tick.min(end_tick.saturating_sub(1)), *step));
+    for IndexedStroke { index, time, step } in strokes {
+        let tick = tick_at(time, ticks_per_beat).ok_or(ExportError::TooLong)?;
+        let duration = grid.duration_at(index).ok_or(ExportError::TooLong)?;
+        let length = tick_at(duration.min(MAX_NOTE_BEATS), ticks_per_beat)
+            .ok_or(ExportError::TooLong)?
+            .max(1);
+        hits.push((tick.min(end_tick.saturating_sub(1)), step, length));
     }
     // Only when rounding is needed can two strokes share a tick; keep the first.
-    hits.dedup_by_key(|(tick, _)| *tick);
+    hits.dedup_by_key(|(tick, _, _)| *tick);
 
     let mut notes = Vec::new();
-    for (index, (tick, step)) in hits.iter().enumerate() {
+    for (index, (tick, step, length)) in hits.iter().enumerate() {
         // A note ends after its length, but never after the next stroke starts
         // or the span ends.
-        let next = hits.get(index + 1).map_or(u32::MAX, |(next, _)| *next);
-        let off = tick.saturating_add(length).min(next).min(end_tick);
+        let next = hits.get(index + 1).map_or(u32::MAX, |(next, _, _)| *next);
+        let off = tick.saturating_add(*length).min(next).min(end_tick);
         notes.push(Note {
             tick: *tick,
             key,
@@ -280,14 +281,14 @@ fn write_midi_limited(
     let events = with_deltas(&[], end_tick, conductor)?;
     write_track(&mut out, header, &events, &mut chunk)?;
     for track in &pattern.tracks {
-        let strokes: Vec<_> = track.strokes(Beats::from_integer(0), span).collect();
+        let strokes = track.indexed_strokes(Beats::from_integer(0), span);
         let label = track.part.label();
         let name = vec![TrackEvent {
             delta: u28::new(0),
             kind: TrackEventKind::Meta(MetaMessage::TrackName(label.as_bytes())),
         }];
         let key = u7::new(track.part.key().number());
-        let notes = track_notes(&strokes, key, track.step.beats(), resolution, end_tick)?;
+        let notes = track_notes(strokes, key, track.step, resolution, end_tick)?;
         let events = with_deltas(&notes, end_tick, name)?;
         write_track(&mut out, header, &events, &mut chunk)?;
     }
@@ -316,7 +317,7 @@ mod tests {
     use midly::Smf;
     use proptest::prelude::TestCaseError;
     use std::error::Error;
-    use syzygy_engine::{Articulation, Cell, Instrument, Part, StepDuration, Track};
+    use syzygy_engine::{Articulation, Cell, Instrument, Part, Track};
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -389,15 +390,23 @@ mod tests {
                 delta: u28::new(0),
                 kind: TrackEventKind::Meta(MetaMessage::TrackName(label.as_bytes())),
             }];
-            let of_track: Vec<_> = strokes
+            let of_track = strokes
                 .iter()
                 .filter(|event| event.track == index)
-                .map(|event| (event.time, event.step))
-                .collect();
+                .map(|event| {
+                    let index = track.first_step_at_or_after(event.time)?;
+                    Some(IndexedStroke {
+                        index,
+                        time: event.time,
+                        step: event.step,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or(ExportError::TooLong)?;
             let notes = track_notes(
-                &of_track,
+                of_track.into_iter(),
                 u7::new(track.part.key().number()),
-                track.step.beats(),
+                track.step,
                 resolution,
                 end_tick,
             )?;
@@ -826,8 +835,8 @@ mod tests {
     fn ons_and_offs(cell: &str, step: StepDuration) -> Result<Vec<(u32, bool)>, Box<dyn Error>> {
         let track = track(Instrument::Kick, cell, step)?;
         let span = Beats::from_integer(2);
-        let strokes: Vec<_> = track.strokes(Beats::from_integer(0), span).collect();
-        let notes = track_notes(&strokes, u7::new(36), step.beats(), 96, 192)?;
+        let strokes = track.indexed_strokes(Beats::from_integer(0), span);
+        let notes = track_notes(strokes, u7::new(36), step, 96, 192)?;
         let on_or_off = notes
             .iter()
             .map(|note| (note.tick, note.velocity.is_some()));
@@ -1009,5 +1018,39 @@ mod tests {
                 proptest::prop_assert_eq!(played, nearest);
             }
         }
+    }
+
+    #[test]
+    fn swing_note_off_uses_the_absolute_step_across_rests_and_odd_cells() -> TestResult {
+        use syzygy_engine::{Swing, SwingAmount};
+        let step = StepDuration::SIXTEENTH
+            .swung(Swing::Sixteenth(SwingAmount::DEFAULT))
+            .at_tempo(tempo(240)?, tempo(60)?)
+            .ok_or("step")?;
+        let mut actual = vec![];
+        // At 120 ticks per beat the two parts take 9 and 6 ticks.
+        // On X.. the second repeat starts on a short step at tick 24.
+        for (cell, steps) in [(".X..", 4), ("X...", 4), ("X..", 6)] {
+            let pattern = kick(cell, step)?;
+            let bytes = midi_bytes(&pattern, tempo(60)?, Beats::new(steps, 16))?;
+            let smf = Smf::parse(&bytes)?;
+            let notes = notes_of(track_at(&smf, 1)?);
+            actual.push(notes.iter().map(|n| n.0).collect::<Vec<_>>());
+        }
+        assert_eq!(actual, [vec![9, 15], vec![0, 9], vec![0, 9, 24, 30]]);
+        // Eighth swing on sixteenths produces 9, 9, 6, 6 ticks. A two-step
+        // phase would let the second stroke ring until tick 33.
+        let grouped = StepDuration::SIXTEENTH
+            .swung(Swing::Eighth(SwingAmount::DEFAULT))
+            .at_tempo(tempo(240)?, tempo(60)?)
+            .ok_or("grouped")?;
+        let bytes = midi_bytes(&kick("X..", grouped)?, tempo(60)?, Beats::new(3, 8))?;
+        let smf = Smf::parse(&bytes)?;
+        let notes = notes_of(track_at(&smf, 1)?);
+        assert_eq!(
+            notes.iter().map(|n| n.0).collect::<Vec<_>>(),
+            [0, 9, 24, 30]
+        );
+        Ok(())
     }
 }
