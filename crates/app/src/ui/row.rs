@@ -154,7 +154,7 @@ fn top_line(
             .allocate_ui_with_layout(
                 egui::vec2(controls_width, 0.0),
                 Layout::left_to_right(Align::Center).with_main_wrap(true),
-                |ui| row_controls(ui, theme, context, row),
+                |ui| row_controls(ui, theme, context, row, line.right()),
             )
             .inner;
         if row_tools(ui, line, context.index, row, accent) {
@@ -225,6 +225,7 @@ fn row_controls(
     theme: Theme,
     context: RowContext<'_>,
     row: &mut TrackRow,
+    right: f32,
 ) -> CardOutput {
     let RowContext { index, .. } = context;
     let handle = grip_handle(ui, theme, index, context.count, row.id);
@@ -257,6 +258,11 @@ fn row_controls(
         row.own_bpm,
         context.master_bpm,
     ));
+    // Only the first line shares its space with the mixer. Once the
+    // controls wrap, use the whole card so the grid stays in view.
+    if ui.cursor().top() >= ui.max_rect().top() + theme::CONTROL_HEIGHT {
+        ui.expand_to_include_x(right);
+    }
     super::swing::track_swing(ui, index, &mut row.swing);
     edits.extend(length_buttons(ui, index, row.cell.len().get()).map(RowEdit::SetLength));
     edits.extend(notation_field(ui, index, row).map(RowEdit::SetNotation));
