@@ -1,4 +1,6 @@
+use crate::swing::{StepTiming, Swing};
 use num_rational::Ratio;
+use num_traits::{CheckedAdd, CheckedMul};
 use thiserror::Error;
 
 /// A point in time or a duration, measured in beats (quarter notes).
@@ -6,9 +8,10 @@ use thiserror::Error;
 /// Musical time is kept as an exact fraction, so polyrhythms never drift.
 pub type Beats = Ratio<u64>;
 
-/// How long one step of a track lasts, in beats. Always greater than zero.
+/// Nominal length of a step in beats, with its placement within a swing pair.
+/// The length is always greater than zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct StepDuration(Beats);
+pub struct StepDuration(Beats, StepTiming);
 
 /// Reasons a time value cannot be built.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -23,13 +26,13 @@ pub enum TimeError {
 
 impl StepDuration {
     /// One quarter note: 1 beat.
-    pub const QUARTER: Self = Self(Ratio::new_raw(1, 1));
+    pub const QUARTER: Self = Self(Ratio::new_raw(1, 1), StepTiming::Straight);
     /// One eighth note: 1/2 beat.
-    pub const EIGHTH: Self = Self(Ratio::new_raw(1, 2));
+    pub const EIGHTH: Self = Self(Ratio::new_raw(1, 2), StepTiming::Straight);
     /// One eighth-note triplet: 1/3 beat.
-    pub const EIGHTH_TRIPLET: Self = Self(Ratio::new_raw(1, 3));
+    pub const EIGHTH_TRIPLET: Self = Self(Ratio::new_raw(1, 3), StepTiming::Straight);
     /// One sixteenth note: 1/4 beat.
-    pub const SIXTEENTH: Self = Self(Ratio::new_raw(1, 4));
+    pub const SIXTEENTH: Self = Self(Ratio::new_raw(1, 4), StepTiming::Straight);
 
     /// Builds the duration `numer / denom` beats, reduced to lowest terms.
     ///
@@ -40,7 +43,7 @@ impl StepDuration {
         if numer == 0 || denom == 0 {
             Err(TimeError::ZeroDuration)
         } else {
-            Ok(Self(Ratio::new(numer, denom)))
+            Ok(Self(Ratio::new(numer, denom), StepTiming::Straight))
         }
     }
 
@@ -55,7 +58,55 @@ impl StepDuration {
         Self::new(beats, strokes)
     }
 
-    /// The duration in beats.
+    /// Apply swing in the track's own beats, before [`at_tempo`](Self::at_tempo).
+    /// Other subdivisions keep their even spacing.
+    #[must_use]
+    pub fn swung(self, swing: Swing) -> Self {
+        let timing = match swing {
+            Swing::Eighth(amount) if self.0 == Self::EIGHTH.0 => StepTiming::Eighths(amount),
+            Swing::Eighth(amount) if self.0 == Self::SIXTEENTH.0 => StepTiming::Fours(amount),
+            Swing::Sixteenth(amount) if self.0 == Self::SIXTEENTH.0 => {
+                StepTiming::Sixteenths(amount)
+            }
+            Swing::Straight | Swing::Eighth(_) | Swing::Sixteenth(_) => StepTiming::Straight,
+        };
+        Self(self.0, timing)
+    }
+
+    /// The swing being played, expressed in the original track's notes.
+    #[must_use]
+    pub const fn swing(self) -> Swing {
+        match self.1 {
+            StepTiming::Straight => Swing::Straight,
+            StepTiming::Eighths(amount) | StepTiming::Fours(amount) => Swing::Eighth(amount),
+            StepTiming::Sixteenths(amount) => Swing::Sixteenth(amount),
+        }
+    }
+
+    /// Steps before the same spacing starts again, including rests.
+    #[must_use]
+    pub const fn period(self) -> u64 {
+        self.1.period()
+    }
+
+    /// Actual length of step `index`, or `None` on overflow.
+    #[must_use]
+    pub fn duration_at(self, index: u64) -> Option<Beats> {
+        if self.1 == StepTiming::Straight {
+            return Some(self.0);
+        }
+        let phase = index % self.period();
+        let length = Beats::from_integer(1) + self.1.offset(phase + 1) - self.1.offset(phase);
+        self.0.checked_mul(&length)
+    }
+
+    /// The shortest gap between steps. The last step in a pair is short.
+    #[must_use]
+    pub fn shortest(self) -> Option<Beats> {
+        self.duration_at(self.period() - 1)
+    }
+
+    /// The nominal duration in beats, averaged over a whole pair.
     #[must_use]
     pub const fn beats(self) -> Beats {
         self.0
@@ -64,8 +115,12 @@ impl StepDuration {
     /// The start time of the step with the given absolute `index`, or `None` on overflow.
     #[must_use]
     pub fn time_of(self, index: u64) -> Option<Beats> {
-        use num_traits::CheckedMul;
-        self.0.checked_mul(&Ratio::from_integer(index))
+        let mut steps = Ratio::from_integer(index);
+        let offset = self.1.offset(index);
+        if *offset.numer() != 0 {
+            steps = steps.checked_add(&offset)?;
+        }
+        self.0.checked_mul(&steps)
     }
 
     /// The smallest step index that starts at or after `time`, or `None` on overflow.
@@ -82,7 +137,12 @@ impl StepDuration {
         if denominator == 0 {
             return None;
         }
-        u64::try_from(numerator.div_ceil(denominator)).ok()
+        let next = u64::try_from(numerator.div_ceil(denominator)).ok()?;
+        // Only the preceding step could have been delayed into this range.
+        if self.1 != StepTiming::Straight && next > 0 && self.time_of(next - 1)? >= time {
+            return Some(next - 1);
+        }
+        Some(next)
     }
 
     /// This step's length in master beats, when it is played at its own tempo.
@@ -93,10 +153,10 @@ impl StepDuration {
     /// `None` if that does not fit in the fraction type.
     #[must_use]
     pub fn at_tempo(self, own: Tempo, master: Tempo) -> Option<Self> {
-        let numer = self.0.numer().checked_mul(u64::from(master.bpm()))?;
-        let denom = self.0.denom().checked_mul(u64::from(own.bpm()))?;
+        let numer = (*self.0.numer()).checked_mul(u64::from(master.bpm()))?;
+        let denom = (*self.0.denom()).checked_mul(u64::from(own.bpm()))?;
         // Neither number is zero, so `Ratio::new` cannot divide by zero.
-        Some(Self(Ratio::new(numer, denom)))
+        Some(Self(Ratio::new(numer, denom), self.1))
     }
 }
 

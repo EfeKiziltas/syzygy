@@ -35,6 +35,7 @@ mod overview;
 mod part;
 mod pattern;
 mod step;
+mod swing;
 mod time;
 mod track;
 
@@ -50,6 +51,7 @@ pub use overview::{
 pub use part::{Part, PercussionKey};
 pub use pattern::{Event, Pattern};
 pub use step::{ParseStepError, Step};
+pub use swing::{Swing, SwingAmount};
 pub use time::{Beats, StepDuration, Tempo, TimeError, frame_at};
 pub use track::Track;
 

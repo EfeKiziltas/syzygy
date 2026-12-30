@@ -21,11 +21,16 @@ pub struct Track {
 }
 
 impl Track {
-    /// How long one pass through the cell lasts, or `None` on overflow.
+    /// When both cell and swing return to their start, or `None` on overflow.
     #[must_use]
     pub fn cycle(&self) -> Option<Beats> {
         let length = u64::try_from(self.cell.len().get()).ok()?;
-        self.step.beats().checked_mul(&Ratio::from_integer(length))
+        self.step
+            .beats()
+            .checked_mul(&Ratio::from_integer(crate::lcm(
+                length,
+                self.step.period(),
+            )?))
     }
 
     /// The start time of the step with the given absolute `index`, or `None` on overflow.

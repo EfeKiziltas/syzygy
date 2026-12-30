@@ -148,8 +148,11 @@ impl Overview {
         let mut lanes = Vec::with_capacity(counts.len());
         for (track, count) in pattern.tracks.iter().zip(counts) {
             let mut steps = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
-            let duration = track.step.beats();
             for index in 0..count {
+                let duration = track
+                    .step
+                    .duration_at(index)
+                    .ok_or(OverviewError::TooLong)?;
                 let start = track.step_time(index).ok_or(OverviewError::TooLong)?;
                 // Where the step ends is worked out by whoever draws it, so it must fit.
                 start.checked_add(&duration).ok_or(OverviewError::TooLong)?;
@@ -179,7 +182,7 @@ impl Overview {
         })
     }
 
-    /// The time after which every track is back at its first step, in beats.
+    /// The time after which all cells and their swing phases repeat, in beats.
     #[must_use]
     pub const fn cycle(&self) -> Beats {
         self.cycle
