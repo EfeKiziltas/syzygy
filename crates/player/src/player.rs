@@ -2034,4 +2034,36 @@ mod tests {
         let backend = AudioError::from(cpal::Error::new(ErrorKind::DeviceBusy));
         assert!(backend.to_string().starts_with("audio system error: "));
     }
+
+    #[test]
+    fn a_queued_removal_and_undo_preserve_the_offbeat_without_allocating_or_freeing() -> TestResult
+    {
+        let (mut callback, mut player) = wired()?;
+        let straight = StepDuration::EIGHTH;
+        let triplet = straight.swung(Swing::Eighth(SwingAmount::TRIPLET));
+        let set = |step| -> Result<_, Box<dyn Error>> {
+            Ok(one_step(step)?.with_track_ids(vec![TrackId(45)]))
+        };
+        player.set_arrangement(set(straight)?)?;
+        player.play()?;
+        let mut audio = render(&mut callback, 13_000);
+        player.set_arrangement(set(triplet)?)?;
+        audio.extend(render(&mut callback, 1000));
+        player.set_arrangement(Arrangement::default())?;
+        player.set_arrangement(set(triplet)?)?;
+        let mut next = [0.0; 512];
+        let used = allocation_counter::measure(|| callback.process(&mut next));
+        assert_eq!((used.count_total, used.count_current), (0, 0));
+        audio.extend(next);
+        audio.extend(render(&mut callback, 26_001 - 256));
+        let frames: Vec<_> = audio
+            .iter()
+            .step_by(2)
+            .enumerate()
+            .filter(|(_, v)| v.abs() > 0.000_01)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(frames, [0, 12_000, 24_000, 40_000]);
+        Ok(())
+    }
 }

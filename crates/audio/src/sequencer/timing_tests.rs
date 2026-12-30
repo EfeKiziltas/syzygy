@@ -376,11 +376,14 @@ fn an_own_tempo_step_that_cannot_be_converted_back_plays_nothing() -> TestResult
     let huge = StepDuration::new(1 << 62, 1)?;
     let arrangement = impulse_arrangement(pattern(vec![track("X", huge)?]))?
         .with_own_tempo_tracks(master, vec![Some(own)]);
-    let mut sequencer = kilohertz(arrangement)?;
-    assert_eq!(
-        frames_of(&render(&mut sequencer, 5_000)),
-        Vec::<usize>::new()
-    );
+    let mut sequencer = kilohertz(arrangement.clone())?;
+    assert_eq!(frames_of(&render(&mut sequencer, 5_000)), [] as [usize; 0]);
+    let mut playing = kilohertz(own_quarters(120)?)?;
+    assert_eq!(frames_of(&render(&mut playing, 500)), [0]);
+    let _ = playing.set_arrangement(arrangement);
+    assert_eq!(frames_of(&render(&mut playing, 3_000)), [] as [usize; 0]);
+    let _ = playing.set_arrangement(own_quarters(120)?);
+    assert_eq!(frames_of(&render(&mut playing, 500)), [0]);
     Ok(())
 }
 
@@ -1046,5 +1049,106 @@ fn the_next_swing_grid_change_is_the_first_unheard_one() -> TestResult {
     assert_eq!(clock(&player), Some((StepDuration::EIGHTH, Some(226))));
     render(&mut player, 226);
     assert_eq!(clock(&player), Some((StepDuration::QUARTER, None)));
+    Ok(())
+}
+
+fn check_restored_offbeat(reverse: bool) -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let straight = StepDuration::EIGHTH;
+    let triplet = straight.swung(Swing::Eighth(SwingAmount::TRIPLET));
+    let (a, b, expected) = if reverse {
+        (triplet, straight, [0, 16_000, 24_000, 36_000])
+    } else {
+        (straight, triplet, [0, 12_000, 24_000, 40_000])
+    };
+    for drop_restore in [false, true] {
+        let mut player = Sequencer::new(48_000, Tempo::new(120)?);
+        let make = |step| -> Result<_, TestCaseError> {
+            Ok(impulse_arrangement(pattern(vec![track("X", step)?]))?
+                .with_track_ids(vec![TrackId(45)]))
+        };
+        let _ = player.set_arrangement(make(a)?);
+        player.play();
+        let mut out = render(&mut player, 13_000);
+        let _ = player.set_arrangement(make(b)?);
+        out.extend(render(&mut player, 1_000));
+        if drop_restore {
+            let _ = player.set_arrangement(Arrangement::default());
+            player.render(&mut []);
+            let _ = player.set_arrangement(make(b)?);
+        }
+        out.extend(render(&mut player, 26_001));
+        assert_eq!(
+            frames_of(&out),
+            expected,
+            "remove and undo = {drop_restore}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn undoing_removal_cannot_add_a_swung_offbeat() -> TestResult {
+    check_restored_offbeat(false)
+}
+
+#[test]
+fn undoing_removal_cannot_lose_a_swung_offbeat() -> TestResult {
+    check_restored_offbeat(true)
+}
+
+#[test]
+fn a_new_identity_or_a_frame_played_without_the_track_starts_a_fresh_grid() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let straight = StepDuration::EIGHTH;
+    let triplet = straight.swung(Swing::Eighth(SwingAmount::TRIPLET));
+    let make =
+        |step, id| -> Result<_, TestCaseError> {
+            Ok(impulse_arrangement(pattern(vec![track("X", step)?]))?
+                .with_track_ids(vec![TrackId(id)]))
+        };
+    for (absent, id) in [(0, 46), (1, 45)] {
+        let mut player = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = player.set_arrangement(make(straight, 45)?);
+        player.play();
+        let mut out = render(&mut player, 14_000);
+        let _ = player.set_arrangement(Arrangement::default());
+        out.extend(render(&mut player, absent));
+        let _ = player.set_arrangement(make(triplet, id)?);
+        out.extend(render(&mut player, 10_001));
+        assert_eq!(frames_of(&out), [0, 12_000, 16_000, 24_000]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tempo_edit_keeps_the_clock_of_each_slot_when_track_ids_coincide() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let step = StepDuration::EIGHTH;
+    let swing = step.swung(Swing::Eighth(SwingAmount::TRIPLET));
+    let tracks = pattern(vec![track(".", step)?, track(".X", swing)?]);
+    // The second track's default ID is also 1.
+    let arrangement = impulse_arrangement(tracks)?.with_track_ids(vec![TrackId(1)]);
+    let mut player = Sequencer::new(48_000, Tempo::new(120)?);
+    let _ = player.set_arrangement(arrangement);
+    player.play();
+    let mut out = render(&mut player, 14_000);
+    player.set_tempo(Tempo::new(60)?);
+    out.extend(render(&mut player, 4_001));
+    assert_eq!(frames_of(&out), [18_000]);
+    Ok(())
+}
+
+#[test]
+fn a_half_frame_overflow_never_rewinds_the_click_to_beat_zero() -> TestResult {
+    let mut player = sequencer(48_000, 120, pattern(Vec::new()))?;
+    player.play();
+    // The full frame position fits, but doubling for half-frames overflows
+    // when it is multiplied by the tempo. No earlier beats should be replayed.
+    let elapsed = 1_u64 << 57;
+    player.frames = elapsed;
+    player.elapsed = elapsed;
+    player.set_tempo(Tempo::new(60)?);
+    assert_eq!(player.beats.next_index, elapsed.div_ceil(24_000));
     Ok(())
 }

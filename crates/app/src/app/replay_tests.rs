@@ -706,3 +706,33 @@ fn the_swing_amount_survives_changing_the_subdivision() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn undoing_removal_before_the_next_buffer_keeps_the_sounding_swing() -> TestResult {
+    let mut model = sixteenths(&[(Instrument::Kick, ".X"), (Instrument::Snare, "..")]);
+    for track in &mut model.rows {
+        track.step = StepChoice::Eighth;
+    }
+    let mut rig = Rig::new(model)?;
+    rig.click("Play");
+    rig.render(0.315);
+    rig.click("Pattern swing");
+    rig.click("1/8 swing · exact 2:1");
+    rig.render(0.035);
+    let id = row(&rig.harness, 0)?.id;
+    let before = rig
+        .sequencer
+        .track_clocks(std::time::Duration::ZERO)
+        .next()
+        .ok_or("timing")?;
+    rig.click("Remove track 1");
+    rig.click("Undo");
+    assert_eq!(row(&rig.harness, 0)?.id, id);
+    let after = rig
+        .sequencer
+        .track_clocks(std::time::Duration::ZERO)
+        .next()
+        .ok_or("timing")?;
+    assert_eq!(before, after);
+    Ok(())
+}
