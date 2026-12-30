@@ -145,9 +145,9 @@ screens, scroll down to reach the lower tracks and the overview.
   - Tracks start on **Follow pattern**. To keep the kick even, choose
     **Straight (50%)** on its own Swing menu. Give the ride its own amount
     in the same way. Choose **Follow pattern** to link it again.
-  - Each track uses its own beat. Once the audio thread receives a change,
-    it applies it on that track's next beat. If the audio queue fills up,
-    the change may arrive a beat later.
+  - Each track uses its own beat. A swing edit starts on the next beat
+    after the audio thread receives it. A full queue can delay the change.
+    Changing the note length replaces the grid and its timing immediately.
   - Rests count and the pair continues across the end of the cell. With
     1/16 swing, a three-step kick repeats its complete timing after six
     steps. Saving, Undo, MIDI and WAV all keep the feel.

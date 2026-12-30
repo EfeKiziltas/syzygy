@@ -47,6 +47,14 @@ conversion preserves, normalises, derives or drops.
    eighths to two-over-one halfway through a beat. The pending offbeat
    still uses the old swing. Check allocation counts on the first frame
    of the next beat as well as when the command arrives.
+7. At 44.1 kHz and 76 BPM, beat one rounds up to frame 34,816. Add a
+   swung track there or bring one back from 75 BPM. Exact 2:1 plays at
+   frames 34,816 and 58,026. Send the edit twice before rendering.
+8. Change quarters to swung sixteenths just after a callback, with 46 ms
+   buffers and 50 ms output delay. The edit is taken at 46 ms and heard
+   at 96 ms. The callback at 92 ms still shows quarters. Expect the new
+   grid at 138 ms. Overlap a clock read with publication and check that
+   the window asks for another draw even if the cached grid was slow.
 
 ## Sharing that survives a move
 

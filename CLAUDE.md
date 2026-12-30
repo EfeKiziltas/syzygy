@@ -101,6 +101,9 @@ starts silent. Discard old Play requests and previews wherever they are held.
   acceptance but before the first buffer. With an action pending, compare the
   original queue recovering with immediate and delayed replacement. Hold keys across both.
   Check which commands arrive, in what order and how often. A refused export keeps the file.
+  On a clock or grid change, try two edits and Undo before one buffer. Rejoin
+  on a beat rounded up to its first frame. Compare the stroke, the playhead
+  and the next redraw on both sides of the output delay.
 - Compare playback and WAV timing, warnings and tails for muted, missing, restored
   and repeated hits at several tempos. Check all strengths at ordinary and high rates.
 - **Break each new, changed or moved rule in a copy.** Alter one condition,

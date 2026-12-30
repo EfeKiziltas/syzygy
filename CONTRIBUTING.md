@@ -117,13 +117,18 @@ Use `time_of` and `duration_at` for actual positions and widths. The nominal
 `beats` is for the editing grid. The cycle includes the swing phase as
 well as the cell.
 
-Read the clocks, swing and output delay together with `Player::playback`.
+Read the clocks, grids and output delay together with `Player::playback`.
 Match each row to its track ID in that reading. While the callback is
-publishing, the window uses the last complete reading. The playhead
-rewinds at the published tempo, so its position is approximate while
-the delay spans a tempo change. The player keeps three beats of swing
-history before the last change. That covers 450 ms even at 400 BPM.
-For an older position it uses the oldest spacing it still knows.
+publishing, the window uses the last complete reading and tries again
+on the next frame when `Playback::cached` is set. `Playback::grid_change`
+is the time until the earliest rendered change that is still on its way
+to the speakers. Allow a buffer for the next published reading.
+The playhead rewinds at the published tempo, so its position is approximate while
+the delay spans a tempo change. `TrackPosition::step` already includes the
+swing heard at the delayed frame. The sequencer keeps the last three grid
+changes, including changes in note length. For swing edits alone that
+covers 450 ms even at 400 BPM. A burst of note length edits can exhaust
+the history sooner. Older frames use the earliest retained grid.
 
 When a release adds a new kind, knob, colour or track setting, check
 `FORMAT_VERSION` there and `LIST_VERSION` in
