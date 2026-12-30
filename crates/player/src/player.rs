@@ -49,7 +49,7 @@ pub(crate) const REQUESTED_BUFFER_FRAMES: u32 = 256;
 /// only to wake the caller.
 pub type Notifier = Arc<dyn Fn() + Send + Sync>;
 
-/// Stored in [`Shared::latency_micros`] until the first callback reports.
+/// Stored in [`Shared::latency_nanos`] until the first callback reports.
 const LATENCY_UNKNOWN: u64 = u64::MAX;
 
 /// The buffer size to request from a device that supports `supported`.
@@ -192,8 +192,8 @@ pub(crate) struct Shared {
     transport: AtomicU8,
     /// The audio system reported that the stream can no longer be used.
     failed: AtomicBool,
-    /// The output latency in microseconds, or [`LATENCY_UNKNOWN`].
-    latency_micros: AtomicU64,
+    /// The output latency in nanoseconds, or [`LATENCY_UNKNOWN`].
+    latency_nanos: AtomicU64,
     /// How many times the audio system reported that it ran short of data or time.
     overruns: AtomicU64,
     /// Told when the stream can no longer be used.
@@ -213,7 +213,7 @@ impl Shared {
             buffer_frames: AtomicU32::new(0),
             transport: AtomicU8::new(0),
             failed: AtomicBool::new(false),
-            latency_micros: AtomicU64::new(LATENCY_UNKNOWN),
+            latency_nanos: AtomicU64::new(LATENCY_UNKNOWN),
             overruns: AtomicU64::new(0),
             notifier,
         }
@@ -240,16 +240,16 @@ impl Shared {
 
     /// Publishes how long the sound being rendered will take to be heard.
     fn record_latency(&self, latency: Duration) {
-        let micros = u64::try_from(latency.as_micros())
+        let nanos = u64::try_from(latency.as_nanos())
             .unwrap_or(LATENCY_UNKNOWN - 1)
             .min(LATENCY_UNKNOWN - 1);
-        self.latency_micros.store(micros, Ordering::Relaxed);
+        self.latency_nanos.store(nanos, Ordering::Relaxed);
     }
 
     fn latency(&self) -> Option<Duration> {
-        match self.latency_micros.load(Ordering::Relaxed) {
+        match self.latency_nanos.load(Ordering::Relaxed) {
             LATENCY_UNKNOWN => None,
-            micros => Some(Duration::from_micros(micros)),
+            nanos => Some(Duration::from_nanos(nanos)),
         }
     }
 
@@ -2033,6 +2033,32 @@ mod tests {
         );
         let backend = AudioError::from(cpal::Error::new(ErrorKind::DeviceBusy));
         assert!(backend.to_string().starts_with("audio system error: "));
+    }
+
+    #[test]
+    fn a_fractional_frame_of_latency_keeps_the_old_swing_until_the_next_frame() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let old = StepDuration::EIGHTH.swung(Swing::Eighth(SwingAmount::TRIPLET));
+        player.set_arrangement(one_step(old)?)?;
+        player.play()?;
+        render(&mut callback, 14_400);
+        player.set_arrangement(one_step(StepDuration::SIXTEENTH)?)?;
+        let delay = Some(Duration::from_nanos(5_333_500));
+        callback.process_with_latency(&mut [0.0; 512], delay);
+        callback.process_with_latency(&mut [0.0; 2], delay);
+
+        assert_eq!(published_grid(&player)?, old);
+        // The delay spans 256.008 frames. Truncating to microseconds
+        // would show the new grid when only 256 frames have passed.
+        assert_eq!(player.playback().latency, delay);
+        assert_eq!(
+            player.playback().grid_change,
+            Some(Duration::from_nanos(20_833))
+        );
+        callback.process_with_latency(&mut [0.0; 2], delay);
+        assert_eq!(published_grid(&player)?, StepDuration::SIXTEENTH);
+        assert_eq!(player.playback().grid_change, None);
+        Ok(())
     }
 
     #[test]
