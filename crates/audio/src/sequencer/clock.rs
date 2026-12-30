@@ -3,7 +3,7 @@
 use super::TrackSwing;
 use crate::sound::Contact;
 use num_traits::{CheckedAdd as _, CheckedSub as _};
-use syzygy_engine::{Beats, Step, StepDuration, Swing, Tempo, frame_at};
+use syzygy_engine::{Beats, Step, StepDuration, Swing, Tempo, frame_at, lcm};
 
 /// Maps musical time to frames since the last anchor.
 #[derive(Debug, Clone, Copy)]
@@ -58,6 +58,28 @@ struct Change {
     step: StepDuration,
 }
 
+impl Change {
+    /// Switch on a whole beat where both grids start a fresh pair. With
+    /// local eighths or sixteenths this is the next beat. A caller supplying
+    /// a scaled grid directly may have a pair spanning several master beats.
+    fn between(old: StepDuration, step: StepDuration, due_from: Beats) -> Option<Self> {
+        if old.swing() == step.swing() {
+            return None;
+        }
+        let length = step.beats();
+        let period = lcm(old.period(), step.period())?;
+        let steps = lcm(period, *length.denom())?;
+        let beats = length.numer().checked_mul(steps / length.denom())?;
+        let first = due_from.numer().div_ceil(*due_from.denom());
+        let groups = first.div_ceil(beats);
+        Some(Self {
+            beat: groups.checked_mul(beats)?,
+            index: groups.checked_mul(steps)?,
+            step,
+        })
+    }
+}
+
 /// Where one track is: its own clock and the next step to play.
 ///
 /// A track that follows the master tempo has a copy of the master clock. A
@@ -79,6 +101,9 @@ pub(super) struct Lane {
     due_from: Beats,
     /// One step of the track, in the beats of `clock`.
     pub(super) step: StepDuration,
+    /// Spacing before any edits at this frame. Several arrangements can
+    /// arrive together, including an edit and its Undo.
+    before_edits: StepDuration,
     /// Change the spacing after this beat boundary has actually sounded.
     pending: Option<Change>,
     /// Local beat of the last change and the spacing before it.
@@ -98,6 +123,7 @@ impl Lane {
             base: 0,
             due_from: clock.anchor,
             step: StepDuration::QUARTER,
+            before_edits: StepDuration::QUARTER,
             contacts: [Contact::First; 3],
             pending: None,
             previous: None,
@@ -121,6 +147,7 @@ impl Lane {
         lane.base = base;
         lane.due_from = due_from;
         if let Some(step) = step {
+            lane.before_edits = step;
             lane.step = step;
             lane.point_at(step.first_index_at_or_after(due_from));
         }
@@ -226,30 +253,32 @@ pub(super) fn replace_lane(
         let rendered = now.saturating_sub(lane.base);
         lane.clock.unrendered_from(rendered).unwrap_or(clock.anchor)
     };
-    // Moving an offbeat across the playhead could repeat or lose it. Finish
-    // this local beat with its existing spacing, even across further edits.
-    let same_grid =
-        transition != Transition::New && step.is_some_and(|new| new.beats() == lane.step.beats());
-    let pending = step.and_then(|new| {
-        if same_grid && now > 0 && lane.step.swing() != new.swing() {
-            // A beat just before the anchor may round up to this very frame.
-            let beat = due_from.numer().div_ceil(*due_from.denom());
-            let index = new.first_index_at_or_after(Beats::from_integer(beat))?;
-            Some(Change {
-                beat,
-                index,
-                step: new,
-            })
-        } else {
-            None
-        }
-    });
-    let active = if pending.is_some() {
-        Some(lane.step)
+    let before = if lane.base == now {
+        lane.before_edits
     } else {
-        step
+        lane.step
     };
+    let established = transition != Transition::New && now > 0;
+    let same_grid = established && step.is_some_and(|new| new.beats() == before.beats());
+    let pending = step.and_then(|new| {
+        // A written grid can change immediately. While a swing edit waits,
+        // keep the spacing already heard where the new grid supports it.
+        let active = if same_grid {
+            before
+        } else if established && lane.pending.is_some() {
+            new.swung(before.swing())
+        } else {
+            return None;
+        };
+        Change::between(active, new, due_from).map(|change| (active, change))
+    });
+    let (active, pending) = pending.map_or((step, None), |(old, change)| (Some(old), Some(change)));
     *lane = Lane {
+        before_edits: if established {
+            before
+        } else {
+            active.unwrap_or(StepDuration::QUARTER)
+        },
         pending,
         previous: if same_grid && transition == Transition::Continue {
             lane.previous

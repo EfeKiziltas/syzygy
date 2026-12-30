@@ -778,3 +778,54 @@ fn swing_edits_finish_the_offbeat_when_rejoining_a_different_clock() -> TestResu
     }
     Ok(())
 }
+
+#[test]
+fn an_unrendered_grid_edit_cannot_move_a_pending_offbeat() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let triplet = Swing::Eighth(SwingAmount::TRIPLET);
+    for (before, after, offbeat) in [
+        (Swing::Straight, triplet, 12_000),
+        (triplet, Swing::Straight, 16_000),
+    ] {
+        let start = StepDuration::EIGHTH.swung(before);
+        let mut player = sequencer(48_000, 120, pattern(vec![track("X", start)?]))?;
+        player.play();
+        let mut out = render(&mut player, 14_000);
+        for grid in [
+            StepDuration::EIGHTH,
+            StepDuration::SIXTEENTH,
+            StepDuration::EIGHTH,
+        ] {
+            let _ = player.set_arrangement(impulse_arrangement(pattern(vec![track(
+                "X",
+                grid.swung(after),
+            )?]))?);
+        }
+        out.extend(render(&mut player, 10_001));
+        assert_eq!(frames_of(&out), [0, offbeat, 24_000]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_scaled_swung_grid_waits_for_a_shared_boundary() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let scaled = |swing| -> Result<_, TestCaseError> {
+        let step = StepDuration::EIGHTH
+            .swung(swing)
+            .at_tempo(Tempo::clamped(60), Tempo::clamped(120))
+            .ok_or(TestCaseError::fail("step"))?;
+        impulse_arrangement(pattern(vec![track("X", step)?]))
+    };
+    let swing = Swing::Eighth(SwingAmount::new(75).ok_or(TestCaseError::fail("amount"))?);
+    let mut player = Sequencer::new(48_000, Tempo::new(120)?);
+    let _ = player.set_arrangement(scaled(Swing::Straight)?);
+    player.play();
+    let mut out = render(&mut player, 12_000);
+    let _ = player.set_arrangement(scaled(swing)?);
+    out.extend(render(&mut player, 18_000));
+    let _ = player.set_arrangement(scaled(swing)?);
+    out.extend(render(&mut player, 55_000));
+    assert_eq!(frames_of(&out), [0, 24_000, 48_000, 84_000]);
+    Ok(())
+}
