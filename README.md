@@ -133,7 +133,26 @@ screens, scroll down to reach the lower tracks and the overview.
 - **Play / Stop**: the button or the space bar. While you type in a text field,
   or the keyboard is on a control that you went to with Tab, the space bar belongs
   to that; Escape takes the keyboard off it.
-- **Metronome and count-in**: tick "Metronome" beside the tempo to set a
+- **Swing** sits beside BPM. Choose **1/8 swing** to delay the second eighth
+  of each beat. On a sixteenth grid this stretches the first two steps equally
+  and shortens the last two. Choose **1/16 swing** to delay the second step of
+  each pair of sixteenths. Eighths then stay even. Quarters, triplets, other
+  tuplets and the metronome always stay even.
+  - **Straight (50%)** gives both notes equal time. The default swing is 60%.
+    Drag or type 51 to 75 for the share of the pair taken by the first note.
+    Choose **exact 2:1** to land on the last note of a triplet. At 67% the
+    stroke falls a little later.
+  - Tracks start on **Follow pattern**. To keep the kick even, choose
+    **Straight (50%)** on its own Swing menu. Give the ride its own amount
+    in the same way. Choose **Follow pattern** to link it again.
+  - Each track uses its own beat. During playback a change to swing starts
+    on that track's next beat. Rests count and the pair continues across the
+    end of the cell. With 1/16 swing, a three-step kick repeats its complete
+    timing after six steps. Saving, Undo, MIDI and WAV all keep the feel.
+  - Patterns with swing or a track override need file version 5. To share
+    a pattern with Syzygy 2.1, set the pattern to **Straight** and all
+    tracks to **Follow pattern** first.
+- **Metronome and count-in**: tick "Metronome" in the top bar to set a
   count-in, a click while playing, or both. Hover over the switch for a reminder.
   The click marks each quarter note. The switch starts off. Tick it to see
   these settings below it.
@@ -194,7 +213,8 @@ screens, scroll down to reach the lower tracks and the overview.
   The − and + buttons set the length shown as "Repeats after 4 steps".
   For example, with 5 steps over 4 beats, a four-step pattern repeats after
   3⅕ beats. Rests count as steps.
-  Step widths follow their duration. At extreme tempo ratios the grid limits
+  The editing grid uses the written note length. The playhead follows the
+  swing you hear. At extreme tempo ratios the grid limits
   the width for readability, so the squares may no longer line up across
   tracks. Playback timing stays exact. On narrow steps a mark above shows
   the playhead and a mark below shows keyboard focus.
@@ -280,16 +300,17 @@ screens, scroll down to reach the lower tracks and the overview.
   track gives up its own sounds before a long cymbal is cut. A sound that is
   ringing when its track gets another sound, or is removed, fades out over
   three milliseconds, so it does not click.
-- **Realignment**: the top bar shows after how many beats every track is back
-  at its first step together, and how many bars that is: bars of the metronome while
+- **Realignment**: the top bar shows how many beats it takes for all cells
+  and swing pairs to start together again. It counts bars of the metronome while
   it is on, and of 4/4 while it is off. Click the underlined "Realigns every …"
   to open the overview and scroll it into view. Using Enter on the link
   also moves the keyboard to the heading. If the overview is unavailable,
   the link takes you to the explanation instead. With no tracks, the link
   reads "Overview needs a track".
 - **Overview**: the panel below the tracks lays the pattern out over one whole
-  cycle, until every track is back at its first step. Each track is a lane of
-  boxes as wide as its steps last, so a triplet step is wider than a sixteenth.
+  cycle, until every track and swing pair return to the start together.
+  Each track is a lane of boxes as wide as its steps last, so a triplet
+  step is wider than a sixteenth.
   - Strokes that land at exactly the same time get a green ring, joined by a
     soft green band. A track that rests in between is spanned but not ringed.
   - A slash at the bottom of a ring marks a looser hi-hat stroke written

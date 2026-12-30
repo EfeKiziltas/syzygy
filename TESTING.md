@@ -21,6 +21,33 @@ conversion preserves, normalises, derives or drops.
 - Which identity belongs to the track, the slot or its contents? When does each
   expire? Make invalid combinations impossible in the type where practical.
 
+## Swing through the next edit
+
+1. Set the starter to 1/16 swing at 60%. Expect 52 meetings in 42 beats.
+   Keep the kick straight and check for 40 meetings. Undo, redo, move the
+   kick and reopen. A track fixed at the pattern's current amount must
+   stay there when the pattern changes. Check the same after recovery.
+2. At 120 BPM and 48 kHz, straight eighths land 12,000 frames apart. Change
+   to exact 2:1 at frame 14,000. Expect the next two hits at 24,000 and
+   40,000. Reverse the edit and check the pending hit at 16,000. Repeat
+   with a full queue, a change of tempo and a track on its own beat.
+3. Put `X..` on sixteenths with 60% sixteenth swing. A cycle lasts 1½ beats.
+   Compare the live impulses and WAV at frames 0 and 19,200. MIDI starts
+   are at ticks 0 and 80 at 100 ticks per beat. The next cycle starts at
+   frame 36,000 and belongs only to continuing playback.
+4. Compare 1/8 swing at exact 2:1 with 67% against a triplet. Only exact
+   2:1 meets the last triplet. Check the limb warning, on-screen overview
+   and SVG. Try an explicit four-over-one tuplet too. It stays even.
+5. Put a straight and a swung track on eighths. Move the swung track
+   while the queue is full. At 0.6 beats with 75% swing, the straight
+   track should show step two and the swung one step one. Check again
+   between acceptance and the first buffer, then after publication.
+6. Change swing on consecutive beats with 450 ms of latency at 400 BPM.
+   Check the playhead against the spacing three beats ago. Switch swung
+   eighths to two-over-one halfway through a beat. The pending offbeat
+   still uses the old swing. Check allocation counts on the first frame
+   of the next beat as well as when the command arrives.
+
 ## Sharing that survives a move
 
 Start with three tracks. A and C share an instrument. B has an independent copy

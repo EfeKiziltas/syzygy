@@ -103,6 +103,28 @@ They carry a local `instrument_copy` label so edits stay separate after
 reopening. Tracks sharing one instrument keep the same label. The first
 copy has no label, as in older files.
 
+Pattern version 5 carries swing. The pattern and each track can have a
+`swing` field. Omit it for a straight pattern or a track following the
+pattern. Store an explicit straight track as `"straight"`, even if the
+pattern is straight too. The other choices use `"eighth"` or `"sixteenth"`
+with a percentage or an exact triplet, for example
+`{"eighth":{"percent":60}}` or `{"sixteenth":"triplet"}`. Validate whole
+percentages with `SwingAmount::new`. Straight patterns without overrides
+still use the oldest version sufficient for the remaining settings.
+
+Apply `StepDuration::swung` before converting the track to master beats.
+Use `time_of` and `duration_at` for actual positions and widths. The nominal
+`beats` is for the editing grid. The cycle includes the swing phase as
+well as the cell.
+
+Read the clocks, swing and output delay together with `Player::playback`.
+Match each row to its track ID in that reading. While the callback is
+publishing, the window uses the last complete reading. The playhead
+rewinds at the published tempo, so its position is approximate while
+the delay spans a tempo change. The player keeps three beats of swing
+history before the last change. That covers 450 ms even at 400 BPM.
+For an older position it uses the oldest spacing it still knows.
+
 When a release adds a new kind, knob, colour or track setting, check
 `FORMAT_VERSION` there and `LIST_VERSION` in
 `crates/document/src/instrument/shelf.rs` for anything saved on the list.
