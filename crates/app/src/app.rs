@@ -293,8 +293,9 @@ impl DrumApp {
             self.perform_shown(MenuAction::TogglePlay, shown, &ctx, now);
         }
         let refused = self.send_wanted(&after);
-        if refused {
-            // A timing edit has no preview to wake a stopped window.
+        if refused && transport == Transport::Stopped {
+            // Playback already schedules a frame. A timing edit has no
+            // preview to wake a stopped window.
             ctx.request_repaint_after(crate::audio_link::RETRY_INTERVAL);
         }
         if silent && (replaced || tracks.listen.is_none()) {
