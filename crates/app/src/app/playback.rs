@@ -201,13 +201,14 @@ impl DrumApp {
             .audio
             .arrangement_needed(&wanted.pattern)
             .map(|sample_rate| self.build_arrangement(&wanted.pattern, sample_rate));
+        let previous = self.audio.accepted_tempo();
         let refused = self.audio.send(wanted, arrangement);
         if self.audio.has_arrangement(&wanted.pattern) {
-            // The audio thread publishes the positions in the new order from its
-            // next buffer on.
+            // A tempo can be accepted in a later frame than its arrangement.
+            let tempo_changed = previous.is_some() && self.audio.accepted_tempo() != previous;
             let seen_by = self.host.now() + self.audio.buffer_duration() + FRAME_INTERVAL;
             let playing = self.audio.transport() == Some(Transport::Playing);
-            self.playback.accepted(playing, seen_by);
+            self.playback.accepted(playing, seen_by, tempo_changed);
         }
         refused
     }

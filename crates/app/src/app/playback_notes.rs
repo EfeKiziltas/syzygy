@@ -25,13 +25,13 @@ enum Alignment {
     LostUntilPlay,
 }
 
-/// Whether a change of the order of the tracks is still on its way to the audio thread.
+/// Whether a new set of track clocks is on its way to the audio thread.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum OrderChange {
+enum ClockChange {
     /// Nothing is waiting for the audio thread.
     #[default]
     Settled,
-    /// The order of the tracks changed while playing, and the audio thread has
+    /// The clocks changed while playing, and the audio thread has
     /// not accepted the arrangement with it yet.
     Unsent,
 }
@@ -50,11 +50,9 @@ pub(super) enum Heard {
 pub(super) struct PlaybackNotes {
     /// Whether the tracks with their own tempo still line up as from beat 0.
     alignment: Alignment,
-    /// Whether the audio thread still has to be given a new order of the tracks.
-    order: OrderChange,
-    /// When the window is drawn once more after the order of the tracks changed while
-    /// playing: by then the audio thread has published its positions in the
-    /// new order, which the frame of the change still read in the old one.
+    /// Whether the audio thread still has to be given new track clocks.
+    clocks: ClockChange,
+    /// When to read the first positions with the newly accepted clocks.
     look_again: Option<Instant>,
     /// Until when the window keeps redrawing to see Play or Stop take effect.
     settle_until: Option<Instant>,
@@ -83,7 +81,7 @@ impl PlaybackNotes {
     pub(super) fn replaced(&mut self) {
         let Self {
             alignment,
-            order: _,
+            clocks: _,
             look_again: _,
             settle_until: _,
             hear_next: _,
@@ -93,27 +91,30 @@ impl PlaybackNotes {
 
     /// The pattern changed from `before` to `now` while playing.
     ///
-    /// When the ids of the rows changed (a move, a removal, an addition), the
-    /// audio thread takes the new arrangement only at its next buffer, and
-    /// publishes the positions in the old order until then. This only remembers
-    /// it: the wait for one more draw starts when the arrangement is
-    /// [`accepted`](Self::accepted).
+    /// Remember changes that can bring the next step forward or put a
+    /// different track in a slot. The extra draw waits for acceptance.
     pub(super) fn changed(&mut self, before: &Layout, now: &Layout) {
         if before.shifts_alignment(now) {
             self.alignment = Alignment::LostUntilPlay;
         }
-        // Only a change of which track sits in which slot matters to the
-        // positions: an edit of a step leaves every slot as it was.
-        if now.ids != before.ids {
-            self.order = OrderChange::Unsent;
+        if now.ids != before.ids
+            || now.own_tempos != before.own_tempos
+            || now
+                .pattern
+                .tracks
+                .iter()
+                .zip(&before.pattern.tracks)
+                .any(|(new, old)| new.step.beats() != old.step.beats())
+        {
+            self.clocks = ClockChange::Unsent;
         }
     }
 
-    /// The audio thread has the arrangement that the model asks for. While it is
-    /// `playing`, it has published the positions in the new order by `seen_by`.
-    pub(super) fn accepted(&mut self, playing: bool, seen_by: Instant) {
-        let order = std::mem::take(&mut self.order);
-        if order == OrderChange::Unsent && playing {
+    /// The output has the requested arrangement. The master tempo travels
+    /// separately. Both can shorten a wait based on the last published buffer.
+    pub(super) fn accepted(&mut self, playing: bool, seen_by: Instant, tempo_changed: bool) {
+        let clocks = std::mem::take(&mut self.clocks);
+        if playing && (clocks == ClockChange::Unsent || tempo_changed) {
             self.look_again = Some(seen_by);
         }
     }
@@ -130,7 +131,7 @@ impl PlaybackNotes {
     }
 
     /// How long from `now` until the window has to be drawn once more to show
-    /// the positions in a new order, if it has to.
+    /// the newly published clocks, if needed.
     pub(super) fn look_again(&self, now: Instant) -> Option<Duration> {
         let at = self.look_again?;
         Some(at.saturating_duration_since(now))
@@ -205,31 +206,40 @@ mod tests {
     }
 
     #[test]
-    fn only_a_new_order_that_is_accepted_while_playing_is_looked_at_again_and_once() {
+    fn a_new_clock_accepted_while_playing_is_looked_at_again_once() -> TestResult {
         let now = Instant::now();
         let later = now + Duration::from_millis(60);
         let mut model = four_tracks();
         let before = Layout::of(&model);
         model.cycle_step(0, 0);
         let edited = Layout::of(&model);
+        let mut own = model.clone();
+        own.set_own_bpm(0, Some(own.bpm));
+        let own = Layout::of(&own);
+        let mut shorter = model.clone();
+        shorter.rows.first_mut().ok_or("track")?.step = syzygy_document::model::StepChoice::Eighth;
+        let shorter = Layout::of(&shorter);
         model.move_row(0, 1);
         let moved = Layout::of(&model);
         for (after, playing, looks) in [
             (&edited, true, false),
+            (&own, true, true),
+            (&shorter, true, true),
             (&moved, false, false),
             (&moved, true, true),
         ] {
             let mut notes = PlaybackNotes::default();
             notes.changed(&before, after);
             assert_eq!(notes.look_again(now), None);
-            notes.accepted(playing, later);
+            notes.accepted(playing, later, false);
             let wait = looks.then_some(Duration::from_millis(60));
             assert_eq!(notes.look_again(now), wait);
             // The same arrangement is there in every later frame.
             notes.expire(later);
-            notes.accepted(true, later);
+            notes.accepted(true, later, false);
             assert_eq!(notes.look_again(now), None);
         }
+        Ok(())
     }
 
     #[test]

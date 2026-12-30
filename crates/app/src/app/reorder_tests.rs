@@ -895,3 +895,105 @@ fn the_exports_follow_the_order_of_the_rows() -> TestResult {
     assert!(found.windows(2).all(|pair| pair.first() < pair.get(1)));
     Ok(())
 }
+
+#[test]
+fn a_faster_swing_clock_wakes_the_window_after_acceptance() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let slow = Tempo::new(20)?;
+    let fast = Tempo::new(400)?;
+    let mut model = four_tracks();
+    model.rows.truncate(1);
+    model.bpm = slow;
+    model.swing = Swing::Eighth(SwingAmount::new(75).ok_or("amount")?);
+    let first = model.rows.first_mut().ok_or("no track")?;
+    first.step = syzygy_document::model::StepChoice::Eighth;
+    let id = TrackId(first.id.get());
+    let (app, output, host) = with_sound_for(model);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    {
+        let mut state = output.borrow_mut();
+        state.buffer = Some(BUFFER);
+        state.transport = Transport::Playing;
+        state.position = 0.6;
+        state.tempo = slow;
+        state.ids = vec![id];
+        state.track_tempos = vec![slow];
+        state.steps = vec![syzygy_engine::StepDuration::EIGHTH.swung(harness.state().model.swing)];
+        state.queue = Queue::Full(100);
+    }
+    harness.state_mut().model.bpm = fast;
+    harness.run();
+    assert_eq!(repaint_delay(&harness), Some(MAX_WAIT));
+    fake::advance(&host, MAX_WAIT);
+    output.borrow_mut().queue = Queue::Open;
+    harness.run();
+    let soon = repaint_delay(&harness).ok_or("no repaint")?;
+    assert!(soon <= BUFFER + FRAME_INTERVAL, "waits {soon:?}");
+    output.borrow_mut().tempo = fast;
+    output.borrow_mut().track_tempos = vec![fast];
+    fake::advance(&host, BUFFER + FRAME_INTERVAL);
+    harness.run();
+    assert!(!looks_again(&harness));
+    assert_eq!(
+        repaint_delay(&harness),
+        Some(BUFFER + Duration::from_micros(22_500))
+    );
+    Ok(())
+}
+
+#[test]
+fn the_window_looks_again_when_the_new_swing_grid_reaches_the_speakers() -> TestResult {
+    use syzygy_document::model::StepChoice;
+    use syzygy_engine::{StepDuration, Swing, SwingAmount};
+    let mut model = four_tracks();
+    model.rows.truncate(1);
+    model.bpm = Tempo::new(120)?;
+    let swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    model.swing = swing;
+    let first_row = model.rows.first_mut().ok_or("row")?;
+    first_row.step = StepChoice::Quarter;
+    let id = TrackId(first_row.id.get());
+    let (app, output, host) = with_sound_for(model);
+    let mut harness = window(app, 1000.0, egui::Theme::Dark);
+    harness.run();
+    let delay = Duration::from_millis(50);
+    {
+        let mut state = output.borrow_mut();
+        state.transport = Transport::Playing;
+        state.buffer = Some(BUFFER);
+        state.latency = Some(delay);
+        state.position = 0.25;
+        state.ids = vec![id];
+        state.steps = vec![StepDuration::QUARTER];
+    }
+    harness.get_by_label("Track 1 step duration").click();
+    harness.run();
+    harness.get_by_label("1/16").click();
+    harness.run();
+    let first = BUFFER + FRAME_INTERVAL;
+    assert!(repaint_delay(&harness).ok_or("first draw")? <= first);
+    fake::advance(&host, first);
+    // The device has taken the edit but the listener is still on the old grid.
+    // A command accepted just after a callback takes effect at 46 ms.
+    // The change is heard at 96 ms, so the 92 ms callback is still on the
+    // old grid. The first reading with the new grid is at 138 ms.
+    output.borrow_mut().position += 2.0 * BUFFER.as_secs_f64();
+    output.borrow_mut().grid_change = Some(delay);
+    harness.run();
+    let next = repaint_delay(&harness).ok_or("second draw")?;
+    assert!(
+        first + next >= 3 * BUFFER && next <= BUFFER + delay,
+        "waits {next:?}"
+    );
+    fake::advance(&host, next);
+    output.borrow_mut().position += 4.0 * BUFFER.as_secs_f64();
+    output.borrow_mut().grid_change = None;
+    output.borrow_mut().steps = vec![StepDuration::SIXTEENTH.swung(swing)];
+    harness.run();
+    assert!(!looks_again(&harness));
+    let app = harness.state();
+    let heard = app.heard_position().ok_or("position")?;
+    assert_eq!(heard.playhead_step(0, row(&harness, 0)?), 1);
+    Ok(())
+}
