@@ -599,3 +599,26 @@ fn the_svg_explains_the_hat_slash_and_dims_it_with_its_lane() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn swing_meets_a_triplet_in_the_svg_only_at_the_exact_ratio() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    for (amount, count) in [
+        (SwingAmount::TRIPLET, 2),
+        (SwingAmount::new(67).ok_or("amount")?, 0),
+    ] {
+        let grid = StepDuration::EIGHTH.swung(Swing::Eighth(amount));
+        let sheet = sheet_of(
+            &[(".X", grid), ("..X", StepDuration::EIGHTH_TRIPLET)],
+            400.0,
+        )?;
+        let text = svg(&sheet, &style())?;
+        assert_eq!(
+            text.matches(r##"rx="3.25" fill="none" stroke="#ffff00" stroke-width="1.5"/>"##)
+                .count(),
+            count
+        );
+        assert_eq!(text.matches("<path").count(), count);
+    }
+    Ok(())
+}

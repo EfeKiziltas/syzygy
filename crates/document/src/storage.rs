@@ -179,9 +179,13 @@ impl SwingDto {
         }
         let amount = |value| match value {
             AmountDto::Triplet => Ok(SwingAmount::TRIPLET),
-            AmountDto::Percent(n) => {
-                SwingAmount::new(n).ok_or_else(|| format!("swing {n}% is outside 51 to 75%"))
-            }
+            AmountDto::Percent(n) => SwingAmount::new(n).ok_or_else(|| {
+                format!(
+                    "swing {n}% is outside {} to {}%",
+                    SwingAmount::RANGE.start(),
+                    SwingAmount::RANGE.end()
+                )
+            }),
         };
         Ok(match self {
             Self::Straight => Swing::Straight,
@@ -741,7 +745,7 @@ fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
         .map(|value| value.checked(file.version))
         .transpose()
         .map_err(StorageError::Invalid)?
-        .unwrap_or_default();
+        .unwrap_or(Swing::Straight);
     Ok(Model {
         rows,
         bpm,
@@ -2589,6 +2593,29 @@ mod swing_tests {
                     Beats::new(1, 3)
                 ]
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn swing_round_trips_every_amount_on_both_controls() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let mut model = four_tracks();
+        let amounts = SwingAmount::RANGE
+            .map(|number| SwingAmount::new(number).ok_or("amount"))
+            .chain([Ok(SwingAmount::TRIPLET)]);
+        for amount in amounts {
+            let amount = amount?;
+            for (pattern, own) in [
+                (Swing::Eighth(amount), Swing::Sixteenth(amount)),
+                (Swing::Sixteenth(amount), Swing::Eighth(amount)),
+            ] {
+                model.swing = pattern;
+                row_mut(&mut model, 0)?.swing = Some(own);
+                row_mut(&mut model, 1)?.swing = Some(Swing::Straight);
+                let text = to_json(&model, dir.path())?;
+                assert_eq!(from_json(&text, dir.path())?, model);
+            }
         }
         Ok(())
     }

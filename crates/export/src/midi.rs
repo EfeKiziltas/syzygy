@@ -665,6 +665,27 @@ mod tests {
     }
 
     #[test]
+    fn swing_uses_the_denominator_of_the_short_note_too() -> TestResult {
+        use syzygy_engine::{Swing, SwingAmount};
+        // Sixteenths at 90 over 120 take a third of a master beat.
+        // Swing makes them 2/5 and 4/15. The first alone would suggest 100 ticks.
+        let step = StepDuration::SIXTEENTH
+            .swung(Swing::Sixteenth(SwingAmount::DEFAULT))
+            .at_tempo(tempo(90)?, tempo(120)?)
+            .ok_or("step")?;
+        let pattern = kick("X", step)?;
+        assert_eq!(ticks_per_beat(&pattern), 105);
+        let bytes = midi_bytes(&pattern, tempo(120)?, Beats::new(4, 3))?;
+        let smf = Smf::parse(&bytes)?;
+        let notes = notes_of(track_at(&smf, 1)?);
+        assert_eq!(
+            ons(&notes).iter().map(|note| note.0).collect::<Vec<_>>(),
+            [0, 42, 70, 112]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn swing_uses_exact_ticks_for_the_long_and_short_steps() -> TestResult {
         use syzygy_engine::{Swing, SwingAmount};
         for (swing, ticks, starts) in [

@@ -115,6 +115,9 @@ mod tests {
                 let mut time = Beats::from_integer(0);
                 for i in 0..64 {
                     let duration = if (i / half) % 2 == 0 { long } else { short };
+                    // Both inverse lookups inspect at most one adjacent step.
+                    let nominal = step.beats() * i;
+                    assert!((nominal..=nominal + step.beats()).contains(&time));
                     assert_eq!(timed.time_of(i), Some(time));
                     assert_eq!(timed.duration_at(i), Some(duration));
                     assert_eq!(timed.first_index_at_or_after(time), Some(i));
