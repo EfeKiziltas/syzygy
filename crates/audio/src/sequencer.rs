@@ -268,6 +268,12 @@ impl Sequencer {
     fn start_tracks(&mut self) {
         self.rewind();
         self.transport = Transport::Playing;
+        self.reset_lanes();
+    }
+
+    /// Start each track at the current master position. A stopped arrangement
+    /// replacement must not publish the old occupant's clock under a new ID.
+    fn reset_lanes(&mut self) {
         let master = self.clock;
         let tracks = self.arrangement.pattern().tracks.iter();
         for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
@@ -281,7 +287,7 @@ impl Sequencer {
                 ),
                 None => (master, Some(track.step)),
             };
-            *lane = Lane::start(clock, 0, step, clock.anchor);
+            *lane = Lane::start(clock, self.elapsed, step, clock.anchor);
         }
     }
 
@@ -359,8 +365,10 @@ impl Sequencer {
     /// Tracks with their own tempo do not notice: they keep their clocks.
     pub fn set_tempo(&mut self, tempo: Tempo) {
         self.rebase(tempo);
-        if self.transport != Transport::Playing {
-            return;
+        match self.transport {
+            Transport::Stopped => return self.reset_lanes(),
+            Transport::CountingIn => return,
+            Transport::Playing => {}
         }
         let (master, now) = (self.clock, self.elapsed);
         let tracks = self.arrangement.pattern().tracks.iter();
@@ -403,8 +411,10 @@ impl Sequencer {
         // The sounds first: those of a removed track need its old strip.
         self.carry_voices(&old, &sources);
         self.carry_strips(&sources);
-        if self.transport == Transport::Playing {
-            self.place_lanes(&old, &sources);
+        match self.transport {
+            Transport::Playing => self.place_lanes(&old, &sources),
+            Transport::Stopped => self.reset_lanes(),
+            Transport::CountingIn => {}
         }
         old
     }

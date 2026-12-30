@@ -1327,6 +1327,61 @@ mod tests {
     }
 
     #[test]
+    fn stopped_replacement_publishes_the_new_tracks_clock_and_swing() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let (own, master) = (Tempo::new(60)?, Tempo::new(120)?);
+        let swing = Swing::Eighth(SwingAmount::TRIPLET);
+        let track = Track {
+            part: Instrument::Kick.into(),
+            cell: "X".parse()?,
+            step: StepDuration::EIGHTH
+                .swung(swing)
+                .at_tempo(own, master)
+                .ok_or("step")?,
+        };
+        let first = Arrangement::new(
+            Pattern {
+                tracks: vec![track],
+            },
+            vec![Arc::from([1.0_f32])],
+        )?
+        .with_track_ids(vec![TrackId(7)])
+        .with_own_tempo_tracks(master, vec![Some(own)]);
+        player.set_arrangement(first)?;
+        player.play()?;
+        render(&mut callback, 12_000);
+        player.stop()?;
+        render(&mut callback, 64);
+        let previous = player
+            .playback()
+            .tracks
+            .first()
+            .copied()
+            .flatten()
+            .ok_or("old track")?;
+        assert_eq!(
+            (previous.id, previous.tempo, previous.swing.current),
+            (TrackId(7), own, swing)
+        );
+        player.set_arrangement(arrangement()?.with_track_ids(vec![TrackId(3)]))?;
+        let mut buffer = [0.0; 128];
+        let used = allocation_counter::measure(|| callback.process(&mut buffer));
+        assert_eq!((used.count_total, used.count_current), (0, 0));
+        let reading = player.playback();
+        let current = reading
+            .tracks
+            .first()
+            .copied()
+            .flatten()
+            .ok_or("new track")?;
+        assert_eq!(current.id, TrackId(3));
+        assert_eq!(current.tempo, master);
+        assert_eq!(current.swing, TrackSwing::STRAIGHT);
+        assert_eq!(current.beats, reading.beats);
+        Ok(())
+    }
+
+    #[test]
     fn swing_is_published_on_the_local_beat_without_allocating_or_freeing() -> TestResult {
         let (mut callback, mut player) = wired()?;
         let (own, master) = (Tempo::new(60)?, Tempo::new(120)?);
