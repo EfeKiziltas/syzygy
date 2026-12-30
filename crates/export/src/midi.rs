@@ -61,10 +61,11 @@ pub fn ticks_per_beat(pattern: &Pattern) -> u16 {
 }
 
 fn exact_ticks_per_beat(pattern: &Pattern) -> Option<u16> {
-    let base = pattern
-        .tracks
-        .iter()
-        .try_fold(1, |acc, track| lcm(acc, *track.step.beats().denom()))?;
+    let base = pattern.tracks.iter().try_fold(1, |acc, track| {
+        (0..track.step.period()).try_fold(acc, |ticks, i| {
+            lcm(ticks, *track.step.duration_at(i)?.denom())
+        })
+    })?;
     let scaled = base.checked_mul(MIN_TICKS_PER_BEAT.div_ceil(base))?;
     if scaled <= MAX_TICKS_PER_BEAT {
         u16::try_from(scaled).ok()
@@ -660,6 +661,31 @@ mod tests {
                 .zip(notes.iter().skip(1))
                 .all(|(a, b)| a.0 <= b.0)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn swing_uses_exact_ticks_for_the_long_and_short_steps() -> TestResult {
+        use syzygy_engine::{Swing, SwingAmount};
+        for (swing, ticks, starts) in [
+            (Swing::Sixteenth(SwingAmount::DEFAULT), 100, [0, 30, 50, 80]),
+            (Swing::Eighth(SwingAmount::TRIPLET), 96, [0, 32, 64, 80]),
+            (
+                Swing::Eighth(SwingAmount::new(67).ok_or("amount")?),
+                200,
+                [0, 67, 134, 167],
+            ),
+        ] {
+            let pattern = kick("X", StepDuration::SIXTEENTH.swung(swing))?;
+            assert_eq!(ticks_per_beat(&pattern), ticks);
+            let bytes = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(1))?;
+            let smf = Smf::parse(&bytes)?;
+            let notes = notes_of(track_at(&smf, 1)?);
+            assert_eq!(
+                ons(&notes).iter().map(|note| note.0).collect::<Vec<_>>(),
+                starts
+            );
+        }
         Ok(())
     }
 
