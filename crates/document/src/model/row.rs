@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use syzygy_audio::Design;
-use syzygy_engine::{Cell, Limb, Step, StepDuration, Tempo, Track};
+use syzygy_engine::{Cell, Limb, Step, StepDuration, Swing, Tempo, Track};
 
 use super::{StripChoice, TUPLET_RANGE};
 use crate::files::display_name;
@@ -167,6 +167,8 @@ pub struct TrackRow {
     pub notation_error: Option<String>,
     /// This track's own tempo in beats per minute, or `None` to follow the master tempo.
     pub own_bpm: Option<Tempo>,
+    /// Follow the pattern unless given a choice of its own, including straight.
+    pub swing: Option<Swing>,
     /// The sound this track plays.
     pub sound: SoundChoice,
     /// A fixed hand or foot. With no assignment the drummer can use either
@@ -192,6 +194,7 @@ impl PartialEq for TrackRow {
             notation,
             notation_error,
             own_bpm,
+            swing,
             sound,
             limb,
             strip,
@@ -204,6 +207,7 @@ impl PartialEq for TrackRow {
             && *notation == other.notation
             && *notation_error == other.notation_error
             && *own_bpm == other.own_bpm
+            && *swing == other.swing
             && *sound == other.sound
             && *limb == other.limb
             && *strip == other.strip
@@ -235,6 +239,7 @@ impl TrackRow {
             step,
             notation_error: None,
             own_bpm: None,
+            swing: None,
             sound: SoundChoice::default(),
             limb: None,
             strip: StripChoice::default(),
@@ -302,7 +307,14 @@ impl TrackRow {
         self.sound.label(&self.instrument)
     }
 
-    /// How long one step lasts, in master beats.
+    /// Spacing on the track's own clock. Explicit tuplets stay even,
+    /// including four over one, which has the same length as sixteenths.
+    #[must_use]
+    pub fn timing(&self, pattern: Swing) -> StepDuration {
+        self.step.duration().swung(self.swing.unwrap_or(pattern))
+    }
+
+    /// The nominal step width for editing, in master beats.
     ///
     /// A track that follows the master tempo uses its plain step duration. A
     /// track with its own tempo gets that duration converted to master beats.
@@ -310,7 +322,10 @@ impl TrackRow {
     /// the music never breaks.
     #[must_use]
     pub fn effective_step(&self, master: Tempo) -> StepDuration {
-        let plain = self.step.duration();
+        self.in_master_beats(self.step.duration(), master)
+    }
+
+    fn in_master_beats(&self, plain: StepDuration, master: Tempo) -> StepDuration {
         self.own_bpm
             .and_then(|own| plain.at_tempo(own, master))
             .unwrap_or(plain)
@@ -318,11 +333,11 @@ impl TrackRow {
 
     /// The engine track this row stands for, under the master tempo `master`.
     #[must_use]
-    pub fn to_track(&self, master: Tempo) -> Track {
+    pub fn to_track(&self, master: Tempo, swing: Swing) -> Track {
         Track {
             part: self.instrument.part(self.sound.variant),
             cell: self.cell.clone(),
-            step: self.effective_step(master),
+            step: self.in_master_beats(self.timing(swing), master),
         }
     }
 

@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use syzygy_audio::{MAX_TRACKS, StripSettings};
-use syzygy_engine::{Articulation, Cell, Instrument, Pattern, Step, Tempo};
+use syzygy_engine::{Articulation, Cell, Instrument, Pattern, Step, Swing, Tempo};
 
 use crate::instrument::kit::{Kit, Preset};
 use crate::instrument::{MadeInstrument, MadeSound, SoundList, TrackInstrument};
@@ -52,14 +52,22 @@ pub struct Model {
     pub rows: Vec<TrackRow>,
     /// The master tempo.
     pub bpm: Tempo,
+    /// The timing used by tracks that follow the pattern.
+    pub swing: Swing,
     /// The master volume and equalizer, applied to the whole mix.
     pub master: StripChoice,
 }
 
 impl PartialEq for Model {
     fn eq(&self, other: &Self) -> bool {
-        let Self { rows, bpm, master } = self;
+        let Self {
+            rows,
+            bpm,
+            swing,
+            master,
+        } = self;
         *bpm == other.bpm
+            && *swing == other.swing
             && *master == other.master
             && *rows == other.rows
             // Linking two identical instruments changes which tracks the next
@@ -92,6 +100,7 @@ impl Default for Model {
         Self {
             rows,
             bpm: DEFAULT_TEMPO,
+            swing: Swing::Straight,
             master: StripChoice::default(),
         }
     }
@@ -105,7 +114,11 @@ impl Model {
     #[must_use]
     pub fn pattern(&self) -> Pattern {
         Pattern {
-            tracks: self.rows.iter().map(|row| row.to_track(self.bpm)).collect(),
+            tracks: self
+                .rows
+                .iter()
+                .map(|row| row.to_track(self.bpm, self.swing))
+                .collect(),
         }
     }
 
@@ -181,7 +194,7 @@ impl Model {
                 .iter()
                 .zip(self.audibility())
                 .filter(|(_, heard)| *heard)
-                .map(|(row, _)| row.to_track(self.bpm))
+                .map(|(row, _)| row.to_track(self.bpm, self.swing))
                 .collect(),
         }
     }

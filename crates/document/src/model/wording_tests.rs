@@ -100,6 +100,7 @@ fn text_for(tracks: &[(&str, StepChoice)]) -> String {
     let model = Model {
         rows,
         bpm: DEFAULT_TEMPO,
+        swing: syzygy_engine::Swing::Straight,
         master: StripChoice::default(),
     };
     realignment_text(&model.pattern(), BeatsPerBar::FOUR)
@@ -171,6 +172,7 @@ fn realignment_in_the_bars_that_are_counted() -> Result<(), Box<dyn Error>> {
     let model = Model {
         rows: cell.into_iter().collect(),
         bpm: DEFAULT_TEMPO,
+        swing: syzygy_engine::Swing::Straight,
         master: StripChoice::default(),
     };
     let three = BeatsPerBar::new(3).ok_or("no bar of 3")?;
