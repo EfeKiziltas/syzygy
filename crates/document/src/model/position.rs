@@ -73,18 +73,20 @@ impl Position {
     /// `self` and the sound takes `latency` to reach the listener.
     ///
     /// Every clock goes back by the same time, which is more or fewer beats
-    /// depending on its tempo: `master` for the master clock and the tracks
-    /// that follow it, the own tempo for the others. None goes below the start:
+    /// depending on its tempo. Use the published timing when present,
+    /// otherwise the row's own tempo or `master`. None goes below the start:
     /// before the first sound is heard, nothing moved.
     #[must_use]
     pub fn delayed(self, latency: Duration, master: Tempo, rows: &[TrackRow]) -> Self {
-        self.delayed_by(latency, master, |index| {
-            rows.get(index).and_then(|row| row.own_bpm)
+        self.rewind(latency, master, |index| {
+            let row = rows.get(index);
+            (row.and_then(|r| r.own_bpm), row.map(|r| r.step.duration()))
         })
     }
 
     /// Rewind with the clock rates the output has taken, including while
-    /// the editor is waiting for it to take a tempo change.
+    /// the editor is waiting for it to take a tempo change. The supplied
+    /// function provides rates for tracks without a published clock.
     #[must_use]
     pub fn delayed_by(
         self,
@@ -92,31 +94,51 @@ impl Position {
         master: Tempo,
         tempo: impl Fn(usize) -> Option<Tempo>,
     ) -> Self {
-        const UNITS: f64 = 60_000_000_000.0;
+        self.rewind(latency, master, |index| (tempo(index), None))
+    }
+
+    fn rewind(
+        self,
+        latency: Duration,
+        master: Tempo,
+        row: impl Fn(usize) -> (Option<Tempo>, Option<StepDuration>),
+    ) -> Self {
         if latency.is_zero() {
             return self;
         }
         let delay = latency.as_secs_f64();
-        let earlier = |beats: f64, tempo: Tempo| {
+        let earlier = |beats: f64, tempo: Tempo, step: Option<StepDuration>| {
             let offset = delay * f64::from(tempo.bpm()) / 60.0;
             let heard = beats - offset;
-            // A nanosecond of delay at one BPM is 1/60 billion of a beat.
-            // Recover an integral number of these units only within the
-            // rounding error of the rewind. Leave other fractions alone.
-            let rounded = (heard * UNITS).round() / UNITS;
+            // Only compensate for subtraction error at a real boundary.
+            // A tuplet can fall between any two whole nanoseconds.
             let error = 2.0 * f64::EPSILON * (beats.abs() + offset);
-            if (heard - rounded).abs() <= error {
-                rounded.max(self.start)
+            let edge = match step {
+                // Before beat zero only the whole beats of the count matter.
+                _ if heard < 0.0 => heard.ceil(),
+                Some(grid) => grid.position_at(heard).map_or(heard, |at| at.next_boundary),
+                None => {
+                    // A synthetic clock may be delayed before its grid is
+                    // attached. Recover a whole nanosecond at one BPM only
+                    // in the forward direction, never before a sounding step.
+                    const UNITS: f64 = 60_000_000_000.0;
+                    (heard * UNITS).round() / UNITS
+                }
+            };
+            if edge > heard && edge - heard <= error {
+                edge.max(self.start)
             } else {
                 heard.max(self.start)
             }
         };
         let mut tracks = self.tracks;
-        for (index, beats) in tracks.iter_mut().enumerate() {
-            *beats = earlier(*beats, tempo(index).unwrap_or(master));
+        for (index, (beats, timing)) in tracks.iter_mut().zip(self.timing).enumerate() {
+            let (tempo, step) =
+                timing.map_or_else(|| row(index), |clock| (Some(clock.tempo), Some(clock.step)));
+            *beats = earlier(*beats, tempo.unwrap_or(master), step);
         }
         Self {
-            beats: earlier(self.beats, master),
+            beats: earlier(self.beats, master, Some(StepDuration::QUARTER)),
             tracks,
             ..self
         }

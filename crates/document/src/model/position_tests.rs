@@ -418,3 +418,78 @@ fn scaled_swing_changes_the_playhead_and_redraw_at_the_same_instant() -> Result<
     assert_eq!(pos.playhead_step(0, kick), 2);
     assert_seconds(wait, 0.12)
 }
+
+#[test]
+fn a_long_delay_calculation_keeps_the_exact_seventh_of_a_beat() -> Result<(), Box<dyn Error>> {
+    let mut model = sixteenths(&[(Instrument::Kick, "X......")]);
+    row_mut(&mut model, 0)?.step = StepChoice::Tuplet {
+        strokes: 7,
+        beats: 1,
+    };
+    let kick = row(&model, 0)?;
+    // Frame 27,933,696 minus 441 frames is exactly beat 29,559/7.
+    for offset in [-1, 0, 1] {
+        let frame = f64::from(27_933_696 + offset);
+        let pos = Position::steady(frame * 400.0 / (44_100.0 * 60.0)).delayed(
+            Duration::from_millis(10),
+            tempo(400),
+            &model.rows,
+        );
+        assert_eq!(pos.playhead_step(0, kick), if offset < 0 { 4 } else { 5 });
+        if offset == 0 {
+            assert_seconds(
+                seconds_until_visible_change(&pos, &model.rows, tempo(400)),
+                0.15 / 7.0,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_count_ends_on_the_first_audible_frame_even_after_rounding() -> Result<(), Box<dyn Error>> {
+    let model = sixteenths(&[(Instrument::Kick, "X...")]);
+    let kick = row(&model, 0)?;
+    for (bpm, millis, samples) in [(96, 12, 576), (144, 8, 384)] {
+        let beats_per_sample = f64::from(bpm) / (48_000.0 * 60.0);
+        for offset in [-1, 0, 1] {
+            let at = f64::from(samples + offset) * f64::from(bpm) / (48_000.0 * 60.0);
+            let heard =
+                counting(-at).delayed(Duration::from_millis(millis), tempo(bpm), &model.rows);
+            assert_eq!(
+                heard.is_counting_in(),
+                offset < 0,
+                "{bpm} BPM at frame {offset}"
+            );
+            assert_eq!(heard.playhead_step(0, kick), 0);
+            let next = if offset < 0 { 0.0 } else { 0.25 };
+            let wait = (next - f64::from(offset) * beats_per_sample) * 60.0 / f64::from(bpm);
+            assert_seconds(
+                seconds_until_visible_change(&heard, &model.rows, tempo(bpm)),
+                wait,
+            )?;
+        }
+    }
+    let heard = counting(0.46).delayed(Duration::from_millis(135), tempo(240), &model.rows);
+    assert_eq!(heard.beats, -1.0);
+    Ok(())
+}
+
+#[test]
+fn the_published_grid_and_tempo_stay_together_during_a_rewind() -> Result<(), Box<dyn Error>> {
+    let model = sixteenths(&[(Instrument::Kick, "X...")]);
+    let kick = row(&model, 0)?;
+    let mut rendered = Position::steady(0.75);
+    *rendered.timing.first_mut().ok_or("timing")? = Some(TrackTiming {
+        step: syzygy_engine::StepDuration::EIGHTH,
+        tempo: tempo(60),
+    });
+    let delay = Duration::from_millis(250);
+    let from_rows = rendered.delayed(delay, tempo(120), &model.rows);
+    let from_clocks = rendered.delayed_by(delay, tempo(120), |_| None);
+    assert_eq!(from_rows, from_clocks);
+    assert_eq!(from_clocks.beats, 0.25);
+    assert_eq!(from_clocks.of_track(0), 0.5);
+    assert_eq!(from_clocks.playhead_step(0, kick), 1);
+    Ok(())
+}

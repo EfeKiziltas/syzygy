@@ -73,6 +73,22 @@ fn benches(criterion: &mut Criterion) {
     criterion.bench_function("swung_seconds_until_visible_change", |bencher| {
         bencher.iter(|| seconds_until_visible_change(&swung, &model.rows, model.bpm));
     });
+    criterion.bench_function("delayed_swung_frame", |bencher| {
+        let delay = std::time::Duration::from_nanos(5_333_500);
+        bencher.iter(|| {
+            let heard = black_box(swung).delayed(delay, model.bpm, &model.rows);
+            let steps = model
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(index, row)| heard.playhead_step(index, row))
+                .sum::<usize>();
+            (
+                steps,
+                seconds_until_visible_change(&heard, &model.rows, model.bpm),
+            )
+        });
+    });
     // Looking up the sounds of every row, once they have been made.
     let mut library = SoundLibrary::new();
     for row in &model.rows {

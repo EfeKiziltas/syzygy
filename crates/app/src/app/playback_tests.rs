@@ -1757,3 +1757,29 @@ fn swing_wakes_at_the_published_rate_until_the_first_new_buffer() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn a_delayed_playhead_uses_the_published_tuplet_during_an_edit() -> Result<(), Box<dyn Error>> {
+    use syzygy_document::model::seconds_until_visible_change;
+    use syzygy_engine::StepDuration;
+
+    let model = syzygy_document::fixtures::sixteenths(&[(Instrument::Kick, "X......")]);
+    let kick = model.rows.first().ok_or("track")?;
+    let (app, output, _) = super::test_support::with_sound_for(model.clone());
+    {
+        let mut state = output.borrow_mut();
+        // 19,341 frames minus 441 frames of delay is 5/7 of a beat.
+        state.tempo = tempo(100);
+        state.position = 19_341.0 / 26_460.0;
+        state.ids = vec![syzygy_audio::TrackId(kick.id.get())];
+        state.track_tempos = vec![tempo(100)];
+        state.track_positions = vec![state.position];
+        state.steps = vec![StepDuration::tuplet(7, 1)?];
+        state.latency = Some(Duration::from_millis(10));
+    }
+    let heard = app.heard_position().ok_or("position")?;
+    assert_eq!(heard.playhead_step(0, kick), 5);
+    let wait = seconds_until_visible_change(&heard, &model.rows, model.bpm).ok_or("redraw")?;
+    assert!((wait - 0.6 / 7.0).abs() < 1e-9, "{wait}");
+    Ok(())
+}

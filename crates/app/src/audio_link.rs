@@ -285,11 +285,6 @@ impl AudioLink {
             cached: clocks.cached,
             ..Position::steady(0.0)
         };
-        if let Some(delay) = clocks.latency {
-            position = position.delayed_by(delay, clocks.tempo, |i| {
-                tracks.get(i).copied().flatten().map(|clock| clock.tempo)
-            });
-        }
         for (track, timing) in tracks.into_iter().zip(&mut position.timing) {
             if let Some(clock) = track {
                 *timing = Some(TrackTiming {
@@ -297,6 +292,9 @@ impl AudioLink {
                     step: clock.step,
                 });
             }
+        }
+        if let Some(delay) = clocks.latency {
+            position = position.delayed(delay, clocks.tempo, &[]);
         }
         Some(position)
     }
