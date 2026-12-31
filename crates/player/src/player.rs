@@ -2323,4 +2323,81 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn an_edit_after_the_downbeat_drain_keeps_the_first_buffers_phase() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let master = Tempo::new(120)?;
+        let own = |bpm| -> Result<Arrangement, Box<dyn Error>> {
+            let tempo = Tempo::new(bpm)?;
+            let grid = StepDuration::QUARTER
+                .at_tempo(tempo, master)
+                .ok_or("grid")?;
+            Ok(one_step(grid)?.with_own_tempo_tracks(master, vec![Some(tempo)]))
+        };
+        player.set_arrangement(own(120)?)?;
+        player.set_metronome(Some(metronome(ClickSound::Click, 4)?))?;
+        player.play()?;
+        for _ in 0..375 {
+            render(&mut callback, 256);
+        }
+        assert_eq!(player.transport(), Transport::CountingIn);
+        // Pause the downbeat callback after its queue drain, and let the window submit a change.
+        callback.handle_commands();
+        player.set_arrangement(own(240)?)?;
+        assert_eq!(player.transport(), Transport::CountingIn);
+        callback.mixer.render(&mut [0.0; 256]);
+        callback
+            .shared
+            .record_transport(callback.mixer.sequencer().transport());
+        assert_eq!(player.transport(), Transport::Playing);
+        render(&mut callback, 256);
+        render(&mut callback, 1);
+        let snap = player.playback();
+        let row = snap.tracks.first().copied().flatten().ok_or("no track")?;
+        assert_eq!(row.tempo, Tempo::new(240)?);
+        assert!((snap.beats - 512.0 / 24000.0).abs() < 1e-10);
+        assert!((row.beats - 768.0 / 24000.0).abs() < 1e-10);
+        assert!((row.beats - 2.0 * snap.beats).abs() > 0.01);
+        Ok(())
+    }
+
+    #[test]
+    fn the_first_deadline_wins_whether_master_or_track_changes_first() -> TestResult {
+        for master_first in [true, false] {
+            let (mut callback, mut player) = wired()?;
+            let own = |bpm| -> Result<Arrangement, Box<dyn Error>> {
+                let tempo = Tempo::new(bpm)?;
+                let master = Tempo::new(120)?;
+                let grid = StepDuration::QUARTER
+                    .at_tempo(tempo, master)
+                    .ok_or("grid")?;
+                Ok(one_step(grid)?.with_own_tempo_tracks(master, vec![Some(tempo)]))
+            };
+            player.set_arrangement(own(90)?)?;
+            player.play()?;
+            render(&mut callback, 24000);
+            for is_master in [master_first, !master_first] {
+                if is_master {
+                    player.set_tempo(Tempo::new(160)?)?;
+                } else {
+                    player.set_arrangement(own(150)?)?;
+                }
+                callback
+                    .process_with_latency(&mut vec![0.0; 4800], Some(Duration::from_millis(100)));
+            }
+            assert_eq!(
+                player.playback().grid_change,
+                Some(Duration::from_millis(50))
+            );
+            render(&mut callback, 2400);
+            assert_eq!(
+                player.playback().grid_change,
+                Some(Duration::from_millis(50))
+            );
+            render(&mut callback, 1);
+            assert_eq!(player.playback().grid_change, None);
+        }
+        Ok(())
+    }
 }
