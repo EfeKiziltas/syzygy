@@ -150,16 +150,32 @@ impl Drop for FileLock {
 /// shared list. Locking the list itself would lock yesterday's file after
 /// a rename. Keep the empty neighbour so every writer sees the same lock.
 pub(crate) fn lock_changes(path: &Path) -> std::io::Result<FileLock> {
-    let name = real_path(path)?.with_added_extension("lock");
-    File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&name)
+    let name = lock_path(&real_path(path)?);
+    // Never create a target through a dangling link or block on a pipe.
+    File::create_new(&name)
+        .or_else(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists
+                && name.symlink_metadata()?.is_file()
+            {
+                File::options().read(true).write(true).open(&name)
+            } else {
+                Err(error)
+            }
+        })
         .map_err(fs::TryLockError::Error)
         .and_then(FileLock::acquire)
         .map_err(|error| lock_error(&name, error))
+}
+
+/// Long names can fill the whole 255-byte component. Serialise their
+/// saves on one short neighbour in that directory.
+pub(crate) fn lock_path(path: &Path) -> PathBuf {
+    let name = path.with_added_extension("lock");
+    if name.file_name().is_some_and(|s| s.len() > 255) {
+        path.with_file_name(".syzygy-long-name.lock")
+    } else {
+        name
+    }
 }
 
 fn lock_error(name: &Path, error: fs::TryLockError) -> std::io::Error {
@@ -253,14 +269,15 @@ fn write_and_sync(
     sync: impl FnOnce(&File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let (path, temporary) = write_paths(path)?;
-    let written = File::create(&temporary)
-        .map(BufWriter::new)
-        .and_then(|mut writer| {
-            write(&mut writer)?;
-            writer.flush()?;
-            // Or a power cut soon after the move could leave an empty file.
-            forgive_no_sync(sync(writer.get_ref()))
-        })
+    // Only clean up a file we created, even if a stale name collides.
+    let mut writer = BufWriter::new(File::create_new(&temporary)?);
+    let synced = write(&mut writer).and_then(|()| {
+        writer.flush()?;
+        // Or a power cut soon after the move could leave an empty file.
+        forgive_no_sync(sync(writer.get_ref()))
+    });
+    drop(writer);
+    let written = synced
         .and_then(|()| copy_permissions(&path, &temporary))
         .and_then(|()| fs::rename(&temporary, &path));
     if written.is_err() {
@@ -391,6 +408,18 @@ mod tests {
         drop(guard);
         let _guard = lock_changes(&target)?;
         assert_eq!(fs::read(&link)?, b"after");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_cannot_create_a_file_through_an_existing_link() -> Result<(), Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let song = dir.path().join("song.json");
+        let target = dir.path().join("settings.json");
+        std::os::unix::fs::symlink(&target, song.with_added_extension("lock"))?;
+        assert!(lock_changes(&song).is_err());
+        assert!(!target.exists());
         Ok(())
     }
 

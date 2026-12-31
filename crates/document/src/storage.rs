@@ -97,6 +97,12 @@ const MAX_PATTERN_BYTES: u64 = 1024 * 1024;
 /// Reasons a pattern cannot be saved or loaded.
 #[derive(Debug, Error)]
 pub enum StorageError {
+    /// The pattern on disk is no longer the one the window opened.
+    #[error("the file was changed outside this window")]
+    Changed,
+    /// The comparison failed, so it is unsafe to replace the file.
+    #[error("could not check the file: {0}")]
+    Check(#[source] std::io::Error),
     /// The file says it uses a format version this app does not know.
     #[error("unsupported file version {0}")]
     UnsupportedVersion(u32),
@@ -776,6 +782,28 @@ fn sound_folder(path: &Path) -> std::io::Result<PathBuf> {
 /// why the pattern cannot be written as text.
 pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
     let (real, text) = prepare_save(path, model)?;
+    Ok(write_atomically(&real, text.as_bytes())?)
+}
+
+/// Save a document under the same lock in all windows, including Save As.
+/// Only an explicit Save As may omit the last known contents.
+///
+/// # Errors
+///
+/// [`StorageError::Changed`] if another writer changed the file,
+/// [`StorageError::Check`] if it cannot be checked, or a [`save`] error.
+pub fn save_document(
+    path: &Path,
+    model: &Model,
+    expected: Option<&Model>,
+) -> Result<(), StorageError> {
+    let (real, text) = prepare_save(path, model)?;
+    let _lock = crate::files::lock_changes(&real)?;
+    if let Some(expected) = expected
+        && holds_something_else(&real, expected).map_err(StorageError::Check)?
+    {
+        return Err(StorageError::Changed);
+    }
     Ok(write_atomically(&real, text.as_bytes())?)
 }
 

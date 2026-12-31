@@ -143,18 +143,8 @@ impl DrumApp {
             return self.save_as(ctx);
         };
         let path = path.clone();
-        let name = display_name(&path);
-        let why_not = match storage::holds_something_else(&path, holds) {
-            Ok(false) => return self.save_to(&path),
-            Ok(true) => format!(
-                "it was changed outside this window. Use Save as… to keep this pattern, or open {name} again to have the other one"
-            ),
-            Err(error) => format!(
-                "could not see whether something else changed it ({error}). Use Save as… to keep this pattern"
-            ),
-        };
-        self.tell(Notice::error(format!("Did not save {name}: {why_not}")));
-        false
+        let result = storage::save_document(&path, &self.model, Some(holds));
+        self.finish_save(&path, result)
     }
 
     /// Asks where to save and saves there. Returns whether the pattern was saved.
@@ -176,16 +166,27 @@ impl DrumApp {
             )));
             return false;
         }
-        let result = storage::save(path, &self.model);
+        let result = storage::save_document(path, &self.model, None);
+        self.finish_save(path, result)
+    }
+
+    fn finish_save(&mut self, path: &Path, result: Result<(), storage::StorageError>) -> bool {
         let saved = result.is_ok();
         if saved {
             self.save_point = SavePoint::in_file(path.to_owned(), &self.model);
             // Now, not only at the end: after a crash this file is opened again.
             self.write_session(false);
         }
+        let name = display_name(path);
         self.tell(match result {
             Ok(()) => saved_notice(path, &self.model.invalid_notation_rows()),
-            Err(error) => Notice::error(format!("Could not save {}: {error}", display_name(path))),
+            Err(storage::StorageError::Changed) => Notice::error(format!(
+                "Did not save {name}: it was changed outside this window. Use Save as… to keep this pattern, or open {name} again to have the other one"
+            )),
+            Err(storage::StorageError::Check(error)) => Notice::error(format!(
+                "Did not save {name}: could not see whether something else changed it ({error}). Use Save as… to keep this pattern"
+            )),
+            Err(error) => Notice::error(format!("Could not save {name}: {error}")),
         });
         saved
     }

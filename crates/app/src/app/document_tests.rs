@@ -576,3 +576,48 @@ fn a_file_that_something_else_changed_is_not_overwritten_by_save() -> Result<(),
     assert_ne!(std::fs::read_to_string(&path)?, other);
     Ok(())
 }
+
+#[test]
+fn save_respects_the_other_writers_lock_and_keeps_the_edit() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("song.json");
+    let mut app = quiet();
+    assert!(app.save_to(&path));
+    let before = std::fs::read(&path)?;
+    let writer = std::fs::File::create(path.with_added_extension("lock"))?;
+    writer.try_lock()?;
+    let ctx = egui::Context::default();
+    app.model.bpm = tempo(73);
+    assert!(!app.save(&ctx));
+    assert!(app.is_edited());
+    assert!(status_text(&app)?.contains("another window"));
+    assert_eq!(std::fs::read(&path)?, before);
+    assert!(!app.save_to(&path));
+    assert!(app.is_edited());
+    assert_eq!(std::fs::read(&path)?, before);
+    let mut other = app.model.clone();
+    other.bpm = tempo(136);
+    storage::save(&path, &other)?;
+    assert!(!app.save(&ctx));
+    assert!(status_text(&app)?.contains("another window"));
+    writer.unlock()?;
+    assert!(!app.save(&ctx));
+    assert!(status_text(&app)?.contains("changed outside"));
+    assert_eq!(storage::load(&path)?.bpm, tempo(136));
+    assert!(app.is_edited());
+    assert!(app.save_to(&path));
+    assert_eq!(storage::load(&path)?.bpm, tempo(73));
+    Ok(())
+}
+
+#[test]
+fn saving_again_works_even_for_a_maximum_length_name() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(format!("{}.json", "a".repeat(250)));
+    let mut app = quiet();
+    assert!(app.save_to(&path));
+    app.model.bpm = tempo(73);
+    assert!(app.save(&egui::Context::default()));
+    assert_eq!(storage::load(&path)?.bpm, tempo(73));
+    Ok(())
+}

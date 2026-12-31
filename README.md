@@ -353,8 +353,10 @@ screens, scroll down to reach the lower tracks and the overview.
   name the first time. The file dialogs start in the folder of the open
   pattern and propose its name for new files. The window title shows the file name and "(edited)"
   for work that still needs saving. Opening another pattern asks before
-  replacing unsaved work. Quit asks about new edits. If something else changed the
-  file since, Save leaves it alone and says so; Save as can still replace it. With unfinished
+  replacing unsaved work. Quit asks about new edits. Save checks for changes on disk
+  and leaves a changed file alone. A small `.lock` file beside the pattern keeps
+  two Syzygy windows from saving over each other at the same time. Other programs
+  may ignore the lock. Save as can still replace a file you choose. With unfinished
   notation, Save writes the last playable cell on that track and keeps the
   editor open so you can finish typing.
 - **Picking up where you left off**. The first launch shows the example
