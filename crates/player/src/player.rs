@@ -1525,25 +1525,27 @@ mod tests {
         let master = Tempo::new(120)?;
         let grid = StepDuration::SIXTEENTH.swung(Swing::Sixteenth(SwingAmount::DEFAULT));
         let converted = grid.at_tempo(own, master).ok_or("step")?;
-        player
-            .set_arrangement(one_step(converted)?.with_own_tempo_tracks(master, vec![Some(own)]))?;
+        player.set_arrangement(
+            kick_cell("X..", converted)?.with_own_tempo_tracks(master, vec![Some(own)]),
+        )?;
         player.set_metronome(Some(metronome(ClickSound::Click, 1)?))?;
         player.play()?;
-        render(&mut callback, 24_000);
-        render(&mut callback, 128);
-        assert_eq!(player.transport(), Transport::Playing);
-        assert_eq!(published_grid(&player)?, grid);
-        assert_eq!(
-            player
+        // Publication precedes rendering. Read the count and then the
+        // exact downbeat, before the first track clock has advanced.
+        for (frames, tempo) in [(24_000, master), (128, own)] {
+            render(&mut callback, frames);
+            let track = player
                 .playback()
                 .tracks
                 .first()
                 .copied()
                 .flatten()
-                .ok_or("track")?
-                .tempo,
-            own
-        );
+                .ok_or("track")?;
+            assert_eq!(track.cell_len.get(), 3);
+            assert_eq!(track.tempo, tempo);
+            assert_eq!(track.step, grid);
+        }
+        assert_eq!(player.transport(), Transport::Playing);
         Ok(())
     }
 

@@ -137,7 +137,9 @@ impl Rig {
         out.track_positions.clear();
         out.steps.clear();
         out.shifted.clear();
+        let mut next = master.change_in;
         for track in tracks {
+            next = next.into_iter().chain(track.change_in).min();
             out.cells.push((track.id, track.cell_len));
             out.track_tempos.push(track.tempo);
             out.track_positions.push(track.beats);
@@ -146,6 +148,9 @@ impl Rig {
                 out.shifted.push(track.id);
             }
         }
+        out.grid_change = next.map(|frames| {
+            std::time::Duration::from_nanos(frames * (1_000_000_000 / u64::from(RATE)))
+        });
     }
 
     /// How many beats the master and the first track advance in one second.
@@ -861,9 +866,9 @@ fn the_playhead_wraps_at_the_length_heard_during_a_live_edit() -> TestResult {
             assert_eq!(head(&rig)?, immediate.0, "{cell}, waiting={waiting}");
             rig.run();
             let (_, boxes) = super::ui_tests::painted(&rig.harness);
-            let ring = syzygy::theme::playhead_ring(egui::Theme::Dark);
+            let highlight = syzygy::theme::playhead_ring(egui::Theme::Dark);
             assert_eq!(
-                boxes.iter().filter(|b| b.stroke == ring).count(),
+                boxes.iter().filter(|b| b.stroke == highlight).count(),
                 usize::from(button == "longer")
             );
             if waiting {
@@ -886,11 +891,25 @@ fn the_playhead_wraps_at_the_length_heard_during_a_live_edit() -> TestResult {
             } else {
                 (0.020, immediate)
             };
+            rig.publish_at(delay);
+            let until = Duration::from_secs_f64(left);
+            assert_eq!(rig.output.borrow().grid_change, Some(until));
+            rig.run();
+            let wait = super::ui_tests::repaint_delay(&rig.harness).ok_or("no redraw")?;
+            assert!(
+                wait <= until + rig.harness.state().audio.buffer_duration(),
+                "{wait:?}"
+            );
             rig.sequencer.render(&mut vec![0.0; frames(left) - 1]);
             rig.publish_at(delay);
+            assert_eq!(
+                rig.output.borrow().grid_change,
+                Some(Duration::from_micros(125))
+            );
             assert_eq!(head(&rig)?, old);
             rig.sequencer.render(&mut [0.0]);
             rig.publish_at(delay);
+            assert_eq!(rig.output.borrow().grid_change, None);
             assert_eq!(head(&rig)?, new);
         }
     }
