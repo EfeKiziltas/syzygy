@@ -1,7 +1,7 @@
 //! Musical time in frames, for the whole pattern and for each track.
 
 use crate::sound::Contact;
-use num_traits::{CheckedAdd as _, CheckedSub as _};
+use num_traits::{CheckedAdd as _, CheckedSub as _, ToPrimitive as _};
 use syzygy_engine::{Beats, Step, StepDuration, Tempo, frame_at, lcm};
 
 /// Maps musical time to frames since the last anchor.
@@ -77,44 +77,180 @@ impl Change {
     }
 }
 
-/// The step on this grid and the earlier spacing still on its way to the speakers.
+/// Previous changes retained in addition to the current stretch of music.
+pub(super) const HISTORY: usize = 32;
+
+/// An exact clock starting on a rendered frame. During a count, beats are
+/// counted up from zero and the count length is subtracted only for display.
 #[derive(Debug, Clone, Copy)]
-struct Spacing {
-    step: StepDuration,
-    /// Frame of each change and the grid just before it, newest first.
-    previous: [(u64, StepDuration); 3],
+pub(super) struct Timing {
+    frame: u64,
+    anchor: Beats,
+    tempo: Tempo,
+    pub(super) step: StepDuration,
+    count: u16,
+}
+
+impl Timing {
+    pub(super) fn downbeat(frame: u64, tempo: Tempo) -> Self {
+        Self {
+            frame,
+            tempo,
+            anchor: Beats::from_integer(0),
+            step: StepDuration::QUARTER,
+            count: 0,
+        }
+    }
+
+    fn clock(self, sample_rate: u32) -> Clock {
+        Clock {
+            anchor: self.anchor,
+            tempo: self.tempo,
+            sample_rate,
+        }
+    }
+
+    /// Rebasing an unchanged clock (for instance after moving a track)
+    /// must not evict an audible transition.
+    fn continues(self, old: Self, rate: u32) -> bool {
+        self.tempo == old.tempo
+            && self.step == old.step
+            && self.count == old.count
+            && old
+                .clock(rate)
+                .position_after(self.frame.saturating_sub(old.frame))
+                == Some(self.anchor)
+    }
+
+    /// Resolve the continuous beat at the listener, with the same rounding
+    /// as the renderer for a stroke that has already hit its output frame.
+    fn heard(self, at: Listener, change_in: Option<u64>) -> super::Audible {
+        let clock = self.clock(at.rate);
+        let frames = at.frame.saturating_sub(self.frame);
+        let position = clock.position_after(frames).unwrap_or(self.anchor);
+        let mut beats = position.to_f64().unwrap_or_default();
+        let per_frame = f64::from(self.tempo.bpm()) / (60.0 * f64::from(at.rate));
+        if at.frame < self.frame {
+            // The requested instant predates even the oldest retained
+            // segment. Extend that segment backwards until Play.
+            beats -= (self.frame - at.frame).to_f64().unwrap_or_default() * per_frame;
+        }
+        let on_frame = beats;
+        let start = -f64::from(self.count);
+        beats = (beats + at.fraction * per_frame).max(0.0) + start;
+        // A mathematical boundary can lie on either side of the sample
+        // that carries it. Never show a rounded-up stroke a fraction early.
+        if at.frame >= self.frame
+            && let Some(step) = self.step.position_at(on_frame)
+            && step.next_boundary - on_frame <= per_frame
+            && let Some(next) = step.index.checked_add(1).and_then(|i| self.step.time_of(i))
+        {
+            // Clamp after shifting the origin. Subtracting a count of
+            // four from 1.0.next_down() would round back onto the click.
+            let boundary = step.next_boundary + start;
+            if clock.frame_of(next).is_some_and(|frame| frame <= frames) {
+                beats = beats.max(boundary);
+            } else {
+                beats = beats.min(boundary.next_down());
+            }
+        }
+        super::Audible {
+            beats,
+            start,
+            tempo: self.tempo,
+            step: self.step,
+            change_in,
+        }
+    }
+}
+
+/// The frame reaching the speakers and the fraction already played.
+/// Never round a fractional delay down across a change of clock.
+#[derive(Clone, Copy)]
+pub(super) struct Listener {
+    frame: u64,
+    fraction: f64,
+    rate: u32,
+    delay: u64,
+}
+
+impl Listener {
+    pub(super) fn new(now: u64, rate: u32, latency: std::time::Duration) -> Self {
+        const SECOND: u128 = 1_000_000_000;
+        let scaled = latency.as_nanos() * u128::from(rate);
+        let delay = u64::try_from(scaled.div_ceil(SECOND)).unwrap_or(u64::MAX);
+        let remainder = (SECOND - scaled % SECOND) % SECOND;
+        let fraction = if delay > now {
+            0.0
+        } else {
+            f64::from(u32::try_from(remainder).unwrap_or_default()) / 1e9
+        };
+        Self {
+            frame: now.saturating_sub(delay),
+            fraction,
+            rate,
+            delay,
+        }
+    }
+}
+
+/// One ring per clock. Entries are committed only when a frame is
+/// rendered. A callback can preview a pending edit without consuming space.
+#[derive(Debug)]
+pub(super) struct Spacing {
+    spans: [Option<Timing>; HISTORY + 1],
+    next: usize,
 }
 
 impl Spacing {
-    const fn new(step: StepDuration) -> Self {
-        Self {
-            step,
-            previous: [(0, step); 3],
-        }
+    pub(super) const EMPTY: Self = Self {
+        spans: [None; HISTORY + 1],
+        next: 0,
+    };
+
+    fn newest_first(&self) -> impl Iterator<Item = &Timing> {
+        let (head, tail) = self.spans.split_at(self.next);
+        head.iter()
+            .rev()
+            .chain(tail.iter().rev())
+            .map_while(Option::as_ref)
     }
 
-    fn changed(self, frame: u64, step: StepDuration) -> Self {
-        let [last, earlier, _] = self.previous;
-        Self {
-            step,
-            previous: [(frame, self.step), last, earlier],
+    pub(super) fn record(&mut self, timing: Timing, rate: u32) {
+        if self
+            .newest_first()
+            .next()
+            .is_some_and(|old| timing.continues(*old, rate))
+        {
+            return;
         }
+        if let Some(slot) = self.spans.get_mut(self.next) {
+            *slot = Some(timing);
+        }
+        self.next = (self.next + 1) % self.spans.len();
     }
 
-    /// Rewind the changes that are still travelling to the speakers.
-    /// The last change we cross is the first one the listener will hear.
-    fn heard(self, now: u64, delay: u64) -> (StepDuration, Option<u64>) {
-        let mut step = self.step;
+    pub(super) fn heard(&self, now: Timing, at: Listener) -> super::Audible {
+        let mut selected = now;
         let mut next = None;
-        for (start, old) in self.previous {
-            let age = now.saturating_sub(start);
-            if start == 0 || age >= delay {
-                break;
+        if at.delay > 0 {
+            let mut older = self.newest_first().peekable();
+            if older
+                .peek()
+                .is_some_and(|old| !now.continues(**old, at.rate))
+            {
+                next = Some(at.delay);
             }
-            step = old;
-            next = Some(delay - age);
+            for earlier in older {
+                selected = *earlier;
+                if selected.frame <= at.frame {
+                    break;
+                }
+                let age = now.frame.saturating_sub(selected.frame);
+                next = Some(at.delay.saturating_sub(age));
+            }
         }
-        (step, next)
+        selected.heard(at, next)
     }
 }
 
@@ -124,7 +260,8 @@ impl Spacing {
 pub(super) struct Before {
     pub(super) anchor: Option<Beats>,
     pub(super) due_from: Beats,
-    spacing: Spacing,
+    step: StepDuration,
+    pub(super) slot: Option<usize>,
     contacts: [Contact; 3],
 }
 
@@ -148,7 +285,8 @@ pub(super) struct Lane {
     /// anchor or up to half a frame before it.
     pub(super) due_from: Beats,
     /// One step of the track, in the beats of `clock`.
-    spacing: Spacing,
+    step: StepDuration,
+    pub(super) slot: Option<usize>,
     /// Change the spacing after this beat boundary has actually sounded.
     pending: Option<Change>,
     pub(super) next_index: u64,
@@ -165,7 +303,8 @@ impl Lane {
             clock,
             base: 0,
             due_from: clock.anchor,
-            spacing: Spacing::new(StepDuration::QUARTER),
+            step: StepDuration::QUARTER,
+            slot: None,
             contacts: [Contact::First; 3],
             pending: None,
             next_index: 0,
@@ -188,7 +327,7 @@ impl Lane {
         lane.base = base;
         lane.due_from = due_from;
         if let Some(step) = step {
-            lane.spacing = Spacing::new(step);
+            lane.step = step;
             lane.point_at(step.first_index_at_or_after(due_from));
         }
         lane
@@ -211,7 +350,8 @@ impl Lane {
         Before {
             anchor,
             due_from: self.first_unrendered(now, anchor.unwrap_or(self.clock.anchor)),
-            spacing: self.spacing,
+            step: self.step,
+            slot: self.slot,
             contacts: self.contacts,
         }
     }
@@ -229,19 +369,14 @@ impl Lane {
             return Self::start(clock, now, step, due_from);
         };
         let mut next = match step {
-            Some(new) if old.spacing.step.beats() == new.beats() => {
-                let mut lane = Self::start(clock, now, Some(old.spacing.step), due_from);
-                lane.spacing = old.spacing;
-                lane.pending = Change::between(old.spacing.step, new, due_from);
+            Some(new) if old.step.beats() == new.beats() => {
+                let mut lane = Self::start(clock, now, Some(old.step), due_from);
+                lane.pending = Change::between(old.step, new, due_from);
                 lane
             }
-            Some(new) => {
-                let mut lane = Self::start(clock, now, step, due_from);
-                lane.spacing = old.spacing.changed(now, new);
-                lane
-            }
-            None => Self::start(clock, now, None, due_from),
+            Some(_) | None => Self::start(clock, now, step, due_from),
         };
+        next.slot = old.slot;
         next.contacts = old.contacts;
         next
     }
@@ -270,16 +405,28 @@ impl Lane {
         Some(due.saturating_sub(now))
     }
 
-    /// Spacing heard at the output, including a change due on the first
-    /// frame of the buffer about to be rendered.
-    pub(super) fn heard_step(&self, now: u64, delay: u64) -> (StepDuration, Option<u64>) {
-        if let Some(change) = self.pending
-            && self.next_index == change.index
-            && self.is_due(now)
-        {
-            return self.spacing.changed(now, change.step).heard(now, delay);
+    /// The start of a new segment, including a swing change due at
+    /// the first frame of the buffer about to be rendered.
+    pub(super) fn timing(&self, now: u64, count: u16) -> Timing {
+        let step = self
+            .pending
+            .filter(|change| self.next_index == change.index && self.is_due(now))
+            .map_or(self.step, |change| change.step);
+        Timing {
+            frame: now,
+            anchor: self
+                .clock
+                .position_after(now.saturating_sub(self.base))
+                .unwrap_or(self.clock.anchor),
+            tempo: self.clock.tempo,
+            step: step.resolved(),
+            count,
         }
-        self.spacing.heard(now, delay)
+    }
+
+    pub(super) fn changes_grid(&self) -> bool {
+        self.pending
+            .is_some_and(|change| self.next_index == change.index)
     }
 
     /// Points at step `index`, or at nothing.
@@ -288,12 +435,11 @@ impl Lane {
         if let Some(change) = self.pending
             && self.next_index > change.index
         {
-            let frame = self.base.saturating_add(self.next_frame.unwrap_or(0));
-            self.spacing = self.spacing.changed(frame, change.step);
+            self.step = change.step;
             self.pending = None;
         }
         self.next_frame = index
-            .and_then(|index| self.spacing.step.time_of(index))
+            .and_then(|index| self.step.time_of(index))
             .and_then(|time| self.clock.frame_of(time));
     }
 }

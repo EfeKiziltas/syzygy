@@ -748,8 +748,8 @@ fn swing_survives_several_changes_on_the_way_to_the_speakers() -> TestResult {
     render(&mut player, 7_200);
     assert_eq!(heard_swing(&player, 450)?, Swing::Straight);
     assert_eq!(heard_swing(&player, 0)?, first);
-    // Anything earlier than three changes uses the oldest known grid.
-    assert_eq!(heard_swing(&player, 2_000)?, second);
+    // The initial clock is still available after all five changes.
+    assert_eq!(heard_swing(&player, 2_000)?, Swing::Straight);
     Ok(())
 }
 
@@ -1152,3 +1152,5 @@ fn a_half_frame_overflow_never_rewinds_the_click_to_beat_zero() -> TestResult {
     assert_eq!(player.beats.next_index, elapsed.div_ceil(24_000));
     Ok(())
 }
+
+mod audible;

@@ -1,0 +1,232 @@
+//! Where the listener is when commands arrive between buffers.
+
+use super::{
+    Arrangement, EqSettings, Sequencer, StripSettings, Tempo, TestCaseError, TestResult, TrackId,
+    named, render,
+};
+use crate::sequencer::clock::HISTORY;
+use crate::{ClickSound, CountIn, Metronome};
+use std::time::Duration;
+use syzygy_engine::BeatsPerBar;
+
+const DELAY: Duration = Duration::from_millis(100);
+
+#[test]
+fn cancelling_the_count_keeps_the_clicks_on_their_old_clock() -> TestResult {
+    let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+    let bar = BeatsPerBar::new(1).ok_or(TestCaseError::fail("one beat"))?;
+    let _ = s.set_metronome(Some(Metronome::new(
+        ClickSound::Click,
+        48_000,
+        0.0,
+        bar,
+        CountIn::OneBar,
+    )));
+    s.play();
+    render(&mut s, 12_000);
+    let _ = s.set_metronome(None);
+    s.set_tempo(Tempo::new(240)?);
+    assert!((s.master_clock(DELAY).beats + 0.7).abs() < 1e-12);
+    render(&mut s, 2_400);
+    let heard = s.master_clock(DELAY);
+    assert!((heard.beats + 0.6).abs() < 1e-12);
+    assert_eq!(heard.change_in, Some(2_400));
+    render(&mut s, 2_400);
+    let heard = s.master_clock(DELAY);
+    assert_eq!(
+        (heard.beats, heard.tempo, heard.change_in),
+        (0.0, Tempo::new(240)?, None)
+    );
+    Ok(())
+}
+
+#[test]
+fn stopped_restore_keeps_the_same_id_until_the_next_real_buffer() -> TestResult {
+    for (frames, id, expected) in [(0, 42, 0.25), (0, 43, 0.5), (1, 42, 0.5)] {
+        let own = Some(Tempo::new(60)?);
+        let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = s.set_arrangement(named(120, &[(42, "X", own)])?);
+        s.play();
+        render(&mut s, 12_000);
+        s.stop();
+        let _ = s.set_arrangement(Arrangement::default());
+        render(&mut s, frames);
+        let _ = s.set_arrangement(named(120, &[(id, "X", own)])?);
+        assert_eq!(s.track_position_beats_f64(0), expected);
+        let track = s
+            .track_clocks(DELAY)
+            .next()
+            .ok_or(TestCaseError::fail("restored"))?;
+        assert_eq!(
+            (track.id, track.beats, track.change_in),
+            (TrackId(id), expected, None)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn stopped_master_has_no_unreachable_deadline_and_play_restarts_history() -> TestResult {
+    let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+    s.play();
+    render(&mut s, 24_000);
+    s.stop();
+    s.set_tempo(Tempo::new(240)?);
+    render(&mut s, 24_000);
+    let frozen = s.master_clock(DELAY);
+    assert_eq!(
+        (frozen.tempo, frozen.beats, frozen.change_in),
+        (Tempo::new(240)?, 1.0, None)
+    );
+    s.play();
+    render(&mut s, 1);
+    let fresh = s.master_clock(DELAY);
+    assert_eq!(
+        (fresh.tempo, fresh.beats, fresh.change_in),
+        (Tempo::new(240)?, 0.0, None)
+    );
+    Ok(())
+}
+
+#[test]
+fn unrelated_edits_and_undone_rates_preserve_the_oldest_audible_grid() -> TestResult {
+    let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+    let _ = s.set_arrangement(named(120, &[(41, "X", None), (42, "x", None)])?);
+    s.play();
+    render(&mut s, 24_000);
+    s.set_tempo(Tempo::new(180)?);
+    render(&mut s, 48);
+    for n in 0..=HISTORY {
+        for bpm in [180, 240, 120, 180] {
+            s.set_tempo(Tempo::new(bpm)?);
+        }
+        let mut rows = [
+            (41, if n % 2 == 0 { "X.." } else { "x." }, None),
+            (42, "x", None),
+        ];
+        if n % 2 == 0 {
+            rows.swap(0, 1);
+        }
+        let edited = named(180, &rows)?;
+        let sample = if n % 2 == 0 { 0.125 } else { 0.75 };
+        let sounds = vec![crate::Sound::from([sample]); rows.len()];
+        let ids = rows.iter().map(|(id, ..)| TrackId(*id)).collect();
+        let _ = s.set_arrangement(
+            Arrangement::new(edited.pattern().clone(), sounds)?.with_track_ids(ids),
+        );
+        s.set_track_strip(0, StripSettings::new(0.5, EqSettings::new(1.0, 2.0, 3.0)));
+        render(&mut s, 48);
+    }
+    let frames = u64::try_from(HISTORY + 2)? * 48;
+    let delay = Duration::from_millis(100 + frames / 48);
+    let master = s.master_clock(delay);
+    assert_eq!(
+        (master.tempo, master.beats, master.change_in),
+        (Tempo::new(120)?, 0.8, Some(4_800))
+    );
+    assert_eq!(s.track_clocks(delay).len(), 2);
+    for track in s.track_clocks(delay) {
+        assert_eq!(
+            (track.tempo, track.beats, track.change_in),
+            (master.tempo, master.beats, master.change_in)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn exhausted_history_extends_the_oldest_clock_then_recovers() -> TestResult {
+    let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+    s.play();
+    render(&mut s, 24_000);
+    for n in 0..=HISTORY {
+        s.set_tempo(Tempo::new(if n % 2 == 0 { 180 } else { 240 })?);
+        render(&mut s, 48);
+    }
+    let millis = u64::try_from(HISTORY + 1)?;
+    let older = s.master_clock(Duration::from_millis(millis + 100));
+    // The first retained rate starts at beat 1 and runs at three beats/s.
+    assert_eq!((older.tempo, older.beats), (Tempo::new(180)?, 0.7));
+    let inside = s.master_clock(Duration::from_millis(millis - 1));
+    assert_eq!(inside.tempo, Tempo::new(240)?);
+    assert!((inside.beats - 1.003).abs() < 1e-12);
+    assert_eq!(inside.change_in, Some(48));
+    render(&mut s, 4_800);
+    let current = s.master_clock(DELAY);
+    assert_eq!((current.tempo, current.change_in), (s.tempo(), None));
+    Ok(())
+}
+
+#[test]
+fn one_frame_of_edits_including_undo_has_no_audible_transition() -> TestResult {
+    let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+    let _ = s.set_arrangement(named(120, &[(42, "X", None)])?);
+    s.play();
+    render(&mut s, 20_400);
+    for bpm in [180, 240, 180, 120] {
+        s.set_tempo(Tempo::new(bpm)?);
+        render(&mut s, 0);
+    }
+    assert_eq!(s.master_clock(DELAY).change_in, None);
+    render(&mut s, 256);
+    assert_eq!(s.master_clock(DELAY).change_in, None);
+    assert_eq!(
+        s.track_clocks(DELAY)
+            .next()
+            .ok_or(TestCaseError::fail("clock"))?
+            .change_in,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn continuous_tempo_drag_covers_a_hundred_milliseconds_of_buffers() -> TestResult {
+    let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+    let _ = s.set_arrangement(named(120, &[(42, "X", None)])?);
+    s.play();
+    render(&mut s, 24_000);
+    for bpm in 121..140 {
+        s.set_tempo(Tempo::new(bpm)?);
+        render(&mut s, 256);
+    }
+    // Nineteen buffers later the listener is 64 frames into the first edit.
+    let (master, mut tracks) = s.audible_clocks(DELAY);
+    assert_eq!(
+        (master.tempo, master.change_in),
+        (Tempo::new(121)?, Some(192))
+    );
+    assert!((master.beats - (1.0 + 64.0 * 121.0 / 2_880_000.0)).abs() < 1e-12);
+    let row = tracks.next().ok_or(TestCaseError::fail("row"))?;
+    assert_eq!(
+        (row.tempo, row.beats, row.change_in),
+        (master.tempo, master.beats, master.change_in)
+    );
+    Ok(())
+}
+
+#[test]
+fn two_rows_with_the_same_id_cannot_overwrite_each_others_history() -> TestResult {
+    let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+    let _ = s.set_arrangement(named(120, &[(1, "X", None)])?);
+    s.play();
+    render(&mut s, 12_000);
+    // A caller can give the first row the second row's default ID.
+    let own = Tempo::new(60)?;
+    let _ = s.set_arrangement(named(120, &[(1, "X", None), (1, "X", Some(own))])?);
+    render(&mut s, 4_800);
+    s.set_tempo(Tempo::new(240)?);
+    render(&mut s, 2_400);
+    let mut tracks = s.track_clocks(DELAY);
+    let first = tracks.next().ok_or(TestCaseError::fail("old row"))?;
+    let second = tracks.next().ok_or(TestCaseError::fail("new row"))?;
+    assert_eq!(
+        (first.tempo, first.beats, first.change_in),
+        (Tempo::new(120)?, 0.6, Some(2_400))
+    );
+    assert_eq!(
+        (second.tempo, second.beats, second.change_in),
+        (own, 0.55, None)
+    );
+    Ok(())
+}

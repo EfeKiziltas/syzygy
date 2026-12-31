@@ -12,8 +12,9 @@ mod voice;
 
 use std::mem;
 
-use clock::{Before, Clock, Lane};
+use clock::{Before, Clock, Lane, Listener, Spacing, Timing};
 use num_traits::{CheckedSub as _, ToPrimitive as _};
+use std::time::Duration;
 use syzygy_engine::{Beats, Hat, Part, Step, StepDuration, Tempo, Track};
 use tail::Tails;
 use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, mix_voice, start_voice};
@@ -23,16 +24,33 @@ use crate::metronome::Metronome;
 use crate::strip::{ChannelStrip, StripSettings};
 use crate::transport::Transport;
 
+/// One clock at the output, including the time until a different clock is heard.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Audible {
+    /// Beat at the listener, negative during the count.
+    pub beats: f64,
+    /// Earliest beat of the run, including any count still audible.
+    pub start: f64,
+    /// Rate at that beat.
+    pub tempo: Tempo,
+    /// Grid at that beat.
+    pub step: StepDuration,
+    /// Frames to the next rendered change in grid, rate or phase.
+    pub change_in: Option<u64>,
+}
+
 /// A track in one published buffer, identified across moves in the editor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackClock {
     /// Stable track identity.
     pub id: crate::TrackId,
+    /// Local beat reaching the listener.
+    pub beats: f64,
     /// Tempo of this local clock.
     pub tempo: Tempo,
     /// Resolved step being heard, including its original swing subdivision.
     pub step: StepDuration,
-    /// Frames until the next grid change already rendered but still unheard.
+    /// Frames until the next timing change already rendered but still unheard.
     pub change_in: Option<u64>,
 }
 
@@ -169,6 +187,10 @@ pub struct Sequencer {
     elapsed: u64,
     /// The timing of each track slot.
     lanes: [Lane; MAX_TRACKS],
+    /// Each active lane owns a slot, carried by identity through edits.
+    /// The rings stay in place during moves and hi-hat lookahead.
+    spacing: [Spacing; MAX_TRACKS],
+    master_spacing: Spacing,
     /// Clocks at the first edit since the last rendered frame, including
     /// tracks that a later edit in the same buffer can bring back.
     before_edits: Option<[Option<(TrackId, Before)>; MAX_TRACKS]>,
@@ -218,6 +240,8 @@ impl Sequencer {
             frames: 0,
             elapsed: 0,
             lanes: [Lane::idle(clock); MAX_TRACKS],
+            spacing: std::array::from_fn(|_| Spacing::EMPTY),
+            master_spacing: Spacing::EMPTY,
             before_edits: None,
             beats: Lane::idle(clock),
             metronome: None,
@@ -240,32 +264,38 @@ impl Sequencer {
     pub fn play(&mut self) {
         self.cancel_previews();
         self.count = self.metronome.as_ref().map_or(0, Metronome::beats_before);
-        if self.count == 0 {
-            self.start_tracks();
+        self.rewind();
+        self.transport = if self.count == 0 {
+            Transport::Playing
         } else {
-            self.rewind();
-            self.transport = Transport::CountingIn;
-            self.reset_lanes();
-        }
+            Transport::CountingIn
+        };
+        self.reset_lanes();
     }
 
-    /// Puts the clock back to its start.
+    /// A new Play has no sound in flight from an earlier clock.
     fn rewind(&mut self) {
+        self.elapsed = 0;
+        self.master_spacing = Spacing::EMPTY;
+        self.reset_beat();
+    }
+
+    /// The scheduling origin is local to the count or the pattern.
+    /// The frame number shared by their audible clocks spans both.
+    fn reset_beat(&mut self) {
         self.clock.anchor = Beats::from_integer(0);
         self.frames = 0;
-        self.elapsed = 0;
         self.before_edits = None;
         self.beats = Lane::start(
             self.clock,
-            0,
+            self.elapsed,
             Some(StepDuration::QUARTER),
             self.clock.anchor,
         );
     }
 
-    /// Starts every track at beat 0, now.
     fn start_tracks(&mut self) {
-        self.rewind();
+        self.reset_beat();
         self.transport = Transport::Playing;
         self.reset_lanes();
     }
@@ -586,30 +616,132 @@ impl Sequencer {
         self.clock.tempo
     }
 
-    /// Track names, current tempos and the exact grids heard after the
-    /// output delay. Retains the last three changes per track, including
-    /// changes of note length. Earlier frames use the oldest known grid.
+    fn count_offset(&self) -> u16 {
+        if self.transport == Transport::CountingIn {
+            // Even two bars of u8::MAX beats fit.
+            u16::try_from(self.count).unwrap_or(u16::MAX)
+        } else {
+            0
+        }
+    }
+
+    fn listener(&self, latency: Duration) -> Listener {
+        // A stopped clock stays where it stopped. There is no pending redraw.
+        let delay = if self.transport == Transport::Stopped {
+            Duration::ZERO
+        } else {
+            latency
+        };
+        Listener::new(self.elapsed, self.clock.sample_rate, delay)
+    }
+
+    /// Master beat and tempo heard at the output, even without tracks.
+    #[must_use]
+    pub fn master_clock(&self, latency: Duration) -> Audible {
+        self.heard_master(self.listener(latency))
+    }
+
+    fn heard_master(&self, at: Listener) -> Audible {
+        let timing = if self.count_is_over() {
+            // The first sample of the next callback is already the downbeat.
+            Timing::downbeat(self.elapsed, self.clock.tempo)
+        } else {
+            self.beats.timing(self.elapsed, self.count_offset())
+        };
+        let mut heard = self.master_spacing.heard(timing, at);
+        heard.start = heard.start.min(self.start_beats_f64());
+        heard
+    }
+
+    /// Local clocks and grids at the same audible instant. If the delay
+    /// exceeds the retained transitions, extend the oldest clock backwards.
     pub fn track_clocks(
         &self,
-        latency: std::time::Duration,
+        latency: Duration,
     ) -> impl ExactSizeIterator<Item = TrackClock> + '_ {
-        // A fractional frame before a grid change is still on the old grid.
-        let frames =
-            (latency.as_nanos() * u128::from(self.clock.sample_rate)).div_ceil(1_000_000_000);
-        let delay = u64::try_from(frames).unwrap_or(u64::MAX);
-        self.lanes
+        self.audible_clocks(latency).1
+    }
+
+    /// Resolve the master once for a coherent publication of all clocks.
+    pub fn audible_clocks(
+        &self,
+        latency: Duration,
+    ) -> (Audible, impl ExactSizeIterator<Item = TrackClock> + '_) {
+        let at = self.listener(latency);
+        let master = self.heard_master(at);
+        let tracks = self
+            .lanes
             .iter()
             .take(self.arrangement.pattern().tracks.len())
             .enumerate()
             .map(move |(index, lane)| {
-                let (step, change_in) = lane.heard_step(self.elapsed, delay);
+                let timing = lane.timing(self.elapsed, 0);
+                let heard = if master.beats < 0.0 {
+                    Audible {
+                        step: timing.step,
+                        ..master
+                    }
+                } else if self.transport == Transport::CountingIn {
+                    // The callback starts exactly on the downbeat, before
+                    // render has armed the independent clocks.
+                    Audible {
+                        tempo: lane.clock.tempo,
+                        step: timing.step,
+                        ..master
+                    }
+                } else {
+                    let spacing = lane
+                        .slot
+                        .and_then(|slot| self.spacing.get(slot))
+                        .unwrap_or(&Spacing::EMPTY);
+                    spacing.heard(timing, at)
+                };
                 TrackClock {
                     id: self.arrangement.track_id(index),
-                    tempo: lane.clock.tempo,
-                    step: step.resolved(),
-                    change_in,
+                    beats: heard.beats,
+                    tempo: heard.tempo,
+                    step: heard.step,
+                    change_in: heard.change_in,
                 }
-            })
+            });
+        (master, tracks)
+    }
+
+    /// Commit only the clocks that reach a real sample. Repeated edits,
+    /// including an Undo, cannot consume any extra slots in the rings.
+    fn record_clocks(&mut self) {
+        let rate = self.clock.sample_rate;
+        let counting = self.transport == Transport::CountingIn;
+        self.master_spacing
+            .record(self.beats.timing(self.elapsed, self.count_offset()), rate);
+        if counting {
+            return;
+        }
+        let count = self.arrangement.pattern().tracks.len();
+        let mut used = [false; MAX_TRACKS];
+        for lane in self.lanes.iter_mut().take(count) {
+            if let Some(taken) = lane.slot.and_then(|i| used.get_mut(i))
+                && mem::replace(taken, true)
+            {
+                lane.slot = None;
+            }
+        }
+        let mut vacant = used
+            .iter()
+            .enumerate()
+            .filter_map(|(i, used)| (!used).then_some(i));
+        for lane in self.lanes.iter_mut().take(count) {
+            let fresh = lane.slot.is_none();
+            if fresh {
+                lane.slot = vacant.next();
+            }
+            if let Some(spacing) = lane.slot.and_then(|i| self.spacing.get_mut(i)) {
+                if fresh {
+                    *spacing = Spacing::EMPTY;
+                }
+                spacing.record(lane.timing(self.elapsed, 0), rate);
+            }
+        }
     }
 
     /// What it is doing.
@@ -622,6 +754,12 @@ impl Sequencer {
     pub fn render(&mut self, out: &mut [f32]) {
         // An empty output buffer processes commands without advancing a frame.
         if !out.is_empty() {
+            if self.transport != Transport::Stopped
+                && !self.count_is_over()
+                && self.beats.base == self.elapsed
+            {
+                self.record_clocks();
+            }
             self.before_edits = None;
         }
         // No more at a time than a track's bus holds.
@@ -644,6 +782,7 @@ impl Sequencer {
         while self.transport != Transport::Stopped && !rest.is_empty() {
             if self.count_is_over() {
                 self.start_tracks();
+                self.record_clocks();
             }
             self.schedule(self.elapsed);
             // At least one frame, so that every turn moves on.
@@ -699,8 +838,7 @@ impl Sequencer {
     /// If the position cannot be worked out exactly, playback stops rather than guessing.
     fn rebase(&mut self, tempo: Tempo) {
         // A whole batch of edits shares the clocks that actually played.
-        // While stopped, each edit takes effect immediately.
-        if self.before_edits.is_none() || self.transport == Transport::Stopped {
+        if self.before_edits.is_none() {
             let count = self.arrangement.pattern().tracks.len();
             self.before_edits = Some(std::array::from_fn(|index| {
                 let lane = self.lanes.get(index)?;
@@ -808,6 +946,11 @@ impl Sequencer {
                     fade_out(&mut self.fading, stolen, self.fade_frames);
                     #[cfg(test)]
                     self.steals.push(now);
+                }
+                if lane.changes_grid()
+                    && let Some(spacing) = lane.slot.and_then(|i| self.spacing.get_mut(i))
+                {
+                    spacing.record(lane.timing(now, 0), self.clock.sample_rate);
                 }
                 lane.point_at(lane.next_index.checked_add(1));
             }
