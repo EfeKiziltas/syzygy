@@ -230,3 +230,55 @@ fn two_rows_with_the_same_id_cannot_overwrite_each_others_history() -> TestResul
     );
     Ok(())
 }
+
+#[test]
+fn an_earlier_alias_cannot_take_the_history_of_a_surviving_slot() -> TestResult {
+    let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+    let _ = s.set_arrangement(named(120, &[(42, "X", None), (1, "X", None)])?);
+    s.play();
+    render(&mut s, 24_000);
+    s.set_tempo(Tempo::new(240)?);
+    render(&mut s, 48);
+    let _ = s.set_arrangement(named(240, &[(1, "X", None), (1, "X", None)])?);
+    for frames in [0, 48] {
+        render(&mut s, frames);
+        let mut tracks = s.track_clocks(DELAY);
+        let added = tracks.next().ok_or(TestCaseError::fail("new alias"))?;
+        let survivor = tracks.next().ok_or(TestCaseError::fail("same slot"))?;
+        assert_eq!(survivor.tempo, Tempo::new(120)?);
+        assert_eq!(added.tempo, Tempo::new(240)?);
+    }
+    let survivor = s
+        .track_clocks(DELAY)
+        .nth(1)
+        .ok_or(TestCaseError::fail("same slot"))?;
+    assert!((survivor.beats - 0.804).abs() < 1e-12);
+    assert_eq!(survivor.change_in, Some(4_704));
+    Ok(())
+}
+
+#[test]
+fn moving_both_aliases_preserves_two_independent_clocks() -> TestResult {
+    let slow = Some(Tempo::new(60)?);
+    let fast = Some(Tempo::new(240)?);
+    let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+    let _ = s.set_arrangement(named(120, &[(42, "X", slow), (42, "X", fast)])?);
+    s.play();
+    render(&mut s, 24_000);
+    let _ = s.set_arrangement(named(
+        120,
+        &[
+            (1, "X", None),
+            (2, "X", None),
+            (42, "X", slow),
+            (42, "X", fast),
+        ],
+    )?);
+    render(&mut s, 48);
+    let mut moved = s.track_clocks(DELAY).skip(2);
+    let a = moved.next().ok_or(TestCaseError::fail("first moved"))?;
+    let b = moved.next().ok_or(TestCaseError::fail("second moved"))?;
+    assert_eq!((a.beats, b.beats), (0.401, 1.604));
+    assert_eq!((a.change_in, b.change_in), (None, None));
+    Ok(())
+}

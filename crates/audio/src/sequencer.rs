@@ -76,31 +76,28 @@ enum Edit {
 /// Where each track slot of a new arrangement was in the one it replaces.
 type Sources = [Option<usize>; MAX_TRACKS];
 
-/// Prefer the same slot before looking for a move. A partially supplied
-/// set of IDs can coincide with the default names of other tracks.
-fn source_slot(
-    index: usize,
-    id: TrackId,
-    id_at: impl Fn(usize) -> Option<TrackId>,
-) -> Option<usize> {
-    if id_at(index) == Some(id) {
-        return Some(index);
-    }
-    (0..MAX_TRACKS).find(|&slot| id_at(slot) == Some(id))
-}
-
-/// For every track of `new`, the slot of the track of `old` with the same name.
-fn sources(old: &Arrangement, new: &Arrangement) -> Sources {
-    let known = old.pattern().tracks.len().min(MAX_TRACKS);
-    let tracks = new.pattern().tracks.len();
-    std::array::from_fn(|index| {
-        if index >= tracks {
-            return None;
+/// Reserve every same-slot match before looking for moves. An explicit
+/// ID can coincide with another row's default. Pair any remaining
+/// duplicates in order so that no two rows take the same clock or voice.
+fn sources(new: &Arrangement, old_id: impl Fn(usize) -> Option<TrackId>) -> Sources {
+    let count = new.pattern().tracks.len();
+    let mut from: Sources =
+        std::array::from_fn(|i| (i < count && old_id(i) == Some(new.track_id(i))).then_some(i));
+    let mut taken = from.map(|slot| slot.is_some());
+    for (index, source) in from.iter_mut().take(count).enumerate() {
+        if source.is_some() {
+            continue;
         }
-        source_slot(index, new.track_id(index), |slot| {
-            (slot < known).then(|| old.track_id(slot))
-        })
-    })
+        let id = new.track_id(index);
+        for (old, used) in taken.iter_mut().enumerate() {
+            if !*used && old_id(old) == Some(id) {
+                *source = Some(old);
+                *used = true;
+                break;
+            }
+        }
+    }
+    from
 }
 
 /// A ringing voice or a preview waiting for the next sample survives a
@@ -437,7 +434,9 @@ impl Sequencer {
     pub fn set_arrangement(&mut self, arrangement: Arrangement) -> Arrangement {
         self.rebase(self.clock.tempo);
         let old = mem::replace(&mut self.arrangement, arrangement);
-        let sources = sources(&old, &self.arrangement);
+        let sources = sources(&self.arrangement, |slot| {
+            (slot < old.pattern().tracks.len()).then(|| old.track_id(slot))
+        });
         // The sounds first: those of a removed track need its old strip.
         self.carry_voices(&old, &sources);
         self.carry_strips(&sources);
@@ -719,11 +718,9 @@ impl Sequencer {
         }
         let count = self.arrangement.pattern().tracks.len();
         let mut used = [false; MAX_TRACKS];
-        for lane in self.lanes.iter_mut().take(count) {
-            if let Some(taken) = lane.slot.and_then(|i| used.get_mut(i))
-                && mem::replace(taken, true)
-            {
-                lane.slot = None;
+        for lane in self.lanes.iter().take(count) {
+            if let Some(taken) = lane.slot.and_then(|i| used.get_mut(i)) {
+                *taken = true;
             }
         }
         let mut vacant = used
@@ -871,18 +868,15 @@ impl Sequencer {
     fn place_lanes(&mut self, edit: Edit) {
         let (master, now) = (self.clock, self.elapsed);
         let mut fits = true;
+        let prior = |slot: usize| self.before_edits.as_ref()?.get(slot)?.as_ref();
+        let from = sources(&self.arrangement, |slot| prior(slot).map(|(id, _)| *id));
         let tracks = self.arrangement.pattern().tracks.iter();
-        for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
+        for (index, ((track, lane), source)) in tracks.zip(&mut self.lanes).zip(from).enumerate() {
             let own = self.arrangement.own_timing(index);
             if edit == Edit::MasterTempo && own.is_some() {
                 continue;
             }
-            let id = self.arrangement.track_id(index);
-            let before = self.before_edits.as_ref().and_then(|slots| {
-                let prior = |slot: usize| slots.get(slot).and_then(Option::as_ref);
-                let slot = source_slot(index, id, |slot| prior(slot).map(|(old, _)| *old))?;
-                prior(slot).map(|(_, old)| old)
-            });
+            let before = source.and_then(prior).map(|(_, old)| old);
             let (clock, step, due_from) = match own {
                 None => (master, Some(track.step), self.beats.due_from),
                 Some((tempo, step)) => {
