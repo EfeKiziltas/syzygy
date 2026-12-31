@@ -857,6 +857,12 @@ fn the_tuplet_wraps_as_one_phrase_clear_of_the_volume_slider() -> TestResult {
 
 #[test]
 fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult {
+    check_slider_clearance(false)?;
+    check_slider_clearance(true)
+}
+
+fn check_slider_clearance(with_percentage: bool) -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
     let widest = StepChoice::Tuplet {
         strokes: 32,
         beats: 32,
@@ -870,7 +876,9 @@ fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult
     // Every kind of step twice: with the master tempo, and with its own.
     let mut model = sixteenths(&[(Instrument::Kick, "X..."); 8]);
     for (index, step) in steps.into_iter().chain(steps).enumerate() {
-        syzygy_document::fixtures::row_mut(&mut model, index)?.step = step;
+        let row = syzygy_document::fixtures::row_mut(&mut model, index)?;
+        row.step = step;
+        row.swing = with_percentage.then_some(Swing::Sixteenth(SwingAmount::DEFAULT));
         if index >= steps.len() {
             model.set_own_bpm(index, Some(Tempo::clamped(133)));
         }
@@ -881,14 +889,16 @@ fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult
         harness.set_size(egui::vec2(width, crate::MIN_SIZE.y));
         harness.run();
         // A control that is not found fails the test, or a new name would leave it unchecked.
-        let phrase = ["steps over", "beats"].map(|text| {
-            let rects: Vec<_> = harness
-                .query_all_by_label(text)
-                .map(|node| node.rect())
-                .collect();
-            assert_eq!(rects.len(), 4, "{text:?} is in each tuplet row, at {width}");
-            (text, rects)
-        });
+        let percentages = if with_percentage { 8 } else { 0 };
+        let phrase =
+            [("steps over", 4), ("beats", 4), ("%", percentages)].map(|(text, expected)| {
+                let rects: Vec<_> = harness
+                    .query_all_by_label(text)
+                    .map(|node| node.rect())
+                    .collect();
+                assert_eq!(rects.len(), expected, "missing {text:?} at {width}");
+                (text, rects)
+            });
         for (index, step) in steps.into_iter().chain(steps).enumerate() {
             let track = index + 1;
             let slider = harness
@@ -897,10 +907,14 @@ fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult
             let mut names = vec![
                 "step duration",
                 "own tempo",
+                "swing",
                 "shorter cell",
                 "longer cell",
                 "notation",
             ];
+            if with_percentage {
+                names.push("swing percentage");
+            }
             if matches!(step, StepChoice::Tuplet { .. }) {
                 names.extend(["tuplet steps", "tuplet beats"]);
             }
