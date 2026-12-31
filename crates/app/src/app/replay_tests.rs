@@ -122,7 +122,9 @@ impl Rig {
         out.ids.clear();
         out.track_tempos.clear();
         out.track_positions.clear();
+        let mut shifted = false;
         for (i, track) in clocks.enumerate() {
+            shifted |= track.shifted;
             out.ids.push(track.id);
             out.track_tempos.push(track.tempo);
             out.track_positions
@@ -130,6 +132,7 @@ impl Rig {
         }
         drop(out);
         self.run();
+        assert_eq!(self.harness.state().playback.has_lost_alignment(), shifted);
     }
 
     /// How many beats the master and the first track advance in one second.
@@ -394,7 +397,12 @@ fn taking_the_own_tempo_of_the_last_track_away_lines_everything_up_again() -> Te
     rig.set("Track 1 own tempo BPM", 90.0);
     rig.publish();
     assert!(says_after_play(&rig));
+    rig.output.borrow_mut().queue = fake::Queue::Full(100);
     rig.click("Track 1 own tempo");
+    assert!(says_after_play(&rig));
+    rig.output.borrow_mut().queue = fake::Queue::Open;
+    rig.run();
+    assert!(says_after_play(&rig)); // accepted but not yet heard
     rig.publish();
     assert!(says_cycle(&rig));
     // A second independent track keeps its own phase through the rejoin.

@@ -333,7 +333,7 @@ impl DrumApp {
             syzygy::focus::disable_editor(ui);
         }
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
-        let realignment = self.realignment(before);
+        let realignment = self.realignment(before, position.is_some());
         let latency = latency_text(self.audio.latency());
         // Turning the metronome off changes the default bar for the overview.
         // Clicks still on their way to the speakers keep their count.
@@ -370,8 +370,9 @@ impl DrumApp {
     }
 
     /// How the pattern of `layout` lines up again, in words, for the top bar.
-    fn realignment(&self, layout: &Layout) -> String {
-        if self.playback.has_lost_alignment() && layout.has_own_tempo() {
+    fn realignment(&self, layout: &Layout, running: bool) -> String {
+        // The last independent track can still be heard while its rejoin waits.
+        if self.playback.has_lost_alignment() && (running || layout.has_own_tempo()) {
             realignment_after_play_text(&layout.pattern)
         } else {
             realignment_text(&layout.pattern, self.settings.metronome.bar())
