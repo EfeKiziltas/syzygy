@@ -861,6 +861,27 @@ fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult
     check_slider_clearance(true)
 }
 
+// One pass through the tree for the named controls of all eight rows.
+// The volume slider and its number share the same name.
+fn track_controls(
+    harness: &Harness<'static, DrumApp>,
+) -> std::collections::BTreeMap<String, Vec<egui::Rect>> {
+    let mut controls = std::collections::BTreeMap::new();
+    for node in harness.root().children_recursive() {
+        let item = node.accesskit_node();
+        if let Some(name) = item.label()
+            && name.starts_with("Track ")
+            && (!name.ends_with(" volume") || item.role() == egui::Role::Slider)
+        {
+            controls
+                .entry(name)
+                .or_insert_with(Vec::new)
+                .push(node.rect());
+        }
+    }
+    controls
+}
+
 fn check_slider_clearance(with_percentage: bool) -> TestResult {
     use syzygy_engine::{Swing, SwingAmount};
     const WIDEST_WINDOW: u16 = 2000;
@@ -890,7 +911,7 @@ fn check_slider_clearance(with_percentage: bool) -> TestResult {
         let width = f32::from(points);
         harness.set_size(egui::vec2(width, crate::MIN_SIZE.y));
         harness.run();
-        // A control that is not found fails the test, or a new name would leave it unchecked.
+        let controls = track_controls(&harness);
         let percentages = if with_percentage { 8 } else { 0 };
         let phrase =
             [("steps over", 4), ("beats", 4), ("%", percentages)].map(|(text, expected)| {
@@ -903,9 +924,14 @@ fn check_slider_clearance(with_percentage: bool) -> TestResult {
             });
         for (index, step) in steps.into_iter().chain(steps).enumerate() {
             let track = index + 1;
-            let slider = harness
-                .get_by_role_and_label(egui::Role::Slider, &format!("Track {track} volume"))
-                .rect();
+            let rect_of = |name| {
+                let key = format!("Track {track} {name}");
+                match controls.get(&key).map(Vec::as_slice) {
+                    Some([rect]) => Ok(*rect),
+                    _ => Err(format!("missing or duplicated {key} at {width}")),
+                }
+            };
+            let slider = rect_of("volume")?;
             let mut names = vec![
                 "step duration",
                 "own tempo",
@@ -915,10 +941,8 @@ fn check_slider_clearance(with_percentage: bool) -> TestResult {
                 "notation",
             ];
             if with_percentage {
-                let menu = harness.get_by_label(&format!("Track {track} swing")).rect();
-                let number = harness
-                    .get_by_label(&format!("Track {track} swing percentage"))
-                    .rect();
+                let menu = rect_of("swing")?;
+                let number = rect_of("swing percentage")?;
                 let unit = phrase
                     .last()
                     .and_then(|(_, rects)| rects.get(index))
@@ -936,14 +960,14 @@ fn check_slider_clearance(with_percentage: bool) -> TestResult {
             if index >= steps.len() {
                 names.push("own tempo BPM");
             }
-            let controls = names.into_iter().map(|name| {
-                let label = format!("Track {track} {name}");
-                (name, harness.get_by_label(&label).rect())
-            });
+            let mut boxes = Vec::new();
+            for name in names {
+                boxes.push((name, rect_of(name)?));
+            }
             let texts = phrase
                 .iter()
                 .flat_map(|(text, rects)| rects.iter().map(|rect| (*text, *rect)));
-            for (name, rect) in controls.chain(texts) {
+            for (name, rect) in boxes.into_iter().chain(texts) {
                 if points == WIDEST_WINDOW && name == "notation" {
                     assert!(
                         rect.y_range().contains(slider.center().y),
