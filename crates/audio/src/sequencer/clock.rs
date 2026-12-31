@@ -432,6 +432,16 @@ impl Lane {
             .is_some_and(|frame| frame <= now.saturating_sub(self.base))
     }
 
+    /// The boundary and one or more earlier steps can round onto the
+    /// same frame. Check the boundary directly without walking the steps.
+    pub(super) fn boundary_due(&self, index: u64, now: u64) -> bool {
+        self.is_due(now)
+            && (self.next_index >= index
+                || self
+                    .frame_of_step(index)
+                    .is_some_and(|frame| frame <= now.saturating_sub(self.base)))
+    }
+
     /// How many frames after `now`, counted since playback began, the next step
     /// falls; `None` if there is none.
     pub(super) fn frames_until_step(&self, now: u64) -> Option<u64> {
@@ -444,13 +454,7 @@ impl Lane {
     pub(super) fn timing(&self, now: u64, count: Option<Count>) -> Timing {
         let step = self
             .pending
-            // Earlier steps can round onto the frame that starts the new grid.
-            .filter(|change| {
-                self.is_due(now)
-                    && self
-                        .frame_of_step(change.index)
-                        .is_some_and(|frame| frame <= now.saturating_sub(self.base))
-            })
+            .filter(|change| self.boundary_due(change.index, now))
             .map_or(self.step, |change| change.step);
         Timing {
             frame: now,

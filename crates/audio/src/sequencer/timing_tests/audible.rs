@@ -478,3 +478,28 @@ fn an_odd_cell_waits_for_the_audible_swing_pair_to_repeat() -> TestResult {
     assert_eq!(phase(&s, DELAY)?, (true, None));
     Ok(())
 }
+
+#[test]
+fn the_downbeat_can_share_a_frame_with_the_last_count_click() -> TestResult {
+    use super::{StepDuration, pattern, sequencer, track};
+    // At 400 BPM a beat takes 0.45 frames at 3 Hz and 0.6 at 4 Hz.
+    for (rate, length, downbeat) in [(3, 1, 0), (4, 2, 1), (5, 3, 2)] {
+        let step = StepDuration::new(4, 1)?;
+        let mut s = sequencer(rate, 400, pattern(vec![track("X", step)?]))?;
+        let bar = BeatsPerBar::new(length).ok_or(TestCaseError::fail("bar"))?;
+        let _ = s.set_metronome(Some(Metronome::new(
+            ClickSound::Click,
+            rate,
+            0.0,
+            bar,
+            CountIn::OneBar,
+        )));
+        s.play();
+        assert_eq!(render(&mut s, downbeat), vec![0.0; downbeat]);
+        let preview = s.master_clock(Duration::ZERO);
+        assert_eq!(render(&mut s, 1), [1.0], "rate {rate}");
+        assert_eq!(preview.count_bar, None);
+        assert!(preview.beats >= 0.0);
+    }
+    Ok(())
+}

@@ -838,9 +838,7 @@ impl Sequencer {
 
     /// Whether the metronome counts and beat 0 of the pattern is due.
     fn count_is_over(&self) -> bool {
-        self.transport == Transport::CountingIn
-            && self.beats.next_index >= self.count
-            && self.beats.is_due(self.elapsed)
+        self.transport == Transport::CountingIn && self.beats.boundary_due(self.count, self.elapsed)
     }
 
     /// How many of the next `frames` frames pass before the next beat or the next
