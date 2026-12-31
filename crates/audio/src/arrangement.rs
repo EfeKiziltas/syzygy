@@ -153,8 +153,9 @@ impl Arrangement {
     /// position when that tempo changes: only its speed changes.
     #[must_use]
     pub fn with_own_tempo_tracks(mut self, master: Tempo, own_tempo: Vec<Option<Tempo>>) -> Self {
-        for (channel, own) in self.channels.iter_mut().zip(own_tempo) {
-            channel.own_tempo = own;
+        let mut tempos = own_tempo.into_iter();
+        for channel in &mut self.channels {
+            channel.own_tempo = tempos.next().flatten();
         }
         self.converted_for = Some(master);
         self
@@ -167,8 +168,9 @@ impl Arrangement {
     /// changes a strip later without a new arrangement.
     #[must_use]
     pub fn with_strips(mut self, strips: Vec<StripSettings>) -> Self {
-        for (channel, strip) in self.channels.iter_mut().zip(strips) {
-            channel.strip = strip;
+        let mut strips = strips.into_iter();
+        for channel in &mut self.channels {
+            channel.strip = strips.next().unwrap_or_default();
         }
         self
     }
@@ -180,8 +182,9 @@ impl Arrangement {
     /// an entry is named by its position.
     #[must_use]
     pub fn with_track_ids(mut self, ids: Vec<TrackId>) -> Self {
-        for (channel, id) in self.channels.iter_mut().zip(ids) {
-            channel.id = id;
+        let mut ids = ids.into_iter();
+        for (channel, position) in self.channels.iter_mut().zip(0..) {
+            channel.id = ids.next().unwrap_or(TrackId(position));
         }
         self
     }
@@ -269,6 +272,35 @@ mod tests {
 
     fn sound(value: f32) -> Sound {
         Arc::from(vec![value])
+    }
+
+    #[test]
+    fn a_shorter_replacement_resets_the_remaining_channels() -> Result<(), Box<dyn Error>> {
+        let master = Tempo::new(120)?;
+        let own = Tempo::new(90)?;
+        let quiet = StripSettings::new(0.25, EqSettings::FLAT);
+        let pair = Arrangement::new(pattern(2)?, vec![sound(0.5), sound(0.75)])?
+            .with_track_ids(vec![TrackId(5), TrackId(6)])
+            .with_strips(vec![quiet; 2])
+            .with_own_tempo_tracks(master, vec![Some(own); 2])
+            .with_track_ids(vec![TrackId(8)])
+            .with_strips(vec![quiet])
+            .with_own_tempo_tracks(master, vec![Some(own)]);
+        assert_eq!(pair.track_id(0), TrackId(8));
+        assert_eq!(pair.strip(0), quiet);
+        assert!(pair.own_timing(0).is_some());
+        assert_eq!(pair.track_id(1), TrackId(1));
+        assert_eq!(pair.strip(1), StripSettings::NEUTRAL);
+        assert_eq!(pair.own_timing(1), None);
+
+        let empty = pair
+            .with_track_ids(vec![])
+            .with_strips(vec![])
+            .with_own_tempo_tracks(master, vec![]);
+        assert_eq!(empty.track_id(0), TrackId(0));
+        assert_eq!(empty.strip(0), StripSettings::NEUTRAL);
+        assert_eq!(empty.own_timing(0), None);
+        Ok(())
     }
 
     #[test]
