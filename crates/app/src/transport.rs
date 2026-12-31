@@ -3,7 +3,8 @@
 
 use std::time::{Duration, Instant};
 use syzygy_audio::Transport;
-use syzygy_player::AudioError;
+use syzygy_document::model::{Model, Position, TrackTiming};
+use syzygy_player::{AudioError, Playback};
 
 /// A Play or Stop that the audio thread did not take is sent again, but not
 /// more often than this, so a thread that stays behind cannot keep the program busy.
@@ -106,4 +107,40 @@ impl PendingCommand {
             PendingCommand::PlaySent | PendingCommand::None => None,
         }
     }
+}
+
+/// Match one audible reading to the editor's rows. A move may still be
+/// waiting for queue space or the next buffer. A new row follows the master
+/// until the output publishes its own clock.
+#[must_use]
+pub fn heard_position(clocks: &Playback, model: &Model) -> Position {
+    let mut position = Position {
+        count_bar: clocks.count_bar,
+        start: clocks.start,
+        master: Some(clocks.tempo),
+        grid_change: clocks.grid_change,
+        cached: clocks.cached,
+        ..Position::steady(clocks.beats)
+    };
+    let slots = position.tracks.iter_mut().zip(&mut position.timing);
+    for (i, (row, (beats, timing))) in model.rows.iter().zip(slots).enumerate() {
+        let id = syzygy_audio::TrackId(row.id.get());
+        let matches = |clock: &&syzygy_player::TrackPosition| clock.id == id;
+        let clock = clocks
+            .tracks
+            .get(i)
+            .and_then(Option::as_ref)
+            .filter(matches)
+            .or_else(|| clocks.tracks.iter().flatten().find(matches));
+        if let Some(clock) = clock {
+            position.shifted |= clock.shifted;
+            *beats = clock.beats;
+            *timing = Some(TrackTiming {
+                cell_len: clock.cell_len,
+                tempo: clock.tempo,
+                step: clock.step,
+            });
+        }
+    }
+    position
 }

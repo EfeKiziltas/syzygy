@@ -77,8 +77,9 @@ impl Position {
         self.tracks.get(track).copied().unwrap_or(self.beats)
     }
 
-    /// The position that is being heard when the audio thread has rendered
-    /// `self` and the sound takes `latency` to reach the listener.
+    /// Apply a delay to synthetic clocks with a steady tempo and grid.
+    /// The player already publishes audible positions, including any
+    /// transitions during the delay. Never rewind those a second time.
     ///
     /// Every clock goes back by the same time, which is more or fewer beats
     /// depending on its tempo. Use the published timing when present,
@@ -86,31 +87,6 @@ impl Position {
     /// before the first sound is heard, nothing moved.
     #[must_use]
     pub fn delayed(self, latency: Duration, master: Tempo, rows: &[TrackRow]) -> Self {
-        self.rewind(latency, master, |index| {
-            let row = rows.get(index);
-            (row.and_then(|r| r.own_bpm), row.map(|r| r.step.duration()))
-        })
-    }
-
-    /// Rewind with the clock rates the output has taken, including while
-    /// the editor is waiting for it to take a tempo change. The supplied
-    /// function provides rates for tracks without a published clock.
-    #[must_use]
-    pub fn delayed_by(
-        self,
-        latency: Duration,
-        master: Tempo,
-        tempo: impl Fn(usize) -> Option<Tempo>,
-    ) -> Self {
-        self.rewind(latency, master, |index| (tempo(index), None))
-    }
-
-    fn rewind(
-        self,
-        latency: Duration,
-        master: Tempo,
-        row: impl Fn(usize) -> (Option<Tempo>, Option<StepDuration>),
-    ) -> Self {
         if latency.is_zero() {
             return self;
         }
@@ -142,8 +118,11 @@ impl Position {
         };
         let mut tracks = self.tracks;
         for (index, (beats, timing)) in tracks.iter_mut().zip(self.timing).enumerate() {
-            let (tempo, step) =
-                timing.map_or_else(|| row(index), |clock| (Some(clock.tempo), Some(clock.step)));
+            let (tempo, step) = match (timing, rows.get(index)) {
+                (Some(clock), _) => (Some(clock.tempo), Some(clock.step)),
+                (None, Some(row)) => (row.own_bpm, Some(row.step.duration())),
+                (None, None) => (None, None),
+            };
             *beats = earlier(*beats, tempo.unwrap_or(master), step);
         }
         Self {

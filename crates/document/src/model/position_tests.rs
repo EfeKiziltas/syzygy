@@ -493,7 +493,7 @@ fn the_published_grid_and_tempo_stay_together_during_a_rewind() -> Result<(), Bo
     });
     let delay = Duration::from_millis(250);
     let from_rows = rendered.delayed(delay, tempo(120), &model.rows);
-    let from_clocks = rendered.delayed_by(delay, tempo(120), |_| None);
+    let from_clocks = rendered.delayed(delay, tempo(120), &[]);
     assert_eq!(from_rows, from_clocks);
     assert_eq!(from_clocks.beats, 0.25);
     assert_eq!(from_clocks.of_track(0), 0.5);

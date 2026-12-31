@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use syzygy_audio::{Arrangement, ClickCache, StripSettings, Transport};
 use syzygy_document::arrangement::{Layout, Snapshot, Tracks};
 use syzygy_document::metronome::MetronomeChoice;
-use syzygy_document::model::{Position, StripChoice, TrackTiming};
+use syzygy_document::model::{Position, StripChoice};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
 
@@ -273,40 +273,8 @@ impl AudioLink {
     /// Match the already delayed clocks to their rows, including after a move.
     #[must_use]
     pub fn heard_position(&self, model: &syzygy_document::model::Model) -> Option<Position> {
-        let output = self.usable()?;
-        let clocks = output.playback();
-        // Track order may still be waiting for queue space or the next buffer.
-        let tracks: [_; syzygy_audio::MAX_TRACKS] = std::array::from_fn(|i| {
-            let id = syzygy_audio::TrackId(model.rows.get(i)?.id.get());
-            let matches = |clock: &&syzygy_player::TrackPosition| clock.id == id;
-            clocks
-                .tracks
-                .get(i)
-                .and_then(Option::as_ref)
-                .filter(matches)
-                .or_else(|| clocks.tracks.iter().flatten().find(matches))
-        });
-        let mut position = Position {
-            beats: clocks.beats,
-            count_bar: clocks.count_bar,
-            tracks: tracks.map(|slot| slot.map_or(clocks.beats, |clock| clock.beats)),
-            start: clocks.start,
-            master: Some(clocks.tempo),
-            grid_change: clocks.grid_change,
-            cached: clocks.cached,
-            ..Position::steady(0.0)
-        };
-        for (track, timing) in tracks.into_iter().zip(&mut position.timing) {
-            if let Some(clock) = track {
-                position.shifted |= clock.shifted;
-                *timing = Some(TrackTiming {
-                    cell_len: clock.cell_len,
-                    tempo: clock.tempo,
-                    step: clock.step,
-                });
-            }
-        }
-        Some(position)
+        let clocks = self.usable()?.playback();
+        Some(syzygy::transport::heard_position(&clocks, model))
     }
 
     /// How long a sound takes to be heard, if an output that works knows.

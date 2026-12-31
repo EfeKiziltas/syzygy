@@ -10,6 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Give benchmarks a real publication without opening a sound device.
+test-support = []
+
 [dependencies]
 cpal.workspace = true
 rtrb.workspace = true
