@@ -1238,7 +1238,7 @@ fn a_refused_count_cancellation_wakes_the_window_when_accepted() -> TestResult {
     }
     h.get_by_label("Metronome").click();
     h.run();
-    assert!(out.borrow().calls.is_empty());
+    assert_eq!(out.borrow().calls, []);
     assert!(h.query_by_label("Count-in 1").is_some());
     fake::advance(&host, Duration::from_millis(100));
     out.borrow_mut().queue = Queue::Open;
@@ -1261,7 +1261,7 @@ fn a_refused_own_tempo_change_keeps_alignment_until_accepted() -> TestResult {
         .set_value_accesskit(400.0);
     h.run();
     assert_eq!(row(&h, 1)?.own_bpm, Some(Tempo::new(400)?));
-    assert!(out.borrow().calls.is_empty());
+    assert_eq!(out.borrow().calls, []);
     assert!(!h.state().playback.has_lost_alignment());
     fake::advance(&host, Duration::from_millis(100));
     out.borrow_mut().queue = Queue::Open;

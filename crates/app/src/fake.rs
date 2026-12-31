@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use syzygy_audio::{Arrangement, Metronome, StripSettings, Transport};
+use syzygy_document::model::{Position, TrackTiming};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
 
@@ -173,7 +174,6 @@ impl AudioOutput for FakeOutput {
         let state = self.0.borrow();
         // The test device supplies a single steady clock per track. Like a
         // real device it reports the audible instant to the window.
-        use syzygy_document::model::{Position, TrackTiming};
         let raw = Position {
             start: state.start,
             tracks: std::array::from_fn(|i| {
