@@ -37,7 +37,7 @@ pub struct Position {
     pub tracks: [f64; MAX_TRACKS],
     /// Published master rate. A synthetic position can use the model instead.
     pub master: Option<Tempo>,
-    /// How long until the next grid already in the output is heard.
+    /// How long until the next change of grid, rate or phase is heard.
     pub grid_change: Option<Duration>,
     /// The output was publishing and the last complete reading was reused.
     pub cached: bool,
@@ -106,6 +106,7 @@ impl Position {
         if latency.is_zero() {
             return self;
         }
+        let master = self.master.unwrap_or(master);
         let delay = latency.as_secs_f64();
         let earlier = |beats: f64, tempo: Tempo, step: Option<StepDuration>| {
             let offset = delay * f64::from(tempo.bpm()) / 60.0;

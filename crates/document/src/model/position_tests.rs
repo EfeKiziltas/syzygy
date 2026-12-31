@@ -493,3 +493,18 @@ fn the_published_grid_and_tempo_stay_together_during_a_rewind() -> Result<(), Bo
     assert_eq!(from_clocks.playhead_step(0, kick), 1);
     Ok(())
 }
+
+#[test]
+fn the_published_master_wins_when_the_editor_has_already_changed_tempo()
+-> Result<(), Box<dyn Error>> {
+    let model = sixteenths(&[(Instrument::Kick, "X...")]);
+    let mut snapshot = Position::steady(1.0);
+    snapshot.master = Some(tempo(120));
+    let heard = snapshot.delayed(Duration::from_millis(100), tempo(240), &model.rows);
+    assert_eq!(heard.beats, 0.8);
+    assert_eq!(heard.of_track(0), 0.8);
+    assert_seconds(
+        seconds_until_visible_change(&heard, &model.rows, tempo(240)),
+        0.1,
+    )
+}
