@@ -344,3 +344,42 @@ fn the_downbeat_after_a_count_reports_every_stroke_on_the_first_frame() -> TestR
     assert_eq!(step.position_at(heard.beats).map(|p| p.index), Some(1));
     Ok(())
 }
+
+#[test]
+fn a_swing_change_applies_to_the_last_of_several_steps_on_one_frame() -> TestResult {
+    use super::{StepDuration, impulse_arrangement, pattern, sequencer, track};
+    use syzygy_engine::{Swing, SwingAmount};
+    let step = StepDuration::new(1, 512)?;
+    let swung = StepDuration::SIXTEENTH
+        .swung(Swing::Eighth(
+            SwingAmount::new(75).ok_or(TestCaseError::fail("swing"))?,
+        ))
+        .scaled_to(step);
+    let mut clock = sequencer(760, 400, pattern(vec![track("X", step)?]))?;
+    clock.play();
+    let mut samples = render(&mut clock, 57);
+    let _ = clock.set_arrangement(impulse_arrangement(pattern(vec![track("X", swung)?]))?);
+    samples.extend(render(&mut clock, 57));
+    let heard = clock
+        .track_clocks(Duration::ZERO)
+        .next()
+        .ok_or(TestCaseError::fail("track"))?;
+    let sample = render(&mut clock, 1);
+    let history = clock
+        .track_clocks(Duration::from_micros(1300))
+        .next()
+        .ok_or(TestCaseError::fail("track"))?;
+    assert_eq!(samples.iter().sum::<f32>(), 510.);
+    assert_eq!(heard.step, swung.resolved());
+    assert_eq!(history.step, heard.step);
+    assert_eq!(sample, vec![4.]);
+    assert_eq!(
+        history.step.position_at(history.beats).map(|p| p.index),
+        Some(513)
+    );
+    assert_eq!(
+        heard.step.position_at(heard.beats).map(|p| p.index),
+        Some(513)
+    );
+    Ok(())
+}

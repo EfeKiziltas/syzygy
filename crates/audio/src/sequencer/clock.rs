@@ -424,7 +424,13 @@ impl Lane {
     pub(super) fn timing(&self, now: u64, count: Option<Count>) -> Timing {
         let step = self
             .pending
-            .filter(|change| self.next_index == change.index && self.is_due(now))
+            // Earlier steps can round onto the frame that starts the new grid.
+            .filter(|change| {
+                self.is_due(now)
+                    && self
+                        .frame_of_step(change.index)
+                        .is_some_and(|frame| frame <= now.saturating_sub(self.base))
+            })
             .map_or(self.step, |change| change.step);
         Timing {
             frame: now,
@@ -452,8 +458,10 @@ impl Lane {
             self.step = change.step;
             self.pending = None;
         }
-        self.next_frame = index
-            .and_then(|index| self.step.time_of(index))
-            .and_then(|time| self.clock.frame_of(time));
+        self.next_frame = index.and_then(|i| self.frame_of_step(i));
+    }
+
+    fn frame_of_step(&self, index: u64) -> Option<u64> {
+        self.clock.frame_of(self.step.time_of(index)?)
     }
 }
