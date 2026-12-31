@@ -1026,16 +1026,16 @@ mod tests {
         let master = tempo(120)?;
         let grid = StepDuration::SIXTEENTH
             .swung(Swing::Eighth(SwingAmount::DEFAULT))
-            .at_tempo(tempo(90)?, master)
+            .at_tempo(tempo(216)?, master)
             .ok_or("grid")?;
-        // At 90 over 120 the durations are 2/5, 2/5, 4/15, 4/15 of
-        // a master beat. The first multiple of 15 above 96 is 105.
-        let bytes = midi_bytes(&kick("XXXX", grid)?, master, Beats::new(4, 3))?;
+        // At 216 over 120 the durations are 1/6, 1/6, 1/9, 1/9 of
+        // a master beat. The first multiple of both 6 and 9 above 96 is 108.
+        let bytes = midi_bytes(&kick("XXXX", grid)?, master, Beats::new(5, 9))?;
         let smf = Smf::parse(&bytes)?;
-        assert_eq!(smf.header.timing, Timing::Metrical(u15::new(105)));
+        assert_eq!(smf.header.timing, Timing::Metrical(u15::new(108)));
         let notes = notes_of(track_at(&smf, 1)?);
         let starts: Vec<_> = ons(&notes).into_iter().map(|note| note.0).collect();
-        assert_eq!(starts, [0, 42, 84, 112]);
+        assert_eq!(starts, [0, 18, 36, 48]);
         Ok(())
     }
 
