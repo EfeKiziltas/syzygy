@@ -137,6 +137,7 @@ struct SharedTrack {
     numerator: AtomicU64,
     denominator: AtomicU64,
     position_bits: AtomicU64,
+    audible_bits: AtomicU64,
     swing: AtomicU8,
     four_steps: AtomicBool,
 }
@@ -162,7 +163,7 @@ impl SharedTrack {
             };
         TrackPosition {
             id: TrackId(self.id.load(Ordering::Relaxed)),
-            beats: self.position(),
+            beats: f64::from_bits(self.audible_bits.load(Ordering::Relaxed)),
             tempo: Tempo::clamped(self.bpm.load(Ordering::Relaxed)),
             // A slot can be uninitialised during its first publication.
             // That generation will be discarded by the reader.
@@ -181,11 +182,13 @@ pub(crate) struct Shared {
     tracks: [SharedTrack; MAX_TRACKS],
     /// The `f64` position in beats, stored as its bits.
     position_bits: AtomicU64,
+    audible_bits: AtomicU64,
     track_count: AtomicUsize,
     /// First unheard change in frames, zero when there is none.
     grid_frames: AtomicU64,
     /// The `f64` position at which the last Play began, stored as its bits.
     start_bits: AtomicU64,
+    audible_start_bits: AtomicU64,
     /// How many frames the last buffer held.
     buffer_frames: AtomicU32,
     /// The [`Transport`], as [`Shared::transport`] reads it.
@@ -207,9 +210,11 @@ impl Shared {
             master_bpm: AtomicU16::new(0),
             tracks: std::array::from_fn(|_| SharedTrack::default()),
             position_bits: AtomicU64::new(0.0_f64.to_bits()),
+            audible_bits: AtomicU64::new(0.0_f64.to_bits()),
             track_count: AtomicUsize::new(0),
             grid_frames: AtomicU64::new(0),
             start_bits: AtomicU64::new(0.0_f64.to_bits()),
+            audible_start_bits: AtomicU64::new(0.0_f64.to_bits()),
             buffer_frames: AtomicU32::new(0),
             transport: AtomicU8::new(0),
             failed: AtomicBool::new(false),
@@ -301,10 +306,8 @@ impl Callback {
     /// heard together with the clocks for that same frame.
     pub(crate) fn process_with_latency(&mut self, data: &mut [f32], latency: Option<Duration>) {
         self.handle_commands();
-        // The position of the first frame of this buffer, not of its end: the
-        // output latency is the time until that first frame is heard (cpal's
-        // `playback` instant is when the first sample is played), so the
-        // position minus the latency is what is heard right now.
+        // The device delay is measured from the first frame of the buffer.
+        // Keep its raw positions for callers that follow rendering directly.
         let generation = self.shared.generation.load(Ordering::Relaxed);
         self.shared
             .generation
@@ -316,22 +319,28 @@ impl Callback {
             self.shared.record_latency(latency);
         }
         let sequencer = self.mixer.sequencer();
+        let latency = self.shared.latency().unwrap_or_default();
+        let (master, clocks) = sequencer.audible_clocks(latency);
         self.shared
             .master_bpm
-            .store(sequencer.tempo().bpm(), Ordering::Relaxed);
-        let clocks = sequencer.track_clocks(self.shared.latency().unwrap_or_default());
+            .store(master.tempo.bpm(), Ordering::Relaxed);
+        self.shared
+            .audible_bits
+            .store(master.beats.to_bits(), Ordering::Relaxed);
         self.shared
             .track_count
             .store(clocks.len(), Ordering::Relaxed);
         self.shared
             .position_bits
             .store(sequencer.position_beats_f64().to_bits(), Ordering::Relaxed);
-        let mut next = None;
+        let mut next = master.change_in;
         for (index, (slot, clock)) in self.shared.tracks.iter().zip(clocks).enumerate() {
             if let Some(frames) = clock.change_in {
                 next = Some(frames.min(next.unwrap_or(frames)));
             }
             slot.id.store(clock.id.0, Ordering::Relaxed);
+            slot.audible_bits
+                .store(clock.beats.to_bits(), Ordering::Relaxed);
             slot.bpm.store(clock.tempo.bpm(), Ordering::Relaxed);
             let step = clock.step;
             slot.numerator
@@ -348,6 +357,9 @@ impl Callback {
         self.shared
             .grid_frames
             .store(next.unwrap_or(0), Ordering::Relaxed);
+        self.shared
+            .audible_start_bits
+            .store(master.start.to_bits(), Ordering::Relaxed);
         self.shared.start_bits.store(
             self.mixer.sequencer().start_beats_f64().to_bits(),
             Ordering::Relaxed,
@@ -430,7 +442,8 @@ impl Callback {
     }
 }
 
-/// Clocks at the start of one output buffer, for drawing the playheads.
+/// Clocks reaching the listener when one buffer starts. The output delay
+/// has already been applied to positions, tempos and grids.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Playback {
     /// Master position in beats.
@@ -439,11 +452,11 @@ pub struct Playback {
     pub start: f64,
     /// Output delay reported for this position, when known.
     pub latency: Option<Duration>,
-    /// Time until the next already rendered grid change reaches the speakers.
+    /// Time until the next rendered change of rate, phase or grid reaches the speakers.
     pub grid_change: Option<Duration>,
     /// A publication overlapped this read. Draw again for a fresh deadline.
     pub cached: bool,
-    /// Master tempo in the callback.
+    /// Master tempo reaching the listener.
     pub tempo: Tempo,
     /// Tracks in the order actually playing.
     pub tracks: [Option<TrackPosition>; MAX_TRACKS],
@@ -643,7 +656,7 @@ impl Player {
             .filter(|_| index < self.shared.track_count.load(Ordering::Relaxed))
     }
 
-    /// All clocks from one publication. If the callback is updating them,
+    /// All audible clocks from one publication. If the callback is updating them,
     /// keep the previous complete reading without waiting on either thread.
     #[must_use]
     pub fn playback(&self) -> Playback {
@@ -660,8 +673,8 @@ impl Player {
         }
         let count = self.shared.track_count.load(Ordering::Relaxed);
         let mut reading = Playback {
-            beats: self.position_beats(),
-            start: self.start_beats(),
+            beats: f64::from_bits(self.shared.audible_bits.load(Ordering::Relaxed)),
+            start: f64::from_bits(self.shared.audible_start_bits.load(Ordering::Relaxed)),
             latency: self.output_latency(),
             cached: false,
             grid_change: self.duration_of(self.shared.grid_frames.load(Ordering::Relaxed)),
@@ -2090,6 +2103,195 @@ mod tests {
             .map(|(i, _)| i)
             .collect();
         assert_eq!(frames, [0, 12_000, 24_000, 40_000]);
+        Ok(())
+    }
+
+    const LAG: Duration = Duration::from_millis(100);
+
+    fn reading_after_edit(frames: usize, bpm: u16) -> Result<(Callback, Player), Box<dyn Error>> {
+        let (mut callback, mut player) = wired()?;
+        let step = StepDuration::EIGHTH.swung(Swing::Eighth(SwingAmount::DEFAULT));
+        player.set_arrangement(one_step(step)?)?;
+        player.play()?;
+        render(&mut callback, frames);
+        player.set_tempo(Tempo::new(bpm)?)?;
+        callback.process_with_latency(&mut [], Some(LAG));
+        Ok((callback, player))
+    }
+
+    #[test]
+    fn heard_clocks_use_only_the_audible_part_of_a_tempo_change() -> TestResult {
+        for (frame, bpm, beat, step) in [(20_400, 240, 0.65, 1), (18_000, 60, 0.55, 0)] {
+            let (mut callback, player) = reading_after_edit(frame, bpm)?;
+            let reading = player.playback();
+            let track = reading.tracks.first().copied().flatten().ok_or("track")?;
+            assert!((reading.beats - beat).abs() < 1e-12, "{reading:?}");
+            assert_eq!(reading.tempo, Tempo::new(120)?);
+            assert_eq!(track.tempo, reading.tempo);
+            assert_eq!(track.beats, reading.beats);
+            assert_eq!(
+                track.step.position_at(track.beats).ok_or("step")?.index,
+                step
+            );
+            assert_eq!(reading.grid_change, Some(LAG));
+            render(&mut callback, 4_799);
+            render(&mut callback, 1);
+            assert_eq!(player.playback().tempo, Tempo::new(120)?);
+            assert_eq!(
+                player.playback().grid_change,
+                Some(Duration::from_nanos(20_833))
+            );
+            render(&mut callback, 1);
+            let edge = player.playback();
+            assert_eq!(edge.tempo, Tempo::new(bpm)?);
+            assert_eq!(edge.grid_change, None);
+            assert!((edge.beats - beat - 0.2).abs() < 1e-12);
+            render(&mut callback, 1);
+            assert!(
+                (player.playback().beats - edge.beats - f64::from(bpm) / 2_880_000.0).abs() < 1e-12
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn heard_clocks_can_be_halfway_to_the_next_rate() -> TestResult {
+        let (mut callback, player) = reading_after_edit(20_400, 240)?;
+        render(&mut callback, 2_400);
+        render(&mut callback, 1);
+        assert_eq!(player.position_beats(), 1.05);
+        assert_eq!(player.track_position_beats(0), 1.05);
+        let reading = player.playback();
+        assert_eq!(reading.beats, 0.75);
+        assert_eq!(reading.grid_change, Some(Duration::from_millis(50)));
+        Ok(())
+    }
+
+    #[test]
+    fn heard_clocks_keep_the_phase_before_a_rejoin_at_equal_rates() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let (fast, slow) = (Tempo::new(240)?, Tempo::new(120)?);
+        let step = StepDuration::tuplet(5, 2)?;
+        let scaled = step.at_tempo(slow, fast).ok_or("scale")?;
+        player.set_tempo(fast)?;
+        player.set_arrangement(one_step(scaled)?.with_own_tempo_tracks(fast, vec![Some(slow)]))?;
+        player.play()?;
+        render(&mut callback, 18_000);
+        player.set_tempo(slow)?;
+        render(&mut callback, 6_000);
+        player.set_arrangement(one_step(step)?)?;
+        callback.process_with_latency(&mut [0.; 2], Some(LAG));
+        let reading = player.playback();
+        let track = reading.tracks.first().copied().flatten().ok_or("track")?;
+        assert_eq!(track.beats, 0.8);
+        assert_eq!(track.step.position_at(track.beats).ok_or("step")?.index, 2);
+        assert_eq!(reading.beats, 1.55);
+        assert_eq!(reading.grid_change, Some(LAG));
+        assert_eq!(player.track_position_beats(0), 1.75);
+        Ok(())
+    }
+
+    #[test]
+    fn heard_clocks_wait_for_a_fractional_count_click() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_metronome(Some(metronome(ClickSound::Click, 4)?))?;
+        player.set_tempo(Tempo::new(134)?)?;
+        player.play()?;
+        render(&mut callback, 21_493);
+        callback.process_with_latency(&mut [0.0; 2], Some(Duration::from_micros(5)));
+        assert!(player.playback().beats < -3.0);
+        render(&mut callback, 1);
+        assert!(player.playback().beats >= -3.0);
+        Ok(())
+    }
+
+    #[test]
+    fn heard_clocks_keep_the_original_start_until_a_cancelled_count_is_heard() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_metronome(Some(metronome(ClickSound::Click, 4)?))?;
+        player.set_tempo(Tempo::new(120)?)?;
+        player.play()?;
+        render(&mut callback, 12_000);
+        player.set_metronome(None)?;
+        callback.process_with_latency(&mut vec![0.0; 4_800 * 2], Some(LAG));
+        let click = player.playback();
+        assert_eq!(player.start_beats(), 0.0);
+        assert_eq!((click.start, click.beats), (-4.0, -3.7));
+        render(&mut callback, 1);
+        assert_eq!(
+            (player.playback().start, player.playback().beats),
+            (0.0, 0.0)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn heard_clocks_keep_the_count_before_zero_even_without_tracks() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_metronome(Some(metronome(ClickSound::Click, 4)?))?;
+        player.set_tempo(Tempo::new(240)?)?;
+        player.play()?;
+        render(&mut callback, 47_400);
+        player.set_tempo(Tempo::new(120)?)?;
+        callback.process_with_latency(&mut [0.; 2_400], Some(LAG));
+        assert_eq!(player.playback().grid_change, Some(LAG));
+        render(&mut callback, 2_400);
+        let downbeat = player.playback();
+        assert!((downbeat.beats + 0.35).abs() < 1e-12);
+        assert_eq!(downbeat.tempo, Tempo::new(240)?);
+        render(&mut callback, 1);
+        let reading = player.playback();
+        assert!((reading.beats + 0.15).abs() < 1e-12);
+        assert_eq!(reading.tempo, Tempo::new(240)?);
+        assert_eq!(reading.grid_change, Some(Duration::from_millis(25)));
+        render(&mut callback, 2_399);
+        render(&mut callback, 1);
+        assert_eq!(player.playback().beats, 0.0);
+        assert_eq!(player.playback().tempo, Tempo::new(120)?);
+        Ok(())
+    }
+
+    #[test]
+    fn heard_clocks_distinguish_the_rounded_offbeat_from_its_neighbours() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let step = StepDuration::EIGHTH.swung(Swing::Eighth(SwingAmount::new(74).ok_or("74")?));
+        player.set_tempo(Tempo::new(134)?)?;
+        player.set_arrangement(one_step(step)?)?;
+        player.play()?;
+        let out = render(&mut callback, 16_383);
+        assert!(out.get(15_904 * 2).is_some_and(|sample| *sample > 0.0));
+        for expected in [0, 1, 1] {
+            callback.process_with_latency(&mut [0.; 2], Some(Duration::from_millis(10)));
+            let reading = player.playback();
+            let track = reading.tracks.first().copied().flatten().ok_or("track")?;
+            assert_eq!(
+                track.step.position_at(track.beats).ok_or("step")?.index,
+                expected
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn heard_clocks_wait_for_a_stroke_rounded_up_to_the_following_frame() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let step = StepDuration::EIGHTH.swung(Swing::Eighth(SwingAmount::new(74).ok_or("74")?));
+        player.set_tempo(Tempo::new(125)?)?;
+        player.set_arrangement(one_step(step)?)?;
+        player.play()?;
+        let out = render(&mut callback, 17_530);
+        assert!(out.get(17_050 * 2).is_some_and(|sample| *sample > 0.0));
+        // At listener frame 17,049.76 the mathematical boundary has
+        // passed, but the impulse on frame 17,050 has not.
+        for expected in [0, 1] {
+            callback.process_with_latency(&mut [0.; 2], Some(Duration::from_nanos(10_005_000)));
+            let reading = player.playback();
+            let track = reading.tracks.first().copied().flatten().ok_or("track")?;
+            assert_eq!(
+                track.step.position_at(track.beats).ok_or("step")?.index,
+                expected
+            );
+        }
         Ok(())
     }
 }

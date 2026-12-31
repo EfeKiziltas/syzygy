@@ -264,7 +264,7 @@ impl AudioLink {
         self.waiting.can_preview(self.transport())
     }
 
-    /// Rewind each clock to the position heard on its published grid.
+    /// Match the already delayed clocks to their rows, including after a move.
     #[must_use]
     pub fn heard_position(&self, model: &syzygy_document::model::Model) -> Option<Position> {
         let output = self.usable()?;
@@ -296,9 +296,6 @@ impl AudioLink {
                     step: clock.step,
                 });
             }
-        }
-        if let Some(delay) = clocks.latency {
-            position = position.delayed(delay, clocks.tempo, &[]);
         }
         Some(position)
     }

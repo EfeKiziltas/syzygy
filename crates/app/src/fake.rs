@@ -171,27 +171,46 @@ impl AudioOutput for FakeOutput {
     }
     fn playback(&self) -> syzygy_player::Playback {
         let state = self.0.borrow();
-        syzygy_player::Playback {
-            beats: state.position,
+        // The test device supplies a single steady clock per track. Like a
+        // real device it reports the audible instant to the window.
+        use syzygy_document::model::{Position, TrackTiming};
+        let raw = Position {
             start: state.start,
-            latency: state.latency,
-            grid_change: state.grid_change,
-            cached: state.cached,
-            tempo: state.tempo,
             tracks: std::array::from_fn(|i| {
-                Some(syzygy_player::TrackPosition {
-                    id: *state.ids.get(i)?,
-                    beats: state
-                        .track_positions
-                        .get(i)
-                        .copied()
-                        .unwrap_or(state.position),
+                state
+                    .track_positions
+                    .get(i)
+                    .copied()
+                    .unwrap_or(state.position)
+            }),
+            timing: std::array::from_fn(|i| {
+                state.ids.get(i)?;
+                Some(TrackTiming {
                     tempo: state.track_tempos.get(i).copied().unwrap_or(state.tempo),
                     step: state
                         .steps
                         .get(i)
                         .copied()
                         .unwrap_or(syzygy_engine::StepDuration::EIGHTH),
+                })
+            }),
+            ..Position::steady(state.position)
+        };
+        let heard = raw.delayed(state.latency.unwrap_or_default(), state.tempo, &[]);
+        syzygy_player::Playback {
+            beats: heard.beats,
+            start: state.start,
+            latency: state.latency,
+            grid_change: state.grid_change,
+            cached: state.cached,
+            tempo: state.tempo,
+            tracks: std::array::from_fn(|i| {
+                let timing = heard.timing.get(i).copied().flatten()?;
+                Some(syzygy_player::TrackPosition {
+                    id: *state.ids.get(i)?,
+                    beats: heard.of_track(i),
+                    tempo: timing.tempo,
+                    step: timing.step,
                 })
             }),
         }
