@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use crate::Limb;
 use crate::coordination::{Assignment, Conflict, Coordination};
-use crate::part::Part;
+use crate::part::{Part, PercussionKey};
 use crate::pattern::Pattern;
 use crate::step::Step;
 use crate::time::Beats;
@@ -80,8 +80,8 @@ pub struct Meeting {
 ///
 /// Unlike [`Pattern`] and [`Event`](crate::Event), which are plain open data,
 /// an overview carries invariants (every lane tiles the cycle exactly, every
-/// meeting has at least two lanes), so its fields are private: only
-/// [`Overview::new`] builds one, and the accessors read it.
+/// meeting has at least two lanes). The constructors check the score.
+/// Changing a lane's [MIDI key](Overview::set_key) leaves those checks intact.
 ///
 /// # Example
 ///
@@ -192,6 +192,14 @@ impl Overview {
     #[must_use]
     pub fn lanes(&self) -> &[Lane] {
         &self.lanes
+    }
+
+    /// Update one lane's MIDI note without disturbing its steps or limb.
+    /// A missing lane is left alone.
+    pub fn set_key(&mut self, lane: usize, key: PercussionKey) {
+        if let Some(lane) = self.lanes.get_mut(lane) {
+            lane.part.set_key(key);
+        }
     }
 
     /// Simultaneous strokes on two or more tracks, including any conflicts.
@@ -309,6 +317,24 @@ mod tests {
             OverviewError::Empty.to_string(),
             "the pattern has no tracks"
         );
+    }
+
+    #[test]
+    fn only_the_requested_lane_takes_the_new_midi_note() -> Result<(), Box<dyn Error>> {
+        let mut pattern = showcase()?;
+        let mut overview = Overview::new(&pattern)?;
+        let key = Instrument::Snare.key();
+        overview.set_key(pattern.tracks.len(), key);
+        assert_eq!(overview, Overview::new(&pattern)?);
+        overview.set_key(1, key);
+        pattern
+            .tracks
+            .get_mut(1)
+            .ok_or("no second track")?
+            .part
+            .set_key(key);
+        assert_eq!(overview, Overview::new(&pattern)?);
+        Ok(())
     }
 
     #[test]

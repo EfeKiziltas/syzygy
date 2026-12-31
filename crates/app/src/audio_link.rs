@@ -65,7 +65,11 @@ impl Sent {
 
     /// Whether the arrangement given last is the one `wanted` asks for.
     fn has_arrangement(&self, wanted: &Snapshot) -> bool {
-        !self.rebuild && self.arrangement.as_ref() == Some(&wanted.tracks)
+        !self.rebuild
+            && self
+                .arrangement
+                .as_ref()
+                .is_some_and(|sent| sent.same_playback(&wanted.tracks))
     }
 
     /// Whether [`send`](Self::send) has something of `wanted` to give.
@@ -534,6 +538,34 @@ mod tests {
         let mut wanted = of_model(model);
         wanted.metronome.on = true;
         wanted
+    }
+
+    #[test]
+    fn midi_edits_keep_the_accepted_arrangement_and_any_required_retry()
+    -> Result<(), Box<dyn Error>> {
+        let (mut link, output, _host) = linked();
+        let mut model = syzygy_document::fixtures::shared_ride(2)?;
+        let initial = of_model(&model);
+        assert!(!send(&mut link, &initial));
+        heard(&output);
+        for note in [46, 47] {
+            let before = model.made_of(0).ok_or("no ride")?;
+            let mut after = (*before).clone();
+            after.sounds.get_mut(0).key = syzygy_engine::PercussionKey::new(note).ok_or("note")?;
+            model.edit_instrument(0, &before, &after);
+            let wanted = of_model(&model);
+            assert!(!link.pending(&wanted));
+            assert!(!send(&mut link, &wanted));
+            assert_eq!(heard(&output), [] as [&str; 0]);
+        }
+        link.forget_arrangement();
+        output.borrow_mut().queue = Queue::Full(1);
+        assert!(send(&mut link, &of_model(&model)));
+        // Undoing the note edit must still let the fresh sounds through.
+        assert!(link.pending(&initial));
+        assert!(!send(&mut link, &initial));
+        assert_eq!(heard(&output), ["arrangement"]);
+        Ok(())
     }
 
     #[test]

@@ -352,16 +352,32 @@ impl OverviewCache {
             .eq(model.rows.iter().map(|row| row.limb))
     }
 
-    /// Reuse the pattern already prepared for playback. Only a change to
-    /// that pattern, the tempo mode or a limb assignment needs a new score.
+    /// Returns whether the score or advice changed. A new MIDI note
+    /// updates the lane metadata without rebuilding the score or sheet.
     pub fn refresh(&mut self, pattern: &Pattern, model: &Model) -> bool {
         let own_tempo = matches!(self.state, OverviewState::OwnTempo);
-        if self.pattern != *pattern
+        let edited = self.pattern != *pattern;
+        if (edited && !self.pattern.same_score(pattern))
             || own_tempo != model.has_own_tempo()
             || !self.same_assignments(model)
         {
             *self = Self::new(pattern.clone(), model);
             return true;
+        }
+        if edited {
+            for (lane, (old, new)) in self
+                .pattern
+                .tracks
+                .iter_mut()
+                .zip(&pattern.tracks)
+                .enumerate()
+            {
+                let key = new.part.key();
+                old.part.set_key(key);
+                if let OverviewState::Shown(score) = &mut self.state {
+                    score.set_key(lane, key);
+                }
+            }
         }
         // An unselected sound can be renamed or changed to a pedal without
         // changing the score. Only the advice needs to be renewed then.

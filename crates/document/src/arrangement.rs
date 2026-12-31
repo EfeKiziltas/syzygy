@@ -84,6 +84,25 @@ pub struct Tracks {
     pub voices: Vec<(Voice, Design)>,
 }
 
+impl Tracks {
+    /// Whether these tracks can keep the arrangement already playing.
+    #[must_use]
+    pub fn same_playback(&self, other: &Self) -> bool {
+        let Self { layout, voices } = self;
+        let Layout {
+            pattern,
+            ids,
+            own_tempos,
+            converted_for,
+        } = layout;
+        *ids == other.layout.ids
+            && *own_tempos == other.layout.own_tempos
+            && *converted_for == other.layout.converted_for
+            && pattern.same_score(&other.layout.pattern)
+            && *voices == other.voices
+    }
+}
+
 /// What a pattern asks of the audio at one moment: all of it that reaches the sound.
 /// An arrangement is built from this alone.
 #[derive(Debug, Clone)]
@@ -309,6 +328,58 @@ mod tests {
         let (valid, problems) = arrange(&wanted, &mut library, RATE);
         assert_eq!(problems, []);
         assert_eq!(valid.pattern().tracks.len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn only_midi_notes_can_differ_in_the_same_playback() -> TestResult {
+        use syzygy_engine::{Articulation, PercussionKey, Track};
+        fn first(tracks: &mut Tracks) -> Result<&mut Track, &'static str> {
+            tracks.layout.pattern.tracks.first_mut().ok_or("no ride")
+        }
+        let model = crate::fixtures::shared_ride(2)?;
+        let original = Snapshot::of(&model).tracks;
+        let mut changed = model.clone();
+        let before = model.made_of(0).ok_or("no ride")?;
+        let mut after = (*before).clone();
+        after.sounds.get_mut(0).key = PercussionKey::new(47).ok_or("bad note")?;
+        changed.edit_instrument(0, &before, &after);
+        let other = Snapshot::of(&changed).tracks;
+        assert_ne!(original, other);
+        assert!(original.same_playback(&other));
+        // Keep the new key while varying one more thing at a time.
+        let differs = |edit: fn(&mut Tracks)| {
+            let mut tracks = other.clone();
+            edit(&mut tracks);
+            assert!(!original.same_playback(&tracks));
+        };
+        differs(|t| t.layout.ids.reverse());
+        let mut own_tempo = other.clone();
+        *own_tempo.layout.own_tempos.first_mut().ok_or("no tempo")? = Some(model.bpm);
+        assert!(!original.same_playback(&own_tempo));
+        differs(|t| t.layout.converted_for = Some(Tempo::clamped(120)));
+        differs(|t| t.voices.reverse());
+        differs(|t| {
+            t.layout.pattern.tracks.pop();
+        });
+        let mut stroke = other.clone();
+        let track = first(&mut stroke)?;
+        track.part = track
+            .part
+            .clone()
+            .with_articulation(Some(Articulation::RideBell));
+        assert!(!original.same_playback(&stroke));
+        let mut grid = other.clone();
+        first(&mut grid)?.step = StepDuration::QUARTER;
+        assert!(!original.same_playback(&grid));
+        let mut hit = other.clone();
+        first(&mut hit)?.cell = "X..xg".parse()?;
+        assert!(!original.same_playback(&hit));
+        let mut name = other;
+        let part = &mut first(&mut name)?.part;
+        *part =
+            syzygy_engine::Part::new("Cymbal", part.key()).with_articulation(part.articulation());
+        assert!(!original.same_playback(&name));
         Ok(())
     }
 

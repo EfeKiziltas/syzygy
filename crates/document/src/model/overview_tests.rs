@@ -197,6 +197,34 @@ fn the_overview_is_built_again_only_when_the_pattern_changes() {
 }
 
 #[test]
+fn midi_edits_keep_the_sheet_and_update_every_shared_lane() -> Result<(), Box<dyn Error>> {
+    use crate::exports::MidiFile;
+    use syzygy_engine::PercussionKey;
+    let original = crate::fixtures::shared_ride(2)?;
+    let mut model = original.clone();
+    let mut cache = OverviewCache::of(&original);
+    assert_eq!(cache.sheet(900.0).map(Sheet::width), Some(900.0));
+    let mut initial = Vec::new();
+    MidiFile::of(&original)?.write(&mut initial)?;
+    for note in [46, 47, 51] {
+        let before = model.made_of(0).ok_or("no ride")?;
+        let mut after = (*before).clone();
+        after.sounds.get_mut(0).key = PercussionKey::new(note).ok_or("bad note")?;
+        model.edit_instrument(0, &before, &after);
+        let mut bytes = Vec::new();
+        MidiFile::of(&model)?.write(&mut bytes)?;
+        assert_eq!(bytes == initial, note == 51);
+        assert_eq!(model == original, note == 51);
+        let pattern = model.pattern();
+        assert!(!cache.refresh(&pattern, &model));
+        assert_eq!(cache.state(), &OverviewState::of(&model));
+        // A newly laid out sheet would use 900.5 instead.
+        assert_eq!(cache.sheet(900.5).map(Sheet::width), Some(900.0));
+    }
+    Ok(())
+}
+
+#[test]
 fn the_sheet_is_laid_out_again_only_when_the_width_changes() {
     let mut model = four_tracks();
     let mut cache = OverviewCache::of(&model);
