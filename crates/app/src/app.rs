@@ -86,6 +86,8 @@ pub struct DrumApp {
     title: String,
     /// Where the result of an export that is running arrives.
     export: Option<syzygy::background::Reply<ExportResult>>,
+    /// Opening a different pattern retires delayed edits of the previous one.
+    pattern_revision: u64,
     /// Each export retires the buttons that could start it.
     export_revision: u64,
     /// The overview of the pattern, built again only when the pattern changes.
@@ -148,6 +150,7 @@ impl DrumApp {
             window: Window::default(),
             title: String::new(),
             export: None,
+            pattern_revision: 0,
             export_revision: 0,
         };
         let warnings = [
@@ -226,12 +229,15 @@ impl DrumApp {
         // Retry may see a newer transport and clear the pending Play before
         // the window has drawn the first frame of playback.
         let awaiting_play = self.audio.awaiting_play();
-        let position = self.heard_position();
+        let position = if running { self.heard_position() } else { None };
+        if let Some(reading) = &position {
+            self.playback.observed(reading);
+        }
         let problem = self.audio.notice().map(Notice::error);
         self.notices.follow(Topic::Output, problem, now);
         self.notices.expire(now);
 
-        let (top_bar, tracks) = self.draw(ui, &before, command, position.filter(|_| running));
+        let (top_bar, tracks) = self.draw(ui, &before, command, position.as_ref());
         self.hear_metronome(settings_before);
         if let Some(topic) = top_bar.dismissed {
             self.notices.take(topic);
@@ -284,7 +290,7 @@ impl DrumApp {
         self.give_keyboard_back(&ctx);
         // All edits are in. The overview and the output must see the same layout.
         let after = self.wanted();
-        self.note_changes(&before, &after.pattern.tracks.layout, transport, &ctx);
+        self.note_changes(&before, &after.pattern.tracks.layout, &ctx);
         self.history
             .observe(&self.model, input.gesture(&ctx), self.host.now());
         // A Play that is tried again waits for them as well.
@@ -293,6 +299,11 @@ impl DrumApp {
             self.perform_shown(MenuAction::TogglePlay, shown, &ctx, now);
         }
         let refused = self.send_wanted(&after);
+        if refused && transport == Transport::Stopped {
+            // Playback already schedules a frame. A timing edit has no
+            // preview to wake a stopped window.
+            ctx.request_repaint_after(crate::audio_link::RETRY_INTERVAL);
+        }
         if silent && (replaced || tracks.listen.is_none()) {
             // An old edit cannot preview itself. A fresh Listen can arrive
             // in the same pass that finishes the edit on the new device.
@@ -306,7 +317,7 @@ impl DrumApp {
         self.update_title(&ctx);
         self.keep_copy(&ctx);
         self.keep_settings(&ctx);
-        self.schedule_repaint(&ctx, now, transport, awaiting_play, position);
+        self.schedule_repaint(&ctx, now, transport, awaiting_play, position.as_ref());
     }
 
     /// Draws the window. `before` is the pattern as this frame found it, and
@@ -316,16 +327,20 @@ impl DrumApp {
         ui: &mut egui::Ui,
         before: &Layout,
         command: Command,
-        position: Option<Position>,
+        position: Option<&Position>,
     ) -> (TopBarOutput, TrackListOutput) {
         if self.is_asking() {
             syzygy::focus::disable_editor(ui);
         }
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
-        let realignment = self.realignment(before);
+        let realignment = self.realignment(before, position.is_some());
         let latency = latency_text(self.audio.latency());
-        let place = position.map(|position| place_text(position, self.settings.metronome.bar()));
+        // Turning the metronome off changes the default bar for the overview.
+        // Clicks still on their way to the speakers keep their count.
+        let place =
+            position.map(|position| place_text(position, self.settings.metronome.beats_per_bar));
         let info = TopBarInfo {
+            pattern_revision: self.pattern_revision,
             command,
             place: place.as_deref(),
             realignment: &realignment,
@@ -339,6 +354,7 @@ impl DrumApp {
         let top_bar = ui::top_bar(
             ui,
             &mut self.model.bpm,
+            &mut self.model.swing,
             &mut self.model.master,
             &mut self.settings.metronome,
             info,
@@ -354,8 +370,9 @@ impl DrumApp {
     }
 
     /// How the pattern of `layout` lines up again, in words, for the top bar.
-    fn realignment(&self, layout: &Layout) -> String {
-        if self.playback.has_lost_alignment() && layout.has_own_tempo() {
+    fn realignment(&self, layout: &Layout, running: bool) -> String {
+        // The last independent track can still be heard while its rejoin waits.
+        if self.playback.has_lost_alignment() && (running || layout.has_own_tempo()) {
             realignment_after_play_text(&layout.pattern)
         } else {
             realignment_text(&layout.pattern, self.settings.metronome.bar())
@@ -371,17 +388,7 @@ impl DrumApp {
     /// tempos or the tempo those were converted for: more than the pattern,
     /// and what the overview is drawn from), the window is drawn once more,
     /// because the overview in this frame was drawn from the layout as it was.
-    /// While playing, a later frame may have to know of it as well.
-    fn note_changes(
-        &mut self,
-        before: &Layout,
-        after: &Layout,
-        transport: Transport,
-        ctx: &egui::Context,
-    ) {
-        if transport == Transport::Playing {
-            self.playback.changed(before, after);
-        }
+    fn note_changes(&self, before: &Layout, after: &Layout, ctx: &egui::Context) {
         if after != before || !self.overview.same_limbs(&self.model) {
             ctx.request_repaint();
         }

@@ -424,3 +424,20 @@ fn snapshot_of_making_an_instrument() {
 fn snapshot_of_making_an_instrument_light() {
     snapshot_making(egui::Theme::Light, "instrument_ui_light");
 }
+
+/// A percentage beside BPM, a straight kick and two independent overrides.
+#[test]
+#[ignore = "needs a GPU and its pixels differ between machines"]
+fn snapshot_of_swing_controls() -> Result<(), Box<dyn Error>> {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = syzygy_document::model::Model {
+        swing: Swing::Sixteenth(SwingAmount::DEFAULT),
+        ..Default::default()
+    };
+    row_mut(&mut model, 0)?.swing = Some(Swing::Eighth(SwingAmount::TRIPLET));
+    row_mut(&mut model, 2)?.swing = Some(Swing::Sixteenth(SwingAmount::new(55).ok_or("swing")?));
+    row_mut(&mut model, 3)?.swing = Some(Swing::Straight);
+    let app = super::test_support::with_model(fake::host([Ok(fake::output())]), model);
+    snapshot_of(app, egui::Theme::Dark, OPENING_SIZE, "swing");
+    Ok(())
+}

@@ -38,7 +38,7 @@ fn lcm_beats(first: Beats, second: Beats) -> Option<Beats> {
 }
 
 impl Pattern {
-    /// The time after which every track is back at its first step together.
+    /// The time after which all cells and their swing phases start together.
     ///
     /// This is the least common multiple of the track cycles. Returns `None`
     /// when there are no tracks or on overflow.

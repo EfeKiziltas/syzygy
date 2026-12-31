@@ -9,7 +9,7 @@ use super::glass_card;
 use syzygy::theme;
 use syzygy::widgets::paint_focus;
 use syzygy_document::colours::Paint;
-use syzygy_document::model::{Model, OverviewCache, OverviewState};
+use syzygy_document::model::{Model, OverviewCache, OverviewState, Position};
 
 fn reveal() -> Reminder {
     Reminder::new(egui::Id::NULL, "show the overview")
@@ -52,14 +52,14 @@ pub(super) fn limb_link(ui: &mut egui::Ui, label: &str) {
 ///
 /// The picture is painted from the [`Sheet`] that the SVG file is written
 /// from, only moved to where the panel is. A screen reader cannot see it, so
-/// the heading of the panel says in words what it shows. `beat` is the
-/// playback position in master beats while playing. Returns the part of
+/// the heading of the panel says in words what it shows. `position` is the
+/// audible position while playing. Returns the part of
 /// the list to show when the player follows the link in the transport.
 pub(super) fn overview_panel(
     ui: &mut egui::Ui,
     cache: &mut OverviewCache,
     model: &Model,
-    beat: Option<f64>,
+    position: Option<&Position>,
 ) -> Option<Rect> {
     let theme = theme::theme_of(ui);
     let jump = reveal().take(ui.ctx());
@@ -75,6 +75,7 @@ pub(super) fn overview_panel(
                 .show(ui, |ui| {
                     show_conflicts(ui, cache);
                     let width = ui.available_width();
+                    let beat = position.and_then(|at| cache.playhead(at));
                     cache.sheet(width).into_iter().for_each(|sheet| {
                         if let Some(legend) = sheet.hat_legend() {
                             ui.label(legend);

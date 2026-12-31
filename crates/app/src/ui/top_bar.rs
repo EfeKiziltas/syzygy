@@ -6,12 +6,12 @@ use syzygy_engine::Tempo;
 use super::glass_card;
 use super::metronome::{metronome_settings, metronome_switch};
 use super::notices::notice_chips;
-use super::strip::{StripPart, channel_strip};
+use super::strip::{equalizer, volume_slider};
 use crate::menu::{Export, MenuAction};
 use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
 use syzygy::transport::Command;
-use syzygy::widgets::{action_button, play_button, whole_number};
+use syzygy::widgets::{action_button, play_button, style_sliders, whole_number};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{BPM_RANGE, StripChoice};
 
@@ -32,6 +32,8 @@ pub struct Exports {
 /// What the top bar shows besides the controls.
 #[derive(Debug, Clone, Copy)]
 pub struct TopBarInfo<'a> {
+    /// Identity of the open pattern, stable across ordinary edits.
+    pub pattern_revision: u64,
     /// Play can be cancelled even before there is a position to show.
     pub command: Command,
     /// Where playback is, in words; `None` while it is stopped.
@@ -69,11 +71,13 @@ pub struct TopBarOutput {
 pub fn top_bar(
     ui: &mut egui::Ui,
     bpm: &mut Tempo,
+    swing: &mut syzygy_engine::Swing,
     master: &mut StripChoice,
     metronome: &mut MetronomeChoice,
     info: TopBarInfo<'_>,
 ) -> TopBarOutput {
     let theme = theme::theme_of(ui);
+    let visible = ui.clip_rect().intersect(ui.available_rect_before_wrap());
     egui::Panel::top("top_bar")
         .show_separator_line(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin {
@@ -83,9 +87,15 @@ pub fn top_bar(
             bottom: 8,
         }))
         .show(ui, |ui| {
+            // The panel clips to its previous height. Its contents can wrap
+            // on resize, and a stopped window may get no second frame.
+            ui.set_clip_rect(visible);
             ui.spacing_mut().item_spacing.y = theme::GRID;
-            let (play_clicked, file_action) = transport_card(ui, theme, bpm, metronome, info);
-            master_card(ui, theme, master);
+            let (play_clicked, file_action) =
+                transport_card(ui, theme, bpm, swing, metronome, info);
+            ui.push_id(("master strip", info.pattern_revision), |ui| {
+                master_card(ui, theme, master);
+            });
             let dismissed = notice_chips(ui, theme, info.notices);
             // Room below the last card for its shadow, which the panel would clip.
             ui.add_space(theme::GRID);
@@ -108,6 +118,7 @@ fn transport_card(
     ui: &mut egui::Ui,
     theme: Theme,
     bpm: &mut Tempo,
+    swing: &mut syzygy_engine::Swing,
     metronome: &mut MetronomeChoice,
     info: TopBarInfo<'_>,
 ) -> (bool, Option<MenuAction>) {
@@ -116,7 +127,10 @@ fn transport_card(
             .horizontal_wrapped(|ui| {
                 let clicked = play_button(ui, theme, info.command);
                 ui.label(RichText::new("BPM").weak());
-                tempo_control(ui, bpm).accessible_name("Tempo in beats per minute");
+                ui.push_id(("tempo", info.pattern_revision), |ui| {
+                    tempo_control(ui, bpm).accessible_name("Tempo in beats per minute");
+                });
+                super::swing::pattern_swing(ui, swing, info.pattern_revision);
                 metronome_switch(ui, metronome);
                 if let Some(place) = info.place {
                     ui.label(RichText::new(place).strong());
@@ -191,20 +205,25 @@ fn file_buttons(ui: &mut egui::Ui, info: TopBarInfo<'_>) -> Option<MenuAction> {
 ///
 /// On a narrow window the volume and the equalizer take a line each.
 fn master_card(ui: &mut egui::Ui, theme: Theme, master: &mut StripChoice) {
+    // Keep queued adjustments on this document's EQ when it wraps to a new line.
+    let eq_id = ui.scope_id().with("Master EQ");
+    let eq = |ui: &mut egui::Ui, master: &mut StripChoice| {
+        ui.scope_builder(egui::UiBuilder::new().scope_id(eq_id), |ui| {
+            equalizer(ui, master, "Master");
+        });
+    };
     glass_card(ui, theme, |ui| {
-        if ui.available_width() >= WIDE_MASTER_CARD {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Master").strong());
-                channel_strip(ui, theme, master, "Master", None, StripPart::Both);
-            });
-        } else {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Master").strong());
-                channel_strip(ui, theme, master, "Master", None, StripPart::Volume);
-            });
-            ui.horizontal(|ui| {
-                channel_strip(ui, theme, master, "Master", None, StripPart::Equalizer);
-            });
+        style_sliders(ui, theme, None);
+        let wide = ui.available_width() >= WIDE_MASTER_CARD;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Master").strong());
+            volume_slider(ui, &mut master.volume, "Master volume");
+            if wide {
+                eq(ui, master);
+            }
+        });
+        if !wide {
+            ui.horizontal(|ui| eq(ui, master));
         }
     });
 }

@@ -12,8 +12,7 @@ use syzygy_engine::{Beats, BeatsPerBar, Cell, Instrument, Overview, Step, StepDu
 use super::test_support::{heard, ride_and_hat, tempo};
 use super::{
     EqChoice, MAX_CELL_LEN, MAX_DRAFT_LEN, Model, OverviewCache, OverviewState, Position, RowId,
-    SoundChoice, StepChoice, StripChoice, TrackRow, playhead_step, realignment_text,
-    seconds_until_visible_change,
+    SoundChoice, StepChoice, StripChoice, TrackRow, realignment_text, seconds_until_visible_change,
 };
 use crate::arrangement::Snapshot;
 use crate::fixtures::{four_tracks, row, row_mut, shaker, sixteenths};
@@ -492,6 +491,7 @@ fn free_tempo_changes_the_realignment() {
     let mut model = Model {
         rows,
         bpm: tempo(100),
+        swing: syzygy_engine::Swing::Straight,
         master: StripChoice::default(),
     };
     assert_eq!(
@@ -950,14 +950,14 @@ proptest::proptest! {
                 prop_assert!(row.sound.variant <= row.instrument.sounds().last());
                 let step = row.effective_step(model.bpm);
                 prop_assert!(step.beats() > Beats::from_integer(0));
-                prop_assert!(playhead_step(beats, row) < row.cell.len().get());
+                prop_assert!(Position::steady(beats).playhead_step(0, row) < row.cell.len().get());
             }
             let pattern = model.pattern();
             prop_assert_eq!(pattern.tracks.len(), model.rows.len());
             // These must not panic, whatever the tuplets and tempos are.
             let _ = realignment_text(&pattern, BeatsPerBar::FOUR);
             let _ = seconds_until_visible_change(
-                Position::steady(beats),
+                &Position::steady(beats),
                 &model.rows,
                 model.bpm,
             );
@@ -1000,10 +1000,24 @@ fn each_hat_plays_its_own_note_even_when_made_or_replaced_by_a_file() -> Result<
     for (place, key) in [(0, 42), (1, 46), (2, 46)] {
         row_mut(&mut model, 1)?.set_instrument(Instrument::HiHat);
         model.set_sound(1, SoundChoice::builtin(place));
-        assert_eq!(row(&model, 1)?.to_track(model.bpm).part.key().number(), key);
+        assert_eq!(
+            row(&model, 1)?
+                .to_track(model.bpm, model.swing)
+                .part
+                .key()
+                .number(),
+            key
+        );
         row_mut(&mut model, 1)?.sound.file = Some("/hat.wav".into());
         model.make_instrument(1, &|_| false);
-        assert_eq!(row(&model, 1)?.to_track(model.bpm).part.key().number(), key);
+        assert_eq!(
+            row(&model, 1)?
+                .to_track(model.bpm, model.swing)
+                .part
+                .key()
+                .number(),
+            key
+        );
     }
     Ok(())
 }
@@ -1441,5 +1455,80 @@ fn renaming_a_sound_keeps_its_personal_name_through_edits_and_reopening()
     crate::storage::save(&file, &model)?;
     let reopened = crate::storage::load(&file)?;
     assert_eq!(reopened.made_of(0), Some(current));
+    Ok(())
+}
+
+#[test]
+fn swing_changes_the_score_only_when_the_effective_timing_changes() -> Result<(), Box<dyn Error>> {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = Model::default();
+    let mut cache = OverviewCache::of(&model);
+    model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    assert!(cache.refresh(&model.pattern(), &model));
+    let score = cache.state().overview().ok_or("no score")?;
+    assert_eq!(score.cycle(), Beats::from_integer(42));
+    assert_eq!(score.meetings().len(), 52);
+    row_mut(&mut model, 3)?.swing = Some(model.swing);
+    assert!(!cache.refresh(&model.pattern(), &model));
+    row_mut(&mut model, 3)?.swing = Some(Swing::Straight);
+    assert!(cache.refresh(&model.pattern(), &model));
+    let score = cache.state().overview().ok_or("no score")?;
+    assert_eq!(score.cycle(), Beats::from_integer(42));
+    assert_eq!(score.meetings().len(), 40);
+    Ok(())
+}
+
+#[test]
+fn swing_uses_each_tracks_clock_and_leaves_explicit_tuplets_even() -> Result<(), Box<dyn Error>> {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = four_tracks();
+    model.swing = Swing::Eighth(SwingAmount::TRIPLET);
+    model.bpm = tempo(120);
+    row_mut(&mut model, 0)?.own_bpm = Some(tempo(60));
+    row_mut(&mut model, 1)?.step = StepChoice::Tuplet {
+        strokes: 4,
+        beats: 1,
+    };
+    row_mut(&mut model, 2)?.step = StepChoice::Tuplet {
+        strokes: 2,
+        beats: 1,
+    };
+    row_mut(&mut model, 3)?.swing = Some(Swing::Sixteenth(SwingAmount::DEFAULT));
+    row_mut(&mut model, 3)?.muted = true;
+    let times = |pattern: syzygy_engine::Pattern| {
+        pattern
+            .tracks
+            .iter()
+            .filter_map(|t| t.step_time(1))
+            .collect::<Vec<_>>()
+    };
+    let together = [Beats::new(2, 3), Beats::new(1, 4), Beats::new(1, 2)];
+    assert_eq!(times(model.audible_pattern()), together);
+    let mut all = together.to_vec();
+    all.push(Beats::new(3, 10));
+    assert_eq!(times(model.pattern()), all);
+    assert_eq!(
+        row(&model, 0)?.effective_step(model.bpm),
+        StepDuration::EIGHTH
+    );
+    Ok(())
+}
+
+#[test]
+fn equivalent_tuplets_keep_the_same_overview_and_arrangement() -> Result<(), Box<dyn Error>> {
+    use crate::arrangement::Snapshot;
+    let mut model = four_tracks();
+    for (grid, strokes) in [
+        (StepChoice::Eighth, 2),
+        (StepChoice::Sixteenth, 4),
+        (StepChoice::EighthTriplet, 3),
+    ] {
+        row_mut(&mut model, 0)?.step = grid;
+        let mut cache = OverviewCache::of(&model);
+        let before = Snapshot::of(&model).tracks;
+        row_mut(&mut model, 0)?.step = StepChoice::Tuplet { strokes, beats: 1 };
+        assert!(!cache.refresh(&model.pattern(), &model));
+        assert_eq!(Snapshot::of(&model).tracks, before);
+    }
     Ok(())
 }

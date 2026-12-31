@@ -29,12 +29,7 @@ fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
         let before = Layout::of(&app.model);
         change(&mut app.model);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.note_changes(
-                &before,
-                &Layout::of(&app.model),
-                Transport::Stopped,
-                ui.ctx(),
-            );
+            app.note_changes(&before, &Layout::of(&app.model), ui.ctx());
         });
         output.textures_delta.clear();
         output
@@ -110,7 +105,7 @@ fn playing_waits_for_the_next_visible_change() {
     let app = quiet();
     // At 100 bpm each sixteenth lasts 150 ms.
     assert_eq!(
-        app.repaint_wait(activity(Transport::Playing, Some(steady(0.0)))),
+        app.repaint_wait(activity(Transport::Playing, Some(&steady(0.0)))),
         Some(Duration::from_millis(150))
     );
 }
@@ -118,9 +113,10 @@ fn playing_waits_for_the_next_visible_change() {
 #[test]
 fn playing_waits_one_buffer_longer_for_the_position_to_be_published() {
     let app = quiet();
+    let start = steady(0.0);
     let buffered = Activity {
         buffer: Duration::from_millis(5),
-        ..activity(Transport::Playing, Some(steady(0.0)))
+        ..activity(Transport::Playing, Some(&start))
     };
     assert_eq!(app.repaint_wait(buffered), Some(Duration::from_millis(155)));
 }
@@ -128,10 +124,11 @@ fn playing_waits_one_buffer_longer_for_the_position_to_be_published() {
 #[test]
 fn playing_draws_once_more_when_the_new_order_is_due_even_if_the_next_change_is_far() {
     let app = quiet();
+    let start = steady(0.0);
     let due = |look_again| Activity {
         look_again,
         buffer: Duration::from_millis(46),
-        ..activity(Transport::Playing, Some(steady(0.0)))
+        ..activity(Transport::Playing, Some(&start))
     };
     let soon = Duration::from_millis(60);
     assert_eq!(app.repaint_wait(due(Some(soon))), Some(soon));
@@ -157,7 +154,7 @@ fn playing_never_draws_faster_than_the_frame_interval() {
     let app = quiet();
     // A hair before a step: the wait would be microseconds, but is capped.
     assert_eq!(
-        app.repaint_wait(activity(Transport::Playing, Some(steady(0.249_999)))),
+        app.repaint_wait(activity(Transport::Playing, Some(&steady(0.249_999)))),
         Some(FRAME_INTERVAL)
     );
     let settling = Activity {
@@ -179,7 +176,7 @@ fn playing_without_a_known_position_still_polls() {
         Some(MAX_WAIT)
     );
     assert_eq!(
-        app.repaint_wait(activity(Transport::Playing, Some(steady(f64::NAN)))),
+        app.repaint_wait(activity(Transport::Playing, Some(&steady(f64::NAN)))),
         Some(MAX_WAIT)
     );
 }
@@ -208,7 +205,7 @@ fn play_for(
         frames += 1;
         let rendered = Position::steady(published(now));
         let heard = rendered.delayed(latency, app.model.bpm, &app.model.rows);
-        let step = syzygy_document::model::playhead_step(heard.of_track(0), ride);
+        let step = heard.playhead_step(0, ride);
         if shown != Some(step) {
             moves += u32::from(shown.is_some());
             shown = Some(step);
@@ -216,7 +213,7 @@ fn play_for(
         let wait = app
             .repaint_wait(Activity {
                 buffer,
-                ..activity(Transport::Playing, Some(heard))
+                ..activity(Transport::Playing, Some(&heard))
             })
             .ok_or("no wake-up")?;
         now += wait.as_secs_f64();
@@ -391,12 +388,7 @@ fn a_limb_only_edit_asks_for_a_frame_while_stopped() -> Result<(), &'static str>
     let layout = Layout::of(&app.model);
     let delay = |app: &mut DrumApp| {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.note_changes(
-                &layout,
-                &Layout::of(&app.model),
-                Transport::Stopped,
-                ui.ctx(),
-            );
+            app.note_changes(&layout, &Layout::of(&app.model), ui.ctx());
         });
         output.textures_delta.clear();
         output
@@ -413,4 +405,27 @@ fn a_limb_only_edit_asks_for_a_frame_while_stopped() -> Result<(), &'static str>
     assert_eq!(layout, Layout::of(&app.model));
     assert_eq!(delay(&mut app), Some(Duration::ZERO));
     Ok(())
+}
+
+#[test]
+fn a_refused_swing_edit_gets_another_frame_without_play_or_a_preview() {
+    use syzygy_engine::{Swing, SwingAmount};
+    let (app, output, host) = with_sound();
+    let mut harness = harness_for(app);
+    harness.run();
+    output.borrow_mut().calls.clear();
+    output.borrow_mut().queue = fake::Queue::Full(20);
+    harness.state_mut().model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    for _ in 0..8 {
+        fake::advance(&host, RETRY_INTERVAL);
+        harness.step();
+    }
+    assert_eq!(output.borrow().calls, []);
+    assert_eq!(repaint_delay(&harness), Some(RETRY_INTERVAL));
+    output.borrow_mut().queue = fake::Queue::Open;
+    fake::advance(&host, RETRY_INTERVAL);
+    harness.step();
+    harness.run();
+    assert_eq!(output.borrow().calls.len(), 1);
+    assert_eq!(repaint_delay(&harness), Some(Duration::MAX));
 }

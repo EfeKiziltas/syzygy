@@ -20,9 +20,7 @@ use syzygy::theme;
 use syzygy::widgets::leave_list;
 use syzygy_document::instrument::shelf::Shelf;
 use syzygy_document::instrument::{MadeInstrument, MadeSound, TrackInstrument, Voice};
-use syzygy_document::model::{
-    Model, OverviewCache, Position, RowId, SoundChoice, TrackRow, playhead_step,
-};
+use syzygy_document::model::{Model, OverviewCache, Position, RowId, SoundChoice, TrackRow};
 
 /// The stroke a player asked to hear or replace. A delayed request follows the
 /// track and sound across reordering, but never moves to a different stroke.
@@ -121,7 +119,7 @@ pub fn track_list(
     ui: &mut egui::Ui,
     model: &mut Model,
     shelf: &Shelf,
-    position: Option<Position>,
+    position: Option<&Position>,
     overview: &mut OverviewCache,
 ) -> TrackListOutput {
     egui::CentralPanel::default()
@@ -139,7 +137,7 @@ fn list_ui(
     ui: &mut egui::Ui,
     model: &mut Model,
     shelf: &Shelf,
-    position: Option<Position>,
+    position: Option<&Position>,
     overview: &mut OverviewCache,
 ) -> TrackListOutput {
     ui.spacing_mut().item_spacing.y = theme::GRID;
@@ -161,7 +159,7 @@ fn list_ui(
     }
     let changed = first_changed(model, &rows.touched);
     let new = add_controls(ui, model);
-    let score = overview_panel(ui, overview, model, position.map(|position| position.beats));
+    let score = overview_panel(ui, overview, model, position);
     ui.add_space(theme::GRID);
     scroll_list(ui, score.or(rows.shown));
     if let Some(drag) = lifted {
@@ -220,7 +218,7 @@ fn rows_ui(
     ui: &mut egui::Ui,
     model: &mut Model,
     shelf: &Shelf,
-    position: Option<Position>,
+    position: Option<&Position>,
 ) -> Rows {
     let audible = audible_tracks(model);
     let choices = Choices {
@@ -238,7 +236,7 @@ fn rows_ui(
             index,
             count,
             audible: audible.get(index) == Some(&true),
-            playhead: position.map(|position| playhead_step(position.of_track(index), row)),
+            playhead: position.map(|position| position.playhead_step(index, row)),
             master_bpm,
             choices: &choices,
         };

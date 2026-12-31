@@ -103,6 +103,74 @@ They carry a local `instrument_copy` label so edits stay separate after
 reopening. Tracks sharing one instrument keep the same label. The first
 copy has no label, as in older files.
 
+Pattern version 5 carries swing. The pattern and each track can have a
+`swing` field. Omit it for a straight pattern or a track following the
+pattern. Store an explicit straight track as `"straight"`, even if the
+pattern is straight too. The other choices use `"eighth"` or `"sixteenth"`
+with a percentage or an exact triplet, for example
+`{"eighth":{"percent":60}}` or `{"sixteenth":"triplet"}`. Validate whole
+percentages with `SwingAmount::new`. Straight patterns without overrides
+still use the oldest version sufficient for the remaining settings.
+
+Apply `StepDuration::swung` before converting the track to master beats.
+Use `time_of` and `duration_at` for actual positions and widths. The nominal
+`beats` is for the editing grid. The cycle includes the swing phase as
+well as the cell. Use `Track::indexed_strokes` when filtering out rests but
+keeping each hit's place in the cycle. For display, `StepDuration::position_at`
+gives the absolute step and next boundary in beats.
+
+The sequencer keeps the clocks from before a batch of edits, keyed by
+track ID for at most `MAX_TRACKS` tracks. Removing and restoring a track
+in that batch preserves the offbeat it still owes. A nonempty render or
+a restart ends the batch. A separate question is which clock a listener
+hears while those frames travel to the speakers.
+
+For each track and the master, the sequencer remembers the current clock
+and 32 earlier transitions in a fixed ring. Each entry starts on a frame
+and gives the exact beat, tempo and grid, plus the track’s phase and
+cell length or the count-in length and bar.
+Play sets the count length. A new bar takes effect on the next click.
+Only a change of rate, phase, grid, cell length or count that reaches a
+sample uses space. Moving a row keeps its ring. Neither the pre-edit
+snapshot nor hi-hat lookahead copies that ring. The count and groove share one frame
+counter. Play starts a new run, as does playback on a replacement device.
+
+At 48 kHz with 256-frame buffers, 100 ms of output delay can span 19
+buffer changes. With more than 32 transitions in flight, the display
+extends the oldest retained clock backwards to the requested frame,
+clamping at the start of that clock's count or pattern. It recovers as
+soon as that frame enters the retained range. Playback and WAV timing
+are unaffected.
+
+Read the clocks, grids and output delay together with `Player::playback`.
+The sequencer has already applied the delay, including any tempo changes.
+When several steps share one sample, the playhead shows the last of
+them. The first step at or beyond the next half-frame belongs to a later
+sample, even when the buffer starts on the downbeat after a count.
+`Player::position_beats` and `Player::track_position_beats` still follow the
+renderer. Match each row by track ID. While the callback is publishing,
+the window uses the last complete reading and tries again on the next
+frame when `Playback::cached` is set. `Playback::grid_change` gives the
+earliest pending change of rate, phase, grid, cell length or count.
+Allow a buffer for the next reading. The arrangement, tempo and metronome
+can reach a full queue separately. Recheck the clocks as each change
+is accepted. A forced resend keeps the device’s last accepted rate.
+
+Wrap the playhead at the published `TrackPosition::cell_len`. The row
+can already have more or fewer squares. The overview checks the audible
+grid, length, rate and phase against the score it has laid out, even
+when a control higher in the window has already changed the model.
+
+Use `Playback::count_bar` for the click reaching the listener. For each
+matched track, `TrackPosition::shifted` says whether it has moved away
+from its phase for a fresh Play. `Track::in_phase_on` compares the exact
+local beat with the beat a fresh start would reach at the current rates.
+A whole number of cell and swing cycles makes no difference. Use the
+local grid in effect at that frame, including a swing change within a
+buffer. A length edit can change the answer even at a steady tempo.
+While either clock predates its retained history, no shift can be
+confirmed. The next reading within both rings restores the comparison.
+
 When a release adds a new kind, knob, colour or track setting, check
 `FORMAT_VERSION` there and `LIST_VERSION` in
 `crates/document/src/instrument/shelf.rs` for anything saved on the list.

@@ -649,3 +649,22 @@ fn a_stroke_by_hand_takes_a_voice_as_any_other_does() -> TestResult {
     assert_eq!(fading(&sequencer), 1);
     Ok(())
 }
+
+#[test]
+fn the_same_slot_keeps_ringing_when_an_explicit_id_matches_a_default_one() -> TestResult {
+    let tracks = pattern(vec![
+        track(".", StepDuration::QUARTER)?,
+        track("X", StepDuration::QUARTER)?,
+    ]);
+    let sounds = vec![sound(vec![0.0]), sound(vec![1.0; 320])];
+    let arrangement = Arrangement::new(tracks, sounds)?.with_track_ids(vec![crate::TrackId(1)]);
+    let mut player = Sequencer::new(48_000, Tempo::new(120)?);
+    let _ = player.set_arrangement(arrangement.clone());
+    player.play();
+    assert_eq!(render(&mut player, 1), [1.0]);
+    let _ = player.set_arrangement(arrangement);
+    // A discarded voice would have faded to silence in three milliseconds.
+    let tail = render(&mut player, 240);
+    assert_eq!(tail.last(), Some(&1.0));
+    Ok(())
+}

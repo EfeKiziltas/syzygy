@@ -269,6 +269,47 @@ mod tests {
     }
 
     #[test]
+    fn swing_stays_in_phase_across_rests_and_ends_before_the_next_cycle() -> TestResult {
+        use syzygy_engine::{Swing, SwingAmount};
+        let pattern = Pattern {
+            tracks: vec![Track {
+                part: Instrument::Kick.into(),
+                cell: "X..".parse()?,
+                step: StepDuration::SIXTEENTH.swung(Swing::Sixteenth(SwingAmount::DEFAULT)),
+            }],
+        };
+        let impulse: Sound = Arc::from([0.5]);
+        let arrangement = Arrangement::new(pattern, vec![impulse])?;
+        let tempo = Tempo::new(120)?;
+        let span = arrangement.pattern().cycle().ok_or("missing cycle")?;
+        assert_eq!(span, Beats::new(3, 2));
+        let bytes = wav_bytes(&arrangement, tempo, span, 48_000, StripSettings::NEUTRAL)?;
+        let (_, samples) = read(bytes)?;
+        // 1.5 beats at 120 bpm, followed by one second for the tail.
+        assert_eq!(samples.len(), 84_000);
+        let frames: Vec<_> = samples
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (*s != 0).then_some(i))
+            .collect();
+        assert_eq!(frames, [0, 19_200]);
+        let mut player = Mixer::new(48_000, tempo);
+        let _ = player.sequencer_mut().set_arrangement(arrangement);
+        player.sequencer_mut().play();
+        let mut live = vec![0.0; 36_001];
+        for chunk in live.chunks_mut(256) {
+            player.render(chunk);
+        }
+        let frames: Vec<_> = live
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (*s != 0.0).then_some(i))
+            .collect();
+        assert_eq!(frames, [0, 19_200, 36_000]);
+        Ok(())
+    }
+
+    #[test]
     fn wav_and_midi_keep_the_last_ride_that_rounds_to_the_first_tail_frame() -> TestResult {
         use midly::{MidiMessage, Smf, TrackEventKind};
 

@@ -64,7 +64,11 @@ fn open(harness: &mut Shown, list: &str) {
     assert!(egui::Popup::is_any_open(&harness.ctx), "{list}");
 }
 
-const LISTS: [(&str, &str); 7] = [
+const LISTS: [(&str, &str); 11] = [
+    ("Pattern swing", "Straight (50%)"),
+    ("Pattern swing", "1/8 swing · exact 2:1"),
+    ("Track 1 swing", "Follow pattern"),
+    ("Track 1 swing", "1/16 swing"),
     ("Track 1 limb", "Right hand"),
     ("Track 1 instrument", "Cowbell"),
     ("Track 1 instrument", "Make my own Ride…"),
@@ -613,4 +617,265 @@ fn the_next_column_of_ride_sounds_can_be_chosen_with_right_and_enter() -> TestRe
     assert_eq!(focused_name(&harness).as_deref(), Some("Track 1 sound"));
     assert_eq!(row(&harness, 0)?.sound.variant, 1);
     Ok(())
+}
+
+#[test]
+fn the_swing_amount_stays_beside_its_menu_as_the_card_wraps() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = four_tracks();
+    model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    model.rows.first_mut().ok_or("track")?.swing = Some(Swing::Eighth(SwingAmount::DEFAULT));
+    let mut harness = shown(model);
+    for size in [
+        MIN_SIZE,
+        OPENING_SIZE,
+        egui::vec2(1_120.0, OPENING_SIZE.y),
+        egui::vec2(1_150.0, OPENING_SIZE.y),
+    ] {
+        harness.set_size(size);
+        harness.run();
+        for name in ["Pattern swing", "Track 1 swing"] {
+            let menu = harness.get_by_label(name).rect();
+            let number = harness.get_by_label(&format!("{name} percentage")).rect();
+            assert!(
+                menu.y_range().contains(number.center().y),
+                "{size:?} {menu:?} {number:?}"
+            );
+            assert!(harness.ctx.content_rect().contains_rect(number), "{name}");
+        }
+    }
+    Ok(())
+}
+
+/// Capture the target before the layout or document changes.
+fn delayed_value(node: egui_kittest::Node<'_>, value: f64) -> egui::Event {
+    use egui::accesskit::{Action, ActionData, ActionRequest};
+    let (target_node, target_tree) = node.accesskit_node().locate();
+    egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::SetValue,
+        target_node,
+        target_tree,
+        data: Some(ActionData::NumericValue(value)),
+    })
+}
+
+#[test]
+fn queued_tempo_and_length_edits_survive_neighbouring_row_controls() -> TestResult {
+    use super::test_support::delayed_click;
+    for size in [MIN_SIZE, OPENING_SIZE] {
+        let mut h = shown(four_tracks());
+        h.set_size(size);
+        h.run();
+        let len = row(&h, 0)?.cell.len().get();
+        let longer = delayed_click(h.get_by_label("Track 1 longer cell"));
+        h.get_by_label("Track 1 own tempo").click();
+        h.run();
+        h.event(longer);
+        h.run();
+        assert_eq!(row(&h, 0)?.cell.len().get(), len + 1);
+
+        let tempo = delayed_value(h.get_by_label("Track 1 own tempo BPM"), 137.0);
+        let shorter = delayed_click(h.get_by_label("Track 1 shorter cell"));
+        for item in ["Track 1 step duration", "Tuplet"] {
+            h.get_by_label(item).click();
+            h.run();
+        }
+        h.event(tempo);
+        h.run();
+        h.event(shorter);
+        h.run();
+        let track = row(&h, 0)?;
+        assert_eq!(track.own_bpm.map(syzygy_engine::Tempo::bpm), Some(137));
+        assert_eq!(track.step, StepChoice::DEFAULT_TUPLET);
+        assert_eq!(track.cell.len().get(), len);
+    }
+    Ok(())
+}
+
+#[test]
+fn pasting_a_long_number_keeps_the_targets_after_its_label() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount, Tempo};
+    for field in [
+        "Track 1 tuplet steps",
+        "Track 1 tuplet beats",
+        "Track 1 swing percentage",
+    ] {
+        let mut model = four_tracks();
+        let track = model.rows.first_mut().ok_or("row")?;
+        track.step = StepChoice::DEFAULT_TUPLET;
+        track.swing = Some(Swing::Sixteenth(SwingAmount::DEFAULT));
+        track.own_bpm = Some(Tempo::new(120)?);
+        let mut h = window(quiet_for(model), 928.0, egui::Theme::Dark);
+        h.run();
+        let bpm = "Track 1 own tempo BPM";
+        let targets = |h: &Shown| {
+            [bpm, "Track 1 shorter cell", "Track 1 tuplet beats"]
+                .map(|name| h.get_by_label(name).accesskit_node().locate())
+        };
+        let before = targets(&h);
+        let adjustment = delayed_value(h.get_by_label(bpm), 137.0);
+        h.get_by_label(field).click();
+        h.run();
+        h.event(egui::Event::Paste(format!("{}12", "0".repeat(90))));
+        h.run();
+        assert_eq!(focused_name(&h).as_deref(), Some(field));
+        assert_eq!(targets(&h), before, "{field}");
+        h.event(adjustment);
+        h.run();
+        assert_eq!(row(&h, 0)?.own_bpm, Some(Tempo::new(137)?));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_delayed_swing_edit_still_reaches_the_percentage_after_inserting_a_tuplet() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    for target in [0, 1] {
+        let mut model = four_tracks();
+        let other = Some(Swing::Sixteenth(SwingAmount::DEFAULT));
+        model.rows.get_mut(1).ok_or("second track")?.swing = other;
+        let mut h = shown(model);
+        for item in ["Track 1 swing", "1/16 swing"] {
+            h.get_by_label(item).click();
+            h.run();
+        }
+        let adjustment = delayed_value(h.get_by_label("Track 1 swing percentage"), 71.0);
+        for item in ["Track 1 step duration", "Tuplet"] {
+            h.get_by_label(item).click();
+            h.run();
+        }
+        assert_eq!(row(&h, 0)?.step, StepChoice::DEFAULT_TUPLET);
+        if target == 1 {
+            h.state_mut().model.move_row(0, 1);
+            h.run();
+        }
+        h.event(adjustment);
+        h.run();
+        assert_eq!(row(&h, target)?.step, StepChoice::DEFAULT_TUPLET);
+        assert_eq!(
+            row(&h, target)?.swing,
+            Some(Swing::Sixteenth(SwingAmount::new(71).ok_or("amount")?))
+        );
+        assert_eq!(row(&h, 1 - target)?.swing, other);
+    }
+    Ok(())
+}
+
+#[test]
+fn replacing_a_pattern_retires_its_swing_adjustment() -> TestResult {
+    use super::test_support::with_sound_for;
+    use syzygy_document::storage;
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = four_tracks();
+    model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    let (app, _, host) = with_sound_for(model.clone());
+    let mut h = window(app, 1000.0, egui::Theme::Dark);
+    h.run();
+    let label = "Pattern swing percentage";
+    let adjustment = delayed_value(h.get_by_label(label), 71.0);
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("another.json");
+    model.swing = Swing::Sixteenth(SwingAmount::new(65).ok_or("65")?);
+    storage::save(&path, &model)?;
+    host.borrow_mut().answers = [path].into();
+    h.get_by_label("Open…").click();
+    h.run();
+    assert_eq!(h.state().model.swing, model.swing);
+    h.event(adjustment);
+    h.run();
+    assert_eq!(h.state().model.swing, model.swing);
+    assert!(!h.state().is_edited());
+    h.get_by_label(label).set_value_accesskit(71.0);
+    h.run();
+    assert_eq!(
+        h.state().model.swing,
+        Swing::Sixteenth(SwingAmount::new(71).ok_or("71")?)
+    );
+    assert!(h.state().is_edited());
+    Ok(())
+}
+
+#[test]
+fn replacing_or_reopening_a_pattern_retires_its_tempo_and_master_adjustments() -> TestResult {
+    use super::test_support::with_sound_for;
+    use syzygy_document::storage;
+    use syzygy_engine::Tempo;
+
+    let mut model = four_tracks();
+    let (app, _, host) = with_sound_for(model.clone());
+    let mut h = window(app, 1000.0, egui::Theme::Dark);
+    h.run();
+    let tempo = "Tempo in beats per minute";
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("another.json");
+    model.bpm = Tempo::new(165)?;
+    storage::save(&path, &model)?;
+    host.borrow_mut().answers = [path.clone(), path].into();
+    for _ in 0..2 {
+        let adjustments = [tempo, "Master volume", "Master equalizer mid"]
+            .map(|name| delayed_value(h.get_by_label(name), 71.0));
+        let switch = h.get_by_label("Metronome").accesskit_node().locate();
+        h.get_by_label("Open…").click();
+        h.run();
+        assert_eq!(h.state().model.bpm, model.bpm);
+        for adjustment in adjustments {
+            h.event(adjustment);
+        }
+        h.run();
+        assert_eq!(h.state().model.bpm, model.bpm);
+        assert_eq!(h.state().model.master, model.master);
+        assert!(!h.state().is_edited());
+        assert_eq!(
+            h.get_by_label("Metronome").accesskit_node().locate(),
+            switch
+        );
+    }
+    let fresh = h.get_by_label(tempo).accesskit_node().locate();
+    h.get_by_label(tempo).set_value_accesskit(71.0);
+    h.run();
+    assert!(h.state().is_edited());
+    for (action, expected) in [("Undo", 165), ("Redo", 71)] {
+        h.get_by_label(action).click();
+        h.run();
+        assert_eq!(h.state().model.bpm, Tempo::new(expected)?);
+        assert_eq!(h.get_by_label(tempo).accesskit_node().locate(), fresh);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_master_adjustment_survives_the_layout_breakpoint() {
+    let wide = egui::vec2(1000., 640.);
+    for (from, to) in [(wide, MIN_SIZE), (MIN_SIZE, wide)] {
+        let mut h = window(quiet_for(four_tracks()), from.x, egui::Theme::Dark);
+        h.run();
+        let mid = "Master equalizer mid";
+        h.get_by_label(mid).set_value_accesskit(12.0);
+        h.run();
+        assert_eq!(h.state().model.master.eq.mid, 12);
+        // The slider and its numeric editor are separate accessibility targets.
+        h.get_by_role_and_label(egui::Role::Slider, mid).focus();
+        h.run();
+        let adjustment = delayed_value(h.get_by_label(mid), -3.0);
+        let controls = [
+            "Master volume",
+            "Master equalizer low",
+            mid,
+            "Master equalizer high",
+            "Reset master equalizer",
+        ];
+        let before = controls.map(|name| h.get_by_label(name).accesskit_node().locate());
+        h.set_size(to);
+        h.run();
+        assert_eq!(
+            before,
+            controls.map(|name| h.get_by_label(name).accesskit_node().locate())
+        );
+        assert_eq!(focused_name(&h).as_deref(), Some(mid));
+        press(&mut h, Key::ArrowLeft);
+        assert_eq!(h.state().model.master.eq.mid, 11);
+        h.event(adjustment);
+        h.run();
+        assert_eq!(h.state().model.master.eq.mid, -3, "resize from {from:?}");
+    }
 }

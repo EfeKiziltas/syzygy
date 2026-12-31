@@ -142,7 +142,7 @@ pub(super) fn add_preset(
     browse(
         ui,
         list,
-        &format!("{scope} add from kit"),
+        format!("{scope} add from kit"),
         current.and_then(|sound| sound.articulation),
         "presets",
         "Choose a new sound to add to this instrument.",
@@ -174,7 +174,7 @@ pub(super) fn load_preset(
     let picked = browse(
         ui,
         list,
-        &format!("{scope} load {what}"),
+        format!("{scope} load {what}"),
         sound.articulation,
         "presets",
         note,
@@ -218,14 +218,14 @@ pub(super) fn stroke_picker(
     let name = format!("{scope} playing technique");
     ui.label("Played as");
     let picked = if let Some(instrument) = kit_family {
-        drop_down(ui, list, &name, |ui| {
+        drop_down(ui, list, name, |ui| {
             strokes(ui, instrument, current).map(Some)
         })
     } else {
         browse(
             ui,
             list,
-            &name,
+            name,
             current,
             "strokes",
             "Changing technique sets the limbs, hi-hat closing and standard MIDI note.",
@@ -264,7 +264,7 @@ fn strokes(
 fn browse<T>(
     ui: &mut egui::Ui,
     list: ComboBox,
-    name: &str,
+    name: impl Into<String>,
     stroke: Option<Articulation>,
     kind: &str,
     note: &str,

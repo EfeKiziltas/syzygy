@@ -4,11 +4,13 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use syzygy_audio::{Arrangement, Metronome, StripSettings, Transport};
+use syzygy_document::model::{Position, TrackTiming};
 use syzygy_engine::{Step, Tempo};
 use syzygy_player::AudioError;
 
@@ -52,6 +54,11 @@ pub enum Queue {
     Broken,
 }
 
+/// A cell as published by the test device before any later edit.
+pub fn cell(row: &syzygy_document::model::TrackRow) -> (syzygy_audio::TrackId, NonZeroUsize) {
+    (syzygy_audio::TrackId(row.id.get()), row.cell.len())
+}
+
 /// What the fake sound output was told and what it will say about itself.
 #[derive(Debug)]
 pub struct OutputState {
@@ -64,8 +71,16 @@ pub struct OutputState {
     pub position: f64,
     /// Where the last Play began: 0, or before that by the count-in.
     pub start: f64,
+    /// Bar the fake listener last heard. Tests can advance to the next click.
+    pub count_bar: Option<syzygy_engine::BeatsPerBar>,
+    pub cells: Vec<(syzygy_audio::TrackId, NonZeroUsize)>,
+    pub tempo: Tempo,
+    pub track_tempos: Vec<Tempo>,
+    pub steps: Vec<syzygy_engine::StepDuration>,
     /// The position of each track on its own clock; a track without an entry is at `position`.
     pub track_positions: Vec<f64>,
+    /// The sequencer decides phase before playhead rounding, by track identity.
+    pub shifted: Vec<syzygy_audio::TrackId>,
     /// How often the positions are published; `None` is not known yet.
     pub buffer: Option<Duration>,
     /// The device was lost.
@@ -73,6 +88,8 @@ pub struct OutputState {
     pub sample_rate: u32,
     /// What the output reports as its latency; `None` is not known yet.
     pub latency: Option<Duration>,
+    pub cached: bool,
+    pub grid_change: Option<Duration>,
     pub queue: Queue,
 }
 
@@ -87,11 +104,19 @@ pub fn output() -> SharedOutput {
         then: None,
         position: 0.0,
         start: 0.0,
+        count_bar: None,
+        cells: Vec::new(),
+        tempo: Tempo::clamped(100),
+        track_tempos: Vec::new(),
+        steps: Vec::new(),
         track_positions: Vec::new(),
+        shifted: Vec::new(),
         buffer: None,
         failed: false,
         sample_rate: 44_100,
         latency: None,
+        cached: false,
+        grid_change: None,
         queue: Queue::Open,
     }))
 }
@@ -152,24 +177,66 @@ impl AudioOutput for FakeOutput {
         self.accept(Call::Strike(track, step))
     }
     fn set_metronome(&mut self, metronome: Option<Metronome>) -> Result<(), AudioError> {
-        self.accept(Call::Metronome(metronome))
+        let bar = metronome.as_ref().map(Metronome::beats_per_bar);
+        self.accept(Call::Metronome(metronome))?;
+        let mut state = self.0.borrow_mut();
+        if state.transport == Transport::Stopped {
+            state.count_bar = bar;
+        }
+        Ok(())
     }
     fn click(&mut self) -> Result<(), AudioError> {
         self.accept(Call::Click)
     }
-    fn position_beats(&self) -> f64 {
-        self.0.borrow().position
-    }
-    fn start_beats(&self) -> f64 {
-        self.0.borrow().start
-    }
-    fn track_position_beats(&self, track: usize) -> f64 {
+    fn playback(&self) -> syzygy_player::Playback {
         let state = self.0.borrow();
-        state
-            .track_positions
-            .get(track)
-            .copied()
-            .unwrap_or(state.position)
+        // The test device supplies a single steady clock per track. Like a
+        // real device it reports the audible instant to the window.
+        let raw = Position {
+            start: state.start,
+            tracks: std::array::from_fn(|i| {
+                state
+                    .track_positions
+                    .get(i)
+                    .copied()
+                    .unwrap_or(state.position)
+            }),
+            timing: std::array::from_fn(|i| {
+                let &(_, cell_len) = state.cells.get(i)?;
+                Some(TrackTiming {
+                    cell_len,
+                    tempo: state.track_tempos.get(i).copied().unwrap_or(state.tempo),
+                    step: state
+                        .steps
+                        .get(i)
+                        .copied()
+                        .unwrap_or(syzygy_engine::StepDuration::EIGHTH),
+                })
+            }),
+            ..Position::steady(state.position)
+        };
+        let heard = raw.delayed(state.latency.unwrap_or_default(), state.tempo, &[]);
+        syzygy_player::Playback {
+            count_bar: state.count_bar,
+            beats: heard.beats,
+            start: state.start,
+            latency: state.latency,
+            grid_change: state.grid_change,
+            cached: state.cached,
+            tempo: state.tempo,
+            tracks: std::array::from_fn(|i| {
+                let timing = heard.timing.get(i).copied().flatten()?;
+                let &(id, _) = state.cells.get(i)?;
+                Some(syzygy_player::TrackPosition {
+                    cell_len: timing.cell_len,
+                    shifted: !heard.is_counting_in() && state.shifted.contains(&id),
+                    id,
+                    beats: heard.of_track(i),
+                    tempo: timing.tempo,
+                    step: timing.step,
+                })
+            }),
+        }
     }
     fn buffer_duration(&self) -> Option<Duration> {
         self.0.borrow().buffer
@@ -342,5 +409,34 @@ mod tests {
                 .arrangement()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_track_cannot_be_shifted_while_the_listener_still_hears_the_count()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let output = output();
+        let mut state = output.borrow_mut();
+        let id = syzygy_audio::TrackId(1);
+        state.transport = Transport::Playing;
+        state.start = -4.0;
+        state.position = 0.1;
+        state.cells = vec![(id, std::num::NonZeroUsize::MIN)];
+        state.track_positions = vec![0.1];
+        state.tempo = tempo(120)?;
+        state.track_tempos = vec![tempo(240)?];
+        state.shifted = vec![id];
+        state.latency = Some(Duration::from_millis(100));
+        drop(state);
+        let fake = FakeOutput(Rc::clone(&output));
+        let shown = fake.playback();
+        assert!(shown.beats < 0.0);
+        let shifted =
+            |p: syzygy_player::Playback| p.tracks.first().copied().flatten().map(|t| t.shifted);
+        assert_eq!(shifted(shown), Some(false));
+        output.borrow_mut().latency = None;
+        assert_eq!(shifted(fake.playback()), Some(true));
+        output.borrow_mut().shifted.clear();
+        assert_eq!(shifted(fake.playback()), Some(false));
+        Ok(())
     }
 }

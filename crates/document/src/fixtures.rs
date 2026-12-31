@@ -28,6 +28,7 @@ pub fn sixteenths(tracks: &[(Instrument, &str)]) -> Model {
     Model {
         rows,
         bpm: Tempo::clamped(100),
+        swing: syzygy_engine::Swing::Straight,
         master: StripChoice::default(),
     }
 }

@@ -212,7 +212,7 @@ fn pressed_once(input: &egui::InputState, button: egui::Key) -> bool {
 pub fn drop_down<T>(
     ui: &mut egui::Ui,
     list: ComboBox,
-    name: &str,
+    name: impl Into<String>,
     items: impl FnOnce(&mut egui::Ui) -> Option<T>,
 ) -> InnerResponse<Option<T>> {
     let shown = list.show_ui(ui, |ui| {

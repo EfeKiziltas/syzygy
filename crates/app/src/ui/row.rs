@@ -12,11 +12,11 @@ use super::pickers::{
 use super::row_edit::RowEdit;
 use super::row_tools::{ROW_TOOLS_WIDTH, row_tools};
 use super::steps::step_grid;
-use super::strip::{StripPart, channel_strip};
+use super::strip::equalizer;
 use super::{Request, Section, control_name, glass_card, track_name};
 use crate::reorder::Extent;
 use syzygy::theme;
-use syzygy::widgets::{instrument_dot, problem_line};
+use syzygy::widgets::{instrument_dot, problem_line, style_sliders};
 use syzygy_document::model::{RowId, TrackRow};
 
 /// How strongly the card of a track that is being dragged is drawn.
@@ -154,7 +154,7 @@ fn top_line(
             .allocate_ui_with_layout(
                 egui::vec2(controls_width, 0.0),
                 Layout::left_to_right(Align::Center).with_main_wrap(true),
-                |ui| row_controls(ui, theme, context, row),
+                |ui| row_controls(ui, theme, context, row, line.right()),
             )
             .inner;
         if row_tools(ui, line, context.index, row, accent) {
@@ -180,9 +180,8 @@ fn equalizer_section(
         return;
     }
     ui.horizontal_wrapped(|ui| {
-        let scope = track_name(index);
-        let part = StripPart::Equalizer;
-        channel_strip(ui, theme, &mut row.strip, &scope, Some(accent), part);
+        style_sliders(ui, theme, Some(accent));
+        equalizer(ui, &mut row.strip, &track_name(index));
     });
 }
 
@@ -225,6 +224,7 @@ fn row_controls(
     theme: Theme,
     context: RowContext<'_>,
     row: &mut TrackRow,
+    right: f32,
 ) -> CardOutput {
     let RowContext { index, .. } = context;
     let handle = grip_handle(ui, theme, index, context.count, row.id);
@@ -257,6 +257,12 @@ fn row_controls(
         row.own_bpm,
         context.master_bpm,
     ));
+    // Only the first line shares its space with the mixer. Once the
+    // controls wrap, use the whole card so the grid stays in view.
+    if ui.cursor().top() >= ui.max_rect().top() + theme::CONTROL_HEIGHT {
+        ui.expand_to_include_x(right);
+    }
+    super::swing::track_swing(ui, index, &mut row.swing);
     edits.extend(length_buttons(ui, index, row.cell.len().get()).map(RowEdit::SetLength));
     edits.extend(notation_field(ui, index, row).map(RowEdit::SetNotation));
     if row.instrument.made().is_some() {

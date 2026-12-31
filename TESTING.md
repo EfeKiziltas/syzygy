@@ -20,6 +20,138 @@ conversion preserves, normalises, derives or drops.
   must stay independently editable? Check cloning, equality, selection and caches.
 - Which identity belongs to the track, the slot or its contents? When does each
   expire? Make invalid combinations impossible in the type where practical.
+  Remove, restore and reorder a track before another frame plays. Check that
+  restoring its ID preserves its clock and a replacement gets a fresh one.
+- Does the engine supply each sounding step's absolute index, boundary and
+  duration? Check playback, export and display against the same hand-counted
+  pattern with rests. Use the nominal length for the editing grid.
+- Before adding history, can an existing owner keep or move the state instead?
+  Name its owner and bound. Test what survives an empty buffer, what expires
+  on the next frame and what a restart clears.
+
+## Swing through the next edit
+
+1. Set the starter to 1/16 swing at 60%. Expect 52 meetings in 42 beats.
+   Keep the kick straight and check for 40 meetings. Undo, redo, move the
+   kick and reopen. A track fixed at the pattern's current amount must
+   stay there when the pattern changes. Check the same after recovery.
+2. At 120 BPM and 48 kHz, straight eighths land 12,000 frames apart. Change
+   to exact 2:1 at frame 14,000. Expect the next two hits at 24,000 and
+   40,000. Reverse the edit and check the pending hit at 16,000. Repeat
+   with a full queue, a change of tempo and a track on its own beat.
+3. Put `X..` on sixteenths with 60% sixteenth swing. A cycle lasts 1½ beats.
+   Compare the live impulses and WAV at frames 0 and 19,200. MIDI starts
+   are at ticks 0 and 80 at 100 ticks per beat. The next cycle starts at
+   frame 36,000 and belongs only to continuing playback.
+4. Compare 1/8 swing at exact 2:1 with 67% against a triplet. Only exact
+   2:1 meets the last triplet. Check the limb warning, on-screen overview
+   and SVG. Try an explicit four-over-one tuplet too. It stays even.
+5. Put a straight and a swung track on eighths. Move the swung track
+   while the queue is full. At 0.6 beats with 75% swing, the straight
+   track should show step two and the swung one step one. Check again
+   between acceptance and the first buffer, then after publication.
+6. Change swing on consecutive beats with 450 ms of latency at 400 BPM.
+   Check the playhead against the spacing three beats ago. Switch swung
+   eighths to two-over-one halfway through a beat. The pending offbeat
+   still uses the old swing. Check allocation counts on the first frame
+   of the next beat as well as when the command arrives.
+7. At 44.1 kHz and 76 BPM, beat one rounds up to frame 34,816. Add a
+   swung track there or bring one back from 75 BPM. Exact 2:1 plays at
+   frames 34,816 and 58,026. Send the edit twice before rendering.
+8. Change quarters to swung sixteenths just after a callback, with 46 ms
+   buffers and 50 ms output delay. The edit is taken at 46 ms and heard
+   at 96 ms. The callback at 92 ms still shows quarters. Expect the new
+   grid at 138 ms. Overlap a clock read with publication and check that
+   the window asks for another draw even if the cached grid was slow.
+9. In case 2, remove the track at frame 14,000 and undo the removal
+   before another frame plays. Check both directions through the window,
+   the queue and the sequencer. An empty buffer preserves the old clock.
+   A frame played without the track or a different ID starts a fresh grid.
+10. Save the screen reader target for a track's swing amount. Choose a
+    tuplet and send 71 to the old target. The percentage must change to 71
+    and the tuplet must stay at five over four. Try a move as well.
+11. With half a beat of the count left at 20 BPM, change to 400 BPM.
+    For 46 ms buffers the window should check again within 63 ms of
+    acceptance, even after a full queue. Check the first audible downbeat
+    and both adjacent frames with a delay that crosses zero.
+12. At 60 BPM, set one track to 240 BPM and use 60% sixteenth swing.
+    At 120 MIDI ticks per beat, `.X..` starts at 9 and ends at 15.
+    `X..` has gates from 0 to 9 and 24 to 30. Include the rests when
+    counting the steps. Verify off before on at a shared tick.
+13. Try 5,333,500 ns of output delay at 48 kHz. A change at frame zero
+    of a buffer is still unheard 256 frames later. Check the next frame.
+    For a seven-over-one tuplet at 400 BPM, subtract 10 ms from frame
+    27,933,696 at 44.1 kHz. Expect step six, counting from one.
+    Scale swung eighths from 300 to 120 BPM. At beat 1.2 the next change
+    with 60% swing is 120 ms away. Check the playhead and the redraw.
+14. At 48 kHz with 100 ms of delay, change from 120 to 240 BPM at
+    frame 20,400. Expect 0.65 beats immediately and 0.75 after another
+    2,400 frames. Try 120 to 60 at frame 18,000 and expect 0.55. Check
+    the redraw deadline with no tracks too. Rejoin a master at the same
+    rate but a different beat and check the old phase until the change
+    arrives. Count across zero and cancel a count with clicks in flight.
+15. Send a new tempo every 256 frames. Check the first unheard change,
+    then exceed the ring capacity, check the fallback and let it recover.
+    Repeat with sound, volume, EQ, strokes, moves and a tempo edit undone
+    before rendering. These must leave the earliest transition intact.
+    At a fractional step boundary compare the playhead with the actual
+    impulse on both sides, with the onset rounded each way. At 400 BPM
+    and 1/1024 beat per step, sum the impulses through each listener
+    frame at 4 kHz. At 3 kHz check both strokes on the first frame
+    after a count. At 760 Hz, switch 1/512-beat steps to scaled 75%
+    eighth swing at frame 57. Compare the preview of frame 114 with
+    its four impulses and the delayed reading. Both must end at step
+    index 513.
+16. Refuse a shorter grid or faster independent tempo at the end of a
+    count, then accept it during playback. Check the first redraw and
+    alignment. Undo before acceptance. Split the arrangement and master
+    tempo across buffers, including two equal lengths in master beats
+    that mean different local grids. Turn off a three-beat count at −2.5
+    beats. Expect Count-in 1 during a refusal and until the change is heard.
+    Refuse a seven-beat bar before cancellation too. On acceptance check
+    the old click, the next click and the downbeat through output delay.
+    Let cancellation reach the callback between two reads in one UI frame.
+    At the downbeat send a rate edit just before and just after the queue
+    drains. Undo before rendering, then repeat with a real buffer between
+    edits. Check the warning against the published phase through a refused
+    rejoin, a forced resend of the same BPM and the next Play.
+17. Save the screen reader target for 60% pattern swing. Open a pattern
+    at 65% and send 71 to the old target. The new pattern must remain at
+    65% and unedited. Repeat for tempo, master volume and EQ, including
+    reopening the same file. Check fresh input, Undo, Redo and the
+    identity of the metronome switch. Keep a queued master EQ change
+    through a resize from 1,000 to 820 points and back in the same file.
+    With a connected output and playback stopped, check the painted EQ
+    on the first narrow frame. Show tuplets and Own tempo while a BPM
+    edit or length button press is in flight. Check the original track.
+18. Give a track an explicit ID equal to another track’s default. Put the
+    newcomer above and below the surviving track, then move both tracks.
+    Check that each old clock and voice follows at most one row.
+19. Play two `X...` sixteenth cells at 120 and 240 BPM. After half a
+    second, set the second to 120. Both playheads and hits coincide,
+    so no restart warning should appear. Repeat with five steps or
+    start at 180 and expect the warning. Test an odd cell whose swing
+    pair has yet to repeat. Change its length with audio in flight.
+20. Remove an independent track for a buffer and restore it mid-beat.
+    With 100 ms delay, the first publication must already announce its
+    first audible frame. Check the warning one frame before and on it.
+21. At 120 BPM with 100 ms of output delay, lengthen `X...` on
+    sixteenths 525 ms after Play. After another 80 ms the listener
+    hears the first step of the old repeat. The first square should
+    light up, then the fifth 20 ms later. Check the requested redraw.
+    Shorten `...X` while its fourth step is in flight. No remaining
+    square should light up for that step. Repeat with swing and with a
+    full queue. Check one sample before the change and on the change.
+22. At beat 0.6 change `X...` from eighths at 75% swing to four over
+    one. The row stays on the accent while the old beat plays. Hide
+    the overview line until it can agree with the row, then check it
+    returns. Try rejoining the master at a different rate and again
+    at the same rate with a different phase.
+23. Set sixteenths to 60% eighth swing at 216 BPM over a 120 BPM master.
+    The steps occupy 1/6, 1/6, 1/9 and 1/9 of a master beat. Check the
+    MIDI header for 108 ticks per beat and starts at 0, 18, 36 and 48.
+    In a copy, use only the first or the second pair to pick the tick
+    rate. Each change should fail this check.
 
 ## Sharing that survives a move
 
@@ -150,3 +282,10 @@ For example, changing metronome volume must change the gain while reusing the
 click buffers. Changing sample rate must supply suitable buffers for the new rate.
 Changing a limb can change conflict markers while leaving the samples alone.
 Check retained memory after repeated replacements and release of old resources.
+
+Use `cargo bench -p syzygy --bench frame -- published_swung_frame` for
+the cost of reading the player, matching tracks and finding playheads
+and the next redraw. The second case reverses the rows while the output
+still plays the old order. Check the heard steps and deadline before
+timing. Keep separate figures for drawing and tessellation. If the
+workload changes, give it a new benchmark name.

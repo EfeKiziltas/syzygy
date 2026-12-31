@@ -857,6 +857,34 @@ fn the_tuplet_wraps_as_one_phrase_clear_of_the_volume_slider() -> TestResult {
 
 #[test]
 fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult {
+    check_slider_clearance(false)?;
+    check_slider_clearance(true)
+}
+
+// One pass through the tree for the named controls of all eight rows.
+// The volume slider and its number share the same name.
+fn track_controls(
+    harness: &Harness<'static, DrumApp>,
+) -> std::collections::BTreeMap<String, Vec<egui::Rect>> {
+    let mut controls = std::collections::BTreeMap::new();
+    for node in harness.root().children_recursive() {
+        let item = node.accesskit_node();
+        if let Some(name) = item.label()
+            && name.starts_with("Track ")
+            && (!name.ends_with(" volume") || item.role() == egui::Role::Slider)
+        {
+            controls
+                .entry(name)
+                .or_insert_with(Vec::new)
+                .push(node.rect());
+        }
+    }
+    controls
+}
+
+fn check_slider_clearance(with_percentage: bool) -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    const WIDEST_WINDOW: u16 = 2000;
     let widest = StepChoice::Tuplet {
         strokes: 32,
         beats: 32,
@@ -870,53 +898,85 @@ fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult
     // Every kind of step twice: with the master tempo, and with its own.
     let mut model = sixteenths(&[(Instrument::Kick, "X..."); 8]);
     for (index, step) in steps.into_iter().chain(steps).enumerate() {
-        syzygy_document::fixtures::row_mut(&mut model, index)?.step = step;
+        let row = syzygy_document::fixtures::row_mut(&mut model, index)?;
+        row.step = step;
+        row.swing = with_percentage.then_some(Swing::Sixteenth(SwingAmount::DEFAULT));
         if index >= steps.len() {
             model.set_own_bpm(index, Some(Tempo::clamped(133)));
         }
     }
     let mut harness = small_window(model, crate::MIN_SIZE);
     // A control is too near in a band of eight widths, so no band falls between two of these.
-    for width in (820_u16..=1400).step_by(4).map(f32::from) {
+    for points in (820_u16..=WIDEST_WINDOW).step_by(4) {
+        let width = f32::from(points);
         harness.set_size(egui::vec2(width, crate::MIN_SIZE.y));
         harness.run();
-        // A control that is not found fails the test, or a new name would leave it unchecked.
-        let phrase = ["steps over", "beats"].map(|text| {
-            let rects: Vec<_> = harness
-                .query_all_by_label(text)
-                .map(|node| node.rect())
-                .collect();
-            assert_eq!(rects.len(), 4, "{text:?} is in each tuplet row, at {width}");
-            (text, rects)
-        });
+        let controls = track_controls(&harness);
+        let percentages = if with_percentage { 8 } else { 0 };
+        let phrase =
+            [("steps over", 4), ("beats", 4), ("%", percentages)].map(|(text, expected)| {
+                let rects: Vec<_> = harness
+                    .query_all_by_label(text)
+                    .map(|node| node.rect())
+                    .collect();
+                assert_eq!(rects.len(), expected, "missing {text:?} at {width}");
+                (text, rects)
+            });
         for (index, step) in steps.into_iter().chain(steps).enumerate() {
             let track = index + 1;
-            let slider = harness
-                .get_by_role_and_label(egui::Role::Slider, &format!("Track {track} volume"))
-                .rect();
+            let rect_of = |name| {
+                let key = format!("Track {track} {name}");
+                match controls.get(&key).map(Vec::as_slice) {
+                    Some([rect]) => Ok(*rect),
+                    _ => Err(format!("missing or duplicated {key} at {width}")),
+                }
+            };
+            let slider = rect_of("volume")?;
             let mut names = vec![
                 "step duration",
                 "own tempo",
+                "swing",
                 "shorter cell",
                 "longer cell",
                 "notation",
             ];
+            if with_percentage {
+                let menu = rect_of("swing")?;
+                let number = rect_of("swing percentage")?;
+                let unit = phrase
+                    .last()
+                    .and_then(|(_, rects)| rects.get(index))
+                    .ok_or("no %")?;
+                assert!(
+                    menu.y_range().contains(number.center().y)
+                        && unit.y_range().contains(number.center().y),
+                    "split swing on track {track} at {width}: {menu:?} {number:?} {unit:?}"
+                );
+                names.push("swing percentage");
+            }
             if matches!(step, StepChoice::Tuplet { .. }) {
                 names.extend(["tuplet steps", "tuplet beats"]);
             }
             if index >= steps.len() {
                 names.push("own tempo BPM");
             }
-            let controls = names.into_iter().map(|name| {
-                let label = format!("Track {track} {name}");
-                (name, harness.get_by_label(&label).rect())
-            });
+            let mut boxes = Vec::new();
+            for name in names {
+                boxes.push((name, rect_of(name)?));
+            }
             let texts = phrase
                 .iter()
                 .flat_map(|(text, rects)| rects.iter().map(|rect| (*text, *rect)));
-            for (name, rect) in controls.chain(texts) {
+            for (name, rect) in boxes.into_iter().chain(texts) {
+                if points == WIDEST_WINDOW && name == "notation" {
+                    assert!(
+                        rect.y_range().contains(slider.center().y),
+                        "track {track} still wraps at {width}"
+                    );
+                }
                 assert!(
-                    !rect.y_range().contains(slider.center().y)
+                    rect.bottom() <= slider.top()
+                        || rect.top() >= slider.bottom()
                         || rect.right() + theme::GRID <= slider.left(),
                     "{name:?} of track {track} at {width}: {rect:?} near {slider:?}"
                 );
@@ -1530,6 +1590,32 @@ pub(super) fn repaint_delay(harness: &Harness<'static, DrumApp>) -> Option<std::
         .viewport_output
         .get(&egui::ViewportId::ROOT)
         .map(|viewport| viewport.repaint_delay)
+}
+
+#[test]
+fn the_first_narrow_frame_paints_the_wrapped_master_equalizer() {
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let (app, output, _) = with_sound();
+        output.borrow_mut().latency = Some(std::time::Duration::from_millis(5));
+        let mut h = window(app, 1000.0, theme);
+        h.run();
+        h.set_size(crate::MIN_SIZE);
+        // An idle window with a working output may get no second frame.
+        h.step();
+        for label in ["Low", "Mid", "High"] {
+            let visible = h.output().shapes.iter().any(|clipped| {
+                let egui::Shape::Text(text) = &clipped.shape else {
+                    return false;
+                };
+                let bounds = egui::Rect::from_min_size(text.pos, text.galley.size());
+                text.galley.text() == label && clipped.clip_rect.contains_rect(bounds)
+            });
+            assert!(visible, "{label} clipped after resize");
+        }
+        h.run();
+        h.step();
+        assert_eq!(repaint_delay(&h), Some(std::time::Duration::MAX));
+    }
 }
 
 #[test]
@@ -2335,6 +2421,128 @@ fn the_hat_slash_follows_the_written_strokes_in_both_themes() -> TestResult {
         harness.run();
         assert!(harness.query_by_label_contains("A slash marks").is_none());
         assert_eq!(marks(&harness), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_swing_playhead_waits_for_the_published_grid() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = four_tracks();
+    model.rows.truncate(1);
+    model.set_notation(0, "X...");
+    let row = model.rows.first_mut().ok_or("row")?;
+    row.step = StepChoice::Eighth;
+    let swing = Swing::Eighth(SwingAmount::new(75).ok_or("amount")?);
+    row.swing = Some(swing);
+    let output = fake::output();
+    {
+        let mut state = output.borrow_mut();
+        state.transport = Transport::Playing;
+        state.position = 0.6;
+        state.cells = vec![fake::cell(row)];
+        state.steps = vec![syzygy_engine::StepDuration::EIGHTH.swung(swing)];
+    }
+    let mut harness = tall(with_model(fake::host([Ok(Rc::clone(&output))]), model));
+    let ring = theme::playhead_ring(egui::Theme::Dark);
+    let lines = |h: &Harness<'static, DrumApp>| lines_of(h, ring.width, ring.color);
+    let check = |harness: &Harness<'static, DrumApp>, name: &str| {
+        let target = harness.get_by_label(name).rect();
+        let (_, boxes) = painted(harness);
+        assert!(
+            boxes
+                .iter()
+                .any(|b| b.stroke == theme::playhead_ring(egui::Theme::Dark)
+                    && target.contains(b.rect.center())),
+            "{name}"
+        );
+    };
+    harness.run();
+    let first = "Track 1 step 1: accent";
+    check(&harness, first);
+    assert_eq!(lines(&harness).len(), 1);
+    output.borrow_mut().queue = fake::Queue::Full(100);
+    harness
+        .state_mut()
+        .model
+        .rows
+        .first_mut()
+        .ok_or("row")?
+        .step = StepChoice::Tuplet {
+        strokes: 4,
+        beats: 1,
+    };
+    harness.run();
+    check(&harness, first);
+    assert!(lines(&harness).is_empty());
+    output.borrow_mut().queue = fake::Queue::Open;
+    harness.run();
+    check(&harness, first);
+    assert!(lines(&harness).is_empty());
+    output.borrow_mut().steps = vec![syzygy_engine::StepDuration::SIXTEENTH];
+    harness.run();
+    check(&harness, "Track 1 step 3: rest");
+    assert_eq!(lines(&harness).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn swing_meets_a_triplet_in_the_window_only_at_the_exact_ratio() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = sixteenths(&[(Instrument::Kick, ".X"), (Instrument::Kick, "..X")]);
+    model.rows.first_mut().ok_or("eighth")?.step = StepChoice::Eighth;
+    model.rows.last_mut().ok_or("triplet")?.step = StepChoice::EighthTriplet;
+    model.swing = Swing::Eighth(SwingAmount::TRIPLET);
+    let mut harness = tall(quiet_for(model));
+    assert_eq!(meeting_rings(&harness).len(), 2);
+    assert_eq!(
+        harness.state().overview.limb_notice(),
+        Some("1 limb conflict")
+    );
+    harness.state_mut().model.swing = Swing::Eighth(SwingAmount::new(67).ok_or("amount")?);
+    harness.run();
+    assert_eq!(meeting_rings(&harness), [] as [egui::Rect; 0]);
+    assert_eq!(harness.state().overview.limb_notice(), None);
+    Ok(())
+}
+
+#[test]
+fn the_overview_waits_for_the_audible_cell_to_match_the_sheet() -> TestResult {
+    let model = sixteenths(&[(Instrument::Kick, "X..."), (Instrument::Snare, "X...")]);
+    let (app, output, _) = with_sound_for(model);
+    let mut harness = tall(app);
+    let ring = theme::playhead_ring(egui::Theme::Dark);
+    let lines = |h: &Harness<'static, DrumApp>| lines_of(h, ring.width, ring.color);
+    {
+        let mut state = output.borrow_mut();
+        state.transport = Transport::Playing;
+        state.position = 1.01;
+        state.cells = harness.state().model.rows.iter().map(fake::cell).collect();
+        state.steps = vec![syzygy_engine::StepDuration::SIXTEENTH; 2];
+    }
+    harness.run();
+    assert_eq!(lines(&harness).len(), 1);
+    harness.get_by_label("Track 2 longer cell").click();
+    harness.run();
+    assert_eq!(row(&harness, 1)?.cell.len().get(), 5);
+    assert!(lines(&harness).is_empty());
+    output.borrow_mut().cells = harness.state().model.rows.iter().map(fake::cell).collect();
+    harness.run();
+    assert_eq!(lines(&harness).len(), 1);
+
+    // Rejoining the master enables the sheet before the old clock
+    // reaches the listener. Even matching tempos can be out of phase.
+    let master = output.borrow().tempo;
+    let id = fake::cell(row(&harness, 1)?).0;
+    for (tempo, shifted, visible) in [
+        (Tempo::new(240)?, vec![], false),
+        (master, vec![id], false),
+        (master, vec![], true),
+    ] {
+        output.borrow_mut().track_tempos = vec![master, tempo];
+        output.borrow_mut().shifted = shifted;
+        harness.run();
+        assert_eq!(lines(&harness).len(), usize::from(visible));
     }
     Ok(())
 }

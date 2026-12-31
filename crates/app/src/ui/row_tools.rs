@@ -2,9 +2,10 @@
 
 use eframe::egui::{self, Align, Color32, Layout, Pos2, Rect, RichText};
 
-use super::strip::{StripPart, channel_strip};
-use super::{Section, control_name, track_name};
+use super::strip::volume_slider;
+use super::{Section, control_name};
 use syzygy::theme;
+use syzygy::widgets::style_sliders;
 use syzygy_document::model::TrackRow;
 
 /// The width a track row keeps free at its right edge for its tools: the
@@ -64,9 +65,8 @@ fn volume_slot(ui: &mut egui::Ui, index: usize, row: &mut TrackRow, accent: Colo
     ui.allocate_ui_with_layout(slot, Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_size(slot);
         ui.spacing_mut().slider_width = ROW_VOLUME_WIDTH;
-        let scope = track_name(index);
-        let part = StripPart::Volume;
-        channel_strip(ui, theme, &mut row.strip, &scope, Some(accent), part);
+        style_sliders(ui, theme, Some(accent));
+        volume_slider(ui, &mut row.strip.volume, control_name(index, "volume"));
     });
 }
 

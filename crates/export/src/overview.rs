@@ -351,7 +351,7 @@ pub struct Sheet {
     beat_width: f32,
     beats_per_line: u64,
     left: f32,
-    cycle: f64,
+    cycle: Beats,
     lines: Vec<Line>,
     shapes: Vec<Shape>,
     has_hat_slash: bool,
@@ -398,7 +398,7 @@ impl Sheet {
     /// The length of the cycle in beats, for placing a playhead.
     #[must_use]
     pub const fn cycle(&self) -> f64 {
-        self.cycle
+        ratio_to_f64(self.cycle)
     }
 
     /// The lines, from the top.
@@ -429,10 +429,22 @@ impl Sheet {
     /// number or the sheet has no line. For drawing only, so it is a float.
     #[must_use]
     pub fn playhead(&self, beats: f64) -> Option<Playhead> {
-        if !beats.is_finite() || self.cycle <= 0.0 {
+        if !beats.is_finite() || *self.cycle.numer() == 0 {
             return None;
         }
-        let within = beats.rem_euclid(self.cycle);
+        // A rounded cycle length accumulates error on each repeat.
+        // Wrap the nearest whole subdivision first, then put back the
+        // distance from it. This keeps even the float just before an
+        // exact boundary on the previous line.
+        let units = to_f64(*self.cycle.denom());
+        let nearest = (beats * units).round();
+        let within = if units > 1.0 && nearest.is_finite() {
+            let offset = beats - nearest / units;
+            let phase = nearest.rem_euclid(to_f64(*self.cycle.numer())) / units;
+            (phase + offset).rem_euclid(self.cycle())
+        } else {
+            beats.rem_euclid(self.cycle())
+        };
         let per_line = to_f64(self.beats_per_line);
         let index = floor_index(within / per_line).min(self.lines.len().checked_sub(1)?);
         let line = self.lines.get(index)?;
@@ -541,7 +553,7 @@ pub fn layout(overview: &Overview, options: &LayoutOptions) -> Sheet {
         beat_width,
         beats_per_line,
         left,
-        cycle: ratio_to_f64(overview.cycle()),
+        cycle: overview.cycle(),
         lines,
         shapes,
         has_hat_slash: builder.has_hat_slash,
@@ -805,7 +817,7 @@ fn ceil_beats(value: Beats) -> u64 {
 /// A time in beats as `f64`, for drawing only. Beyond the 2^53 that an `f64`
 /// holds exactly it is rounded, which no drawing can show.
 #[expect(clippy::cast_precision_loss)]
-fn ratio_to_f64(value: Beats) -> f64 {
+const fn ratio_to_f64(value: Beats) -> f64 {
     *value.numer() as f64 / *value.denom() as f64
 }
 

@@ -516,6 +516,20 @@ fn a_tempo_change_while_it_counts_puts_no_track_out_of_line() -> TestResult {
         let tempo = harness.get_by_label("Tempo in beats per minute");
         tempo.set_value_accesskit(bpm);
         harness.run_steps(2);
+        assert!(!harness.state().playback.has_lost_alignment());
+        if lost {
+            let model = &harness.state().model;
+            let mut state = output.borrow_mut();
+            state.tempo = model.bpm;
+            let cell = fake::cell(model.rows.first().ok_or("row")?);
+            state.cells = vec![cell];
+            state.track_tempos = vec![Tempo::new(80)?];
+            state.track_positions = vec![80.0 / 110.0];
+            state.shifted = vec![cell.0];
+            state.position = 1.0;
+            drop(state);
+            harness.step();
+        }
         assert_eq!(harness.state().playback.has_lost_alignment(), lost);
     }
     Ok(())
@@ -770,4 +784,69 @@ fn a_typed_volume_counts_once_it_is_complete() {
     harness.key_press(egui::Key::Enter);
     harness.run_steps(5);
     assert_eq!(volume(&harness), 35);
+}
+
+#[test]
+fn a_refused_bar_change_cannot_renumber_the_count() {
+    let (mut h, out, _) = window();
+    click(&mut h, "Metronome");
+    set(&mut h, "Metronome beats in a bar", 3.0);
+    {
+        let mut state = out.borrow_mut();
+        state.transport = Transport::CountingIn;
+        state.start = -3.0;
+        state.position = -2.5;
+        state.queue = Queue::Full(100);
+        state.calls.clear();
+    }
+    h.run();
+    assert!(h.query_by_label("Count-in 1").is_some());
+    set(&mut h, "Metronome beats in a bar", 7.0);
+    click(&mut h, "Metronome");
+    assert_eq!(out.borrow().calls, []);
+    assert!(
+        h.query_by_label("Count-in 1").is_some(),
+        "count 5? {}",
+        h.query_by_label("Count-in 5").is_some()
+    );
+}
+
+#[test]
+fn retrying_a_new_bar_keeps_the_number_until_the_click_arrives() {
+    let (mut h, out, host) = window();
+    click(&mut h, "Metronome");
+    set(&mut h, "Metronome beats in a bar", 3.0);
+    {
+        let mut state = out.borrow_mut();
+        state.transport = Transport::CountingIn;
+        state.start = -3.0;
+        state.position = -2.5;
+        state.queue = Queue::Full(100);
+        state.calls.clear();
+    }
+    set(&mut h, "Metronome beats in a bar", 7.0);
+    assert_eq!(out.borrow().calls, []);
+    assert!(h.query_by_label("Count-in 1").is_some());
+    out.borrow_mut().queue = Queue::Open;
+    fake::advance(&host, Duration::from_millis(100));
+    h.run();
+    assert_eq!(out.borrow().calls, [told(h.state().settings.metronome)]);
+    assert!(h.query_by_label("Count-in 1").is_some());
+    {
+        let mut state = out.borrow_mut();
+        state.count_bar = BeatsPerBar::new(7);
+        state.position = -2.0;
+    }
+    h.run();
+    assert!(h.query_by_label("Count-in 6").is_some());
+    click(&mut h, "Metronome");
+    assert!(h.query_by_label("Count-in 6").is_some());
+    {
+        let mut state = out.borrow_mut();
+        state.position = 0.0;
+        state.transport = Transport::Playing;
+        state.count_bar = None;
+    }
+    h.run();
+    assert!(h.query_by_label("Beat 1").is_some());
 }

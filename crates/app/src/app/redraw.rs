@@ -19,7 +19,7 @@ pub(super) const MAX_WAIT: Duration = Duration::from_millis(250);
 
 /// How the window is being used right now, which says when it must be drawn again.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Activity {
+pub(super) struct Activity<'a> {
     /// What the output had published when this frame began.
     pub(super) transport: Transport,
     /// Play was accepted but the first audio buffer has yet to arrive.
@@ -31,11 +31,11 @@ pub(super) struct Activity {
     /// A Play or Stop is waiting to be sent again, and how long until then.
     pub(super) retrying: Option<Duration>,
     /// Where playback is, as heard, while there is an output.
-    pub(super) position: Option<Position>,
+    pub(super) position: Option<&'a Position>,
     /// How often the audio thread publishes its position.
     pub(super) buffer: Duration,
-    /// How long until the window must be drawn once more, after the order of
-    /// the tracks changed while playing; `None` if no such look is waiting.
+    /// How long until the window must be drawn once more, after a clock or the order
+    /// of the tracks changed while playing; `None` if no such look is waiting.
     pub(super) look_again: Option<Duration>,
 }
 
@@ -49,7 +49,7 @@ impl DrumApp {
         now: Instant,
         transport: Transport,
         awaiting_play: bool,
-        position: Option<Position>,
+        position: Option<&Position>,
     ) {
         self.playback.expire(now);
         let activity = Activity {
@@ -76,17 +76,22 @@ impl DrumApp {
     /// so the move only shows from the first buffer after it: the wake-up is
     /// one buffer later, which draws one frame for one move, where waking at
     /// the predicted moment would often find the old position and need a second
-    /// look. After the order of the tracks changed, the wait is cut short to the
-    /// one more draw due then (`look_again`), which reads the positions in the
-    /// new order and which counts from when the audio accepted that order. So
+    /// look. After a change of tempo, grid or order, the wait is cut short to
+    /// the draw due after the next buffer (`look_again`), measured from
+    /// when the audio accepted that change. So
     /// it is to the moment a Play or Stop that the audio thread did not take
     /// is sent again (`retrying`). While `settling` after Play or Stop it is
     /// every frame interval. If an accepted Play is still waiting for its
     /// first buffer after that, check again every [`MAX_WAIT`].
     /// While there is no sound output, try again after [`RECONNECT_INTERVAL`].
     /// Otherwise a stopped window waits for input or a file action.
-    pub(super) fn repaint_wait(&self, activity: Activity) -> Option<Duration> {
+    pub(super) fn repaint_wait(&self, activity: Activity<'_>) -> Option<Duration> {
         if activity.transport != Transport::Stopped {
+            // A cached clock may predate an accepted edit, including the
+            // deadline for its first audible frame. Read again promptly.
+            if activity.position.is_some_and(|position| position.cached) {
+                return Some(FRAME_INTERVAL);
+            }
             let wait = activity
                 .position
                 .and_then(|position| {

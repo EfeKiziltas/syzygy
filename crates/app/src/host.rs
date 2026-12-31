@@ -89,14 +89,8 @@ pub trait AudioOutput {
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
     fn click(&mut self) -> Result<(), AudioError>;
 
-    /// The current position in beats, for display; before 0 while the metronome counts in.
-    fn position_beats(&self) -> f64;
-
-    /// The position at which the last Play began: 0, or before that by the count-in.
-    fn start_beats(&self) -> f64;
-
-    /// The position of one track on its own clock, in its own beats, for display.
-    fn track_position_beats(&self, track: usize) -> f64;
+    /// The master and local clocks from one publication by the audio thread.
+    fn playback(&self) -> syzygy_player::Playback;
 
     /// How often the positions are published, once known.
     fn buffer_duration(&self) -> Option<Duration>;

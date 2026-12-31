@@ -1583,7 +1583,13 @@ fn every_track_is_heard_at_its_own_published_position() -> Result<(), Box<dyn Er
         let mut state = output.borrow_mut();
         state.position = 4.0;
         // The third track runs on its own clock; the others have no entry of their own.
+        state.cells = app.model.rows.iter().map(fake::cell).collect();
+        state.track_tempos = vec![tempo(100), tempo(100), tempo(200)];
+        state.steps = vec![syzygy_engine::StepDuration::SIXTEENTH; 3];
         state.track_positions = vec![4.0, 4.0, 6.5];
+        *state.steps.get_mut(2).ok_or("timing")? = syzygy_engine::StepDuration::SIXTEENTH.swung(
+            syzygy_engine::Swing::Sixteenth(syzygy_engine::SwingAmount::TRIPLET),
+        );
         state.latency = Some(Duration::from_millis(300));
     }
     let heard = app.heard_position().ok_or("no output")?;
@@ -1591,6 +1597,17 @@ fn every_track_is_heard_at_its_own_published_position() -> Result<(), Box<dyn Er
     assert!((heard.beats - 3.5).abs() < 1e-9);
     assert!((heard.of_track(1) - 3.5).abs() < 1e-9);
     assert!((heard.of_track(2) - 5.5).abs() < 1e-9);
+    assert_eq!(
+        heard
+            .timing
+            .get(2)
+            .copied()
+            .flatten()
+            .ok_or("track")?
+            .step
+            .swing(),
+        syzygy_engine::Swing::Sixteenth(syzygy_engine::SwingAmount::TRIPLET)
+    );
     Ok(())
 }
 
@@ -1639,4 +1656,125 @@ fn holding_a_key_on_the_play_button_starts_once_and_still_allows_stop() {
         harness.run_steps(3);
         assert_eq!(calls(&output), [Call::Play, Call::Stop]);
     }
+}
+
+#[test]
+fn a_new_track_cannot_inherit_swing_from_a_removed_track() -> Result<(), Box<dyn Error>> {
+    let (mut app, output, _host) = with_sound();
+    let first = app.model.rows.first().ok_or("row")?;
+    let original = first.id;
+    let mut state = output.borrow_mut();
+    state.cells = vec![fake::cell(first)];
+    state.position = 0.6;
+    state.track_positions = vec![0.9];
+    state.steps = vec![
+        syzygy_engine::StepDuration::EIGHTH.swung(syzygy_engine::Swing::Eighth(
+            syzygy_engine::SwingAmount::TRIPLET,
+        )),
+    ];
+    drop(state);
+    assert_eq!(app.heard_position().ok_or("old")?.of_track(0), 0.9);
+    app.model.remove_row(0);
+    let new = app.model.add_row().ok_or("new row")?;
+    app.model.move_row(new, 0);
+    let replacement = app.model.rows.first().ok_or("replacement")?.id;
+    assert_ne!(replacement, original);
+    let heard = app.heard_position().ok_or("output")?;
+    assert_eq!(heard.timing.first(), Some(&None));
+    assert_eq!(heard.of_track(0), 0.6);
+    Ok(())
+}
+
+#[test]
+fn swing_uses_the_published_tempo_until_the_callback_takes_an_edit() -> Result<(), Box<dyn Error>> {
+    use syzygy_engine::{Swing, SwingAmount};
+    let (mut app, output, _host) = with_sound();
+    app.model.bpm = tempo(60);
+    let row = app.model.rows.first_mut().ok_or("row")?;
+    row.step = syzygy_document::model::StepChoice::Eighth;
+    let mut state = output.borrow_mut();
+    state.cells = vec![fake::cell(row)];
+    state.position = 1.10;
+    state.latency = Some(Duration::from_millis(300));
+    state.steps = vec![
+        syzygy_engine::StepDuration::EIGHTH
+            .swung(Swing::Eighth(SwingAmount::new(75).ok_or("swing")?)),
+    ];
+    state.queue = Queue::Full(100);
+    drop(state);
+    let heard = app.heard_position().ok_or("output")?;
+    let row = app.model.rows.first().ok_or("track")?;
+    assert!((heard.beats - 0.60).abs() < 1e-9);
+    assert_eq!(heard.playhead_step(0, row), 0);
+    Ok(())
+}
+
+#[test]
+fn swing_wakes_at_the_published_rate_until_the_first_new_buffer() -> Result<(), Box<dyn Error>> {
+    use syzygy_engine::{Swing, SwingAmount};
+    for independent in [false, true] {
+        let (mut app, output, _host) = with_sound();
+        app.model.rows.truncate(1);
+        let row = app.model.rows.first_mut().ok_or("track")?;
+        row.step = syzygy_document::model::StepChoice::Eighth;
+        row.own_bpm = independent.then_some(tempo(400));
+        app.model.bpm = if independent { tempo(20) } else { tempo(400) };
+        let mut state = output.borrow_mut();
+        state.cells = vec![fake::cell(row)];
+        state.position = 0.6;
+        state.tempo = app.model.bpm;
+        state.track_tempos = vec![tempo(400)];
+        state.steps = vec![
+            syzygy_engine::StepDuration::EIGHTH
+                .swung(Swing::Eighth(SwingAmount::new(75).ok_or("amount")?)),
+        ];
+        state.transport = Transport::Playing;
+        drop(state);
+        assert!(!app.send_wanted(&app.wanted()));
+        if independent {
+            app.model.set_own_bpm(0, Some(tempo(20)));
+        } else {
+            app.model.bpm = tempo(20);
+        }
+        let wait = |app: &DrumApp| {
+            app.repaint_wait(activity(Transport::Playing, app.heard_position().as_ref()))
+        };
+        output.borrow_mut().queue = Queue::Full(1);
+        assert!(app.send_wanted(&app.wanted()));
+        // From .60 to .75 beats at 400 BPM, even while the edit waits.
+        assert_eq!(wait(&app), Some(Duration::from_micros(22_500)));
+        output.borrow_mut().queue = Queue::Open;
+        assert!(!app.send_wanted(&app.wanted()));
+        assert_eq!(wait(&app), Some(Duration::from_micros(22_500)));
+        output.borrow_mut().track_tempos = vec![tempo(20)];
+        output.borrow_mut().tempo = tempo(20);
+        assert_eq!(wait(&app), Some(MAX_WAIT));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_delayed_playhead_uses_the_published_tuplet_during_an_edit() -> Result<(), Box<dyn Error>> {
+    use syzygy_document::model::seconds_until_visible_change;
+    use syzygy_engine::StepDuration;
+
+    let model = syzygy_document::fixtures::sixteenths(&[(Instrument::Kick, "X......")]);
+    let kick = model.rows.first().ok_or("track")?;
+    let (app, output, _) = super::test_support::with_sound_for(model.clone());
+    {
+        let mut state = output.borrow_mut();
+        // 19,341 frames minus 441 frames of delay is 5/7 of a beat.
+        state.tempo = tempo(100);
+        state.position = 19_341.0 / 26_460.0;
+        state.cells = vec![fake::cell(kick)];
+        state.track_tempos = vec![tempo(100)];
+        state.track_positions = vec![state.position];
+        state.steps = vec![StepDuration::tuplet(7, 1)?];
+        state.latency = Some(Duration::from_millis(10));
+    }
+    let heard = app.heard_position().ok_or("position")?;
+    assert_eq!(heard.playhead_step(0, kick), 5);
+    let wait = seconds_until_visible_change(&heard, &model.rows, model.bpm).ok_or("redraw")?;
+    assert!((wait - 0.6 / 7.0).abs() < 1e-9, "{wait}");
+    Ok(())
 }

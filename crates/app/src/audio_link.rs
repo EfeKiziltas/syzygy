@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use syzygy_audio::{Arrangement, ClickCache, StripSettings, Transport};
-use syzygy_document::arrangement::{Snapshot, Tracks};
+use syzygy_document::arrangement::{Layout, Snapshot, Tracks};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{Position, StripChoice};
 use syzygy_engine::{Step, Tempo};
@@ -31,14 +31,18 @@ pub struct Wanted {
     pub metronome: MetronomeChoice,
 }
 
-/// What the output accepted last, part by part. A part that was never given,
-/// or has to be given again, is `None`.
+/// What the output accepted last, part by part. Keep the last accepted
+/// clocks available while a replacement waits for room.
 #[derive(Debug, Default)]
 struct Sent {
-    /// What the arrangement was built from; `None`, too, once it has to be sent again.
+    /// Last accepted tracks, retained even while a replacement is refused.
     arrangement: Option<Tracks>,
-    /// The tempo.
+    /// A refusal or a file change requires a fresh arrangement even
+    /// after Undo restores the last accepted settings.
+    rebuild: bool,
+    /// Last rate accepted by this device, even during a forced resend.
     tempo: Option<Tempo>,
+    resend_tempo: bool,
     /// The master volume and equalizer.
     master: Option<StripChoice>,
     /// The strip of each track. An arrangement carries every one, so this has
@@ -49,9 +53,13 @@ struct Sent {
 }
 
 impl Sent {
+    fn needs_tempo(&self, bpm: Tempo) -> bool {
+        self.resend_tempo || self.tempo != Some(bpm)
+    }
+
     /// Whether the arrangement given last is the one `wanted` asks for.
     fn has_arrangement(&self, wanted: &Snapshot) -> bool {
-        self.arrangement.as_ref() == Some(&wanted.tracks)
+        !self.rebuild && self.arrangement.as_ref() == Some(&wanted.tracks)
     }
 
     /// Whether [`send`](Self::send) has something of `wanted` to give.
@@ -68,7 +76,7 @@ impl Sent {
             strips,
         } = pattern;
         !self.has_arrangement(pattern)
-            || self.tempo != Some(*bpm)
+            || self.needs_tempo(*bpm)
             || self.master != Some(*master)
             || self.strips != *strips
             || self.metronome != switched_on(*metronome)
@@ -93,15 +101,17 @@ impl Sent {
             metronome,
         } = wanted;
         if let Some(arrangement) = arrangement {
-            self.arrangement = None;
+            self.rebuild = true;
             output.set_arrangement(arrangement)?;
+            self.rebuild = false;
             self.arrangement = Some(wanted.tracks.clone());
             // The new arrangement carries every track's strip.
             self.strips.clone_from(&wanted.strips);
         }
-        if self.tempo != Some(wanted.bpm) {
+        if self.needs_tempo(wanted.bpm) {
             output.set_tempo(wanted.bpm)?;
             self.tempo = Some(wanted.bpm);
+            self.resend_tempo = false;
         }
         if self.master != Some(wanted.master) {
             output.set_master(wanted.master.to_settings())?;
@@ -260,15 +270,11 @@ impl AudioLink {
         self.waiting.can_preview(self.transport())
     }
 
-    /// The position the audio thread published for the master and for every
-    /// track; `None` without an output that works.
+    /// Match the already delayed clocks to their rows, including after a move.
     #[must_use]
-    pub fn rendered_position(&self) -> Option<Position> {
-        self.usable().map(|output| Position {
-            beats: output.position_beats(),
-            tracks: std::array::from_fn(|track| output.track_position_beats(track)),
-            start: output.start_beats(),
-        })
+    pub fn heard_position(&self, model: &syzygy_document::model::Model) -> Option<Position> {
+        let clocks = self.usable()?.playback();
+        Some(syzygy::transport::heard_position(&clocks, model))
     }
 
     /// How long a sound takes to be heard, if an output that works knows.
@@ -293,6 +299,23 @@ impl AudioLink {
         self.usable()
             .filter(|_| !self.sent.has_arrangement(wanted))
             .map(AudioOutput::sample_rate)
+    }
+
+    /// The clocks the device accepted, even if a later edit was refused.
+    pub fn accepted_layout(&self) -> Option<&Layout> {
+        self.sent.arrangement.as_ref().map(|tracks| &tracks.layout)
+    }
+
+    /// A new bar or cancellation warrants a fresh count reading.
+    #[must_use]
+    pub fn accepted_bar(&self) -> Option<syzygy_engine::BeatsPerBar> {
+        self.sent.metronome.map(|choice| choice.beats_per_bar)
+    }
+
+    /// Last master tempo the output took, even if it has yet to publish it.
+    #[must_use]
+    pub fn accepted_tempo(&self) -> Option<Tempo> {
+        self.sent.tempo
     }
 
     /// Whether the arrangement given last is the one `wanted` asks for.
@@ -334,13 +357,15 @@ impl AudioLink {
     /// a sound file behind it did, or the user asked for its sounds (Play, or a
     /// file that was picked).
     pub fn forget_arrangement(&mut self) {
-        self.sent.arrangement = None;
+        self.sent.rebuild = true;
     }
 
     /// Has everything of the pattern sent again, as to an output that was given
     /// nothing. The metronome is no part of it, and the output keeps the one it has.
     pub fn forget_pattern(&mut self) {
         self.sent = Sent {
+            tempo: self.sent.tempo,
+            resend_tempo: true,
             metronome: self.sent.metronome,
             ..Sent::default()
         };
@@ -582,6 +607,7 @@ mod tests {
         host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
         let now = host.borrow().clock;
         link.reconnect_if_needed(&mut FakeHost(host), wanted.pattern.bpm, now);
+        assert_eq!(link.accepted_tempo(), None);
         send(&mut link, &wanted);
         let at_new_rate = Call::Metronome(wanted.metronome.to_play(48_000));
         assert!(next.borrow().calls.contains(&at_new_rate));
@@ -707,6 +733,25 @@ mod tests {
         assert_eq!(heard(&output), ["strip"]);
         assert!(!link.pending(&wanted));
         Ok(())
+    }
+
+    #[test]
+    fn opening_a_pattern_keeps_the_accepted_rate_until_the_retry_succeeds() {
+        let (mut link, output, _host) = linked();
+        let wanted = of_model(&four_tracks());
+        send(&mut link, &wanted);
+        heard(&output);
+        link.forget_pattern();
+        output.borrow_mut().queue = Queue::FullAfter(1);
+        assert!(send(&mut link, &wanted));
+        assert_eq!(heard(&output), ["arrangement"]);
+        assert_eq!(link.accepted_tempo(), Some(wanted.pattern.bpm));
+        assert!(link.pending(&wanted));
+        assert!(!send(&mut link, &wanted));
+        assert_eq!(heard(&output), ["tempo", "master"]);
+        assert!(!link.pending(&wanted));
+        assert!(!send(&mut link, &wanted));
+        assert_eq!(output.borrow().calls, []);
     }
 
     #[test]

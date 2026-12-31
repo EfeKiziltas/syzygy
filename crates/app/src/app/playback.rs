@@ -3,11 +3,11 @@
 use std::time::Instant;
 
 use eframe::egui;
-use syzygy_audio::{Arrangement, Transport};
+use syzygy_audio::Arrangement;
 use syzygy_engine::Step;
 
 use super::DrumApp;
-use super::playback_notes::Heard;
+use super::playback_notes::{ClockChange, Heard};
 use super::redraw::FRAME_INTERVAL;
 use crate::audio_link::{Command, RETRY_INTERVAL, Wanted};
 use crate::ui::{SoundTarget, TrackListOutput};
@@ -48,10 +48,7 @@ impl DrumApp {
     /// published for the master and for every track, one output latency ago.
     /// `None` without an output that works.
     pub(super) fn heard_position(&self) -> Option<Position> {
-        let rendered = self.audio.rendered_position()?;
-        Some(self.audio.latency().map_or(rendered, |latency| {
-            rendered.delayed(latency, self.model.bpm, &self.model.rows)
-        }))
+        self.audio.heard_position(&self.model)
     }
 
     /// Starts playback, or stops it if it is running. Does nothing without sound.
@@ -145,6 +142,7 @@ impl DrumApp {
     /// Puts another pattern, opened or restored, in place of the model. There is
     /// no Undo back to the one before.
     pub(super) fn replace_pattern(&mut self, model: Model, save_point: SavePoint) {
+        self.pattern_revision = self.pattern_revision.wrapping_add(1);
         self.save_point = save_point;
         self.history.reset(&model);
         self.model = model;
@@ -204,13 +202,24 @@ impl DrumApp {
             .audio
             .arrangement_needed(&wanted.pattern)
             .map(|sample_rate| self.build_arrangement(&wanted.pattern, sample_rate));
+        let layout = &wanted.pattern.tracks.layout;
+        let mut change = if arrangement.is_some() {
+            ClockChange::arrangement(self.audio.accepted_layout(), layout)
+        } else {
+            ClockChange::Same
+        };
+        let previous = self.audio.accepted_tempo();
+        let bar = self.audio.accepted_bar();
         let refused = self.audio.send(wanted, arrangement);
         if self.audio.has_arrangement(&wanted.pattern) {
-            // The audio thread publishes the positions in the new order from its
-            // next buffer on.
+            // The callback can finish a count between the first reading
+            // and acceptance. Recheck even if it already reports Playing.
+            if self.audio.accepted_tempo() != previous || self.audio.accepted_bar() != bar {
+                change = ClockChange::Redraw;
+            }
             let seen_by = self.host.now() + self.audio.buffer_duration() + FRAME_INTERVAL;
-            let playing = self.audio.transport() == Some(Transport::Playing);
-            self.playback.accepted(playing, seen_by);
+            let transport = self.audio.transport().unwrap_or_default();
+            self.playback.accepted(transport, seen_by, change);
         }
         refused
     }

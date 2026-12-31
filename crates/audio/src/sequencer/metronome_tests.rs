@@ -768,3 +768,53 @@ fn a_track_with_its_own_tempo_starts_with_the_others_after_a_count() -> TestResu
     assert!((counts.track_position_beats_f64(1) - place).abs() < 1e-9);
     Ok(())
 }
+
+#[test]
+fn swing_starts_after_the_count_in_and_leaves_the_click_on_each_beat() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let step = StepDuration::EIGHTH.swung(Swing::Eighth(SwingAmount::DEFAULT));
+    let mut player = sequencer(RATE, 120, pattern(vec![track(".X", step)?]))?;
+    let click = metronome(CountIn::OneBar, 2)?;
+    let mut expected = clicks_at(
+        &click,
+        &[
+            (0, Step::Accent),
+            (BEAT, Step::Stroke),
+            (2 * BEAT, Step::Accent),
+            (3 * BEAT, Step::Stroke),
+        ],
+        4 * BEAT,
+    );
+    let _ = player.set_metronome(Some(click));
+    player.play();
+    for frame in [10_400, 14_400] {
+        let hit = expected
+            .get_mut(frame)
+            .ok_or(TestCaseError::fail("missing frame"))?;
+        *hit += 1.0;
+    }
+    assert_eq!(render(&mut player, 4 * BEAT), expected);
+    Ok(())
+}
+
+#[test]
+fn stopping_an_edited_count_rewinds_every_track_clock() -> TestResult {
+    let (master, own) = (Tempo::new(120)?, Tempo::new(60)?);
+    let mut player = counted("X", CountIn::OneBar, 4)?;
+    player.play();
+    render(&mut player, BEAT);
+    let tracks = pattern(vec![
+        track("X", StepDuration::EIGHTH)?,
+        track("X", StepDuration::QUARTER)?,
+    ]);
+    let _ = player.set_arrangement(
+        impulse_arrangement(tracks)?.with_own_tempo_tracks(master, vec![None, Some(own)]),
+    );
+    player.set_tempo(Tempo::new(100)?);
+    player.stop();
+    assert!(player.position_beats_f64().abs() < 1e-9);
+    for index in 0..2 {
+        assert!(player.track_position_beats_f64(index).abs() < 1e-9);
+    }
+    Ok(())
+}

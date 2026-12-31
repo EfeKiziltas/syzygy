@@ -459,7 +459,7 @@ fn the_playhead_wraps_around_the_cycle_and_moves_to_the_next_line() -> TestResul
         ],
         56.0 + 2.0 * 32.0 + MARGIN,
     )?;
-    assert_eq!((sheet.beats_per_line, sheet.cycle), (2, 4.0));
+    assert_eq!((sheet.beats_per_line, sheet.cycle()), (2, 4.0));
     let first = sheet.playhead(1.5).ok_or("no playhead")?;
     assert_eq!(first.line, 0);
     assert!((first.x - (sheet.left + 1.5 * 32.0)).abs() < EPSILON);
@@ -478,6 +478,21 @@ fn the_playhead_wraps_around_the_cycle_and_moves_to_the_next_line() -> TestResul
 }
 
 #[test]
+fn the_line_returns_to_the_start_on_a_fractional_repeat() -> TestResult {
+    let sheet = sheet_of(&[("X...", StepDuration::tuplet(5, 1)?)], 1000.0)?;
+    let x = |beat| sheet.playhead(beat).map(|p| p.x).ok_or("no playhead");
+    // Three 4/5-beat cycles. Taking 2.4 modulo 0.8 puts us at the far end.
+    let edge = 12.0_f64 / 5.0;
+    let sample = 1.0 / 24_000.0;
+    assert!(x(edge - sample)? > sheet.left + 0.79 * sheet.beat_width);
+    assert!(x(edge.next_down())? > sheet.left + 0.79 * sheet.beat_width);
+    assert!((x(edge)? - sheet.left).abs() < EPSILON);
+    assert!(x(edge + sample)? > sheet.left);
+    assert!(x(edge + sample)? < sheet.left + 0.001 * sheet.beat_width);
+    Ok(())
+}
+
+#[test]
 fn there_is_no_playhead_on_an_empty_sheet() {
     let mut sheet = Sheet {
         width: 100.0,
@@ -485,13 +500,13 @@ fn there_is_no_playhead_on_an_empty_sheet() {
         beat_width: 32.0,
         beats_per_line: 1,
         left: 10.0,
-        cycle: 0.0,
+        cycle: Beats::from_integer(0),
         lines: Vec::new(),
         shapes: Vec::new(),
         has_hat_slash: false,
     };
     assert_eq!(sheet.playhead(1.0), None);
-    sheet.cycle = 2.0;
+    sheet.cycle = Beats::from_integer(2);
     assert_eq!(sheet.playhead(1.0), None);
     assert_eq!(sheet.line_shapes(0), []);
 }

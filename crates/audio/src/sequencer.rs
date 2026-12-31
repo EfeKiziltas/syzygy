@@ -11,17 +11,59 @@ mod tail;
 mod voice;
 
 use std::mem;
+use std::num::NonZeroUsize;
 
-use clock::{Clock, Lane, replace_lane};
+use clock::{Before, Clock, Count, Lane, Listener, Spacing, Timing};
 use num_traits::{CheckedSub as _, ToPrimitive as _};
-use syzygy_engine::{Beats, Hat, Part, Step, StepDuration, Tempo, Track};
+use std::time::Duration;
+use syzygy_engine::{Beats, BeatsPerBar, Hat, Part, Step, StepDuration, Tempo, Track};
 use tail::Tails;
 use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, mix_voice, start_voice};
 
-use crate::arrangement::Arrangement;
+use crate::arrangement::{Arrangement, TrackId};
 use crate::metronome::Metronome;
 use crate::strip::{ChannelStrip, StripSettings};
 use crate::transport::Transport;
+
+/// One clock at the output, including the time until a different clock is heard.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Audible {
+    cell_len: Option<NonZeroUsize>,
+    /// Phase before display rounding, unknown outside the retained history.
+    shifted: Option<bool>,
+    /// Bar of the click reaching the listener during a count-in.
+    pub count_bar: Option<BeatsPerBar>,
+    /// Beat at the listener, negative during the count.
+    pub beats: f64,
+    /// Earliest beat of the run, including any count still audible.
+    pub start: f64,
+    /// Rate at that beat.
+    pub tempo: Tempo,
+    /// Grid at that beat.
+    pub step: StepDuration,
+    /// Frames to the next rendered change in grid, rate, length or phase.
+    pub change_in: Option<u64>,
+}
+
+/// A track in one published buffer, identified across moves in the editor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrackClock {
+    /// The audible track has moved away from its phase for a fresh Play.
+    /// False while either clock predates the retained history.
+    pub shifted: bool,
+    /// Stable track identity.
+    pub id: crate::TrackId,
+    /// Local beat reaching the listener.
+    pub beats: f64,
+    /// Tempo of this local clock.
+    pub tempo: Tempo,
+    /// Resolved step being heard, including its original swing subdivision.
+    pub step: StepDuration,
+    /// Number of steps in the cell reaching the listener.
+    pub cell_len: NonZeroUsize,
+    /// Frames until the next timing change already rendered but still unheard.
+    pub change_in: Option<u64>,
+}
 
 /// How many tracks play at once; further tracks are ignored.
 pub const MAX_TRACKS: usize = 16;
@@ -35,20 +77,38 @@ const FADE_MILLIS: u32 = 3;
 /// Frames handled per internal step of [`Sequencer::render`].
 const RENDER_CHUNK: usize = 128;
 
+/// Changing the master tempo leaves independent clocks alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edit {
+    MasterTempo,
+    Arrangement,
+}
+
 /// Where each track slot of a new arrangement was in the one it replaces.
 type Sources = [Option<usize>; MAX_TRACKS];
 
-/// For every track of `new`, the slot of the track of `old` with the same name.
-fn sources(old: &Arrangement, new: &Arrangement) -> Sources {
-    let known = old.pattern().tracks.len().min(MAX_TRACKS);
-    let tracks = new.pattern().tracks.len();
-    std::array::from_fn(|index| {
-        if index >= tracks {
-            return None;
+/// Reserve every same-slot match before looking for moves. An explicit
+/// ID can coincide with another row's default. Pair any remaining
+/// duplicates in order so that no two rows take the same clock or voice.
+fn sources(new: &Arrangement, old_id: impl Fn(usize) -> Option<TrackId>) -> Sources {
+    let count = new.pattern().tracks.len();
+    let mut from: Sources =
+        std::array::from_fn(|i| (i < count && old_id(i) == Some(new.track_id(i))).then_some(i));
+    let mut taken = from.map(|slot| slot.is_some());
+    for (index, source) in from.iter_mut().take(count).enumerate() {
+        if source.is_some() {
+            continue;
         }
         let id = new.track_id(index);
-        (0..known).find(|&before| old.track_id(before) == id)
-    })
+        for (old, used) in taken.iter_mut().enumerate() {
+            if !*used && old_id(old) == Some(id) {
+                *source = Some(old);
+                *used = true;
+                break;
+            }
+        }
+    }
+    from
 }
 
 /// A ringing voice or a preview waiting for the next sample survives a
@@ -135,6 +195,13 @@ pub struct Sequencer {
     elapsed: u64,
     /// The timing of each track slot.
     lanes: [Lane; MAX_TRACKS],
+    /// Each active lane owns a slot, carried by identity through edits.
+    /// The rings stay in place during moves and hi-hat lookahead.
+    spacing: [Spacing; MAX_TRACKS],
+    master_spacing: Spacing,
+    /// Clocks at the first edit since the last rendered frame, including
+    /// tracks that a later edit in the same buffer can bring back.
+    before_edits: Option<[Option<(TrackId, Before)>; MAX_TRACKS]>,
     /// The timing of the beats that a metronome clicks on, whether there is one or not.
     beats: Lane,
     metronome: Option<Metronome>,
@@ -181,6 +248,9 @@ impl Sequencer {
             frames: 0,
             elapsed: 0,
             lanes: [Lane::idle(clock); MAX_TRACKS],
+            spacing: std::array::from_fn(|_| Spacing::EMPTY),
+            master_spacing: Spacing::EMPTY,
+            before_edits: None,
             beats: Lane::idle(clock),
             metronome: None,
             count: 0,
@@ -202,32 +272,45 @@ impl Sequencer {
     pub fn play(&mut self) {
         self.cancel_previews();
         self.count = self.metronome.as_ref().map_or(0, Metronome::beats_before);
-        if self.count == 0 {
-            self.start_tracks();
+        self.rewind();
+        self.transport = if self.count == 0 {
+            Transport::Playing
         } else {
-            self.rewind();
-            self.lanes = [Lane::idle(self.clock); MAX_TRACKS];
-            self.transport = Transport::CountingIn;
-        }
+            Transport::CountingIn
+        };
+        self.reset_lanes();
     }
 
-    /// Puts the clock back to its start.
+    /// A new Play has no sound in flight from an earlier clock.
     fn rewind(&mut self) {
+        self.elapsed = 0;
+        self.master_spacing = Spacing::EMPTY;
+        self.reset_beat();
+    }
+
+    /// The scheduling origin is local to the count or the pattern.
+    /// The frame number shared by their audible clocks spans both.
+    fn reset_beat(&mut self) {
         self.clock.anchor = Beats::from_integer(0);
         self.frames = 0;
-        self.elapsed = 0;
+        self.before_edits = None;
         self.beats = Lane::start(
             self.clock,
-            0,
+            self.elapsed,
             Some(StepDuration::QUARTER),
             self.clock.anchor,
         );
     }
 
-    /// Starts every track at beat 0, now.
     fn start_tracks(&mut self) {
-        self.rewind();
+        self.reset_beat();
         self.transport = Transport::Playing;
+        self.reset_lanes();
+    }
+
+    /// Start each track at the current master position. A stopped arrangement
+    /// replacement must not publish the old occupant's clock under a new ID.
+    fn reset_lanes(&mut self) {
         let master = self.clock;
         let tracks = self.arrangement.pattern().tracks.iter();
         for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
@@ -241,7 +324,13 @@ impl Sequencer {
                 ),
                 None => (master, Some(track.step)),
             };
-            *lane = Lane::start(clock, 0, step, clock.anchor);
+            *lane = Lane::start(clock, self.elapsed, step, clock.anchor);
+            // The first playing buffer needs these clocks even when it
+            // starts exactly at the end of the count. Only the click is
+            // scheduled until start_tracks arms the lanes at beat zero.
+            if self.transport == Transport::CountingIn {
+                lane.next_frame = None;
+            }
         }
     }
 
@@ -253,6 +342,7 @@ impl Sequencer {
         if self.transport == Transport::CountingIn {
             self.count = 0;
             self.rewind();
+            self.reset_lanes();
         }
         self.transport = Transport::Stopped;
     }
@@ -319,23 +409,19 @@ impl Sequencer {
     /// Tracks with their own tempo do not notice: they keep their clocks.
     pub fn set_tempo(&mut self, tempo: Tempo) {
         self.rebase(tempo);
-        if self.transport != Transport::Playing {
-            return;
-        }
-        let (master, now) = (self.clock, self.elapsed);
-        let tracks = self.arrangement.pattern().tracks.iter();
-        for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
-            if self.arrangement.own_timing(index).is_none() {
-                replace_lane(lane, Some(track.step), master, now, true);
-            }
+        match self.transport {
+            Transport::CountingIn => self.reset_lanes(),
+            Transport::Stopped | Transport::Playing => self.place_lanes(Edit::MasterTempo),
         }
     }
 
     /// Swaps in a new arrangement, keeping the current musical position.
     ///
-    /// Tracks are matched by their [`TrackId`](crate::TrackId), not by position: a track that
+    /// Tracks are matched by [`TrackId`]. A track that
     /// is still there keeps its strip, its clock and its ringing sounds even
-    /// when tracks above it were removed. A track keeps its place when its own
+    /// when tracks above it were removed. Removing and restoring the same
+    /// ID before the next frame retains its clock. A frame played without
+    /// the track ends that continuity. A track keeps its place when its own
     /// tempo, its step or its cell changes: only its speed changes. A track
     /// that gets an own tempo starts at the master position; a track that
     /// loses it rejoins the master beat, so that tracks following the master
@@ -359,12 +445,15 @@ impl Sequencer {
     pub fn set_arrangement(&mut self, arrangement: Arrangement) -> Arrangement {
         self.rebase(self.clock.tempo);
         let old = mem::replace(&mut self.arrangement, arrangement);
-        let sources = sources(&old, &self.arrangement);
+        let sources = sources(&self.arrangement, |slot| {
+            (slot < old.pattern().tracks.len()).then(|| old.track_id(slot))
+        });
         // The sounds first: those of a removed track need its old strip.
         self.carry_voices(&old, &sources);
         self.carry_strips(&sources);
-        if self.transport == Transport::Playing {
-            self.place_lanes(&old, &sources);
+        match self.transport {
+            Transport::Playing | Transport::Stopped => self.place_lanes(Edit::Arrangement),
+            Transport::CountingIn => self.reset_lanes(),
         }
         old
     }
@@ -531,6 +620,157 @@ impl Sequencer {
         )
     }
 
+    /// The tempo of the master clock for the published position.
+    #[must_use]
+    pub const fn tempo(&self) -> Tempo {
+        self.clock.tempo
+    }
+
+    /// Between clicks the listener is still counting the last one, even
+    /// if a different bar has been requested for the next click.
+    fn counting(&self) -> Option<Count> {
+        if self.transport != Transport::CountingIn {
+            return None;
+        }
+        if !self.beats.is_due(self.elapsed) {
+            return self.master_spacing.latest_count();
+        }
+        Some(Count {
+            length: u16::try_from(self.count).ok()?,
+            bar: self.metronome.as_ref()?.beats_per_bar(),
+        })
+    }
+
+    fn listener(&self, latency: Duration) -> Listener {
+        // A stopped clock stays where it stopped. There is no pending redraw.
+        let delay = if self.transport == Transport::Stopped {
+            Duration::ZERO
+        } else {
+            latency
+        };
+        Listener::new(self.elapsed, self.clock.sample_rate, delay)
+    }
+
+    /// Master beat and tempo heard at the output, even without tracks.
+    #[must_use]
+    pub fn master_clock(&self, latency: Duration) -> Audible {
+        self.heard_master(self.listener(latency), self.master_timing())
+    }
+
+    fn master_timing(&self) -> Timing {
+        if self.count_is_over() {
+            // The first sample of the next callback is already the downbeat.
+            Timing::downbeat(self.elapsed, self.clock.tempo, StepDuration::QUARTER)
+        } else {
+            self.beats.timing(self.elapsed, self.counting())
+        }
+    }
+
+    fn heard_master(&self, at: Listener, timing: Timing) -> Audible {
+        let mut heard = self.master_spacing.heard(timing, at);
+        heard.start = heard.start.min(self.start_beats_f64());
+        heard
+    }
+
+    /// Local clocks and grids at the same audible instant. If the delay
+    /// exceeds the retained transitions, extend the oldest clock backwards.
+    pub fn track_clocks(
+        &self,
+        latency: Duration,
+    ) -> impl ExactSizeIterator<Item = TrackClock> + '_ {
+        self.audible_clocks(latency).1
+    }
+
+    /// Resolve the master once for a coherent publication of all clocks.
+    pub fn audible_clocks(
+        &self,
+        latency: Duration,
+    ) -> (Audible, impl ExactSizeIterator<Item = TrackClock> + '_) {
+        let at = self.listener(latency);
+        let current = self.master_timing();
+        let master = self.heard_master(at, current);
+        let tracks = self
+            .arrangement
+            .pattern()
+            .tracks
+            .iter()
+            .zip(&self.lanes)
+            .enumerate()
+            .map(move |(index, (track, lane))| {
+                let timing = lane.track_timing(track, current);
+                let heard = if master.beats < 0.0 {
+                    Audible {
+                        step: timing.step,
+                        ..master
+                    }
+                } else if self.transport == Transport::CountingIn {
+                    // The callback starts exactly on the downbeat, before
+                    // render has armed the independent clocks.
+                    Timing::downbeat(self.elapsed, lane.clock.tempo, timing.step)
+                        .heard(at, master.change_in)
+                } else {
+                    let spacing = lane
+                        .slot
+                        .and_then(|slot| self.spacing.get(slot))
+                        .unwrap_or(&Spacing::EMPTY);
+                    spacing.heard(timing, at)
+                };
+                TrackClock {
+                    shifted: master.shifted.is_some() && heard.shifted == Some(true),
+                    id: self.arrangement.track_id(index),
+                    beats: heard.beats,
+                    tempo: heard.tempo,
+                    step: heard.step,
+                    // A count has no track history until the downbeat.
+                    cell_len: heard.cell_len.unwrap_or_else(|| track.cell.len()),
+                    change_in: heard.change_in,
+                }
+            });
+        (master, tracks)
+    }
+
+    /// Commit only the clocks that reach a real sample. Repeated edits,
+    /// including an Undo, cannot consume any extra slots in the rings.
+    fn record_clocks(&mut self) {
+        let rate = self.clock.sample_rate;
+        let counting = self.transport == Transport::CountingIn;
+        let master = self.beats.timing(self.elapsed, self.counting());
+        self.master_spacing.record(master, rate);
+        if counting {
+            return;
+        }
+        let count = self.arrangement.pattern().tracks.len();
+        let mut used = [false; MAX_TRACKS];
+        for lane in self.lanes.iter().take(count) {
+            if let Some(taken) = lane.slot.and_then(|i| used.get_mut(i)) {
+                *taken = true;
+            }
+        }
+        let mut vacant = used
+            .iter()
+            .enumerate()
+            .filter_map(|(i, used)| (!used).then_some(i));
+        for (track, lane) in self
+            .arrangement
+            .pattern()
+            .tracks
+            .iter()
+            .zip(&mut self.lanes)
+        {
+            let fresh = lane.slot.is_none();
+            if fresh {
+                lane.slot = vacant.next();
+            }
+            let slot = lane.slot.unwrap_or(MAX_TRACKS);
+            for spacing in self.spacing.iter_mut().skip(slot).take(1) {
+                if fresh {
+                    *spacing = Spacing::EMPTY;
+                }
+                spacing.record(lane.track_timing(track, master), rate);
+            }
+        }
+    }
+
     /// What it is doing.
     #[must_use]
     pub const fn transport(&self) -> Transport {
@@ -539,6 +779,13 @@ impl Sequencer {
 
     /// Fills `out` with mono audio, replacing what was in it, and advances time by its length.
     pub fn render(&mut self, out: &mut [f32]) {
+        // An empty output buffer processes commands without advancing a frame.
+        if !out.is_empty() {
+            if self.transport == Transport::Playing && self.beats.base == self.elapsed {
+                self.record_clocks();
+            }
+            self.before_edits = None;
+        }
         // No more at a time than a track's bus holds.
         for chunk in out.chunks_mut(RENDER_CHUNK) {
             self.render_chunk(chunk);
@@ -559,6 +806,12 @@ impl Sequencer {
         while self.transport != Transport::Stopped && !rest.is_empty() {
             if self.count_is_over() {
                 self.start_tracks();
+                self.record_clocks();
+            } else if self.transport == Transport::CountingIn
+                && (self.beats.is_due(self.elapsed) || self.beats.base == self.elapsed)
+            {
+                // Capture bar edits at the click even inside a buffer.
+                self.record_clocks();
             }
             self.schedule(self.elapsed);
             // At least one frame, so that every turn moves on.
@@ -591,9 +844,7 @@ impl Sequencer {
 
     /// Whether the metronome counts and beat 0 of the pattern is due.
     fn count_is_over(&self) -> bool {
-        self.transport == Transport::CountingIn
-            && self.beats.next_index >= self.count
-            && self.beats.is_due(self.elapsed)
+        self.transport == Transport::CountingIn && self.beats.boundary_due(self.count, self.elapsed)
     }
 
     /// How many of the next `frames` frames pass before the next beat or the next
@@ -613,6 +864,19 @@ impl Sequencer {
     ///
     /// If the position cannot be worked out exactly, playback stops rather than guessing.
     fn rebase(&mut self, tempo: Tempo) {
+        // A whole batch of edits shares the clocks that actually played.
+        if self.before_edits.is_none() {
+            let count = self.arrangement.pattern().tracks.len();
+            self.before_edits = Some(std::array::from_fn(|index| {
+                let lane = self.lanes.get(index)?;
+                (index < count && self.elapsed != 0).then(|| {
+                    (
+                        self.arrangement.track_id(index),
+                        lane.before_edit(self.elapsed),
+                    )
+                })
+            }));
+        }
         if let Some(position) = self.clock.position_after(self.frames) {
             self.clock.anchor = position;
             self.frames = 0;
@@ -620,51 +884,53 @@ impl Sequencer {
             self.stop();
         }
         self.clock.tempo = tempo;
-        let step = Some(self.beats.step);
-        replace_lane(&mut self.beats, step, self.clock, self.elapsed, true);
+        let due_from = self.beats.first_unrendered(self.elapsed, self.clock.anchor);
+        self.beats = Lane::start(
+            self.clock,
+            self.elapsed,
+            Some(StepDuration::QUARTER),
+            due_from,
+        );
     }
 
-    /// Places every lane on its new clock after a swap of arrangement.
-    ///
-    /// `old` is the arrangement that was replaced. The lane of a track is the
-    /// one of the track with the same name in it (`sources`), wherever that was.
-    fn place_lanes(&mut self, old: &Arrangement, sources: &Sources) {
+    /// Rebuild from the last rendered clocks, even if an intermediate
+    /// arrangement removed a track or switched it to the master tempo.
+    fn place_lanes(&mut self, edit: Edit) {
         let (master, now) = (self.clock, self.elapsed);
-        let before = self.lanes;
         let mut fits = true;
+        let prior = |slot: usize| self.before_edits.as_ref()?.get(slot)?.as_ref();
+        let from = sources(&self.arrangement, |slot| prior(slot).map(|(id, _)| *id));
         let tracks = self.arrangement.pattern().tracks.iter();
-        for (index, (track, lane)) in tracks.zip(&mut self.lanes).enumerate() {
-            let source = sources.get(index).copied().flatten();
-            *lane = source
-                .and_then(|slot| before.get(slot))
-                .copied()
-                .unwrap_or_else(|| Lane::idle(master));
-            // Whether the track had its own tempo, if it was there.
-            let was_own = source.map(|slot| old.own_timing(slot).is_some());
-            match self.arrangement.own_timing(index) {
-                None => {
-                    // Rejoins the master beat; a stroke is carried over only
-                    // from a lane that already used master beats.
-                    replace_lane(lane, Some(track.step), master, now, was_own == Some(false));
-                }
-                Some((own, step)) => {
-                    let position = if was_own == Some(true) {
-                        lane.clock.position_after(now.saturating_sub(lane.base))
-                    } else {
-                        Some(master.anchor)
-                    };
-                    if let Some(anchor) = position {
-                        let clock = Clock {
-                            anchor,
-                            tempo: own,
-                            ..master
-                        };
-                        replace_lane(lane, step, clock, now, was_own.is_some());
-                    } else {
-                        fits = false;
-                    }
-                }
+        for (index, ((track, lane), source)) in tracks.zip(&mut self.lanes).zip(from).enumerate() {
+            let own = self.arrangement.own_timing(index);
+            if edit == Edit::MasterTempo && own.is_some() {
+                continue;
             }
+            let before = source.and_then(prior).map(|(_, old)| old);
+            let (clock, step, due_from) = match own {
+                None => (master, Some(track.step), self.beats.due_from),
+                Some((tempo, step)) => {
+                    let Some(anchor) = before.map_or(Some(master.anchor), |old| old.anchor) else {
+                        fits = false;
+                        continue;
+                    };
+                    let due_from = before.map_or(self.beats.due_from, |old| old.due_from);
+                    (
+                        Clock {
+                            anchor,
+                            tempo,
+                            ..master
+                        },
+                        step,
+                        due_from,
+                    )
+                }
+            };
+            *lane = if self.transport == Transport::Stopped {
+                Lane::start(clock, now, step, clock.anchor)
+            } else {
+                Lane::edited(clock, now, step, due_from, before)
+            };
         }
         if !fits {
             self.stop();
@@ -704,6 +970,12 @@ impl Sequencer {
                     fade_out(&mut self.fading, stolen, self.fade_frames);
                     #[cfg(test)]
                     self.steals.push(now);
+                }
+                if lane.changes_grid()
+                    && let Some(spacing) = lane.slot.and_then(|i| self.spacing.get_mut(i))
+                {
+                    let master = self.beats.timing(now, None);
+                    spacing.record(lane.track_timing(track, master), self.clock.sample_rate);
                 }
                 lane.point_at(lane.next_index.checked_add(1));
             }

@@ -100,6 +100,7 @@ fn text_for(tracks: &[(&str, StepChoice)]) -> String {
     let model = Model {
         rows,
         bpm: DEFAULT_TEMPO,
+        swing: syzygy_engine::Swing::Straight,
         master: StripChoice::default(),
     };
     realignment_text(&model.pattern(), BeatsPerBar::FOUR)
@@ -171,6 +172,7 @@ fn realignment_in_the_bars_that_are_counted() -> Result<(), Box<dyn Error>> {
     let model = Model {
         rows: cell.into_iter().collect(),
         bpm: DEFAULT_TEMPO,
+        swing: syzygy_engine::Swing::Straight,
         master: StripChoice::default(),
     };
     let three = BeatsPerBar::new(3).ok_or("no bar of 3")?;
@@ -197,13 +199,13 @@ fn the_place_is_a_beat_or_what_the_metronome_counts() -> Result<(), Box<dyn Erro
         (-3.0, bar(3)?, "Count-in 1"),
         (-1.0, bar(1)?, "Count-in 1"),
     ] {
-        assert_eq!(place_text(Position::steady(beats), bar), text, "{beats}");
+        assert_eq!(place_text(&Position::steady(beats), bar), text, "{beats}");
     }
     // The bar was changed while a bar of 4 was counted: the click of -3 is the accent.
     let start = Position {
         start: -4.0,
         ..Position::steady(-3.0)
     };
-    assert_eq!(place_text(start, bar(3)?), "Count-in 1");
+    assert_eq!(place_text(&start, bar(3)?), "Count-in 1");
     Ok(())
 }

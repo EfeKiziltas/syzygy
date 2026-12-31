@@ -48,7 +48,9 @@
 //!
 //! The `"version"` is 1 for the original kit, 2 for newer instruments and
 //! 3 for a fixed limb, per-sound strokes, notes, Body or a WAV replacing a later sound.
-//! Only independent copies of identical instruments need version 4.
+//! Version 4 adds independent copies of identical instruments. Version 5
+//! adds optional "swing" on the pattern and on each track. An omitted track
+//! setting follows the pattern. "straight" on a track overrides the pattern.
 //!
 //! A track may also have `"muted": true` and `"solo": true`. They are only
 //! written when true, and a file without them loads with both off.
@@ -60,7 +62,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use syzygy_audio::MAX_TRACKS;
-use syzygy_engine::{Cell, Instrument, Limb, Step, Tempo};
+use syzygy_engine::{Cell, Instrument, Limb, Step, Swing, SwingAmount, Tempo};
 use thiserror::Error;
 
 use crate::files::{ReadError, read_limited, real_path, write_atomically};
@@ -75,8 +77,10 @@ use crate::volume::Volume;
 
 /// Version 4 distinguishes independent copies of the same made instrument.
 const COPY_VERSION: u32 = 4;
+/// Version 5 adds pattern swing and independent track choices.
+const SWING_VERSION: u32 = 5;
 /// The newest version the reader understands.
-const FORMAT_VERSION: u32 = COPY_VERSION;
+const FORMAT_VERSION: u32 = SWING_VERSION;
 /// Version 3 adds fixed limbs, strokes, per-sound notes, Body and WAV replacements by slot.
 const STROKE_VERSION: u32 = 3;
 /// Version 2 covers made instruments and any newer instrument or sound of
@@ -127,6 +131,8 @@ fn encoded<T>(result: serde_json::Result<T>) -> Result<T, StorageError> {
 struct FileDto {
     version: u32,
     bpm: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    swing: Option<SwingDto>,
     /// Left out in files from before the equalizer existed.
     #[serde(default)]
     eq: EqDto,
@@ -134,6 +140,59 @@ struct FileDto {
     #[serde(default = "full_volume")]
     volume: i64,
     tracks: Vec<TrackDto>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum SwingDto {
+    Straight,
+    Eighth(AmountDto),
+    Sixteenth(AmountDto),
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum AmountDto {
+    Percent(u8),
+    Triplet,
+}
+
+impl From<Swing> for SwingDto {
+    fn from(swing: Swing) -> Self {
+        let amount = |value: SwingAmount| {
+            value
+                .percent()
+                .map_or(AmountDto::Triplet, AmountDto::Percent)
+        };
+        match swing {
+            Swing::Straight => Self::Straight,
+            Swing::Eighth(value) => Self::Eighth(amount(value)),
+            Swing::Sixteenth(value) => Self::Sixteenth(amount(value)),
+        }
+    }
+}
+
+impl SwingDto {
+    fn checked(self, version: u32) -> Result<Swing, String> {
+        if version < SWING_VERSION {
+            return Err("swing needs pattern version 5 or later".into());
+        }
+        let amount = |value| match value {
+            AmountDto::Triplet => Ok(SwingAmount::TRIPLET),
+            AmountDto::Percent(n) => SwingAmount::new(n).ok_or_else(|| {
+                format!(
+                    "swing {n}% is outside {} to {}%",
+                    SwingAmount::RANGE.start(),
+                    SwingAmount::RANGE.end()
+                )
+            }),
+        };
+        Ok(match self {
+            Self::Straight => Swing::Straight,
+            Self::Eighth(value) => Swing::Eighth(amount(value)?),
+            Self::Sixteenth(value) => Swing::Sixteenth(amount(value)?),
+        })
+    }
 }
 
 /// The volume of a file that has none: full.
@@ -218,6 +277,8 @@ struct TrackDto {
     /// Left out or `null` when the track follows the master tempo.
     #[serde(default)]
     own_bpm: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    swing: Option<SwingDto>,
     /// Left out in files from before sounds existed.
     #[serde(default)]
     sound: SoundDto,
@@ -402,6 +463,7 @@ fn row_from_dto(dto: &TrackDto, dir: &Path, version: u32) -> Result<TrackRow, St
         cell,
         step,
         own_bpm,
+        swing,
         sound,
         limb,
         volume,
@@ -426,6 +488,7 @@ fn row_from_dto(dto: &TrackDto, dir: &Path, version: u32) -> Result<TrackRow, St
     .map_err(|error| error.to_string())?;
     let mut row = TrackRow::from_cell(current, cell, step);
     row.own_bpm = own_bpm;
+    row.swing = swing.map(|value| value.checked(version)).transpose()?;
     row.sound = sound_choice(sound, instrument, dir)?;
     if let Some(code) = limb {
         let limb = Limb::ALL
@@ -456,6 +519,7 @@ fn version_for(model: &Model, tracks: &[TrackDto]) -> u32 {
     let Model {
         rows,
         bpm: _,
+        swing,
         master:
             StripChoice {
                 volume: _,
@@ -477,6 +541,7 @@ fn version_for(model: &Model, tracks: &[TrackDto]) -> u32 {
             notation: _,
             notation_error: _,
             own_bpm: _,
+            swing: _,
             sound,
             limb: _,
             strip:
@@ -515,7 +580,9 @@ fn version_for(model: &Model, tracks: &[TrackDto]) -> u32 {
         strokes && step && sound && instruments.iter().any(|one| *instrument == *one)
     };
     // Built-in sounds are saved by index. Only made instruments carry knobs.
-    if tracks.iter().any(|track| track.instrument_copy.is_some()) {
+    if *swing != Swing::Straight || rows.iter().any(|row| row.swing.is_some()) {
+        SWING_VERSION
+    } else if tracks.iter().any(|track| track.instrument_copy.is_some()) {
         COPY_VERSION
     } else if rows.iter().any(|row| {
         row.limb.is_some()
@@ -563,6 +630,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
     let Model {
         rows,
         bpm,
+        swing,
         master: StripChoice { volume, eq },
     } = model;
     let mut tracks = Vec::<TrackDto>::with_capacity(rows.len());
@@ -576,6 +644,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
             notation: _,
             notation_error: _,
             own_bpm,
+            swing,
             sound,
             limb,
             strip: StripChoice { volume, eq },
@@ -605,6 +674,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
             cell: cell.to_string(),
             step: (*step).into(),
             own_bpm: own_bpm.map(Tempo::bpm),
+            swing: swing.map(SwingDto::from),
             sound: SoundDto::new(sound, dir)?,
             limb: limb.map(|limb| limb.code().to_owned()),
             volume: i64::from(volume.percent()),
@@ -616,6 +686,7 @@ fn pattern_file(model: &Model, dir: &Path) -> Result<FileDto, StorageError> {
     let file = FileDto {
         version: version_for(model, &tracks),
         bpm: bpm.bpm(),
+        swing: (*swing != Swing::Straight).then(|| SwingDto::from(*swing)),
         eq: (*eq).into(),
         volume: i64::from(volume.percent()),
         tracks,
@@ -669,7 +740,18 @@ fn checked_pattern(file: &FileDto, dir: &Path) -> Result<Model, StorageError> {
         }
         rows.push(row);
     }
-    Ok(Model { rows, bpm, master })
+    let swing = file
+        .swing
+        .map(|value| value.checked(file.version))
+        .transpose()
+        .map_err(StorageError::Invalid)?
+        .unwrap_or(Swing::Straight);
+    Ok(Model {
+        rows,
+        bpm,
+        swing,
+        master,
+    })
 }
 
 /// Relative sound names are resolved exactly once, even when the caller
@@ -815,6 +897,7 @@ mod tests {
         Ok(Model {
             rows: vec![kick, bell],
             bpm: Tempo::clamped(90),
+            swing: Swing::Straight,
             master: StripChoice::new(70, EqChoice::new(-3, 0, 6)),
         })
     }
@@ -1172,7 +1255,7 @@ mod tests {
             let row = model.rows.first().ok_or("no row")?;
             assert_eq!(row.instrument, Instrument::Ride);
             assert_eq!(row.selected_sound().name.as_str(), expected);
-            assert_eq!(row.to_track(model.bpm).part.key().number(), 53);
+            assert_eq!(row.to_track(model.bpm, model.swing).part.key().number(), 53);
             let text = to_json(&model, Path::new(""))?;
             assert!(!text.contains("ride_bell"));
             assert_eq!(from_json(&text, Path::new(""))?, model);
@@ -1289,7 +1372,7 @@ mod tests {
 
     #[test]
     fn an_unknown_version_is_refused() {
-        for version in [0, 5] {
+        for version in [0, 6] {
             let text = format!(r#"{{ "version": {version}, "something": "new" }}"#);
             assert!(matches!(
                 from_json(&text, Path::new("")),
@@ -1474,7 +1557,12 @@ mod tests {
             session::write(&session, &model, None)?;
             assert_eq!(session::read(&session)?.ok_or("no session")?.model, model);
             read.set_sound(0, SoundChoice::builtin(second));
-            let part = read.rows.first().ok_or("no track")?.to_track(read.bpm).part;
+            let part = read
+                .rows
+                .first()
+                .ok_or("no track")?
+                .to_track(read.bpm, read.swing)
+                .part;
             assert_eq!((part.articulation(), part.key().number()), (stroke, key));
         }
         Ok(())
@@ -1896,6 +1984,7 @@ mod tests {
             let model = Model {
                 rows,
                 bpm: Tempo::clamped(bpm),
+                swing: Swing::Straight,
                 master,
             };
             let text = to_json(&model, Path::new(""))?;
@@ -2434,5 +2523,149 @@ mod tests {
             expected
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod swing_tests {
+    use super::*;
+    use crate::fixtures::{four_tracks, row_mut};
+    use crate::recovery;
+    use std::error::Error;
+    use syzygy_engine::Beats;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    #[test]
+    fn swing_preserves_follow_and_fixed_choices_through_the_next_edit() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("pattern.json");
+        let draft = dir.path().join("session.json");
+        let copy = dir.path().join("recovery.json");
+        let mut model = four_tracks();
+        let original = to_json(&model, dir.path())?;
+        assert!(!original.contains("swing"));
+        let old = from_json(&original, dir.path())?;
+        assert_eq!(old.swing, Swing::Straight);
+        assert!(old.rows.iter().all(|track| track.swing.is_none()));
+        row_mut(&mut model, 1)?.swing = Some(Swing::Straight);
+        assert_ne!(model, old);
+        assert_eq!(model.pattern(), old.pattern());
+        save(&path, &model)?;
+        let text = std::fs::read_to_string(&path)?;
+        assert!(text.contains("\"version\": 5"));
+        assert!(text.contains("\"swing\": \"straight\""));
+        assert!(holds_something_else(&path, &old)?);
+        row_mut(&mut model, 1)?.swing = None;
+        model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+        assert_ne!(model, old);
+        assert!(to_json(&model, dir.path())?.contains("\"version\": 5"));
+        row_mut(&mut model, 1)?.swing = Some(Swing::Straight);
+        row_mut(&mut model, 2)?.swing = Some(model.swing);
+        row_mut(&mut model, 3)?.swing = Some(Swing::Eighth(SwingAmount::TRIPLET));
+        save(&path, &model)?;
+        session::write(&draft, &model, None)?;
+        let recovered = || match recovery::read(&copy) {
+            recovery::Found::Pattern(model) => Some(model),
+            recovery::Found::Nothing | recovery::Found::Kept(_) | recovery::Found::Blocked => None,
+        };
+        assert_eq!(recovered(), None);
+        recovery::write(&copy, &model)?;
+        for mut opened in [
+            load(&path)?,
+            session::read(&draft)?.ok_or("no draft")?.model,
+            recovered().ok_or("missing recovery")?,
+        ] {
+            assert_eq!(opened, model);
+            opened.swing = Swing::Sixteenth(SwingAmount::new(75).ok_or("amount")?);
+            let at: Vec<_> = opened
+                .pattern()
+                .tracks
+                .iter()
+                .filter_map(|track| track.step_time(1))
+                .collect();
+            assert_eq!(
+                at,
+                [
+                    Beats::new(3, 8),
+                    Beats::new(1, 4),
+                    Beats::new(3, 10),
+                    Beats::new(1, 3)
+                ]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn swing_round_trips_every_amount_on_both_controls() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let mut model = four_tracks();
+        let amounts = SwingAmount::RANGE
+            .map(|number| SwingAmount::new(number).ok_or("amount"))
+            .chain([Ok(SwingAmount::TRIPLET)]);
+        for amount in amounts {
+            let amount = amount?;
+            for (pattern, own) in [
+                (Swing::Eighth(amount), Swing::Sixteenth(amount)),
+                (Swing::Sixteenth(amount), Swing::Eighth(amount)),
+            ] {
+                model.swing = pattern;
+                row_mut(&mut model, 0)?.swing = Some(own);
+                row_mut(&mut model, 1)?.swing = Some(Swing::Straight);
+                let text = to_json(&model, dir.path())?;
+                assert_eq!(from_json(&text, dir.path())?, model);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn swing_range_endpoints_reopen_in_patterns_and_sessions() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("pattern.json");
+        let draft = dir.path().join("session.json");
+        let mut model = four_tracks();
+        for (global, own) in [(51, 75), (75, 51)] {
+            model.swing = Swing::Eighth(SwingAmount::new(global).ok_or("global")?);
+            row_mut(&mut model, 0)?.swing =
+                Some(Swing::Sixteenth(SwingAmount::new(own).ok_or("own")?));
+            save(&path, &model)?;
+            session::write(&draft, &model, None)?;
+            assert_eq!(load(&path)?, model);
+            assert_eq!(
+                session::read(&draft)?.ok_or("missing session")?.model,
+                model
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn swing_requires_its_version_and_a_valid_amount() {
+        for (version, percent, why) in [
+            (4, 60, "swing needs pattern version 5 or later"),
+            (5, 50, "swing 50% is outside 51 to 75%"),
+            (5, 76, "swing 76% is outside 51 to 75%"),
+        ] {
+            let field = format!(r#""swing":{{"eighth":{{"percent":{percent}}}}}"#);
+            for (extra, track, prefix) in [
+                (format!("{field},"), String::new(), ""),
+                (String::new(), format!("{field},"), "track 1: "),
+            ] {
+                let text = format!(
+                    r#"{{"version":{version},{extra}"bpm":100,"tracks":[{{{track}"instrument":"kick","cell":"X","step":"eighth"}}]}}"#
+                );
+                let result = from_json(&text, Path::new(""));
+                assert!(
+                    matches!(&result, Err(StorageError::Invalid(s)) if s == &format!("{prefix}{why}")),
+                    "{result:?}"
+                );
+            }
+        }
+        assert!(matches!(
+            from_json(r#"{"version":6}"#, Path::new("")),
+            Err(StorageError::UnsupportedVersion(6))
+        ));
     }
 }

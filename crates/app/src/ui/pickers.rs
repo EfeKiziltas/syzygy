@@ -61,7 +61,7 @@ pub(super) fn instrument_picker(
         .width(98.0)
         .height(MENU_HEIGHT);
     let name = control_name(index, "instrument");
-    let picked = drop_down(ui, list, &name, |ui| instrument_entries(ui, row, choices));
+    let picked = drop_down(ui, list, name, |ui| instrument_entries(ui, row, choices));
     match picked.inner {
         Some(InstrumentPick::Choose(chosen)) => row.set_instrument(chosen),
         Some(InstrumentPick::Make) => return true,
@@ -211,7 +211,7 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
         .width(154.0)
         .height(MENU_HEIGHT)
         .truncate();
-    let picked = drop_down(ui, list, &control_name(index, "sound"), |ui| {
+    let picked = drop_down(ui, list, control_name(index, "sound"), |ui| {
         let current = row.sound.file.is_none().then_some(row.sound.variant);
         let variant = match &row.instrument {
             TrackInstrument::Kit(instrument) => {
@@ -269,7 +269,7 @@ pub(super) fn limb_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
     let list = ComboBox::from_id_salt(("limb", row.id))
         .selected_text(selected)
         .width(116.0);
-    let picked = drop_down(ui, list, &control_name(index, "limb"), |ui| {
+    let picked = drop_down(ui, list, control_name(index, "limb"), |ui| {
         let label = match automatic {
             Assignment::EitherHand => "Either hand".to_owned(),
             Assignment::Fixed(foot) => format!("Automatic · {}", foot.name()),
@@ -296,6 +296,26 @@ pub(super) fn limb_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
     }
 }
 
+fn label_width(ui: &egui::Ui, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            TextStyle::Body.resolve(ui.style()),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x
+}
+
+// A long pasted number can leave no room for the unit. A label split
+// across lines takes extra IDs, moving the targets of queued edits.
+pub(super) fn unit_label(ui: &mut egui::Ui, unit: &str) {
+    if ui.available_size_before_wrap().x < label_width(ui, unit) {
+        ui.end_row();
+    }
+    ui.label(unit);
+}
+
 /// The step-duration drop-down, plus the two numbers when a tuplet is chosen.
 pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
     let selected = match row.step {
@@ -305,7 +325,7 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
     let list = ComboBox::from_id_salt(("step", row.id))
         .selected_text(selected)
         .width(84.0);
-    let picked = drop_down(ui, list, &control_name(index, "step duration"), |ui| {
+    let picked = drop_down(ui, list, control_name(index, "step duration"), |ui| {
         let mut picked = None;
         for preset in StepChoice::PRESETS {
             if ui
@@ -332,15 +352,20 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
         whole_number(ui, strokes, TUPLET_RANGE)
             .on_hover_text(TUPLET_HELP)
             .accessible_name(control_name(index, "tuplet steps"));
-        ui.label(if *strokes == 1 {
+        let unit = if *strokes == 1 {
             "step over"
         } else {
             "steps over"
-        });
+        };
+        unit_label(ui, unit);
         whole_number(ui, beats, TUPLET_RANGE)
             .on_hover_text(TUPLET_HELP)
             .accessible_name(control_name(index, "tuplet beats"));
-        ui.label(if *beats == 1 { "beat" } else { "beats" });
+        let unit = if *beats == 1 { "beat" } else { "beats" };
+        unit_label(ui, unit);
+    } else {
+        // Reserve both numbers and labels so queued tempo edits keep their target.
+        ui.skip_ahead_auto_ids(4);
     }
 }
 
@@ -371,6 +396,9 @@ pub(super) fn own_tempo_controls(
         if enabled && response.changed() {
             change = Some(RowEdit::SetOwnBpm(Some(tempo)));
         }
+    } else {
+        // Keep the following length buttons in place for screen readers.
+        ui.skip_ahead_auto_ids(1);
     }
     change
 }
@@ -384,15 +412,7 @@ pub(super) fn length_buttons(ui: &mut egui::Ui, index: usize, length: usize) -> 
     // The three parts are one group: if they do not fit in what is left of the
     // line, the whole group moves to the next line instead of being cut in two
     // (a lone "+" at the start of a line).
-    let label_width = ui
-        .painter()
-        .layout_no_wrap(
-            label.clone(),
-            TextStyle::Body.resolve(ui.style()),
-            egui::Color32::WHITE,
-        )
-        .size()
-        .x;
+    let label_width = label_width(ui, &label);
     let spacing = ui.spacing().item_spacing.x;
     let group_width = 2.0 * theme::CONTROL_HEIGHT + label_width + 2.0 * spacing;
     if ui.available_size_before_wrap().x < group_width {
