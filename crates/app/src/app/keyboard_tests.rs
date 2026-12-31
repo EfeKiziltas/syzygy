@@ -693,6 +693,41 @@ fn queued_tempo_and_length_edits_survive_neighbouring_row_controls() -> TestResu
 }
 
 #[test]
+fn pasting_a_long_number_keeps_the_targets_after_its_label() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount, Tempo};
+    for field in [
+        "Track 1 tuplet steps",
+        "Track 1 tuplet beats",
+        "Track 1 swing percentage",
+    ] {
+        let mut model = four_tracks();
+        let track = model.rows.first_mut().ok_or("row")?;
+        track.step = StepChoice::DEFAULT_TUPLET;
+        track.swing = Some(Swing::Sixteenth(SwingAmount::DEFAULT));
+        track.own_bpm = Some(Tempo::new(120)?);
+        let mut h = window(quiet_for(model), 928.0, egui::Theme::Dark);
+        h.run();
+        let bpm = "Track 1 own tempo BPM";
+        let targets = |h: &Shown| {
+            [bpm, "Track 1 shorter cell", "Track 1 tuplet beats"]
+                .map(|name| h.get_by_label(name).accesskit_node().locate())
+        };
+        let before = targets(&h);
+        let adjustment = delayed_value(h.get_by_label(bpm), 137.0);
+        h.get_by_label(field).click();
+        h.run();
+        h.event(egui::Event::Paste(format!("{}12", "0".repeat(90))));
+        h.run();
+        assert_eq!(focused_name(&h).as_deref(), Some(field));
+        assert_eq!(targets(&h), before, "{field}");
+        h.event(adjustment);
+        h.run();
+        assert_eq!(row(&h, 0)?.own_bpm, Some(Tempo::new(137)?));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_delayed_swing_edit_still_reaches_the_percentage_after_inserting_a_tuplet() -> TestResult {
     use syzygy_engine::{Swing, SwingAmount};
     for target in [0, 1] {

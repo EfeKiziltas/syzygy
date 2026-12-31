@@ -5,6 +5,7 @@ use syzygy::widgets::{drop_down, whole_number};
 use syzygy_engine::{Swing, SwingAmount};
 
 use super::control_name;
+use super::pickers::unit_label;
 
 const HELP: &str = "1/8 swing delays the second eighth of each beat, including on a 1/16 grid. 1/16 swing delays every second sixteenth. Quarters and tuplets stay straight. Each track changes swing on a beat.";
 
@@ -84,7 +85,7 @@ fn picker(
                     "Share of the pair taken by its first note. Drag or type a percentage.",
                 );
         });
-        ui.label("%");
+        unit_label(ui, "%");
         *value = SwingAmount::new(number).unwrap_or(*value);
     } else {
         ui.skip_ahead_auto_ids(2);
