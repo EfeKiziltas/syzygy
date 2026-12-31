@@ -211,8 +211,25 @@ fn build(
 ) -> Result<Arrangement, Problem> {
     let wav = matches!(destination, Destination::Wav);
     let Tracks { layout, voices } = &wanted.tracks;
+    let count = layout.pattern.tracks.len();
+    // Public callers can supply a partial snapshot. A zip would silently drop tracks.
+    if [
+        voices.len(),
+        wanted.heard.len(),
+        wanted.strips.len(),
+        layout.ids.len(),
+        layout.own_tempos.len(),
+    ]
+    .into_iter()
+    .any(|length| length != count)
+    {
+        return Err(Problem {
+            file: None,
+            text: "the pattern cannot be played: the track counts disagree".to_owned(),
+        });
+    }
     let voices = voices.iter().zip(&wanted.heard);
-    let mut tracks = Vec::with_capacity(layout.pattern.tracks.len());
+    let mut tracks = Vec::with_capacity(count);
     for (track, ((voice, stand_in), heard)) in layout.pattern.tracks.iter().zip(voices) {
         let sound = if wav && !heard {
             SoundSet::from(Sound::from([]))
@@ -250,7 +267,7 @@ fn describe(error: &ArrangementError) -> String {
 mod tests {
     use std::error::Error;
 
-    use syzygy_engine::{Instrument, StepDuration, Track};
+    use syzygy_engine::StepDuration;
 
     use super::*;
     use crate::fixtures::four_tracks;
@@ -264,6 +281,35 @@ mod tests {
         let mut model = base.clone();
         model.set_own_bpm(0, Some(Tempo::new(bpm)?));
         Ok(model)
+    }
+
+    #[test]
+    fn an_inconsistent_snapshot_reports_an_error_before_resolving_sounds() -> TestResult {
+        let mut library = SoundLibrary::new();
+        let wanted = Snapshot::of(&four_tracks());
+        let faults: [fn(&mut Snapshot); 6] = [
+            |s| s.heard.clear(),
+            |s| s.tracks.voices.clear(),
+            |s| s.strips.clear(),
+            |s| s.tracks.layout.own_tempos.clear(),
+            |s| s.tracks.layout.ids.clear(),
+            |s| s.heard.push(true),
+        ];
+        for break_one in faults {
+            let mut broken = wanted.clone();
+            break_one(&mut broken);
+            let (arrangement, problems) = arrange(&broken, &mut library, RATE);
+            let problem = for_wav(&broken, &mut library, RATE)
+                .err()
+                .ok_or("accepted incomplete tracks")?;
+            assert!(problem.text.contains("track counts"));
+            assert_eq!(problems, [problem]);
+            assert_eq!(arrangement, Arrangement::default());
+        }
+        let (valid, problems) = arrange(&wanted, &mut library, RATE);
+        assert_eq!(problems, []);
+        assert_eq!(valid.pattern().tracks.len(), 4);
+        Ok(())
     }
 
     #[test]
@@ -321,11 +367,14 @@ mod tests {
     #[test]
     fn a_pattern_the_audio_cannot_play_is_reported_not_hidden() -> TestResult {
         let mut wanted = Snapshot::of(&four_tracks());
-        wanted.tracks.layout.pattern.tracks = vec![Track {
-            part: Instrument::Kick.into(),
-            cell: "X".parse()?,
-            step: StepDuration::new(1, 2_000_000)?,
-        }];
+        wanted
+            .tracks
+            .layout
+            .pattern
+            .tracks
+            .first_mut()
+            .ok_or("no track")?
+            .step = StepDuration::new(1, 2_000_000)?;
         let mut library = SoundLibrary::new();
         let (arrangement, problems) = arrange(&wanted, &mut library, RATE);
         assert_eq!(arrangement, Arrangement::default());
