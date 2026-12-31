@@ -1240,6 +1240,13 @@ fn a_master_edit_queued_across_count_in_can_arrive_after_its_tracks() -> TestRes
 
 #[test]
 fn a_refused_count_cancellation_wakes_the_window_when_accepted() -> TestResult {
+    for then in [None, Some(Transport::Playing)] {
+        retry_cancellation(then)?;
+    }
+    Ok(())
+}
+
+fn retry_cancellation(then: Option<Transport>) -> TestResult {
     let mut model = four_tracks();
     model.rows.truncate(1);
     model.bpm = Tempo::new(20)?;
@@ -1271,6 +1278,8 @@ fn a_refused_count_cancellation_wakes_the_window_when_accepted() -> TestResult {
     assert_eq!(out.borrow().calls, []);
     assert!(h.query_by_label("Count-in 1").is_some());
     fake::advance(&host, Duration::from_millis(100));
+    // The callback may cancel the count before the next transport read.
+    out.borrow_mut().then = then;
     out.borrow_mut().queue = Queue::Open;
     h.run();
     assert_eq!(out.borrow().calls, [Call::Metronome(None)]);
