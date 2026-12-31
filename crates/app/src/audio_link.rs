@@ -332,6 +332,12 @@ impl AudioLink {
         self.sent.arrangement.as_ref().map(|tracks| &tracks.layout)
     }
 
+    /// Turning off an accepted metronome can end the count immediately.
+    #[must_use]
+    pub fn metronome_accepted(&self) -> bool {
+        self.sent.metronome.is_some()
+    }
+
     /// Last master tempo the output took, even if it has yet to publish it.
     #[must_use]
     pub fn accepted_tempo(&self) -> Option<Tempo> {

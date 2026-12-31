@@ -43,9 +43,11 @@ impl ClockChange {
                 Self::Redraw
             };
         };
+        // The same length in master beats can mean different local grids.
         if before.changes_track_tempo(now) {
             Self::Shift
-        } else if now.ids != before.ids
+        } else if now.converted_for != before.converted_for
+            || now.ids != before.ids
             || now
                 .pattern
                 .tracks
@@ -205,6 +207,27 @@ mod tests {
         let mut notes = out_of_line()?;
         notes.expect_transport_update(Instant::now());
         assert!(notes.has_lost_alignment());
+        Ok(())
+    }
+
+    #[test]
+    fn equal_converted_steps_can_hide_a_faster_local_grid() -> TestResult {
+        use syzygy_document::model::StepChoice;
+        let mut model = own_tempo(120)?;
+        model.rows.truncate(1);
+        model.bpm = Tempo::new(60)?;
+        model.rows.first_mut().ok_or("row")?.step = StepChoice::Quarter;
+        let before = Layout::of(&model);
+        model.bpm = Tempo::new(240)?;
+        model.rows.first_mut().ok_or("row")?.step = StepChoice::Sixteenth;
+        let after = Layout::of(&model);
+        let step = |layout: &Layout| layout.pattern.tracks.first().map(|t| t.step.beats());
+        assert_eq!(step(&before), step(&after));
+        // Only the arrangement arrived. The master rate is still 60.
+        assert_eq!(
+            ClockChange::arrangement(Some(&before), &after),
+            ClockChange::Redraw
+        );
         Ok(())
     }
 
