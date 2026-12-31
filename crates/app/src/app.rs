@@ -86,6 +86,8 @@ pub struct DrumApp {
     title: String,
     /// Where the result of an export that is running arrives.
     export: Option<syzygy::background::Reply<ExportResult>>,
+    /// Opening a different pattern retires delayed edits of the previous one.
+    pattern_revision: u64,
     /// Each export retires the buttons that could start it.
     export_revision: u64,
     /// The overview of the pattern, built again only when the pattern changes.
@@ -148,6 +150,7 @@ impl DrumApp {
             window: Window::default(),
             title: String::new(),
             export: None,
+            pattern_revision: 0,
             export_revision: 0,
         };
         let warnings = [
@@ -331,6 +334,7 @@ impl DrumApp {
         let latency = latency_text(self.audio.latency());
         let place = position.map(|position| place_text(position, self.settings.metronome.bar()));
         let info = TopBarInfo {
+            pattern_revision: self.pattern_revision,
             command,
             place: place.as_deref(),
             realignment: &realignment,

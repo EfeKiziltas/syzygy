@@ -32,6 +32,8 @@ pub struct Exports {
 /// What the top bar shows besides the controls.
 #[derive(Debug, Clone, Copy)]
 pub struct TopBarInfo<'a> {
+    /// Identity of the open pattern, stable across ordinary edits.
+    pub pattern_revision: u64,
     /// Play can be cancelled even before there is a position to show.
     pub command: Command,
     /// Where playback is, in words; `None` while it is stopped.
@@ -120,7 +122,7 @@ fn transport_card(
                 let clicked = play_button(ui, theme, info.command);
                 ui.label(RichText::new("BPM").weak());
                 tempo_control(ui, bpm).accessible_name("Tempo in beats per minute");
-                super::swing::pattern_swing(ui, swing);
+                super::swing::pattern_swing(ui, swing, info.pattern_revision);
                 metronome_switch(ui, metronome);
                 if let Some(place) = info.place {
                     ui.label(RichText::new(place).strong());

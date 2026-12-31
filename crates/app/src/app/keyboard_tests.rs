@@ -689,3 +689,43 @@ fn a_delayed_swing_edit_still_reaches_the_percentage_after_inserting_a_tuplet() 
     }
     Ok(())
 }
+
+#[test]
+fn replacing_a_pattern_retires_its_swing_adjustment() -> TestResult {
+    use super::test_support::with_sound_for;
+    use egui::accesskit::{Action, ActionData, ActionRequest};
+    use syzygy_document::storage;
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = four_tracks();
+    model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    let (app, _, host) = with_sound_for(model.clone());
+    let mut h = window(app, 1000.0, egui::Theme::Dark);
+    h.run();
+    let label = "Pattern swing percentage";
+    let (target_node, target_tree) = h.get_by_label(label).accesskit_node().locate();
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("another.json");
+    model.swing = Swing::Sixteenth(SwingAmount::new(65).ok_or("65")?);
+    storage::save(&path, &model)?;
+    host.borrow_mut().answers = [path].into();
+    h.get_by_label("Open…").click();
+    h.run();
+    assert_eq!(h.state().model.swing, model.swing);
+    h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::SetValue,
+        target_node,
+        target_tree,
+        data: Some(ActionData::NumericValue(71.0)),
+    }));
+    h.run();
+    assert_eq!(h.state().model.swing, model.swing);
+    assert!(!h.state().is_edited());
+    h.get_by_label(label).set_value_accesskit(71.0);
+    h.run();
+    assert_eq!(
+        h.state().model.swing,
+        Swing::Sixteenth(SwingAmount::new(71).ok_or("71")?)
+    );
+    assert!(h.state().is_edited());
+    Ok(())
+}
