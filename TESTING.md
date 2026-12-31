@@ -98,7 +98,10 @@ conversion preserves, normalises, derives or drops.
     impulse on both sides, with the onset rounded each way. At 400 BPM
     and 1/1024 beat per step, sum the impulses through each listener
     frame at 4 kHz. At 3 kHz check both strokes on the first frame
-    after a count.
+    after a count. At 760 Hz, switch 1/512-beat steps to scaled 75%
+    eighth swing at frame 57. Compare the preview of frame 114 with
+    its four impulses and the delayed reading. Both must end at step
+    index 513.
 16. Refuse a shorter grid or faster independent tempo at the end of a
     count, then accept it during playback. Check the first redraw and
     alignment. Undo before acceptance. Split the arrangement and master
@@ -116,10 +119,19 @@ conversion preserves, normalises, derives or drops.
     at 65% and send 71 to the old target. The new pattern must remain at
     65% and unedited. Repeat for tempo, master volume and EQ, including
     reopening the same file. Check fresh input, Undo, Redo and the
-    identity of the metronome switch.
+    identity of the metronome switch. Keep a queued master EQ change
+    through a resize from 1,000 to 820 points and back in the same file.
 18. Give a track an explicit ID equal to another track’s default. Put the
     newcomer above and below the surviving track, then move both tracks.
     Check that each old clock and voice follows at most one row.
+19. Play two `X...` sixteenth cells at 120 and 240 BPM. After half a
+    second, set the second to 120. Both playheads and hits coincide,
+    so no restart warning should appear. Repeat with five steps or
+    start at 180 and expect the warning. Test an odd cell whose swing
+    pair has yet to repeat. Change its length with audio in flight.
+20. Remove an independent track for a buffer and restore it mid-beat.
+    With 100 ms delay, the first publication must already announce its
+    first audible frame. Check the warning one frame before and on it.
 
 ## Sharing that survives a move
 

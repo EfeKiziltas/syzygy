@@ -13,8 +13,8 @@ use crate::sound_library::SoundLibrary;
 
 /// Everything of the model that goes into the arrangement besides the sounds and strips.
 ///
-/// From two of them follows whether a change puts the tracks out of step
-/// ([`shifts_alignment`](Self::shifts_alignment)).
+/// Comparing layouts can flag a tempo edit that might affect alignment
+/// ([`shifts_alignment`](Self::shifts_alignment)). Only playback knows the phase.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layout {
     /// The tracks as the audio plays them, in master beats.
@@ -47,11 +47,10 @@ impl Layout {
         self.converted_for.is_some()
     }
 
-    /// Whether going from this layout to `later`, while playing, moves a track
-    /// with its own tempo against the others: the master tempo changed with
-    /// such a track around, or a track that is still there got, lost or
-    /// changed its own tempo. From then on the tracks no longer line up as
-    /// they would have from beat 0, until the next Play.
+    /// A conservative prediction that a tempo edit could affect alignment.
+    /// Enabling an own tempo at the same rate or rejoining the master can
+    /// return true even when the tracks line up. This checks tempo settings
+    /// alone. For the audible result, use the player's `TrackPosition::shifted`.
     #[must_use]
     pub fn shifts_alignment(&self, later: &Self) -> bool {
         let master_moved = later.has_own_tempo() && self.converted_for != later.converted_for;

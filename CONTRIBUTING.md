@@ -127,7 +127,8 @@ hears while those frames travel to the speakers.
 
 For each track and the master, the sequencer remembers the current clock
 and 32 earlier transitions in a fixed ring. Each entry starts on a frame
-and gives the exact beat, tempo, grid and any count-in length and bar.
+and gives the exact beat, tempo and grid, plus either the track’s phase
+or the count-in length and bar.
 Play sets the count length. A new bar takes effect on the next click.
 Only a change of rate, phase, grid or count that reaches a sample uses
 space. Moving a row keeps its ring. Neither the pre-edit snapshot nor
@@ -157,11 +158,13 @@ is accepted. A forced resend keeps the device’s last accepted rate.
 
 Use `Playback::count_bar` for the click reaching the listener. For each
 matched track, `TrackPosition::shifted` says whether it has moved away
-from its phase for a fresh Play. The sequencer compares the exact beat
-on each clock divided by its tempo, before rounding to the playhead.
-A fraction of a frame adds the same time to both. While either clock
-predates its retained history, no shift can be confirmed. The next
-reading within both rings restores the comparison.
+from its phase for a fresh Play. `Track::in_phase_on` compares the exact
+local beat with the beat a fresh start would reach at the current rates.
+A whole number of cell and swing cycles makes no difference. Use the
+local grid in effect at that frame, including a swing change within a
+buffer. A length edit can change the answer even at a steady tempo.
+While either clock predates its retained history, no shift can be
+confirmed. The next reading within both rings restores the comparison.
 
 When a release adds a new kind, knob, colour or track setting, check
 `FORMAT_VERSION` there and `LIST_VERSION` in

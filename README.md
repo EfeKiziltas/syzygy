@@ -293,6 +293,8 @@ screens, scroll down to reach the lower tracks and the overview.
   the others. Changing the master tempo does not disturb it. If a tempo
   change moves a track out of line, the top bar shows when the pattern
   would realign after the next Play. The warning follows what you hear.
+  A track a full cycle ahead or behind still lines up. With swing, both
+  the cell and the swing pair must return to the same point.
 - **Volume and equalizer**: every track has a volume slider and, behind its
   "EQ" button, low, mid and high bands of ±12 dB. The master card has the same
   controls for the whole mix. Both are also applied to WAV export.

@@ -41,7 +41,7 @@ the target before acting. Undo can put a different draft in the same sound slot.
 
 **Preserve identity across temporary absence.** Before processing advances, remove, restore, replace
 and reorder an ID. Try a new ID and restore after a frame. Delayed actions must survive neighbouring
-controls appearing, yet expire with their document. Reopen the same file and test adjacent controls.
+controls appearing and resizing, yet expire with their document. Reopen the same file and test adjacent controls.
 
 **Let the type hold the rule.** Validate once at construction, as `Tempo::new`
 does. Prefer an enum for flags that change together or when a third case is near.
@@ -49,7 +49,7 @@ does. Prefer an enum for flags that change together or when a third case is near
 **The engine owns musical timing.** Beats and steps are exact fractions (`Beats`,
 `StepDuration`). Preserve absolute step indices when filtering rests. Use actual
 boundaries and durations for playback, export and display. Nominal duration describes
-the editing grid. Floats are for display queries and final sample positions.
+the editing grid. Check phase over full cell and swing cycles. Use floats only for display and final sample positions.
 
 **The audio callback never allocates, frees, locks, logs, panics or touches a file.**
 Send finished values through `retired` for disposal elsewhere. Keep the Clippy
