@@ -155,6 +155,8 @@ impl Timing {
             beats = beats.max(low).min(high.next_down());
         }
         super::Audible {
+            // Extrapolation beyond the retained clocks is for display only.
+            at_frame: (at.frame >= self.frame).then_some(position),
             beats,
             start,
             tempo: self.tempo,

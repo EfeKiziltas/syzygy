@@ -10,43 +10,27 @@ use std::time::{Duration, Instant};
 use crate::ui::SoundTarget;
 use syzygy_audio::Transport;
 use syzygy_document::arrangement::Layout;
+use syzygy_document::model::Position;
 
 /// After Play or Stop is pressed, the window keeps looking for this long for the audio
 /// thread's answer, because it only picks the command up at its next buffer.
 const SETTLE_TIME: Duration = Duration::from_millis(250);
-
-/// Whether the tracks line up as they would have from beat 0.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Alignment {
-    /// Playing from beat 0 (or stopped): the pattern realigns at its cycle.
-    #[default]
-    FromStart,
-    /// A tempo changed while playing, so a track with its own tempo no longer
-    /// sits where it would have from beat 0. The next Play starts over.
-    LostUntilPlay,
-}
 
 /// Effect of one accepted batch on the next playhead reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ClockChange {
     Same,
     Redraw,
-    Shift,
 }
 
 impl ClockChange {
     pub(super) fn arrangement(before: Option<&Layout>, now: &Layout) -> Self {
         let Some(before) = before else {
-            return if now.has_own_tempo() {
-                Self::Shift
-            } else {
-                Self::Redraw
-            };
+            return Self::Redraw;
         };
         // The same length in master beats can mean different local grids.
-        if before.changes_track_tempo(now) {
-            Self::Shift
-        } else if now.converted_for != before.converted_for
+        if before.changes_track_tempo(now)
+            || now.converted_for != before.converted_for
             || now.ids != before.ids
             || now
                 .pattern
@@ -74,8 +58,8 @@ pub(super) enum Heard {
 /// What is remembered of the playback.
 #[derive(Debug, Default)]
 pub(super) struct PlaybackNotes {
-    /// Whether the tracks with their own tempo still line up as from beat 0.
-    alignment: Alignment,
+    /// The most recent audible alignment, retained while stopped.
+    shifted: bool,
     /// When to read the first positions with the newly accepted clocks.
     look_again: Option<Instant>,
     /// Until when the window keeps redrawing to see Play or Stop take effect.
@@ -92,32 +76,26 @@ impl PlaybackNotes {
 
     /// The groove is to start from beat 0, which lines every track up.
     pub(super) fn starts(&mut self) {
-        self.alignment = Alignment::FromStart;
+        self.shifted = false;
         // The groove itself is heard, and its first beat needs no second stroke.
         self.hear_next = None;
     }
 
-    /// Another pattern is in place of the one there was. What happened to the
-    /// tempo of that one says nothing about this one. If it is playing,
-    /// [`accepted`](Self::accepted) tells whether it lines up.
-    ///
-    /// The rest is about the audio thread, or about a track that is then gone.
+    /// The clocks of the previous pattern say nothing about this one.
     pub(super) fn replaced(&mut self) {
-        let Self {
-            alignment,
-            look_again: _,
-            settle_until: _,
-            hear_next: _,
-        } = self;
-        *alignment = Alignment::FromStart;
+        self.shifted = false;
     }
 
-    /// The arrangement and master rate can arrive in separate buffers.
-    /// Alignment depends on what reached playback after the count.
-    pub(super) fn accepted(&mut self, transport: Transport, seen_by: Instant, change: ClockChange) {
-        if change == ClockChange::Shift && transport == Transport::Playing {
-            self.alignment = Alignment::LostUntilPlay;
+    /// An edit can reach the queue during the count but take effect after
+    /// the downbeat. Only the next fresh reading tells us where it landed.
+    pub(super) fn observed(&mut self, position: &Position) {
+        if !position.cached {
+            self.shifted = position.shifted;
         }
+    }
+
+    /// Acceptance calls for another reading even before a clock changes.
+    pub(super) fn accepted(&mut self, transport: Transport, seen_by: Instant, change: ClockChange) {
         if transport != Transport::Stopped && change != ClockChange::Same {
             self.look_again = Some(seen_by);
         }
@@ -143,7 +121,7 @@ impl PlaybackNotes {
 
     /// Whether the tracks line up only after the next Play.
     pub(super) fn has_lost_alignment(&self) -> bool {
-        self.alignment == Alignment::LostUntilPlay
+        self.shifted
     }
 
     /// `what` is to be heard once, in place of what still waits for it.
@@ -180,34 +158,22 @@ mod tests {
         Ok(model)
     }
 
-    /// The notes after the tempo of a track changed while playing.
-    fn out_of_line() -> Result<PlaybackNotes, Box<dyn Error>> {
-        let mut model = own_tempo(80)?;
-        let before = Layout::of(&model);
-        model.set_own_bpm(0, Some(Tempo::new(90)?));
-        let mut notes = PlaybackNotes::default();
-        let change = ClockChange::arrangement(Some(&before), &Layout::of(&model));
-        notes.accepted(Transport::Playing, Instant::now(), change);
-        assert!(notes.has_lost_alignment());
-        Ok(notes)
-    }
-
     #[test]
-    fn play_and_another_pattern_line_the_tracks_up() -> TestResult {
-        for lines_up in [PlaybackNotes::starts, PlaybackNotes::replaced] {
-            let mut notes = out_of_line()?;
-            lines_up(&mut notes);
+    fn only_a_fresh_reading_can_change_the_alignment_after_play_or_replacement() {
+        let mut notes = PlaybackNotes::default();
+        let mut position = Position::steady(1.0);
+        position.shifted = true;
+        for reset in [PlaybackNotes::starts, PlaybackNotes::replaced] {
+            notes.observed(&position);
+            notes.expect_transport_update(Instant::now());
+            assert!(notes.has_lost_alignment());
+            reset(&mut notes);
+            notes.observed(&Position {
+                cached: true,
+                ..position
+            });
             assert!(!notes.has_lost_alignment());
         }
-        Ok(())
-    }
-
-    #[test]
-    fn stop_does_not_line_the_tracks_up() -> TestResult {
-        let mut notes = out_of_line()?;
-        notes.expect_transport_update(Instant::now());
-        assert!(notes.has_lost_alignment());
-        Ok(())
     }
 
     #[test]

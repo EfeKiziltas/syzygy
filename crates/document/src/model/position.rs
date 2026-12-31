@@ -39,6 +39,8 @@ pub struct Position {
     pub master: Option<Tempo>,
     /// How long until the next change of grid, rate or phase is heard.
     pub grid_change: Option<Duration>,
+    /// A matched track no longer lines up as it would from beat zero.
+    pub shifted: bool,
     /// The output was publishing and the last complete reading was reused.
     pub cached: bool,
     /// Clocks matched by track identity, absent for a row not yet published.
@@ -57,6 +59,7 @@ impl Position {
             tracks: [beats; MAX_TRACKS],
             master: None,
             grid_change: None,
+            shifted: false,
             cached: false,
             timing: [None; MAX_TRACKS],
             start: 0.0,

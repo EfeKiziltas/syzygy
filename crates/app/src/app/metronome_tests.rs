@@ -516,6 +516,20 @@ fn a_tempo_change_while_it_counts_puts_no_track_out_of_line() -> TestResult {
         let tempo = harness.get_by_label("Tempo in beats per minute");
         tempo.set_value_accesskit(bpm);
         harness.run_steps(2);
+        assert!(!harness.state().playback.has_lost_alignment());
+        if lost {
+            let model = &harness.state().model;
+            let mut state = output.borrow_mut();
+            state.tempo = model.bpm;
+            state.ids = vec![syzygy_audio::TrackId(
+                model.rows.first().ok_or("row")?.id.get(),
+            )];
+            state.track_tempos = vec![Tempo::new(80)?];
+            state.track_positions = vec![80.0 / 110.0];
+            state.position = 1.0;
+            drop(state);
+            harness.step();
+        }
         assert_eq!(harness.state().playback.has_lost_alignment(), lost);
     }
     Ok(())

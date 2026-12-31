@@ -206,7 +206,11 @@ impl AudioOutput for FakeOutput {
             tempo: state.tempo,
             tracks: std::array::from_fn(|i| {
                 let timing = heard.timing.get(i).copied().flatten()?;
+                // Tests can supply the steady positions before rounding.
+                let local = raw.of_track(i) * f64::from(state.tempo.bpm());
+                let master = raw.beats * f64::from(timing.tempo.bpm());
                 Some(syzygy_player::TrackPosition {
+                    shifted: raw.beats > 0.0 && (local - master).abs() > 1e-9,
                     id: *state.ids.get(i)?,
                     beats: heard.of_track(i),
                     tempo: timing.tempo,

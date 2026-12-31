@@ -132,6 +132,7 @@ fn swing_from(code: u8) -> Swing {
 /// complete reading, including the two halves of the nominal step length.
 #[derive(Default)]
 struct SharedTrack {
+    shifted: AtomicBool,
     id: AtomicU64,
     bpm: AtomicU16,
     numerator: AtomicU64,
@@ -162,6 +163,7 @@ impl SharedTrack {
                 StepDuration::EIGHTH
             };
         TrackPosition {
+            shifted: self.shifted.load(Ordering::Relaxed),
             id: TrackId(self.id.load(Ordering::Relaxed)),
             beats: f64::from_bits(self.audible_bits.load(Ordering::Relaxed)),
             tempo: Tempo::clamped(self.bpm.load(Ordering::Relaxed)),
@@ -338,6 +340,7 @@ impl Callback {
             if let Some(frames) = clock.change_in {
                 next = Some(frames.min(next.unwrap_or(frames)));
             }
+            slot.shifted.store(clock.shifted, Ordering::Relaxed);
             slot.id.store(clock.id.0, Ordering::Relaxed);
             slot.audible_bits
                 .store(clock.beats.to_bits(), Ordering::Relaxed);
@@ -465,6 +468,8 @@ pub struct Playback {
 /// One local clock and its swing, identified across moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrackPosition {
+    /// Whether this clock has moved away from its phase for a fresh Play.
+    pub shifted: bool,
     /// The name given to this track in its arrangement.
     pub id: TrackId,
     /// Position in local beats.
@@ -2212,6 +2217,7 @@ mod tests {
         callback.process_with_latency(&mut [0.; 2], Some(LAG));
         let reading = player.playback();
         let track = reading.tracks.first().copied().flatten().ok_or("track")?;
+        assert!(track.shifted);
         assert_eq!(track.beats, 0.8);
         assert_eq!(track.step.position_at(track.beats).ok_or("step")?.index, 2);
         assert_eq!(reading.beats, 1.55);
@@ -2293,6 +2299,7 @@ mod tests {
             callback.process_with_latency(&mut [0.; 2], Some(Duration::from_millis(10)));
             let reading = player.playback();
             let track = reading.tracks.first().copied().flatten().ok_or("track")?;
+            assert!(!track.shifted);
             assert_eq!(
                 track.step.position_at(track.beats).ok_or("step")?.index,
                 expected
@@ -2316,6 +2323,7 @@ mod tests {
             callback.process_with_latency(&mut [0.; 2], Some(Duration::from_micros(10_005)));
             let reading = player.playback();
             let track = reading.tracks.first().copied().flatten().ok_or("track")?;
+            assert!(!track.shifted);
             assert_eq!(
                 track.step.position_at(track.beats).ok_or("step")?.index,
                 expected
@@ -2324,18 +2332,57 @@ mod tests {
         Ok(())
     }
 
+    fn independent(bpm: u16) -> Result<Arrangement, Box<dyn Error>> {
+        let master = Tempo::new(120)?;
+        let tempo = Tempo::new(bpm)?;
+        let grid = StepDuration::QUARTER
+            .at_tempo(tempo, master)
+            .ok_or("grid")?;
+        Ok(one_step(grid)?.with_own_tempo_tracks(master, vec![Some(tempo)]))
+    }
+
+    #[test]
+    fn only_a_rendered_rate_change_after_the_count_can_shift_a_track() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let shifted = |player: &Player| {
+            player
+                .playback()
+                .tracks
+                .first()
+                .copied()
+                .flatten()
+                .map(|t| t.shifted)
+        };
+        player.set_arrangement(independent(120)?)?;
+        player.set_metronome(Some(metronome(ClickSound::Click, 4)?))?;
+        player.play()?;
+        render(&mut callback, 96_000);
+        player.set_arrangement(independent(240)?)?;
+        render(&mut callback, 1);
+        assert_eq!(shifted(&player), Some(false));
+        // Undo before a frame of the new tempo is rendered.
+        player.set_arrangement(independent(239)?)?;
+        player.set_arrangement(independent(240)?)?;
+        render(&mut callback, 1);
+        assert_eq!(shifted(&player), Some(false));
+        // Even a one-BPM change after two frames eventually reaches the listener.
+        player.set_arrangement(independent(239)?)?;
+        callback.process_with_latency(&mut [0.; 96], Some(Duration::from_millis(1)));
+        assert_eq!(shifted(&player), Some(false));
+        render(&mut callback, 1);
+        assert_eq!(shifted(&player), Some(true));
+        player.stop()?;
+        player.play()?;
+        render(&mut callback, 96_100);
+        render(&mut callback, 1);
+        assert_eq!(shifted(&player), Some(false));
+        Ok(())
+    }
+
     #[test]
     fn an_edit_after_the_downbeat_drain_keeps_the_first_buffers_phase() -> TestResult {
         let (mut callback, mut player) = wired()?;
-        let master = Tempo::new(120)?;
-        let own = |bpm| -> Result<Arrangement, Box<dyn Error>> {
-            let tempo = Tempo::new(bpm)?;
-            let grid = StepDuration::QUARTER
-                .at_tempo(tempo, master)
-                .ok_or("grid")?;
-            Ok(one_step(grid)?.with_own_tempo_tracks(master, vec![Some(tempo)]))
-        };
-        player.set_arrangement(own(120)?)?;
+        player.set_arrangement(independent(120)?)?;
         player.set_metronome(Some(metronome(ClickSound::Click, 4)?))?;
         player.play()?;
         for _ in 0..375 {
@@ -2344,7 +2391,7 @@ mod tests {
         assert_eq!(player.transport(), Transport::CountingIn);
         // Pause the downbeat callback after its queue drain, and let the window submit a change.
         callback.handle_commands();
-        player.set_arrangement(own(240)?)?;
+        player.set_arrangement(independent(240)?)?;
         assert_eq!(player.transport(), Transport::CountingIn);
         callback.mixer.render(&mut [0.0; 256]);
         callback
@@ -2359,6 +2406,7 @@ mod tests {
         assert!((snap.beats - 512.0 / 24000.0).abs() < 1e-10);
         assert!((row.beats - 768.0 / 24000.0).abs() < 1e-10);
         assert!((row.beats - 2.0 * snap.beats).abs() > 0.01);
+        assert!(row.shifted);
         Ok(())
     }
 
@@ -2366,22 +2414,14 @@ mod tests {
     fn the_first_deadline_wins_whether_master_or_track_changes_first() -> TestResult {
         for master_first in [true, false] {
             let (mut callback, mut player) = wired()?;
-            let own = |bpm| -> Result<Arrangement, Box<dyn Error>> {
-                let tempo = Tempo::new(bpm)?;
-                let master = Tempo::new(120)?;
-                let grid = StepDuration::QUARTER
-                    .at_tempo(tempo, master)
-                    .ok_or("grid")?;
-                Ok(one_step(grid)?.with_own_tempo_tracks(master, vec![Some(tempo)]))
-            };
-            player.set_arrangement(own(90)?)?;
+            player.set_arrangement(independent(90)?)?;
             player.play()?;
             render(&mut callback, 24000);
             for is_master in [master_first, !master_first] {
                 if is_master {
                     player.set_tempo(Tempo::new(160)?)?;
                 } else {
-                    player.set_arrangement(own(150)?)?;
+                    player.set_arrangement(independent(150)?)?;
                 }
                 callback
                     .process_with_latency(&mut vec![0.0; 4800], Some(Duration::from_millis(100)));

@@ -297,6 +297,7 @@ impl AudioLink {
         };
         for (track, timing) in tracks.into_iter().zip(&mut position.timing) {
             if let Some(clock) = track {
+                position.shifted |= clock.shifted;
                 *timing = Some(TrackTiming {
                     tempo: clock.tempo,
                     step: clock.step,

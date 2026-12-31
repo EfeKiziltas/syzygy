@@ -230,6 +230,9 @@ impl DrumApp {
         // the window has drawn the first frame of playback.
         let awaiting_play = self.audio.awaiting_play();
         let position = if running { self.heard_position() } else { None };
+        if let Some(reading) = &position {
+            self.playback.observed(reading);
+        }
         let problem = self.audio.notice().map(Notice::error);
         self.notices.follow(Topic::Output, problem, now);
         self.notices.expire(now);

@@ -27,6 +27,8 @@ use crate::transport::Transport;
 /// One clock at the output, including the time until a different clock is heard.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Audible {
+    /// Exact position before display rounding at the listener's whole frame.
+    at_frame: Option<Beats>,
     /// Beat at the listener, negative during the count.
     pub beats: f64,
     /// Earliest beat of the run, including any count still audible.
@@ -39,9 +41,27 @@ pub struct Audible {
     pub change_in: Option<u64>,
 }
 
+impl Audible {
+    /// Compare elapsed time at the audible rates. The fraction of a frame is
+    /// common to both clocks. Rounded playheads may disagree by a sample.
+    fn shifted_from(self, master: Self) -> bool {
+        let Some((local, global)) = self.at_frame.zip(master.at_frame) else {
+            return false;
+        };
+        // A position denominator divides 60 * sample_rate (at most 38
+        // bits). Together with a u64 numerator and u16 tempo this fits.
+        let product = |a: Beats, b: Beats, rate: Tempo| {
+            u128::from(*a.numer()) * u128::from(*b.denom()) * u128::from(rate.bpm())
+        };
+        product(local, global, master.tempo) != product(global, local, self.tempo)
+    }
+}
+
 /// A track in one published buffer, identified across moves in the editor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackClock {
+    /// The audible track has moved away from its phase for a fresh Play.
+    pub shifted: bool,
     /// Stable track identity.
     pub id: crate::TrackId,
     /// Local beat reaching the listener.
@@ -696,6 +716,7 @@ impl Sequencer {
                     spacing.heard(timing, at)
                 };
                 TrackClock {
+                    shifted: heard.shifted_from(master),
                     id: self.arrangement.track_id(index),
                     beats: heard.beats,
                     tempo: heard.tempo,

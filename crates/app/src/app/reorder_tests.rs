@@ -528,6 +528,26 @@ fn start_playing(output: &SharedOutput) {
     output.borrow_mut().transport = Transport::Playing;
 }
 
+/// Publish the first reading after the new rate takes effect. The track
+/// keeps its previous beat at the instant of the change.
+fn publish_track(
+    h: &mut Harness<'static, DrumApp>,
+    out: &SharedOutput,
+    index: usize,
+    previous_beat: f64,
+) -> TestResult {
+    let track = row(h, index)?;
+    let mut state = out.borrow_mut();
+    state.tempo = h.state().model.bpm;
+    state.position = 1.0;
+    state.ids = vec![TrackId(track.id.get())];
+    state.track_tempos = vec![track.own_bpm.ok_or("independent clock")?];
+    state.track_positions = vec![previous_beat];
+    drop(state);
+    h.run();
+    Ok(())
+}
+
 #[test]
 fn a_move_while_playing_does_not_lose_the_alignment() -> TestResult {
     let mut model = four_tracks();
@@ -552,6 +572,8 @@ fn a_move_while_playing_does_not_lose_the_alignment() -> TestResult {
         .get_by_label("Track 4 own tempo BPM")
         .set_value_accesskit(100.0);
     harness.run();
+    assert!(!harness.state().playback.has_lost_alignment());
+    publish_track(&mut harness, &output, 3, 1.3)?;
     assert!(harness.state().playback.has_lost_alignment());
     Ok(())
 }
@@ -594,6 +616,7 @@ fn another_pattern_does_not_take_over_what_was_said_of_the_tempo() -> TestResult
         .get_by_label("Track 1 own tempo BPM")
         .set_value_accesskit(100.0);
     harness.run();
+    publish_track(&mut harness, &output, 0, 0.8)?;
     assert!(says_so(&harness));
     // Stop alone does not line the tracks up; the next Play does.
     output.borrow_mut().transport = Transport::Stopped;
@@ -611,6 +634,9 @@ fn another_pattern_does_not_take_over_what_was_said_of_the_tempo() -> TestResult
     harness.get_by_label("Open…").click();
     harness.run();
     assert!(host.borrow().answers.is_empty());
+    // A reading still addressing the previous pattern cannot move this one.
+    assert!(!says_so(&harness));
+    publish_track(&mut harness, &output, 0, 1.0)?;
     assert!(says_so(&harness));
     Ok(())
 }
@@ -1181,6 +1207,10 @@ fn edit_across_count(edit: CountEdit) -> TestResult {
         let wait = repaint_delay(&h).ok_or("no repaint")?;
         assert!(wait <= BUFFER + FRAME_INTERVAL, "waits {wait:?}");
     }
+    assert!(!h.state().playback.has_lost_alignment());
+    if own {
+        publish_track(&mut h, &out, 0, 1.0)?;
+    }
     assert_eq!(
         h.state().playback.has_lost_alignment(),
         matches!(edit, CountEdit::Own | CountEdit::Master)
@@ -1253,7 +1283,7 @@ fn a_refused_count_cancellation_wakes_the_window_when_accepted() -> TestResult {
 }
 
 #[test]
-fn a_refused_own_tempo_change_keeps_alignment_until_accepted() -> TestResult {
+fn a_refused_own_tempo_change_keeps_alignment_until_heard() -> TestResult {
     let (mut h, host, out) = playing_with_output()?;
     out.borrow_mut().calls.clear();
     out.borrow_mut().queue = Queue::Full(100);
@@ -1266,6 +1296,8 @@ fn a_refused_own_tempo_change_keeps_alignment_until_accepted() -> TestResult {
     fake::advance(&host, Duration::from_millis(100));
     out.borrow_mut().queue = Queue::Open;
     h.run();
+    assert!(!h.state().playback.has_lost_alignment());
+    publish_track(&mut h, &out, 1, 0.5)?;
     assert!(h.state().playback.has_lost_alignment());
     assert_eq!(
         out.borrow()
@@ -1274,6 +1306,66 @@ fn a_refused_own_tempo_change_keeps_alignment_until_accepted() -> TestResult {
             .filter_map(Call::arrangement)
             .count(),
         1
+    );
+    Ok(())
+}
+
+#[test]
+fn an_edit_accepted_after_the_downbeat_drain_can_shift_a_track() -> TestResult {
+    let mut model = four_tracks();
+    let master = Tempo::new(120)?;
+    let own = Tempo::new(240)?;
+    model.bpm = master;
+    model.rows.truncate(1);
+    let first = model.rows.first_mut().ok_or("no row")?;
+    first.own_bpm = Some(master);
+    first.step = syzygy_document::model::StepChoice::Quarter;
+    let id = TrackId(first.id.get());
+    let (app, out, host) = with_sound_for(model);
+    let mut h = window(app, 1000.0, egui::Theme::Dark);
+    h.run();
+    {
+        let mut s = out.borrow_mut();
+        s.buffer = Some(Duration::from_nanos(5_333_333));
+        s.transport = Transport::CountingIn;
+        s.start = -4.0;
+        s.position = 0.0;
+        s.tempo = master;
+        s.ids = vec![id];
+        s.track_tempos = vec![master];
+        s.steps = vec![syzygy_engine::StepDuration::QUARTER];
+        s.calls.clear();
+    }
+    h.get_by_label("Track 1 own tempo BPM")
+        .set_value_accesskit(240.0);
+    h.run();
+    assert_eq!(row(&h, 0)?.own_bpm, Some(own));
+    assert_eq!(
+        out.borrow()
+            .calls
+            .iter()
+            .filter_map(Call::arrangement)
+            .count(),
+        1
+    );
+    for frames in [512u32, 2400, 24000] {
+        fake::advance(&host, Duration::from_millis(50));
+        {
+            let mut s = out.borrow_mut();
+            s.transport = Transport::Playing;
+            s.position = f64::from(frames) / 24000.0;
+            s.track_tempos = vec![own];
+            s.track_positions = vec![f64::from(2 * frames - 256) / 24000.0];
+        }
+        h.run();
+    }
+    let clock = h.state().heard_position().ok_or("no reading")?;
+    assert!((clock.of_track(0) - 2.0 * clock.beats).abs() > 0.01);
+    assert!(
+        h.state().playback.has_lost_alignment(),
+        "master {} own {}",
+        clock.beats,
+        clock.of_track(0)
     );
     Ok(())
 }

@@ -112,6 +112,26 @@ impl Rig {
         out
     }
 
+    /// Advance the real clocks, then let the window see where they landed.
+    fn publish(&mut self) {
+        self.render(0.1);
+        let mut out = self.output.borrow_mut();
+        out.position = self.sequencer.position_beats_f64();
+        out.tempo = self.sequencer.tempo();
+        let clocks = self.sequencer.track_clocks(std::time::Duration::ZERO);
+        out.ids.clear();
+        out.track_tempos.clear();
+        out.track_positions.clear();
+        for (i, track) in clocks.enumerate() {
+            out.ids.push(track.id);
+            out.track_tempos.push(track.tempo);
+            out.track_positions
+                .push(self.sequencer.track_position_beats_f64(i));
+        }
+        drop(out);
+        self.run();
+    }
+
     /// How many beats the master and the first track advance in one second.
     fn beats_per_second(&mut self) -> (f64, f64) {
         let before = (
@@ -309,15 +329,26 @@ fn a_plain_pattern_always_realigns_at_its_cycle() -> TestResult {
 }
 
 #[test]
-fn ticking_own_tempo_while_playing_says_the_tracks_realign_after_the_next_play() -> TestResult {
+fn changing_rate_only_moves_the_track_when_the_change_reaches_playback() -> TestResult {
     let mut rig = Rig::new(four_tracks())?;
     rig.click("Play");
+    rig.publish();
     rig.click("Track 1 own tempo");
+    rig.publish();
+    assert!(says_cycle(&rig)); // Same rate, same phase.
+    rig.set("Track 1 own tempo BPM", 90.0);
+    assert!(says_cycle(&rig));
+    rig.click("Undo");
+    rig.publish();
+    assert!(says_cycle(&rig));
+    rig.click("Redo");
+    rig.publish();
     assert!(says_after_play(&rig));
     // Stopping does not line the tracks up again; starting from beat 0 does.
     rig.click("Stop");
     assert!(says_after_play(&rig));
     rig.click("Play");
+    rig.publish();
     assert!(says_cycle(&rig));
     Ok(())
 }
@@ -334,7 +365,9 @@ fn the_master_tempo_while_playing_matters_only_with_an_own_tempo_track() -> Test
     rig.click("Play");
     assert!(says_cycle(&rig));
     // While playing, the master tempo moves the other tracks against the own-tempo one.
+    rig.publish();
     rig.set("Tempo in beats per minute", 140.0);
+    rig.publish();
     assert!(says_after_play(&rig));
     Ok(())
 }
@@ -345,7 +378,9 @@ fn changing_an_own_tempo_while_playing_says_so_too() -> TestResult {
     rig.click("Track 1 own tempo");
     rig.click("Play");
     assert!(says_cycle(&rig));
+    rig.publish();
     rig.set("Track 1 own tempo BPM", 90.0);
+    rig.publish();
     assert!(says_after_play(&rig));
     Ok(())
 }
@@ -354,16 +389,25 @@ fn changing_an_own_tempo_while_playing_says_so_too() -> TestResult {
 fn taking_the_own_tempo_of_the_last_track_away_lines_everything_up_again() -> TestResult {
     let mut rig = Rig::new(four_tracks())?;
     rig.click("Play");
+    rig.publish();
     rig.click("Track 1 own tempo");
+    rig.set("Track 1 own tempo BPM", 90.0);
+    rig.publish();
     assert!(says_after_play(&rig));
-    // Every track follows the master again, from the same beat: aligned.
     rig.click("Track 1 own tempo");
+    rig.publish();
     assert!(says_cycle(&rig));
-    // But another track still holding an own tempo keeps it out of step.
+    // A second independent track keeps its own phase through the rejoin.
     rig.click("Track 1 own tempo");
     rig.click("Track 2 own tempo");
+    rig.set("Track 2 own tempo BPM", 80.0);
+    rig.publish();
     rig.click("Track 1 own tempo");
+    rig.publish();
     assert!(says_after_play(&rig));
+    rig.click("Track 2 own tempo");
+    rig.publish();
+    assert!(says_cycle(&rig));
     Ok(())
 }
 

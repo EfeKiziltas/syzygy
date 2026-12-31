@@ -214,11 +214,7 @@ impl DrumApp {
         if self.audio.has_arrangement(&wanted.pattern) {
             // A tempo can be accepted in a later frame than its arrangement.
             if self.audio.accepted_tempo() != previous {
-                change = if layout.has_own_tempo() || change == ClockChange::Shift {
-                    ClockChange::Shift
-                } else {
-                    ClockChange::Redraw
-                };
+                change = ClockChange::Redraw;
             }
             let seen_by = self.host.now() + self.audio.buffer_duration() + FRAME_INTERVAL;
             // The count can finish before the next draw at the old tempo.
