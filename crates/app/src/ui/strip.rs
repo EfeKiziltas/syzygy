@@ -34,8 +34,7 @@ pub(super) fn equalizer(ui: &mut egui::Ui, strip: &mut StripChoice, scope: &str)
         )
         .accessible_name(format!("{scope} equalizer {name}"));
     }
-    let clear = ui
-        .add_enabled(!strip.eq.is_flat(), egui::Button::new("Reset"))
+    let clear = syzygy::widgets::action_button(ui, "Reset", !strip.eq.is_flat())
         .accessible_name(format!("Reset {} equalizer", scope.to_lowercase()));
     if clear.clicked() {
         strip.reset_eq();

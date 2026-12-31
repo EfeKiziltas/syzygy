@@ -1277,6 +1277,20 @@ fn loading_a_preset_never_saves_or_listens_on_behalf_of_the_previous_sound() -> 
 }
 
 #[test]
+fn a_disabled_click_cannot_copy_after_keeping_a_draft() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab duplicate sound");
+    close_requested(&mut window);
+    window.run();
+    let button = window.get_by_label("Copy code");
+    assert!(button.accesskit_node().is_disabled());
+    let old = delayed_click(button);
+    click(&mut window, "Keep editing");
+    check_copy_click(&mut window, old);
+    Ok(())
+}
+
+#[test]
 fn a_late_copy_does_not_copy_the_newly_selected_sound() -> TestResult {
     let mut window = shown()?;
     for label in ["Open", "Ride (the kit)"] {
@@ -1287,6 +1301,12 @@ fn a_late_copy_does_not_copy_the_newly_selected_sound() -> TestResult {
     click(&mut window, "Lab sound Bow · Dark");
     let after = window.state().lab.work.selected().design;
     assert_ne!(before, after);
+    check_copy_click(&mut window, old);
+    Ok(())
+}
+
+fn check_copy_click(window: &mut Window, old: egui::Event) {
+    let after = window.state().lab.work.selected().design;
     window.event(old);
     window.step();
     let copied = |commands: &[egui::OutputCommand]| {
@@ -1300,7 +1320,6 @@ fn a_late_copy_does_not_copy_the_newly_selected_sound() -> TestResult {
     assert!(window.output().platform_output.commands.iter().any(|cmd| {
         matches!(cmd, egui::OutputCommand::CopyText(text) if text == &super::code(after))
     }));
-    Ok(())
 }
 
 #[test]

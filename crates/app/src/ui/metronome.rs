@@ -43,8 +43,12 @@ pub(super) fn metronome_settings(ui: &mut egui::Ui, theme: Theme, choice: &mut M
         );
         let mut clicks = choice.clicks_while_playing();
         let switch = Checkbox::new(&mut clicks, "Click while playing");
+        let enabled = ui.is_enabled() && !choice.has_to_click();
         let switch = ui
-            .add_enabled(!choice.has_to_click(), switch)
+            .push_id(("click while playing", enabled), |ui| {
+                ui.add_enabled(enabled, switch)
+            })
+            .inner
             .on_hover_text("Untick it to hear only the count-in")
             .on_disabled_hover_text("Without a count-in it always clicks while playing");
         if switch.changed() {

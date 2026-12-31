@@ -39,7 +39,7 @@ use syzygy::maker::{
 use syzygy::maker_footer::{listen_button, shelf_footer, write_button};
 use syzygy::theme;
 use syzygy::transport::RETRY_INTERVAL;
-use syzygy::widgets::{drop_down, play_button, space_was_pressed};
+use syzygy::widgets::{action_button, drop_down, play_button, space_was_pressed};
 use syzygy_audio::{Design, Transport};
 use syzygy_document::instrument::kit::{KIT_FILE, Kit, Preset};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
@@ -457,7 +457,7 @@ impl Session {
                 // Copy always uses the editor, even while listening to a comparison.
                 let copy = ("copy", self.work_revision, draft, selected);
                 if ui
-                    .push_id(copy, |ui| ui.button("Copy code"))
+                    .push_id(copy, |ui| action_button(ui, "Copy code", true))
                     .inner
                     .on_hover_text("For a sound that is no instrument")
                     .clicked()

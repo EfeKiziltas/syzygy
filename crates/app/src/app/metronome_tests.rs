@@ -139,6 +139,29 @@ fn everything_that_can_be_set_reaches_the_output() -> TestResult {
 }
 
 #[test]
+fn a_disabled_click_cannot_silence_the_metronome_after_a_count_in() {
+    let (mut h, output, _) = window();
+    for label in ["Metronome", "Metronome count-in", "Off"] {
+        click(&mut h, label);
+    }
+    let label = "Click while playing";
+    let switch = h.get_by_label(label);
+    assert!(switch.accesskit_node().is_disabled());
+    let old = super::test_support::delayed_click(switch);
+    click(&mut h, "Metronome count-in");
+    click(&mut h, "2 bars");
+    output.borrow_mut().calls.clear();
+    h.event(old);
+    h.run();
+    assert!(h.state().settings.metronome.while_playing);
+    assert_eq!(calls(&output), []);
+    h.get_by_label(label).click_accesskit();
+    h.run();
+    assert!(!h.state().settings.metronome.while_playing);
+    assert_eq!(calls(&output), [told(h.state().settings.metronome)]);
+}
+
+#[test]
 fn without_a_count_in_it_has_to_click_and_the_choice_is_remembered() {
     let (mut harness, output, _host) = window();
     let shown = |harness: &Harness<'static, DrumApp>| {

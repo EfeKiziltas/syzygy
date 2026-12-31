@@ -642,6 +642,35 @@ fn the_length_buttons_resize_the_cell_and_stop_at_both_limits() -> TestResult {
 }
 
 #[test]
+fn a_disabled_click_cannot_shorten_a_new_cell() -> TestResult {
+    check_length_click(1, "Track 1 shorter cell", "X")
+}
+
+#[test]
+fn a_disabled_click_cannot_extend_a_new_cell() -> TestResult {
+    check_length_click(MAX_CELL_LEN, "Track 1 longer cell", "Xg.")
+}
+
+fn check_length_click(limit: usize, label: &str, resized: &str) -> TestResult {
+    let mut h = dark();
+    h.state_mut().model.set_length(0, limit);
+    h.run();
+    assert!(is_off(&h, label));
+    let old = delayed_click(h.get_by_label(label));
+    h.get_by_label("Track 1 notation")
+        .set_text_value_accesskit("Xg");
+    h.run();
+    assert!(!is_off(&h, label));
+    h.event(old);
+    h.run();
+    assert_eq!(row(&h, 0)?.notation, "Xg");
+    h.get_by_label(label).click_accesskit();
+    h.run();
+    assert_eq!(row(&h, 0)?.notation, resized);
+    Ok(())
+}
+
+#[test]
 fn typing_notation_changes_the_cell_and_shows_mistakes() -> TestResult {
     let mut harness = dark();
     harness
@@ -2543,6 +2572,32 @@ fn the_overview_waits_for_the_audible_cell_to_match_the_sheet() -> TestResult {
         output.borrow_mut().shifted = shifted;
         harness.run();
         assert_eq!(lines(&harness).len(), usize::from(visible));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_old_click_on_a_disabled_reset_cannot_flatten_a_new_equalizer_setting() -> TestResult {
+    let mut h = dark();
+    h.get_by_label("Track 1 equalizer").click_accesskit();
+    h.run();
+    for (reset, slider) in [
+        ("Reset master equalizer", "Master equalizer mid"),
+        ("Reset track 1 equalizer", "Track 1 equalizer mid"),
+    ] {
+        assert!(is_off(&h, reset));
+        let old = delayed_click(h.get_by_label(reset));
+        h.get_by_label(slider).set_value_accesskit(12.0);
+        h.run();
+        assert!(!is_off(&h, reset));
+        let edited = h.state().model.clone();
+        h.event(old);
+        h.run();
+        assert_eq!(h.state().model, edited, "{reset}");
+        h.get_by_label(reset).click_accesskit();
+        h.run();
+        assert!(h.state().model.master.eq.is_flat());
+        assert!(row(&h, 0)?.strip.eq.is_flat());
     }
     Ok(())
 }
