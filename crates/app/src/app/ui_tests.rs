@@ -2397,11 +2397,9 @@ fn the_swing_playhead_waits_for_the_published_grid() -> TestResult {
         state.cells = vec![fake::cell(row)];
         state.steps = vec![syzygy_engine::StepDuration::EIGHTH.swung(swing)];
     }
-    let mut harness = window(
-        with_model(fake::host([Ok(Rc::clone(&output))]), model),
-        crate::OPENING_SIZE.x,
-        egui::Theme::Dark,
-    );
+    let mut harness = tall(with_model(fake::host([Ok(Rc::clone(&output))]), model));
+    let ring = theme::playhead_ring(egui::Theme::Dark);
+    let lines = |h: &Harness<'static, DrumApp>| lines_of(h, ring.width, ring.color);
     let check = |harness: &Harness<'static, DrumApp>, name: &str| {
         let target = harness.get_by_label(name).rect();
         let (_, boxes) = painted(harness);
@@ -2416,6 +2414,7 @@ fn the_swing_playhead_waits_for_the_published_grid() -> TestResult {
     harness.run();
     let first = "Track 1 step 1: accent";
     check(&harness, first);
+    assert_eq!(lines(&harness).len(), 1);
     output.borrow_mut().queue = fake::Queue::Full(100);
     harness
         .state_mut()
@@ -2429,12 +2428,15 @@ fn the_swing_playhead_waits_for_the_published_grid() -> TestResult {
     };
     harness.run();
     check(&harness, first);
+    assert!(lines(&harness).is_empty());
     output.borrow_mut().queue = fake::Queue::Open;
     harness.run();
     check(&harness, first);
+    assert!(lines(&harness).is_empty());
     output.borrow_mut().steps = vec![syzygy_engine::StepDuration::SIXTEENTH];
     harness.run();
     check(&harness, "Track 1 step 3: rest");
+    assert_eq!(lines(&harness).len(), 1);
     Ok(())
 }
 
@@ -2481,5 +2483,20 @@ fn the_overview_waits_for_the_audible_cell_to_match_the_sheet() -> TestResult {
     output.borrow_mut().cells = harness.state().model.rows.iter().map(fake::cell).collect();
     harness.run();
     assert_eq!(lines(&harness).len(), 1);
+
+    // Rejoining the master enables the sheet before the old clock
+    // reaches the listener. Even matching tempos can be out of phase.
+    let master = output.borrow().tempo;
+    let id = fake::cell(row(&harness, 1)?).0;
+    for (tempo, shifted, visible) in [
+        (Tempo::new(240)?, vec![], false),
+        (master, vec![id], false),
+        (master, vec![], true),
+    ] {
+        output.borrow_mut().track_tempos = vec![master, tempo];
+        output.borrow_mut().shifted = shifted;
+        harness.run();
+        assert_eq!(lines(&harness).len(), usize::from(visible));
+    }
     Ok(())
 }

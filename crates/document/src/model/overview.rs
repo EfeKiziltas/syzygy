@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use syzygy_engine::{Assignment, Conflict, ConflictKind, Limb, Overview, OverviewError, Pattern};
 use syzygy_export::{LayoutOptions, Sheet, layout, look};
 
-use super::{Model, mixed_number, unit};
+use super::{Model, Position, mixed_number, unit};
 use crate::instrument::TrackInstrument;
 
 /// What the Overview panel shows for a pattern, and if it shows nothing, why.
@@ -337,6 +337,25 @@ impl OverviewCache {
             self.conflict = None;
         }
         changed
+    }
+
+    /// One line can follow every row only while the clocks being heard
+    /// agree with the sheet. The editor may already be a frame ahead.
+    #[must_use]
+    pub fn playhead(&self, at: &Position) -> Option<f64> {
+        let matches = self
+            .pattern
+            .tracks
+            .iter()
+            .zip(&at.timing)
+            .all(|(track, timing)| {
+                timing.is_none_or(|clock| {
+                    clock.cell_len == track.cell.len()
+                        && clock.step == track.step.resolved()
+                        && at.master.is_none_or(|tempo| clock.tempo == tempo)
+                })
+            });
+        (matches && !at.shifted).then_some(at.beats)
     }
 
     /// What the panel shows.
