@@ -383,3 +383,98 @@ fn a_swing_change_applies_to_the_last_of_several_steps_on_one_frame() -> TestRes
     );
     Ok(())
 }
+
+fn independent(
+    cell: &str,
+    grid: syzygy_engine::StepDuration,
+    bpm: u16,
+) -> Result<Arrangement, TestCaseError> {
+    use super::{impulse_arrangement, pattern, track};
+    let master = Tempo::new(120)?;
+    let own = Tempo::new(bpm)?;
+    let step = grid
+        .at_tempo(own, master)
+        .ok_or(TestCaseError::fail("grid"))?;
+    Ok(impulse_arrangement(pattern(vec![track(cell, step)?]))?
+        .with_own_tempo_tracks(master, vec![Some(own)]))
+}
+
+fn phase(s: &Sequencer, delay: Duration) -> Result<(bool, Option<u64>), TestCaseError> {
+    let clock = s
+        .track_clocks(delay)
+        .next()
+        .ok_or(TestCaseError::fail("track"))?;
+    Ok((clock.shifted, clock.change_in))
+}
+
+#[test]
+fn whole_cycles_are_measured_on_the_local_grid_to_the_frame() -> TestResult {
+    use syzygy_engine::StepDuration;
+    // At 0.9 seconds the local clock reads 9/5 beats. A fresh 200 BPM
+    // clock would read 3, exactly two repeats of the three quintuplets ahead.
+    // At 0.3 seconds the offset is 2/5, short of a full 3/5-beat cycle.
+    let grid = StepDuration::tuplet(5, 1)?;
+    for (frames, shifted) in [
+        (14_400, true),
+        (43_199, true),
+        (43_200, false),
+        (43_201, true),
+    ] {
+        let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+        let _ = s.set_arrangement(independent("X..", grid, 120)?);
+        s.play();
+        render(&mut s, frames);
+        let _ = s.set_arrangement(independent("X..", grid, 200)?);
+        assert_eq!(phase(&s, Duration::ZERO)?.0, shifted, "{frames}");
+        render(&mut s, 4_800);
+        assert_eq!(phase(&s, DELAY)?.0, shifted, "{frames}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_audible_cell_length_can_change_phase_without_a_rate_change() -> TestResult {
+    use syzygy_engine::StepDuration;
+    let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+    let at = |cell| independent(cell, StepDuration::EIGHTH, 240);
+    let _ = s.set_arrangement(at("X")?);
+    s.play();
+    render(&mut s, 12_000);
+    // One beat on the local clock, half a beat on a fresh 240/240 clock.
+    s.set_tempo(Tempo::new(240)?);
+    render(&mut s, 4_800);
+    assert_eq!(phase(&s, DELAY)?, (false, None));
+    let _ = s.set_arrangement(at("X.")?);
+    assert_eq!(phase(&s, DELAY)?, (false, Some(4_800)));
+    let _ = s.set_arrangement(at("X")?);
+    assert_eq!(phase(&s, DELAY)?, (false, None));
+    let _ = s.set_arrangement(at("X.")?);
+    render(&mut s, 4_799);
+    assert_eq!(phase(&s, DELAY)?, (false, Some(1)));
+    render(&mut s, 1);
+    assert_eq!(phase(&s, DELAY)?, (true, None));
+    let _ = s.set_arrangement(at("X")?);
+    render(&mut s, 4_800);
+    assert_eq!(phase(&s, DELAY)?, (false, None));
+    Ok(())
+}
+
+#[test]
+fn an_odd_cell_waits_for_the_audible_swing_pair_to_repeat() -> TestResult {
+    use syzygy_engine::{StepDuration, Swing, SwingAmount};
+    let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+    let straight = StepDuration::EIGHTH;
+    let swung = straight.swung(Swing::Eighth(SwingAmount::DEFAULT));
+    let _ = s.set_arrangement(independent("X", straight, 120)?);
+    s.play();
+    render(&mut s, 12_000);
+    // A half-beat offset is a whole straight cell. The new spacing
+    // takes effect at local beat one, 6,000 frames into this buffer.
+    let _ = s.set_arrangement(independent("X", swung, 240)?);
+    assert_eq!(phase(&s, Duration::ZERO)?, (false, None));
+    render(&mut s, 10_799);
+    assert_eq!(phase(&s, DELAY)?, (false, Some(1)));
+    render(&mut s, 1);
+    assert_eq!(phase(&s, DELAY)?, (true, None));
+    Ok(())
+}

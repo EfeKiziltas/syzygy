@@ -2,7 +2,7 @@
 
 use crate::sound::Contact;
 use num_traits::{CheckedAdd as _, CheckedSub as _, ToPrimitive as _};
-use syzygy_engine::{Beats, BeatsPerBar, Step, StepDuration, Tempo, frame_at, lcm};
+use syzygy_engine::{Beats, BeatsPerBar, Step, StepDuration, Tempo, Track, frame_at, lcm};
 
 /// Maps musical time to frames since the last anchor.
 #[derive(Debug, Clone, Copy)]
@@ -87,6 +87,24 @@ pub(super) struct Count {
     pub(super) bar: BeatsPerBar,
 }
 
+/// Keep the phase with the grid and cell that produced it. A later
+/// length edit can change the answer before the old audio is heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Count(Count),
+    Aligned,
+    Shifted,
+}
+
+impl Phase {
+    fn count(self) -> Option<Count> {
+        match self {
+            Self::Count(count) => Some(count),
+            Self::Aligned | Self::Shifted => None,
+        }
+    }
+}
+
 /// An exact clock starting on a rendered frame. During a count, beats are
 /// counted up from zero and the count length is subtracted only for display.
 #[derive(Debug, Clone, Copy)]
@@ -95,7 +113,7 @@ pub(super) struct Timing {
     anchor: Beats,
     tempo: Tempo,
     pub(super) step: StepDuration,
-    count: Option<Count>,
+    phase: Phase,
 }
 
 impl Timing {
@@ -105,7 +123,7 @@ impl Timing {
             tempo,
             anchor: Beats::from_integer(0),
             step,
-            count: None,
+            phase: Phase::Aligned,
         }
     }
 
@@ -122,7 +140,7 @@ impl Timing {
     fn continues(self, old: Self, rate: u32) -> bool {
         self.tempo == old.tempo
             && self.step == old.step
-            && self.count == old.count
+            && self.phase == old.phase
             && old
                 .clock(rate)
                 .position_after(self.frame.saturating_sub(old.frame))
@@ -143,7 +161,7 @@ impl Timing {
             beats -= (self.frame - at.frame).to_f64().unwrap_or_default() * per_frame;
         }
         let on_frame = beats;
-        let start = -f64::from(self.count.map_or(0, |count| count.length));
+        let start = -f64::from(self.phase.count().map_or(0, |count| count.length));
         beats = (beats + at.fraction * per_frame).max(0.0) + start;
         // A sample can carry several steps. Find the first one rounded
         // to a later frame, without walking the intervening strokes.
@@ -162,9 +180,9 @@ impl Timing {
             beats = beats.max(low).min(high.next_down());
         }
         super::Audible {
-            count_bar: self.count.map(|count| count.bar),
+            count_bar: self.phase.count().map(|count| count.bar),
             // Extrapolation beyond the retained clocks is for display only.
-            at_frame: (at.frame >= self.frame).then_some(position),
+            shifted: (at.frame >= self.frame).then_some(self.phase == Phase::Shifted),
             beats,
             start,
             tempo: self.tempo,
@@ -227,7 +245,7 @@ impl Spacing {
     }
 
     pub(super) fn latest_count(&self) -> Option<Count> {
-        self.newest_first().next()?.count
+        self.newest_first().next()?.phase.count()
     }
 
     pub(super) fn record(&mut self, timing: Timing, rate: u32) {
@@ -442,8 +460,23 @@ impl Lane {
                 .unwrap_or(self.clock.anchor),
             tempo: self.clock.tempo,
             step: step.resolved(),
-            count,
+            phase: count.map_or(Phase::Aligned, Phase::Count),
         }
+    }
+
+    /// The exact phase offset is constant until a rate, grid, length or
+    /// anchor changes. A master edit can change it even on an untouched lane.
+    pub(super) fn track_timing(&self, track: &Track, master: Timing) -> Timing {
+        let mut local = self.timing(master.frame, None);
+        let aligned = track.in_phase_on(
+            local.step,
+            (local.anchor, local.tempo),
+            (master.anchor, master.tempo),
+        );
+        if aligned == Some(false) {
+            local.phase = Phase::Shifted;
+        }
+        local
     }
 
     pub(super) fn changes_grid(&self) -> bool {

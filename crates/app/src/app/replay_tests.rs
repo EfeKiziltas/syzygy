@@ -784,3 +784,33 @@ fn undoing_removal_before_the_next_buffer_keeps_the_sounding_swing() -> TestResu
     assert_eq!(before, after);
     Ok(())
 }
+
+#[test]
+fn a_whole_cell_offset_leaves_both_playheads_in_phase() -> TestResult {
+    for (own, cell, expected) in [
+        (180, "X...", true),
+        (240, "X....", true),
+        (240, "X...", false),
+    ] {
+        let mut model = sixteenths(&[(Instrument::Kick, cell), (Instrument::Snare, cell)]);
+        model.bpm = Tempo::new(120)?;
+        model.set_own_bpm(0, Some(Tempo::new(own)?));
+        let mut rig = Rig::new(model)?;
+        rig.click("Play");
+        rig.render(0.5);
+        rig.set("Track 1 own tempo BPM", 120.0);
+        rig.publish();
+        let pos = rig.harness.state().heard_position().ok_or("no position")?;
+        let left = pos.playhead_step(0, row(&rig.harness, 0)?);
+        let right = pos.playhead_step(1, row(&rig.harness, 1)?);
+        assert_eq!(left != right, expected);
+        assert_eq!(
+            says_after_play(&rig),
+            expected,
+            "{own} -> 120, {cell}: local {}, master {}, steps {left} vs {right}",
+            pos.of_track(0),
+            pos.beats
+        );
+    }
+    Ok(())
+}

@@ -4,7 +4,7 @@ use num_traits::CheckedMul;
 use crate::cell::Cell;
 use crate::part::Part;
 use crate::step::Step;
-use crate::time::{Beats, StepDuration};
+use crate::time::{Beats, StepDuration, Tempo};
 
 /// A sounding step with its position in the full sequence, including rests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,13 +35,49 @@ impl Track {
     /// When both cell and swing return to their start, or `None` on overflow.
     #[must_use]
     pub fn cycle(&self) -> Option<Beats> {
+        self.cycle_on(self.step)
+    }
+
+    fn cycle_on(&self, grid: StepDuration) -> Option<Beats> {
         let length = u64::try_from(self.cell.len().get()).ok()?;
-        self.step
-            .beats()
-            .checked_mul(&Ratio::from_integer(crate::lcm(
-                length,
-                self.step.period(),
-            )?))
+        let steps = crate::lcm(length, grid.period())?;
+        grid.beats().checked_mul(&Ratio::from_integer(steps))
+    }
+
+    /// Does this track sound at the same phase as a fresh start at the
+    /// given rates? Supply the local grid actually playing and both exact
+    /// clocks at the same instant. A whole cell may be only half a swing pair.
+    /// Returns `None` on overflow or a malformed beat fraction.
+    #[must_use]
+    pub fn in_phase_on(
+        &self,
+        grid: StepDuration,
+        (local, own): (Beats, Tempo),
+        (master, bpm): (Beats, Tempo),
+    ) -> Option<bool> {
+        // The offset in local beats is |local - master × own / bpm|.
+        // Widen before multiplying. Clock denominators divide 60 × sample
+        // rate, but external callers can supply arbitrary beat fractions.
+        let product = |a: u64, b: u64, rate: Tempo| {
+            (u128::from(a) * u128::from(b)).checked_mul(u128::from(rate.bpm()))
+        };
+        let denominator = product(*local.denom(), *master.denom(), bpm)?;
+        if denominator == 0 {
+            return None;
+        }
+        let actual = product(*local.numer(), *master.denom(), bpm)?;
+        let fresh = product(*master.numer(), *local.denom(), own)?;
+        if actual == fresh {
+            return Some(true);
+        }
+        let offset = Ratio::new(actual.abs_diff(fresh), denominator);
+        let cycle = self.cycle_on(grid)?;
+        // Both fractions are reduced. Test for a whole number of cycles
+        // without multiplying two more potentially large fractions.
+        Some(
+            offset.numer().is_multiple_of(u128::from(*cycle.numer()))
+                && u128::from(*cycle.denom()).is_multiple_of(*offset.denom()),
+        )
     }
 
     /// The start time of the step with the given absolute `index`, or `None` on overflow.
@@ -137,6 +173,35 @@ mod tests {
     fn cycle_of_five_sixteenths() -> Result<(), crate::CellError> {
         let ride = track("X.xx.", StepDuration::SIXTEENTH)?;
         assert_eq!(ride.cycle(), Some(Beats::new(5, 4)));
+        Ok(())
+    }
+
+    #[test]
+    fn phase_needs_the_entire_swing_period_and_valid_clocks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{Swing, SwingAmount};
+        let track = track("X.", StepDuration::SIXTEENTH)?;
+        let rate = Tempo::new(120)?;
+        let local = (Beats::new(3, 2), rate);
+        let master = (Beats::from_integer(1), rate);
+        let pair = track.step.swung(Swing::Sixteenth(SwingAmount::DEFAULT));
+        let four = track.step.swung(Swing::Eighth(SwingAmount::DEFAULT));
+        assert_eq!(track.in_phase_on(pair, local, master), Some(true));
+        assert_eq!(track.in_phase_on(four, local, master), Some(false));
+        assert_eq!(track.in_phase_on(four, master, local), Some(false));
+        assert_eq!(
+            track.in_phase_on(pair, (Beats::new_raw(1, 0), rate), master),
+            None
+        );
+        let tiny = (Beats::new(1, u64::MAX), rate);
+        let huge = (Beats::from_integer(u64::MAX), rate);
+        assert_eq!(track.in_phase_on(pair, tiny, tiny), None);
+        assert_eq!(track.in_phase_on(pair, huge, tiny), None);
+        assert_eq!(track.in_phase_on(pair, tiny, huge), None);
+        assert_eq!(
+            track.in_phase_on(StepDuration::new(u64::MAX, 1)?, local, master),
+            None
+        );
         Ok(())
     }
 

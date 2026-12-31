@@ -27,8 +27,8 @@ use crate::transport::Transport;
 /// One clock at the output, including the time until a different clock is heard.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Audible {
-    /// Exact position before display rounding at the listener's whole frame.
-    at_frame: Option<Beats>,
+    /// Phase before display rounding, unknown outside the retained history.
+    shifted: Option<bool>,
     /// Bar of the click reaching the listener during a count-in.
     pub count_bar: Option<BeatsPerBar>,
     /// Beat at the listener, negative during the count.
@@ -41,22 +41,6 @@ pub struct Audible {
     pub step: StepDuration,
     /// Frames to the next rendered change in grid, rate or phase.
     pub change_in: Option<u64>,
-}
-
-impl Audible {
-    /// Compare elapsed time at the audible rates. The fraction of a frame is
-    /// common to both clocks. Rounded playheads may disagree by a sample.
-    fn shifted_from(self, master: Self) -> bool {
-        let Some((local, global)) = self.at_frame.zip(master.at_frame) else {
-            return false;
-        };
-        // A position denominator divides 60 * sample_rate (at most 38
-        // bits). Together with a u64 numerator and u16 tempo this fits.
-        let product = |a: Beats, b: Beats, rate: Tempo| {
-            u128::from(*a.numer()) * u128::from(*b.denom()) * u128::from(rate.bpm())
-        };
-        product(local, global, master.tempo) != product(global, local, self.tempo)
-    }
 }
 
 /// A track in one published buffer, identified across moves in the editor.
@@ -666,16 +650,19 @@ impl Sequencer {
     /// Master beat and tempo heard at the output, even without tracks.
     #[must_use]
     pub fn master_clock(&self, latency: Duration) -> Audible {
-        self.heard_master(self.listener(latency))
+        self.heard_master(self.listener(latency), self.master_timing())
     }
 
-    fn heard_master(&self, at: Listener) -> Audible {
-        let timing = if self.count_is_over() {
+    fn master_timing(&self) -> Timing {
+        if self.count_is_over() {
             // The first sample of the next callback is already the downbeat.
             Timing::downbeat(self.elapsed, self.clock.tempo, StepDuration::QUARTER)
         } else {
             self.beats.timing(self.elapsed, self.counting())
-        };
+        }
+    }
+
+    fn heard_master(&self, at: Listener, timing: Timing) -> Audible {
         let mut heard = self.master_spacing.heard(timing, at);
         heard.start = heard.start.min(self.start_beats_f64());
         heard
@@ -696,14 +683,17 @@ impl Sequencer {
         latency: Duration,
     ) -> (Audible, impl ExactSizeIterator<Item = TrackClock> + '_) {
         let at = self.listener(latency);
-        let master = self.heard_master(at);
+        let current = self.master_timing();
+        let master = self.heard_master(at, current);
         let tracks = self
-            .lanes
+            .arrangement
+            .pattern()
+            .tracks
             .iter()
-            .take(self.arrangement.pattern().tracks.len())
+            .zip(&self.lanes)
             .enumerate()
-            .map(move |(index, lane)| {
-                let timing = lane.timing(self.elapsed, None);
+            .map(move |(index, (track, lane))| {
+                let timing = lane.track_timing(track, current);
                 let heard = if master.beats < 0.0 {
                     Audible {
                         step: timing.step,
@@ -722,7 +712,7 @@ impl Sequencer {
                     spacing.heard(timing, at)
                 };
                 TrackClock {
-                    shifted: heard.shifted_from(master),
+                    shifted: master.shifted.is_some() && heard.shifted == Some(true),
                     id: self.arrangement.track_id(index),
                     beats: heard.beats,
                     tempo: heard.tempo,
@@ -738,8 +728,8 @@ impl Sequencer {
     fn record_clocks(&mut self) {
         let rate = self.clock.sample_rate;
         let counting = self.transport == Transport::CountingIn;
-        self.master_spacing
-            .record(self.beats.timing(self.elapsed, self.counting()), rate);
+        let master = self.beats.timing(self.elapsed, self.counting());
+        self.master_spacing.record(master, rate);
         if counting {
             return;
         }
@@ -754,7 +744,13 @@ impl Sequencer {
             .iter()
             .enumerate()
             .filter_map(|(i, used)| (!used).then_some(i));
-        for lane in self.lanes.iter_mut().take(count) {
+        for (track, lane) in self
+            .arrangement
+            .pattern()
+            .tracks
+            .iter()
+            .zip(&mut self.lanes)
+        {
             let fresh = lane.slot.is_none();
             if fresh {
                 lane.slot = vacant.next();
@@ -764,7 +760,7 @@ impl Sequencer {
                 if fresh {
                     *spacing = Spacing::EMPTY;
                 }
-                spacing.record(lane.timing(self.elapsed, None), rate);
+                spacing.record(lane.track_timing(track, master), rate);
             }
         }
     }
@@ -974,7 +970,8 @@ impl Sequencer {
                 if lane.changes_grid()
                     && let Some(spacing) = lane.slot.and_then(|i| self.spacing.get_mut(i))
                 {
-                    spacing.record(lane.timing(now, None), self.clock.sample_rate);
+                    let master = self.beats.timing(now, None);
+                    spacing.record(lane.track_timing(track, master), self.clock.sample_rate);
                 }
                 lane.point_at(lane.next_index.checked_add(1));
             }
