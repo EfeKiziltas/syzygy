@@ -30,6 +30,7 @@ const RATE: u32 = 8_000;
 struct Rig {
     harness: Harness<'static, DrumApp>,
     output: SharedOutput,
+    host: fake::SharedHost,
     sequencer: Sequencer,
     /// How many of the output's calls the sequencer has heard.
     heard: usize,
@@ -40,10 +41,11 @@ impl Rig {
         let output = fake::output();
         output.borrow_mut().sample_rate = RATE;
         let host = fake::host([Ok(Rc::clone(&output))]);
-        let app = with_model(host, model);
+        let app = with_model(Rc::clone(&host), model);
         let mut rig = Self {
             harness: window(app, 1000.0, egui::Theme::Dark),
             output,
+            host,
             sequencer: Sequencer::new(RATE, Tempo::new(100)?),
             heard: 0,
         };
@@ -894,12 +896,16 @@ fn the_playhead_wraps_at_the_length_heard_during_a_live_edit() -> TestResult {
             rig.publish_at(delay);
             let until = Duration::from_secs_f64(left);
             assert_eq!(rig.output.borrow().grid_change, Some(until));
+            // Let the first recheck after acceptance expire. Only the
+            // queued short swung step ends before the new repeat arrives.
+            fake::advance(&rig.host, super::redraw::FRAME_INTERVAL);
             rig.run();
-            let wait = super::ui_tests::repaint_delay(&rig.harness).ok_or("no redraw")?;
-            assert!(
-                wait <= until + rig.harness.state().audio.buffer_duration(),
-                "{wait:?}"
-            );
+            let next = if waiting && swing == swung {
+                Duration::from_millis(95)
+            } else {
+                until
+            };
+            assert_eq!(super::ui_tests::repaint_delay(&rig.harness), Some(next));
             rig.sequencer.render(&mut vec![0.0; frames(left) - 1]);
             rig.publish_at(delay);
             assert_eq!(
