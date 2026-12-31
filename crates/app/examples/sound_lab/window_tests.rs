@@ -122,20 +122,18 @@ fn copying_a_typed_kit_edit_cannot_press_the_save_button_that_appears() -> TestR
     window.run();
     assert!(window.query_by_label("Save Ride to the kit").is_none());
     window.get_by_label("Copy code").click_accesskit();
+    // The edit commits first. The click must still reach Copy code
+    // when the new Save button has appeared beside it.
     window.step();
     assert!(window.state().job.is_none());
+    assert_eq!(copied_text(&window), [] as [&str; 0]);
     let mut design = window.state().lab.work.selected().design;
     let stick = syzygy_document::fixtures::knob(&mut design, "stick")?;
     assert!((*stick - 0.4).abs() < 1e-6);
     let expected = super::code(design);
-    assert!(
-        window
-            .output()
-            .platform_output
-            .commands
-            .iter()
-            .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == &expected))
-    );
+    window.step();
+    assert!(window.state().job.is_none());
+    assert_eq!(copied_text(&window), [expected]);
     Ok(())
 }
 
@@ -254,10 +252,16 @@ fn the_lab_saves_the_final_digit_even_when_save_arrives_with_it() -> TestResult 
         .events
         .push(egui::Event::Text("0".into()));
     window.get_by_label("Lab save to the app").click_accesskit();
-    window.run();
+    // First deliver the final digit, then commit the number. The job
+    // must not take a snapshot of the draft before both have landed.
+    window.step();
+    assert!(window.state().job.is_none());
+    window.step();
+    assert!(window.state().job.is_none());
     let mut heard = window.state().lab.heard().design;
     let knob = syzygy_document::fixtures::knob(&mut heard, "stick")?;
     assert!((*knob - 0.4).abs() < 1e-6, "stick {knob}");
+    window.run();
     complete_save(&mut window)?;
     let saved = window
         .state()
@@ -1305,21 +1309,27 @@ fn a_late_copy_does_not_copy_the_newly_selected_sound() -> TestResult {
     Ok(())
 }
 
+fn copied_text(window: &Window) -> Vec<&str> {
+    window
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn check_copy_click(window: &mut Window, old: egui::Event) {
     let after = window.state().lab.work.selected().design;
     window.event(old);
     window.step();
-    let copied = |commands: &[egui::OutputCommand]| {
-        commands
-            .iter()
-            .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(_)))
-    };
-    assert!(!copied(&window.output().platform_output.commands));
+    assert_eq!(copied_text(window), [] as [&str; 0]);
     window.get_by_label("Copy code").click_accesskit();
     window.step();
-    assert!(window.output().platform_output.commands.iter().any(|cmd| {
-        matches!(cmd, egui::OutputCommand::CopyText(text) if text == &super::code(after))
-    }));
+    assert_eq!(copied_text(window), [super::code(after)]);
 }
 
 #[test]
