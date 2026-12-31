@@ -127,12 +127,12 @@ hears while those frames travel to the speakers.
 
 For each track and the master, the sequencer remembers the current clock
 and 32 earlier transitions in a fixed ring. Each entry starts on a frame
-and gives the exact beat, tempo and grid, plus either the track’s phase
-or the count-in length and bar.
+and gives the exact beat, tempo and grid, plus the track’s phase and
+cell length or the count-in length and bar.
 Play sets the count length. A new bar takes effect on the next click.
-Only a change of rate, phase, grid or count that reaches a sample uses
-space. Moving a row keeps its ring. Neither the pre-edit snapshot nor
-hi-hat lookahead copies that ring. The count and groove share one frame
+Only a change of rate, phase, grid, cell length or count that reaches a
+sample uses space. Moving a row keeps its ring. Neither the pre-edit
+snapshot nor hi-hat lookahead copies that ring. The count and groove share one frame
 counter. Play starts a new run, as does playback on a replacement device.
 
 At 48 kHz with 256-frame buffers, 100 ms of output delay can span 19
@@ -151,10 +151,15 @@ sample, even when the buffer starts on the downbeat after a count.
 renderer. Match each row by track ID. While the callback is publishing,
 the window uses the last complete reading and tries again on the next
 frame when `Playback::cached` is set. `Playback::grid_change` gives the
-earliest pending change of rate, phase, grid or count. Allow a buffer
-for the next published reading. The arrangement, tempo and metronome
+earliest pending change of rate, phase, grid, cell length or count.
+Allow a buffer for the next reading. The arrangement, tempo and metronome
 can reach a full queue separately. Recheck the clocks as each change
 is accepted. A forced resend keeps the device’s last accepted rate.
+
+Wrap the playhead at the published `TrackPosition::cell_len`. The row
+can already have more or fewer squares. The overview checks the audible
+grid, length, rate and phase against the score it has laid out, even
+when a control higher in the window has already changed the model.
 
 Use `Playback::count_bar` for the click reaching the listener. For each
 matched track, `TrackPosition::shifted` says whether it has moved away

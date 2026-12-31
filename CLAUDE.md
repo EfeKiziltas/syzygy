@@ -106,9 +106,9 @@ Keep accepted rates across forced resends. Drain between UI reads and check labe
 - **Test the gaps between events.** Act while a command waits and again after acceptance but
   before the first buffer. With an action pending, compare the original queue recovering with
   immediate and delayed replacement. Hold keys across both. Check which commands arrive, in
-  what order and how often. A refused export keeps the file. On a clock or grid change, try
-  two edits and Undo before one buffer. Rejoin on a beat rounded up to its first frame. Compare strokes,
-  playhead and redraw on both sides of output delay, including several onsets on one sample.
+  what order and how often. A refused export keeps the file. Change clocks, grids and cell lengths.
+  Try two edits and Undo before one buffer. Rejoin on a beat rounded up to its first frame. Compare strokes,
+  row and overview playheads and redraw on both sides of output delay, including several onsets on one sample.
 - Compare playback and WAV timing, warnings and tails for muted, missing, restored
   and repeated hits at several tempos. Check all strengths at ordinary and high rates.
 - **Break each new, changed or moved rule in a copy.** Alter one condition, argument or call at a time and
@@ -158,7 +158,7 @@ and test or lint. Run strict Clippy on production code. Report gaps and partial 
    Mac-only ones, from examples and tests. Check the public contract before removing test-only paths. After moving
    tests or changing generators, check filters and compare inputs replayed by `proptest-regressions`.
 4. **Measure changed work** on first use, unchanged updates, repeated edits and retries. Match
-   workload, build profile and sample rate. Exclude setup. Check delivery alongside cost. Test
+   workload, build profile and sample rate. Exclude setup. Verify the production path and its result. Test
    stable counts and benchmark timing. Report the thread, repetitions, units and costs before and
    after. Distinguish cumulative allocations from peak memory, CPU and GPU time, and audio latency.
 

@@ -217,7 +217,9 @@ screens, scroll down to reach the lower tracks and the overview.
   For example, with 5 steps over 4 beats, a four-step pattern repeats after
   3⅕ beats. Rests count as steps.
   The editing grid uses the written note length. The playhead follows the
-  swing you hear. At extreme tempo ratios the grid limits
+  swing and repeat you hear. If you remove the step that is still
+  sounding, the highlight returns at the next visible step.
+  At extreme tempo ratios the grid limits
   the width for readability, so the squares may no longer line up across
   tracks. Playback timing stays exact. On narrow steps a mark above shows
   the playhead and a mark below shows keyboard focus.
@@ -336,7 +338,8 @@ screens, scroll down to reach the lower tracks and the overview.
   - Long cycles wrap into lines of equal length that each start on a beat. A
     step cut at the end of a line continues on the next line as a thin bar, so
     only a box with rounded corners is a stroke to play.
-  - While playing, a playhead moves across it, one step at a time.
+  - While playing, a line follows the beat. After a timing edit, the
+    line waits until the beat you hear fits the new score.
   - Tracks that are muted or not soloed are dimmed.
   - Click the heading to fold the panel away.
   - "Export overview…" saves the same picture as an SVG file, dimmed for the

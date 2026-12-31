@@ -135,6 +135,23 @@ conversion preserves, normalises, derives or drops.
 20. Remove an independent track for a buffer and restore it mid-beat.
     With 100 ms delay, the first publication must already announce its
     first audible frame. Check the warning one frame before and on it.
+21. At 120 BPM with 100 ms of output delay, lengthen `X...` on
+    sixteenths 525 ms after Play. After another 80 ms the listener
+    hears the first step of the old repeat. The first square should
+    light up, then the fifth 20 ms later. Check the requested redraw.
+    Shorten `...X` while its fourth step is in flight. No remaining
+    square should light up for that step. Repeat with swing and with a
+    full queue. Check one sample before the change and on the change.
+22. At beat 0.6 change `X...` from eighths at 75% swing to four over
+    one. The row stays on the accent while the old beat plays. Hide
+    the overview line until it can agree with the row, then check it
+    returns. Try rejoining the master at a different rate and again
+    at the same rate with a different phase.
+23. Set sixteenths to 60% eighth swing at 216 BPM over a 120 BPM master.
+    The steps occupy 1/6, 1/6, 1/9 and 1/9 of a master beat. Check the
+    MIDI header for 108 ticks per beat and starts at 0, 18, 36 and 48.
+    In a copy, use only the first or the second pair to pick the tick
+    rate. Each change should fail this check.
 
 ## Sharing that survives a move
 
@@ -265,3 +282,10 @@ For example, changing metronome volume must change the gain while reusing the
 click buffers. Changing sample rate must supply suitable buffers for the new rate.
 Changing a limb can change conflict markers while leaving the samples alone.
 Check retained memory after repeated replacements and release of old resources.
+
+Use `cargo bench -p syzygy --bench frame -- published_swung_frame` for
+the cost of reading the player, matching tracks and finding playheads
+and the next redraw. The second case reverses the rows while the output
+still plays the old order. Check the heard steps and deadline before
+timing. Keep separate figures for drawing and tessellation. If the
+workload changes, give it a new benchmark name.
