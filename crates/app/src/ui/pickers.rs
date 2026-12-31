@@ -341,6 +341,9 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
             .on_hover_text(TUPLET_HELP)
             .accessible_name(control_name(index, "tuplet beats"));
         ui.label(if *beats == 1 { "beat" } else { "beats" });
+    } else {
+        // Reserve both numbers and labels so queued tempo edits keep their target.
+        ui.skip_ahead_auto_ids(4);
     }
 }
 
@@ -371,6 +374,9 @@ pub(super) fn own_tempo_controls(
         if enabled && response.changed() {
             change = Some(RowEdit::SetOwnBpm(Some(tempo)));
         }
+    } else {
+        // Keep the following length buttons in place for screen readers.
+        ui.skip_ahead_auto_ids(1);
     }
     change
 }

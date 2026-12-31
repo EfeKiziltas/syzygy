@@ -647,9 +647,53 @@ fn the_swing_amount_stays_beside_its_menu_as_the_card_wraps() -> TestResult {
     Ok(())
 }
 
+/// Capture the target before the layout or document changes.
+fn delayed_value(node: egui_kittest::Node<'_>, value: f64) -> egui::Event {
+    use egui::accesskit::{Action, ActionData, ActionRequest};
+    let (target_node, target_tree) = node.accesskit_node().locate();
+    egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::SetValue,
+        target_node,
+        target_tree,
+        data: Some(ActionData::NumericValue(value)),
+    })
+}
+
+#[test]
+fn queued_tempo_and_length_edits_survive_neighbouring_row_controls() -> TestResult {
+    use super::test_support::delayed_click;
+    for size in [MIN_SIZE, OPENING_SIZE] {
+        let mut h = shown(four_tracks());
+        h.set_size(size);
+        h.run();
+        let len = row(&h, 0)?.cell.len().get();
+        let longer = delayed_click(h.get_by_label("Track 1 longer cell"));
+        h.get_by_label("Track 1 own tempo").click();
+        h.run();
+        h.event(longer);
+        h.run();
+        assert_eq!(row(&h, 0)?.cell.len().get(), len + 1);
+
+        let tempo = delayed_value(h.get_by_label("Track 1 own tempo BPM"), 137.0);
+        let shorter = delayed_click(h.get_by_label("Track 1 shorter cell"));
+        for item in ["Track 1 step duration", "Tuplet"] {
+            h.get_by_label(item).click();
+            h.run();
+        }
+        h.event(tempo);
+        h.run();
+        h.event(shorter);
+        h.run();
+        let track = row(&h, 0)?;
+        assert_eq!(track.own_bpm.map(syzygy_engine::Tempo::bpm), Some(137));
+        assert_eq!(track.step, StepChoice::DEFAULT_TUPLET);
+        assert_eq!(track.cell.len().get(), len);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_delayed_swing_edit_still_reaches_the_percentage_after_inserting_a_tuplet() -> TestResult {
-    use egui::accesskit::{Action, ActionData, ActionRequest};
     use syzygy_engine::{Swing, SwingAmount};
     for target in [0, 1] {
         let mut model = four_tracks();
@@ -660,10 +704,7 @@ fn a_delayed_swing_edit_still_reaches_the_percentage_after_inserting_a_tuplet() 
             h.get_by_label(item).click();
             h.run();
         }
-        let (target_node, target_tree) = h
-            .get_by_label("Track 1 swing percentage")
-            .accesskit_node()
-            .locate();
+        let adjustment = delayed_value(h.get_by_label("Track 1 swing percentage"), 71.0);
         for item in ["Track 1 step duration", "Tuplet"] {
             h.get_by_label(item).click();
             h.run();
@@ -673,12 +714,7 @@ fn a_delayed_swing_edit_still_reaches_the_percentage_after_inserting_a_tuplet() 
             h.state_mut().model.move_row(0, 1);
             h.run();
         }
-        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
-            action: Action::SetValue,
-            target_node,
-            target_tree,
-            data: Some(ActionData::NumericValue(71.0)),
-        }));
+        h.event(adjustment);
         h.run();
         assert_eq!(row(&h, target)?.step, StepChoice::DEFAULT_TUPLET);
         assert_eq!(
@@ -693,7 +729,6 @@ fn a_delayed_swing_edit_still_reaches_the_percentage_after_inserting_a_tuplet() 
 #[test]
 fn replacing_a_pattern_retires_its_swing_adjustment() -> TestResult {
     use super::test_support::with_sound_for;
-    use egui::accesskit::{Action, ActionData, ActionRequest};
     use syzygy_document::storage;
     use syzygy_engine::{Swing, SwingAmount};
     let mut model = four_tracks();
@@ -702,7 +737,7 @@ fn replacing_a_pattern_retires_its_swing_adjustment() -> TestResult {
     let mut h = window(app, 1000.0, egui::Theme::Dark);
     h.run();
     let label = "Pattern swing percentage";
-    let (target_node, target_tree) = h.get_by_label(label).accesskit_node().locate();
+    let adjustment = delayed_value(h.get_by_label(label), 71.0);
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("another.json");
     model.swing = Swing::Sixteenth(SwingAmount::new(65).ok_or("65")?);
@@ -711,12 +746,7 @@ fn replacing_a_pattern_retires_its_swing_adjustment() -> TestResult {
     h.get_by_label("Open…").click();
     h.run();
     assert_eq!(h.state().model.swing, model.swing);
-    h.event(egui::Event::AccessKitActionRequest(ActionRequest {
-        action: Action::SetValue,
-        target_node,
-        target_tree,
-        data: Some(ActionData::NumericValue(71.0)),
-    }));
+    h.event(adjustment);
     h.run();
     assert_eq!(h.state().model.swing, model.swing);
     assert!(!h.state().is_edited());
@@ -733,7 +763,6 @@ fn replacing_a_pattern_retires_its_swing_adjustment() -> TestResult {
 #[test]
 fn replacing_or_reopening_a_pattern_retires_its_tempo_and_master_adjustments() -> TestResult {
     use super::test_support::with_sound_for;
-    use egui::accesskit::{Action, ActionData, ActionRequest};
     use syzygy_document::storage;
     use syzygy_engine::Tempo;
 
@@ -748,19 +777,14 @@ fn replacing_or_reopening_a_pattern_retires_its_tempo_and_master_adjustments() -
     storage::save(&path, &model)?;
     host.borrow_mut().answers = [path.clone(), path].into();
     for _ in 0..2 {
-        let targets = [tempo, "Master volume", "Master equalizer mid"]
-            .map(|name| h.get_by_label(name).accesskit_node().locate());
+        let adjustments = [tempo, "Master volume", "Master equalizer mid"]
+            .map(|name| delayed_value(h.get_by_label(name), 71.0));
         let switch = h.get_by_label("Metronome").accesskit_node().locate();
         h.get_by_label("Open…").click();
         h.run();
         assert_eq!(h.state().model.bpm, model.bpm);
-        for (target_node, target_tree) in targets {
-            h.event(egui::Event::AccessKitActionRequest(ActionRequest {
-                action: Action::SetValue,
-                target_node,
-                target_tree,
-                data: Some(ActionData::NumericValue(71.0)),
-            }));
+        for adjustment in adjustments {
+            h.event(adjustment);
         }
         h.run();
         assert_eq!(h.state().model.bpm, model.bpm);
@@ -786,7 +810,6 @@ fn replacing_or_reopening_a_pattern_retires_its_tempo_and_master_adjustments() -
 
 #[test]
 fn a_master_adjustment_survives_the_layout_breakpoint() {
-    use egui::accesskit::{Action, ActionData, ActionRequest};
     let wide = egui::vec2(1000., 640.);
     for (from, to) in [(wide, MIN_SIZE), (MIN_SIZE, wide)] {
         let mut h = window(quiet_for(four_tracks()), from.x, egui::Theme::Dark);
@@ -795,7 +818,10 @@ fn a_master_adjustment_survives_the_layout_breakpoint() {
         h.get_by_label(mid).set_value_accesskit(12.0);
         h.run();
         assert_eq!(h.state().model.master.eq.mid, 12);
-        let (target_node, target_tree) = h.get_by_label(mid).accesskit_node().locate();
+        // The slider and its numeric editor are separate accessibility targets.
+        h.get_by_role_and_label(egui::Role::Slider, mid).focus();
+        h.run();
+        let adjustment = delayed_value(h.get_by_label(mid), -3.0);
         let controls = [
             "Master volume",
             "Master equalizer low",
@@ -810,12 +836,10 @@ fn a_master_adjustment_survives_the_layout_breakpoint() {
             before,
             controls.map(|name| h.get_by_label(name).accesskit_node().locate())
         );
-        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
-            action: Action::SetValue,
-            target_node,
-            target_tree,
-            data: Some(ActionData::NumericValue(-3.0)),
-        }));
+        assert_eq!(focused_name(&h).as_deref(), Some(mid));
+        press(&mut h, Key::ArrowLeft);
+        assert_eq!(h.state().model.master.eq.mid, 11);
+        h.event(adjustment);
         h.run();
         assert_eq!(h.state().model.master.eq.mid, -3, "resize from {from:?}");
     }
