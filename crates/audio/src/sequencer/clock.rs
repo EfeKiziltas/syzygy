@@ -224,7 +224,7 @@ impl Spacing {
         {
             return;
         }
-        if let Some(slot) = self.spans.get_mut(self.next) {
+        for slot in self.spans.iter_mut().skip(self.next).take(1) {
             *slot = Some(timing);
         }
         self.next = (self.next + 1) % self.spans.len();

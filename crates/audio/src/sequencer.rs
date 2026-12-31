@@ -732,7 +732,8 @@ impl Sequencer {
             if fresh {
                 lane.slot = vacant.next();
             }
-            if let Some(spacing) = lane.slot.and_then(|i| self.spacing.get_mut(i)) {
+            let slot = lane.slot.unwrap_or(MAX_TRACKS);
+            for spacing in self.spacing.iter_mut().skip(slot).take(1) {
                 if fresh {
                     *spacing = Spacing::EMPTY;
                 }
