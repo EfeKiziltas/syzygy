@@ -296,3 +296,27 @@ fn the_master_reaches_a_rounded_down_quarter_on_the_click_frame() -> TestResult 
     assert!(s.master_clock(DELAY).beats > 1.0);
     Ok(())
 }
+
+#[test]
+fn the_playhead_reports_the_last_of_several_strokes_sharing_a_frame() -> TestResult {
+    use super::{StepDuration, pattern, sequencer, track};
+    let step = StepDuration::new(1, 1024)?;
+    let mut clock = sequencer(4_000, 400, pattern(vec![track("X", step)?]))?;
+    clock.play();
+    let impulses = render(&mut clock, 6);
+    super::assert_all_close(&impulses, &[1., 2., 2., 1., 2., 2.], 1e-6);
+    // At 250 µs per frame the last stroke heard is the sum of the
+    // impulses through that frame, less one for the zero-based index.
+    for (delay, last) in [(500, 7), (300, 7), (251, 7), (250, 9), (249, 9), (1, 9)] {
+        let heard = clock
+            .track_clocks(Duration::from_micros(delay))
+            .next()
+            .ok_or(TestCaseError::fail("track"))?;
+        assert_eq!(
+            step.position_at(heard.beats).map(|p| p.index),
+            Some(last),
+            "{delay} µs"
+        );
+    }
+    Ok(())
+}

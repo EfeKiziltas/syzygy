@@ -138,21 +138,21 @@ impl Timing {
         let on_frame = beats;
         let start = -f64::from(self.count);
         beats = (beats + at.fraction * per_frame).max(0.0) + start;
-        // A mathematical boundary can lie on either side of the sample
-        // that carries it. Never show a rounded-up stroke a fraction early.
+        // A sample can carry several steps. Find the first one rounded
+        // to a later frame, without walking the intervening strokes.
         if at.frame >= self.frame
             && let Some(step) = self.step.position_at(on_frame)
             && step.next_boundary - on_frame <= per_frame
-            && let Some(next) = step.index.checked_add(1).and_then(|i| self.step.time_of(i))
+            && let Some(cutoff) = frames.checked_add(1).and_then(|n| clock.unrendered_from(n))
+            && let Some(next) = self.step.first_index_at_or_after(cutoff)
+            && let Some(last) = next.checked_sub(1).and_then(|i| self.step.time_of(i))
+            && let Some(end) = self.step.time_of(next)
         {
             // Clamp after shifting the origin. Subtracting a count of
             // four from 1.0.next_down() would round back onto the click.
-            let boundary = step.next_boundary + start;
-            if clock.frame_of(next).is_some_and(|frame| frame <= frames) {
-                beats = beats.max(boundary);
-            } else {
-                beats = beats.min(boundary.next_down());
-            }
+            let low = last.to_f64().unwrap_or_default() + start;
+            let high = end.to_f64().unwrap_or_default() + start;
+            beats = beats.max(low).min(high.next_down());
         }
         super::Audible {
             beats,
