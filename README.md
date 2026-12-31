@@ -454,7 +454,9 @@ Two rules shape the code:
 - Musical time is exact (integers and fractions) in the pattern and the
   sequencer, so ratios cannot drift. Floats are used for the audio samples and
   for what is drawn on screen, such as the playhead.
-- The audio callback never allocates, locks or does I/O.
+- Syzygy renders samples without allocating, taking locks or doing I/O.
+  If a device fails, subsequent buffers are silent. A separate thread
+  wakes the window once so it can release the failed device.
 
 ## Resource use
 

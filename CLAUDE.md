@@ -85,15 +85,15 @@ Keep accepted rates across forced resends. Drain between UI reads and check labe
 - Use `RowId` and `SoundId`. Edits keep focus and selection on surviving controls.
   Replacing a preset retires old actions. Use `focus::pass_to`. Discover surviving controls in tests.
   Check the first fresh key after Undo or reconnect. Test numbers by dragging and typing.
-- Test both `by_key` paths with mouse, keys and screen reader. Check selected and unselected items.
+- Test both `by_key` paths with mouse, keys and screen reader. Vary selection. Replay disabled clicks after enabling.
 
 ## Tests
 
 - State the setup, observable result, how to break it and what must survive a refactor.
   For a fix, see the test fail for the right reason. Derive expected values independently.
   Check the exact error, conflict or stroke, affected tracks and what must stay unchanged.
-- Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a second writer
-  between open and save. Give invalid data one fault. Reopen and edit equal and shared copies.
+- Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a second writer before Save and
+  between check and write too. Test aliases both ways. Give data one fault. Reopen and edit equal and shared copies.
 - Follow [TESTING.md](TESTING.md) across components. Combine failures, check UI promises
   against outcomes and try the next action. Vary relationships and test round trips.
 - Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.

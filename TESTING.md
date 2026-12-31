@@ -180,7 +180,11 @@ Check the [oldest sufficient file version](CONTRIBUTING.md#add-a-kind-of-instrum
 and what happens to missing fields when defaults change. Check that opening a
 newer unsupported version fails. Repeat step 4 with the second writer replacing
 the open file with that version. Ordinary Save must protect it. **Save as** can
-explicitly replace a file.
+explicitly replace a file. Hold the lock through the comparison and rename.
+Try both commands from a second window before releasing it. Neither may
+claim success. Once released, only Save as can overwrite changed contents.
+Check a maximum-length name and links in both directions between a pattern
+and a recovery file. Export must leave the recovery copy readable too.
 
 For small cases, enumerate the relationships. Four tracks assigned to four
 instrument labels give 256 assignments, including repeats of the same grouping.
@@ -205,6 +209,12 @@ Count preview requests separately from the groove as in the
   the third track's request should still play once.
 - While stopped, changing the preset itself should preview the new sound once
   on the edited track. A new preview can replace one still waiting.
+
+Finish typing a number with a screen-reader click or a press and release
+in one frame. Mute and the number each take one Undo. Play starts with
+no extra hit. Listen plays once, also in Sound Lab. Repeat before Quit,
+during a device change and while opening a pattern. Check the first
+fresh action as well as a delayed click from a disabled control.
 
 Make two undoable edits while stopped. Focus a surviving button. Try one Undo,
 then in separate runs two quick Undos and Undo followed by Redo. Check focus
@@ -281,6 +291,17 @@ then change an unrelated setting. Check the delivered result alongside the count
 For example, changing metronome volume must change the gain while reusing the
 click buffers. Changing sample rate must supply suitable buffers for the new rate.
 Changing a limb can change conflict markers while leaving the samples alone.
+Change only a MIDI note. Read back the new note from the file and check
+that playback and the overview drawing were reused. Then change a step
+and check that both respond. Test pedal advice against the other foot
+at every meeting in the cycle, including meetings after the first clash.
+
+Remove a track while its WAV rings and the queue is full. Export the
+remaining tracks. Undo before the removal is accepted. The old sample
+must finish without another file read. Repeat without Undo, accepting
+the removal or losing the device, and check that the sample is released.
+When stopped, let tails finish and vary latency without publishing the
+same clocks again. Edit the grid and check the first new publication.
 Check retained memory after repeated replacements and release of old resources.
 
 Use `cargo bench -p syzygy --bench frame -- published_swung_frame` for
