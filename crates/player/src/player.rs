@@ -1376,9 +1376,8 @@ mod tests {
         assert_eq!(names(&player).get(1), Some(&None));
         let before = player.playback();
         let initial = player.shared.generation.load(Ordering::Acquire);
-        player.set_arrangement(
-            kick_cell("X...", StepDuration::QUARTER)?.with_track_ids(vec![TrackId(0)]),
-        )?;
+        let longer = kick_cell("X...", StepDuration::QUARTER)?.with_track_ids(vec![TrackId(0)]);
+        player.set_arrangement(longer)?;
         player.set_tempo(Tempo::new(80)?)?;
         callback.process_with_latency(&mut [0.0; 128], Some(Duration::from_millis(7)));
         // A callback that finished during a read invalidates that read.
@@ -1525,9 +1524,8 @@ mod tests {
         let master = Tempo::new(120)?;
         let grid = StepDuration::SIXTEENTH.swung(Swing::Sixteenth(SwingAmount::DEFAULT));
         let converted = grid.at_tempo(own, master).ok_or("step")?;
-        player.set_arrangement(
-            kick_cell("X..", converted)?.with_own_tempo_tracks(master, vec![Some(own)]),
-        )?;
+        let pattern = kick_cell("X..", converted)?.with_own_tempo_tracks(master, vec![Some(own)]);
+        player.set_arrangement(pattern)?;
         player.set_metronome(Some(metronome(ClickSound::Click, 1)?))?;
         player.play()?;
         // Publication precedes rendering. Read the count and then the
