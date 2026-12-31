@@ -2,6 +2,7 @@
 
 use crate::sound::Contact;
 use num_traits::{CheckedAdd as _, CheckedSub as _, ToPrimitive as _};
+use std::num::NonZeroUsize;
 use syzygy_engine::{Beats, BeatsPerBar, Step, StepDuration, Tempo, Track, frame_at, lcm};
 
 /// Maps musical time to frames since the last anchor.
@@ -114,6 +115,8 @@ pub(super) struct Timing {
     tempo: Tempo,
     pub(super) step: StepDuration,
     phase: Phase,
+    // The master counts beats without a repeating cell.
+    cell_len: Option<NonZeroUsize>,
 }
 
 impl Timing {
@@ -124,6 +127,7 @@ impl Timing {
             anchor: Beats::from_integer(0),
             step,
             phase: Phase::Aligned,
+            cell_len: None,
         }
     }
 
@@ -141,6 +145,7 @@ impl Timing {
         self.tempo == old.tempo
             && self.step == old.step
             && self.phase == old.phase
+            && self.cell_len == old.cell_len
             && old
                 .clock(rate)
                 .position_after(self.frame.saturating_sub(old.frame))
@@ -180,6 +185,7 @@ impl Timing {
             beats = beats.max(low).min(high.next_down());
         }
         super::Audible {
+            cell_len: self.cell_len,
             count_bar: self.phase.count().map(|count| count.bar),
             // Extrapolation beyond the retained clocks is for display only.
             shifted: (at.frame >= self.frame).then_some(self.phase == Phase::Shifted),
@@ -465,6 +471,7 @@ impl Lane {
             tempo: self.clock.tempo,
             step: step.resolved(),
             phase: count.map_or(Phase::Aligned, Phase::Count),
+            cell_len: None,
         }
     }
 
@@ -472,6 +479,7 @@ impl Lane {
     /// anchor changes. A master edit can change it even on an untouched lane.
     pub(super) fn track_timing(&self, track: &Track, master: Timing) -> Timing {
         let mut local = self.timing(master.frame, None);
+        local.cell_len = Some(track.cell.len());
         let aligned = track.in_phase_on(
             local.step,
             (local.anchor, local.tempo),

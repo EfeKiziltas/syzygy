@@ -124,17 +124,21 @@ impl Rig {
     }
 
     fn publish_clocks(&self) {
+        self.publish_at(std::time::Duration::ZERO);
+    }
+
+    fn publish_at(&self, delay: std::time::Duration) {
         let mut out = self.output.borrow_mut();
-        let (master, tracks) = self.sequencer.audible_clocks(std::time::Duration::ZERO);
+        let (master, tracks) = self.sequencer.audible_clocks(delay);
         out.position = master.beats;
         out.tempo = master.tempo;
-        out.ids.clear();
+        out.cells.clear();
         out.track_tempos.clear();
         out.track_positions.clear();
         out.steps.clear();
         out.shifted.clear();
         for track in tracks {
-            out.ids.push(track.id);
+            out.cells.push((track.id, track.cell_len));
             out.track_tempos.push(track.tempo);
             out.track_positions.push(track.beats);
             out.steps.push(track.step);
@@ -811,6 +815,84 @@ fn a_whole_cell_offset_leaves_both_playheads_in_phase() -> TestResult {
             pos.of_track(0),
             pos.beats
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_playhead_wraps_at_the_length_heard_during_a_live_edit() -> TestResult {
+    use std::time::Duration;
+    use syzygy_engine::{Swing, SwingAmount};
+
+    // At 120 bpm the first step of the next cell is at 500 ms, or
+    // 400 ms for three swung steps. The removed fourth step is at 375 ms.
+    let swung = Swing::Sixteenth(SwingAmount::DEFAULT);
+    // When the queue opens 80 ms later, the short swung step has
+    // finished (105 ms since the hit). A straight step lasts 125 ms.
+    for (cell, swing, hit_ms, button, immediate, delayed) in [
+        ("X...", Swing::Straight, 500, "longer", (0, 4), (0, 4)),
+        ("X..", swung, 400, "longer", (0, 3), (1, 0)),
+        ("...X", Swing::Straight, 375, "shorter", (3, 0), (3, 0)),
+    ] {
+        for waiting in [false, true] {
+            let mut model = sixteenths(&[(Instrument::Kick, cell)]);
+            model.bpm = Tempo::new(120)?;
+            model.swing = swing;
+            let mut rig = Rig::new(model)?;
+            rig.click("Play");
+            rig.render(f64::from(hit_ms + 25) / 1000.0);
+            let delay = Duration::from_millis(100);
+            let head = |rig: &Rig| -> Result<_, Box<dyn Error>> {
+                let at = rig.harness.state().heard_position().ok_or("position")?;
+                Ok(at.playhead_step(0, row(&rig.harness, 0)?))
+            };
+            rig.publish_at(delay);
+            let before = rig.heard;
+            if waiting {
+                rig.output.borrow_mut().queue = fake::Queue::Full(1000);
+            }
+            rig.click(&format!("Track 1 {button} cell"));
+            assert_eq!(rig.heard == before, waiting);
+
+            // The stroke is 5 ms old at the listener. If its square was
+            // removed, its old index matches none of the remaining squares.
+            rig.render(0.080);
+            rig.publish_at(delay);
+            assert_eq!(head(&rig)?, immediate.0, "{cell}, waiting={waiting}");
+            rig.run();
+            let (_, boxes) = super::ui_tests::painted(&rig.harness);
+            let ring = syzygy::theme::playhead_ring(egui::Theme::Dark);
+            assert_eq!(
+                boxes.iter().filter(|b| b.stroke == ring).count(),
+                usize::from(button == "longer")
+            );
+            if waiting {
+                rig.output.borrow_mut().queue = fake::Queue::Open;
+                rig.run();
+                assert_eq!(head(&rig)?, immediate.0);
+            }
+            let edits = rig
+                .output
+                .borrow()
+                .calls
+                .iter()
+                .skip(before)
+                .filter_map(Call::arrangement)
+                .count();
+            assert_eq!(edits, 1);
+            // The immediate edit has already travelled 80 of the 100 ms.
+            let (left, (old, new)) = if waiting {
+                (0.100, delayed)
+            } else {
+                (0.020, immediate)
+            };
+            rig.sequencer.render(&mut vec![0.0; frames(left) - 1]);
+            rig.publish_at(delay);
+            assert_eq!(head(&rig)?, old);
+            rig.sequencer.render(&mut [0.0]);
+            rig.publish_at(delay);
+            assert_eq!(head(&rig)?, new);
+        }
     }
     Ok(())
 }

@@ -1,5 +1,6 @@
 //! Where playback is, and when that next shows.
 
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use syzygy_audio::MAX_TRACKS;
@@ -13,10 +14,11 @@ pub fn step_beats(step: StepDuration) -> f64 {
     step.nominal_beats_f64()
 }
 
-/// The local grid and clock rate in the same buffer as the position.
-/// Both are needed to draw and to predict when the drawing will change.
+/// Local timing from the same buffer as the position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrackTiming {
+    /// Number of steps in the cell being heard, even while the editor resizes it.
+    pub cell_len: NonZeroUsize,
     /// Effective spacing, including the swing heard after the output delay.
     pub step: StepDuration,
     /// Beats per minute of the track's clock.
@@ -39,7 +41,7 @@ pub struct Position {
     pub tracks: [f64; MAX_TRACKS],
     /// Published master rate. A synthetic position can use the model instead.
     pub master: Option<Tempo>,
-    /// How long until the next change of grid, rate or phase is heard.
+    /// How long until the next change of grid, rate, cell length or phase is heard.
     pub grid_change: Option<Duration>,
     /// A matched track no longer lines up as it would from beat zero.
     pub shifted: bool,
@@ -157,25 +159,24 @@ impl Position {
         self.beats < 0.0
     }
 
-    fn step_at_track(&self, index: usize, row: &TrackRow) -> Option<StepPosition> {
-        let step = self
-            .timing
-            .get(index)
-            .copied()
-            .flatten()
-            .map_or_else(|| row.step.duration(), |clock| clock.step);
-        step.position_at(self.of_track(index))
+    fn step_at_track(&self, index: usize, row: &TrackRow) -> Option<(StepPosition, NonZeroUsize)> {
+        let (step, length) = self.timing.get(index).copied().flatten().map_or_else(
+            || (row.step.duration(), row.cell.len()),
+            |clock| (clock.step, clock.cell_len),
+        );
+        Some((step.position_at(self.of_track(index))?, length))
     }
 
-    /// The index of the step that is sounding when the row's clock is here.
+    /// Index in the audible cell. If an edit has removed that square,
+    /// none of the remaining squares should light up in its place.
     ///
     /// This is for the playhead on screen, so floats are fine. Anything that is
     /// not a sensible position (NaN, negative, infinite) gives step 0.
     #[must_use]
     pub fn playhead_step(&self, index: usize, row: &TrackRow) -> usize {
-        self.step_at_track(index, row)
-            .and_then(|at| usize::try_from(at.index).ok())
-            .map_or(0, |step| step % row.cell.len())
+        self.step_at_track(index, row).map_or(0, |(at, length)| {
+            usize::try_from(at.index).unwrap_or_default() % length
+        })
     }
 }
 
@@ -208,7 +209,7 @@ pub fn seconds_until_visible_change(
             .copied()
             .flatten()
             .map_or_else(|| row.own_bpm.unwrap_or(master), |clock| clock.tempo);
-        let at = position.step_at_track(index, row)?;
+        let (at, _) = position.step_at_track(index, row)?;
         Some((at.next_boundary - beats) * seconds_per_beat(tempo))
     });
     playheads

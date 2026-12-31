@@ -56,6 +56,7 @@ fn benches(criterion: &mut Criterion) {
     let mut swung = position;
     for (timing, row) in swung.timing.iter_mut().zip(&model.rows) {
         *timing = Some(TrackTiming {
+            cell_len: row.cell.len(),
             step: row.timing(Swing::Eighth(SwingAmount::DEFAULT)),
             tempo: model.bpm,
         });

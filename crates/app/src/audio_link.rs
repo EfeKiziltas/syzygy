@@ -300,6 +300,7 @@ impl AudioLink {
             if let Some(clock) = track {
                 position.shifted |= clock.shifted;
                 *timing = Some(TrackTiming {
+                    cell_len: clock.cell_len,
                     tempo: clock.tempo,
                     step: clock.step,
                 });

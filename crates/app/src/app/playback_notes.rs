@@ -42,9 +42,8 @@ impl ClockChange {
                     // A different repeat can turn a whole-cycle offset
                     // into a partial one on an independent clock.
                     new.step.beats() != old.step.beats()
-                        || (own.is_some()
-                            && (new.cell.len() != old.cell.len()
-                                || new.step.period() != old.step.period()))
+                        || new.cell.len() != old.cell.len()
+                        || (own.is_some() && new.step.period() != old.step.period())
                 })
         {
             Self::Redraw
@@ -206,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_change_to_the_independent_cycle_needs_a_phase_check() -> TestResult {
+    fn length_changes_on_either_clock_and_independent_swing_need_another_reading() -> TestResult {
         use syzygy_document::model::StepChoice;
         use syzygy_engine::{Swing, SwingAmount};
         let mut model = own_tempo(120)?;
@@ -214,7 +213,10 @@ mod tests {
         model.set_length(0, 1);
         let before = Layout::of(&model);
         let change = |model: &Model| ClockChange::arrangement(Some(&before), &Layout::of(model));
-        model.set_length(1, 7);
+        let length = model.rows.get(1).ok_or("second row")?.cell.len().get();
+        model.set_length(1, length + 1);
+        assert_eq!(change(&model), ClockChange::Redraw);
+        model.set_length(1, length);
         model.cycle_step(0, 0);
         assert_eq!(change(&model), ClockChange::Same);
         model.set_length(0, 2);

@@ -270,6 +270,7 @@ fn swing_follows_the_published_pair_through_a_cell_and_wakes_on_its_boundary()
     let kick = row(&model, 0)?;
     let mut position = Position::steady(0.7);
     *position.timing.first_mut().ok_or("swing")? = Some(TrackTiming {
+        cell_len: kick.cell.len(),
         step: kick.timing(Swing::Eighth(SwingAmount::new(75).ok_or("amount")?)),
         tempo: tempo(60),
     });
@@ -285,6 +286,7 @@ fn swing_follows_the_published_pair_through_a_cell_and_wakes_on_its_boundary()
         Some(0.125)
     );
     *position.timing.first_mut().ok_or("swing")? = Some(TrackTiming {
+        cell_len: kick.cell.len(),
         step: kick.timing(Swing::Sixteenth(SwingAmount::TRIPLET)),
         tempo: tempo(60),
     });
@@ -318,6 +320,7 @@ fn swing_finishes_the_beat_when_the_new_grid_is_an_equivalent_tuplet() -> Result
             StepChoice::Sixteenth
         };
         *position.timing.first_mut().ok_or("track")? = Some(TrackTiming {
+            cell_len: kick.cell.len(),
             step: grid.duration().swung(swing),
             tempo: tempo(120),
         });
@@ -336,6 +339,7 @@ fn the_swing_boundary_survives_three_beats_of_output_latency() -> Result<(), Box
     // At 48 kHz, frame 33,120 minus 21,600 frames lands at 11,520.
     let mut position = Position::steady(4.6).delayed(Duration::from_millis(450), tempo(400), &[]);
     *position.timing.first_mut().ok_or("track")? = Some(TrackTiming {
+        cell_len: kick.cell.len(),
         step: kick.timing(Swing::Eighth(SwingAmount::DEFAULT)),
         tempo: tempo(400),
     });
@@ -373,6 +377,7 @@ fn latency_at_an_exact_step_keeps_both_neighbouring_frames_distinct() -> Result<
             let mut heard =
                 Position::steady(at).delayed(Duration::from_millis(delay), tempo(bpm), &[]);
             *heard.timing.first_mut().ok_or("track")? = Some(TrackTiming {
+                cell_len: row.cell.len(),
                 step: row.timing(swing),
                 tempo: tempo(bpm),
             });
@@ -408,6 +413,7 @@ fn scaled_swing_changes_the_playhead_and_redraw_at_the_same_instant() -> Result<
         .at_tempo(tempo(300), tempo(120))
         .ok_or("step")?;
     *pos.timing.first_mut().ok_or("timing")? = Some(TrackTiming {
+        cell_len: kick.cell.len(),
         step,
         tempo: tempo(120),
     });
@@ -481,6 +487,7 @@ fn the_published_grid_and_tempo_stay_together_during_a_rewind() -> Result<(), Bo
     let kick = row(&model, 0)?;
     let mut rendered = Position::steady(0.75);
     *rendered.timing.first_mut().ok_or("timing")? = Some(TrackTiming {
+        cell_len: kick.cell.len(),
         step: syzygy_engine::StepDuration::EIGHTH,
         tempo: tempo(60),
     });

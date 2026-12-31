@@ -1,5 +1,6 @@
 use std::any::Any;
 use std::cell::Cell;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{
     AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
@@ -132,6 +133,7 @@ fn swing_from(code: u8) -> Swing {
 /// complete reading, including the two halves of the nominal step length.
 #[derive(Default)]
 struct SharedTrack {
+    cell_len: AtomicUsize,
     shifted: AtomicBool,
     id: AtomicU64,
     bpm: AtomicU16,
@@ -163,6 +165,8 @@ impl SharedTrack {
                 StepDuration::EIGHTH
             };
         TrackPosition {
+            cell_len: NonZeroUsize::new(self.cell_len.load(Ordering::Relaxed))
+                .unwrap_or(NonZeroUsize::MIN),
             shifted: self.shifted.load(Ordering::Relaxed),
             id: TrackId(self.id.load(Ordering::Relaxed)),
             beats: f64::from_bits(self.audible_bits.load(Ordering::Relaxed)),
@@ -346,6 +350,7 @@ impl Callback {
             if let Some(frames) = clock.change_in {
                 next = Some(frames.min(next.unwrap_or(frames)));
             }
+            slot.cell_len.store(clock.cell_len.get(), Ordering::Relaxed);
             slot.shifted.store(clock.shifted, Ordering::Relaxed);
             slot.id.store(clock.id.0, Ordering::Relaxed);
             slot.audible_bits
@@ -463,7 +468,7 @@ pub struct Playback {
     pub start: f64,
     /// Output delay reported for this position, when known.
     pub latency: Option<Duration>,
-    /// Time until the next rendered change of rate, phase or grid reaches the speakers.
+    /// Time until the next rendered change of rate, phase, cell length or grid reaches the speakers.
     pub grid_change: Option<Duration>,
     /// A publication overlapped this read. Draw again for a fresh deadline.
     pub cached: bool,
@@ -476,6 +481,8 @@ pub struct Playback {
 /// One local clock and its swing, identified across moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrackPosition {
+    /// Number of steps in the cell at the audible frame.
+    pub cell_len: NonZeroUsize,
     /// Whether this clock has moved away from its phase for a fresh Play.
     /// Only confirmed shifts are reported when history runs short.
     pub shifted: bool,
@@ -1369,6 +1376,9 @@ mod tests {
         assert_eq!(names(&player).get(1), Some(&None));
         let before = player.playback();
         let initial = player.shared.generation.load(Ordering::Acquire);
+        player.set_arrangement(
+            kick_cell("X...", StepDuration::QUARTER)?.with_track_ids(vec![TrackId(0)]),
+        )?;
         player.set_tempo(Tempo::new(80)?)?;
         callback.process_with_latency(&mut [0.0; 128], Some(Duration::from_millis(7)));
         // A callback that finished during a read invalidates that read.
@@ -1392,13 +1402,26 @@ mod tests {
         assert!(!player.playback().cached);
         assert_eq!(player.playback().tempo.bpm(), 80);
         assert_eq!(player.playback().latency, Some(Duration::from_millis(7)));
+        let length = |at: Playback| {
+            at.tracks
+                .first()
+                .copied()
+                .flatten()
+                .map(|t| t.cell_len.get())
+        };
+        assert_eq!(length(cached), Some(1));
+        assert_eq!(length(player.playback()), Some(4));
         Ok(())
     }
 
     fn one_step(step: StepDuration) -> Result<Arrangement, Box<dyn Error>> {
+        kick_cell("X", step)
+    }
+
+    fn kick_cell(cell: &str, step: StepDuration) -> Result<Arrangement, Box<dyn Error>> {
         let track = Track {
             part: Instrument::Kick.into(),
-            cell: "X".parse()?,
+            cell: cell.parse()?,
             step,
         };
         Ok(Arrangement::new(
@@ -1418,6 +1441,38 @@ mod tests {
             .flatten()
             .ok_or("track")?;
         Ok(track.step)
+    }
+
+    #[test]
+    fn a_length_edit_is_published_on_its_audible_frame_without_allocating() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(arrangement()?)?;
+        player.play()?;
+        render(&mut callback, 12_000);
+        player.set_arrangement(kick_cell("X...", StepDuration::QUARTER)?)?;
+        let read = || {
+            let at = player.playback();
+            (
+                at.tracks
+                    .first()
+                    .copied()
+                    .flatten()
+                    .map(|t| t.cell_len.get()),
+                at.grid_change,
+            )
+        };
+        assert_eq!(read(), (Some(1), None));
+        let used = allocation_counter::measure(|| {
+            callback.process_with_latency(&mut [0.0; 2], Some(LAG));
+        });
+        assert_eq!((used.count_total, used.count_current), (0, 0));
+        assert_eq!(read(), (Some(1), Some(LAG)));
+        render(&mut callback, 4_798);
+        callback.process_with_latency(&mut [0.0; 2], Some(LAG));
+        assert_eq!(read(), (Some(1), Some(Duration::from_nanos(20_833))));
+        callback.process_with_latency(&mut [0.0; 2], Some(LAG));
+        assert_eq!(read(), (Some(4), None));
+        Ok(())
     }
 
     #[test]

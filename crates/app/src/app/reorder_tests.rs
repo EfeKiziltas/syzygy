@@ -541,7 +541,7 @@ fn publish_track(
     let mut state = out.borrow_mut();
     state.tempo = h.state().model.bpm;
     state.position = 1.0;
-    state.ids = vec![TrackId(track.id.get())];
+    state.cells = vec![fake::cell(track)];
     state.track_tempos = vec![track.own_bpm.ok_or("independent clock")?];
     state.track_positions = vec![previous_beat];
     state.shifted = shifted
@@ -938,7 +938,7 @@ fn a_faster_swing_clock_wakes_the_window_after_acceptance() -> TestResult {
     model.swing = Swing::Eighth(SwingAmount::new(75).ok_or("amount")?);
     let first = model.rows.first_mut().ok_or("no track")?;
     first.step = syzygy_document::model::StepChoice::Eighth;
-    let id = TrackId(first.id.get());
+    let cell = fake::cell(first);
     let (app, output, host) = with_sound_for(model);
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
@@ -948,7 +948,7 @@ fn a_faster_swing_clock_wakes_the_window_after_acceptance() -> TestResult {
         state.transport = Transport::Playing;
         state.position = 0.6;
         state.tempo = slow;
-        state.ids = vec![id];
+        state.cells = vec![cell];
         state.track_tempos = vec![slow];
         state.steps = vec![syzygy_engine::StepDuration::EIGHTH.swung(harness.state().model.swing)];
         state.queue = Queue::Full(100);
@@ -991,7 +991,7 @@ fn the_window_looks_again_when_the_new_swing_grid_reaches_the_speakers() -> Test
     model.swing = swing;
     let first_row = model.rows.first_mut().ok_or("row")?;
     first_row.step = StepChoice::Quarter;
-    let id = TrackId(first_row.id.get());
+    let cell = fake::cell(first_row);
     let (app, output, host) = with_sound_for(model);
     let mut harness = window(app, 1000.0, egui::Theme::Dark);
     harness.run();
@@ -1002,7 +1002,7 @@ fn the_window_looks_again_when_the_new_swing_grid_reaches_the_speakers() -> Test
         state.buffer = Some(BUFFER);
         state.latency = Some(delay);
         state.position = 0.25;
-        state.ids = vec![id];
+        state.cells = vec![cell];
         state.steps = vec![StepDuration::QUARTER];
     }
     harness.get_by_label("Track 1 step duration").click();
@@ -1045,7 +1045,7 @@ fn a_faster_count_in_gets_a_new_reading_when_the_queue_opens() -> TestResult {
         model.rows.truncate(1);
         model.bpm = slow;
         model.swing = syzygy_engine::Swing::Sixteenth(syzygy_engine::SwingAmount::DEFAULT);
-        let id = TrackId(model.rows.first().ok_or("no track")?.id.get());
+        let cell = fake::cell(model.rows.first().ok_or("no track")?);
         let (app, output, host) = with_sound_for(model);
         let mut harness = window(app, 1000.0, egui::Theme::Dark);
         harness.run();
@@ -1056,7 +1056,7 @@ fn a_faster_count_in_gets_a_new_reading_when_the_queue_opens() -> TestResult {
             state.start = -4.0;
             state.position = -0.5;
             state.tempo = slow;
-            state.ids = vec![id];
+            state.cells = vec![cell];
             state.track_tempos = vec![slow];
             state.queue = Queue::Full(100);
         }
@@ -1134,7 +1134,7 @@ fn edit_across_count(edit: CountEdit) -> TestResult {
     let first = model.rows.first_mut().ok_or("row")?;
     first.step = StepChoice::Quarter;
     first.own_bpm = own.then_some(bpm);
-    let id = TrackId(first.id.get());
+    let cell = fake::cell(first);
     let (app, out, host) = with_sound_for(model);
     let mut h = window(app, 1000.0, egui::Theme::Dark);
     h.run();
@@ -1145,7 +1145,7 @@ fn edit_across_count(edit: CountEdit) -> TestResult {
         state.start = -4.0;
         state.position = -0.5;
         state.tempo = bpm;
-        state.ids = vec![id];
+        state.cells = vec![cell];
         state.track_tempos = vec![bpm];
         state.steps = vec![syzygy_engine::StepDuration::QUARTER];
         state.queue = if edit == CountEdit::Master {
@@ -1334,7 +1334,7 @@ fn an_edit_accepted_after_the_downbeat_drain_can_shift_a_track() -> TestResult {
     let first = model.rows.first_mut().ok_or("no row")?;
     first.own_bpm = Some(master);
     first.step = syzygy_document::model::StepChoice::Quarter;
-    let id = TrackId(first.id.get());
+    let cell = fake::cell(first);
     let (app, out, host) = with_sound_for(model);
     let mut h = window(app, 1000.0, egui::Theme::Dark);
     h.run();
@@ -1345,7 +1345,7 @@ fn an_edit_accepted_after_the_downbeat_drain_can_shift_a_track() -> TestResult {
         s.start = -4.0;
         s.position = 0.0;
         s.tempo = master;
-        s.ids = vec![id];
+        s.cells = vec![cell];
         s.track_tempos = vec![master];
         s.steps = vec![syzygy_engine::StepDuration::QUARTER];
         s.calls.clear();
@@ -1369,7 +1369,7 @@ fn an_edit_accepted_after_the_downbeat_drain_can_shift_a_track() -> TestResult {
             s.transport = Transport::Playing;
             s.position = f64::from(frames) / 24000.0;
             s.track_tempos = vec![own];
-            s.shifted = s.ids.clone();
+            s.shifted = vec![cell.0];
             s.track_positions = vec![f64::from(2 * frames - 256) / 24000.0];
         }
         h.run();

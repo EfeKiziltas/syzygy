@@ -91,7 +91,7 @@ fn stopped_master_has_no_unreachable_deadline_and_play_restarts_history() -> Tes
 #[test]
 fn unrelated_edits_and_undone_rates_preserve_the_oldest_audible_grid() -> TestResult {
     let mut s = Sequencer::new(48_000, Tempo::new(120)?);
-    let _ = s.set_arrangement(named(120, &[(41, "X", None), (42, "x", None)])?);
+    let _ = s.set_arrangement(named(120, &[(41, "X..", None), (42, "x", None)])?);
     s.play();
     render(&mut s, 24_000);
     s.set_tempo(Tempo::new(180)?);
@@ -101,7 +101,7 @@ fn unrelated_edits_and_undone_rates_preserve_the_oldest_audible_grid() -> TestRe
             s.set_tempo(Tempo::new(bpm)?);
         }
         let mut rows = [
-            (41, if n % 2 == 0 { "X.." } else { "x." }, None),
+            (41, if n % 2 == 0 { "X.." } else { "x.." }, None),
             (42, "x", None),
         ];
         if n % 2 == 0 {
@@ -501,5 +501,32 @@ fn the_downbeat_can_share_a_frame_with_the_last_count_click() -> TestResult {
         assert_eq!(preview.count_bar, None);
         assert!(preview.beats >= 0.0);
     }
+    Ok(())
+}
+
+#[test]
+fn the_audible_length_follows_the_track_across_a_move_and_an_undo() -> TestResult {
+    let mut s = Sequencer::new(48_000, Tempo::new(120)?);
+    let initial = named(120, &[(1, "X..", None), (2, "X.", None)])?;
+    let moved = named(120, &[(2, "X.", None), (1, "X....", None)])?;
+    let _ = s.set_arrangement(initial.clone());
+    s.play();
+    render(&mut s, 24_000);
+    let heard = |s: &Sequencer| {
+        s.track_clocks(DELAY)
+            .map(|t| (t.id.0, t.cell_len.get(), t.change_in))
+            .collect::<Vec<_>>()
+    };
+    let _ = s.set_arrangement(moved.clone());
+    assert_eq!(heard(&s), [(2, 2, None), (1, 3, Some(4_800))]);
+    // Undo before a single sample of the new length reaches the buffer.
+    let _ = s.set_arrangement(initial);
+    render(&mut s, 1);
+    assert_eq!(heard(&s), [(1, 3, None), (2, 2, None)]);
+    let _ = s.set_arrangement(moved);
+    render(&mut s, 4_799);
+    assert_eq!(heard(&s), [(2, 2, None), (1, 3, Some(1))]);
+    render(&mut s, 1);
+    assert_eq!(heard(&s), [(2, 2, None), (1, 5, None)]);
     Ok(())
 }

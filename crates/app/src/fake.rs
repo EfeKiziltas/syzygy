@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -53,6 +54,11 @@ pub enum Queue {
     Broken,
 }
 
+/// A cell as published by the test device before any later edit.
+pub fn cell(row: &syzygy_document::model::TrackRow) -> (syzygy_audio::TrackId, NonZeroUsize) {
+    (syzygy_audio::TrackId(row.id.get()), row.cell.len())
+}
+
 /// What the fake sound output was told and what it will say about itself.
 #[derive(Debug)]
 pub struct OutputState {
@@ -67,7 +73,7 @@ pub struct OutputState {
     pub start: f64,
     /// Bar the fake listener last heard. Tests can advance to the next click.
     pub count_bar: Option<syzygy_engine::BeatsPerBar>,
-    pub ids: Vec<syzygy_audio::TrackId>,
+    pub cells: Vec<(syzygy_audio::TrackId, NonZeroUsize)>,
     pub tempo: Tempo,
     pub track_tempos: Vec<Tempo>,
     pub steps: Vec<syzygy_engine::StepDuration>,
@@ -99,7 +105,7 @@ pub fn output() -> SharedOutput {
         position: 0.0,
         start: 0.0,
         count_bar: None,
-        ids: Vec::new(),
+        cells: Vec::new(),
         tempo: Tempo::clamped(100),
         track_tempos: Vec::new(),
         steps: Vec::new(),
@@ -196,8 +202,9 @@ impl AudioOutput for FakeOutput {
                     .unwrap_or(state.position)
             }),
             timing: std::array::from_fn(|i| {
-                state.ids.get(i)?;
+                let &(_, cell_len) = state.cells.get(i)?;
                 Some(TrackTiming {
+                    cell_len,
                     tempo: state.track_tempos.get(i).copied().unwrap_or(state.tempo),
                     step: state
                         .steps
@@ -219,8 +226,9 @@ impl AudioOutput for FakeOutput {
             tempo: state.tempo,
             tracks: std::array::from_fn(|i| {
                 let timing = heard.timing.get(i).copied().flatten()?;
-                let id = *state.ids.get(i)?;
+                let &(id, _) = state.cells.get(i)?;
                 Some(syzygy_player::TrackPosition {
+                    cell_len: timing.cell_len,
                     shifted: !heard.is_counting_in() && state.shifted.contains(&id),
                     id,
                     beats: heard.of_track(i),
@@ -412,7 +420,7 @@ mod tests {
         state.transport = Transport::Playing;
         state.start = -4.0;
         state.position = 0.1;
-        state.ids = vec![id];
+        state.cells = vec![(id, std::num::NonZeroUsize::MIN)];
         state.track_positions = vec![0.1];
         state.tempo = tempo(120)?;
         state.track_tempos = vec![tempo(240)?];

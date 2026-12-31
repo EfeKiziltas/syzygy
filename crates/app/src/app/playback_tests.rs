@@ -1583,12 +1583,7 @@ fn every_track_is_heard_at_its_own_published_position() -> Result<(), Box<dyn Er
         let mut state = output.borrow_mut();
         state.position = 4.0;
         // The third track runs on its own clock; the others have no entry of their own.
-        state.ids = app
-            .model
-            .rows
-            .iter()
-            .map(|row| syzygy_audio::TrackId(row.id.get()))
-            .collect();
+        state.cells = app.model.rows.iter().map(fake::cell).collect();
         state.track_tempos = vec![tempo(100), tempo(100), tempo(200)];
         state.steps = vec![syzygy_engine::StepDuration::SIXTEENTH; 3];
         state.track_positions = vec![4.0, 4.0, 6.5];
@@ -1666,9 +1661,10 @@ fn holding_a_key_on_the_play_button_starts_once_and_still_allows_stop() {
 #[test]
 fn a_new_track_cannot_inherit_swing_from_a_removed_track() -> Result<(), Box<dyn Error>> {
     let (mut app, output, _host) = with_sound();
-    let original = app.model.rows.first().ok_or("row")?.id;
+    let first = app.model.rows.first().ok_or("row")?;
+    let original = first.id;
     let mut state = output.borrow_mut();
-    state.ids = vec![syzygy_audio::TrackId(original.get())];
+    state.cells = vec![fake::cell(first)];
     state.position = 0.6;
     state.track_positions = vec![0.9];
     state.steps = vec![
@@ -1696,9 +1692,8 @@ fn swing_uses_the_published_tempo_until_the_callback_takes_an_edit() -> Result<(
     app.model.bpm = tempo(60);
     let row = app.model.rows.first_mut().ok_or("row")?;
     row.step = syzygy_document::model::StepChoice::Eighth;
-    let id = syzygy_audio::TrackId(row.id.get());
     let mut state = output.borrow_mut();
-    state.ids = vec![id];
+    state.cells = vec![fake::cell(row)];
     state.position = 1.10;
     state.latency = Some(Duration::from_millis(300));
     state.steps = vec![
@@ -1725,7 +1720,7 @@ fn swing_wakes_at_the_published_rate_until_the_first_new_buffer() -> Result<(), 
         row.own_bpm = independent.then_some(tempo(400));
         app.model.bpm = if independent { tempo(20) } else { tempo(400) };
         let mut state = output.borrow_mut();
-        state.ids = vec![syzygy_audio::TrackId(row.id.get())];
+        state.cells = vec![fake::cell(row)];
         state.position = 0.6;
         state.tempo = app.model.bpm;
         state.track_tempos = vec![tempo(400)];
@@ -1771,7 +1766,7 @@ fn a_delayed_playhead_uses_the_published_tuplet_during_an_edit() -> Result<(), B
         // 19,341 frames minus 441 frames of delay is 5/7 of a beat.
         state.tempo = tempo(100);
         state.position = 19_341.0 / 26_460.0;
-        state.ids = vec![syzygy_audio::TrackId(kick.id.get())];
+        state.cells = vec![fake::cell(kick)];
         state.track_tempos = vec![tempo(100)];
         state.track_positions = vec![state.position];
         state.steps = vec![StepDuration::tuplet(7, 1)?];

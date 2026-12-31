@@ -11,6 +11,7 @@ mod tail;
 mod voice;
 
 use std::mem;
+use std::num::NonZeroUsize;
 
 use clock::{Before, Clock, Count, Lane, Listener, Spacing, Timing};
 use num_traits::{CheckedSub as _, ToPrimitive as _};
@@ -27,6 +28,7 @@ use crate::transport::Transport;
 /// One clock at the output, including the time until a different clock is heard.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Audible {
+    cell_len: Option<NonZeroUsize>,
     /// Phase before display rounding, unknown outside the retained history.
     shifted: Option<bool>,
     /// Bar of the click reaching the listener during a count-in.
@@ -39,7 +41,7 @@ pub struct Audible {
     pub tempo: Tempo,
     /// Grid at that beat.
     pub step: StepDuration,
-    /// Frames to the next rendered change in grid, rate or phase.
+    /// Frames to the next rendered change in grid, rate, length or phase.
     pub change_in: Option<u64>,
 }
 
@@ -57,6 +59,8 @@ pub struct TrackClock {
     pub tempo: Tempo,
     /// Resolved step being heard, including its original swing subdivision.
     pub step: StepDuration,
+    /// Number of steps in the cell reaching the listener.
+    pub cell_len: NonZeroUsize,
     /// Frames until the next timing change already rendered but still unheard.
     pub change_in: Option<u64>,
 }
@@ -717,6 +721,8 @@ impl Sequencer {
                     beats: heard.beats,
                     tempo: heard.tempo,
                     step: heard.step,
+                    // A count has no track history until the downbeat.
+                    cell_len: heard.cell_len.unwrap_or_else(|| track.cell.len()),
                     change_in: heard.change_in,
                 }
             });

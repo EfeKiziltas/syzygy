@@ -2380,7 +2380,7 @@ fn the_swing_playhead_waits_for_the_published_grid() -> TestResult {
         let mut state = output.borrow_mut();
         state.transport = Transport::Playing;
         state.position = 0.6;
-        state.ids = vec![syzygy_audio::TrackId(row.id.get())];
+        state.cells = vec![fake::cell(row)];
         state.steps = vec![syzygy_engine::StepDuration::EIGHTH.swung(swing)];
     }
     let mut harness = window(
@@ -2441,5 +2441,31 @@ fn swing_meets_a_triplet_in_the_window_only_at_the_exact_ratio() -> TestResult {
     harness.run();
     assert_eq!(meeting_rings(&harness), [] as [egui::Rect; 0]);
     assert_eq!(harness.state().overview.limb_notice(), None);
+    Ok(())
+}
+
+#[test]
+fn the_overview_waits_for_the_audible_cell_to_match_the_sheet() -> TestResult {
+    let model = sixteenths(&[(Instrument::Kick, "X..."), (Instrument::Snare, "X...")]);
+    let (app, output, _) = with_sound_for(model);
+    let mut harness = tall(app);
+    let ring = theme::playhead_ring(egui::Theme::Dark);
+    let lines = |h: &Harness<'static, DrumApp>| lines_of(h, ring.width, ring.color);
+    {
+        let mut state = output.borrow_mut();
+        state.transport = Transport::Playing;
+        state.position = 1.01;
+        state.cells = harness.state().model.rows.iter().map(fake::cell).collect();
+        state.steps = vec![syzygy_engine::StepDuration::SIXTEENTH; 2];
+    }
+    harness.run();
+    assert_eq!(lines(&harness).len(), 1);
+    harness.get_by_label("Track 2 longer cell").click();
+    harness.run();
+    assert_eq!(row(&harness, 1)?.cell.len().get(), 5);
+    assert!(lines(&harness).is_empty());
+    output.borrow_mut().cells = harness.state().model.rows.iter().map(fake::cell).collect();
+    harness.run();
+    assert_eq!(lines(&harness).len(), 1);
     Ok(())
 }

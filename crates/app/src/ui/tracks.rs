@@ -141,6 +141,16 @@ fn list_ui(
     overview: &mut OverviewCache,
 ) -> TrackListOutput {
     ui.spacing_mut().item_spacing.y = theme::GRID;
+    // The sheet was laid out before this frame's edits. A beat on a
+    // different repeat could point at a rest while the row shows a hit.
+    let overview_beat = position.and_then(|at| {
+        let matches = model
+            .rows
+            .iter()
+            .zip(&at.timing)
+            .all(|(row, timing)| timing.is_none_or(|clock| clock.cell_len == row.cell.len()));
+        matches.then_some(at.beats)
+    });
     let mut rows = rows_ui(ui, model, shelf, position);
     let drag = drag_of(ui.ctx(), &rows.grips, &rows.cards, &rows.grabs);
     let lifted = drag.filter(|drag| !drag.dropped);
@@ -159,7 +169,7 @@ fn list_ui(
     }
     let changed = first_changed(model, &rows.touched);
     let new = add_controls(ui, model);
-    let score = overview_panel(ui, overview, model, position.map(|position| position.beats));
+    let score = overview_panel(ui, overview, model, overview_beat);
     ui.add_space(theme::GRID);
     scroll_list(ui, score.or(rows.shown));
     if let Some(drag) = lifted {
