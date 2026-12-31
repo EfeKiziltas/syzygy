@@ -8,6 +8,7 @@
 use std::time::{Duration, Instant};
 
 use crate::ui::SoundTarget;
+use syzygy_audio::Transport;
 use syzygy_document::arrangement::Layout;
 
 /// After Play or Stop is pressed, the window keeps looking for this long for the audio
@@ -34,6 +35,9 @@ enum ClockChange {
     /// The clocks changed while playing, and the audio thread has
     /// not accepted the arrangement with it yet.
     Unsent,
+    /// An independent clock edited during the count. It still starts
+    /// aligned if the arrangement reaches the output before beat zero.
+    DuringCount,
 }
 
 /// What can be heard once, playing or not.
@@ -93,8 +97,9 @@ impl PlaybackNotes {
     ///
     /// Remember changes that can bring the next step forward or put a
     /// different track in a slot. The extra draw waits for acceptance.
-    pub(super) fn changed(&mut self, before: &Layout, now: &Layout) {
-        if before.shifts_alignment(now) {
+    pub(super) fn changed(&mut self, before: &Layout, now: &Layout, transport: Transport) {
+        let shifts = before.shifts_alignment(now);
+        if shifts && transport == Transport::Playing {
             self.alignment = Alignment::LostUntilPlay;
         }
         if now.ids != before.ids
@@ -106,15 +111,22 @@ impl PlaybackNotes {
                 .zip(&before.pattern.tracks)
                 .any(|(new, old)| new.step.beats() != old.step.beats())
         {
-            self.clocks = ClockChange::Unsent;
+            if shifts && transport == Transport::CountingIn {
+                self.clocks = ClockChange::DuringCount;
+            } else if self.clocks == ClockChange::Settled {
+                self.clocks = ClockChange::Unsent;
+            }
         }
     }
 
     /// The output has the requested arrangement. The master tempo travels
     /// separately. Both can shorten a wait based on the last published buffer.
-    pub(super) fn accepted(&mut self, running: bool, seen_by: Instant, tempo_changed: bool) {
+    pub(super) fn accepted(&mut self, transport: Transport, seen_by: Instant, tempo_changed: bool) {
         let clocks = std::mem::take(&mut self.clocks);
-        if running && (clocks == ClockChange::Unsent || tempo_changed) {
+        if clocks == ClockChange::DuringCount && transport == Transport::Playing {
+            self.alignment = Alignment::LostUntilPlay;
+        }
+        if transport != Transport::Stopped && (clocks != ClockChange::Settled || tempo_changed) {
             self.look_again = Some(seen_by);
         }
     }
@@ -182,7 +194,7 @@ mod tests {
         let before = Layout::of(&model);
         model.set_own_bpm(0, Some(Tempo::new(90)?));
         let mut notes = PlaybackNotes::default();
-        notes.changed(&before, &Layout::of(&model));
+        notes.changed(&before, &Layout::of(&model), Transport::Playing);
         assert!(notes.has_lost_alignment());
         Ok(notes)
     }
@@ -229,14 +241,22 @@ mod tests {
             (&moved, true, true),
         ] {
             let mut notes = PlaybackNotes::default();
-            notes.changed(&before, after);
+            notes.changed(&before, after, Transport::Playing);
             assert_eq!(notes.look_again(now), None);
-            notes.accepted(playing, later, false);
+            notes.accepted(
+                if playing {
+                    Transport::Playing
+                } else {
+                    Transport::Stopped
+                },
+                later,
+                false,
+            );
             let wait = looks.then_some(Duration::from_millis(60));
             assert_eq!(notes.look_again(now), wait);
             // The same arrangement is there in every later frame.
             notes.expire(later);
-            notes.accepted(true, later, false);
+            notes.accepted(Transport::Playing, later, false);
             assert_eq!(notes.look_again(now), None);
         }
         Ok(())

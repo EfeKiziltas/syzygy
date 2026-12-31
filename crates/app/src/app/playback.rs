@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use eframe::egui;
-use syzygy_audio::{Arrangement, Transport};
+use syzygy_audio::Arrangement;
 use syzygy_engine::Step;
 
 use super::DrumApp;
@@ -210,11 +210,8 @@ impl DrumApp {
             let tempo_changed = self.audio.accepted_tempo() != previous;
             let seen_by = self.host.now() + self.audio.buffer_duration() + FRAME_INTERVAL;
             // The count can finish before the next draw at the old tempo.
-            let running = matches!(
-                self.audio.transport(),
-                Some(Transport::CountingIn | Transport::Playing)
-            );
-            self.playback.accepted(running, seen_by, tempo_changed);
+            let transport = self.audio.transport().unwrap_or_default();
+            self.playback.accepted(transport, seen_by, tempo_changed);
         }
         refused
     }

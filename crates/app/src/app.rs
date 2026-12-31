@@ -389,8 +389,8 @@ impl DrumApp {
         transport: Transport,
         ctx: &egui::Context,
     ) {
-        if transport == Transport::Playing {
-            self.playback.changed(before, after);
+        if transport != Transport::Stopped {
+            self.playback.changed(before, after, transport);
         }
         if after != before || !self.overview.same_limbs(&self.model) {
             ctx.request_repaint();

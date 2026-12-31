@@ -1082,3 +1082,74 @@ fn a_tempo_edit_during_the_count_in_rechecks_before_the_first_beat() -> TestResu
     assert!(wait <= BUFFER + FRAME_INTERVAL, "waits {wait:?}");
     Ok(())
 }
+
+fn edit_across_count(own: bool) -> TestResult {
+    use syzygy_document::model::StepChoice;
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = four_tracks();
+    model.rows.truncate(1);
+    let bpm = Tempo::new(if own { 20 } else { 200 })?;
+    model.bpm = bpm;
+    model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    let first = model.rows.first_mut().ok_or("row")?;
+    first.step = StepChoice::Quarter;
+    first.own_bpm = own.then_some(bpm);
+    let id = TrackId(first.id.get());
+    let (app, out, host) = with_sound_for(model);
+    let mut h = window(app, 1000.0, egui::Theme::Dark);
+    h.run();
+    {
+        let mut state = out.borrow_mut();
+        state.buffer = Some(BUFFER);
+        state.transport = Transport::CountingIn;
+        state.start = -4.0;
+        state.position = -0.5;
+        state.tempo = bpm;
+        state.ids = vec![id];
+        state.track_tempos = vec![bpm];
+        state.steps = vec![syzygy_engine::StepDuration::QUARTER];
+        state.queue = Queue::Full(100);
+        state.calls.clear();
+    }
+    if own {
+        h.get_by_label("Track 1 own tempo BPM")
+            .set_value_accesskit(400.0);
+    } else {
+        h.get_by_label("Track 1 step duration").click();
+        h.run();
+        h.get_by_label("1/16").click();
+    }
+    h.run();
+    assert!(!h.state().playback.has_lost_alignment());
+    assert!(out.borrow().calls.iter().all(|c| c.arrangement().is_none()));
+    fake::advance(&host, Duration::from_secs_f64(30.0 / f64::from(bpm.bpm())));
+    {
+        let mut state = out.borrow_mut();
+        state.position = 0.0;
+        state.transport = Transport::Playing;
+        state.queue = Queue::Open;
+    }
+    h.run();
+    assert_eq!(
+        out.borrow()
+            .calls
+            .iter()
+            .filter_map(Call::arrangement)
+            .count(),
+        1
+    );
+    let wait = repaint_delay(&h).ok_or("no repaint")?;
+    assert!(wait <= BUFFER + FRAME_INTERVAL, "waits {wait:?}");
+    assert_eq!(h.state().playback.has_lost_alignment(), own);
+    Ok(())
+}
+
+#[test]
+fn a_grid_edit_queued_across_count_in_gets_a_fresh_reading() -> TestResult {
+    edit_across_count(false)
+}
+
+#[test]
+fn an_own_tempo_edit_queued_across_count_in_changes_alignment() -> TestResult {
+    edit_across_count(true)
+}
