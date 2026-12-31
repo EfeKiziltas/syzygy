@@ -526,6 +526,7 @@ fn a_tempo_change_while_it_counts_puts_no_track_out_of_line() -> TestResult {
             )];
             state.track_tempos = vec![Tempo::new(80)?];
             state.track_positions = vec![80.0 / 110.0];
+            state.shifted = state.ids.clone();
             state.position = 1.0;
             drop(state);
             harness.step();

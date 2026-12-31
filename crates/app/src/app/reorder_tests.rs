@@ -535,6 +535,7 @@ fn publish_track(
     out: &SharedOutput,
     index: usize,
     previous_beat: f64,
+    shifted: bool,
 ) -> TestResult {
     let track = row(h, index)?;
     let mut state = out.borrow_mut();
@@ -543,6 +544,10 @@ fn publish_track(
     state.ids = vec![TrackId(track.id.get())];
     state.track_tempos = vec![track.own_bpm.ok_or("independent clock")?];
     state.track_positions = vec![previous_beat];
+    state.shifted = shifted
+        .then_some(TrackId(track.id.get()))
+        .into_iter()
+        .collect();
     drop(state);
     h.run();
     Ok(())
@@ -573,7 +578,7 @@ fn a_move_while_playing_does_not_lose_the_alignment() -> TestResult {
         .set_value_accesskit(100.0);
     harness.run();
     assert!(!harness.state().playback.has_lost_alignment());
-    publish_track(&mut harness, &output, 3, 1.3)?;
+    publish_track(&mut harness, &output, 3, 1.3, true)?;
     assert!(harness.state().playback.has_lost_alignment());
     Ok(())
 }
@@ -616,7 +621,7 @@ fn another_pattern_does_not_take_over_what_was_said_of_the_tempo() -> TestResult
         .get_by_label("Track 1 own tempo BPM")
         .set_value_accesskit(100.0);
     harness.run();
-    publish_track(&mut harness, &output, 0, 0.8)?;
+    publish_track(&mut harness, &output, 0, 0.8, true)?;
     assert!(says_so(&harness));
     // Stop alone does not line the tracks up; the next Play does.
     output.borrow_mut().transport = Transport::Stopped;
@@ -636,7 +641,7 @@ fn another_pattern_does_not_take_over_what_was_said_of_the_tempo() -> TestResult
     assert!(host.borrow().answers.is_empty());
     // A reading still addressing the previous pattern cannot move this one.
     assert!(!says_so(&harness));
-    publish_track(&mut harness, &output, 0, 1.0)?;
+    publish_track(&mut harness, &output, 0, 1.0, true)?;
     assert!(says_so(&harness));
     Ok(())
 }
@@ -1209,7 +1214,7 @@ fn edit_across_count(edit: CountEdit) -> TestResult {
     }
     assert!(!h.state().playback.has_lost_alignment());
     if own {
-        publish_track(&mut h, &out, 0, 1.0)?;
+        publish_track(&mut h, &out, 0, 1.0, edit != CountEdit::UndoOwn)?;
     }
     assert_eq!(
         h.state().playback.has_lost_alignment(),
@@ -1306,7 +1311,7 @@ fn a_refused_own_tempo_change_keeps_alignment_until_heard() -> TestResult {
     out.borrow_mut().queue = Queue::Open;
     h.run();
     assert!(!h.state().playback.has_lost_alignment());
-    publish_track(&mut h, &out, 1, 0.5)?;
+    publish_track(&mut h, &out, 1, 0.5, true)?;
     assert!(h.state().playback.has_lost_alignment());
     assert_eq!(
         out.borrow()
@@ -1364,6 +1369,7 @@ fn an_edit_accepted_after_the_downbeat_drain_can_shift_a_track() -> TestResult {
             s.transport = Transport::Playing;
             s.position = f64::from(frames) / 24000.0;
             s.track_tempos = vec![own];
+            s.shifted = s.ids.clone();
             s.track_positions = vec![f64::from(2 * frames - 256) / 24000.0];
         }
         h.run();

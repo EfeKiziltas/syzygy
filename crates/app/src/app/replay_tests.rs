@@ -115,24 +115,33 @@ impl Rig {
     /// Advance the real clocks, then let the window see where they landed.
     fn publish(&mut self) {
         self.render(0.1);
+        self.publish_clocks();
+        self.run();
+        assert_eq!(
+            self.harness.state().playback.has_lost_alignment(),
+            !self.output.borrow().shifted.is_empty()
+        );
+    }
+
+    fn publish_clocks(&self) {
         let mut out = self.output.borrow_mut();
-        out.position = self.sequencer.position_beats_f64();
-        out.tempo = self.sequencer.tempo();
-        let clocks = self.sequencer.track_clocks(std::time::Duration::ZERO);
+        let (master, tracks) = self.sequencer.audible_clocks(std::time::Duration::ZERO);
+        out.position = master.beats;
+        out.tempo = master.tempo;
         out.ids.clear();
         out.track_tempos.clear();
         out.track_positions.clear();
-        let mut shifted = false;
-        for (i, track) in clocks.enumerate() {
-            shifted |= track.shifted;
+        out.steps.clear();
+        out.shifted.clear();
+        for track in tracks {
             out.ids.push(track.id);
             out.track_tempos.push(track.tempo);
-            out.track_positions
-                .push(self.sequencer.track_position_beats_f64(i));
+            out.track_positions.push(track.beats);
+            out.steps.push(track.step);
+            if track.shifted {
+                out.shifted.push(track.id);
+            }
         }
-        drop(out);
-        self.run();
-        assert_eq!(self.harness.state().playback.has_lost_alignment(), shifted);
     }
 
     /// How many beats the master and the first track advance in one second.
@@ -654,20 +663,7 @@ fn swing_moves_with_the_track_while_the_audio_queue_is_full() -> TestResult {
     let opening = rig.render(0.36);
     assert!(opening.iter().all(|sample| *sample == 0.0));
     // The device is still publishing the old order at 0.6 beats.
-    let publish = |rig: &Rig| -> TestResult {
-        let mut state = rig.output.borrow_mut();
-        let clocks = || rig.sequencer.track_clocks(std::time::Duration::ZERO);
-        state.ids = clocks().map(|clock| clock.id).collect();
-        state.track_tempos = clocks().map(|clock| clock.tempo).collect();
-        state.steps = clocks().map(|clock| clock.step).collect();
-        state.tempo = rig.sequencer.tempo();
-        state.position = rig.sequencer.position_beats_f64();
-        state.track_positions = (0..2)
-            .map(|i| rig.sequencer.track_position_beats_f64(i))
-            .collect();
-        Ok(())
-    };
-    publish(&rig)?;
+    rig.publish_clocks();
     let heads = |rig: &Rig| -> Result<_, Box<dyn Error>> {
         let app = rig.harness.state();
         let heard = app.heard_position().ok_or("output")?;
@@ -690,7 +686,7 @@ fn swing_moves_with_the_track_while_the_audio_queue_is_full() -> TestResult {
     rig.run();
     assert!(rig.heard > before);
     assert_eq!(heads(&rig)?, [1, 0]);
-    publish(&rig)?;
+    rig.publish_clocks();
     assert_eq!(heads(&rig)?, [1, 0]);
     // The kick survives the move and starts at 0.75 beats, 720 frames away.
     let audio = rig.render(0.15);
