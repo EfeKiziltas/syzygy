@@ -918,26 +918,52 @@ mod tests {
         {
             row.set_instrument(Arc::clone(made));
         }
-        save(&file, &model)?;
-        let text = std::fs::read_to_string(&file)?;
-        assert!(text.contains("\"version\": 4"));
-        assert!(!holds_something_else(&file, &model)?);
-        model.set_notation(1, "Xx?");
-        session::write(&session, &model, None)?;
-        let resumed = session::read(&session)?.ok_or("no session")?.model;
-        assert_eq!(resumed, model);
-        for mut opened in [load(&file)?, resumed] {
-            opened.add_sound(3);
-            let counts: Vec<_> = opened
-                .rows
-                .iter()
-                .map(|row| row.instrument.sounds().count())
-                .collect();
-            assert_eq!(counts, [1, 2, 1, 2]);
-            opened.add_sound(0);
-            assert_eq!(opened.made_instruments().len(), 2);
-            for row in &opened.rows {
-                assert_eq!(row.instrument.sounds().count(), 2);
+        let backup = dir.path().join("recovery.json");
+        // Swing must win over the copy labels when choosing the file version.
+        for (swing, choice, version) in [
+            (Swing::Straight, None, 4),
+            (
+                Swing::Sixteenth(SwingAmount::TRIPLET),
+                Some(Swing::Straight),
+                5,
+            ),
+            (
+                Swing::Straight,
+                Some(Swing::Eighth(SwingAmount::DEFAULT)),
+                5,
+            ),
+            (Swing::Straight, None, 4),
+        ] {
+            model.swing = swing;
+            crate::fixtures::row_mut(&mut model, 1)?.swing = choice;
+            save(&file, &model)?;
+            let text: serde_json::Value = serde_json::from_slice(&std::fs::read(&file)?)?;
+            assert_eq!(text.get("version"), Some(&serde_json::json!(version)));
+            assert!(!holds_something_else(&file, &model)?);
+            crate::recovery::write(&backup, &model)?;
+            let crate::recovery::Found::Pattern(recovered) = crate::recovery::read(&backup) else {
+                return Err("missing recovery pattern".into());
+            };
+            let mut draft = model.clone();
+            draft.set_notation(1, "Xx?");
+            session::write(&session, &draft, None)?;
+            let resumed = session::read(&session)?.ok_or("no session")?.model;
+            assert_eq!(resumed, draft);
+            for mut opened in [load(&file)?, resumed, recovered] {
+                assert_eq!(opened.swing, swing);
+                assert_eq!(opened.rows.get(1).ok_or("second row")?.swing, choice);
+                opened.add_sound(3);
+                let counts: Vec<_> = opened
+                    .rows
+                    .iter()
+                    .map(|row| row.instrument.sounds().count())
+                    .collect();
+                assert_eq!(counts, [1, 2, 1, 2]);
+                opened.add_sound(0);
+                assert_eq!(opened.made_instruments().len(), 2);
+                for row in &opened.rows {
+                    assert_eq!(row.instrument.sounds().count(), 2);
+                }
             }
         }
         Ok(())
