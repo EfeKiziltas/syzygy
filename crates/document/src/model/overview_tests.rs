@@ -225,6 +225,25 @@ fn midi_edits_keep_the_sheet_and_update_every_shared_lane() -> Result<(), Box<dy
 }
 
 #[test]
+fn a_midi_edit_keeps_the_sheet_hidden_until_clocks_rejoin() -> Result<(), Box<dyn Error>> {
+    let mut model = crate::fixtures::shared_ride(2)?;
+    model.set_own_bpm(1, Some(tempo(133)));
+    let mut cache = OverviewCache::of(&model);
+    let before = model.made_of(0).ok_or("no ride")?;
+    let mut after = (*before).clone();
+    after.sounds.get_mut(0).key = Instrument::Kick.key();
+    model.edit_instrument(0, &before, &after);
+    assert!(!cache.refresh(&model.pattern(), &model));
+    assert_eq!(*cache.state(), OverviewState::OwnTempo);
+    assert!(cache.sheet(900.0).is_none());
+    model.set_own_bpm(1, None);
+    assert!(cache.refresh(&model.pattern(), &model));
+    assert!(cache.sheet(900.0).is_some());
+    assert_eq!(cache.state(), &OverviewState::of(&model));
+    Ok(())
+}
+
+#[test]
 fn the_sheet_is_laid_out_again_only_when_the_width_changes() {
     let mut model = four_tracks();
     let mut cache = OverviewCache::of(&model);
