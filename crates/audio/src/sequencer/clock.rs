@@ -249,9 +249,11 @@ impl Spacing {
         let mut next = None;
         if at.delay > 0 {
             let mut older = self.newest_first().peekable();
+            // A newly added track has no earlier clock, but its first
+            // sample is still on its way to the listener.
             if older
                 .peek()
-                .is_some_and(|old| !now.continues(**old, at.rate))
+                .map_or(now.frame > at.frame, |old| !now.continues(**old, at.rate))
             {
                 next = Some(at.delay);
             }

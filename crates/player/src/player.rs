@@ -2524,4 +2524,30 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn restoring_a_track_after_a_buffer_announces_its_first_audible_frame() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(independent(60)?)?;
+        player.play()?;
+        render(&mut callback, 2400);
+        player.set_arrangement(Arrangement::default())?;
+        render(&mut callback, 9600);
+        player.set_arrangement(independent(60)?)?;
+        // A 46 ms stereo buffer at 48 kHz. Publication precedes rendering.
+        callback.process_with_latency(&mut vec![0.; 4416], Some(Duration::from_millis(100)));
+        let first = player.playback();
+        render(&mut callback, 2592);
+        let second = player.playback();
+        render(&mut callback, 1);
+        let heard = player.playback();
+        let shifted = |p: Playback| p.tracks.first().copied().flatten().map(|t| t.shifted);
+        assert_eq!(shifted(first), Some(false));
+        assert_eq!(shifted(second), Some(false));
+        assert_eq!(shifted(heard), Some(true));
+        assert_eq!(heard.grid_change, None);
+        assert_eq!(second.grid_change, Some(Duration::from_millis(54)));
+        assert_eq!(first.grid_change, Some(Duration::from_millis(100)));
+        Ok(())
+    }
 }
