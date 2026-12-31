@@ -137,20 +137,20 @@ fn sounds_that_no_track_uses_any_more_are_dropped_from_the_cache() -> Result<(),
     let directory = tempfile::tempdir()?;
     let first = write_wav(directory.path(), "one.wav")?;
     let second = write_wav(directory.path(), "two.wav")?;
-    let mut app = quiet();
+    let (mut app, _output, _host) = with_sound();
     app.set_custom_sound(0, first);
     app.set_custom_sound(1, second.clone());
-    let _ = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
+    assert!(!app.send_wanted(&app.wanted()));
     assert_eq!(app.library.cached_files(), 2);
 
     // Track 1 goes back to a built-in sound: its file is not needed.
     app.model.set_sound(1, SoundChoice::builtin(0));
-    let _ = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
+    assert!(!app.send_wanted(&app.wanted()));
     assert_eq!(app.library.cached_files(), 1);
 
     // Replacing the whole model (as opening a file does) frees the rest.
     app.model = four_tracks();
-    let _ = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
+    assert!(!app.send_wanted(&app.wanted()));
     assert_eq!(app.library.cached_files(), 0);
     // A file that is used again is simply read again.
     app.set_custom_sound(0, second);

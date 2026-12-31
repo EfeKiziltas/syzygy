@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use syzygy_audio::{Arrangement, ClickCache, StripSettings, Transport};
-use syzygy_document::arrangement::{Layout, Snapshot, Tracks};
+use syzygy_document::arrangement::{Snapshot, Tracks};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{Position, StripChoice};
 use syzygy_engine::{Step, Tempo};
@@ -309,9 +309,9 @@ impl AudioLink {
             .map(AudioOutput::sample_rate)
     }
 
-    /// The clocks the device accepted, even if a later edit was refused.
-    pub fn accepted_layout(&self) -> Option<&Layout> {
-        self.sent.arrangement.as_ref().map(|tracks| &tracks.layout)
+    /// The clocks and voices the device accepted, even after a later refusal.
+    pub fn accepted_tracks(&self) -> Option<&Tracks> {
+        self.sent.arrangement.as_ref()
     }
 
     /// A new bar or cancellation warrants a fresh count reading.

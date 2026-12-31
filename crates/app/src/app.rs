@@ -205,9 +205,7 @@ impl DrumApp {
         let ctx = ui.ctx().clone();
         SeenPlaces::install(&ctx);
         let now = self.host.now();
-        let replaced = self
-            .audio
-            .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now);
+        let replaced = self.update_output(Some(now));
         let silent = syzygy::focus::silence_old_input(&ctx, replaced);
         let was_exporting = self.export.is_some();
         let export_failed = self.collect_export();
@@ -321,6 +319,23 @@ impl DrumApp {
         self.keep_copy(&ctx);
         self.keep_settings(&ctx);
         self.schedule_repaint(&ctx, now, transport, awaiting_play, position.as_ref());
+    }
+
+    /// Release a failed device even when hidden. Only try to reconnect
+    /// from a visible frame, which can also send the current pattern.
+    fn update_output(&mut self, reconnect_at: Option<Instant>) -> bool {
+        let had_tracks = self.audio.accepted_tracks().is_some();
+        let replaced = if let Some(now) = reconnect_at {
+            self.audio
+                .reconnect_if_needed(self.host.as_mut(), self.model.bpm, now)
+        } else {
+            self.audio.release_failed_output();
+            false
+        };
+        if had_tracks && self.audio.accepted_tracks().is_none() {
+            self.library.retain_used(&self.model.rows);
+        }
+        replaced
     }
 
     /// Follow the last audible reading and any device notice before drawing.
@@ -558,7 +573,7 @@ impl eframe::App for DrumApp {
 
     /// Runs before every frame, and alone while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.audio.release_failed_output();
+        self.update_output(None);
         if self.window.phase != Phase::Closing && syzygy::focus::hold_close(ctx) {
             self.window.request_quit();
         }

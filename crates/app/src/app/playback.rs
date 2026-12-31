@@ -126,10 +126,7 @@ impl DrumApp {
         wanted: &Snapshot,
         sample_rate: u32,
     ) -> (Arrangement, Vec<Problem>) {
-        let arranged = arrange(wanted, &mut self.library, sample_rate);
-        // Sounds of tracks that were removed or changed are no longer needed.
-        self.library.retain_used(&self.model.rows);
-        arranged
+        arrange(wanted, &mut self.library, sample_rate)
     }
 
     /// Has the sounds given to the audio thread again, and what is wrong with them
@@ -204,15 +201,28 @@ impl DrumApp {
             .arrangement_needed(&wanted.pattern)
             .map(|sample_rate| self.build_arrangement(&wanted.pattern, sample_rate));
         let layout = &wanted.pattern.tracks.layout;
-        let mut change = if arrangement.is_some() {
-            ClockChange::arrangement(self.audio.accepted_layout(), layout)
+        let built = arrangement.is_some();
+        let mut change = if built {
+            ClockChange::arrangement(
+                self.audio.accepted_tracks().map(|tracks| &tracks.layout),
+                layout,
+            )
         } else {
             ClockChange::Same
         };
         let previous = self.audio.accepted_tempo();
         let bar = self.audio.accepted_bar();
         let refused = self.audio.send(wanted, arrangement);
-        if self.audio.has_arrangement(&wanted.pattern) {
+        let accepted = self.audio.has_arrangement(&wanted.pattern);
+        if built {
+            if accepted {
+                self.library.retain_used(&self.model.rows);
+            } else {
+                self.library
+                    .retain_playback(&self.model.rows, self.audio.accepted_tracks());
+            }
+        }
+        if accepted {
             // The callback can finish a count between the first reading
             // and acceptance. Recheck even if it already reports Playing.
             if self.audio.accepted_tempo() != previous || self.audio.accepted_bar() != bar {
