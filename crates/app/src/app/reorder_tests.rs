@@ -1247,3 +1247,29 @@ fn a_refused_count_cancellation_wakes_the_window_when_accepted() -> TestResult {
     assert!(!h.state().playback.has_lost_alignment());
     Ok(())
 }
+
+#[test]
+fn a_refused_own_tempo_change_keeps_alignment_until_accepted() -> TestResult {
+    let (mut h, host, out) = playing_with_output()?;
+    out.borrow_mut().calls.clear();
+    out.borrow_mut().queue = Queue::Full(100);
+    h.get_by_label("Track 2 own tempo BPM")
+        .set_value_accesskit(400.0);
+    h.run();
+    assert_eq!(row(&h, 1)?.own_bpm, Some(Tempo::new(400)?));
+    assert!(out.borrow().calls.is_empty());
+    assert!(!h.state().playback.has_lost_alignment());
+    fake::advance(&host, Duration::from_millis(100));
+    out.borrow_mut().queue = Queue::Open;
+    h.run();
+    assert!(h.state().playback.has_lost_alignment());
+    assert_eq!(
+        out.borrow()
+            .calls
+            .iter()
+            .filter_map(Call::arrangement)
+            .count(),
+        1
+    );
+    Ok(())
+}
