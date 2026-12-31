@@ -127,11 +127,12 @@ hears while those frames travel to the speakers.
 
 For each track and the master, the sequencer remembers the current clock
 and 32 earlier transitions in a fixed ring. Each entry starts on a frame
-and gives the exact beat, tempo, grid and count-in offset. Only a change
-of rate, phase or grid that reaches a sample uses space. Moving a row
-keeps its ring. Neither the pre-edit snapshot nor hi-hat lookahead copies
-that ring. The count and groove share one frame counter. Play starts a
-new run, as does playback on a replacement device.
+and gives the exact beat, tempo, grid and any count-in length and bar.
+Play sets the count length. A new bar takes effect on the next click.
+Only a change of rate, phase, grid or count that reaches a sample uses
+space. Moving a row keeps its ring. Neither the pre-edit snapshot nor
+hi-hat lookahead copies that ring. The count and groove share one frame
+counter. Play starts a new run, as does playback on a replacement device.
 
 At 48 kHz with 256-frame buffers, 100 ms of output delay can span 19
 buffer changes. With more than 32 transitions in flight, the display
@@ -142,14 +143,25 @@ are unaffected.
 
 Read the clocks, grids and output delay together with `Player::playback`.
 The sequencer has already applied the delay, including any tempo changes.
-For display the step changes on the sample that carries its onset.
+When several steps share one sample, the playhead shows the last of
+them. The first step at or beyond the next half-frame belongs to a later
+sample, even when the buffer starts on the downbeat after a count.
 `Player::position_beats` and `Player::track_position_beats` still follow the
 renderer. Match each row by track ID. While the callback is publishing,
 the window uses the last complete reading and tries again on the next
 frame when `Playback::cached` is set. `Playback::grid_change` gives the
-earliest pending change of rate, phase or grid. Allow a buffer for the
-next published reading. The arrangement, tempo and metronome can reach
-a full queue separately. Recheck the clocks as each change is accepted.
+earliest pending change of rate, phase, grid or count. Allow a buffer
+for the next published reading. The arrangement, tempo and metronome
+can reach a full queue separately. Recheck the clocks as each change
+is accepted. A forced resend keeps the device’s last accepted rate.
+
+Use `Playback::count_bar` for the click reaching the listener. For each
+matched track, `TrackPosition::shifted` says whether it has moved away
+from its phase for a fresh Play. The sequencer compares the exact beat
+on each clock divided by its tempo, before rounding to the playhead.
+A fraction of a frame adds the same time to both. While either clock
+predates its retained history, no shift can be confirmed. The next
+reading within both rings restores the comparison.
 
 When a release adds a new kind, knob, colour or track setting, check
 `FORMAT_VERSION` there and `LIST_VERSION` in

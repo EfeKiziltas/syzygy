@@ -95,16 +95,28 @@ conversion preserves, normalises, derives or drops.
     Repeat with sound, volume, EQ, strokes, moves and a tempo edit undone
     before rendering. These must leave the earliest transition intact.
     At a fractional step boundary compare the playhead with the actual
-    impulse on both sides, with the onset rounded each way.
+    impulse on both sides, with the onset rounded each way. At 400 BPM
+    and 1/1024 beat per step, sum the impulses through each listener
+    frame at 4 kHz. At 3 kHz check both strokes on the first frame
+    after a count.
 16. Refuse a shorter grid or faster independent tempo at the end of a
     count, then accept it during playback. Check the first redraw and
     alignment. Undo before acceptance. Split the arrangement and master
     tempo across buffers, including two equal lengths in master beats
     that mean different local grids. Turn off a three-beat count at −2.5
     beats. Expect Count-in 1 during a refusal and until the change is heard.
+    Refuse a seven-beat bar before cancellation too. On acceptance check
+    the old click, the next click and the downbeat through output delay.
+    Let cancellation reach the callback between two reads in one UI frame.
+    At the downbeat send a rate edit just before and just after the queue
+    drains. Undo before rendering, then repeat with a real buffer between
+    edits. Check the warning against the published phase through a refused
+    rejoin, a forced resend of the same BPM and the next Play.
 17. Save the screen reader target for 60% pattern swing. Open a pattern
     at 65% and send 71 to the old target. The new pattern must remain at
-    65% and unedited. Check that the new target still works.
+    65% and unedited. Repeat for tempo, master volume and EQ, including
+    reopening the same file. Check fresh input, Undo, Redo and the
+    identity of the metronome switch.
 18. Give a track an explicit ID equal to another track’s default. Put the
     newcomer above and below the surviving track, then move both tracks.
     Check that each old clock and voice follows at most one row.

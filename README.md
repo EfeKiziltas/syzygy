@@ -165,7 +165,8 @@ screens, scroll down to reach the lower tracks and the overview.
   - **Count-in**: how much it counts before the tracks start when you press Play:
     1 bar, 2 bars, or Off. The top bar shows the number, as in "Count-in 3". Stop
     ends the count, and unticking the metronome starts the tracks at once. Another
-    length counts from the next Play on.
+    length counts from the next Play on. Changing **Beats in a bar** during
+    a count changes the numbering from the next click you hear.
   - **Click while playing**: untick it to hear only the count-in, and then the tracks
     by themselves. Without a count-in it always clicks. This changes from the next
     beat on, also in the middle of a groove.
@@ -289,7 +290,9 @@ screens, scroll down to reach the lower tracks and the overview.
   playback is left alone, so a sound that is ringing rings on. The same
   check lets playback try a file again that could not be loaded before.
 - **Own tempo**: tick it to give a track its own BPM, so it drifts against
-  the others. Changing the master tempo does not disturb it.
+  the others. Changing the master tempo does not disturb it. If a tempo
+  change moves a track out of line, the top bar shows when the pattern
+  would realign after the next Play. The warning follows what you hear.
 - **Volume and equalizer**: every track has a volume slider and, behind its
   "EQ" button, low, mid and high bands of ±12 dB. The master card has the same
   controls for the whole mix. Both are also applied to WAV export.

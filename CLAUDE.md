@@ -39,9 +39,9 @@ of unit variants with `all_variants!`. `dead_code` can miss exported variants an
 Carry `RowId` across delays and use `Model::place_of` to detect moves and removal. Recheck
 the target before acting. Undo can put a different draft in the same sound slot.
 
-**Preserve identity across temporary absence.** When several edits can arrive before processing advances,
-remove, restore, replace and reorder the same ID. Try a genuinely new ID and a restore after one frame
-has passed. A delayed control action must still belong to the same setting when other controls appear.
+**Preserve identity across temporary absence.** Before processing advances, remove, restore, replace
+and reorder an ID. Try a new ID and restore after a frame. Delayed actions must survive neighbouring
+controls appearing, yet expire with their document. Reopen the same file and test adjacent controls.
 
 **Let the type hold the rule.** Validate once at construction, as `Tempo::new`
 does. Prefer an enum for flags that change together or when a third case is near.
@@ -72,10 +72,10 @@ result's owner, lifetime and inputs. Bound retained data. Volume changes reuse
 clicks for the same sound and sample rate. In a copy, bypass reuse, then restore it and
 omit each cache key input in turn. Tests must catch both needless work and stale results.
 
-**Waiting, accepted and reported are distinct.** The output can still say Stopped after accepting
-Play. Never retry an accepted command. Retry only when the queue lacked room and the command is
-still wanted. Stop takes priority over pending edits. A replacement gets the current pattern and
-settings and starts silent. Discard old Play requests and previews wherever they are held.
+**Waiting, accepted, reported and audible are distinct.** Stopped can follow acceptance of Play.
+Never retry accepted commands. Retry only on a full queue while still wanted. Stop takes priority.
+A replacement starts silent with current settings and pattern. Discard all old Play requests and previews.
+Keep accepted rates across forced resends. Drain between UI reads and check labels against audible clicks.
 
 ### egui
 
@@ -107,8 +107,8 @@ settings and starts silent. Discard old Play requests and previews wherever they
   before the first buffer. With an action pending, compare the original queue recovering with
   immediate and delayed replacement. Hold keys across both. Check which commands arrive, in
   what order and how often. A refused export keeps the file. On a clock or grid change, try
-  two edits and Undo before one buffer. Rejoin on a beat rounded up to its first frame.
-  Compare the stroke, the playhead and the next redraw on both sides of the output delay.
+  two edits and Undo before one buffer. Rejoin on a beat rounded up to its first frame. Compare strokes,
+  playhead and redraw on both sides of output delay, including several onsets on one sample.
 - Compare playback and WAV timing, warnings and tails for muted, missing, restored
   and repeated hits at several tempos. Check all strengths at ordinary and high rates.
 - **Break each new, changed or moved rule in a copy.** Alter one condition, argument or call at a time and
