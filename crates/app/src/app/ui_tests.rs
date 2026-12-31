@@ -1533,6 +1533,32 @@ pub(super) fn repaint_delay(harness: &Harness<'static, DrumApp>) -> Option<std::
 }
 
 #[test]
+fn the_first_narrow_frame_paints_the_wrapped_master_equalizer() {
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let (app, output, _) = with_sound();
+        output.borrow_mut().latency = Some(std::time::Duration::from_millis(5));
+        let mut h = window(app, 1000.0, theme);
+        h.run();
+        h.set_size(crate::MIN_SIZE);
+        // An idle window with a working output may get no second frame.
+        h.step();
+        for label in ["Low", "Mid", "High"] {
+            let visible = h.output().shapes.iter().any(|clipped| {
+                let egui::Shape::Text(text) = &clipped.shape else {
+                    return false;
+                };
+                let bounds = egui::Rect::from_min_size(text.pos, text.galley.size());
+                text.galley.text() == label && clipped.clip_rect.contains_rect(bounds)
+            });
+            assert!(visible, "{label} clipped after resize");
+        }
+        h.run();
+        h.step();
+        assert_eq!(repaint_delay(&h), Some(std::time::Duration::MAX));
+    }
+}
+
+#[test]
 fn a_window_standing_still_asks_for_no_more_frames() {
     // With a sound output: without one the window looks for it once a second.
     let mut harness = tall(with_sound().0);

@@ -121,6 +121,9 @@ conversion preserves, normalises, derives or drops.
     reopening the same file. Check fresh input, Undo, Redo and the
     identity of the metronome switch. Keep a queued master EQ change
     through a resize from 1,000 to 820 points and back in the same file.
+    With a connected output and playback stopped, check the painted EQ
+    on the first narrow frame. Show tuplets and Own tempo while a BPM
+    edit or length button press is in flight. Check the original track.
 18. Give a track an explicit ID equal to another track’s default. Put the
     newcomer above and below the surviving track, then move both tracks.
     Check that each old clock and voice follows at most one row.

@@ -77,6 +77,7 @@ pub fn top_bar(
     info: TopBarInfo<'_>,
 ) -> TopBarOutput {
     let theme = theme::theme_of(ui);
+    let visible = ui.clip_rect().intersect(ui.available_rect_before_wrap());
     egui::Panel::top("top_bar")
         .show_separator_line(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin {
@@ -86,6 +87,9 @@ pub fn top_bar(
             bottom: 8,
         }))
         .show(ui, |ui| {
+            // The panel clips to its previous height. Its contents can wrap
+            // on resize, and a stopped window may get no second frame.
+            ui.set_clip_rect(visible);
             ui.spacing_mut().item_spacing.y = theme::GRID;
             let (play_clicked, file_action) =
                 transport_card(ui, theme, bpm, swing, metronome, info);
