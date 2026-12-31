@@ -555,6 +555,7 @@ impl eframe::App for DrumApp {
 
     /// Runs before every frame, and alone while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.audio.release_failed_output();
         if self.window.phase != Phase::Closing && syzygy::focus::hold_close(ctx) {
             self.window.request_quit();
         }

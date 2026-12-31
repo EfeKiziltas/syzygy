@@ -94,7 +94,7 @@ fn fresh(kit: &Kit, start: Preset, shelf: &Shelf) -> Arc<MadeInstrument> {
 struct Lab {
     #[cfg(target_os = "macos")]
     _menu: syzygy::apple_menu::MenuBar,
-    player: Player,
+    player: Option<Player>,
     session: Session,
 }
 
@@ -153,7 +153,7 @@ impl Lab {
             SHIPPED_FILE.into(),
         );
         Ok(Self {
-            player,
+            player: Some(player),
             session,
             #[cfg(target_os = "macos")]
             _menu: menu,
@@ -670,11 +670,12 @@ impl Session {
 
 impl eframe::App for Lab {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.player.take_if(|player| player.has_failed());
         self.session.receive_close(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let status = (!self.player.has_failed()).then(|| self.player.transport());
+        let status = self.player.as_ref().map(Player::transport);
         if let Some(job) = self.session.show(ui, &mut self.player, status) {
             background::spawn(job);
         }

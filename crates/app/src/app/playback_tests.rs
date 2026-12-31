@@ -1355,7 +1355,17 @@ fn lost_device(
 
 #[test]
 fn a_lost_device_shows_a_warning_and_stops_pretending_to_play() {
-    let (mut harness, output, _host) = lost_device(vec![]);
+    let (mut harness, output, host) = lost_device(vec![]);
+    // Only logic runs while hidden. A lost stream must be released even
+    // then, without opening another one until the window returns.
+    let _ = harness
+        .ctx
+        .clone()
+        .run_logic(&egui::RawInput::default(), |ctx| {
+            eframe::App::logic(harness.state_mut(), ctx, &mut eframe::Frame::_new_kittest());
+        });
+    assert_eq!(Rc::strong_count(&output), 1);
+    assert_eq!(host.borrow().open_attempts.len(), 1);
     harness.step();
     harness.get_by_label_contains("Audio device was lost");
     // The dead output still says it is playing; the window does not believe it.
