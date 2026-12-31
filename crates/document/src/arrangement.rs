@@ -55,13 +55,19 @@ impl Layout {
     #[must_use]
     pub fn shifts_alignment(&self, later: &Self) -> bool {
         let master_moved = later.has_own_tempo() && self.converted_for != later.converted_for;
-        let own_moved = later.ids.iter().zip(&later.own_tempos).any(|(id, own)| {
+        master_moved || self.changes_track_tempo(later)
+    }
+
+    /// The track part of an alignment change. The output accepts this
+    /// arrangement and the master tempo as separate commands.
+    #[must_use]
+    pub fn changes_track_tempo(&self, later: &Self) -> bool {
+        later.ids.iter().zip(&later.own_tempos).any(|(id, own)| {
             match self.ids.iter().position(|before| before == id) {
                 Some(index) => self.own_tempos.get(index) != Some(own),
                 None => own.is_some(),
             }
-        });
-        master_moved || own_moved
+        })
     }
 }
 

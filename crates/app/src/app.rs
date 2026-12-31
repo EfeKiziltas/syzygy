@@ -287,7 +287,7 @@ impl DrumApp {
         self.give_keyboard_back(&ctx);
         // All edits are in. The overview and the output must see the same layout.
         let after = self.wanted();
-        self.note_changes(&before, &after.pattern.tracks.layout, transport, &ctx);
+        self.note_changes(&before, &after.pattern.tracks.layout, &ctx);
         self.history
             .observe(&self.model, input.gesture(&ctx), self.host.now());
         // A Play that is tried again waits for them as well.
@@ -381,17 +381,7 @@ impl DrumApp {
     /// tempos or the tempo those were converted for: more than the pattern,
     /// and what the overview is drawn from), the window is drawn once more,
     /// because the overview in this frame was drawn from the layout as it was.
-    /// While playing, a later frame may have to know of it as well.
-    fn note_changes(
-        &mut self,
-        before: &Layout,
-        after: &Layout,
-        transport: Transport,
-        ctx: &egui::Context,
-    ) {
-        if transport != Transport::Stopped {
-            self.playback.changed(before, after, transport);
-        }
+    fn note_changes(&self, before: &Layout, after: &Layout, ctx: &egui::Context) {
         if after != before || !self.overview.same_limbs(&self.model) {
             ctx.request_repaint();
         }

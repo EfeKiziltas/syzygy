@@ -7,7 +7,7 @@ use syzygy_audio::Arrangement;
 use syzygy_engine::Step;
 
 use super::DrumApp;
-use super::playback_notes::Heard;
+use super::playback_notes::{ClockChange, Heard};
 use super::redraw::FRAME_INTERVAL;
 use crate::audio_link::{Command, RETRY_INTERVAL, Wanted};
 use crate::ui::{SoundTarget, TrackListOutput};
@@ -202,16 +202,28 @@ impl DrumApp {
             .audio
             .arrangement_needed(&wanted.pattern)
             .map(|sample_rate| self.build_arrangement(&wanted.pattern, sample_rate));
+        let layout = &wanted.pattern.tracks.layout;
+        let mut change = if arrangement.is_some() {
+            ClockChange::arrangement(self.audio.accepted_layout(), layout)
+        } else {
+            ClockChange::Same
+        };
         let previous = self.audio.accepted_tempo();
         let refused = self.audio.send(wanted, arrangement);
         if self.audio.has_arrangement(&wanted.pattern) {
             // A tempo can be accepted in a later frame than its arrangement.
             // Replacing a pattern forgets the old tempo even while the count runs.
-            let tempo_changed = self.audio.accepted_tempo() != previous;
+            if self.audio.accepted_tempo() != previous {
+                change = if layout.has_own_tempo() || change == ClockChange::Shift {
+                    ClockChange::Shift
+                } else {
+                    ClockChange::Redraw
+                };
+            }
             let seen_by = self.host.now() + self.audio.buffer_duration() + FRAME_INTERVAL;
             // The count can finish before the next draw at the old tempo.
             let transport = self.audio.transport().unwrap_or_default();
-            self.playback.accepted(transport, seen_by, tempo_changed);
+            self.playback.accepted(transport, seen_by, change);
         }
         refused
     }

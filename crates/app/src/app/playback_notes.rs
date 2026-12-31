@@ -26,18 +26,38 @@ enum Alignment {
     LostUntilPlay,
 }
 
-/// Whether a new set of track clocks is on its way to the audio thread.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum ClockChange {
-    /// Nothing is waiting for the audio thread.
-    #[default]
-    Settled,
-    /// The clocks changed while playing, and the audio thread has
-    /// not accepted the arrangement with it yet.
-    Unsent,
-    /// An independent clock edited during the count. It still starts
-    /// aligned if the arrangement reaches the output before beat zero.
-    DuringCount,
+/// Effect of one accepted batch on the next playhead reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClockChange {
+    Same,
+    Redraw,
+    Shift,
+}
+
+impl ClockChange {
+    pub(super) fn arrangement(before: Option<&Layout>, now: &Layout) -> Self {
+        let Some(before) = before else {
+            return if now.has_own_tempo() {
+                Self::Shift
+            } else {
+                Self::Redraw
+            };
+        };
+        if before.changes_track_tempo(now) {
+            Self::Shift
+        } else if now.ids != before.ids
+            || now
+                .pattern
+                .tracks
+                .iter()
+                .zip(&before.pattern.tracks)
+                .any(|(new, old)| new.step.beats() != old.step.beats())
+        {
+            Self::Redraw
+        } else {
+            Self::Same
+        }
+    }
 }
 
 /// What can be heard once, playing or not.
@@ -54,8 +74,6 @@ pub(super) enum Heard {
 pub(super) struct PlaybackNotes {
     /// Whether the tracks with their own tempo still line up as from beat 0.
     alignment: Alignment,
-    /// Whether the audio thread still has to be given new track clocks.
-    clocks: ClockChange,
     /// When to read the first positions with the newly accepted clocks.
     look_again: Option<Instant>,
     /// Until when the window keeps redrawing to see Play or Stop take effect.
@@ -79,13 +97,12 @@ impl PlaybackNotes {
 
     /// Another pattern is in place of the one there was. What happened to the
     /// tempo of that one says nothing about this one. If it is playing,
-    /// [`changed`](Self::changed) tells whether it lines up.
+    /// [`accepted`](Self::accepted) tells whether it lines up.
     ///
     /// The rest is about the audio thread, or about a track that is then gone.
     pub(super) fn replaced(&mut self) {
         let Self {
             alignment,
-            clocks: _,
             look_again: _,
             settle_until: _,
             hear_next: _,
@@ -93,40 +110,13 @@ impl PlaybackNotes {
         *alignment = Alignment::FromStart;
     }
 
-    /// The pattern changed from `before` to `now` while playing.
-    ///
-    /// Remember changes that can bring the next step forward or put a
-    /// different track in a slot. The extra draw waits for acceptance.
-    pub(super) fn changed(&mut self, before: &Layout, now: &Layout, transport: Transport) {
-        let shifts = before.shifts_alignment(now);
-        if shifts && transport == Transport::Playing {
+    /// The arrangement and master rate can arrive in separate buffers.
+    /// Alignment depends on what reached playback after the count.
+    pub(super) fn accepted(&mut self, transport: Transport, seen_by: Instant, change: ClockChange) {
+        if change == ClockChange::Shift && transport == Transport::Playing {
             self.alignment = Alignment::LostUntilPlay;
         }
-        if now.ids != before.ids
-            || now.own_tempos != before.own_tempos
-            || now
-                .pattern
-                .tracks
-                .iter()
-                .zip(&before.pattern.tracks)
-                .any(|(new, old)| new.step.beats() != old.step.beats())
-        {
-            if shifts && transport == Transport::CountingIn {
-                self.clocks = ClockChange::DuringCount;
-            } else if self.clocks == ClockChange::Settled {
-                self.clocks = ClockChange::Unsent;
-            }
-        }
-    }
-
-    /// The output has the requested arrangement. The master tempo travels
-    /// separately. Both can shorten a wait based on the last published buffer.
-    pub(super) fn accepted(&mut self, transport: Transport, seen_by: Instant, tempo_changed: bool) {
-        let clocks = std::mem::take(&mut self.clocks);
-        if clocks == ClockChange::DuringCount && transport == Transport::Playing {
-            self.alignment = Alignment::LostUntilPlay;
-        }
-        if transport != Transport::Stopped && (clocks != ClockChange::Settled || tempo_changed) {
+        if transport != Transport::Stopped && change != ClockChange::Same {
             self.look_again = Some(seen_by);
         }
     }
@@ -194,7 +184,8 @@ mod tests {
         let before = Layout::of(&model);
         model.set_own_bpm(0, Some(Tempo::new(90)?));
         let mut notes = PlaybackNotes::default();
-        notes.changed(&before, &Layout::of(&model), Transport::Playing);
+        let change = ClockChange::arrangement(Some(&before), &Layout::of(&model));
+        notes.accepted(Transport::Playing, Instant::now(), change);
         assert!(notes.has_lost_alignment());
         Ok(notes)
     }
@@ -241,7 +232,7 @@ mod tests {
             (&moved, true, true),
         ] {
             let mut notes = PlaybackNotes::default();
-            notes.changed(&before, after, Transport::Playing);
+            let change = ClockChange::arrangement(Some(&before), after);
             assert_eq!(notes.look_again(now), None);
             notes.accepted(
                 if playing {
@@ -250,13 +241,13 @@ mod tests {
                     Transport::Stopped
                 },
                 later,
-                false,
+                change,
             );
             let wait = looks.then_some(Duration::from_millis(60));
             assert_eq!(notes.look_again(now), wait);
             // The same arrangement is there in every later frame.
             notes.expire(later);
-            notes.accepted(Transport::Playing, later, false);
+            notes.accepted(Transport::Playing, later, ClockChange::Same);
             assert_eq!(notes.look_again(now), None);
         }
         Ok(())

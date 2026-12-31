@@ -1083,11 +1083,20 @@ fn a_tempo_edit_during_the_count_in_rechecks_before_the_first_beat() -> TestResu
     Ok(())
 }
 
-fn edit_across_count(own: bool) -> TestResult {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CountEdit {
+    Grid,
+    Own,
+    UndoOwn,
+    Master,
+}
+
+fn edit_across_count(edit: CountEdit) -> TestResult {
     use syzygy_document::model::StepChoice;
     use syzygy_engine::{Swing, SwingAmount};
     let mut model = four_tracks();
     model.rows.truncate(1);
+    let own = edit != CountEdit::Grid;
     let bpm = Tempo::new(if own { 20 } else { 200 })?;
     model.bpm = bpm;
     model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
@@ -1108,20 +1117,47 @@ fn edit_across_count(own: bool) -> TestResult {
         state.ids = vec![id];
         state.track_tempos = vec![bpm];
         state.steps = vec![syzygy_engine::StepDuration::QUARTER];
-        state.queue = Queue::Full(100);
+        state.queue = if edit == CountEdit::Master {
+            Queue::FullAfter(1)
+        } else {
+            Queue::Full(100)
+        };
         state.calls.clear();
     }
-    if own {
-        h.get_by_label("Track 1 own tempo BPM")
-            .set_value_accesskit(400.0);
-    } else {
-        h.get_by_label("Track 1 step duration").click();
-        h.run();
-        h.get_by_label("1/16").click();
+    match edit {
+        CountEdit::Own | CountEdit::UndoOwn => {
+            h.get_by_label("Track 1 own tempo BPM")
+                .set_value_accesskit(400.0);
+            h.run();
+            assert_eq!(row(&h, 0)?.own_bpm, Some(Tempo::new(400)?));
+            if edit == CountEdit::UndoOwn {
+                h.get_by_label("Undo").click();
+                h.run();
+                assert_eq!(row(&h, 0)?.own_bpm, Some(bpm));
+            }
+        }
+        CountEdit::Grid => {
+            h.get_by_label("Track 1 step duration").click();
+            h.run();
+            h.get_by_label("1/16").click();
+            h.run();
+        }
+        CountEdit::Master => {
+            h.get_by_label("Tempo in beats per minute")
+                .set_value_accesskit(80.0);
+            h.step();
+            assert_eq!(h.state().audio.accepted_tempo(), Some(bpm));
+        }
     }
-    h.run();
     assert!(!h.state().playback.has_lost_alignment());
-    assert!(out.borrow().calls.iter().all(|c| c.arrangement().is_none()));
+    assert_eq!(
+        out.borrow()
+            .calls
+            .iter()
+            .filter_map(Call::arrangement)
+            .count(),
+        usize::from(edit == CountEdit::Master)
+    );
     fake::advance(&host, Duration::from_secs_f64(30.0 / f64::from(bpm.bpm())));
     {
         let mut state = out.borrow_mut();
@@ -1138,18 +1174,36 @@ fn edit_across_count(own: bool) -> TestResult {
             .count(),
         1
     );
-    let wait = repaint_delay(&h).ok_or("no repaint")?;
-    assert!(wait <= BUFFER + FRAME_INTERVAL, "waits {wait:?}");
-    assert_eq!(h.state().playback.has_lost_alignment(), own);
+    if edit == CountEdit::Master {
+        assert_eq!(h.state().audio.accepted_tempo(), Some(Tempo::new(80)?));
+    }
+    if edit != CountEdit::UndoOwn {
+        let wait = repaint_delay(&h).ok_or("no repaint")?;
+        assert!(wait <= BUFFER + FRAME_INTERVAL, "waits {wait:?}");
+    }
+    assert_eq!(
+        h.state().playback.has_lost_alignment(),
+        matches!(edit, CountEdit::Own | CountEdit::Master)
+    );
     Ok(())
 }
 
 #[test]
 fn a_grid_edit_queued_across_count_in_gets_a_fresh_reading() -> TestResult {
-    edit_across_count(false)
+    edit_across_count(CountEdit::Grid)
 }
 
 #[test]
 fn an_own_tempo_edit_queued_across_count_in_changes_alignment() -> TestResult {
-    edit_across_count(true)
+    edit_across_count(CountEdit::Own)
+}
+
+#[test]
+fn undoing_an_edit_queued_across_count_in_keeps_alignment() -> TestResult {
+    edit_across_count(CountEdit::UndoOwn)
+}
+
+#[test]
+fn a_master_edit_queued_across_count_in_can_arrive_after_its_tracks() -> TestResult {
+    edit_across_count(CountEdit::Master)
 }

@@ -29,12 +29,7 @@ fn a_layout_that_changed_after_the_frame_was_drawn_asks_for_one_more_frame() {
         let before = Layout::of(&app.model);
         change(&mut app.model);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.note_changes(
-                &before,
-                &Layout::of(&app.model),
-                Transport::Stopped,
-                ui.ctx(),
-            );
+            app.note_changes(&before, &Layout::of(&app.model), ui.ctx());
         });
         output.textures_delta.clear();
         output
@@ -393,12 +388,7 @@ fn a_limb_only_edit_asks_for_a_frame_while_stopped() -> Result<(), &'static str>
     let layout = Layout::of(&app.model);
     let delay = |app: &mut DrumApp| {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.note_changes(
-                &layout,
-                &Layout::of(&app.model),
-                Transport::Stopped,
-                ui.ctx(),
-            );
+            app.note_changes(&layout, &Layout::of(&app.model), ui.ctx());
         });
         output.textures_delta.clear();
         output

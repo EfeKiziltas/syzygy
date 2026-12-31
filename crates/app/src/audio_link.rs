@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use syzygy_audio::{Arrangement, ClickCache, StripSettings, Transport};
-use syzygy_document::arrangement::{Snapshot, Tracks};
+use syzygy_document::arrangement::{Layout, Snapshot, Tracks};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{Position, StripChoice, TrackTiming};
 use syzygy_engine::{Step, Tempo};
@@ -31,12 +31,15 @@ pub struct Wanted {
     pub metronome: MetronomeChoice,
 }
 
-/// What the output accepted last, part by part. A part that was never given,
-/// or has to be given again, is `None`.
+/// What the output accepted last, part by part. Keep the last accepted
+/// clocks available while a replacement waits for room.
 #[derive(Debug, Default)]
 struct Sent {
-    /// What the arrangement was built from; `None`, too, once it has to be sent again.
+    /// Last accepted tracks, retained even while a replacement is refused.
     arrangement: Option<Tracks>,
+    /// A refusal or a file change requires a fresh arrangement even
+    /// after Undo restores the last accepted settings.
+    rebuild: bool,
     /// The tempo.
     tempo: Option<Tempo>,
     /// The master volume and equalizer.
@@ -51,7 +54,7 @@ struct Sent {
 impl Sent {
     /// Whether the arrangement given last is the one `wanted` asks for.
     fn has_arrangement(&self, wanted: &Snapshot) -> bool {
-        self.arrangement.as_ref() == Some(&wanted.tracks)
+        !self.rebuild && self.arrangement.as_ref() == Some(&wanted.tracks)
     }
 
     /// Whether [`send`](Self::send) has something of `wanted` to give.
@@ -93,8 +96,9 @@ impl Sent {
             metronome,
         } = wanted;
         if let Some(arrangement) = arrangement {
-            self.arrangement = None;
+            self.rebuild = true;
             output.set_arrangement(arrangement)?;
+            self.rebuild = false;
             self.arrangement = Some(wanted.tracks.clone());
             // The new arrangement carries every track's strip.
             self.strips.clone_from(&wanted.strips);
@@ -323,6 +327,11 @@ impl AudioLink {
             .map(AudioOutput::sample_rate)
     }
 
+    /// The clocks the device accepted, even if a later edit was refused.
+    pub fn accepted_layout(&self) -> Option<&Layout> {
+        self.sent.arrangement.as_ref().map(|tracks| &tracks.layout)
+    }
+
     /// Last master tempo the output took, even if it has yet to publish it.
     #[must_use]
     pub fn accepted_tempo(&self) -> Option<Tempo> {
@@ -368,7 +377,7 @@ impl AudioLink {
     /// a sound file behind it did, or the user asked for its sounds (Play, or a
     /// file that was picked).
     pub fn forget_arrangement(&mut self) {
-        self.sent.arrangement = None;
+        self.sent.rebuild = true;
     }
 
     /// Has everything of the pattern sent again, as to an output that was given
