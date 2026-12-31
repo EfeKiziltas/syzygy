@@ -1277,3 +1277,60 @@ fn a_refused_own_tempo_change_keeps_alignment_until_accepted() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_retry_of_the_same_master_across_the_downbeat_keeps_alignment() -> TestResult {
+    let model = four_tracks();
+    let mut next = model.clone();
+    next.set_own_bpm(0, Some(Tempo::new(72)?));
+    let bpm = model.bpm;
+    let (mut app, out, host) = with_sound_for(model);
+    app.settings.metronome.on = true;
+    let mut h = window(app, 1000.0, egui::Theme::Dark);
+    h.run();
+    assert_eq!(h.state().audio.accepted_tempo(), Some(bpm));
+    {
+        let mut state = out.borrow_mut();
+        state.buffer = Some(BUFFER);
+        state.transport = Transport::CountingIn;
+        state.start = -4.0;
+        state.position = -0.5;
+        state.tempo = bpm;
+        state.queue = Queue::FullAfter(1);
+        state.calls.clear();
+    }
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("another.json");
+    storage::save(&path, &next)?;
+    host.borrow_mut().answers = [path].into();
+    h.get_by_label("Open…").click();
+    h.step();
+    assert_eq!(h.state().model.bpm, bpm);
+    assert_eq!(row(&h, 0)?.own_bpm, Some(Tempo::new(72)?));
+    assert_eq!(
+        out.borrow()
+            .calls
+            .iter()
+            .filter_map(Call::arrangement)
+            .count(),
+        1
+    );
+    assert_eq!(out.borrow().calls.len(), 1);
+    assert!(!h.state().playback.has_lost_alignment());
+    fake::advance(&host, Duration::from_secs_f64(30.0 / f64::from(bpm.bpm())));
+    {
+        let mut state = out.borrow_mut();
+        state.position = 0.02;
+        state.transport = Transport::Playing;
+        state.queue = Queue::Open;
+    }
+    h.run();
+    assert_eq!(h.state().audio.accepted_tempo(), Some(bpm));
+    assert_eq!(out.borrow().calls.get(1), Some(&Call::Tempo(bpm.bpm())));
+    assert!(
+        !h.state().playback.has_lost_alignment(),
+        "unchanged master {} BPM",
+        bpm.bpm()
+    );
+    Ok(())
+}

@@ -213,7 +213,6 @@ impl DrumApp {
         let refused = self.audio.send(wanted, arrangement);
         if self.audio.has_arrangement(&wanted.pattern) {
             // A tempo can be accepted in a later frame than its arrangement.
-            // Replacing a pattern forgets the old tempo even while the count runs.
             if self.audio.accepted_tempo() != previous {
                 change = if layout.has_own_tempo() || change == ClockChange::Shift {
                     ClockChange::Shift
