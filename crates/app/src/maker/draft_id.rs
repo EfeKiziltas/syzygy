@@ -26,7 +26,7 @@ impl DraftId {
     pub fn of(ctx: &egui::Context, made: &Arc<MadeInstrument>) -> Self {
         let slot = made.sounds.id(0);
         let pass = ctx.cumulative_pass_nr();
-        let held = ctx.input(|i| i.pointer.primary_down());
+        let held = ctx.input(|i| i.pointer.primary_down()) || crate::focus::press_waiting(ctx);
         ctx.memory_mut(|memory| {
             let drafts = memory.caches.cache::<VisibleDrafts>();
             let shown = drafts

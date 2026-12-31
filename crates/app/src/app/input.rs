@@ -63,7 +63,7 @@ impl DrumApp {
             requests,
             space,
             interrupted,
-            field_busy: typed,
+            field_busy: typed || syzygy::focus::press_waiting(ctx),
             left_field,
         }
     }
@@ -131,7 +131,8 @@ impl DrumApp {
                 return false;
             }
             let stop = action == MenuAction::TogglePlay && !can_play;
-            if typed && !stop {
+            if (typed && !stop) || (action == MenuAction::Quit && syzygy::focus::press_waiting(ctx))
+            {
                 return true;
             }
             requests.push(action);

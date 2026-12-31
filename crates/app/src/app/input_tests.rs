@@ -1639,3 +1639,135 @@ fn saving_a_sound_includes_the_last_letter_of_its_name() -> TestResult {
     assert_eq!(saved.sounds.get(0).name.as_str(), "DryX");
     Ok(())
 }
+
+#[test]
+fn muting_with_a_screen_reader_gives_a_typed_number_its_own_undo_step() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount, Tempo};
+    let mut start = four_tracks();
+    start.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    row_mut(&mut start, 0)?.swing = Some(start.swing);
+    let swing = Swing::Sixteenth(SwingAmount::new(71).ok_or("amount")?);
+    for label in [
+        TEMPO,
+        "Pattern swing percentage",
+        "Track 1 swing percentage",
+    ] {
+        let mut h = shown(quiet_for(start.clone()));
+        let mut typed = start.clone();
+        match label {
+            TEMPO => typed.bpm = Tempo::new(71)?,
+            "Pattern swing percentage" => typed.swing = swing,
+            _ => row_mut(&mut typed, 0)?.swing = Some(swing),
+        }
+        let mut muted = typed.clone();
+        row_mut(&mut muted, 0)?.muted = true;
+        h.get_by_label(label).click();
+        h.run();
+        type_text(&mut h, "7");
+        let click = delayed_click(h.get_by_label("Track 1 mute"));
+        h.input_mut()
+            .events
+            .extend([egui::Event::Text("1".into()), click]);
+        h.run();
+        assert_eq!(h.state().model, muted, "{label}");
+        for (button, expected) in [
+            ("Undo", &typed),
+            ("Undo", &start),
+            ("Redo", &typed),
+            ("Redo", &muted),
+        ] {
+            h.get_by_label(button).click_accesskit();
+            h.run();
+            assert_eq!(&h.state().model, expected, "{label} {button}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_quick_mute_and_a_typed_number_are_two_steps_to_undo() -> TestResult {
+    use super::test_support::mouse_button;
+
+    let mut h = shown(quiet_for(four_tracks()));
+    h.get_by_label(TEMPO).click();
+    h.run();
+    type_text(&mut h, "93");
+    let at = h.get_by_label("Track 1 mute").rect().center();
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(at),
+        mouse_button(at, true),
+        mouse_button(at, false),
+    ]);
+    h.run();
+    assert!(row(&h, 0)?.muted);
+    h.get_by_label("Undo").click();
+    h.run();
+    assert!(!row(&h, 0)?.muted);
+    assert_eq!(h.state().model.bpm.bpm(), 93);
+    Ok(())
+}
+
+#[test]
+fn a_reader_finishing_a_knob_with_play_or_listen_hears_only_that_action() -> TestResult {
+    for (label, wanted) in [
+        ("Play", Call::Play),
+        (
+            "Track 1 listen",
+            Call::Strike(0, syzygy_engine::Step::Accent),
+        ),
+    ] {
+        let (mut harness, output, _) = audible_maker()?;
+        type_stick(&mut harness, "35");
+        output.borrow_mut().calls.clear();
+        harness.get_by_label(label).click_accesskit();
+        steps(&mut harness, 6);
+        assert!((stick(&harness.state().model)? - 0.35).abs() < 1e-9);
+        let sounds: Vec<_> = calls(&output).into_iter().filter(makes_sound).collect();
+        assert_eq!(sounds, [wanted], "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn opening_retires_input_queued_behind_a_field_commit() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("other.json");
+    let (mut h, menu, output, host) = with_menu();
+    h.run();
+    h.get_by_label(TEMPO).click();
+    h.run();
+    let mut next = h.state().model.clone();
+    next.bpm = super::test_support::tempo(137);
+    syzygy_document::storage::save(&path, &next)?;
+    answer(&host, path);
+    menu.send(MenuAction::Open)?;
+    let play = delayed_click(h.get_by_label("Play"));
+    let space = super::test_support::space_bar();
+    let mut release = space.clone();
+    if let egui::Event::Key { pressed, .. } = &mut release {
+        *pressed = false;
+    }
+    h.input_mut().events.extend([play, space, release]);
+    h.run();
+    assert_eq!(h.state().model, next);
+    assert!(!calls(&output).iter().any(makes_sound));
+    h.key_press(egui::Key::Space);
+    h.run();
+    assert!(calls(&output).contains(&Call::Play));
+    Ok(())
+}
+
+#[test]
+fn quit_sees_the_mute_queued_behind_a_field_commit() -> TestResult {
+    let (mut h, menu, _, _) = with_menu();
+    h.run();
+    h.get_by_label(TEMPO).click();
+    h.run();
+    let mute = delayed_click(h.get_by_label("Track 1 mute"));
+    h.input_mut().events.push(mute);
+    menu.send(MenuAction::Quit)?;
+    h.run();
+    assert_eq!(h.state().pending_action(), Some(Then::Quit));
+    assert!(h.state().is_edited());
+    Ok(())
+}

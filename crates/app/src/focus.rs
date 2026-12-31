@@ -66,6 +66,7 @@ fn for_field(event: &egui::Event) -> bool {
 #[derive(Default)]
 struct WindowEvents {
     after_edit: Vec<egui::Event>,
+    commit_pass: bool,
     output_revision: u64,
     old: OldInput,
     keep_open: bool,
@@ -109,15 +110,34 @@ impl OldInput {
 
 /// egui gives up focus on a press before the field gets to read any
 /// earlier keys in the same frame. Give the field that pass first.
-fn press_after_edit(events: &[egui::Event]) -> Option<usize> {
+fn press_after_edit(events: &[egui::Event], field: Id) -> Option<usize> {
     use egui::Event;
     let mut edited = false;
-    events.iter().position(|event| {
-        let pressed = matches!(event, Event::PointerButton { pressed: true, .. })
-            || matches!(event, Event::AccessKitActionRequest(request)
-                if request.action == egui::accesskit::Action::Click);
-        edited |= for_field(event);
-        edited && pressed
+    let mut down = None;
+    events.iter().position(|event| match event {
+        Event::PointerButton {
+            button,
+            pressed: true,
+            ..
+        } => {
+            down = Some(*button);
+            edited
+        }
+        // Separate the release, which acts, from the press, which commits.
+        Event::PointerButton {
+            button,
+            pressed: false,
+            ..
+        } => down == Some(*button),
+        Event::AccessKitActionRequest(request)
+            if request.action == egui::accesskit::Action::Click =>
+        {
+            edited || request.target_node != field.accesskit_id()
+        }
+        _ => {
+            edited |= for_field(event);
+            false
+        }
     })
 }
 
@@ -127,14 +147,20 @@ impl egui::Plugin for WindowEvents {
     }
 
     fn input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        let committed = std::mem::take(&mut self.commit_pass);
         if !self.after_edit.is_empty() {
             self.after_edit.append(&mut input.events);
             std::mem::swap(&mut self.after_edit, &mut input.events);
         }
-        if input.events.len() >= 2
+        if !input.events.is_empty()
             && ctx.text_edit_focused()
-            && let Some(index) = press_after_edit(&input.events)
+            && let Some(field) = ctx.memory(Memory::focused)
+            && let Some(index) = press_after_edit(&input.events, field)
+            // A field can stay focused even after its commit pass.
+            // Never postpone the same click twice.
+            && !(committed && index == 0)
         {
+            self.commit_pass = index == 0;
             self.after_edit = input.events.split_off(index);
             ctx.request_repaint();
         }
@@ -157,14 +183,14 @@ impl egui::Plugin for WindowEvents {
 /// silent, and retire the buttons it hit before the device changed.
 #[must_use]
 pub fn silence_old_input(ctx: &Context, replaced: bool) -> bool {
-    let old_count = {
+    let (old_count, waiting) = {
         let plugin = ctx.plugin_or_default::<WindowEvents>();
         let mut events = plugin.lock();
         if replaced {
             events.output_revision = events.output_revision.wrapping_add(1);
             events.old.waiting = events.after_edit.len();
         }
-        events.old.replayed
+        (events.old.replayed, events.old.waiting)
     };
     if old_count != 0 {
         // egui must see the key-down to recognise repeats. Suppress the
@@ -182,15 +208,40 @@ pub fn silence_old_input(ctx: &Context, replaced: bool) -> bool {
             }
         });
     }
-    replaced || old_count != 0
+    // A number can commit one pass before a queued screen-reader click.
+    replaced || old_count != 0 || waiting != 0
 }
 
 /// A button is waiting for the last character of a field to count.
-pub(crate) fn press_waiting(ctx: &Context) -> bool {
+#[must_use]
+pub fn press_waiting(ctx: &Context) -> bool {
     !ctx.plugin_or_default::<WindowEvents>()
         .lock()
         .after_edit
         .is_empty()
+}
+
+/// A pending click may itself request Play or Listen. Let it decide
+/// whether the edit it finishes needs an automatic preview.
+#[must_use]
+pub fn hold_preview(ctx: &Context) -> bool {
+    ctx.input(|i| i.pointer.any_down()) || press_waiting(ctx)
+}
+
+/// A new pattern must not inherit clicks, shortcuts or typing queued for
+/// the old one. Keep releases so egui can retire keys and held buttons.
+pub fn forget_pattern_input(ctx: &Context) {
+    let events = ctx.plugin_or_default::<WindowEvents>();
+    let mut events = events.lock();
+    events.after_edit.retain(|event| {
+        matches!(
+            event,
+            egui::Event::Key { pressed: false, .. }
+                | egui::Event::PointerButton { pressed: false, .. }
+        )
+    });
+    events.commit_pass = false;
+    events.old.waiting = events.old.waiting.min(events.after_edit.len());
 }
 
 /// Did the click released in this pass start on the current output?
@@ -252,7 +303,7 @@ pub fn finish_edit(ctx: &Context) -> Option<Id> {
 /// reader: a number that is typed would not count for the Save that it presses.
 /// Returns whether it did so.
 pub fn leave_field_on_press(ctx: &Context) -> bool {
-    ctx.plugin_or_default::<WindowEvents>();
+    let events = ctx.plugin_or_default::<WindowEvents>();
     let pressed = ctx.input(|input| {
         let pressed = input.pointer.any_pressed();
         input.pointer.interact_pos().filter(|_| pressed)
@@ -267,13 +318,13 @@ pub fn leave_field_on_press(ctx: &Context) -> bool {
         let response = ctx.read_response(field);
         !response.is_some_and(|field| field.rect.contains(at))
     });
-    let by_reader = ctx.input(|input| {
-        input.events.iter().any(|event| {
-            matches!(event, egui::Event::AccessKitActionRequest(request)
-                if request.action == egui::accesskit::Action::Click
-                    && request.target_node != field.accesskit_id())
-        })
-    });
+    // A screen reader has no separate mouse-down. Commit on the pass
+    // before its click, after the last character has reached the field.
+    let by_reader = !ctx.input(has_input_for_field)
+        && matches!(events.lock().after_edit.first(),
+                    Some(egui::Event::AccessKitActionRequest(request))
+                    if request.action == egui::accesskit::Action::Click
+                        && request.target_node != field.accesskit_id());
     let leaves = by_pointer || by_reader;
     if leaves {
         ctx.memory_mut(|memory| memory.surrender_focus(field));

@@ -575,7 +575,9 @@ impl Session {
         }
         let typing = ui.ctx().egui_wants_keyboard_input();
         let closing = self.closing == Closing::Requested && self.saving.is_none();
-        let wait_for_field = closing && ui.input(syzygy::focus::has_input_for_field);
+        let wait_for_field = closing
+            && (ui.input(syzygy::focus::has_input_for_field)
+                || syzygy::focus::press_waiting(ui.ctx()));
         if wait_for_field {
             ui.ctx().request_repaint();
         } else if closing {
@@ -655,7 +657,7 @@ impl Session {
             player,
             status,
             Instant::now(),
-            ui.input(|input| input.pointer.any_down()),
+            syzygy::focus::hold_preview(ui.ctx()),
         );
         // The device wakes the window on loss. No timer for an idle panel.
         if status.is_some() && self.playback.busy() {

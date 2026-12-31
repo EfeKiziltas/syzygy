@@ -1302,3 +1302,20 @@ fn a_late_copy_does_not_copy_the_newly_selected_sound() -> TestResult {
     }));
     Ok(())
 }
+
+#[test]
+fn a_reader_finishing_a_knob_with_listen_hears_one_hit() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab stick");
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.event(egui::Event::Text("40".into()));
+    window.run();
+    window.state_mut().audio.calls.clear();
+    window.get_by_label("Lab listen").click_accesskit();
+    window.run();
+    assert_eq!(
+        window.state().audio.calls,
+        [Heard::Accepted, Heard::Listen(Some(Articulation::RideBow))]
+    );
+    Ok(())
+}
