@@ -177,6 +177,17 @@ mod tests {
     }
 
     #[test]
+    fn equal_elapsed_times_align_even_when_the_cycle_would_overflow()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let local = (Beats::new(3, 2), Tempo::new(180)?);
+        let master = (Beats::from_integer(1), Tempo::new(120)?);
+        let track = track("X.", StepDuration::new(u64::MAX, 1)?)?;
+        assert_eq!(track.cycle(), None);
+        assert_eq!(track.in_phase_on(track.step, local, master), Some(true));
+        Ok(())
+    }
+
+    #[test]
     fn phase_needs_the_entire_swing_period_and_valid_clocks()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::{Swing, SwingAmount};
