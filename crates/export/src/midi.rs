@@ -182,7 +182,7 @@ fn track_notes(
 /// gets one MIDI track, named after its instrument, with all notes on channel
 /// 10 (General MIDI drums). See [`ticks_per_beat`] for the timing resolution.
 /// Track and master volume and equalizer are not part of a MIDI file; only
-/// the WAV export applies them.
+/// the WAV export applies them. Positive spans round to at least one tick.
 ///
 /// The file is built in memory. To write a file use [`write_midi`], which
 /// needs room for one track at a time rather than the whole file.
@@ -246,11 +246,14 @@ fn write_midi_limited(
     if pattern.tracks.is_empty() {
         return Err(ExportError::EmptyPattern);
     }
+    let resolution = ticks_per_beat(pattern);
+    // Even the shortest positive span needs a tick to release its first hit.
+    let end_tick = tick_at(span, resolution)
+        .ok_or(ExportError::TooLong)?
+        .max(u32::from(*span.numer() != 0));
     if has_more_strokes_than(pattern, span, max_strokes) {
         return Err(ExportError::TooLong);
     }
-    let resolution = ticks_per_beat(pattern);
-    let end_tick = tick_at(span, resolution).ok_or(ExportError::TooLong)?;
     let timing = Timing::Metrical(u15::try_from(resolution).ok_or(ExportError::TooLong)?);
     let header = Header::new(Format::Parallel, timing);
 
@@ -943,10 +946,26 @@ mod tests {
     }
 
     #[test]
-    fn a_huge_span_is_too_long() -> TestResult {
+    fn a_positive_span_shorter_than_half_a_tick_still_releases_the_key() -> TestResult {
         let pattern = kick("X", StepDuration::QUARTER)?;
-        let result = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(u64::MAX));
-        assert!(matches!(result, Err(ExportError::TooLong)));
+        let bytes = midi_bytes(&pattern, tempo(120)?, Beats::new(1, 1000))?;
+        let file = Smf::parse(&bytes)?;
+        let notes = notes_of(track_at(&file, 1)?);
+        assert_eq!(notes, [(0, 36, 120, 9, true), (1, 36, 0, 9, false)]);
+        ends_with_the_span(&file, 1)?;
+        let empty = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(0))?;
+        let file = Smf::parse(&empty)?;
+        assert_eq!(notes_of(track_at(&file, 1)?), []);
+        ends_with_the_span(&file, 0)
+    }
+
+    #[test]
+    fn a_huge_span_is_too_long() -> TestResult {
+        for text in ["X", "."] {
+            let pattern = kick(text, StepDuration::QUARTER)?;
+            let result = midi_bytes(&pattern, tempo(120)?, Beats::from_integer(u64::MAX));
+            assert!(matches!(result, Err(ExportError::TooLong)));
+        }
         Ok(())
     }
 
