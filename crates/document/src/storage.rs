@@ -977,6 +977,37 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_session_link_protects_its_future_target() -> Result<(), Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data)?;
+        let link = data.join(session::FILE_NAME);
+        std::os::unix::fs::symlink("../draft.json", &link)?;
+        let target = dir.path().join("draft.json");
+        assert!(reserved(&target, Some(&data)));
+        assert!(!reserved(&data.join("draft.json"), Some(&data)));
+        assert!(!target.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_data_folder_reserves_its_files_before_the_first_write() -> Result<(), Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("data");
+        let pattern = dir.path().join(session::FILE_NAME);
+        let session = data.join(session::FILE_NAME);
+        assert!(reserved(&session, Some(&data)));
+        assert!(!reserved(&session, None));
+        assert!(!reserved(&pattern, Some(&data)));
+        let model = four_tracks();
+        save(&pattern, &model)?;
+        assert_eq!(load(&pattern)?, model);
+        assert!(!data.exists());
+        Ok(())
+    }
+
     #[test]
     fn equal_instruments_keep_separate_edit_groups_in_files_and_sessions()
     -> Result<(), Box<dyn Error>> {
@@ -1016,9 +1047,9 @@ mod tests {
             assert_eq!(text.get("version"), Some(&serde_json::json!(version)));
             assert!(!holds_something_else(&file, &model)?);
             crate::recovery::write(&backup, &model)?;
-            let crate::recovery::Found::Pattern(recovered) = crate::recovery::read(&backup) else {
-                return Err("missing recovery pattern".into());
-            };
+            let recovered = crate::recovery::prepare(Some(backup.clone()))
+                .offer
+                .ok_or("missing recovery pattern")?;
             let mut draft = model.clone();
             draft.set_notation(1, "Xx?");
             session::write(&session, &draft, None)?;
