@@ -1021,6 +1021,25 @@ mod tests {
     }
 
     #[test]
+    fn grouped_swing_needs_both_halves_of_the_beat_for_midi_resolution() -> TestResult {
+        use syzygy_engine::{Swing, SwingAmount};
+        let master = tempo(120)?;
+        let grid = StepDuration::SIXTEENTH
+            .swung(Swing::Eighth(SwingAmount::DEFAULT))
+            .at_tempo(tempo(90)?, master)
+            .ok_or("grid")?;
+        // At 90 over 120 the durations are 2/5, 2/5, 4/15, 4/15 of
+        // a master beat. The first multiple of 15 above 96 is 105.
+        let bytes = midi_bytes(&kick("XXXX", grid)?, master, Beats::new(4, 3))?;
+        let smf = Smf::parse(&bytes)?;
+        assert_eq!(smf.header.timing, Timing::Metrical(u15::new(105)));
+        let notes = notes_of(track_at(&smf, 1)?);
+        let starts: Vec<_> = ons(&notes).into_iter().map(|note| note.0).collect();
+        assert_eq!(starts, [0, 42, 84, 112]);
+        Ok(())
+    }
+
+    #[test]
     fn swing_note_off_uses_the_absolute_step_across_rests_and_odd_cells() -> TestResult {
         use syzygy_engine::{Swing, SwingAmount};
         let step = StepDuration::SIXTEENTH
