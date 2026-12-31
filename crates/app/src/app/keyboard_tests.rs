@@ -729,3 +729,57 @@ fn replacing_a_pattern_retires_its_swing_adjustment() -> TestResult {
     assert!(h.state().is_edited());
     Ok(())
 }
+
+#[test]
+fn replacing_or_reopening_a_pattern_retires_its_tempo_and_master_adjustments() -> TestResult {
+    use super::test_support::with_sound_for;
+    use egui::accesskit::{Action, ActionData, ActionRequest};
+    use syzygy_document::storage;
+    use syzygy_engine::Tempo;
+
+    let mut model = four_tracks();
+    let (app, _, host) = with_sound_for(model.clone());
+    let mut h = window(app, 1000.0, egui::Theme::Dark);
+    h.run();
+    let tempo = "Tempo in beats per minute";
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("another.json");
+    model.bpm = Tempo::new(165)?;
+    storage::save(&path, &model)?;
+    host.borrow_mut().answers = [path.clone(), path].into();
+    for _ in 0..2 {
+        let targets = [tempo, "Master volume", "Master equalizer mid"]
+            .map(|name| h.get_by_label(name).accesskit_node().locate());
+        let switch = h.get_by_label("Metronome").accesskit_node().locate();
+        h.get_by_label("Open…").click();
+        h.run();
+        assert_eq!(h.state().model.bpm, model.bpm);
+        for (target_node, target_tree) in targets {
+            h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::SetValue,
+                target_node,
+                target_tree,
+                data: Some(ActionData::NumericValue(71.0)),
+            }));
+        }
+        h.run();
+        assert_eq!(h.state().model.bpm, model.bpm);
+        assert_eq!(h.state().model.master, model.master);
+        assert!(!h.state().is_edited());
+        assert_eq!(
+            h.get_by_label("Metronome").accesskit_node().locate(),
+            switch
+        );
+    }
+    let fresh = h.get_by_label(tempo).accesskit_node().locate();
+    h.get_by_label(tempo).set_value_accesskit(71.0);
+    h.run();
+    assert!(h.state().is_edited());
+    for (action, expected) in [("Undo", 165), ("Redo", 71)] {
+        h.get_by_label(action).click();
+        h.run();
+        assert_eq!(h.state().model.bpm, Tempo::new(expected)?);
+        assert_eq!(h.get_by_label(tempo).accesskit_node().locate(), fresh);
+    }
+    Ok(())
+}

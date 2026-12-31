@@ -89,7 +89,9 @@ pub fn top_bar(
             ui.spacing_mut().item_spacing.y = theme::GRID;
             let (play_clicked, file_action) =
                 transport_card(ui, theme, bpm, swing, metronome, info);
-            master_card(ui, theme, master);
+            ui.push_id(("master strip", info.pattern_revision), |ui| {
+                master_card(ui, theme, master);
+            });
             let dismissed = notice_chips(ui, theme, info.notices);
             // Room below the last card for its shadow, which the panel would clip.
             ui.add_space(theme::GRID);
@@ -121,7 +123,9 @@ fn transport_card(
             .horizontal_wrapped(|ui| {
                 let clicked = play_button(ui, theme, info.command);
                 ui.label(RichText::new("BPM").weak());
-                tempo_control(ui, bpm).accessible_name("Tempo in beats per minute");
+                ui.push_id(("tempo", info.pattern_revision), |ui| {
+                    tempo_control(ui, bpm).accessible_name("Tempo in beats per minute");
+                });
                 super::swing::pattern_swing(ui, swing, info.pattern_revision);
                 metronome_switch(ui, metronome);
                 if let Some(place) = info.place {
