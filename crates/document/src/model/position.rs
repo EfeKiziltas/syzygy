@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use syzygy_audio::MAX_TRACKS;
-use syzygy_engine::{StepDuration, StepPosition, Tempo};
+use syzygy_engine::{BeatsPerBar, StepDuration, StepPosition, Tempo};
 
 use super::TrackRow;
 
@@ -31,6 +31,8 @@ pub struct TrackTiming {
 /// audio thread publishes them, so a playhead is always where the sound is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position {
+    /// The bar of the audible count-in click, when published.
+    pub count_bar: Option<BeatsPerBar>,
     /// Master beats since beat 0 of the pattern, and before 0 while the metronome counts in.
     pub beats: f64,
     /// The same for each track, counted at its own tempo, by track number.
@@ -57,6 +59,7 @@ impl Position {
         Self {
             beats,
             tracks: [beats; MAX_TRACKS],
+            count_bar: None,
             master: None,
             grid_change: None,
             shifted: false,

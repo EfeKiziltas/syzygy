@@ -288,6 +288,7 @@ impl AudioLink {
         });
         let mut position = Position {
             beats: clocks.beats,
+            count_bar: clocks.count_bar,
             tracks: tracks.map(|slot| slot.map_or(clocks.beats, |clock| clock.beats)),
             start: clocks.start,
             master: Some(clocks.tempo),
@@ -336,10 +337,10 @@ impl AudioLink {
         self.sent.arrangement.as_ref().map(|tracks| &tracks.layout)
     }
 
-    /// Turning off an accepted metronome can end the count immediately.
+    /// A new bar or cancellation warrants a fresh count reading.
     #[must_use]
-    pub fn metronome_accepted(&self) -> bool {
-        self.sent.metronome.is_some()
+    pub fn accepted_bar(&self) -> Option<syzygy_engine::BeatsPerBar> {
+        self.sent.metronome.map(|choice| choice.beats_per_bar)
     }
 
     /// Last master tempo the output took, even if it has yet to publish it.

@@ -204,6 +204,12 @@ impl Metronome {
         self.while_playing
     }
 
+    /// The bar used to accent each click.
+    #[must_use]
+    pub const fn beats_per_bar(&self) -> BeatsPerBar {
+        self.beats_per_bar
+    }
+
     /// How many beats are counted before the tracks start.
     pub(crate) fn beats_before(&self) -> u64 {
         u64::from(self.beats_per_bar.get()) * u64::from(self.count_in.bars())

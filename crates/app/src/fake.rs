@@ -65,6 +65,8 @@ pub struct OutputState {
     pub position: f64,
     /// Where the last Play began: 0, or before that by the count-in.
     pub start: f64,
+    /// Bar the fake listener last heard. Tests can advance to the next click.
+    pub count_bar: Option<syzygy_engine::BeatsPerBar>,
     pub ids: Vec<syzygy_audio::TrackId>,
     pub tempo: Tempo,
     pub track_tempos: Vec<Tempo>,
@@ -94,6 +96,7 @@ pub fn output() -> SharedOutput {
         then: None,
         position: 0.0,
         start: 0.0,
+        count_bar: None,
         ids: Vec::new(),
         tempo: Tempo::clamped(100),
         track_tempos: Vec::new(),
@@ -165,7 +168,13 @@ impl AudioOutput for FakeOutput {
         self.accept(Call::Strike(track, step))
     }
     fn set_metronome(&mut self, metronome: Option<Metronome>) -> Result<(), AudioError> {
-        self.accept(Call::Metronome(metronome))
+        let bar = metronome.as_ref().map(Metronome::beats_per_bar);
+        self.accept(Call::Metronome(metronome))?;
+        let mut state = self.0.borrow_mut();
+        if state.transport == Transport::Stopped {
+            state.count_bar = bar;
+        }
+        Ok(())
     }
     fn click(&mut self) -> Result<(), AudioError> {
         self.accept(Call::Click)
@@ -198,6 +207,7 @@ impl AudioOutput for FakeOutput {
         };
         let heard = raw.delayed(state.latency.unwrap_or_default(), state.tempo, &[]);
         syzygy_player::Playback {
+            count_bar: state.count_bar,
             beats: heard.beats,
             start: state.start,
             latency: state.latency,

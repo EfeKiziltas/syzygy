@@ -9,7 +9,7 @@ use std::time::Duration;
 use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use syzygy_audio::{Arrangement, MAX_TRACKS, Metronome, Mixer, StripSettings, TrackId, Transport};
-use syzygy_engine::{Step, StepDuration, Swing, SwingAmount, Tempo};
+use syzygy_engine::{BeatsPerBar, Step, StepDuration, Swing, SwingAmount, Tempo};
 use thiserror::Error;
 
 /// How many commands can wait for the audio thread, a Stop aside.
@@ -181,6 +181,7 @@ pub(crate) struct Shared {
     /// Odd while the single writer publishes a new set of clocks.
     generation: AtomicU64,
     master_bpm: AtomicU16,
+    count_bar: AtomicU8,
     tracks: [SharedTrack; MAX_TRACKS],
     /// The `f64` position in beats, stored as its bits.
     position_bits: AtomicU64,
@@ -210,6 +211,7 @@ impl Shared {
         Self {
             generation: AtomicU64::new(0),
             master_bpm: AtomicU16::new(0),
+            count_bar: AtomicU8::new(0),
             tracks: std::array::from_fn(|_| SharedTrack::default()),
             position_bits: AtomicU64::new(0.0_f64.to_bits()),
             audible_bits: AtomicU64::new(0.0_f64.to_bits()),
@@ -323,6 +325,10 @@ impl Callback {
         let sequencer = self.mixer.sequencer();
         let latency = self.shared.latency().unwrap_or_default();
         let (master, clocks) = sequencer.audible_clocks(latency);
+        self.shared.count_bar.store(
+            master.count_bar.map_or(0, BeatsPerBar::get),
+            Ordering::Relaxed,
+        );
         self.shared
             .master_bpm
             .store(master.tempo.bpm(), Ordering::Relaxed);
@@ -449,6 +455,8 @@ impl Callback {
 /// has already been applied to positions, tempos and grids.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Playback {
+    /// Bar of the count-in click reaching the listener, if still counting.
+    pub count_bar: Option<BeatsPerBar>,
     /// Master position in beats.
     pub beats: f64,
     /// Position where Play began, including any count-in.
@@ -678,6 +686,7 @@ impl Player {
         }
         let count = self.shared.track_count.load(Ordering::Relaxed);
         let mut reading = Playback {
+            count_bar: BeatsPerBar::new(self.shared.count_bar.load(Ordering::Relaxed)),
             beats: f64::from_bits(self.shared.audible_bits.load(Ordering::Relaxed)),
             start: f64::from_bits(self.shared.audible_start_bits.load(Ordering::Relaxed)),
             latency: self.output_latency(),
@@ -811,6 +820,7 @@ pub(crate) fn connect(
         commands: command_tx,
         retired: retired_rx,
         last_playback: Cell::new(Playback {
+            count_bar: None,
             beats: 0.0,
             start: 0.0,
             latency: None,
@@ -2237,6 +2247,50 @@ mod tests {
         assert!(player.playback().beats < -3.0);
         render(&mut callback, 1);
         assert!(player.playback().beats >= -3.0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_bar_is_heard_at_the_next_click_even_if_the_count_was_cancelled() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let bar = |player: &Player| player.playback().count_bar.map(BeatsPerBar::get);
+        player.set_metronome(Some(metronome(ClickSound::Click, 3)?))?;
+        player.play()?;
+        render(&mut callback, 12_000);
+        player.set_metronome(Some(metronome(ClickSound::Click, 7)?))?;
+        // Cross the next click in the middle of the buffer.
+        render(&mut callback, 14_400);
+        assert_eq!(bar(&player), Some(3));
+        callback.process_with_latency(&mut vec![0.; 4_800], Some(LAG));
+        assert_eq!(bar(&player), Some(3));
+        assert_eq!(
+            player.playback().grid_change,
+            Some(Duration::from_millis(50))
+        );
+        player.set_metronome(None)?;
+        render(&mut callback, 4_800);
+        assert_eq!(bar(&player), Some(7));
+        assert_eq!(player.playback().beats, -2.0);
+        assert_eq!(player.playback().grid_change, Some(LAG));
+        render(&mut callback, 1);
+        assert_eq!(bar(&player), None);
+        assert_eq!(player.playback().beats, 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_bar_change_on_the_click_is_published_before_rendering_that_buffer() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_metronome(Some(metronome(ClickSound::Click, 3)?))?;
+        player.play()?;
+        render(&mut callback, 24_000);
+        player.set_metronome(Some(metronome(ClickSound::Click, 7)?))?;
+        render(&mut callback, 48_000);
+        assert_eq!(player.playback().count_bar, BeatsPerBar::new(7));
+        assert_eq!(player.playback().start, -3.0);
+        render(&mut callback, 1);
+        assert_eq!(player.playback().beats, 0.0);
+        assert_eq!(player.playback().count_bar, None);
         Ok(())
     }
 

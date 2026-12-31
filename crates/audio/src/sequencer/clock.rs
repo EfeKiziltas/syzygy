@@ -2,7 +2,7 @@
 
 use crate::sound::Contact;
 use num_traits::{CheckedAdd as _, CheckedSub as _, ToPrimitive as _};
-use syzygy_engine::{Beats, Step, StepDuration, Tempo, frame_at, lcm};
+use syzygy_engine::{Beats, BeatsPerBar, Step, StepDuration, Tempo, frame_at, lcm};
 
 /// Maps musical time to frames since the last anchor.
 #[derive(Debug, Clone, Copy)]
@@ -80,6 +80,13 @@ impl Change {
 /// Previous changes retained in addition to the current stretch of music.
 pub(super) const HISTORY: usize = 32;
 
+/// Play sets the length once. The bar can change at each click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Count {
+    pub(super) length: u16,
+    pub(super) bar: BeatsPerBar,
+}
+
 /// An exact clock starting on a rendered frame. During a count, beats are
 /// counted up from zero and the count length is subtracted only for display.
 #[derive(Debug, Clone, Copy)]
@@ -88,7 +95,7 @@ pub(super) struct Timing {
     anchor: Beats,
     tempo: Tempo,
     pub(super) step: StepDuration,
-    count: u16,
+    count: Option<Count>,
 }
 
 impl Timing {
@@ -98,7 +105,7 @@ impl Timing {
             tempo,
             anchor: Beats::from_integer(0),
             step: StepDuration::QUARTER,
-            count: 0,
+            count: None,
         }
     }
 
@@ -136,7 +143,7 @@ impl Timing {
             beats -= (self.frame - at.frame).to_f64().unwrap_or_default() * per_frame;
         }
         let on_frame = beats;
-        let start = -f64::from(self.count);
+        let start = -f64::from(self.count.map_or(0, |count| count.length));
         beats = (beats + at.fraction * per_frame).max(0.0) + start;
         // A sample can carry several steps. Find the first one rounded
         // to a later frame, without walking the intervening strokes.
@@ -156,6 +163,7 @@ impl Timing {
         }
         super::Audible {
             // Extrapolation beyond the retained clocks is for display only.
+            count_bar: self.count.map(|count| count.bar),
             at_frame: (at.frame >= self.frame).then_some(position),
             beats,
             start,
@@ -216,6 +224,10 @@ impl Spacing {
             .rev()
             .chain(tail.iter().rev())
             .map_while(Option::as_ref)
+    }
+
+    pub(super) fn latest_count(&self) -> Option<Count> {
+        self.newest_first().next()?.count
     }
 
     pub(super) fn record(&mut self, timing: Timing, rate: u32) {
@@ -409,7 +421,7 @@ impl Lane {
 
     /// The start of a new segment, including a swing change due at
     /// the first frame of the buffer about to be rendered.
-    pub(super) fn timing(&self, now: u64, count: u16) -> Timing {
+    pub(super) fn timing(&self, now: u64, count: Option<Count>) -> Timing {
         let step = self
             .pending
             .filter(|change| self.next_index == change.index && self.is_due(now))

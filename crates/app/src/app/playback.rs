@@ -209,7 +209,7 @@ impl DrumApp {
             ClockChange::Same
         };
         let previous = self.audio.accepted_tempo();
-        let metronome = self.audio.metronome_accepted();
+        let bar = self.audio.accepted_bar();
         let refused = self.audio.send(wanted, arrangement);
         if self.audio.has_arrangement(&wanted.pattern) {
             // A tempo can be accepted in a later frame than its arrangement.
@@ -219,9 +219,7 @@ impl DrumApp {
             let seen_by = self.host.now() + self.audio.buffer_duration() + FRAME_INTERVAL;
             // The count can finish before the next draw at the old tempo.
             let transport = self.audio.transport().unwrap_or_default();
-            if transport == syzygy_audio::Transport::CountingIn
-                && metronome
-                && !self.audio.metronome_accepted()
+            if transport == syzygy_audio::Transport::CountingIn && self.audio.accepted_bar() != bar
             {
                 change = ClockChange::Redraw;
             }

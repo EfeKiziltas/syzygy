@@ -12,10 +12,10 @@ mod voice;
 
 use std::mem;
 
-use clock::{Before, Clock, Lane, Listener, Spacing, Timing};
+use clock::{Before, Clock, Count, Lane, Listener, Spacing, Timing};
 use num_traits::{CheckedSub as _, ToPrimitive as _};
 use std::time::Duration;
-use syzygy_engine::{Beats, Hat, Part, Step, StepDuration, Tempo, Track};
+use syzygy_engine::{Beats, BeatsPerBar, Hat, Part, Step, StepDuration, Tempo, Track};
 use tail::Tails;
 use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, mix_voice, start_voice};
 
@@ -29,6 +29,8 @@ use crate::transport::Transport;
 pub struct Audible {
     /// Exact position before display rounding at the listener's whole frame.
     at_frame: Option<Beats>,
+    /// Bar of the click reaching the listener during a count-in.
+    pub count_bar: Option<BeatsPerBar>,
     /// Beat at the listener, negative during the count.
     pub beats: f64,
     /// Earliest beat of the run, including any count still audible.
@@ -635,13 +637,19 @@ impl Sequencer {
         self.clock.tempo
     }
 
-    fn count_offset(&self) -> u16 {
-        if self.transport == Transport::CountingIn {
-            // Even two bars of u8::MAX beats fit.
-            u16::try_from(self.count).unwrap_or(u16::MAX)
-        } else {
-            0
+    /// Between clicks the listener is still counting the last one, even
+    /// if a different bar has been requested for the next click.
+    fn counting(&self) -> Option<Count> {
+        if self.transport != Transport::CountingIn {
+            return None;
         }
+        if !self.beats.is_due(self.elapsed) {
+            return self.master_spacing.latest_count();
+        }
+        Some(Count {
+            length: u16::try_from(self.count).ok()?,
+            bar: self.metronome.as_ref()?.beats_per_bar(),
+        })
     }
 
     fn listener(&self, latency: Duration) -> Listener {
@@ -665,7 +673,7 @@ impl Sequencer {
             // The first sample of the next callback is already the downbeat.
             Timing::downbeat(self.elapsed, self.clock.tempo)
         } else {
-            self.beats.timing(self.elapsed, self.count_offset())
+            self.beats.timing(self.elapsed, self.counting())
         };
         let mut heard = self.master_spacing.heard(timing, at);
         heard.start = heard.start.min(self.start_beats_f64());
@@ -694,7 +702,7 @@ impl Sequencer {
             .take(self.arrangement.pattern().tracks.len())
             .enumerate()
             .map(move |(index, lane)| {
-                let timing = lane.timing(self.elapsed, 0);
+                let timing = lane.timing(self.elapsed, None);
                 let heard = if master.beats < 0.0 {
                     Audible {
                         step: timing.step,
@@ -733,7 +741,7 @@ impl Sequencer {
         let rate = self.clock.sample_rate;
         let counting = self.transport == Transport::CountingIn;
         self.master_spacing
-            .record(self.beats.timing(self.elapsed, self.count_offset()), rate);
+            .record(self.beats.timing(self.elapsed, self.counting()), rate);
         if counting {
             return;
         }
@@ -758,7 +766,7 @@ impl Sequencer {
                 if fresh {
                     *spacing = Spacing::EMPTY;
                 }
-                spacing.record(lane.timing(self.elapsed, 0), rate);
+                spacing.record(lane.timing(self.elapsed, None), rate);
             }
         }
     }
@@ -773,10 +781,7 @@ impl Sequencer {
     pub fn render(&mut self, out: &mut [f32]) {
         // An empty output buffer processes commands without advancing a frame.
         if !out.is_empty() {
-            if self.transport != Transport::Stopped
-                && !self.count_is_over()
-                && self.beats.base == self.elapsed
-            {
+            if self.transport == Transport::Playing && self.beats.base == self.elapsed {
                 self.record_clocks();
             }
             self.before_edits = None;
@@ -801,6 +806,11 @@ impl Sequencer {
         while self.transport != Transport::Stopped && !rest.is_empty() {
             if self.count_is_over() {
                 self.start_tracks();
+                self.record_clocks();
+            } else if self.transport == Transport::CountingIn
+                && (self.beats.is_due(self.elapsed) || self.beats.base == self.elapsed)
+            {
+                // Capture bar edits at the click even inside a buffer.
                 self.record_clocks();
             }
             self.schedule(self.elapsed);
@@ -966,7 +976,7 @@ impl Sequencer {
                 if lane.changes_grid()
                     && let Some(spacing) = lane.slot.and_then(|i| self.spacing.get_mut(i))
                 {
-                    spacing.record(lane.timing(now, 0), self.clock.sample_rate);
+                    spacing.record(lane.timing(now, None), self.clock.sample_rate);
                 }
                 lane.point_at(lane.next_index.checked_add(1));
             }
