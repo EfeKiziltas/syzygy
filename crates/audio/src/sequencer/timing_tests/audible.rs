@@ -282,3 +282,17 @@ fn moving_both_aliases_preserves_two_independent_clocks() -> TestResult {
     assert_eq!((a.change_in, b.change_in), (None, None));
     Ok(())
 }
+
+#[test]
+fn the_master_reaches_a_rounded_down_quarter_on_the_click_frame() -> TestResult {
+    let mut s = Sequencer::new(48_000, Tempo::new(127)?);
+    s.play();
+    // A quarter lasts 22,677.165... frames. Allow another 4,800 for output.
+    render(&mut s, 22_676 + 4_800);
+    assert!(s.master_clock(DELAY).beats < 1.0);
+    render(&mut s, 1);
+    assert_eq!(s.master_clock(DELAY).beats, 1.0);
+    render(&mut s, 1);
+    assert!(s.master_clock(DELAY).beats > 1.0);
+    Ok(())
+}

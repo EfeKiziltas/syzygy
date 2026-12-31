@@ -2155,6 +2155,35 @@ mod tests {
     }
 
     #[test]
+    fn heard_clocks_report_the_oldest_rate_and_recover_after_a_long_drag() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(one_step(StepDuration::QUARTER)?)?;
+        player.play()?;
+        render(&mut callback, 24_000);
+        for bpm in 121..=160 {
+            player.set_tempo(Tempo::new(bpm)?)?;
+            render(&mut callback, 48);
+        }
+        // Forty edits a millisecond apart. With 32 previous changes,
+        // the oldest retained rate is 128, reached 7 ms after beat one.
+        let anchor = 1.0 + (121.0 + 127.0) * 3.5 / 60_000.0;
+        callback.process_with_latency(&mut [], Some(LAG));
+        let reading = player.playback();
+        let row = reading.tracks.first().copied().flatten().ok_or("row")?;
+        assert_eq!(reading.tempo, Tempo::new(128)?);
+        assert_eq!(reading.grid_change, Some(Duration::from_millis(67)));
+        assert!((reading.beats - (anchor - 67.0 * 128.0 / 60_000.0)).abs() < 1e-12);
+        assert_eq!((row.tempo, row.beats), (reading.tempo, reading.beats));
+
+        render(&mut callback, 67 * 48);
+        render(&mut callback, 1);
+        let recovered = player.playback();
+        assert!((recovered.beats - anchor).abs() < 1e-12);
+        assert_eq!(recovered.grid_change, Some(Duration::from_millis(1)));
+        Ok(())
+    }
+
+    #[test]
     fn heard_clocks_can_be_halfway_to_the_next_rate() -> TestResult {
         let (mut callback, player) = reading_after_edit(20_400, 240)?;
         render(&mut callback, 2_400);
