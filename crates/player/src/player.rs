@@ -2284,7 +2284,7 @@ mod tests {
         // At listener frame 17,049.76 the mathematical boundary has
         // passed, but the impulse on frame 17,050 has not.
         for expected in [0, 1] {
-            callback.process_with_latency(&mut [0.; 2], Some(Duration::from_nanos(10_005_000)));
+            callback.process_with_latency(&mut [0.; 2], Some(Duration::from_micros(10_005)));
             let reading = player.playback();
             let track = reading.tracks.first().copied().flatten().ok_or("track")?;
             assert_eq!(
