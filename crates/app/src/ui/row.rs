@@ -12,7 +12,7 @@ use super::pickers::{
 use super::row_edit::RowEdit;
 use super::row_tools::{ROW_TOOLS_WIDTH, row_tools};
 use super::steps::step_grid;
-use super::strip::{StripPart, channel_strip};
+use super::strip::equalizer;
 use super::{Request, Section, control_name, glass_card, track_name};
 use crate::reorder::Extent;
 use syzygy::theme;
@@ -181,8 +181,7 @@ fn equalizer_section(
     }
     ui.horizontal_wrapped(|ui| {
         let scope = track_name(index);
-        let part = StripPart::Equalizer;
-        channel_strip(ui, theme, &mut row.strip, &scope, Some(accent), part);
+        equalizer(ui, theme, &mut row.strip, &scope, Some(accent));
     });
 }
 

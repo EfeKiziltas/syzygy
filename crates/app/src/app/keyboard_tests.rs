@@ -783,3 +783,40 @@ fn replacing_or_reopening_a_pattern_retires_its_tempo_and_master_adjustments() -
     }
     Ok(())
 }
+
+#[test]
+fn a_master_adjustment_survives_the_layout_breakpoint() {
+    use egui::accesskit::{Action, ActionData, ActionRequest};
+    let wide = egui::vec2(1000., 640.);
+    for (from, to) in [(wide, MIN_SIZE), (MIN_SIZE, wide)] {
+        let mut h = window(quiet_for(four_tracks()), from.x, egui::Theme::Dark);
+        h.run();
+        let mid = "Master equalizer mid";
+        h.get_by_label(mid).set_value_accesskit(12.0);
+        h.run();
+        assert_eq!(h.state().model.master.eq.mid, 12);
+        let (target_node, target_tree) = h.get_by_label(mid).accesskit_node().locate();
+        let controls = [
+            "Master volume",
+            "Master equalizer low",
+            mid,
+            "Master equalizer high",
+            "Reset master equalizer",
+        ];
+        let before = controls.map(|name| h.get_by_label(name).accesskit_node().locate());
+        h.set_size(to);
+        h.run();
+        assert_eq!(
+            before,
+            controls.map(|name| h.get_by_label(name).accesskit_node().locate())
+        );
+        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetValue,
+            target_node,
+            target_tree,
+            data: Some(ActionData::NumericValue(-3.0)),
+        }));
+        h.run();
+        assert_eq!(h.state().model.master.eq.mid, -3, "resize from {from:?}");
+    }
+}

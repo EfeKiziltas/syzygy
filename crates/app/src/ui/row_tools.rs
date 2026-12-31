@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Align, Color32, Layout, Pos2, Rect, RichText};
 
-use super::strip::{StripPart, channel_strip};
+use super::strip::channel_volume;
 use super::{Section, control_name, track_name};
 use syzygy::theme;
 use syzygy_document::model::TrackRow;
@@ -65,8 +65,7 @@ fn volume_slot(ui: &mut egui::Ui, index: usize, row: &mut TrackRow, accent: Colo
         ui.set_min_size(slot);
         ui.spacing_mut().slider_width = ROW_VOLUME_WIDTH;
         let scope = track_name(index);
-        let part = StripPart::Volume;
-        channel_strip(ui, theme, &mut row.strip, &scope, Some(accent), part);
+        channel_volume(ui, theme, &mut row.strip.volume, &scope, Some(accent));
     });
 }
 

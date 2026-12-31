@@ -6,7 +6,7 @@ use syzygy_engine::Tempo;
 use super::glass_card;
 use super::metronome::{metronome_settings, metronome_switch};
 use super::notices::notice_chips;
-use super::strip::{StripPart, channel_strip};
+use super::strip::{channel_volume, equalizer};
 use crate::menu::{Export, MenuAction};
 use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
@@ -201,20 +201,24 @@ fn file_buttons(ui: &mut egui::Ui, info: TopBarInfo<'_>) -> Option<MenuAction> {
 ///
 /// On a narrow window the volume and the equalizer take a line each.
 fn master_card(ui: &mut egui::Ui, theme: Theme, master: &mut StripChoice) {
+    // Keep queued adjustments on this document's EQ when it wraps to a new line.
+    let eq_id = ui.scope_id().with("Master EQ");
+    let eq = |ui: &mut egui::Ui, master: &mut StripChoice| {
+        ui.scope_builder(egui::UiBuilder::new().scope_id(eq_id), |ui| {
+            equalizer(ui, theme, master, "Master", None);
+        });
+    };
     glass_card(ui, theme, |ui| {
-        if ui.available_width() >= WIDE_MASTER_CARD {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Master").strong());
-                channel_strip(ui, theme, master, "Master", None, StripPart::Both);
-            });
-        } else {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Master").strong());
-                channel_strip(ui, theme, master, "Master", None, StripPart::Volume);
-            });
-            ui.horizontal(|ui| {
-                channel_strip(ui, theme, master, "Master", None, StripPart::Equalizer);
-            });
+        let wide = ui.available_width() >= WIDE_MASTER_CARD;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Master").strong());
+            channel_volume(ui, theme, &mut master.volume, "Master", None);
+            if wide {
+                eq(ui, master);
+            }
+        });
+        if !wide {
+            ui.horizontal(|ui| eq(ui, master));
         }
     });
 }
