@@ -720,7 +720,7 @@ fn key_picker(ui: &mut egui::Ui, id: Id, scope: &str, key: &mut PercussionKey) {
     let list = sound_menu(ui, id.with("key"))
         .selected_text(text(*key))
         .width(160.0);
-    let picked = drop_down(ui, list, &format!("{scope} MIDI export note"), |ui| {
+    let picked = drop_down(ui, list, format!("{scope} MIDI export note"), |ui| {
         let clicked = |one: &PercussionKey| ui.selectable_label(one == key, text(*one)).clicked();
         PercussionKey::all().filter(clicked).last()
     });

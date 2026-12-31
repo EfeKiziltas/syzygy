@@ -61,7 +61,7 @@ pub(super) fn instrument_picker(
         .width(98.0)
         .height(MENU_HEIGHT);
     let name = control_name(index, "instrument");
-    let picked = drop_down(ui, list, &name, |ui| instrument_entries(ui, row, choices));
+    let picked = drop_down(ui, list, name, |ui| instrument_entries(ui, row, choices));
     match picked.inner {
         Some(InstrumentPick::Choose(chosen)) => row.set_instrument(chosen),
         Some(InstrumentPick::Make) => return true,
@@ -211,7 +211,7 @@ pub(super) fn sound_picker(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> O
         .width(154.0)
         .height(MENU_HEIGHT)
         .truncate();
-    let picked = drop_down(ui, list, &control_name(index, "sound"), |ui| {
+    let picked = drop_down(ui, list, control_name(index, "sound"), |ui| {
         let current = row.sound.file.is_none().then_some(row.sound.variant);
         let variant = match &row.instrument {
             TrackInstrument::Kit(instrument) => {
@@ -269,7 +269,7 @@ pub(super) fn limb_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
     let list = ComboBox::from_id_salt(("limb", row.id))
         .selected_text(selected)
         .width(116.0);
-    let picked = drop_down(ui, list, &control_name(index, "limb"), |ui| {
+    let picked = drop_down(ui, list, control_name(index, "limb"), |ui| {
         let label = match automatic {
             Assignment::EitherHand => "Either hand".to_owned(),
             Assignment::Fixed(foot) => format!("Automatic · {}", foot.name()),
@@ -325,7 +325,7 @@ pub(super) fn step_picker(ui: &mut egui::Ui, index: usize, row: &mut TrackRow) {
     let list = ComboBox::from_id_salt(("step", row.id))
         .selected_text(selected)
         .width(84.0);
-    let picked = drop_down(ui, list, &control_name(index, "step duration"), |ui| {
+    let picked = drop_down(ui, list, control_name(index, "step duration"), |ui| {
         let mut picked = None;
         for preset in StepChoice::PRESETS {
             if ui

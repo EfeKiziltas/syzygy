@@ -54,7 +54,7 @@ fn track_name(index: usize) -> String {
 
 /// What they call one of its controls.
 fn control_name(index: usize, control: &str) -> String {
-    format!("{} {control}", track_name(index))
+    format!("Track {} {control}", index + 1)
 }
 
 /// Draws `card` as a glass card and puts the lit top edge on it.
