@@ -768,6 +768,53 @@ fn sound_folder(path: &Path) -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
+/// Patterns and exports must never replace a file managed by the app.
+/// Check both the chosen name and the target of an alias.
+#[must_use]
+pub fn reserved(path: &Path, folder: Option<&Path>) -> bool {
+    use crate::{files, instrument::shelf, recovery, settings};
+
+    let Some(folder) = folder else {
+        return false;
+    };
+    let target = files::destination(path);
+    let canonical = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
+    let managed = |candidate: &Path| {
+        let name = candidate
+            .file_name()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        (candidate.parent() == Some(&canonical) || candidate.parent() == Some(folder))
+            && name.to_str().is_some_and(|name| {
+                matches!(
+                    name,
+                    session::FILE_NAME | settings::FILE_NAME | shelf::FILE_NAME
+                ) || name.strip_suffix(".lock") == Some(shelf::FILE_NAME)
+                    || recovery::reserved_name(name)
+            })
+    };
+    if managed(path) || managed(&target) {
+        return true;
+    }
+    // A managed file can itself be the link. Include kept copies, and
+    // the shelf's lock which lives next to the file it points to.
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let link = entry.path();
+        if !managed(&link) || !entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+            return false;
+        }
+        let real = files::destination(&link);
+        files::same_destination(&real, &target)
+            || (entry
+                .file_name()
+                .eq_ignore_ascii_case(std::ffi::OsStr::new(shelf::FILE_NAME))
+                && files::same_destination(&files::lock_path(&real), &target))
+    })
+}
+
 /// Saves `model` to the file at `path`, replacing it if it exists.
 ///
 /// The text is written to a temporary file next to `path` and moved over it,

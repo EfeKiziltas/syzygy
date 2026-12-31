@@ -20,6 +20,8 @@ pub const FILE_NAME: &str = "recovery.json";
 
 /// The file whose lock says which Syzygy keeps the copy, next to the copy.
 const LOCK_NAME: &str = "recovery.lock";
+const FALLBACK_NAME: &str = "recovery-session.json";
+const KEPT: &str = "recovery-kept";
 
 /// How long after a change the copy is written.
 pub const COPY_DELAY: Duration = Duration::from_secs(5);
@@ -35,8 +37,8 @@ const MAX_KEPT: u32 = 99;
 /// that is offered.
 fn kept_name(number: u32) -> String {
     match number {
-        1 => "recovery-kept.json".to_owned(),
-        _ => format!("recovery-kept-{number}.json"),
+        1 => format!("{KEPT}.json"),
+        _ => format!("{KEPT}-{number}.json"),
     }
 }
 
@@ -60,7 +62,20 @@ pub fn take_all_names(path: &Path) -> std::io::Result<()> {
 
 /// Where a session keeps its own copy, next to a copy at `path` that is [`Found::Blocked`].
 fn fallback_path(path: &Path) -> PathBuf {
-    path.with_file_name("recovery-session.json")
+    path.with_file_name(FALLBACK_NAME)
+}
+
+/// Names used for recovery or for copies kept aside, in lower case.
+pub(crate) fn reserved_name(name: &str) -> bool {
+    matches!(name, FILE_NAME | LOCK_NAME | FALLBACK_NAME)
+        || name.strip_prefix(KEPT).is_some_and(|suffix| {
+            suffix == ".json"
+                || suffix
+                    .strip_prefix('-')
+                    .and_then(|s| s.strip_suffix(".json"))
+                    .and_then(|n| n.parse::<u32>().ok())
+                    .is_some_and(|n| (2..=MAX_KEPT).contains(&n) && name == kept_name(n))
+        })
 }
 
 /// What [`read`] found.
@@ -171,12 +186,10 @@ impl RecoveryCopy {
     /// spelt with other capitals: on most Macs that is the same file.
     #[must_use]
     pub fn owns(&self, path: &Path) -> bool {
+        let target = files::destination(path);
         self.own.iter().any(|own| {
-            own.parent() == path.parent()
-                && own
-                    .file_name()
-                    .zip(path.file_name())
-                    .is_some_and(|(own, name)| own.eq_ignore_ascii_case(name))
+            files::same_destination(own, path)
+                || files::same_destination(&files::destination(own), &target)
         })
     }
 }

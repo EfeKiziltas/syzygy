@@ -951,7 +951,10 @@ fn quitting_with_the_session_path_as_the_current_file_keeps_the_pattern() -> Tes
     let session = directory.path().join("last-session.json");
     let (mut app, _) = with_recovery(&directory.path().join("recovery.json"));
     app.model.bpm = Tempo::clamped(67);
-    assert!(app.save_to(&session));
+    // A previous release allowed the session name. Preserve such files.
+    syzygy_document::storage::save(&session, &app.model)?;
+    app.open_from(&session);
+    assert!(!app.save(&egui::Context::default()));
     app.on_exit();
     assert_eq!(syzygy_document::storage::load(&session)?, app.model);
     Ok(())
@@ -967,7 +970,8 @@ fn session_destination_keeps_a_pattern_after_opening_another_file() -> TestResul
     let (mut app, _) = with_recovery(&recovery);
     app.model.bpm = Tempo::clamped(69);
     let original = app.model.clone();
-    assert!(app.save_to(&session));
+    syzygy_document::storage::save(&session, &original)?;
+    app.open_from(&session);
     let bytes = std::fs::read(&session)?;
 
     syzygy_document::storage::save(&other, &Model::default())?;

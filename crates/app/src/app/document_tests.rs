@@ -621,3 +621,123 @@ fn saving_again_works_even_for_a_maximum_length_name() -> Result<(), Box<dyn Err
     assert_eq!(storage::load(&path)?.bpm, tempo(73));
     Ok(())
 }
+
+#[test]
+fn patterns_and_exports_cannot_replace_the_apps_files() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("Syzygy");
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = Some(data.clone());
+    let mut app = DrumApp::new(Box::new(fake::FakeHost(Rc::clone(&host))));
+    let ctx = egui::Context::default();
+    app.model.bpm = tempo(127);
+    app.copy_now();
+    for name in [
+        "settings.json",
+        "instruments.json",
+        "instruments.json.lock",
+        "last-session.json",
+        "recovery.json",
+        "recovery-session.json",
+        "recovery.lock",
+        "Recovery-Kept.json",
+        "recovery-kept-2.json",
+    ] {
+        let path = data.join(name);
+        let before = std::fs::read(&path).ok();
+        answer(&host, path.clone());
+        assert!(!app.save_as(&ctx), "{name}");
+        assert!(app.is_edited());
+        for format in Export::ALL {
+            answer(&host, path.clone());
+            app.request_export(format, &ctx);
+            assert!(app.export.is_none(), "{name}");
+        }
+        assert_eq!(std::fs::read(&path).ok(), before);
+    }
+    for name in [
+        "recovery-kept-1.json",
+        "recovery-kept-02.json",
+        "recovery-kept-100.json",
+    ] {
+        assert!(!storage::reserved(&data.join(name), Some(&data)));
+    }
+    assert!(app.save_to(&dir.path().join("settings.json")));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn aliases_of_the_recovery_file_are_reserved_too() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("Syzygy");
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = Some(data.clone());
+    let mut app = DrumApp::new(Box::new(fake::FakeHost(Rc::clone(&host))));
+    let ctx = egui::Context::default();
+    app.model.bpm = tempo(127);
+    app.copy_now();
+    let copy = data.join("recovery.json");
+    let song = dir.path().join("song.json");
+    let folder = dir.path().join("music");
+    symlink(&copy, &song)?;
+    symlink(&data, &folder)?;
+    for path in [
+        song,
+        folder.join("recovery.json"),
+        data.join("../Syzygy/recovery.json"),
+    ] {
+        answer(&host, path.clone());
+        assert!(!app.save_as(&ctx));
+        assert!(app.is_edited());
+        answer(&host, path);
+        app.request_export(Export::Midi, &ctx);
+        assert!(app.export.is_none());
+        assert_eq!(storage::load(&copy)?, app.model);
+    }
+    let delayed = dir.path().join("export.mid");
+    answer(&host, delayed.clone());
+    app.request_export(Export::Midi, &ctx);
+    symlink(&copy, &delayed)?;
+    fake::run_jobs(&host);
+    assert!(app.collect_export());
+    assert_eq!(storage::load(&copy)?, app.model);
+
+    // The app's own name can be the link, too.
+    let target = dir.path().join("outside.json");
+    std::fs::rename(&copy, &target)?;
+    symlink(&target, &copy)?;
+    answer(&host, target.clone());
+    app.request_export(Export::Midi, &ctx);
+    assert!(app.export.is_none());
+    assert!(!app.save_to(&target));
+    assert_eq!(storage::load(&copy)?, app.model);
+    app.open_from(&target);
+    assert_eq!(app.save_point.path(), None);
+    assert!(app.is_edited());
+    let library = dir.path().join("library.json");
+    std::fs::write(&library, b"[]")?;
+    symlink(&library, data.join("instruments.json"))?;
+    assert!(!app.save_to(&library.with_added_extension("lock")));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_song_cannot_become_the_target_of_a_recovery_link() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("Syzygy");
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = Some(data.clone());
+    let mut app = DrumApp::new(Box::new(fake::FakeHost(Rc::clone(&host))));
+    std::fs::create_dir_all(&data)?;
+    std::os::unix::fs::symlink("../next.json", data.join("recovery.json"))?;
+    let song = dir.path().join("next.json");
+    assert!(!app.save_to(&song));
+    answer(&host, song.clone());
+    app.request_export(Export::Midi, &egui::Context::default());
+    assert!(app.export.is_none());
+    assert!(!song.exists());
+    Ok(())
+}

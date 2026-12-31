@@ -123,6 +123,42 @@ pub(crate) fn real_path(path: &Path) -> std::io::Result<PathBuf> {
     })
 }
 
+/// Compare write destinations, including a new file beneath a linked folder.
+/// The final component might not exist yet, so resolve its parent separately.
+pub(crate) fn destination(path: &Path) -> PathBuf {
+    // A managed link can still be dangling. Creating its target would
+    // let the next automatic write replace the user's new file. Follow
+    // the names without requiring the last one to exist, bounding loops.
+    let mut target = path.to_owned();
+    for _ in 0..40 {
+        let Ok(next) = fs::read_link(&target) else {
+            break;
+        };
+        target.pop();
+        target.push(next);
+    }
+    if let Some(name) = target.file_name()
+        && let Some(parent) = target.parent()
+        && let Ok(folder) = fs::canonicalize(if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        })
+    {
+        return folder.join(name);
+    }
+    target
+}
+
+/// macOS volumes commonly treat different capitalisations as one name.
+pub(crate) fn same_destination(left: &Path, right: &Path) -> bool {
+    left.parent() == right.parent()
+        && left
+            .file_name()
+            .zip(right.file_name())
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
 /// An exclusive lock. A process started by another thread can briefly
 /// share the handle, so closing our own copy need not release the lock.
 #[derive(Debug)]
@@ -379,6 +415,17 @@ mod tests {
             names.push(entry?.file_name());
         }
         Ok(names)
+    }
+
+    #[test]
+    fn a_new_relative_name_has_the_current_folder_as_destination() -> Result<(), Box<dyn Error>> {
+        let here = std::env::current_dir()?.canonicalize()?;
+        assert_eq!(
+            destination(Path::new("new-song.json")),
+            here.join("new-song.json")
+        );
+        assert_eq!(destination(Path::new("/")), Path::new("/"));
+        Ok(())
     }
 
     #[test]
