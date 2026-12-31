@@ -358,6 +358,8 @@ pub(crate) struct Callback {
     pub(crate) shared: Arc<Shared>,
     scratch: Vec<f32>,
     channels: usize,
+    /// The last published clocks cannot move again without a command.
+    stopped_published: bool,
 }
 
 impl Callback {
@@ -376,6 +378,35 @@ impl Callback {
             return;
         }
         self.handle_commands();
+        self.publish_clocks(latency);
+        let frames = data.len() / self.channels;
+        self.shared
+            .buffer_frames
+            .store(u32::try_from(frames).unwrap_or(u32::MAX), Ordering::Relaxed);
+        for chunk in data.chunks_mut(SCRATCH_FRAMES * self.channels) {
+            // A chunk is at most `SCRATCH_FRAMES` frames, so the scratch always covers it.
+            let mono = self
+                .scratch
+                .get_mut(..chunk.len() / self.channels)
+                .unwrap_or_default();
+            self.mixer.render(mono);
+            for (frame, sample) in chunk.chunks_exact_mut(self.channels).zip(mono.iter()) {
+                frame.fill(*sample);
+            }
+        }
+        self.shared
+            .record_transport(self.mixer.sequencer().transport());
+    }
+
+    fn publish_clocks(&mut self, latency: Option<Duration>) {
+        if self.stopped_published {
+            // A stopped clock ignores the device delay. The measurement
+            // itself can still change while a tail rings out.
+            if let Some(latency) = latency {
+                self.shared.record_latency(latency);
+            }
+            return;
+        }
         // The device delay is measured from the first frame of the buffer.
         // Keep its raw positions for callers that follow rendering directly.
         let generation = self.shared.generation.load(Ordering::Relaxed);
@@ -443,23 +474,7 @@ impl Callback {
         self.shared
             .generation
             .store(generation.wrapping_add(2), Ordering::Release);
-        let frames = data.len() / self.channels;
-        self.shared
-            .buffer_frames
-            .store(u32::try_from(frames).unwrap_or(u32::MAX), Ordering::Relaxed);
-        for chunk in data.chunks_mut(SCRATCH_FRAMES * self.channels) {
-            // A chunk is at most `SCRATCH_FRAMES` frames, so the scratch always covers it.
-            let mono = self
-                .scratch
-                .get_mut(..chunk.len() / self.channels)
-                .unwrap_or_default();
-            self.mixer.render(mono);
-            for (frame, sample) in chunk.chunks_exact_mut(self.channels).zip(mono.iter()) {
-                frame.fill(*sample);
-            }
-        }
-        self.shared
-            .record_transport(self.mixer.sequencer().transport());
+        self.stopped_published = sequencer.transport() == Transport::Stopped;
     }
 
     fn handle_commands(&mut self) {
@@ -473,6 +488,7 @@ impl Callback {
             let Ok(command) = self.commands.pop() else {
                 break;
             };
+            self.stopped_published = false;
             if let Some(replaced) = self.apply(command) {
                 self.retire(replaced);
             }
@@ -889,6 +905,7 @@ pub(crate) fn connect(
         scratch: vec![0.0; SCRATCH_FRAMES],
         // A device cannot have no channels; zero would divide by zero in `process`.
         channels: channels.max(1),
+        stopped_published: false,
     };
     let player = Player {
         _stream: Box::new(()),
@@ -1626,6 +1643,44 @@ mod tests {
             }
         }
         assert_eq!(swing_from(swing_code(Swing::Straight)), Swing::Straight);
+        Ok(())
+    }
+
+    #[test]
+    fn stopped_clocks_stay_put_while_tails_and_device_reports_continue() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        render(&mut callback, 64);
+        assert!(!player.playback().cached);
+        let track = Track {
+            part: Instrument::Kick.into(),
+            cell: "X".parse()?,
+            step: StepDuration::QUARTER,
+        };
+        player.set_arrangement(Arrangement::from_tracks([(
+            track,
+            Sound::from([0.25, 0.125, -0.5, 0.375]),
+        )])?)?;
+        player.play()?;
+        assert_eq!(render(&mut callback, 1), [0.25; 2]);
+        player.stop()?;
+        assert_eq!(render(&mut callback, 1), [0.125; 2]);
+        let stopped = player.playback();
+        assert_eq!(player.transport(), Transport::Stopped);
+        assert_eq!(stopped.beats, 1.0 / 24_000.0);
+        let generation = player.shared.generation.load(Ordering::Acquire);
+
+        let latency = Some(Duration::from_millis(12));
+        let mut out = [0.0; 4];
+        callback.process_with_latency(&mut out, latency);
+        assert_eq!(out, [-0.5, -0.5, 0.375, 0.375]);
+        assert_eq!(player.buffer_duration(), Some(Duration::from_nanos(41_666)));
+        assert_eq!(player.playback(), Playback { latency, ..stopped });
+        assert_eq!(player.shared.generation.load(Ordering::Acquire), generation);
+
+        player.set_tempo(Tempo::new(136)?)?;
+        render(&mut callback, 1);
+        assert_eq!(player.playback().tempo.bpm(), 136);
+        assert_eq!(player.playback().latency, latency);
         Ok(())
     }
 
