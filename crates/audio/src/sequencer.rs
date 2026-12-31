@@ -63,6 +63,7 @@ impl Audible {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackClock {
     /// The audible track has moved away from its phase for a fresh Play.
+    /// False while either clock predates the retained history.
     pub shifted: bool,
     /// Stable track identity.
     pub id: crate::TrackId,
@@ -671,7 +672,7 @@ impl Sequencer {
     fn heard_master(&self, at: Listener) -> Audible {
         let timing = if self.count_is_over() {
             // The first sample of the next callback is already the downbeat.
-            Timing::downbeat(self.elapsed, self.clock.tempo)
+            Timing::downbeat(self.elapsed, self.clock.tempo, StepDuration::QUARTER)
         } else {
             self.beats.timing(self.elapsed, self.counting())
         };
@@ -711,11 +712,8 @@ impl Sequencer {
                 } else if self.transport == Transport::CountingIn {
                     // The callback starts exactly on the downbeat, before
                     // render has armed the independent clocks.
-                    Audible {
-                        tempo: lane.clock.tempo,
-                        step: timing.step,
-                        ..master
-                    }
+                    Timing::downbeat(self.elapsed, lane.clock.tempo, timing.step)
+                        .heard(at, master.change_in)
                 } else {
                     let spacing = lane
                         .slot

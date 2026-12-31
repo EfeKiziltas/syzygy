@@ -477,6 +477,7 @@ pub struct Playback {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrackPosition {
     /// Whether this clock has moved away from its phase for a fresh Play.
+    /// Only confirmed shifts are reported when history runs short.
     pub shifted: bool,
     /// The name given to this track in its arrangement.
     pub id: TrackId,
@@ -2430,6 +2431,35 @@ mod tests {
         render(&mut callback, 96_100);
         render(&mut callback, 1);
         assert_eq!(shifted(&player), Some(false));
+        Ok(())
+    }
+
+    #[test]
+    fn extrapolating_an_exhausted_master_clock_cannot_confirm_a_phase_shift() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(independent(90)?)?;
+        player.play()?;
+        render(&mut callback, 24_000);
+        for bpm in 121..=160 {
+            player.set_tempo(Tempo::new(bpm)?)?;
+            render(&mut callback, 48);
+        }
+        let shifted = |player: &Player| {
+            player
+                .playback()
+                .tracks
+                .first()
+                .copied()
+                .flatten()
+                .map(|t| t.shifted)
+        };
+        callback.process_with_latency(&mut [0.; 2], Some(LAG));
+        assert_eq!(shifted(&player), Some(false));
+        // At the oldest retained transition the 90 BPM clock and the
+        // edited master once again have exact positions to compare.
+        render(&mut callback, 67 * 48 - 1);
+        render(&mut callback, 1);
+        assert_eq!(shifted(&player), Some(true));
         Ok(())
     }
 

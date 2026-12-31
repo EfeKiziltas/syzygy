@@ -320,3 +320,27 @@ fn the_playhead_reports_the_last_of_several_strokes_sharing_a_frame() -> TestRes
     }
     Ok(())
 }
+
+#[test]
+fn the_downbeat_after_a_count_reports_every_stroke_on_the_first_frame() -> TestResult {
+    use super::{StepDuration, pattern, sequencer, track};
+    let step = StepDuration::new(1, 1024)?;
+    let mut clock = sequencer(3_000, 400, pattern(vec![track("X", step)?]))?;
+    let bar = BeatsPerBar::new(1).ok_or(TestCaseError::fail("one beat"))?;
+    let _ = clock.set_metronome(Some(Metronome::new(
+        ClickSound::Click,
+        3_000,
+        0.0,
+        bar,
+        CountIn::OneBar,
+    )));
+    clock.play();
+    render(&mut clock, 450);
+    let heard = clock
+        .track_clocks(Duration::ZERO)
+        .next()
+        .ok_or(TestCaseError::fail("track"))?;
+    super::assert_all_close(&render(&mut clock, 1), &[2.0], 1e-6);
+    assert_eq!(step.position_at(heard.beats).map(|p| p.index), Some(1));
+    Ok(())
+}

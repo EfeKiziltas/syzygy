@@ -99,12 +99,12 @@ pub(super) struct Timing {
 }
 
 impl Timing {
-    pub(super) fn downbeat(frame: u64, tempo: Tempo) -> Self {
+    pub(super) fn downbeat(frame: u64, tempo: Tempo, step: StepDuration) -> Self {
         Self {
             frame,
             tempo,
             anchor: Beats::from_integer(0),
-            step: StepDuration::QUARTER,
+            step,
             count: None,
         }
     }
@@ -131,7 +131,7 @@ impl Timing {
 
     /// Resolve the continuous beat at the listener, with the same rounding
     /// as the renderer for a stroke that has already hit its output frame.
-    fn heard(self, at: Listener, change_in: Option<u64>) -> super::Audible {
+    pub(super) fn heard(self, at: Listener, change_in: Option<u64>) -> super::Audible {
         let clock = self.clock(at.rate);
         let frames = at.frame.saturating_sub(self.frame);
         let position = clock.position_after(frames).unwrap_or(self.anchor);
@@ -162,8 +162,8 @@ impl Timing {
             beats = beats.max(low).min(high.next_down());
         }
         super::Audible {
-            // Extrapolation beyond the retained clocks is for display only.
             count_bar: self.count.map(|count| count.bar),
+            // Extrapolation beyond the retained clocks is for display only.
             at_frame: (at.frame >= self.frame).then_some(position),
             beats,
             start,
