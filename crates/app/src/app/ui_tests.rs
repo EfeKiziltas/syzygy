@@ -2546,3 +2546,20 @@ fn the_overview_waits_for_the_audible_cell_to_match_the_sheet() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn disabled_add_buttons_stay_retired_when_a_track_is_removed() {
+    let mut model = four_tracks();
+    while model.add_row().is_some() {}
+    let mut h = window(quiet_for(model), 1000.0, egui::Theme::Dark);
+    h.run();
+    let stale = ["Add track", "New instrument"].map(|label| delayed_click(h.get_by_label(label)));
+    h.get_by_label("Remove track 1").click_accesskit();
+    h.run();
+    for click in stale {
+        h.event(click);
+        h.run();
+        assert_eq!(h.state().model.rows.len(), MAX_TRACKS - 1);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+    }
+}

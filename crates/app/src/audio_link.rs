@@ -363,6 +363,15 @@ impl AudioLink {
     /// Has everything of the pattern sent again, as to an output that was given
     /// nothing. The metronome is no part of it, and the output keeps the one it has.
     pub fn forget_pattern(&mut self) {
+        // Only a Play still waiting to be sent belongs to the old pattern.
+        // An accepted Play may need a Stop before the first buffer arrives.
+        if let PendingCommand::Retry {
+            command: Command::Play,
+            ..
+        } = self.waiting
+        {
+            self.waiting = PendingCommand::None;
+        }
         self.sent = Sent {
             tempo: self.sent.tempo,
             resend_tempo: true,

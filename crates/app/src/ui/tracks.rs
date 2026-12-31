@@ -121,12 +121,15 @@ pub fn track_list(
     shelf: &Shelf,
     position: Option<&Position>,
     overview: &mut OverviewCache,
+    pattern_revision: u64,
 ) -> TrackListOutput {
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
         .show(ui, |ui| {
             ScrollArea::vertical()
-                .show(ui, |ui| list_ui(ui, model, shelf, position, overview))
+                .show(ui, |ui| {
+                    list_ui(ui, model, shelf, position, overview, pattern_revision)
+                })
                 .inner
         })
         .inner
@@ -139,6 +142,7 @@ fn list_ui(
     shelf: &Shelf,
     position: Option<&Position>,
     overview: &mut OverviewCache,
+    pattern_revision: u64,
 ) -> TrackListOutput {
     ui.spacing_mut().item_spacing.y = theme::GRID;
     let mut rows = rows_ui(ui, model, shelf, position);
@@ -158,7 +162,7 @@ fn list_ui(
         request.include_edits(model);
     }
     let changed = first_changed(model, &rows.touched);
-    let new = add_controls(ui, model);
+    let new = add_controls(ui, model, pattern_revision);
     let score = overview_panel(ui, overview, model, position);
     ui.add_space(theme::GRID);
     scroll_list(ui, score.or(rows.shown));
@@ -274,26 +278,32 @@ fn no_room() -> String {
 
 /// The button that adds a track, and the list that adds one with a new
 /// instrument. Returns the start that was picked for such a one.
-fn add_controls(ui: &mut egui::Ui, model: &mut Model) -> Option<Preset> {
-    let has_room = model.rows.len() < MAX_TRACKS;
-    ui.horizontal(|ui| {
-        ui.add_space(f32::from(theme::SIDE_MARGIN));
-        if ui
-            .add_enabled(has_room, egui::Button::new("Add track"))
-            .on_disabled_hover_text(no_room())
-            .clicked()
-        {
-            model.add_row();
-        }
-        let list = ui
-            .add_enabled_ui(has_room, |ui| new_instrument_list(ui, Kit::shipped()))
-            .inner;
-        // The track that it adds gets the keyboard.
-        if list.inner.is_some() {
-            let _ = leave_list(ui, &list.response);
-        }
-        list.response.on_disabled_hover_text(no_room());
-        list.inner
+fn add_controls(ui: &mut egui::Ui, model: &mut Model, revision: u64) -> Option<Preset> {
+    // Keep both targets when tracks move or disappear, until the pattern
+    // changes or the controls are greyed out.
+    let enabled = ui.is_enabled() && model.rows.len() < MAX_TRACKS;
+    let id = ui.scope_id().with(("add", revision, enabled));
+    ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(f32::from(theme::SIDE_MARGIN));
+            if ui
+                .add_enabled(enabled, egui::Button::new("Add track"))
+                .on_disabled_hover_text(no_room())
+                .clicked()
+            {
+                model.add_row();
+            }
+            let list = ui
+                .add_enabled_ui(enabled, |ui| new_instrument_list(ui, Kit::shipped()))
+                .inner;
+            // The track that it adds gets the keyboard.
+            if list.inner.is_some() {
+                let _ = leave_list(ui, &list.response);
+            }
+            list.response.on_disabled_hover_text(no_room());
+            list.inner
+        })
+        .inner
     })
     .inner
 }

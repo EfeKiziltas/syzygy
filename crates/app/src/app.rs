@@ -225,18 +225,12 @@ impl DrumApp {
         self.overview.refresh(&before.pattern, &self.model);
         let transport = reported.unwrap_or_default();
         let command = shown.unwrap_or(Command::Play);
-        let running = transport != Transport::Stopped;
         // Retry may see a newer transport and clear the pending Play before
         // the window has drawn the first frame of playback.
         let awaiting_play = self.audio.awaiting_play();
-        let position = if running { self.heard_position() } else { None };
-        if let Some(reading) = &position {
-            self.playback.observed(reading);
-        }
-        let problem = self.audio.notice().map(Notice::error);
-        self.notices.follow(Topic::Output, problem, now);
-        self.notices.expire(now);
+        let position = self.observe_output(transport, now);
 
+        let revision = self.pattern_revision;
         let (top_bar, tracks) = self.draw(ui, &before, command, position.as_ref());
         self.hear_metronome(settings_before);
         if let Some(topic) = top_bar.dismissed {
@@ -257,6 +251,10 @@ impl DrumApp {
         // A close must see even a track request made in this frame.
         let mut quit = false;
         for action in requests {
+            // An earlier Open can already have replaced the pattern on screen.
+            if self.pattern_revision != revision && !action.is_global() {
+                continue;
+            }
             if action == MenuAction::Quit {
                 quit = true;
                 continue;
@@ -274,7 +272,9 @@ impl DrumApp {
             }
             self.perform_shown(action, shown, &ctx, now);
         }
-        if let Some(request) = tracks.request {
+        if self.pattern_revision == revision
+            && let Some(request) = tracks.request
+        {
             self.answer_request(request, &ctx);
         }
         // Keep the controls behind the question inactive through this
@@ -295,7 +295,7 @@ impl DrumApp {
             .observe(&self.model, input.gesture(&ctx), self.host.now());
         // A Play that is tried again waits for them as well.
         self.retry(Command::Play, now);
-        if transport_requested && command == Command::Play {
+        if transport_requested && command == Command::Play && self.pattern_revision == revision {
             self.perform_shown(MenuAction::TogglePlay, shown, &ctx, now);
         }
         let refused = self.send_wanted(&after);
@@ -318,6 +318,19 @@ impl DrumApp {
         self.keep_copy(&ctx);
         self.keep_settings(&ctx);
         self.schedule_repaint(&ctx, now, transport, awaiting_play, position.as_ref());
+    }
+
+    /// Follow the last audible reading and any device notice before drawing.
+    fn observe_output(&mut self, transport: Transport, now: Instant) -> Option<Position> {
+        let running = transport != Transport::Stopped;
+        let position = if running { self.heard_position() } else { None };
+        if let Some(reading) = &position {
+            self.playback.observed(reading);
+        }
+        let problem = self.audio.notice().map(Notice::error);
+        self.notices.follow(Topic::Output, problem, now);
+        self.notices.expire(now);
+        position
     }
 
     /// Draws the window. `before` is the pattern as this frame found it, and
@@ -365,6 +378,7 @@ impl DrumApp {
             &self.shelf,
             position.filter(|position| !position.is_counting_in()),
             &mut self.overview,
+            self.pattern_revision,
         );
         (top_bar, tracks)
     }
@@ -407,7 +421,7 @@ impl DrumApp {
         ctx: &egui::Context,
         now: Instant,
     ) {
-        if self.is_asking() && !action.allowed_during_question() {
+        if self.is_asking() && !action.is_global() {
             return;
         }
         match action {

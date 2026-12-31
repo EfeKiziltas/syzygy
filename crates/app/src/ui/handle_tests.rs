@@ -35,6 +35,7 @@ fn panel(height: f32) -> Harness<'static, Panel> {
                     &Shelf::default(),
                     None,
                     &mut panel.overview,
+                    0,
                 );
             },
             panel,
