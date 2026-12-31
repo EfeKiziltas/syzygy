@@ -440,12 +440,8 @@ impl Session {
         let actions = ui
             .horizontal_wrapped(|ui| {
                 // The kit editor and its saved comparison can share a slot.
-                let sound = (
-                    draft,
-                    self.work_revision,
-                    self.comparison,
-                    self.work.made.sounds.id(self.work.chosen),
-                );
+                let selected = self.work.made.sounds.id(self.work.chosen);
+                let sound = (draft, self.work_revision, self.comparison, selected);
                 let listen = ui
                     .add_enabled_ui(online, |ui| listen_button(ui, "Lab", sound, true))
                     .inner;
@@ -458,8 +454,11 @@ impl Session {
                 if save.is_some() {
                     pass_to_chosen_sound(ui.ctx(), panel);
                 }
+                // Copy always uses the editor, even while listening to a comparison.
+                let copy = ("copy", self.work_revision, draft, selected);
                 if ui
-                    .button("Copy code")
+                    .push_id(copy, |ui| ui.button("Copy code"))
+                    .inner
                     .on_hover_text("For a sound that is no instrument")
                     .clicked()
                 {

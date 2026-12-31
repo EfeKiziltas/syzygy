@@ -1275,3 +1275,30 @@ fn loading_a_preset_never_saves_or_listens_on_behalf_of_the_previous_sound() -> 
     complete_save(&mut window)?;
     Ok(())
 }
+
+#[test]
+fn a_late_copy_does_not_copy_the_newly_selected_sound() -> TestResult {
+    let mut window = shown()?;
+    for label in ["Open", "Ride (the kit)"] {
+        click(&mut window, label);
+    }
+    let old = delayed_click(window.get_by_label("Copy code"));
+    let before = window.state().lab.work.selected().design;
+    click(&mut window, "Lab sound Bow · Dark");
+    let after = window.state().lab.work.selected().design;
+    assert_ne!(before, after);
+    window.event(old);
+    window.step();
+    let copied = |commands: &[egui::OutputCommand]| {
+        commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(_)))
+    };
+    assert!(!copied(&window.output().platform_output.commands));
+    window.get_by_label("Copy code").click_accesskit();
+    window.step();
+    assert!(window.output().platform_output.commands.iter().any(|cmd| {
+        matches!(cmd, egui::OutputCommand::CopyText(text) if text == &super::code(after))
+    }));
+    Ok(())
+}
