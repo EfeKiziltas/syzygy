@@ -122,21 +122,34 @@ gives the absolute step and next boundary in beats.
 The sequencer keeps the clocks from before a batch of edits, keyed by
 track ID for at most `MAX_TRACKS` tracks. Removing and restoring a track
 in that batch preserves the offbeat it still owes. A nonempty render or
-a restart ends the batch. Each lane separately keeps the grids needed
-to show the audio still travelling to the speakers.
+a restart ends the batch. A separate question is which clock a listener
+hears while those frames travel to the speakers.
+
+For each track and the master, the sequencer remembers the current clock
+and 32 earlier transitions in a fixed ring. Each entry starts on a frame
+and gives the exact beat, tempo, grid and count-in offset. Only a change
+of rate, phase or grid that reaches a sample uses space. Moving a row
+keeps its ring. Neither the pre-edit snapshot nor hi-hat lookahead copies
+that ring. The count and groove share one frame counter. Play starts a
+new run, as does playback on a replacement device.
+
+At 48 kHz with 256-frame buffers, 100 ms of output delay can span 19
+buffer changes. With more than 32 transitions in flight, the display
+extends the oldest retained clock backwards to the requested frame,
+clamping at the start of that clock's count or pattern. It recovers as
+soon as that frame enters the retained range. Playback and WAV timing
+are unaffected.
 
 Read the clocks, grids and output delay together with `Player::playback`.
-Match each row to its track ID in that reading. While the callback is
-publishing, the window uses the last complete reading and tries again
-on the next frame when `Playback::cached` is set. `Playback::grid_change`
-is the time until the earliest rendered change that is still on its way
-to the speakers. Allow a buffer for the next published reading.
-The playhead rewinds at the published tempo, so its position is approximate while
-the delay spans a tempo change. `TrackPosition::step` already includes the
-swing heard at the delayed frame. The sequencer keeps the last three grid
-changes, including changes in note length. For swing edits alone that
-covers 450 ms even at 400 BPM. A burst of note length edits can exhaust
-the history sooner. Older frames use the earliest retained grid.
+The sequencer has already applied the delay, including any tempo changes.
+For display the step changes on the sample that carries its onset.
+`Player::position_beats` and `Player::track_position_beats` still follow the
+renderer. Match each row by track ID. While the callback is publishing,
+the window uses the last complete reading and tries again on the next
+frame when `Playback::cached` is set. `Playback::grid_change` gives the
+earliest pending change of rate, phase or grid. Allow a buffer for the
+next published reading. The arrangement, tempo and metronome can reach
+a full queue separately. Recheck the clocks as each change is accepted.
 
 When a release adds a new kind, knob, colour or track setting, check
 `FORMAT_VERSION` there and `LIST_VERSION` in

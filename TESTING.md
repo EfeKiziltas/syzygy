@@ -84,6 +84,26 @@ conversion preserves, normalises, derives or drops.
     27,933,696 at 44.1 kHz. Expect step six, counting from one.
     Scale swung eighths from 300 to 120 BPM. At beat 1.2 the next change
     with 60% swing is 120 ms away. Check the playhead and the redraw.
+14. At 48 kHz with 100 ms of delay, change from 120 to 240 BPM at
+    frame 20,400. Expect 0.65 beats immediately and 0.75 after another
+    2,400 frames. Try 120 to 60 at frame 18,000 and expect 0.55. Check
+    the redraw deadline with no tracks too. Rejoin a master at the same
+    rate but a different beat and check the old phase until the change
+    arrives. Count across zero and cancel a count with clicks in flight.
+15. Send a new tempo every 256 frames. Check the first unheard change,
+    then exceed the ring capacity, check the fallback and let it recover.
+    Repeat with sound, volume, EQ, strokes, moves and a tempo edit undone
+    before rendering. These must leave the earliest transition intact.
+    At a fractional step boundary compare the playhead with the actual
+    impulse on both sides, with the onset rounded each way.
+16. Refuse a shorter grid or faster independent tempo at the end of a
+    count, then accept it during playback. Check the first redraw and
+    alignment. Undo before acceptance. Split the arrangement and master
+    tempo across buffers, including two equal lengths in master beats
+    that mean different local grids. Delay turning off the count too.
+17. Save the screen reader target for 60% pattern swing. Open a pattern
+    at 65% and send 71 to the old target. The new pattern must remain at
+    65% and unedited. Check that the new target still works.
 
 ## Sharing that survives a move
 
