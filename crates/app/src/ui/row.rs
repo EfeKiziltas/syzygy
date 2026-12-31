@@ -16,7 +16,7 @@ use super::strip::equalizer;
 use super::{Request, Section, control_name, glass_card, track_name};
 use crate::reorder::Extent;
 use syzygy::theme;
-use syzygy::widgets::{instrument_dot, problem_line};
+use syzygy::widgets::{instrument_dot, problem_line, style_sliders};
 use syzygy_document::model::{RowId, TrackRow};
 
 /// How strongly the card of a track that is being dragged is drawn.
@@ -180,8 +180,8 @@ fn equalizer_section(
         return;
     }
     ui.horizontal_wrapped(|ui| {
-        let scope = track_name(index);
-        equalizer(ui, theme, &mut row.strip, &scope, Some(accent));
+        style_sliders(ui, theme, Some(accent));
+        equalizer(ui, &mut row.strip, &track_name(index));
     });
 }
 

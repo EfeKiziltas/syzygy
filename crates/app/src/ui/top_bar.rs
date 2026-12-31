@@ -6,12 +6,12 @@ use syzygy_engine::Tempo;
 use super::glass_card;
 use super::metronome::{metronome_settings, metronome_switch};
 use super::notices::notice_chips;
-use super::strip::{channel_volume, equalizer};
+use super::strip::{equalizer, volume_slider};
 use crate::menu::{Export, MenuAction};
 use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
 use syzygy::transport::Command;
-use syzygy::widgets::{action_button, play_button, whole_number};
+use syzygy::widgets::{action_button, play_button, style_sliders, whole_number};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{BPM_RANGE, StripChoice};
 
@@ -209,14 +209,15 @@ fn master_card(ui: &mut egui::Ui, theme: Theme, master: &mut StripChoice) {
     let eq_id = ui.scope_id().with("Master EQ");
     let eq = |ui: &mut egui::Ui, master: &mut StripChoice| {
         ui.scope_builder(egui::UiBuilder::new().scope_id(eq_id), |ui| {
-            equalizer(ui, theme, master, "Master", None);
+            equalizer(ui, master, "Master");
         });
     };
     glass_card(ui, theme, |ui| {
+        style_sliders(ui, theme, None);
         let wide = ui.available_width() >= WIDE_MASTER_CARD;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Master").strong());
-            channel_volume(ui, theme, &mut master.volume, "Master", None);
+            volume_slider(ui, &mut master.volume, "Master volume");
             if wide {
                 eq(ui, master);
             }
