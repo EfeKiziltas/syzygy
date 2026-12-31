@@ -863,6 +863,7 @@ fn no_control_of_a_row_comes_near_its_volume_slider_at_any_width() -> TestResult
 
 fn check_slider_clearance(with_percentage: bool) -> TestResult {
     use syzygy_engine::{Swing, SwingAmount};
+    const WIDEST_WINDOW: u16 = 2000;
     let widest = StepChoice::Tuplet {
         strokes: 32,
         beats: 32,
@@ -885,7 +886,8 @@ fn check_slider_clearance(with_percentage: bool) -> TestResult {
     }
     let mut harness = small_window(model, crate::MIN_SIZE);
     // A control is too near in a band of eight widths, so no band falls between two of these.
-    for width in (820_u16..=1400).step_by(4).map(f32::from) {
+    for points in (820_u16..=WIDEST_WINDOW).step_by(4) {
+        let width = f32::from(points);
         harness.set_size(egui::vec2(width, crate::MIN_SIZE.y));
         harness.run();
         // A control that is not found fails the test, or a new name would leave it unchecked.
@@ -913,6 +915,19 @@ fn check_slider_clearance(with_percentage: bool) -> TestResult {
                 "notation",
             ];
             if with_percentage {
+                let menu = harness.get_by_label(&format!("Track {track} swing")).rect();
+                let number = harness
+                    .get_by_label(&format!("Track {track} swing percentage"))
+                    .rect();
+                let unit = phrase
+                    .last()
+                    .and_then(|(_, rects)| rects.get(index))
+                    .ok_or("no %")?;
+                assert!(
+                    menu.y_range().contains(number.center().y)
+                        && unit.y_range().contains(number.center().y),
+                    "split swing on track {track} at {width}: {menu:?} {number:?} {unit:?}"
+                );
                 names.push("swing percentage");
             }
             if matches!(step, StepChoice::Tuplet { .. }) {
@@ -929,8 +944,15 @@ fn check_slider_clearance(with_percentage: bool) -> TestResult {
                 .iter()
                 .flat_map(|(text, rects)| rects.iter().map(|rect| (*text, *rect)));
             for (name, rect) in controls.chain(texts) {
+                if points == WIDEST_WINDOW && name == "notation" {
+                    assert!(
+                        rect.y_range().contains(slider.center().y),
+                        "track {track} still wraps at {width}"
+                    );
+                }
                 assert!(
-                    !rect.y_range().contains(slider.center().y)
+                    rect.bottom() <= slider.top()
+                        || rect.top() >= slider.bottom()
                         || rect.right() + theme::GRID <= slider.left(),
                     "{name:?} of track {track} at {width}: {rect:?} near {slider:?}"
                 );
