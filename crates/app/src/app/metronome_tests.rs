@@ -787,7 +787,7 @@ fn a_typed_volume_counts_once_it_is_complete() {
 }
 
 #[test]
-fn a_refused_bar_change_cannot_renumber_the_count() -> TestResult {
+fn a_refused_bar_change_cannot_renumber_the_count() {
     let (mut h, out, _) = window();
     click(&mut h, "Metronome");
     set(&mut h, "Metronome beats in a bar", 3.0);
@@ -809,11 +809,10 @@ fn a_refused_bar_change_cannot_renumber_the_count() -> TestResult {
         "count 5? {}",
         h.query_by_label("Count-in 5").is_some()
     );
-    Ok(())
 }
 
 #[test]
-fn retrying_a_new_bar_keeps_the_number_until_the_click_arrives() -> TestResult {
+fn retrying_a_new_bar_keeps_the_number_until_the_click_arrives() {
     let (mut h, out, host) = window();
     click(&mut h, "Metronome");
     set(&mut h, "Metronome beats in a bar", 3.0);
@@ -850,5 +849,4 @@ fn retrying_a_new_bar_keeps_the_number_until_the_click_arrives() -> TestResult {
     }
     h.run();
     assert!(h.query_by_label("Beat 1").is_some());
-    Ok(())
 }

@@ -782,7 +782,7 @@ mod tests {
         assert_eq!(heard(&output), ["tempo", "master"]);
         assert!(!link.pending(&wanted));
         assert!(!send(&mut link, &wanted));
-        assert!(output.borrow().calls.is_empty());
+        assert_eq!(output.borrow().calls, []);
     }
 
     #[test]
