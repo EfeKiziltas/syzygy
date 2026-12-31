@@ -1214,7 +1214,8 @@ fn a_refused_count_cancellation_wakes_the_window_when_accepted() -> TestResult {
     model.rows.truncate(1);
     model.bpm = Tempo::new(20)?;
     model.rows.first_mut().ok_or("row")?.own_bpm = Some(Tempo::new(400)?);
-    let (app, out, host) = with_sound_for(model);
+    let (mut app, out, host) = with_sound_for(model);
+    app.settings.metronome.beats_per_bar = syzygy_engine::BeatsPerBar::new(3).ok_or("bar")?;
     let mut h = window(app, 1000.0, egui::Theme::Dark);
     h.run();
     h.get_by_label("Metronome").click();
@@ -1229,8 +1230,8 @@ fn a_refused_count_cancellation_wakes_the_window_when_accepted() -> TestResult {
         );
         state.buffer = Some(BUFFER);
         state.transport = Transport::CountingIn;
-        state.start = -4.0;
-        state.position = -0.5;
+        state.start = -3.0;
+        state.position = -2.5;
         state.tempo = Tempo::new(20)?;
         state.queue = Queue::Full(100);
         state.calls.clear();
@@ -1238,10 +1239,13 @@ fn a_refused_count_cancellation_wakes_the_window_when_accepted() -> TestResult {
     h.get_by_label("Metronome").click();
     h.run();
     assert!(out.borrow().calls.is_empty());
+    assert!(h.query_by_label("Count-in 1").is_some());
     fake::advance(&host, Duration::from_millis(100));
     out.borrow_mut().queue = Queue::Open;
     h.run();
     assert_eq!(out.borrow().calls, [Call::Metronome(None)]);
+    // A previous click can still be on its way after cancellation.
+    assert!(h.query_by_label("Count-in 1").is_some());
     let wait = repaint_delay(&h).ok_or("no repaint")?;
     assert!(wait <= BUFFER + FRAME_INTERVAL, "waits {wait:?}");
     assert!(!h.state().playback.has_lost_alignment());

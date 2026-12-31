@@ -100,10 +100,14 @@ conversion preserves, normalises, derives or drops.
     count, then accept it during playback. Check the first redraw and
     alignment. Undo before acceptance. Split the arrangement and master
     tempo across buffers, including two equal lengths in master beats
-    that mean different local grids. Delay turning off the count too.
+    that mean different local grids. Turn off a three-beat count at −2.5
+    beats. Expect Count-in 1 during a refusal and until the change is heard.
 17. Save the screen reader target for 60% pattern swing. Open a pattern
     at 65% and send 71 to the old target. The new pattern must remain at
     65% and unedited. Check that the new target still works.
+18. Give a track an explicit ID equal to another track’s default. Put the
+    newcomer above and below the surviving track, then move both tracks.
+    Check that each old clock and voice follows at most one row.
 
 ## Sharing that survives a move
 

@@ -332,7 +332,10 @@ impl DrumApp {
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
         let realignment = self.realignment(before);
         let latency = latency_text(self.audio.latency());
-        let place = position.map(|position| place_text(position, self.settings.metronome.bar()));
+        // Turning the metronome off changes the default bar for the overview.
+        // Clicks still on their way to the speakers keep their count.
+        let place =
+            position.map(|position| place_text(position, self.settings.metronome.beats_per_bar));
         let info = TopBarInfo {
             pattern_revision: self.pattern_revision,
             command,
