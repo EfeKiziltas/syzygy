@@ -285,6 +285,8 @@ mod tests {
         assert_eq!(span, Beats::new(3, 2));
         let bytes = wav_bytes(&arrangement, tempo, span, 48_000, StripSettings::NEUTRAL)?;
         let (_, samples) = read(bytes)?;
+        // 1.5 beats at 120 bpm, followed by one second for the tail.
+        assert_eq!(samples.len(), 84_000);
         let frames: Vec<_> = samples
             .iter()
             .enumerate()

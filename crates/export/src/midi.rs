@@ -1070,6 +1070,12 @@ mod tests {
             notes.iter().map(|n| n.0).collect::<Vec<_>>(),
             [0, 9, 24, 30]
         );
+        // A shared tick releases the first note before starting the next.
+        let bytes = midi_bytes(&kick(".XX.", grouped)?, tempo(60)?, Beats::new(1, 4))?;
+        let smf = Smf::parse(&bytes)?;
+        let notes = notes_of(track_at(&smf, 1)?);
+        let events: Vec<_> = notes.iter().map(|note| (note.0, note.4)).collect();
+        assert_eq!(events, [(9, true), (18, false), (18, true), (24, false)]);
         Ok(())
     }
 }

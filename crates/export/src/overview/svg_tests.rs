@@ -603,9 +603,9 @@ fn the_svg_explains_the_hat_slash_and_dims_it_with_its_lane() -> TestResult {
 #[test]
 fn swing_meets_a_triplet_in_the_svg_only_at_the_exact_ratio() -> TestResult {
     use syzygy_engine::{Swing, SwingAmount};
-    for (amount, count) in [
-        (SwingAmount::TRIPLET, 2),
-        (SwingAmount::new(67).ok_or("amount")?, 0),
+    for (amount, count, first_x) in [
+        (SwingAmount::TRIPLET, 2, "141"),
+        (SwingAmount::new(67).ok_or("amount")?, 0, "142"),
     ] {
         let grid = StepDuration::EIGHTH.swung(Swing::Eighth(amount));
         let sheet = sheet_of(
@@ -619,6 +619,15 @@ fn swing_meets_a_triplet_in_the_svg_only_at_the_exact_ratio() -> TestResult {
             count
         );
         assert_eq!(text.matches("<path").count(), count);
+        // From x=56, a beat spans 128 points. Two thirds and 67%
+        // round to different pixels. The triplet itself never moves.
+        let document = roxmltree::Document::parse(&text)?;
+        let strokes: Vec<_> = document
+            .descendants()
+            .filter(|node| node.has_tag_name("rect") && node.attribute("fill-opacity") == Some("1"))
+            .map(|node| node.attribute("x"))
+            .collect();
+        assert_eq!(strokes, [Some(first_x), Some("141")]);
     }
     Ok(())
 }
