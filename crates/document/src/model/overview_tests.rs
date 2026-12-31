@@ -493,3 +493,55 @@ fn the_advice_follows_edits_to_an_unselected_pedal_sound() -> Result<(), Box<dyn
     }
     Ok(())
 }
+
+#[test]
+fn the_line_waits_for_a_swung_row_to_acquire_its_clock() -> Result<(), Box<dyn Error>> {
+    use super::{Position, TrackTiming};
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = sixteenths(&[(Instrument::Kick, "X...")]);
+    model.swing = Swing::Sixteenth(SwingAmount::new(75).ok_or("swing")?);
+    let row = model.rows.first().ok_or("track")?;
+    let sheet = OverviewCache::of(&model);
+    let mut at = Position::steady(0.30);
+    at.master = Some(model.bpm);
+    assert_eq!(at.playhead_step(0, row), 1);
+    assert_eq!(sheet.playhead(&at), None);
+    *at.timing.first_mut().ok_or("clock")? = Some(TrackTiming {
+        cell_len: row.cell.len(),
+        step: row.timing(model.swing),
+        tempo: model.bpm,
+    });
+    assert_eq!(at.playhead_step(0, row), 0);
+    assert_eq!(sheet.playhead(&at), Some(0.30));
+    Ok(())
+}
+
+#[test]
+fn the_line_uses_the_row_boundary_when_a_repeat_rounds_to_this_sample() -> Result<(), Box<dyn Error>>
+{
+    use super::{Position, TrackTiming};
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = sixteenths(&[(Instrument::Kick, "X."), (Instrument::Snare, "X..")]);
+    row_mut(&mut model, 1)?.step = super::StepChoice::Quarter;
+    model.bpm = tempo(112);
+    model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    let sheet = OverviewCache::of(&model);
+    // 0.5 beats rounds down to frame 12,857. The quarter-note
+    // master is just short of that boundary.
+    let master = 12_857.0 * 112.0 / (60.0 * 48_000.0);
+    let mut at = Position::steady(master);
+    at.master = Some(model.bpm);
+    for (row, slot) in model.rows.iter().zip(&mut at.timing) {
+        *slot = Some(TrackTiming {
+            cell_len: row.cell.len(),
+            step: row.timing(model.swing),
+            tempo: model.bpm,
+        });
+    }
+    *at.tracks.first_mut().ok_or("track")? = 0.5;
+    assert_eq!(sheet.playhead(&at), Some(0.5));
+    // A row a whole cell ahead must not shift the rest of the sheet.
+    *at.tracks.first_mut().ok_or("track")? = master + 0.5;
+    assert_eq!(sheet.playhead(&at), Some(master));
+    Ok(())
+}

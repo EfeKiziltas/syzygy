@@ -159,8 +159,7 @@ fn list_ui(
     }
     let changed = first_changed(model, &rows.touched);
     let new = add_controls(ui, model);
-    let beat = position.and_then(|at| overview.playhead(at));
-    let score = overview_panel(ui, overview, model, beat);
+    let score = overview_panel(ui, overview, model, position);
     ui.add_space(theme::GRID);
     scroll_list(ui, score.or(rows.shown));
     if let Some(drag) = lifted {

@@ -343,19 +343,37 @@ impl OverviewCache {
     /// agree with the sheet. The editor may already be a frame ahead.
     #[must_use]
     pub fn playhead(&self, at: &Position) -> Option<f64> {
-        let matches = self
-            .pattern
-            .tracks
-            .iter()
-            .zip(&at.timing)
-            .all(|(track, timing)| {
-                timing.is_none_or(|clock| {
-                    clock.cell_len == track.cell.len()
-                        && clock.step == track.step.resolved()
-                        && at.master.is_none_or(|tempo| clock.tempo == tempo)
-                })
-            });
-        (matches && !at.shifted).then_some(at.beats)
+        if at.shifted {
+            return None;
+        }
+        let mut beat = at.beats;
+        for (index, (track, timing)) in self.pattern.tracks.iter().zip(&at.timing).enumerate() {
+            let Some(clock) = timing else {
+                // Rows waiting for their first clock use straight steps.
+                if track.step.period() > 1 {
+                    return None;
+                }
+                continue;
+            };
+            if clock.cell_len != track.cell.len()
+                || clock.step != track.step.resolved()
+                || at.master.is_some_and(|tempo| clock.tempo != tempo)
+            {
+                return None;
+            }
+            // The audible sample may already carry the next stroke even
+            // when the master beat is just short of it, or vice versa.
+            // A whole-cycle offset must never move the other rows.
+            let local = at.of_track(index);
+            let distance = (local - at.beats).abs();
+            if distance > 0.0
+                && distance < clock.step.nominal_beats_f64()
+                && clock.step.position_at(local)?.index != clock.step.position_at(beat)?.index
+            {
+                beat = local;
+            }
+        }
+        Some(beat)
     }
 
     /// What the panel shows.
