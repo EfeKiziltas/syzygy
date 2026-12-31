@@ -921,3 +921,28 @@ fn the_playhead_wraps_at_the_length_heard_during_a_live_edit() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn the_overview_wraps_with_the_first_audible_frame_of_a_swung_repeat() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+
+    let mut model = sixteenths(&[(Instrument::Kick, "X.")]);
+    model.bpm = Tempo::new(117)?;
+    model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    let mut rig = Rig::new(model)?;
+    rig.click("Play");
+
+    // Half a beat is 2051.28 frames. The first stroke of the repeat
+    // sounds on frame 2051, while the master is still short of half a beat.
+    for (frames, step) in [(2050, 1), (1, 0)] {
+        rig.sequencer.render(&mut vec![0.0; frames]);
+        rig.publish_clocks();
+        rig.run();
+        let app = rig.harness.state();
+        let heard = app.heard_position().ok_or("no position")?;
+        assert!(heard.beats < 0.5);
+        assert_eq!(heard.playhead_step(0, row(&rig.harness, 0)?), step);
+        assert_eq!(app.overview.playhead(&heard), Some(heard.of_track(0)));
+    }
+    Ok(())
+}

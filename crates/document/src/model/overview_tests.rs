@@ -499,11 +499,12 @@ fn the_line_waits_for_a_swung_row_to_acquire_its_clock() -> Result<(), Box<dyn E
     use super::{Position, TrackTiming};
     use syzygy_engine::{Swing, SwingAmount};
     let mut model = sixteenths(&[(Instrument::Kick, "X...")]);
+    let mut at = Position::steady(0.30);
+    at.master = Some(model.bpm);
+    assert_eq!(OverviewCache::of(&model).playhead(&at), Some(0.30));
     model.swing = Swing::Sixteenth(SwingAmount::new(75).ok_or("swing")?);
     let row = model.rows.first().ok_or("track")?;
     let sheet = OverviewCache::of(&model);
-    let mut at = Position::steady(0.30);
-    at.master = Some(model.bpm);
     assert_eq!(at.playhead_step(0, row), 1);
     assert_eq!(sheet.playhead(&at), None);
     *at.timing.first_mut().ok_or("clock")? = Some(TrackTiming {
@@ -513,6 +514,11 @@ fn the_line_waits_for_a_swung_row_to_acquire_its_clock() -> Result<(), Box<dyn E
     });
     assert_eq!(at.playhead_step(0, row), 0);
     assert_eq!(sheet.playhead(&at), Some(0.30));
+    at.shifted = true;
+    assert_eq!(sheet.playhead(&at), None);
+    at.shifted = false;
+    model.set_length(0, 5);
+    assert_eq!(OverviewCache::of(&model).playhead(&at), None);
     Ok(())
 }
 
