@@ -372,9 +372,12 @@ The length fallback can select different locks. Verify exclusion on that
 volume before claiming it works. A long parent path alone must never
 change the choice of lock.
 
-Change the permissions on the recovery lock while the first window has
-a draft. Start a second window. Only the first may offer, replace or discard
-its copy. Try linked lock files with both present and missing targets.
+With a draft on disk, try a read-only, write-only and inaccessible
+`recovery.lock`. A second window must warn, offer no draft and leave
+recovery and the last session untouched even after Save and Quit. Restore
+access, close the first window as if it crashed and reopen the draft.
+Also try a read-only folder with a draft and no lock. The draft must
+still be offered. Try linked lock files with both present and missing targets.
 Refuse the shared instrument save or warn and leave recovery alone.
 Remove the link and check the draft can still be offered.
 

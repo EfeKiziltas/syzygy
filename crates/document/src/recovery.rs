@@ -213,8 +213,8 @@ pub struct Startup {
     pub is_second: bool,
 }
 
-/// Keep the existing best effort on file systems without locks. A linked
-/// lock that we cannot take could belong to another running copy.
+/// A linked or inaccessible lock may belong to another window. Keep recovery
+/// available where locking is unsupported or the lock cannot be created.
 fn claim(path: &Path) -> Result<Option<FileLock>, &'static str> {
     let _ = path.parent().map(std::fs::create_dir_all);
     match FileLock::open(path) {
@@ -223,6 +223,14 @@ fn claim(path: &Path) -> Result<Option<FileLock>, &'static str> {
         ),
         Err(_) if path.is_symlink() => {
             Err("The recovery lock is a link. Syzygy cannot keep a copy of unsaved changes")
+        }
+        Err(TryLockError::Error(error))
+            if error.kind() == ErrorKind::PermissionDenied
+                && !matches!(path.try_exists(), Ok(false)) =>
+        {
+            Err(
+                "Syzygy cannot access the recovery lock. This window cannot keep a draft for next time. Save to a file to keep your work",
+            )
         }
         result => Ok(result.ok()),
     }
@@ -748,7 +756,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_read_only_recovery_lock_still_protects_the_first_windows_draft()
+    fn restricted_lock_permissions_still_protect_the_first_windows_draft()
     -> Result<(), Box<dyn Error>> {
         use std::os::unix::fs::PermissionsExt as _;
         let directory = tempfile::tempdir()?;
@@ -756,13 +764,22 @@ mod tests {
         let lock = directory.path().join(LOCK_NAME);
         let mut first = first_run(directory.path());
         first.write_now(Some(&at_tempo(107)));
-        for mode in [0o444, 0o222] {
+        for mode in [0o444, 0o222, 0o000] {
             std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(mode))?;
             let second = prepare(Some(path.clone()));
             assert!(second.is_second);
             assert!(second.offer.is_none());
         }
         drop(first);
+        // A privileged process can still open a mode-000 file.
+        if let Err(error) = std::fs::File::open(&lock) {
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+            let mut blocked = prepare(Some(path.clone()));
+            assert!(blocked.is_second);
+            assert!(blocked.offer.is_none());
+            blocked.copy.write_now(Some(&at_tempo(130)));
+        }
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600))?;
         assert_eq!(prepare(Some(path)).offer, Some(at_tempo(107)));
         Ok(())
     }
@@ -804,6 +821,41 @@ mod tests {
         }
         std::fs::remove_file(&lock)?;
         assert_eq!(prepare(Some(path)).offer, Some(at_tempo(107)));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unsearchable_folder_does_not_prove_the_lock_is_missing() -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path();
+        let path = folder.join(FILE_NAME);
+        let mut first = first_run(folder);
+        first.write_now(Some(&at_tempo(107)));
+        let original = folder.metadata()?.permissions();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o600))?;
+        let second = prepare(Some(path.clone()));
+        std::fs::set_permissions(folder, original)?;
+        assert!(second.is_second);
+        assert!(second.warning.is_some());
+        assert!(second.offer.is_none());
+        assert_eq!(read(&path), Found::Pattern(at_tempo(107)));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_lock_in_a_read_only_folder_does_not_hide_a_draft() -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        write(&path, &at_tempo(107))?;
+        let original = directory.path().metadata()?.permissions();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o500))?;
+        let run = prepare(Some(path));
+        std::fs::set_permissions(directory.path(), original)?;
+        assert_eq!(run.offer, Some(at_tempo(107)));
         Ok(())
     }
 

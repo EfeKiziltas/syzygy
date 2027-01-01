@@ -243,6 +243,49 @@ fn a_second_syzygy_leaves_the_copy_of_the_first_alone() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn an_inaccessible_lock_keeps_the_draft_and_session_private() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+    let folder = tempfile::tempdir()?;
+    let (mut first, host) = launched(folder.path());
+    assert!(first.state_mut().save_to(&folder.path().join("first.json")));
+    change(&mut first);
+    pass(&mut first, &host, COPY_DELAY);
+    let draft = first.state().model.clone();
+    assert_eq!(copy_in(folder.path()), Found::Pattern(draft.clone()));
+    let session = folder.path().join("last-session.json");
+    let before = std::fs::read(&session)?;
+    let lock = folder.path().join("recovery.lock");
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000))?;
+
+    let (mut second, _) = launched(folder.path());
+    assert!(second.query_by_label("Discard it").is_none());
+    let warning = second.state().shown().ok_or("missing recovery warning")?;
+    assert_eq!(warning.level, Level::Error);
+    if let Err(error) = std::fs::File::open(&lock) {
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(warning.text.contains("cannot access the recovery lock"));
+        assert!(warning.text.contains("Save to a file to keep your work"));
+    }
+    assert!(
+        second
+            .state_mut()
+            .save_to(&folder.path().join("second.json"))
+    );
+    quit(second.state_mut());
+    drop(second);
+    assert_eq!(std::fs::read(session)?, before);
+    assert_eq!(copy_in(folder.path()), Found::Pattern(draft.clone()));
+
+    drop(first);
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600))?;
+    let (mut next, _) = launched(folder.path());
+    restore(&mut next);
+    assert_eq!(next.state().model, draft);
+    Ok(())
+}
+
 #[test]
 fn after_a_crash_the_file_that_was_saved_or_opened_last_comes_back() -> TestResult {
     let folder = tempfile::tempdir()?;
