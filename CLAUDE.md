@@ -152,8 +152,8 @@ and test or lint. Run strict Clippy on production code. Report gaps and partial 
    matching lengths. Pair each `compile_fail` with a passing twin. Stable rustdoc ignores error
    codes. To test validation, limit a setting in a copy, only in the reader. Save and reopen a
    pattern and session at the limit. Just over it, expect the error and both files unchanged.
-2. **Exercise the whole task.** In a copy, add a field. Trace edits, saves and playback.
-   As a caller, test empty input, repeats and recovery in public APIs. Document caller needs.
+2. **Exercise the whole task.** When changing a model or how its fields travel, add a field in a disposable copy
+   and trace it through edits, saves and playback. Test public APIs for empty input, repeats and recovery. Document caller needs.
 3. **Trace callers** of changed APIs, modes and helpers across the workspace. Separate production paths, including
    Mac-only ones, from examples and tests. Check the public contract before removing test-only paths. After moving
    tests or changing generators, check filters and compare inputs replayed by `proptest-regressions`.

@@ -27,9 +27,10 @@ check prevent the mistake? Use a small explicit pattern unless testing the start
 
 For example, check the commands sent when a refused Play can go through.
 When [Mute ends a BPM edit](crates/app/src/app/input_tests.rs), the track
-must get zero gain before Play. With [Beep held down](crates/app/src/app/metronome_tests.rs),
-Play must go through before release. The output can still report Stopped
-after accepting Play. To check for a stray hit, render a buffer between commands.
+must get zero gain before Play. If the queue reopens while the drummer is
+[holding Beep](crates/app/src/app/metronome_tests.rs), Play must go through
+before release. The output can still report Stopped after accepting Play.
+To check for a stray hit, render a buffer between commands.
 
 Look beyond the diff. Which fact permits the action, who can confirm it
 and when does it expire? A cached sample can play even if its file is gone.
@@ -277,14 +278,19 @@ fresh action as well as a delayed click from a disabled control.
 Run the same sequence with Play already refused. Reopen the queue when
 the click that finishes typing BPM is due. Try Stop and Mute by reader,
 then with the mouse down and up together and in separate frames. Stop
-must cancel Play. The new tempo and zero gain must reach the player
-before a single Play. Render a buffer between commands to detect a stray
-hit. Release a previous click in the same frame as the new press. Hold
-a metronome sound choice while Play retries. Play must reach the queue
-before release and no extra preview may sound in the count-in.
+must cancel Play. For Mute, the new tempo and zero gain must reach the
+player before a single Play. Render a buffer between commands to detect
+a stray hit. Release a previous click in the same frame as the new press.
+
 Repeat Stop in Sound Lab. A refused Stop still has priority.
 Finish a lab save between pressing and releasing Stop, and between
 capturing and delivering an enabled Stop by reader. Both must still work.
+
+Hold down Beep in the metronome sound menu while Play waits for queue space.
+If the queue reopens while Beep is still held, expect Play before release
+and the new sound setting on release. If it reopens in the release frame,
+expect the setting before Play. In both cases Play reaches the queue once
+and no extra preview sounds during the count-in.
 
 Capture both clicks and numeric adjustments while Quit covers the
 editor. Cancel, then deliver them. Check tempo, swing, master and track
