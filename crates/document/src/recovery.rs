@@ -764,23 +764,55 @@ mod tests {
         let lock = directory.path().join(LOCK_NAME);
         let mut first = first_run(directory.path());
         first.write_now(Some(&at_tempo(107)));
+        let original = std::fs::read(&path)?;
         for mode in [0o444, 0o222, 0o000] {
             std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(mode))?;
             let second = prepare(Some(path.clone()));
             assert!(second.is_second);
+            assert!(second.warning.is_some());
             assert!(second.offer.is_none());
+            assert_eq!(std::fs::read(&path)?, original);
         }
         drop(first);
-        // A privileged process can still open a mode-000 file.
-        if let Err(error) = std::fs::File::open(&lock) {
-            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
-            let mut blocked = prepare(Some(path.clone()));
-            assert!(blocked.is_second);
-            assert!(blocked.offer.is_none());
-            blocked.copy.write_now(Some(&at_tempo(130)));
-        }
         std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600))?;
         assert_eq!(prepare(Some(path)).offer, Some(at_tempo(107)));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_released_lock_must_be_accessible_to_offer_the_draft() -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let lock = directory.path().join(LOCK_NAME);
+        let draft = at_tempo(107);
+        first_run(directory.path()).write_now(Some(&draft));
+        let original = std::fs::read(&path)?;
+
+        for mode in [0o000, 0o200, 0o400, 0o600] {
+            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(mode))?;
+            // A privileged process can still open a mode-000 file.
+            let access = std::fs::File::open(&lock)
+                .or_else(|_| std::fs::File::options().write(true).open(&lock));
+            let mut run = prepare(Some(path.clone()));
+            if let Err(error) = access {
+                assert_eq!(mode, 0o000);
+                assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+                assert!(run.is_second);
+                assert!(run.offer.is_none());
+                let warning = run.warning.ok_or("missing recovery warning")?;
+                assert!(warning.contains("cannot access the recovery lock"));
+                run.copy.write_now(Some(&at_tempo(130)));
+                run.copy.write_now(None);
+            } else {
+                assert!(!run.is_second);
+                assert_eq!(run.warning, None);
+                assert_eq!(run.offer.as_ref(), Some(&draft));
+                assert!(prepare(Some(path.clone())).is_second);
+            }
+            assert_eq!(std::fs::read(&path)?, original);
+        }
         Ok(())
     }
 
