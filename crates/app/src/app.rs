@@ -120,13 +120,22 @@ impl DrumApp {
         let session_warning = session.is_err().then_some(
             "Cannot resume. Move last-session.json aside to let Syzygy keep a new session.",
         );
+        let recovery = recovery::prepare(own_file(recovery::FILE_NAME));
+        // A saved name may since have become a link to the recovery
+        // copy. Discard must still return to the last saved pattern.
+        let mut snapshot = session.unwrap_or_default();
+        if let Some(snapshot) = &mut snapshot {
+            snapshot.file = snapshot
+                .file
+                .take()
+                .filter(|path| !recovery.copy.owns(path));
+        }
         let Opening {
             model,
             save_point,
             warning: file_warning,
-        } = Opening::from_session(session.unwrap_or_default());
+        } = Opening::from_session(snapshot);
         let audio = AudioLink::new(host.as_mut(), model.bpm);
-        let recovery = recovery::prepare(own_file(recovery::FILE_NAME));
         let mut app = Self {
             save_point,
             history: History::new(&model),
