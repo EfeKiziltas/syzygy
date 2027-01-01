@@ -2570,6 +2570,8 @@ mod tests {
         let path = directory.path().join("practice.json");
         let recovery = crate::recovery::prepare(Some(directory.path().join("recovery.json"))).copy;
         let good = four_tracks();
+        let session = directory.path().join(session::FILE_NAME);
+        assert!(session::can_keep_draft(&session, &good));
         save(&path, &good)?;
         for sound in [
             "../kick.wav".to_owned(),
@@ -2577,6 +2579,7 @@ mod tests {
         ] {
             let model = model_with_sound(sound.into());
             assert!(!recovery.can_offer(&model));
+            assert!(!session::can_keep_draft(&session, &model));
             assert!(save(&path, &model).is_err());
             assert_eq!(load(&path)?, good);
         }
