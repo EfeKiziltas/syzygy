@@ -202,11 +202,13 @@ impl DrumApp {
             .audio
             .arrangement_needed(&wanted.pattern)
             .map(|sample_rate| self.build_arrangement(&wanted.pattern, sample_rate));
-        let layout = &wanted.pattern.tracks.layout;
+        let layout = wanted.pattern.playback().tracks.layout();
         let built = arrangement.is_some();
         let mut change = if built {
             ClockChange::arrangement(
-                self.audio.accepted_tracks().map(|tracks| &tracks.layout),
+                self.audio
+                    .accepted_tracks()
+                    .map(syzygy_document::arrangement::Tracks::layout),
                 layout,
             )
         } else {

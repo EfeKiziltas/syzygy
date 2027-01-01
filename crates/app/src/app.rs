@@ -230,7 +230,7 @@ impl DrumApp {
         let mut input = self.read_input(&ctx, can_play, replaced, was_exporting);
         let before = Layout::of(&self.model);
         let settings_before = self.settings;
-        self.overview.refresh(&before.pattern, &self.model);
+        self.overview.refresh(before.pattern(), &self.model);
         let transport = reported.unwrap_or_default();
         let command = shown.unwrap_or(Command::Play);
         // Retry may see a newer transport and clear the pending Play before
@@ -302,7 +302,7 @@ impl DrumApp {
         }
         // All edits are in. The overview and the output must see the same layout.
         let after = self.wanted();
-        self.note_changes(&before, &after.pattern.tracks.layout, &ctx);
+        self.note_changes(&before, after.pattern.playback().tracks.layout(), &ctx);
         self.history
             .observe(&self.model, input.gesture(&ctx), self.host.now());
         // A deferred click can still cancel Play or mute its first hit.
@@ -419,9 +419,9 @@ impl DrumApp {
     fn realignment(&self, layout: &Layout, running: bool) -> String {
         // The last independent track can still be heard while its rejoin waits.
         if self.playback.has_lost_alignment() && (running || layout.has_own_tempo()) {
-            realignment_after_play_text(&layout.pattern)
+            realignment_after_play_text(layout.pattern())
         } else {
-            realignment_text(&layout.pattern, self.settings.metronome.bar())
+            realignment_text(layout.pattern(), self.settings.metronome.bar())
         }
     }
 

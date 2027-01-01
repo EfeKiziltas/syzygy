@@ -390,7 +390,7 @@ impl SoundLibrary {
         rows: &[TrackRow],
         accepted: Option<&crate::arrangement::Tracks>,
     ) {
-        self.retain(rows, None, accepted.map_or(&[], |tracks| &tracks.voices));
+        self.retain(rows, None, accepted.map_or(&[], |tracks| tracks.voices()));
     }
 
     fn retain(
@@ -1112,19 +1112,20 @@ mod tests {
         let mut model = crate::fixtures::four_tracks();
         let accepted_file = write_wav(dir.path(), "playing.wav")?;
         model.set_sound(0, SoundChoice::file(accepted_file));
-        let tracks = Snapshot::of(&model).tracks;
+        let snapshot = Snapshot::of(&model);
+        let tracks = snapshot.playback().tracks;
         let mut heard = Vec::new();
-        for (voice, _) in &tracks.voices {
+        for (voice, _) in tracks.voices() {
             heard.push(library.sound_for(voice, 8000)?);
         }
         let mut row = row_with(SoundChoice::builtin(0))?;
         for name in ["first.wav", "second.wav", "third.wav"] {
             row.sound = SoundChoice::file(write_wav(dir.path(), name)?);
             library.sound_for(&row.voice(), 8000)?;
-            library.retain_playback(std::slice::from_ref(&row), Some(&tracks));
+            library.retain_playback(std::slice::from_ref(&row), Some(tracks));
             assert_eq!(library.cached_files(), 2);
         }
-        for ((voice, _), original) in tracks.voices.iter().zip(heard) {
+        for ((voice, _), original) in tracks.voices().iter().zip(heard) {
             assert!(library.sound_for(voice, 8000)?.is_same(&original));
         }
         assert_eq!(library.reads(), 4);

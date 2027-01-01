@@ -157,7 +157,10 @@ fn choosing_a_pedal_releases_a_pinned_hand_and_the_reverse() -> Result<(), Box<d
     row_mut(&mut model, 1)?.limb = Some(LeftHand);
     assert_ne!(before, model);
     assert_eq!(before.pattern(), model.pattern());
-    assert_eq!(Snapshot::of(&before).tracks, Snapshot::of(&model).tracks);
+    assert_eq!(
+        Snapshot::of(&before).playback().tracks,
+        Snapshot::of(&model).playback().tracks
+    );
     model.set_sound(1, SoundChoice::builtin(2));
     assert_eq!(row(&model, 1)?.limb, Some(LeftHand));
     let pedal = Kit::shipped()
@@ -565,7 +568,7 @@ fn while_a_track_is_soloed_only_soloed_tracks_are_heard() {
 fn a_track_that_does_not_exist_is_not_heard_and_has_no_strip() {
     let model = four_tracks();
     assert!(!model.is_audible(4));
-    assert!(Snapshot::of(&model).strips.get(4).is_none());
+    assert!(Snapshot::of(&model).playback().strips.get(4).is_none());
 }
 
 #[test]
@@ -576,15 +579,23 @@ fn a_silenced_track_keeps_its_equalizer_and_its_stored_volume() -> Result<(), Bo
     let strip = StripChoice::new(60, EqChoice::new(-4, 2, 5));
     row_mut(&mut model, 1)?.strip = strip;
     let snapshot = Snapshot::of(&model);
-    let silent = snapshot.strips.get(1).copied().ok_or("no strip")?;
+    let silent = snapshot
+        .playback()
+        .strips
+        .get(1)
+        .copied()
+        .ok_or("no strip")?;
     assert!(silent.gain() < f32::EPSILON);
     assert_eq!(silent.eq(), strip.to_settings().eq());
     assert_eq!(row(&model, 1)?.strip, strip);
     // A heard track plays with exactly its own strip: the ride's is at 80.
-    assert_eq!(snapshot.strips.first(), Some(&heard.to_settings()));
+    assert_eq!(
+        snapshot.playback().strips.first(),
+        Some(&heard.to_settings())
+    );
     row_mut(&mut model, 1)?.muted = false;
     assert_eq!(
-        Snapshot::of(&model).strips.get(1),
+        Snapshot::of(&model).playback().strips.get(1),
         Some(&strip.to_settings())
     );
     Ok(())
@@ -1525,10 +1536,13 @@ fn equivalent_tuplets_keep_the_same_overview_and_arrangement() -> Result<(), Box
     ] {
         row_mut(&mut model, 0)?.step = grid;
         let mut cache = OverviewCache::of(&model);
-        let before = Snapshot::of(&model).tracks;
+        let before = Snapshot::of(&model);
         row_mut(&mut model, 0)?.step = StepChoice::Tuplet { strokes, beats: 1 };
         assert!(!cache.refresh(&model.pattern(), &model));
-        assert_eq!(Snapshot::of(&model).tracks, before);
+        assert_eq!(
+            Snapshot::of(&model).playback().tracks,
+            before.playback().tracks
+        );
     }
     Ok(())
 }
