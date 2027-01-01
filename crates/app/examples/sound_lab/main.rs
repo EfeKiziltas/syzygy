@@ -22,6 +22,7 @@ mod work;
 use audition::{Audition, Comparison};
 use playback::{Output, Playback};
 use saving::{Files, Report, Save};
+use syzygy::focus::Press;
 use work::{Work, kit_instrument};
 
 use std::error::Error;
@@ -575,9 +576,9 @@ impl Session {
         }
         let typing = ui.ctx().egui_wants_keyboard_input();
         let closing = self.closing == Closing::Requested && self.saving.is_none();
-        let wait_for_field = closing
-            && (ui.input(syzygy::focus::has_input_for_field)
-                || syzygy::focus::press_waiting(ui.ctx()));
+        let press = Press::current(ui.ctx());
+        let wait_for_field =
+            closing && (ui.input(syzygy::focus::has_input_for_field) || press == Press::Queued);
         if wait_for_field {
             ui.ctx().request_repaint();
         } else if closing {
@@ -653,12 +654,7 @@ impl Session {
         if edit.listen && !is_other {
             self.playback.listen();
         }
-        self.playback.deliver(
-            player,
-            status,
-            Instant::now(),
-            syzygy::focus::hold_preview(ui.ctx()),
-        );
+        self.playback.deliver(player, status, Instant::now(), press);
         // The device wakes the window on loss. No timer for an idle panel.
         if status.is_some() && self.playback.busy() {
             ui.ctx().request_repaint_after(RETRY_INTERVAL);

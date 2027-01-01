@@ -1381,3 +1381,53 @@ fn raw_pointer_copy_keeps_its_target_when_the_kit_save_button_appears() -> TestR
     );
     Ok(())
 }
+
+#[test]
+fn stop_after_a_number_cancels_the_waiting_play() -> TestResult {
+    use syzygy::transport::Command;
+    for reader in [false, true] {
+        let mut w = shown()?;
+        w.run();
+        click(&mut w, "Lab stick");
+        w.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        w.event(egui::Event::Text("40".into()));
+        w.run();
+        assert!(w.ctx.text_edit_focused());
+        // Simulate a Play whose first attempted delivery was refused.
+        let before = Instant::now()
+            .checked_sub(RETRY_INTERVAL * 3)
+            .ok_or("clock")?;
+        let state = w.state_mut();
+        state.audio.calls.clear();
+        state.audio.refuse = true;
+        state
+            .lab
+            .playback
+            .press(&mut state.audio, Command::Play, before);
+        state
+            .lab
+            .playback
+            .deliver(&mut state.audio, state.status, before, super::Press::None);
+        assert!(state.audio.calls.is_empty());
+        // Keep the new mix in the queue when first drawing Stop.
+        state.lab.refresh(false);
+        state.audio.refuse = true;
+        w.step();
+        assert!(w.state().audio.calls.is_empty());
+        let stop = w.get_by_label("Stop");
+        if reader {
+            stop.click_accesskit();
+        } else {
+            let at = stop.rect().center();
+            w.drag_at(at);
+            w.run_steps(2);
+            assert!(!w.state().audio.calls.contains(&Heard::Play));
+            w.drop_at(at);
+        }
+        w.run_steps(4);
+        let calls = &w.state().audio.calls;
+        assert!(calls.contains(&Heard::Stop), "{calls:?}");
+        assert!(!calls.contains(&Heard::Play), "{calls:?}");
+    }
+    Ok(())
+}

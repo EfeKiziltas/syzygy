@@ -232,11 +232,43 @@ pub fn press_waiting(ctx: &Context) -> bool {
         || (ctx.drag_started_id().is_some() && ctx.text_edit_focused())
 }
 
-/// A pending click may itself request Play or Listen. Let it decide
-/// whether the edit it finishes needs an automatic preview.
-#[must_use]
-pub fn hold_preview(ctx: &Context) -> bool {
-    ctx.input(|i| i.pointer.any_down()) || press_waiting(ctx)
+/// Which sounds must wait while a press finishes an edit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    /// There is no press to wait for.
+    None,
+    /// A drag holds the automatic preview.
+    Held,
+    /// Releasing the button could still choose Stop or Mute.
+    Clicking,
+    /// The action after a field edit can still mute a track or cancel Play.
+    Queued,
+}
+
+impl Press {
+    /// Read before the field gives up the keyboard.
+    #[must_use]
+    pub fn current(ctx: &Context) -> Self {
+        if press_waiting(ctx) {
+            Self::Queued
+        } else {
+            ctx.input(|i| {
+                if i.pointer.primary_down() && i.pointer.could_any_button_be_click() {
+                    Self::Clicking
+                } else if i.pointer.any_down() {
+                    Self::Held
+                } else {
+                    Self::None
+                }
+            })
+        }
+    }
+
+    /// Wait for a possible click, without waiting for a drag to finish.
+    #[must_use]
+    pub fn holds_play(self) -> bool {
+        matches!(self, Self::Queued | Self::Clicking)
+    }
 }
 
 /// Discard commands for the old pattern. Let egui see held transport keys

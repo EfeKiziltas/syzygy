@@ -23,6 +23,7 @@ use crate::audio_link::{AudioLink, Command};
 use crate::host::Host;
 use crate::menu::{MenuAction, WEBSITE};
 use crate::ui::{self, Request, Section, TopBarInfo, TopBarOutput, TrackListOutput};
+use syzygy::focus::Press;
 use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::seen::SeenPlaces;
 use syzygy::theme;
@@ -303,8 +304,10 @@ impl DrumApp {
         self.note_changes(&before, &after.pattern.tracks.layout, &ctx);
         self.history
             .observe(&self.model, input.gesture(&ctx), self.host.now());
-        // A Play that is tried again waits for them as well.
-        self.retry(Command::Play, now);
+        // A deferred click can still cancel Play or mute its first hit.
+        if !input.press.holds_play() {
+            self.retry(Command::Play, now);
+        }
         if transport_requested && command == Command::Play && self.pattern_revision == revision {
             self.perform_shown(MenuAction::TogglePlay, shown, &ctx, now);
         }
@@ -318,12 +321,12 @@ impl DrumApp {
             // An old edit cannot preview itself. A fresh Listen can arrive
             // in the same pass that finishes the edit on the new device.
             self.playback.hush();
-        } else {
+        } else if input.press == Press::None {
             self.send_stroke(refused, &ctx);
         }
         // Only now, with everything this frame changed: a close that waited
         // for an export must not miss an edit made in the frame it ended.
-        self.close_if_waiting(&ctx, input.field_busy);
+        self.close_if_waiting(&ctx, input.typed || input.press == Press::Queued);
         self.update_title(&ctx);
         self.keep_copy(&ctx);
         self.keep_settings(&ctx);

@@ -1993,3 +1993,60 @@ fn a_drag_on_the_same_equalizer_band_can_be_undone_back_to_the_typed_number() {
         assert_eq!(h.state().model.master.eq.mid, expected);
     }
 }
+
+#[test]
+fn a_play_retry_waits_for_the_stop_or_mute_that_finishes_typing() -> TestResult {
+    enum Click {
+        Batched,
+        Split,
+        Reader,
+    }
+    for label in ["Stop", "Track 1 mute"] {
+        for click in [Click::Batched, Click::Split, Click::Reader] {
+            let (mut h, menu, output, host) = with_menu();
+            h.run();
+            output.borrow_mut().queue = fake::Queue::Full(100);
+            menu.send(MenuAction::TogglePlay)?;
+            h.run();
+            assert!(calls(&output).is_empty());
+            assert!(h.state().audio.retry_wait(host.borrow().clock).is_some());
+            h.get_by_label(TEMPO).click();
+            h.run();
+            type_text(&mut h, "93");
+            output.borrow_mut().queue = fake::Queue::Open;
+            fake::advance(&host, crate::audio_link::RETRY_INTERVAL);
+            let button = h.get_by_label(label);
+            let at = button.rect().center();
+            match click {
+                Click::Batched => quick_click(&mut h, at),
+                Click::Split => {
+                    // The queue opens on mouse-down, without a prior hover frame.
+                    h.drag_at(at);
+                    steps(&mut h, 2);
+                    assert!(!calls(&output).contains(&Call::Play));
+                    h.drop_at(at);
+                }
+                Click::Reader => {
+                    let event = delayed_click(button);
+                    h.input_mut().events.push(event);
+                }
+            }
+            steps(&mut h, 5);
+            assert_eq!(h.state().model.bpm.bpm(), 93);
+            let sent = calls(&output);
+            if label == "Stop" {
+                assert!(sent.contains(&Call::Stop), "{sent:?}");
+                assert!(!sent.contains(&Call::Play), "{sent:?}");
+            } else {
+                assert!(
+                    matches!(sent.as_slice(),
+                        [Call::Tempo(93), Call::TrackStrip(0, strip), Call::Play]
+                        if strip.gain() < f32::EPSILON
+                    ),
+                    "{sent:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
