@@ -44,6 +44,24 @@ and when does it expire? A cached sample can play even if its file is gone.
 | [Reuse](#work-that-should-stay-done) | Switch away and back with and without an intervening export. Before dropping old data, distinguish a fresh read, a cache hit, a skipped read and a failure. |
 | [Musical advice](#work-that-should-stay-done) | Apply it. Check the other tracks through the full repeat, including hits silenced by a pedal. |
 
+## What the 2.2.3 review caught
+
+[PR 31](https://github.com/EfeKiziltas/syzygy/pull/31) exposed several ways
+the final result could look right while an earlier decision was wrong.
+Use the closest case below when planning a change.
+
+| What the earlier check missed | What to check next time |
+|---|---|
+| A tempo test waited five frames after clicking. Typing 170 immediately could give 70. | [Start typing on release](#a-control-survives-while-its-contents-change). Check the first tempo sent, even if the field later looks right. |
+| Quit checked the destination. A writable folder said nothing about whether the writer could encode a draft. | [Vary the draft](#what-discard-keeps) while keeping the folder writable. Compare the warning with what reopens. |
+| The arrangement builder rejected unequal lengths. An external caller could still reverse just the IDs. No failure in the app was demonstrated. | Borrow from [one snapshot](CONTRIBUTING.md#playback-snapshots). Move a row and change the mix. Check both the old snapshot and the new one. |
+| Looking up every tempo by ID made sense for alignment across moves. The redraw check already treated any move as a change. | In [`Layout`](crates/document/src/arrangement.rs), swap two equal-tempo tracks. Redraw must notice the move. Alignment still follows identity. |
+| Accepted commands arrived in order even when a refusal caused two builds in one frame. | [Count attempts and builds](#work-that-should-stay-done) separately from accepted commands. |
+| Two hand-written lists covered every shipped value but skipped the trial ratio. | [Try one more value](#try-one-more-value) and prove that every consumer preserves it. |
+| A precise 2:1 label assumed the drummer already knew how to find a shuffle. | Ask someone to find a triplet shuffle without prompting them with a ratio. Check the offbeat against the triplet. |
+| A selected swing setting could be correct while the grid still played straight. Adding a hint then displaced a neighbouring reader target. | Compare the stored choice, effective timing and [queued button action](crates/app/src/app/keyboard_tests.rs) across a grid change. |
+| Counting 1–4 correctly twice left someone looking up at beat 3 unsure when to enter. | [Start observing mid-count](#swing-through-the-next-edit). Check the cue against the audible bar through a delayed edit. |
+
 ## Before choosing types
 
 Write down what the drummer expects to change and what must stay the same. Name
@@ -227,6 +245,17 @@ out of the product unless requested.
     MIDI header for 108 ticks per beat and starts at 0, 18, 36 and 48.
     In a copy, use only the first or the second pair to pick the tick
     rate. Each change should fail this check.
+24. With eighths `Xx` at 60 BPM and 48 kHz, choose 1/8 shuffle. Expect
+    the offbeat on frame 32,000, compared with 32,160 at 67%. Choose 1/16
+    shuffle. The offbeat returns to 24,000 and “Straight on this grid”
+    appears. Switch to sixteenths without reselecting shuffle. The hint
+    goes away. Try Follow pattern and a track override. At minimum width,
+    capture a reader click on “Track 1 longer cell” before the hint appears.
+    Deliver it after the hint appears. Only that track should gain one step.
+25. With two bars of four, check beat 3 of each bar. Expect “Count-in 3”
+    then “Last bar · 3”. With one bar, start at “Last bar · 1”. In both
+    cases the first downbeat after the count reads “Beat 1”. Use the
+    audible bar length in case 16, even while the control differs.
 
 ## Sharing that survives a move
 
@@ -309,6 +338,18 @@ Count preview requests separately from the groove as in the
 - While stopped, changing the preset itself should preview the new sound once
   on the edited track. A new preview can replace one still waiting.
 
+Start with 100 BPM. Release the mouse on the field and deliver the first
+digit of 170 in that same frame. Repeat with a one-frame gap and with an
+immediate pointer move. Play must receive 170 before it starts. Try 71
+on Own tempo and both swing percentages, then 11 beside the volume slider.
+
+Batch a click, a paste of 137 into BPM and Open. The unsaved edit must
+leave Open pending before the file picker appears. Repeat with the field
+already focused. Separately, open a different pattern with Play and Space
+queued on the old one. Try Space held and released. Neither should start
+playback. A fresh press should play once. See the
+[input tests](crates/app/src/app/input_tests.rs).
+
 Finish typing a number with a screen-reader click or a press and release
 in one frame. Mute and the number each take one Undo. Play starts with
 no extra hit. Listen plays once, also in Sound Lab. Repeat before Quit,
@@ -371,6 +412,7 @@ steps, the actual text in the editor and the unchanged original file bytes.
 | Situation at Quit | What to check on reopening |
 |---|---|
 | Session writable and write succeeds | Untitled contains the exact draft. The original file is untouched. |
+| Writable folder, unencodable sample path on Unix, no usable recovery | Quit warned of loss. The previous session and saved file survived. |
 | Session blocked, recovery succeeds | Restore offers the playable edits. The warning named the lost notation. |
 | Session blocked, read-only recovery already matches the playable edits | Restore still has those edits. |
 | Session blocked, read-only recovery is stale | Quit warned of loss. An older copy cannot supply the latest edit. |
@@ -379,7 +421,10 @@ steps, the actual text in the editor and the unchanged original file bytes.
 Repeat with only playable edits. A warning about unfinished text should disappear.
 Cancel Quit, change permissions or replace a file, then ask again. Also change
 conditions between the check and the write. A probe cannot guarantee success.
-Use the writer's destination rules for the prediction. Check the actual result
+Use the writer's destination, encoding and size checks for the prediction.
+Try an [oversized session](crates/document/src/storage/session.rs) alongside
+an ordinary draft with invalid notation. Asking alone must never replace a file.
+Recheck at write time. Check the actual result
 and which prior bytes survive. When a recovery offer appears, try Restore and
 Discard in separate runs.
 
@@ -420,6 +465,15 @@ For each expensive read, allocation, synthesis, calculation or upload on a
 repeated path, name the thread, owner, lifetime and inputs. Count work during
 first use, an idle frame, a drag and a refused command. Change each input alone,
 then change an unrelated setting. Check the delivered result alongside the count.
+
+For [Play and its retry](crates/app/src/app/playback_tests.rs), edit a cell,
+change the tempo and press Play in the same frame. Refuse the arrangement.
+On the next pass accept the arrangement but refuse the tempo. Reopen the
+queue 1 ms before the Play retry is due. Expect only the new tempo on
+that pass, then one Play at the deadline. Repeat with Stop while Play
+waits and expect no Play. Count snapshots, builds, attempts and accepted
+commands separately. Expect one final snapshot and at most one arrangement
+build per pass. Never resend an accepted part just because another failed.
 
 For example, changing metronome volume must change the gain while reusing the
 click buffers. Changing sample rate must supply suitable buffers for the new rate.
@@ -469,8 +523,10 @@ In the handoff, give the steps or test filter, expected and actual results,
 and which revisions ran them. Use a commit link or include an unpublished
 probe inline so another workspace can reproduce it. Call something a regression
 only after comparing the same case on an earlier revision. If the comparison
-is missing, say so. Use separate build directories or verify that Cargo rebuilt
-the changed crates, especially with sources unpacked from archives.
+is missing, say so. Give concurrent copies separate `CARGO_TARGET_DIR` paths.
+Even different source directories can reuse a trial build of the same
+crate version. Check which crates Cargo rebuilt, especially for archived
+sources. Confirm expected compiler errors point to the intended change.
 
 After further edits, rerun affected checks. Compare the PR summary and known
 limits with the final code. Label results that still belong to an older commit.
