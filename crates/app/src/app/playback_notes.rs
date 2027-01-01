@@ -207,6 +207,13 @@ mod tests {
         model.set_length(0, 1);
         model.swing = Swing::Eighth(SwingAmount::DEFAULT);
         assert_eq!(change(&model), ClockChange::Redraw);
+        model.set_own_bpm(0, None);
+        let swung = Layout::of(&model);
+        model.swing = Swing::Straight;
+        assert_eq!(
+            ClockChange::arrangement(Some(&swung), &Layout::of(&model)),
+            ClockChange::Same
+        );
         Ok(())
     }
 

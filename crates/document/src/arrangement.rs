@@ -52,9 +52,9 @@ impl Layout {
     #[must_use]
     pub fn changes_clocks(&self, now: &Self) -> bool {
         // The same length in master beats can mean different local grids.
-        self.changes_track_tempo(now)
-            || now.converted_for != self.converted_for
-            || now.ids != self.ids
+        self.ids != now.ids
+            || self.own_tempos != now.own_tempos
+            || self.converted_for != now.converted_for
             || now
                 .pattern
                 .tracks
@@ -557,6 +557,28 @@ mod tests {
         );
         assert_eq!(problems, [expected]);
         Ok(())
+    }
+
+    #[test]
+    fn clock_changes_compare_rows_in_order_even_on_matching_grids() {
+        let mut model = four_tracks();
+        model.rows.truncate(2);
+        model.set_notation(0, "Xx");
+        model.set_notation(1, "Xx");
+        let before = Layout::of(&model);
+        model.move_row(0, 1);
+        let moved = Layout::of(&model);
+        assert!(before.changes_clocks(&moved));
+        assert!(!before.shifts_alignment(&moved));
+        model.set_own_bpm(0, Some(model.bpm));
+        let own = Layout::of(&model);
+        model.set_own_bpm(0, None);
+        model.set_own_bpm(1, Some(model.bpm));
+        let other = Layout::of(&model);
+        assert_eq!(own.pattern(), other.pattern());
+        assert!(own.changes_clocks(&other));
+        model.cycle_step(1, 1);
+        assert!(!other.changes_clocks(&Layout::of(&model)));
     }
 
     #[test]
