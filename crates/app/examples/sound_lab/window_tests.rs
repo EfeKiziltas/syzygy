@@ -1509,3 +1509,25 @@ fn keep_editing_returns_the_keyboard_to_the_lab_knob() -> TestResult {
     assert_ne!(window.state().lab.work.selected().design, before);
     Ok(())
 }
+
+#[test]
+fn keep_editing_returns_enter_to_the_interrupted_lab_button() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab duplicate sound");
+    let count = window.state().lab.work.made.sounds.count();
+    window.get_by_label("Lab duplicate sound").focus();
+    window.run();
+    assert!(
+        window
+            .get_by_label("Lab duplicate sound")
+            .accesskit_node()
+            .is_focused()
+    );
+    close_requested(&mut window);
+    window.run();
+    click(&mut window, "Keep editing");
+    window.key_press(egui::Key::Enter);
+    window.run();
+    assert_eq!(window.state().lab.work.made.sounds.count(), count + 1);
+    Ok(())
+}

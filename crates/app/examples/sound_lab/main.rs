@@ -547,6 +547,11 @@ impl Session {
                 .chain(&self.drafts)
                 .any(|work| work.touched && !self.files.is_saved(work))
             {
+                // Buttons keep focus through finish_edit so a successor can
+                // take it. Capture the one that survived the final draw.
+                self.interrupted = self
+                    .interrupted
+                    .or_else(|| ctx.memory(egui::Memory::focused));
                 self.closing = Closing::Confirm(ctx.cumulative_pass_nr());
             } else {
                 self.close(ctx);
