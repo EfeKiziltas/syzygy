@@ -1862,3 +1862,50 @@ fn a_wav_kept_for_a_missing_file_is_released_after_reload() -> Result<(), Box<dy
     }
     Ok(())
 }
+
+#[test]
+fn returning_to_a_device_keeps_a_sample_after_export_or_changing_sound()
+-> Result<(), Box<dyn Error>> {
+    use std::sync::Arc;
+    use syzygy_document::fixtures::{row_mut, shaker};
+    for exported in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let file = write_wav(dir.path(), "sample.wav")?;
+        let expected = fresh_sound(&file, 44_100)?;
+        let (mut app, mut output, host) = with_sound();
+        app.model.rows.truncate(1);
+        output.borrow_mut().sample_rate = 44_100;
+        row_mut(&mut app.model, 0)?.set_instrument(Arc::new(shaker()?));
+        app.set_custom_sound(0, file.clone());
+        assert!(!app.send_changes());
+        let chosen = row_mut(&mut app.model, 0)?.sound.clone();
+        let other_rate = if exported {
+            let path = dir.path().join("loop.wav");
+            export(&mut app, &host, Export::Wav, &path);
+            assert!(path.is_file());
+            assert_eq!(app.library.cached_files(), 2);
+            EXPORT_SAMPLE_RATE
+        } else {
+            app.model.set_sound(0, SoundChoice::builtin(0));
+            assert!(!app.send_changes());
+            96_000
+        };
+        let reads = app.library.reads();
+        std::fs::remove_file(file)?;
+        for rate in [other_rate, 44_100] {
+            output = switch_output(&mut app, &output, &host, rate);
+            assert!(matches!(app.sounds, Sounds::AsChosen), "at {rate} Hz");
+        }
+        app.model.set_sound(0, chosen);
+        assert!(!app.send_changes());
+        assert!(matches!(app.sounds, Sounds::AsChosen));
+        let sent = calls(&output);
+        let last = sent.iter().rev().find_map(|call| match call {
+            Call::Arrangement(mix) => mix.sound(0),
+            _ => None,
+        });
+        assert_eq!(last, Some(&expected));
+        assert_eq!(app.library.reads(), reads);
+    }
+    Ok(())
+}
