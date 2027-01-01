@@ -45,8 +45,7 @@ fn realignment(pattern: &Pattern, bar: Option<BeatsPerBar>) -> String {
     format!("Realigns every {beats} {} {when}", unit(cycle, "beat"))
 }
 
-/// Where playback is, in words: `Beat 5`, or `Count-in 3` while the metronome counts
-/// the last bars, of this length, before the tracks start.
+/// Beat number during playback or count-in, with a cue in the final bar.
 ///
 /// Musicians count from beat 1. Whole beats only: what changed every tenth would
 /// force ten redraws per beat.
@@ -54,12 +53,15 @@ fn realignment(pattern: &Pattern, bar: Option<BeatsPerBar>) -> String {
 pub fn place_text(position: &Position, bar: BeatsPerBar) -> String {
     let beat = position.beats.floor();
     if position.is_counting_in() {
-        let bar = position.count_bar.unwrap_or(bar);
-        // As the metronome stresses it: the tracks start with the first beat of a bar.
-        format!(
-            "Count-in {:.0}",
-            beat.rem_euclid(f64::from(bar.get())) + 1.0
-        )
+        let bar = f64::from(position.count_bar.unwrap_or(bar).get());
+        // The first track beat is zero. Count back from there using
+        // the bar heard at the output, even during a settings change.
+        let cue = if beat >= -bar {
+            "Last bar ·"
+        } else {
+            "Count-in"
+        };
+        format!("{cue} {:.0}", beat.rem_euclid(bar) + 1.0)
     } else {
         format!("Beat {:.0}", beat + 1.0)
     }

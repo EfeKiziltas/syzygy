@@ -10,7 +10,7 @@ use std::time::Duration;
 use cpal::{BufferSize, ErrorKind, SampleFormat, SupportedBufferSize};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use syzygy_audio::{Arrangement, MAX_TRACKS, Metronome, Mixer, StripSettings, TrackId, Transport};
-use syzygy_engine::{BeatsPerBar, Step, StepDuration, Swing, SwingAmount, Tempo};
+use syzygy_engine::{BeatsPerBar, ExactRatio, Step, StepDuration, Swing, SwingAmount, Tempo};
 use thiserror::Error;
 
 /// How many commands can wait for the audio thread, a Stop aside.
@@ -109,21 +109,30 @@ enum Retired {
     Metronome(Metronome),
 }
 
-/// One byte per beat. The high bit selects sixteenths, zero is straight
-/// and a percentage of one stands for the exact triplet.
+/// The high bit selects sixteenths. Zero is straight and codes
+/// below the first valid percentage are reserved for exact ratios.
 fn swing_code(swing: Swing) -> u8 {
+    let code = |amount| match amount {
+        SwingAmount::Percent(p) => p.get(),
+        SwingAmount::Exact(ExactRatio::Triplet) => 1,
+    };
     match swing {
         Swing::Straight => 0,
-        Swing::Eighth(amount) => amount.percent().unwrap_or(1),
-        Swing::Sixteenth(amount) => amount.percent().unwrap_or(1) | 0x80,
+        Swing::Eighth(amount) => code(amount),
+        Swing::Sixteenth(amount) => code(amount) | 0x80,
     }
 }
 
 fn swing_from(code: u8) -> Swing {
-    if code == 0 {
-        return Swing::Straight;
-    }
-    let amount = SwingAmount::new(code & 0x7f).unwrap_or(SwingAmount::TRIPLET);
+    let amount = match code & 0x7f {
+        1 => SwingAmount::TRIPLET,
+        value => {
+            let Some(amount) = SwingAmount::new(value) else {
+                return Swing::Straight;
+            };
+            amount
+        }
+    };
     if code & 0x80 == 0 {
         Swing::Eighth(amount)
     } else {
@@ -1636,13 +1645,19 @@ mod tests {
     fn swing_codes_preserve_every_amount_and_the_exact_ratio() -> TestResult {
         let percentages =
             SwingAmount::RANGE.map(|percent| SwingAmount::new(percent).ok_or("percent"));
-        for amount in percentages.chain([Ok(SwingAmount::TRIPLET)]) {
+        for amount in percentages.chain(ExactRatio::ALL.map(|ratio| Ok(SwingAmount::Exact(ratio))))
+        {
             let amount = amount?;
             for setting in [Swing::Eighth(amount), Swing::Sixteenth(amount)] {
                 assert_eq!(swing_from(swing_code(setting)), setting);
             }
         }
         assert_eq!(swing_from(swing_code(Swing::Straight)), Swing::Straight);
+        assert_eq!(swing_code(Swing::Eighth(SwingAmount::TRIPLET)), 1);
+        assert_eq!(swing_code(Swing::Sixteenth(SwingAmount::DEFAULT)), 0xbc);
+        for unknown in [2, 50, 76, 128, 255] {
+            assert_eq!(swing_from(unknown), Swing::Straight);
+        }
         Ok(())
     }
 

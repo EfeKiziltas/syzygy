@@ -39,6 +39,14 @@ impl Sounds {
     }
 }
 
+/// A fresh press refreshes missing sounds. A retry already asked for
+/// them and backs off from the time of this frame if the queue is full.
+#[derive(Clone, Copy)]
+enum Play {
+    Pressed,
+    Retry(Instant),
+}
+
 impl DrumApp {
     pub(super) fn toggle_play(&mut self) {
         let command = self.audio.transport().map(|state| self.audio.button(state));
@@ -52,55 +60,80 @@ impl DrumApp {
         self.audio.heard_position(&self.model)
     }
 
-    /// Starts playback, or stops it if it is running. Does nothing without sound.
-    ///
-    /// Starting is from beat 0, so every track lines up again. A sound file
-    /// that could not be loaded is tried again first, so that a file put back
-    /// since then is heard, as it would be in an export. Only then: nothing
-    /// looks at the disk while all sounds are in order. Play is not sent ahead
-    /// of a change the audio thread has no room for yet (see
-    /// [`ready_to_play`](Self::ready_to_play)).
+    /// Stop takes priority over edits and file dialogs. Autoplay can
+    /// start outside a frame, when there is no final snapshot to reuse.
     pub(super) fn press_transport(&mut self, command: Option<Command>) {
-        let Some(command) = command else {
-            // Nothing can play. The notice says why, unless it was dismissed.
-            self.notices.remind(Topic::Output);
-            return;
-        };
         match command {
-            Command::Stop => self.playback.hush(),
-            Command::Play => {
-                self.playback.starts();
-                if matches!(self.sounds, Sounds::StandIn(_)) {
-                    self.ask_for_sounds();
-                }
-                if !self.ready_to_play() {
-                    self.audio.hold(Command::Play, self.host.now());
-                    return;
-                }
+            None => {
+                self.notices.remind(Topic::Output);
+            }
+            Some(Command::Stop) => {
+                self.playback.hush();
+                self.audio
+                    .send_transport(Command::Stop, false, self.host.now());
+            }
+            Some(Command::Play) => {
+                self.send_and_play(&self.wanted(), Play::Pressed);
             }
         }
-        self.audio.send_transport(command, false, self.host.now());
     }
 
-    /// Sends `command` again if it is the one the audio thread did not take
-    /// and its time has come (see [`AudioLink::due`](crate::audio_link::AudioLink::due)).
-    ///
-    /// A Stop never waits. It is tried again before anything else in a frame,
-    /// ahead of a file dialog that the frame may open. A Play waits until it
-    /// is [ready](Self::ready_to_play), so that it never starts with older
-    /// settings, and is tried again at the end of the frame, after its edits.
-    pub(super) fn retry(&mut self, command: Command, now: Instant) {
-        if !self.audio.due(command, now) {
-            return;
+    /// A pending Stop never waits for the current pattern or a file dialog.
+    pub(super) fn retry_stop(&mut self, now: Instant) {
+        if self.audio.due(Command::Stop, now) {
+            self.audio
+                .send_transport(Command::Stop, true, self.host.now());
         }
-        if command == Command::Play && !self.ready_to_play() {
-            self.audio.hold(command, now + RETRY_INTERVAL);
-        } else if self.audio.send_transport(command, true, self.host.now())
-            && command == Command::Play
-        {
-            // The first buffer may arrive after the original press has stopped waking the window.
-            self.playback.expect_transport_update(self.host.now());
+    }
+
+    /// Deliver edits once, whether Play is new, due for retry or still
+    /// waiting for a deferred gesture that can cancel it.
+    pub(super) fn deliver_frame(
+        &mut self,
+        wanted: &Wanted,
+        play: bool,
+        press: syzygy::focus::Press,
+        now: Instant,
+    ) -> bool {
+        if play && !self.is_asking() {
+            self.playback.expect_transport_update(now);
+            self.send_and_play(wanted, Play::Pressed)
+        } else if !press.holds_play() && self.audio.due(Command::Play, now) {
+            self.send_and_play(wanted, Play::Retry(now))
+        } else {
+            self.send_wanted(wanted)
         }
+    }
+
+    /// Give the device the final edits once. A queue refusal holds back
+    /// Play and any preview. Other problems keep their own notices.
+    fn send_and_play(&mut self, wanted: &Wanted, play: Play) -> bool {
+        if let Play::Pressed = play {
+            self.playback.starts();
+            // The file may be back on disk even without an edit.
+            if matches!(self.sounds, Sounds::StandIn(_)) {
+                self.ask_for_sounds();
+            }
+        }
+        let refused = self.send_wanted(wanted);
+        if refused {
+            let next = match play {
+                Play::Pressed => self.host.now(),
+                Play::Retry(now) => now + RETRY_INTERVAL,
+            };
+            self.audio.hold(Command::Play, next);
+        } else {
+            let retry = matches!(play, Play::Retry(_));
+            if self
+                .audio
+                .send_transport(Command::Play, retry, self.host.now())
+                && retry
+            {
+                // A late first buffer may arrive after the original press stopped waking the window.
+                self.playback.expect_transport_update(self.host.now());
+            }
+        }
+        refused
     }
 
     /// Everything that the audio thread is to have now.
@@ -109,15 +142,6 @@ impl DrumApp {
             pattern: Snapshot::of(&self.model),
             metronome: self.settings.metronome,
         }
-    }
-
-    /// Whether Play can be sent now. Pending changes are sent first, and Play
-    /// has to wait only if the audio thread's queue refused one of them, or
-    /// the first beats would be played without it. Another kind of problem
-    /// does not hold Play back.
-    fn ready_to_play(&mut self) -> bool {
-        let wanted = self.wanted();
-        !self.audio.pending(&wanted) || !self.send_wanted(&wanted)
     }
 
     /// What is `wanted` of the model, with the sound of every track at `sample_rate`,
@@ -202,11 +226,13 @@ impl DrumApp {
             .audio
             .arrangement_needed(&wanted.pattern)
             .map(|sample_rate| self.build_arrangement(&wanted.pattern, sample_rate));
-        let layout = &wanted.pattern.tracks.layout;
+        let layout = wanted.pattern.playback().tracks.layout();
         let built = arrangement.is_some();
         let mut change = if built {
             ClockChange::arrangement(
-                self.audio.accepted_tracks().map(|tracks| &tracks.layout),
+                self.audio
+                    .accepted_tracks()
+                    .map(syzygy_document::arrangement::Tracks::layout),
                 layout,
             )
         } else {

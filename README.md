@@ -140,11 +140,15 @@ screens, scroll down to reach the lower tracks and the overview.
   tuplets and the metronome always stay even.
   - **Straight (50%)** gives both notes equal time. The default swing is 60%.
     Drag or type 51 to 75 for the share of the pair taken by the first note.
-    Choose **exact 2:1** to land on the last note of a triplet. At 67% the
-    stroke falls a little later.
+    For a 3:1 feel, set 75%. For an exact 2:1 feel, choose **1/8 shuffle**
+    or **1/16 shuffle**. Play `Xx` on an eighth-note grid and switch from
+    Straight to 1/8 shuffle to hear the first and third parts of a triplet.
+    At 67% the second stroke falls a little later.
   - Tracks start on **Follow pattern**. To keep the kick even, choose
     **Straight (50%)** on its own Swing menu. Give the ride its own amount
     in the same way. Choose **Follow pattern** to link it again.
+    **Straight on this grid** means the track keeps your choice but plays
+    evenly. Switch to a compatible grid to hear the swing again.
   - Each track uses its own beat. A swing edit starts on the next beat
     after the audio thread receives it. A full queue can delay the change.
     Changing the note length replaces the grid and its timing immediately.
@@ -163,8 +167,9 @@ screens, scroll down to reach the lower tracks and the overview.
   - **Beats in a bar**, from 1 to 16. The first beat of a bar clicks higher, and
     the top bar counts in such bars when it says where the tracks realign.
   - **Count-in**: how much it counts before the tracks start when you press Play:
-    1 bar, 2 bars, or Off. The top bar shows the number, as in "Count-in 3". Stop
-    ends the count, and unticking the metronome starts the tracks at once. Another
+    1 bar, 2 bars, or Off. The top bar shows the beat. With two bars you see
+    “Count-in 3” in the first bar and “Last bar · 3” in the second. A one-bar
+    count starts at “Last bar · 1”. Stop ends the count, and unticking the metronome starts the tracks at once. Another
     length counts from the next Play on. Changing **Beats in a bar** during
     a count changes the numbering from the next click you hear.
   - **Click while playing**: untick it to hear only the count-in, and then the tracks

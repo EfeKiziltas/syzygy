@@ -490,6 +490,55 @@ fn moving_a_track_while_playing_changes_nothing_that_is_heard_and_keeps_every_cl
 }
 
 #[test]
+fn the_straight_grid_hint_follows_the_tracks_actual_timing() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let shuffle = Swing::Sixteenth(SwingAmount::TRIPLET);
+    let mut model = sixteenths(&[(Instrument::Ride, "Xx")]);
+    model.swing = shuffle;
+    let mut rig = Rig::new(model)?;
+    let four = StepChoice::Tuplet {
+        strokes: 4,
+        beats: 1,
+    };
+    for (step, own, hint) in [
+        (StepChoice::Quarter, None, true),
+        (StepChoice::Eighth, None, true),
+        (StepChoice::Eighth, Some(Swing::Straight), false),
+        (
+            StepChoice::Eighth,
+            Some(Swing::Eighth(SwingAmount::DEFAULT)),
+            false,
+        ),
+        (StepChoice::EighthTriplet, Some(shuffle), true),
+        (four, Some(shuffle), true),
+        (StepChoice::Sixteenth, Some(shuffle), false),
+        (four, None, true),
+        (StepChoice::Sixteenth, None, false),
+    ] {
+        let track = rig
+            .harness
+            .state_mut()
+            .model
+            .rows
+            .first_mut()
+            .ok_or("ride")?;
+        track.step = step;
+        track.swing = own;
+        rig.run();
+        assert_eq!(
+            rig.harness
+                .query_by_label("Straight on this grid")
+                .is_some(),
+            hint,
+            "{step:?} {own:?}"
+        );
+        assert_eq!(row(&rig.harness, 0)?.swing, own);
+        assert_eq!(rig.harness.state().model.swing, shuffle);
+    }
+    Ok(())
+}
+
+#[test]
 fn swing_follows_the_pattern_until_overridden_and_undo_restores_the_link() -> TestResult {
     use syzygy_engine::{Swing, SwingAmount};
     let mut rig = Rig::new(sixteenths(&[
@@ -539,7 +588,7 @@ fn swing_follows_the_pattern_until_overridden_and_undo_restores_the_link() -> Te
     assert!(audio.iter().take(1_560).all(|s| *s == 0.0));
     assert!(audio.iter().skip(1_560).any(|s| *s != 0.0));
     rig.click("Track 1 swing");
-    rig.click("1/8 swing · exact 2:1");
+    rig.click("1/8 shuffle · triplet feel (2:1)");
     assert_eq!(
         row(&rig.harness, 0)?.swing,
         Some(Swing::Eighth(SwingAmount::TRIPLET))
@@ -597,7 +646,7 @@ fn swing_retries_only_the_last_edit_until_the_queue_accepts_it() -> TestResult {
     rig.click("1/8 swing");
     rig.set("Pattern swing percentage", 75.0);
     rig.click("Track 1 swing");
-    rig.click("1/16 swing · exact 2:1");
+    rig.click("1/16 shuffle · triplet feel (2:1)");
     assert_eq!(rig.heard, before);
     rig.output.borrow_mut().queue = fake::Queue::Open;
     rig.run();
@@ -716,7 +765,7 @@ fn a_swing_edit_that_misses_a_beat_waits_for_the_next_one() -> TestResult {
     let before = rig.heard;
     rig.output.borrow_mut().queue = fake::Queue::Full(1000);
     rig.click("Pattern swing");
-    rig.click("1/16 swing · exact 2:1");
+    rig.click("1/16 shuffle · triplet feel (2:1)");
     rig.render(0.2);
     assert_eq!(rig.heard, before);
     rig.output.borrow_mut().queue = fake::Queue::Open;
@@ -776,7 +825,7 @@ fn undoing_removal_before_the_next_buffer_keeps_the_sounding_swing() -> TestResu
     rig.click("Play");
     rig.render(0.315);
     rig.click("Pattern swing");
-    rig.click("1/8 swing · exact 2:1");
+    rig.click("1/8 shuffle · triplet feel (2:1)");
     rig.render(0.035);
     let id = row(&rig.harness, 0)?.id;
     let before = rig

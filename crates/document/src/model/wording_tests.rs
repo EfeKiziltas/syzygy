@@ -190,14 +190,15 @@ fn the_place_is_a_beat_or_what_the_metronome_counts() -> Result<(), Box<dyn Erro
         (0.0, bar(4)?, "Beat 1"),
         (0.99, bar(4)?, "Beat 1"),
         (41.5, bar(3)?, "Beat 42"),
-        (-4.0, bar(4)?, "Count-in 1"),
-        (-3.01, bar(4)?, "Count-in 1"),
-        (-0.01, bar(4)?, "Count-in 4"),
+        (-4.01, bar(4)?, "Count-in 4"),
+        (-4.0, bar(4)?, "Last bar · 1"),
+        (-3.01, bar(4)?, "Last bar · 1"),
+        (-0.01, bar(4)?, "Last bar · 4"),
         // Two bars, so it counts twice to the end of one.
         (-6.0, bar(3)?, "Count-in 1"),
         (-3.5, bar(3)?, "Count-in 3"),
-        (-3.0, bar(3)?, "Count-in 1"),
-        (-1.0, bar(1)?, "Count-in 1"),
+        (-3.0, bar(3)?, "Last bar · 1"),
+        (-1.0, bar(1)?, "Last bar · 1"),
     ] {
         assert_eq!(place_text(&Position::steady(beats), bar), text, "{beats}");
     }
@@ -206,6 +207,11 @@ fn the_place_is_a_beat_or_what_the_metronome_counts() -> Result<(), Box<dyn Erro
         start: -4.0,
         ..Position::steady(-3.0)
     };
-    assert_eq!(place_text(&start, bar(3)?), "Count-in 1");
+    assert_eq!(place_text(&start, bar(3)?), "Last bar · 1");
+    let heard = Position {
+        count_bar: Some(bar(3)?),
+        ..Position::steady(-3.01)
+    };
+    assert_eq!(place_text(&heard, bar(7)?), "Count-in 3");
     Ok(())
 }

@@ -18,14 +18,14 @@ use crate::sound_library::SoundLibrary;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layout {
     /// The tracks as the audio plays them, in master beats.
-    pub pattern: Pattern,
+    pattern: Pattern,
     /// The name of each track, which the audio keeps its clock and its sound under.
-    pub ids: Vec<TrackId>,
+    ids: Vec<TrackId>,
     /// The own tempo of each track, if it has one.
-    pub own_tempos: Vec<Option<Tempo>>,
+    own_tempos: Vec<Option<Tempo>>,
     /// The master tempo the steps of the own-tempo tracks were converted for;
     /// `None` when no track has an own tempo, as nothing then depends on it.
-    pub converted_for: Option<Tempo>,
+    converted_for: Option<Tempo>,
 }
 
 impl Layout {
@@ -39,6 +39,35 @@ impl Layout {
             converted_for: own_tempos.iter().any(Option::is_some).then_some(model.bpm),
             own_tempos,
         }
+    }
+
+    /// The score in master beats, with rows in playback order.
+    #[must_use]
+    pub const fn pattern(&self) -> &Pattern {
+        &self.pattern
+    }
+
+    /// Whether accepting the new arrangement calls for another reading
+    /// of the track clocks, even if the master tempo is still pending.
+    #[must_use]
+    pub fn changes_clocks(&self, now: &Self) -> bool {
+        // The same length in master beats can mean different local grids.
+        self.ids != now.ids
+            || self.own_tempos != now.own_tempos
+            || self.converted_for != now.converted_for
+            || now
+                .pattern
+                .tracks
+                .iter()
+                .zip(&self.pattern.tracks)
+                .zip(&now.own_tempos)
+                .any(|((new, old), own)| {
+                    // A different repeat can turn a whole-cycle offset
+                    // into a partial one on an independent clock.
+                    new.step.beats() != old.step.beats()
+                        || new.cell.len() != old.cell.len()
+                        || (own.is_some() && new.step.period() != old.step.period())
+                })
     }
 
     /// Whether any track has an own tempo.
@@ -78,13 +107,23 @@ impl Layout {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tracks {
     /// The tracks and their timing.
-    pub layout: Layout,
+    layout: Layout,
     /// What each track sounds like, with what stands in while that is a file
     /// that cannot be loaded.
-    pub voices: Vec<(Voice, Design)>,
+    voices: Vec<(Voice, Design)>,
 }
 
 impl Tracks {
+    /// The timing used to build these voices.
+    #[must_use]
+    pub const fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    pub(crate) fn voices(&self) -> &[(Voice, Design)] {
+        &self.voices
+    }
+
     /// Whether these tracks can keep the arrangement already playing.
     #[must_use]
     pub fn same_playback(&self, other: &Self) -> bool {
@@ -108,19 +147,51 @@ impl Tracks {
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     /// The tracks, which take an arrangement to change.
-    pub tracks: Tracks,
+    tracks: Tracks,
     /// Whether each track is heard: not muted, nor silent beside a soloed one.
-    pub heard: Vec<bool>,
+    heard: Vec<bool>,
+    /// The master tempo.
+    bpm: Tempo,
+    /// The master volume and equalizer.
+    master: StripChoice,
+    /// The strip of each track as the audio plays it, so a mute or a solo
+    /// somewhere else changes it too.
+    strips: Vec<StripSettings>,
+}
+
+/// The parts of a snapshot sent to the player. Borrow the ordered tracks
+/// and strips together so neither can be changed under an existing snapshot.
+pub struct Playback<'a> {
+    /// What has to be replaced as one arrangement.
+    pub tracks: &'a Tracks,
     /// The master tempo.
     pub bpm: Tempo,
     /// The master volume and equalizer.
     pub master: StripChoice,
-    /// The strip of each track as the audio plays it, so a mute or a solo
-    /// somewhere else changes it too.
-    pub strips: Vec<StripSettings>,
+    /// Mixer settings in track order.
+    pub strips: &'a [StripSettings],
 }
 
 impl Snapshot {
+    /// Playback uses the mixed strips. WAV preparation also needs the
+    /// separate mute and solo decisions, even when gain is zero.
+    #[must_use]
+    pub fn playback(&self) -> Playback<'_> {
+        let Self {
+            tracks,
+            heard: _,
+            bpm,
+            master,
+            strips,
+        } = self;
+        Playback {
+            tracks,
+            bpm: *bpm,
+            master: *master,
+            strips,
+        }
+    }
+
     /// What `model` asks for now.
     #[must_use]
     pub fn of(model: &Model) -> Self {
@@ -231,7 +302,7 @@ fn build(
     let wav = matches!(destination, Destination::Wav);
     let Tracks { layout, voices } = &wanted.tracks;
     let count = layout.pattern.tracks.len();
-    // Public callers can supply a partial snapshot. A zip would silently drop tracks.
+    // Check the parallel collections before any zip could silently drop a track.
     if [
         voices.len(),
         wanted.heard.len(),
@@ -300,6 +371,32 @@ mod tests {
         let mut model = base.clone();
         model.set_own_bpm(0, Some(Tempo::new(bpm)?));
         Ok(model)
+    }
+
+    #[test]
+    fn a_snapshot_keeps_its_order_and_mix_through_later_edits() -> TestResult {
+        let mut model = with_first_own_tempo(&four_tracks(), 81)?;
+        let first = model.rows.first_mut().ok_or("track")?;
+        let id = TrackId(first.id.get());
+        first.muted = true;
+        let wanted = Snapshot::of(&model);
+        model.move_row(0, 1);
+        model.set_own_bpm(1, None);
+        model.rows.get_mut(1).ok_or("moved track")?.muted = false;
+        let edited = Snapshot::of(&model);
+        let mut library = SoundLibrary::new();
+        for (snapshot, index, own) in [(&wanted, 0, true), (&edited, 1, false)] {
+            let view = snapshot.playback();
+            let (mix, problems) = arrange(snapshot, &mut library, RATE);
+            assert_eq!(problems, []);
+            assert_eq!(mix.track_id(index), id);
+            assert_eq!(mix.pattern(), view.tracks.layout().pattern());
+            assert_eq!(view.tracks.layout().has_own_tempo(), own);
+            assert_eq!(view.strips.get(index), Some(&mix.strip(index)));
+        }
+        assert!(wanted.playback().strips.first().ok_or("old strip")?.gain() < f32::EPSILON);
+        assert!(edited.playback().strips.get(1).ok_or("new strip")?.gain() > 0.0);
+        Ok(())
     }
 
     #[test]
@@ -460,6 +557,28 @@ mod tests {
         );
         assert_eq!(problems, [expected]);
         Ok(())
+    }
+
+    #[test]
+    fn clock_changes_compare_rows_in_order_even_on_matching_grids() {
+        let mut model = four_tracks();
+        model.rows.truncate(2);
+        model.set_notation(0, "Xx");
+        model.set_notation(1, "Xx");
+        let before = Layout::of(&model);
+        model.move_row(0, 1);
+        let moved = Layout::of(&model);
+        assert!(before.changes_clocks(&moved));
+        assert!(!before.shifts_alignment(&moved));
+        model.set_own_bpm(0, Some(model.bpm));
+        let own = Layout::of(&model);
+        model.set_own_bpm(0, None);
+        model.set_own_bpm(1, Some(model.bpm));
+        let other = Layout::of(&model);
+        assert_eq!(own.pattern(), other.pattern());
+        assert!(own.changes_clocks(&other));
+        model.cycle_step(1, 1);
+        assert!(!other.changes_clocks(&Layout::of(&model)));
     }
 
     #[test]

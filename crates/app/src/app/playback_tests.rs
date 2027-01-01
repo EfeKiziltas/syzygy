@@ -428,8 +428,10 @@ fn mute_the_first_track(app: &mut DrumApp) {
 
 /// Sends the command that waits again, whichever it is, as a frame does.
 fn retry_any(app: &mut DrumApp, now: Instant) {
-    app.retry(Command::Stop, now);
-    app.retry(Command::Play, now);
+    app.retry_stop(now);
+    if app.audio.due(Command::Play, now) {
+        app.deliver_frame(&app.wanted(), false, syzygy::focus::Press::None, now);
+    }
 }
 
 fn slow_down(app: &mut DrumApp) {
@@ -1907,5 +1909,68 @@ fn returning_to_a_device_keeps_a_sample_after_export_or_changing_sound()
         assert_eq!(last, Some(&expected));
         assert_eq!(app.library.reads(), reads);
     }
+    Ok(())
+}
+
+#[test]
+fn play_and_retry_try_one_arrangement_per_frame() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, menu, output, host) = with_menu();
+    h.run();
+    h.state_mut()
+        .set_custom_sound(0, dir.path().join("ride.wav"));
+    output.borrow_mut().calls.clear();
+    let reads = h.state().library.reads();
+    output.borrow_mut().queue = Queue::Full(2);
+    menu.send(MenuAction::TogglePlay)?;
+    h.step();
+    assert_eq!(output.borrow().queue, Queue::Full(1));
+    assert_eq!(h.state().library.reads(), reads + 1);
+    assert_eq!(calls(&output), []);
+    h.state_mut().model.set_notation(0, "Xx...");
+    fake::advance(&host, RETRY_INTERVAL);
+    h.step();
+    assert_eq!(output.borrow().queue, Queue::Open);
+    assert_eq!(h.state().library.reads(), reads + 1);
+    assert_eq!(calls(&output), []);
+    write_wav(dir.path(), "ride.wav")?;
+    let early = std::time::Duration::from_millis(1);
+    fake::advance(
+        &host,
+        RETRY_INTERVAL.checked_sub(early).ok_or("retry interval")?,
+    );
+    h.step();
+    assert!(matches!(calls(&output).as_slice(), [Call::Arrangement(_)]));
+    fake::advance(&host, early);
+    h.step();
+    let sent = calls(&output);
+    let [Call::Arrangement(mix), Call::Play] = sent.as_slice() else {
+        return Err("expected the current arrangement then a single Play".into());
+    };
+    assert_eq!(mix.pattern(), &h.state().model.pattern());
+    assert!(matches!(h.state().sounds, Sounds::AsChosen));
+    assert_eq!(h.state().library.reads(), reads + 2);
+    h.step();
+    assert_eq!(calls(&output), sent);
+    Ok(())
+}
+
+#[test]
+fn a_partial_send_can_finish_before_retrying_play() -> Result<(), Box<dyn Error>> {
+    let (mut h, menu, output, host) = with_menu();
+    h.run();
+    h.state_mut().model.set_notation(0, "Xx...");
+    slow_down(h.state_mut());
+    output.borrow_mut().calls.clear();
+    output.borrow_mut().queue = Queue::FullAfter(1);
+    menu.send(MenuAction::TogglePlay)?;
+    h.step();
+    assert!(matches!(calls(&output).as_slice(), [Call::Arrangement(_)]));
+    fake::advance(&host, RETRY_INTERVAL);
+    h.step();
+    assert!(matches!(
+        calls(&output).as_slice(),
+        [Call::Arrangement(_), Call::Tempo(73), Call::Play]
+    ));
     Ok(())
 }

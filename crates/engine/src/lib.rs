@@ -51,7 +51,7 @@ pub use overview::{
 pub use part::{Part, PercussionKey};
 pub use pattern::{Event, Pattern};
 pub use step::{ParseStepError, Step};
-pub use swing::{Swing, SwingAmount};
+pub use swing::{ExactRatio, Swing, SwingAmount, SwingPercent};
 pub use time::{Beats, StepDuration, StepPosition, Tempo, TimeError, frame_at};
 pub use track::{IndexedStroke, Track};
 

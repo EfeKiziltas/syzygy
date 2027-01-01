@@ -45,21 +45,39 @@ pub fn has_input_for_field(input: &egui::InputState) -> bool {
     input.events.iter().any(for_field)
 }
 
+fn is_text(event: &egui::Event) -> bool {
+    use egui::Event;
+    matches!(
+        event,
+        Event::Text(_) | Event::Paste(_) | Event::Ime(egui::ImeEvent::Commit(_))
+    )
+}
+
 fn for_field(event: &egui::Event) -> bool {
     use egui::Event;
     use egui::accesskit::{ActionData, ActionRequest};
-    matches!(
-        event,
-        Event::Text(_)
-            | Event::Cut
-            | Event::Paste(_)
-            | Event::Ime(egui::ImeEvent::Commit(_))
-            | Event::Key { pressed: true, .. }
-            | Event::AccessKitActionRequest(ActionRequest {
-                data: Some(ActionData::Value(_)),
-                ..
-            })
-    )
+    is_text(event)
+        || matches!(
+            event,
+            Event::Cut
+                | Event::Key { pressed: true, .. }
+                | Event::AccessKitActionRequest(ActionRequest {
+                    data: Some(ActionData::Value(_)),
+                    ..
+                })
+        )
+}
+
+/// A release can still belong to a press delivered to the active editor.
+/// Open retires the next press with its keys, including Space on Play.
+#[must_use]
+pub fn text_waiting(ctx: &Context) -> bool {
+    ctx.plugin_or_default::<WindowEvents>()
+        .lock()
+        .after_edit
+        .iter()
+        .take_while(|event| !starts_press(event))
+        .any(is_text)
 }
 
 /// Keep edits, presses and close commands in order at the frame boundary.
@@ -145,6 +163,42 @@ fn press_after_edit(events: &[egui::Event], field: Id) -> Option<usize> {
     })
 }
 
+fn reader_click(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::AccessKitActionRequest(request) if request.action == egui::accesskit::Action::Click)
+}
+
+// The text event paired with a Space press may belong to a button.
+fn starts_press(event: &egui::Event) -> bool {
+    use egui::Event;
+    matches!(
+        event,
+        Event::PointerButton { pressed: true, .. }
+            | Event::Key {
+                key: egui::Key::Space,
+                pressed: true,
+                ..
+            }
+    ) || reader_click(event)
+}
+
+/// A number becomes a text field one pass after its click. Keep the
+/// first text and any following action together until it has the keyboard.
+/// Split before hit testing, so a later pointer move cannot redirect the click.
+fn text_after_click(events: &[egui::Event]) -> Option<usize> {
+    let mut batch = events.iter();
+    let click = batch.position(|event| {
+        matches!(
+            event,
+            egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                ..
+            }
+        ) || reader_click(event)
+    })?;
+    batch.any(is_text).then_some(click + 1)
+}
+
 impl egui::Plugin for WindowEvents {
     fn debug_name(&self) -> &'static str {
         "window events"
@@ -164,17 +218,22 @@ impl egui::Plugin for WindowEvents {
                 std::mem::swap(&mut self.after_edit, &mut input.events);
             }
         }
-        if !input.events.is_empty()
-            && ctx.text_edit_focused()
-            && let Some(field) = ctx.memory(Memory::focused)
-            && let Some(index) = press_after_edit(&input.events, field)
-            // A field can stay focused even after its commit pass.
-            // Never postpone the same click twice.
-            && !(committed && index == 0)
-        {
-            self.commit_pass = index == 0;
-            self.after_edit = input.events.split_off(index);
-            ctx.request_repaint();
+        if !input.events.is_empty() {
+            let press = ctx
+                .memory(Memory::focused)
+                .filter(|_| ctx.text_edit_focused())
+                .and_then(|field| press_after_edit(&input.events, field))
+                // Never postpone the same click twice.
+                .filter(|&index| !(committed && index == 0));
+            let split = press
+                .into_iter()
+                .chain(text_after_click(&input.events))
+                .min();
+            if let Some(index) = split {
+                self.commit_pass = index == 0;
+                self.after_edit = input.events.split_off(index);
+                ctx.request_repaint();
+            }
         }
         self.old.replay(&input.events);
     }

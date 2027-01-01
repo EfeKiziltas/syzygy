@@ -72,10 +72,11 @@ pub fn read(path: &Path) -> Result<Option<Snapshot>, StorageError> {
     Ok(Some(Snapshot { model, file }))
 }
 
-/// Whether [`write()`] would work as things are now.
+/// Whether Discard can keep this draft as Untitled. A writable folder
+/// alone cannot guarantee that the contents fit or can be encoded.
 #[must_use]
-pub fn can_be_written(path: &Path) -> bool {
-    read(path).is_ok() && files::can_be_written(path)
+pub fn can_keep_draft(path: &Path, model: &Model) -> bool {
+    files::can_be_written(path) && prepare(path, model, None).is_ok()
 }
 
 /// Keeps the final state in one atomic write. Discard passes no file name.
@@ -84,6 +85,16 @@ pub fn can_be_written(path: &Path) -> bool {
 ///
 /// When what is at `path` is not a session, or it cannot be written.
 pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), StorageError> {
+    let (dir, bytes) = prepare(path, model, file)?;
+    std::fs::create_dir_all(dir)?;
+    Ok(files::write_exact(path, &bytes)?)
+}
+
+fn prepare(
+    path: &Path,
+    model: &Model,
+    file: Option<&Path>,
+) -> Result<(PathBuf, Vec<u8>), StorageError> {
     // A user may have saved a pattern here and since opened another file,
     // or opened this one under a different name. Recheck before replacing it.
     read(path)?;
@@ -102,8 +113,7 @@ pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), Stor
     };
     let bytes = super::encoded(serde_json::to_vec(&session))?;
     super::check_size(bytes.len())?;
-    std::fs::create_dir_all(dir)?;
-    Ok(files::write_exact(path, &bytes)?)
+    Ok((dir, bytes))
 }
 
 #[cfg(test)]

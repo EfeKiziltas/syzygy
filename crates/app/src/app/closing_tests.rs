@@ -1200,3 +1200,60 @@ fn menu_quit_asks_about_a_wav_chosen_in_the_same_frame() -> Result<(), Box<dyn E
     assert!(!window_commands(&harness).contains(&egui::ViewportCommand::Close));
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn discard_checks_the_draft_even_in_a_writable_folder() -> Result<(), Box<dyn Error>> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+    for encodable in [true, false] {
+        let folder = tempfile::tempdir()?;
+        let root = folder.path();
+        let data = root.join("data");
+        let ctx = egui::Context::default();
+        let mut app = launched(&data);
+        let file = root.join("original.json");
+        assert!(app.save_to(&file));
+        let before = std::fs::read(&file)?;
+        app.window.phase = Phase::Closing;
+        eframe::App::on_exit(&mut app);
+        drop(app);
+        let mut app = launched(&data);
+        let session = data.join(storage::session::FILE_NAME);
+        let prior = std::fs::read(&session)?;
+        let wav = if encodable {
+            super::test_support::write_wav(root, "regular.wav")?
+        } else {
+            // Some filesystems reject this name before the session writer sees it.
+            root.join(OsStr::from_bytes(b"sample-\xff.wav"))
+        };
+        app.set_custom_sound(0, wav);
+        app.model.set_notation(0, "Xx?");
+        app.ask_first(Then::Quit, &ctx);
+        let hint = app
+            .window
+            .question()
+            .and_then(|q| q.discard_hint)
+            .ok_or("missing hint")?;
+        let expected = if encodable {
+            "will try to reopen"
+        } else {
+            "will lose these changes"
+        };
+        assert!(hint.contains(expected), "{hint}");
+        assert_eq!(std::fs::read(&session)?, prior);
+        app.answer(Answer::Discard, &ctx);
+        eframe::App::on_exit(&mut app);
+        drop(app);
+        assert_eq!(std::fs::read(&file)?, before);
+        let after = launched(&data);
+        assert!(after.recovered.is_none());
+        if encodable {
+            assert!(after.save_point.path().is_none());
+            assert_eq!(row(&after.model, 0)?.notation, "Xx?");
+        } else {
+            assert_eq!(std::fs::read(&session)?, prior);
+            assert_eq!(after.save_point.path(), Some(file.as_path()));
+        }
+    }
+    Ok(())
+}

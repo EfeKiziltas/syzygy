@@ -1720,7 +1720,14 @@ fn a_reader_finishing_a_knob_with_play_or_listen_hears_only_that_action() -> Tes
 
 #[test]
 fn opening_retires_input_queued_behind_a_field_commit() -> TestResult {
-    for held in [false, true] {
+    for (held, with_text, pointer) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (false, true, true),
+        (true, true, true),
+    ] {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("other.json");
         let (mut h, menu, output, host) = with_menu();
@@ -1732,13 +1739,23 @@ fn opening_retires_input_queued_behind_a_field_commit() -> TestResult {
         syzygy_document::storage::save(&path, &next)?;
         answer(&host, path);
         menu.send(MenuAction::Open)?;
-        let play = delayed_click(h.get_by_label("Play"));
+        if pointer {
+            let at = h.get_by_label("Play").rect().center();
+            quick_click(&mut h, at);
+        } else {
+            let play = delayed_click(h.get_by_label("Play"));
+            h.input_mut().events.push(play);
+        }
         let space = super::test_support::space_bar();
         let mut release = space.clone();
         if let egui::Event::Key { pressed, .. } = &mut release {
             *pressed = false;
         }
-        h.input_mut().events.extend([play, space]);
+        h.input_mut().events.push(space);
+        if with_text {
+            // A physical Space can deliver both a key and printable text.
+            h.input_mut().events.push(egui::Event::Text(" ".into()));
+        }
         if !held {
             h.event(release);
         }
@@ -2085,6 +2102,205 @@ fn a_new_stop_or_mute_in_the_same_frame_as_a_release_still_precedes_play() -> Te
                 "{sent:?}"
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_first_digit_can_arrive_with_the_click_on_a_number() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount, Tempo};
+    for (field, first, rest, expected) in [
+        (TEMPO, "1", "70", (170, 100, 60, 60)),
+        (TEMPO, "7", "0", (70, 100, 60, 60)),
+        ("Track 1 own tempo BPM", "7", "1", (100, 71, 60, 60)),
+        ("Pattern swing percentage", "7", "1", (100, 100, 71, 60)),
+        ("Track 1 swing percentage", "7", "1", (100, 100, 60, 71)),
+    ] {
+        let mut model = Model {
+            swing: Swing::Eighth(SwingAmount::DEFAULT),
+            ..Model::default()
+        };
+        model.set_own_bpm(0, Some(Tempo::new(100)?));
+        row_mut(&mut model, 0)?.swing = Some(Swing::Sixteenth(SwingAmount::DEFAULT));
+        let (app, output, _) = with_sound_for(model);
+        let mut h = shown(app);
+        output.borrow_mut().calls.clear();
+        let at = h.get_by_label(field).rect().center();
+        quick_click(&mut h, at);
+        h.input_mut().events.push(egui::Event::Text(first.into()));
+        h.step();
+        type_text(&mut h, rest);
+        h.key_press(egui::Key::Enter);
+        h.run();
+        let model = &h.state().model;
+        let track = row(&h, 0)?;
+        assert_eq!(model.bpm.bpm(), expected.0, "{field}");
+        assert_eq!(track.own_bpm, Some(Tempo::new(expected.1)?), "{field}");
+        assert_eq!(
+            model.swing,
+            Swing::Eighth(SwingAmount::new(expected.2).ok_or("pattern")?),
+            "{field}"
+        );
+        assert_eq!(
+            track.swing,
+            Some(Swing::Sixteenth(
+                SwingAmount::new(expected.3).ok_or("track")?
+            )),
+            "{field}"
+        );
+        let tempos: Vec<_> = calls(&output)
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Tempo(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        if field == TEMPO {
+            assert_eq!(tempos, [expected.0]);
+        } else {
+            assert_eq!(tempos, [] as [u16; 0]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_new_number_takes_only_text_after_release_and_before_save() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("tempo.json");
+    let (mut h, menu, _, host) = with_menu();
+    h.run();
+    let at = h.get_by_label(TEMPO).rect().center();
+    h.input_mut()
+        .events
+        .extend([egui::Event::PointerMoved(at), mouse_button(at, true)]);
+    h.step();
+    h.input_mut().events.extend([
+        egui::Event::Text("2".into()),
+        mouse_button(at, false),
+        egui::Event::Paste("13".into()),
+        egui::Event::Text("7".into()),
+    ]);
+    answer(&host, file.clone());
+    menu.send(MenuAction::SaveAs)?;
+    h.step();
+    assert!(!file.exists());
+    h.step();
+    h.run();
+    assert_eq!(syzygy_document::storage::load(&file)?.bpm.bpm(), 137);
+    assert!(!h.state().is_edited());
+    Ok(())
+}
+
+#[test]
+fn the_number_beside_a_slider_takes_the_first_digit_too() {
+    for label in ["Master volume", MID] {
+        let (mut h, _, _, _) = with_menu();
+        h.run();
+        let at = h
+            .get_by(|node| {
+                node.role() != egui::Role::Slider && node.label().as_deref() == Some(label)
+            })
+            .rect()
+            .center();
+        quick_click(&mut h, at);
+        h.input_mut().events.push(egui::Event::Text("1".into()));
+        h.step();
+        type_text(&mut h, "1");
+        h.key_press(egui::Key::Enter);
+        steps(&mut h, 5);
+        let master = h.state().model.master;
+        if label == MID {
+            assert_eq!(master.eq.mid, 11);
+        } else {
+            assert_eq!(master.volume.percent(), 11);
+        }
+    }
+}
+
+#[test]
+fn an_immediate_reader_click_observes_the_new_tempo_once() {
+    for reader in [false, true] {
+        let (mut h, _, output, _) = with_menu();
+        h.run();
+        if reader {
+            let press = delayed_click(h.get_by_label(TEMPO));
+            h.input_mut().events.push(press);
+        } else {
+            let at = h.get_by_label(TEMPO).rect().center();
+            quick_click(&mut h, at);
+        }
+        let play = delayed_click(h.get_by_label("Play"));
+        h.input_mut()
+            .events
+            .extend([egui::Event::Text("137".into()), play]);
+        steps(&mut h, 8);
+        let sent = calls(&output);
+        assert!(
+            matches!(sent.as_slice(), [Call::Tempo(137), Call::Play]),
+            "reader={reader} {sent:?}"
+        );
+    }
+}
+
+#[test]
+fn the_first_number_survives_a_second_click_in_the_same_batch() -> TestResult {
+    let (mut h, _, _, _) = with_menu();
+    h.run();
+    let tempo = h.get_by_label(TEMPO).rect().center();
+    let mute = h.get_by_label("Track 1 mute").rect().center();
+    quick_click(&mut h, tempo);
+    h.input_mut().events.push(egui::Event::Text("137".into()));
+    quick_click(&mut h, mute);
+    steps(&mut h, 8);
+    assert_eq!(h.state().model.bpm.bpm(), 137);
+    assert!(row(&h, 0)?.muted);
+    Ok(())
+}
+
+#[test]
+fn moving_after_a_click_cannot_redirect_the_first_number() {
+    let (mut h, _, output, _) = with_menu();
+    h.run();
+    let tempo = h.get_by_label(TEMPO).rect().center();
+    let play = h.get_by_label("Play").rect().center();
+    quick_click(&mut h, tempo);
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(play),
+        egui::Event::Text("137".into()),
+    ]);
+    steps(&mut h, 8);
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(h.state().model.bpm.bpm(), 137);
+    assert!(!calls(&output).contains(&Call::Play));
+}
+
+#[test]
+fn open_waits_for_a_paste_batched_with_the_focus_click() -> TestResult {
+    for (field, text, focused) in [
+        ("Track 1 notation", "x", false),
+        ("Track 1 notation", "x", true),
+        (TEMPO, "137", false),
+        (TEMPO, "137", true),
+    ] {
+        let (mut h, menu, _, host) = with_menu();
+        h.run();
+        if focused {
+            h.get_by_label(field).click();
+            h.run();
+        }
+        let at = h.get_by_label(field).rect().center();
+        quick_click(&mut h, at);
+        h.input_mut().events.push(egui::Event::Paste(text.into()));
+        menu.send(MenuAction::Open)?;
+        steps(&mut h, 8);
+        assert_eq!(
+            h.state().pending_action(),
+            Some(Then::Open),
+            "{field} focused={focused}"
+        );
+        assert_eq!(host.borrow().asked, []);
     }
     Ok(())
 }

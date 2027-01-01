@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use syzygy_audio::{Arrangement, ClickCache, StripSettings, Transport};
-use syzygy_document::arrangement::{Snapshot, Tracks};
+use syzygy_document::arrangement::{Playback, Snapshot, Tracks};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{Position, StripChoice};
 use syzygy_engine::{Step, Tempo};
@@ -69,26 +69,24 @@ impl Sent {
             && self
                 .arrangement
                 .as_ref()
-                .is_some_and(|sent| sent.same_playback(&wanted.tracks))
+                .is_some_and(|sent| sent.same_playback(wanted.playback().tracks))
     }
 
-    /// Whether [`send`](Self::send) has something of `wanted` to give.
+    /// Tests compare the accepted state independently of the next delivery.
+    #[cfg(test)]
     fn lacks(&self, wanted: &Wanted) -> bool {
         let Wanted { pattern, metronome } = wanted;
         // Every part by its name, so that a new one cannot be forgotten here.
-        let Snapshot {
-            // The arrangement.
+        let Playback {
             tracks: _,
-            // The strip of a track that is not heard says so too.
-            heard: _,
             bpm,
             master,
             strips,
-        } = pattern;
+        } = pattern.playback();
         !self.has_arrangement(pattern)
-            || self.needs_tempo(*bpm)
-            || self.master != Some(*master)
-            || self.strips != *strips
+            || self.needs_tempo(bpm)
+            || self.master != Some(master)
+            || self.strips != strips
             || self.metronome != switched_on(*metronome)
     }
 
@@ -110,24 +108,30 @@ impl Sent {
             pattern: wanted,
             metronome,
         } = wanted;
+        let Playback {
+            tracks,
+            bpm,
+            master,
+            strips,
+        } = wanted.playback();
         if let Some(arrangement) = arrangement {
             self.rebuild = true;
             output.set_arrangement(arrangement)?;
             self.rebuild = false;
-            self.arrangement = Some(wanted.tracks.clone());
+            self.arrangement = Some(tracks.clone());
             // The new arrangement carries every track's strip.
-            self.strips.clone_from(&wanted.strips);
+            strips.clone_into(&mut self.strips);
         }
-        if self.needs_tempo(wanted.bpm) {
-            output.set_tempo(wanted.bpm)?;
-            self.tempo = Some(wanted.bpm);
+        if self.needs_tempo(bpm) {
+            output.set_tempo(bpm)?;
+            self.tempo = Some(bpm);
             self.resend_tempo = false;
         }
-        if self.master != Some(wanted.master) {
-            output.set_master(wanted.master.to_settings())?;
-            self.master = Some(wanted.master);
+        if self.master != Some(master) {
+            output.set_master(master.to_settings())?;
+            self.master = Some(master);
         }
-        let strips = self.strips.iter_mut().zip(&wanted.strips);
+        let strips = self.strips.iter_mut().zip(strips);
         for (index, (sent, &strip)) in strips.enumerate() {
             if *sent != strip {
                 output.set_track_strip(index, strip)?;
@@ -337,6 +341,7 @@ impl AudioLink {
     }
 
     /// Whether there is something in `wanted` the audio thread has not been given yet.
+    #[cfg(test)]
     #[must_use]
     pub fn pending(&self, wanted: &Wanted) -> bool {
         self.sent.lacks(wanted)
@@ -655,7 +660,7 @@ mod tests {
         next.borrow_mut().sample_rate = 48_000;
         host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
         let now = host.borrow().clock;
-        link.reconnect_if_needed(&mut FakeHost(host), wanted.pattern.bpm, now);
+        link.reconnect_if_needed(&mut FakeHost(host), wanted.pattern.playback().bpm, now);
         assert_eq!(link.accepted_tempo(), None);
         send(&mut link, &wanted);
         let at_new_rate = Call::Metronome(wanted.metronome.to_play(48_000));
@@ -777,7 +782,13 @@ mod tests {
         assert!(send(&mut link, &wanted));
         assert!(link.pending(&wanted));
         assert!(!send(&mut link, &wanted));
-        let strip = wanted.pattern.strips.get(1).copied().ok_or("no strip")?;
+        let strip = wanted
+            .pattern
+            .playback()
+            .strips
+            .get(1)
+            .copied()
+            .ok_or("no strip")?;
         assert_eq!(output.borrow().calls, [Call::TrackStrip(1, strip)]);
         assert_eq!(heard(&output), ["strip"]);
         assert!(!link.pending(&wanted));
@@ -794,7 +805,7 @@ mod tests {
         output.borrow_mut().queue = Queue::FullAfter(1);
         assert!(send(&mut link, &wanted));
         assert_eq!(heard(&output), ["arrangement"]);
-        assert_eq!(link.accepted_tempo(), Some(wanted.pattern.bpm));
+        assert_eq!(link.accepted_tempo(), Some(wanted.pattern.playback().bpm));
         assert!(link.pending(&wanted));
         assert!(!send(&mut link, &wanted));
         assert_eq!(heard(&output), ["tempo", "master"]);
@@ -864,7 +875,11 @@ mod tests {
         let next = fake::output();
         host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
         let now = host.borrow().clock;
-        link.reconnect_if_needed(&mut FakeHost(Rc::clone(&host)), wanted.pattern.bpm, now);
+        link.reconnect_if_needed(
+            &mut FakeHost(Rc::clone(&host)),
+            wanted.pattern.playback().bpm,
+            now,
+        );
         assert!(!link.searching());
         send(&mut link, &wanted);
         assert_eq!(heard(&next), ["arrangement", "tempo", "master"]);
@@ -879,7 +894,11 @@ mod tests {
         output.borrow_mut().failed = true;
         host.borrow_mut().outputs.push_back(Ok(fake::output()));
         let now = host.borrow().clock;
-        link.reconnect_if_needed(&mut FakeHost(Rc::clone(&host)), wanted.pattern.bpm, now);
+        link.reconnect_if_needed(
+            &mut FakeHost(Rc::clone(&host)),
+            wanted.pattern.playback().bpm,
+            now,
+        );
         // It has to be built, although nothing asked for another one.
         assert!(link.arrangement_needed(&wanted.pattern).is_some());
     }

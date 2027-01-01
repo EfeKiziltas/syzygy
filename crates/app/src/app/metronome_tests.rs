@@ -470,11 +470,17 @@ fn a_count_in_shows_its_number_and_no_track_moves() {
     {
         let mut state = output.borrow_mut();
         state.transport = Transport::CountingIn;
-        state.start = -3.0;
-        state.position = -1.5;
+        state.start = -6.0;
+        state.position = -4.5;
     }
     harness.step();
     assert!(harness.query_by_label("Count-in 2").is_some());
+    {
+        let mut state = output.borrow_mut();
+        state.position = -1.5;
+    }
+    harness.step();
+    assert!(harness.query_by_label("Last bar · 2").is_some());
     assert!(harness.query_by_label("Stop").is_some());
     // Neither on a track nor on the overview.
     let ring = theme::playhead_ring(egui::Theme::Dark);
@@ -495,7 +501,7 @@ fn a_count_in_shows_its_number_and_no_track_moves() {
         state.latency = Some(Duration::from_millis(300));
     }
     harness.step();
-    assert!(harness.query_by_label("Count-in 3").is_some());
+    assert!(harness.query_by_label("Last bar · 3").is_some());
     assert_eq!(playheads(&harness), (0, 0));
     output.borrow_mut().position = 1.6;
     harness.step();
@@ -823,14 +829,14 @@ fn a_refused_bar_change_cannot_renumber_the_count() {
         state.calls.clear();
     }
     h.run();
-    assert!(h.query_by_label("Count-in 1").is_some());
+    assert!(h.query_by_label("Last bar · 1").is_some());
     set(&mut h, "Metronome beats in a bar", 7.0);
     click(&mut h, "Metronome");
     assert_eq!(out.borrow().calls, []);
     assert!(
-        h.query_by_label("Count-in 1").is_some(),
+        h.query_by_label("Last bar · 1").is_some(),
         "count 5? {}",
-        h.query_by_label("Count-in 5").is_some()
+        h.query_by_label("Last bar · 5").is_some()
     );
 }
 
@@ -849,21 +855,21 @@ fn retrying_a_new_bar_keeps_the_number_until_the_click_arrives() {
     }
     set(&mut h, "Metronome beats in a bar", 7.0);
     assert_eq!(out.borrow().calls, []);
-    assert!(h.query_by_label("Count-in 1").is_some());
+    assert!(h.query_by_label("Last bar · 1").is_some());
     out.borrow_mut().queue = Queue::Open;
     fake::advance(&host, Duration::from_millis(100));
     h.run();
     assert_eq!(out.borrow().calls, [told(h.state().settings.metronome)]);
-    assert!(h.query_by_label("Count-in 1").is_some());
+    assert!(h.query_by_label("Last bar · 1").is_some());
     {
         let mut state = out.borrow_mut();
         state.count_bar = BeatsPerBar::new(7);
         state.position = -2.0;
     }
     h.run();
-    assert!(h.query_by_label("Count-in 6").is_some());
+    assert!(h.query_by_label("Last bar · 6").is_some());
     click(&mut h, "Metronome");
-    assert!(h.query_by_label("Count-in 6").is_some());
+    assert!(h.query_by_label("Last bar · 6").is_some());
     {
         let mut state = out.borrow_mut();
         state.position = 0.0;

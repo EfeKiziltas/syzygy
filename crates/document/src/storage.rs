@@ -62,7 +62,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use syzygy_audio::MAX_TRACKS;
-use syzygy_engine::{Cell, Instrument, Limb, Step, Swing, SwingAmount, Tempo};
+use syzygy_engine::{Cell, ExactRatio, Instrument, Limb, Step, Swing, SwingAmount, Tempo};
 use thiserror::Error;
 
 use crate::files::{ReadError, read_limited, real_path, write_exact};
@@ -165,10 +165,9 @@ enum AmountDto {
 
 impl From<Swing> for SwingDto {
     fn from(swing: Swing) -> Self {
-        let amount = |value: SwingAmount| {
-            value
-                .percent()
-                .map_or(AmountDto::Triplet, AmountDto::Percent)
+        let amount = |value| match value {
+            SwingAmount::Percent(p) => AmountDto::Percent(p.get()),
+            SwingAmount::Exact(ExactRatio::Triplet) => AmountDto::Triplet,
         };
         match swing {
             Swing::Straight => Self::Straight,
@@ -2570,6 +2569,8 @@ mod tests {
         let path = directory.path().join("practice.json");
         let recovery = crate::recovery::prepare(Some(directory.path().join("recovery.json"))).copy;
         let good = four_tracks();
+        let session = directory.path().join(session::FILE_NAME);
+        assert!(session::can_keep_draft(&session, &good));
         save(&path, &good)?;
         for sound in [
             "../kick.wav".to_owned(),
@@ -2577,6 +2578,7 @@ mod tests {
         ] {
             let model = model_with_sound(sound.into());
             assert!(!recovery.can_offer(&model));
+            assert!(!session::can_keep_draft(&session, &model));
             assert!(save(&path, &model).is_err());
             assert_eq!(load(&path)?, good);
         }
@@ -2764,7 +2766,7 @@ mod swing_tests {
         let mut model = four_tracks();
         let amounts = SwingAmount::RANGE
             .map(|number| SwingAmount::new(number).ok_or("amount"))
-            .chain([Ok(SwingAmount::TRIPLET)]);
+            .chain(ExactRatio::ALL.map(|ratio| Ok(SwingAmount::Exact(ratio))));
         for amount in amounts {
             let amount = amount?;
             for (pattern, own) in [

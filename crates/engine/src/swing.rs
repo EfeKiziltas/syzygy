@@ -2,36 +2,77 @@
 
 use crate::Beats;
 
-/// The share of a pair taken by its first note. Whole percentages and
-/// an exact two thirds are distinct, even at MIDI resolutions that round them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SwingAmount(u8);
+/// A whole percentage in [`SwingAmount::RANGE`], validated by [`SwingAmount::new`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SwingPercent(u8);
 
-// Thirds of a percentage point represent both whole percentages and 2:1 exactly.
-const HALF: u8 = 150;
+impl SwingPercent {
+    /// Share of the pair taken by its first note.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// Exact proportions that cannot be written as whole percentages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExactRatio {
+    /// First and third notes of a triplet.
+    Triplet,
+}
+
+impl ExactRatio {
+    /// Menu order, also used to check every stored and published ratio.
+    pub const ALL: [Self; 1] = crate::all_variants!(ExactRatio: Triplet);
+}
+
+/// The share of a pair taken by its first note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SwingAmount {
+    /// Adjustable in whole percentage points.
+    Percent(SwingPercent),
+    /// A named feel with an exact subdivision.
+    Exact(ExactRatio),
+}
 
 impl SwingAmount {
     /// An exact two-to-one long and short pair.
-    pub const TRIPLET: Self = Self(200);
+    pub const TRIPLET: Self = Self::Exact(ExactRatio::Triplet);
     /// The starting point for a new swing setting.
-    pub const DEFAULT: Self = Self(180);
+    pub const DEFAULT: Self = Self::Percent(SwingPercent(60));
     /// 50% is represented by [`Swing::Straight`].
     pub const RANGE: std::ops::RangeInclusive<u8> = 51..=75;
 
     /// A whole percentage above straight, up to three quarters.
     #[must_use]
     pub fn new(percent: u8) -> Option<Self> {
-        Self::RANGE.contains(&percent).then(|| Self(3 * percent))
+        Self::RANGE
+            .contains(&percent)
+            .then_some(Self::Percent(SwingPercent(percent)))
     }
 
-    /// The whole percentage, or `None` for exactly two thirds.
-    #[must_use]
-    pub const fn percent(self) -> Option<u8> {
-        if self.0 == Self::TRIPLET.0 {
-            None
-        } else {
-            Some(self.0 / 3)
+    /// Delay in nominal steps, as a fraction. The first note takes
+    /// twice its share in steps, less one step already on the grid.
+    const fn delay(self) -> (u8, u8) {
+        match self {
+            Self::Percent(p) => (p.get() - 50, 50),
+            Self::Exact(ExactRatio::Triplet) => (1, 3),
         }
+    }
+}
+
+// Step durations sort by the actual delay. The triplet lies between 66% and 67%.
+impl Ord for SwingAmount {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let (a, b) = self.delay();
+        let (c, d) = other.delay();
+        (u16::from(a) * u16::from(d)).cmp(&(u16::from(c) * u16::from(b)))
+    }
+}
+
+impl PartialOrd for SwingAmount {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -78,9 +119,10 @@ impl StepTiming {
         };
         let period = self.period();
         let phase = index % period;
+        let (delay, divisor) = amount.delay();
         Beats::new(
-            u64::from(amount.0 - HALF) * phase.min(period - phase),
-            u64::from(HALF),
+            u64::from(delay) * phase.min(period - phase),
+            u64::from(divisor),
         )
     }
 }
@@ -93,11 +135,26 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
+    fn exact_feels_sort_by_delay_among_percentages() -> TestResult {
+        assert_eq!(ExactRatio::ALL, [ExactRatio::Triplet]);
+        for ratio in ExactRatio::ALL {
+            let below = match ratio {
+                ExactRatio::Triplet => 66,
+            };
+            let exact = SwingAmount::Exact(ratio);
+            assert!(SwingAmount::new(below).ok_or("below")? < exact);
+            assert!(exact < SwingAmount::new(below + 1).ok_or("above")?);
+            assert_eq!(exact.cmp(&exact), std::cmp::Ordering::Equal);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn displayed_boundaries_follow_exact_durations_after_scaling() -> TestResult {
         use num_traits::ToPrimitive as _;
         for amount in (51..=75)
             .filter_map(SwingAmount::new)
-            .chain([SwingAmount::TRIPLET])
+            .chain(ExactRatio::ALL.map(SwingAmount::Exact))
         {
             for (step, swing, half) in [
                 (StepDuration::EIGHTH, Swing::Eighth(amount), 1),
@@ -110,9 +167,10 @@ mod tests {
                         .at_tempo(Tempo::new(own)?, Tempo::new(master)?)
                         .ok_or("grid")?;
                     let nominal = step.beats() * Beats::new(u64::from(master), u64::from(own));
-                    let share = amount
-                        .percent()
-                        .map_or(Beats::new(2, 3), |n| Beats::new(u64::from(n), 100));
+                    let share = match amount {
+                        SwingAmount::Percent(n) => Beats::new(u64::from(n.get()), 100),
+                        SwingAmount::Exact(ExactRatio::Triplet) => Beats::new(2, 3),
+                    };
                     let long = nominal * 2 * share;
                     let short = nominal * 2 - long;
                     let mut time = Beats::from_integer(0);
@@ -136,11 +194,10 @@ mod tests {
         assert_eq!(SwingAmount::new(50), None);
         assert_eq!(SwingAmount::new(76), None);
         assert_eq!(SwingAmount::new(u8::MAX), None);
-        assert_eq!(SwingAmount::DEFAULT.percent(), Some(60));
-        assert_eq!(SwingAmount::TRIPLET.percent(), None);
+        assert_eq!(SwingAmount::new(60), Some(SwingAmount::DEFAULT));
         for percent in 51..=75 {
             let amount = SwingAmount::new(percent).ok_or("swing")?;
-            assert_eq!(amount.percent(), Some(percent));
+            assert_eq!(amount, SwingAmount::Percent(SwingPercent(percent)));
             for (step, swing, half) in [
                 (StepDuration::EIGHTH, Swing::Eighth(amount), 1),
                 (StepDuration::SIXTEENTH, Swing::Sixteenth(amount), 1),

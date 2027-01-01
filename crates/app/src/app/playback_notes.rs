@@ -28,24 +28,7 @@ impl ClockChange {
         let Some(before) = before else {
             return Self::Redraw;
         };
-        // The same length in master beats can mean different local grids.
-        if before.changes_track_tempo(now)
-            || now.converted_for != before.converted_for
-            || now.ids != before.ids
-            || now
-                .pattern
-                .tracks
-                .iter()
-                .zip(&before.pattern.tracks)
-                .zip(&now.own_tempos)
-                .any(|((new, old), own)| {
-                    // A different repeat can turn a whole-cycle offset
-                    // into a partial one on an independent clock.
-                    new.step.beats() != old.step.beats()
-                        || new.cell.len() != old.cell.len()
-                        || (own.is_some() && new.step.period() != old.step.period())
-                })
-        {
+        if before.changes_clocks(now) {
             Self::Redraw
         } else {
             Self::Same
@@ -194,7 +177,7 @@ mod tests {
         model.bpm = Tempo::new(240)?;
         model.rows.first_mut().ok_or("row")?.step = StepChoice::Sixteenth;
         let after = Layout::of(&model);
-        let step = |layout: &Layout| layout.pattern.tracks.first().map(|t| t.step.beats());
+        let step = |layout: &Layout| layout.pattern().tracks.first().map(|t| t.step.beats());
         assert_eq!(step(&before), step(&after));
         // Only the arrangement arrived. The master rate is still 60.
         assert_eq!(
@@ -224,6 +207,13 @@ mod tests {
         model.set_length(0, 1);
         model.swing = Swing::Eighth(SwingAmount::DEFAULT);
         assert_eq!(change(&model), ClockChange::Redraw);
+        model.set_own_bpm(0, None);
+        let swung = Layout::of(&model);
+        model.swing = Swing::Straight;
+        assert_eq!(
+            ClockChange::arrangement(Some(&swung), &Layout::of(&model)),
+            ClockChange::Same
+        );
         Ok(())
     }
 
