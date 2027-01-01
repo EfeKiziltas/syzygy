@@ -539,7 +539,7 @@ fn swing_follows_the_pattern_until_overridden_and_undo_restores_the_link() -> Te
     assert!(audio.iter().take(1_560).all(|s| *s == 0.0));
     assert!(audio.iter().skip(1_560).any(|s| *s != 0.0));
     rig.click("Track 1 swing");
-    rig.click("1/8 swing · exact 2:1");
+    rig.click("1/8 shuffle · triplet feel (2:1)");
     assert_eq!(
         row(&rig.harness, 0)?.swing,
         Some(Swing::Eighth(SwingAmount::TRIPLET))
@@ -597,7 +597,7 @@ fn swing_retries_only_the_last_edit_until_the_queue_accepts_it() -> TestResult {
     rig.click("1/8 swing");
     rig.set("Pattern swing percentage", 75.0);
     rig.click("Track 1 swing");
-    rig.click("1/16 swing · exact 2:1");
+    rig.click("1/16 shuffle · triplet feel (2:1)");
     assert_eq!(rig.heard, before);
     rig.output.borrow_mut().queue = fake::Queue::Open;
     rig.run();
@@ -716,7 +716,7 @@ fn a_swing_edit_that_misses_a_beat_waits_for_the_next_one() -> TestResult {
     let before = rig.heard;
     rig.output.borrow_mut().queue = fake::Queue::Full(1000);
     rig.click("Pattern swing");
-    rig.click("1/16 swing · exact 2:1");
+    rig.click("1/16 shuffle · triplet feel (2:1)");
     rig.render(0.2);
     assert_eq!(rig.heard, before);
     rig.output.borrow_mut().queue = fake::Queue::Open;
@@ -776,7 +776,7 @@ fn undoing_removal_before_the_next_buffer_keeps_the_sounding_swing() -> TestResu
     rig.click("Play");
     rig.render(0.315);
     rig.click("Pattern swing");
-    rig.click("1/8 swing · exact 2:1");
+    rig.click("1/8 shuffle · triplet feel (2:1)");
     rig.render(0.035);
     let id = row(&rig.harness, 0)?.id;
     let before = rig

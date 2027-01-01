@@ -140,8 +140,10 @@ screens, scroll down to reach the lower tracks and the overview.
   tuplets and the metronome always stay even.
   - **Straight (50%)** gives both notes equal time. The default swing is 60%.
     Drag or type 51 to 75 for the share of the pair taken by the first note.
-    Choose **exact 2:1** to land on the last note of a triplet. At 67% the
-    stroke falls a little later.
+    For a 3:1 feel, set 75%. For an exact 2:1 feel, choose **1/8 shuffle**
+    or **1/16 shuffle**. Play `Xx` on an eighth-note grid and switch from
+    Straight to 1/8 shuffle to hear the first and third parts of a triplet.
+    At 67% the second stroke falls a little later.
   - Tracks start on **Follow pattern**. To keep the kick even, choose
     **Straight (50%)** on its own Swing menu. Give the ride its own amount
     in the same way. Choose **Follow pattern** to link it again.

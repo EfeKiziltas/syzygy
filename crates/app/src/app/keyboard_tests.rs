@@ -66,7 +66,7 @@ fn open(harness: &mut Shown, list: &str) {
 
 const LISTS: [(&str, &str); 11] = [
     ("Pattern swing", "Straight (50%)"),
-    ("Pattern swing", "1/8 swing · exact 2:1"),
+    ("Pattern swing", "1/8 shuffle · triplet feel (2:1)"),
     ("Track 1 swing", "Follow pattern"),
     ("Track 1 swing", "1/16 swing"),
     ("Track 1 limb", "Right hand"),

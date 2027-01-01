@@ -7,7 +7,7 @@ use syzygy_engine::{ExactRatio, Swing, SwingAmount};
 use super::control_name;
 use super::pickers::unit_label;
 
-const HELP: &str = "1/8 swing delays the second eighth of each beat, including on a 1/16 grid. 1/16 swing delays every second sixteenth. Quarters and tuplets stay straight. Each track changes swing on a beat.";
+const HELP: &str = "1/8 swing delays the second eighth of each beat, including on a 1/16 grid. 1/16 swing delays every second sixteenth. Shuffle plays the first and third parts of a triplet. Quarters and tuplets stay straight. Each track changes swing on a beat.";
 
 pub(super) fn pattern_swing(ui: &mut Ui, swing: &mut Swing, revision: u64) {
     *swing = picker(ui, None, Some(*swing), revision).unwrap_or_default();
@@ -116,8 +116,8 @@ fn exact_labels(ratio: ExactRatio) -> Labels {
         ExactRatio::Triplet => Labels {
             eighth: "Swing · 1/8  2:1",
             sixteenth: "Swing · 1/16  2:1",
-            eighth_menu: "1/8 swing · exact 2:1",
-            sixteenth_menu: "1/16 swing · exact 2:1",
+            eighth_menu: "1/8 shuffle · triplet feel (2:1)",
+            sixteenth_menu: "1/16 shuffle · triplet feel (2:1)",
         },
     }
 }
