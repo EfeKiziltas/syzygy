@@ -760,8 +760,7 @@ fn knob_slider(ui: &mut egui::Ui, scope: &str, knob: Knob<'_>) -> bool {
             Unit::Seconds => slider.logarithmic(true).suffix(" s"),
         };
         let name = format!("{scope} {}", knob.label.to_lowercase());
-        let response = ui
-            .add(slider)
+        let response = crate::focus::slider(ui, slider)
             .on_hover_text(knob.help)
             .accessible_name(name);
         // A SetValue request from the last enabled frame can still arrive

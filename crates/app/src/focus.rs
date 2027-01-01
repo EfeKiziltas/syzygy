@@ -67,9 +67,19 @@ fn for_field(event: &egui::Event) -> bool {
 struct WindowEvents {
     after_edit: Vec<egui::Event>,
     commit_pass: bool,
+    press: FieldPress,
     output_revision: u64,
     old: OldInput,
     keep_open: bool,
+}
+
+/// Only a drag that ends typing needs a pass between press and release.
+#[derive(Default)]
+enum FieldPress {
+    #[default]
+    Idle,
+    LeftField,
+    StartDrag,
 }
 
 /// Events queued behind a field edit before the output was replaced.
@@ -113,22 +123,15 @@ impl OldInput {
 fn press_after_edit(events: &[egui::Event], field: Id) -> Option<usize> {
     use egui::Event;
     let mut edited = false;
-    let mut down = None;
+    let mut down = false;
     events.iter().position(|event| match event {
-        Event::PointerButton {
-            button,
-            pressed: true,
-            ..
-        } => {
-            down = Some(*button);
+        Event::PointerButton { pressed: true, .. } => {
+            down = true;
             edited
         }
-        // Separate the release, which acts, from the press, which commits.
-        Event::PointerButton {
-            button,
-            pressed: false,
-            ..
-        } => down == Some(*button),
+        // egui hits the last position in the batch. Let the original
+        // press claim its widget before a move or release reaches it.
+        Event::PointerMoved(_) | Event::PointerButton { pressed: false, .. } => down,
         Event::AccessKitActionRequest(request)
             if request.action == egui::accesskit::Action::Click =>
         {
@@ -148,9 +151,16 @@ impl egui::Plugin for WindowEvents {
 
     fn input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
         let committed = std::mem::take(&mut self.commit_pass);
-        if !self.after_edit.is_empty() {
+        let drag = matches!(std::mem::take(&mut self.press), FieldPress::StartDrag);
+        if drag || !self.after_edit.is_empty() {
             self.after_edit.append(&mut input.events);
-            std::mem::swap(&mut self.after_edit, &mut input.events);
+            // Keep the pointer down on its original widget for the first
+            // slider change, even if a quick release is already queued.
+            if drag {
+                ctx.request_repaint();
+            } else {
+                std::mem::swap(&mut self.after_edit, &mut input.events);
+            }
         }
         if !input.events.is_empty()
             && ctx.text_edit_focused()
@@ -212,13 +222,14 @@ pub fn silence_old_input(ctx: &Context, replaced: bool) -> bool {
     replaced || old_count != 0 || waiting != 0
 }
 
-/// A button is waiting for the last character of a field to count.
+/// A pending click or drag still needs a pass after a field commits.
 #[must_use]
 pub fn press_waiting(ctx: &Context) -> bool {
     !ctx.plugin_or_default::<WindowEvents>()
         .lock()
         .after_edit
         .is_empty()
+        || (ctx.drag_started_id().is_some() && ctx.text_edit_focused())
 }
 
 /// A pending click may itself request Play or Listen. Let it decide
@@ -244,6 +255,7 @@ pub fn forget_pattern_input(ctx: &Context) {
         )
     });
     events.commit_pass = false;
+    events.press = FieldPress::Idle;
     events.old.waiting = events.after_edit.len();
 }
 
@@ -330,9 +342,33 @@ pub fn leave_field_on_press(ctx: &Context) -> bool {
                         && request.target_node != field.accesskit_id());
     let leaves = by_pointer || by_reader;
     if leaves {
+        events.lock().press = FieldPress::LeftField;
         ctx.memory_mut(|memory| memory.surrender_focus(field));
     }
     leaves
+}
+
+/// Keep the widget egui picked on mouse-down. If the drag ends typing,
+/// let the number commit first, even on the slider's own value field.
+/// Otherwise the rail overwrites the number before egui can read it.
+pub fn slider(ui: &mut Ui, slider: egui::Slider<'_>) -> egui::Response {
+    if ui.ctx().drag_started_id().is_none() {
+        return ui.add(slider);
+    }
+    let plugin = ui.ctx().plugin_or_default::<WindowEvents>();
+    if !matches!(plugin.lock().press, FieldPress::LeftField) {
+        return ui.add(slider);
+    }
+    // Hide the pointer from the slider after hit testing. The same drag
+    // continues on the next pass without a second mouse-down.
+    let pointer = ui.input_mut(|input| std::mem::take(&mut input.pointer));
+    let response = ui.add(slider);
+    ui.input_mut(|input| input.pointer = pointer);
+    if response.drag_started() {
+        plugin.lock().press = FieldPress::StartDrag;
+        ui.ctx().request_repaint();
+    }
+    response
 }
 
 /// Whether what is pressed in this frame is pressed by a key or a screen reader,

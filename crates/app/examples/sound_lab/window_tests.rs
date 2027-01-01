@@ -1348,3 +1348,36 @@ fn a_reader_finishing_a_knob_with_listen_hears_one_hit() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn raw_pointer_copy_keeps_its_target_when_the_kit_save_button_appears() -> TestResult {
+    let mut window = shown()?;
+    for label in ["Open", "Ride (the kit)", "Lab stick"] {
+        click(&mut window, label);
+    }
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.event(egui::Event::Text("40".into()));
+    window.run();
+    assert!(window.query_by_label("Save Ride to the kit").is_none());
+    let pos = window.get_by_label("Copy code").rect().right_center() - egui::vec2(5., 0.);
+    window.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        window.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    let mut copies = Vec::new();
+    for _ in 0..5 {
+        window.step();
+        assert!(window.state().job.is_none());
+        copies.extend(copied_text(&window).into_iter().map(str::to_owned));
+    }
+    assert_eq!(
+        copies,
+        [super::code(window.state().lab.work.selected().design)]
+    );
+    Ok(())
+}

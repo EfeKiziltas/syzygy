@@ -2,18 +2,21 @@
 
 use eframe::egui::{self, RichText};
 
+use syzygy::focus::slider;
 use syzygy_document::model::{EqChoice, StripChoice};
 use syzygy_document::volume::Volume;
 
 /// A volume, in percent. `name` is for screen readers.
 pub(super) fn volume_slider(ui: &mut egui::Ui, volume: &mut Volume, name: impl Into<String>) {
     let mut percent = volume.percent();
-    let slider = egui::Slider::new(&mut percent, Volume::RANGE)
+    let control = egui::Slider::new(&mut percent, Volume::RANGE)
         .suffix("%")
         .update_while_editing(false)
         .trailing_fill(true)
         .handle_shape(egui::style::HandleShape::Circle);
-    ui.add(slider).on_hover_text("Volume").accessible_name(name);
+    slider(ui, control)
+        .on_hover_text("Volume")
+        .accessible_name(name);
     *volume = Volume::clamped(percent);
 }
 
@@ -25,7 +28,8 @@ pub(super) fn equalizer(ui: &mut egui::Ui, strip: &mut StripChoice, scope: &str)
         ("High", "high", &mut strip.eq.high),
     ] {
         ui.label(RichText::new(label).weak());
-        ui.add(
+        slider(
+            ui,
             egui::Slider::new(value, EqChoice::RANGE)
                 .suffix(" dB")
                 .update_while_editing(false)

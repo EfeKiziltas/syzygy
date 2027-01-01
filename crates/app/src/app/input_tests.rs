@@ -18,8 +18,8 @@ use syzygy_document::model::{Model, SoundChoice, StepChoice};
 use super::closing::Then;
 use super::closing_tests::press_close;
 use super::test_support::{
-    answer, calls, delayed_click, quiet_for, window_commands, with_menu, with_model, with_sound,
-    with_sound_for,
+    answer, calls, delayed_click, mouse_button, quiet_for, window_commands, with_menu, with_model,
+    with_sound, with_sound_for,
 };
 use super::ui_tests::row;
 use super::{DrumApp, Phase};
@@ -106,14 +106,18 @@ fn type_text(harness: &mut Shown, text: &str) {
     }
 }
 
+/// A press and release delivered together, without a UI pass between them.
+fn quick_click(h: &mut Shown, at: egui::Pos2) {
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(at),
+        mouse_button(at, true),
+        mouse_button(at, false),
+    ]);
+}
+
 fn pointer(harness: &mut Shown, pos: egui::Pos2, pressed: bool) {
     harness.event(egui::Event::PointerMoved(pos));
-    harness.event(egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    });
+    harness.event(mouse_button(pos, pressed));
     steps(harness, 3);
 }
 
@@ -1293,8 +1297,6 @@ fn listen_keeps_the_keyboard_but_only_a_fresh_space_reaches_the_new_device() -> 
 
 #[test]
 fn a_new_device_ignores_old_play_and_listen_presses_until_a_fresh_one() -> TestResult {
-    use super::test_support::mouse_button;
-
     for label in ["Play", "Track 1 listen"] {
         for delayed in [false, true] {
             let (mut harness, old, host) = audible_maker()?;
@@ -1325,8 +1327,6 @@ fn a_new_device_ignores_old_play_and_listen_presses_until_a_fresh_one() -> TestR
 
 #[test]
 fn a_press_queued_behind_the_last_digit_commits_the_knob_silently_on_reconnect() -> TestResult {
-    use super::test_support::mouse_button;
-
     for label in ["Play", "Track 1 listen"] {
         for reader in [false, true] {
             let (mut harness, old, host) = audible_maker()?;
@@ -1434,8 +1434,6 @@ fn pressing_listen_while_playing_can_finish_a_knob_and_request_one_stroke() -> T
 
 #[test]
 fn the_first_press_on_the_new_device_is_not_lost_to_an_old_one() -> TestResult {
-    use super::test_support::mouse_button;
-
     for label in ["Play", "Track 1 listen"] {
         for (old_mouse, new_mouse) in [(false, false), (false, true), (true, false)] {
             let (mut harness, old, host) = audible_maker()?;
@@ -1535,7 +1533,7 @@ fn holding_space_through_a_reconnect_cannot_play_until_a_fresh_press() {
 
 #[test]
 fn enter_cannot_revive_an_old_click_on_play() {
-    use super::test_support::{key_down, mouse_button};
+    use super::test_support::key_down;
     let (mut harness, next) = replace_after_digit("93", |window| {
         let pos = window.get_by_label("Play").rect().center();
         vec![
@@ -1552,7 +1550,6 @@ fn enter_cannot_revive_an_old_click_on_play() {
 
 #[test]
 fn a_new_mouse_down_cannot_authorise_the_preceding_release() {
-    use super::test_support::mouse_button;
     for label in ["Play", TEMPO] {
         let (mut harness, next) = replace_after_digit("93", |window| {
             let pos = window.get_by_label("Play").rect().center();
@@ -1577,7 +1574,6 @@ fn a_new_mouse_down_cannot_authorise_the_preceding_release() {
 
 #[test]
 fn a_second_edit_on_the_new_device_keeps_its_own_play_press() {
-    use super::test_support::mouse_button;
     let (mut harness, next) = replace_after_digit("9", |window| {
         vec![delayed_click(window.get_by_label(TEMPO))]
     });
@@ -1686,18 +1682,12 @@ fn muting_with_a_screen_reader_gives_a_typed_number_its_own_undo_step() -> TestR
 
 #[test]
 fn a_quick_mute_and_a_typed_number_are_two_steps_to_undo() -> TestResult {
-    use super::test_support::mouse_button;
-
     let mut h = shown(quiet_for(four_tracks()));
     h.get_by_label(TEMPO).click();
     h.run();
     type_text(&mut h, "93");
     let at = h.get_by_label("Track 1 mute").rect().center();
-    h.input_mut().events.extend([
-        egui::Event::PointerMoved(at),
-        mouse_button(at, true),
-        mouse_button(at, false),
-    ]);
+    quick_click(&mut h, at);
     h.run();
     assert!(row(&h, 0)?.muted);
     h.get_by_label("Undo").click();
@@ -1785,6 +1775,26 @@ fn quit_sees_the_mute_queued_behind_a_field_commit() -> TestResult {
 }
 
 #[test]
+fn the_slider_press_after_typing_has_its_own_undo_step() -> TestResult {
+    let (mut h, _, _, _) = with_menu();
+    h.run();
+    h.get_by_label(TEMPO).click();
+    h.run();
+    type_text(&mut h, "93");
+    let before = row(&h, 0)?.strip.volume;
+    let at = slider(&h, "Track 1 volume").rect().center() - egui::vec2(20.0, 0.0);
+    quick_click(&mut h, at);
+    h.run();
+    assert_eq!(h.state().model.bpm.bpm(), 93);
+    assert_ne!(row(&h, 0)?.strip.volume, before);
+    h.get_by_label("Undo").click();
+    h.run();
+    assert_eq!(row(&h, 0)?.strip.volume, before);
+    assert_eq!(h.state().model.bpm.bpm(), 93);
+    Ok(())
+}
+
+#[test]
 fn file_commands_include_the_mute_queued_behind_a_field_commit() -> TestResult {
     use crate::menu::Export;
     use syzygy_document::exports::MidiFile;
@@ -1859,6 +1869,87 @@ fn menu_play_and_undo_follow_the_mute_queued_behind_a_field_commit() -> TestResu
     Ok(())
 }
 
+const MID: &str = "Master equalizer mid";
+
+fn typing_mid_band() -> Shown {
+    let (mut h, _, _, _) = with_menu();
+    h.run();
+    h.get_by(|node| node.role() != egui::Role::Slider && node.label().as_deref() == Some(MID))
+        .click();
+    h.run();
+    type_text(&mut h, "6");
+    assert!(h.state().model.master.eq.is_flat());
+    h
+}
+
+#[test]
+fn raw_pointer_on_a_disabled_reset_cannot_discard_the_number_it_commits() {
+    let mut h = typing_mid_band();
+    let at = h.get_by_label("Reset master equalizer").rect().center();
+    quick_click(&mut h, at);
+    steps(&mut h, 7);
+    assert_eq!(h.state().model.master.eq.mid, 6);
+    h.get_by_label("Reset master equalizer").click();
+    h.run();
+    assert!(h.state().model.master.eq.is_flat());
+}
+
+#[test]
+fn raw_pointer_drag_after_typing_stays_on_the_first_track_for_one_undo() -> TestResult {
+    for field in [TEMPO, "Track 1 notation"] {
+        let (mut h, _, _, _) = with_menu();
+        h.run();
+        h.get_by_label(field).click();
+        h.run();
+        if field == TEMPO {
+            type_text(&mut h, "93");
+        }
+        let first = row(&h, 0)?.strip.volume;
+        let second = row(&h, 1)?.strip.volume;
+        let start = slider(&h, "Track 1 volume").rect().center() - egui::vec2(20.0, 0.0);
+        let end = slider(&h, "Track 2 volume").rect().center();
+        h.input_mut()
+            .events
+            .extend([egui::Event::PointerMoved(start), mouse_button(start, true)]);
+        h.step();
+        h.event(egui::Event::PointerMoved(end));
+        steps(&mut h, 4);
+        h.event(mouse_button(end, false));
+        h.run();
+        assert_eq!(row(&h, 1)?.strip.volume, second, "{field}");
+        assert_ne!(row(&h, 0)?.strip.volume, first, "{field}");
+        h.get_by_label("Undo").click();
+        h.run();
+        assert_eq!(row(&h, 0)?.strip.volume, first, "{field}");
+        if field == TEMPO {
+            assert_eq!(h.state().model.bpm.bpm(), 93);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_save_requested_with_the_last_digit_waits_for_the_slider_press() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("saved.json");
+    let (mut h, menu, _, host) = with_menu();
+    h.run();
+    h.get_by_label(TEMPO).click();
+    h.run();
+    type_text(&mut h, "9");
+    let before = row(&h, 0)?.strip.volume;
+    let at = slider(&h, "Track 1 volume").rect().center();
+    h.input_mut().events.push(egui::Event::Text("3".into()));
+    quick_click(&mut h, at);
+    answer(&host, path.clone());
+    menu.send(MenuAction::Save)?;
+    steps(&mut h, 8);
+    assert_eq!(h.state().model.bpm.bpm(), 93);
+    assert_ne!(row(&h, 0)?.strip.volume, before);
+    assert_eq!(syzygy_document::storage::load(&path)?, h.state().model);
+    Ok(())
+}
+
 #[test]
 fn open_cannot_overtake_a_save_as_waiting_for_a_click() -> TestResult {
     use crate::host::FileRequest;
@@ -1887,4 +1978,18 @@ fn open_cannot_overtake_a_save_as_waiting_for_a_click() -> TestResult {
     assert!(saved.rows.first().is_some_and(|track| track.muted));
     assert_eq!(h.state().model, next);
     Ok(())
+}
+
+#[test]
+fn a_drag_on_the_same_equalizer_band_can_be_undone_back_to_the_typed_number() {
+    let mut h = typing_mid_band();
+    let at = slider(&h, MID).rect().center() - egui::vec2(20.0, 0.0);
+    quick_click(&mut h, at);
+    steps(&mut h, 8);
+    assert!(h.state().model.master.eq.mid < 0);
+    for expected in [6, 0] {
+        h.get_by_label("Undo").click();
+        h.run();
+        assert_eq!(h.state().model.master.eq.mid, expected);
+    }
 }
