@@ -5,7 +5,7 @@
 //! copy is on disk while there are changes that would be lost, and the next
 //! launch offers to bring them back.
 
-use std::fs::{File, TryLockError};
+use std::fs::TryLockError;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -118,7 +118,13 @@ impl RecoveryCopy {
             return;
         }
         let behind = wanted.is_some_and(|model| self.needs_write(model));
-        if behind && now < *self.due.get_or_insert(now + COPY_DELAY) {
+        if behind {
+            if now < *self.due.get_or_insert(now + COPY_DELAY) {
+                return;
+            }
+        } else if wanted.is_some() && self.due.is_none() && !self.failing {
+            // An unchanged frame must not check the disk. Undo cancelling a
+            // pending write and an explicit flush still check the copy.
             return;
         }
         self.write_now(wanted);
@@ -133,16 +139,13 @@ impl RecoveryCopy {
             return;
         };
         match wanted {
+            Some(_) if path.is_symlink() => {
+                self.holds = None;
+                self.failing = true;
+            }
             Some(model) if self.needs_write(model) => match write(path, model) {
                 Ok(()) => self.holds = Some(model.clone()),
-                Err(_) => {
-                    // Undo must not clear the warning on the strength of a
-                    // copy that was replaced by a link.
-                    if path.is_symlink() {
-                        self.holds = None;
-                    }
-                    self.failing = true;
-                }
+                Err(_) => self.failing = true,
             },
             Some(_) => {}
             None => {
@@ -217,10 +220,7 @@ struct Taken;
 fn claim(path: &Path) -> Result<Option<FileLock>, Taken> {
     // A folder that cannot be made shows when the file is opened.
     let _ = path.parent().map(std::fs::create_dir_all);
-    let Ok(file) = File::options().create(true).append(true).open(path) else {
-        return Ok(None);
-    };
-    match FileLock::acquire(file) {
+    match FileLock::open(path) {
         Err(TryLockError::WouldBlock) => Err(Taken),
         result => Ok(result.ok()),
     }
@@ -699,6 +699,69 @@ mod tests {
         assert!(lock.exists());
         let third = prepare(Some(path));
         assert_eq!((third.offer, third.warning), (Some(at_tempo(61)), None));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_before_the_copy_delay_does_not_hide_a_replaced_copy() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let song = directory.path().join("song.json");
+        let draft = at_tempo(121);
+        let mut copy = first_run(directory.path());
+        copy.write_now(Some(&draft));
+        std::fs::rename(&path, &song)?;
+        std::os::unix::fs::symlink(&song, &path)?;
+        let now = Instant::now();
+        copy.keep(Some(&at_tempo(155)), now);
+        copy.keep(Some(&draft), now);
+        assert!(copy.is_failing());
+        assert_eq!(copy.wait(now), Some(RETRY_DELAY));
+        std::fs::remove_file(&path)?;
+        copy.keep(Some(&draft), now + RETRY_DELAY);
+        assert_eq!(read(&path), Found::Pattern(draft));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_can_still_use_an_unchanged_read_only_copy() -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let mut copy = first_run(directory.path());
+        let draft = at_tempo(121);
+        copy.write_now(Some(&draft));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))?;
+        copy.write_now(Some(&at_tempo(155)));
+        assert!(copy.is_failing());
+        let now = Instant::now();
+        copy.keep(Some(&draft), now);
+        assert!(copy.can_offer(&draft));
+        assert!(!copy.is_failing());
+        assert_eq!(copy.wait(now), None);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_recovery_lock_still_protects_the_first_windows_draft()
+    -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let lock = directory.path().join(LOCK_NAME);
+        let mut first = first_run(directory.path());
+        first.write_now(Some(&at_tempo(107)));
+        for mode in [0o444, 0o222] {
+            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(mode))?;
+            let second = prepare(Some(path.clone()));
+            assert!(second.is_second);
+            assert!(second.offer.is_none());
+        }
+        drop(first);
+        assert_eq!(prepare(Some(path)).offer, Some(at_tempo(107)));
         Ok(())
     }
 

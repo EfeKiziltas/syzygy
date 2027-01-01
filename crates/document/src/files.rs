@@ -165,7 +165,33 @@ pub(crate) fn same_destination(left: &Path, right: &Path) -> bool {
 pub(crate) struct FileLock(File);
 
 impl FileLock {
-    pub(crate) fn acquire(file: File) -> Result<Self, fs::TryLockError> {
+    /// Recovery and ordinary saves must both notice an existing lock,
+    /// even if only its owner can write the empty file.
+    pub(crate) fn open(name: &Path) -> Result<Self, fs::TryLockError> {
+        // Never create a target through a dangling link or block on a pipe.
+        File::create_new(name)
+            .or_else(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && name.symlink_metadata()?.is_file()
+                {
+                    // A shared folder can have a read-only lock neighbour.
+                    // Some file systems need write access for an exclusive lock.
+                    let handle = File::options().write(true).open(name);
+                    if matches!(&handle, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
+                    {
+                        File::open(name)
+                    } else {
+                        handle
+                    }
+                } else {
+                    Err(error)
+                }
+            })
+            .map_err(fs::TryLockError::Error)
+            .and_then(FileLock::acquire)
+    }
+
+    fn acquire(file: File) -> Result<Self, fs::TryLockError> {
         file.try_lock()?;
         Ok(Self(file))
     }
@@ -187,27 +213,7 @@ impl Drop for FileLock {
 /// a rename. Keep the empty neighbour so every writer sees the same lock.
 pub(crate) fn lock_changes(path: &Path) -> std::io::Result<FileLock> {
     let name = lock_path(&real_path(path)?);
-    // Never create a target through a dangling link or block on a pipe.
-    File::create_new(&name)
-        .or_else(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists
-                && name.symlink_metadata()?.is_file()
-            {
-                // A shared folder can have a read-only lock neighbour.
-                // Some file systems need write access for an exclusive lock.
-                let handle = File::options().read(true).write(true).open(&name);
-                if matches!(&handle, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied) {
-                    File::open(&name)
-                } else {
-                    handle
-                }
-            } else {
-                Err(error)
-            }
-        })
-        .map_err(fs::TryLockError::Error)
-        .and_then(FileLock::acquire)
-        .map_err(|error| lock_error(&name, error))
+    FileLock::open(&name).map_err(|error| lock_error(&name, error))
 }
 
 /// Long names can fill the whole 255-byte component. Serialise their
