@@ -298,7 +298,9 @@ impl DrumApp {
         if revision != self.pattern_revision {
             syzygy::focus::forget_pattern_input(&ctx);
         }
-        self.give_keyboard_back(&ctx);
+        if !self.is_asking() {
+            syzygy::focus::give_keyboard_back(&ctx, &mut self.interrupted);
+        }
         // All edits are in. The overview and the output must see the same layout.
         let after = self.wanted();
         self.note_changes(&before, &after.pattern.tracks.layout, &ctx);

@@ -1408,12 +1408,12 @@ fn stop_after_a_number_cancels_the_waiting_play() -> TestResult {
             .lab
             .playback
             .deliver(&mut state.audio, state.status, before, super::Press::None);
-        assert!(state.audio.calls.is_empty());
+        assert_eq!(state.audio.calls, [] as [Heard; 0]);
         // Keep the new mix in the queue when first drawing Stop.
         state.lab.refresh(false);
         state.audio.refuse = true;
         w.step();
-        assert!(w.state().audio.calls.is_empty());
+        assert_eq!(w.state().audio.calls, [] as [Heard; 0]);
         let stop = w.get_by_label("Stop");
         if reader {
             stop.click_accesskit();
@@ -1450,6 +1450,61 @@ fn disabled_lab_controls_stay_inactive_after_keeping_the_draft() -> TestResult {
     assert!(!window.state().lab.in_groove);
     assert_eq!(window.state().lab.work.selected().design, before);
     window.get_by_label("Lab stick").set_value_accesskit(0.4);
+    window.run();
+    assert_ne!(window.state().lab.work.selected().design, before);
+    Ok(())
+}
+
+#[test]
+fn an_enabled_stop_survives_the_end_of_a_lab_save() -> TestResult {
+    for reader in [true, false] {
+        let mut window = shown()?;
+        click(&mut window, "Play");
+        window.state_mut().status = Some(Transport::Playing);
+        click(&mut window, "Lab save to the app");
+        let stop = window.get_by_label("Stop");
+        assert!(!stop.accesskit_node().is_disabled());
+        let at = stop.rect().center();
+        let press = delayed_click(stop);
+        if !reader {
+            window.drag_at(at);
+            window.step();
+        }
+        complete_save(&mut window)?;
+        // A harness frame lasts 250 ms. Release on the next one so
+        // the press is still a click, even when saving requests a repaint.
+        assert!(window.get_by_label("Stop").rect().contains(at));
+        window.state_mut().audio.calls.clear();
+        if reader {
+            window.event(press);
+        } else {
+            window.drop_at(at);
+        }
+        window.run();
+        assert_eq!(window.state().audio.calls, [Heard::Stop]);
+    }
+    Ok(())
+}
+
+#[test]
+fn keep_editing_returns_the_keyboard_to_the_lab_knob() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab duplicate sound");
+    window
+        .get_by_role_and_label(egui::Role::Slider, "Lab stick")
+        .focus();
+    window.run();
+    close_requested(&mut window);
+    window.run();
+    click(&mut window, "Keep editing");
+    assert!(
+        window
+            .get_by_role_and_label(egui::Role::Slider, "Lab stick")
+            .accesskit_node()
+            .is_focused()
+    );
+    let before = window.state().lab.work.selected().design;
+    window.key_press(egui::Key::ArrowLeft);
     window.run();
     assert_ne!(window.state().lab.work.selected().design, before);
     Ok(())

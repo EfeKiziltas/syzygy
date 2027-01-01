@@ -355,6 +355,22 @@ pub fn finish_edit(ctx: &Context) -> Option<Id> {
     })
 }
 
+/// Gives the keyboard back to the control that was interrupted, once no question
+/// is open. For egui, a question is still in front of it for a frame after that.
+pub fn give_keyboard_back(ctx: &Context, interrupted: &mut Option<Id>) {
+    if interrupted.is_none() {
+        return;
+    }
+    ctx.memory_mut(|memory| {
+        if memory.top_modal_layer().is_none()
+            && let Some(control) = interrupted.take()
+        {
+            memory.request_focus(control);
+        }
+    });
+    ctx.request_repaint();
+}
+
 /// Takes the keyboard from a text field when the pointer is pressed outside it,
 /// or a screen reader presses something. egui does so for a click, but not when a
 /// slider is dragged: the keys would go on writing in the field. Nor for a screen

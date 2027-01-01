@@ -73,22 +73,6 @@ impl DrumApp {
         }
     }
 
-    /// Gives the keyboard back to the control that was interrupted, once no question
-    /// is open. For egui, a question is still in front of it for a frame after that.
-    pub(super) fn give_keyboard_back(&mut self, ctx: &egui::Context) {
-        if self.interrupted.is_none() || self.is_asking() {
-            return;
-        }
-        ctx.memory_mut(|memory| {
-            if memory.top_modal_layer().is_none()
-                && let Some(control) = self.interrupted.take()
-            {
-                memory.request_focus(control);
-            }
-        });
-        ctx.request_repaint();
-    }
-
     /// What the keyboard and the menu bar asked for since the last frame.
     ///
     /// This runs before the window is drawn, because of Undo and Redo: the

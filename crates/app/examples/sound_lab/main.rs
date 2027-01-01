@@ -121,6 +121,7 @@ struct Session {
     /// Unsaved instruments available under Open for this session.
     drafts: Vec<Work>,
     closing: Closing,
+    interrupted: Option<Id>,
     in_groove: bool,
     comparison: Comparison,
     playback: Playback,
@@ -190,6 +191,7 @@ impl Session {
             work: made.into(),
             drafts: Vec::new(),
             closing: Closing::Editing,
+            interrupted: None,
             in_groove: false,
             comparison,
             playback: Playback::new(mix),
@@ -279,8 +281,13 @@ impl Session {
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
             let command = self.playback.button(status.unwrap_or_default());
+            // A save can finish between pressing and releasing Stop.
+            let transport = egui::UiBuilder::new().scope_id(Id::unique("lab transport"));
             let clicked = ui
-                .add_enabled_ui(status.is_some(), |ui| {
+                .scope_builder(transport, |ui| {
+                    if status.is_none() {
+                        ui.disable();
+                    }
                     play_button(ui, theme::theme_of(ui), command)
                 })
                 .inner;
@@ -582,7 +589,7 @@ impl Session {
         if wait_for_field {
             ui.ctx().request_repaint();
         } else if closing {
-            syzygy::focus::finish_edit(ui.ctx());
+            self.interrupted = syzygy::focus::finish_edit(ui.ctx());
         }
         syzygy::focus::leave_field_on_press(ui.ctx());
         let space = matches!(self.closing, Closing::Editing | Closing::Requested)
@@ -669,6 +676,9 @@ impl Session {
         }
         if !wait_for_field {
             self.check_close(ui.ctx(), save_failed);
+        }
+        if self.closing == Closing::Editing {
+            syzygy::focus::give_keyboard_back(ui.ctx(), &mut self.interrupted);
         }
         job
     }

@@ -2008,7 +2008,7 @@ fn a_play_retry_waits_for_the_stop_or_mute_that_finishes_typing() -> TestResult 
             output.borrow_mut().queue = fake::Queue::Full(100);
             menu.send(MenuAction::TogglePlay)?;
             h.run();
-            assert!(calls(&output).is_empty());
+            assert_eq!(calls(&output), [] as [Call; 0]);
             assert!(h.state().audio.retry_wait(host.borrow().clock).is_some());
             h.get_by_label(TEMPO).click();
             h.run();
