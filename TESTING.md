@@ -245,7 +245,10 @@ the click that finishes typing BPM is due. Try Stop and Mute by reader,
 then with the mouse down and up together and in separate frames. Stop
 must cancel Play. The new tempo and zero gain must reach the player
 before a single Play. Render a buffer between commands to detect a stray
-hit. Repeat Stop in Sound Lab. A refused Stop still has priority.
+hit. Release a previous click in the same frame as the new press. Hold
+a metronome sound choice while Play retries. Play must reach the queue
+before release and no extra preview may sound in the count-in.
+Repeat Stop in Sound Lab. A refused Stop still has priority.
 Finish a lab save between pressing and releasing Stop, and between
 capturing and delivering an enabled Stop by reader. Both must still work.
 

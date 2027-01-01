@@ -2050,3 +2050,41 @@ fn a_play_retry_waits_for_the_stop_or_mute_that_finishes_typing() -> TestResult 
     }
     Ok(())
 }
+
+#[test]
+fn a_new_stop_or_mute_in_the_same_frame_as_a_release_still_precedes_play() -> TestResult {
+    for label in ["Stop", "Track 1 mute"] {
+        let (mut h, menu, output, host) = with_menu();
+        h.run();
+        output.borrow_mut().queue = fake::Queue::Full(100);
+        menu.send(MenuAction::TogglePlay)?;
+        h.run();
+        let outside = egui::pos2(1.0, 1.0);
+        h.drag_at(outside);
+        h.step();
+        assert!(h.state().audio.retry_wait(host.borrow().clock).is_some());
+        let at = h.get_by_label(label).rect().center();
+        output.borrow_mut().queue = fake::Queue::Open;
+        fake::advance(&host, crate::audio_link::RETRY_INTERVAL);
+        h.input_mut().events.extend([
+            mouse_button(outside, false),
+            egui::Event::PointerMoved(at),
+            mouse_button(at, true),
+        ]);
+        h.step();
+        h.drop_at(at);
+        steps(&mut h, 5);
+        let sent = calls(&output);
+        if label == "Stop" {
+            assert_eq!(sent, [Call::Stop]);
+        } else {
+            assert!(
+                matches!(sent.as_slice(),
+                    [Call::TrackStrip(0, strip), Call::Play] if strip.gain() < f32::EPSILON
+                ),
+                "{sent:?}"
+            );
+        }
+    }
+    Ok(())
+}

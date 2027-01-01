@@ -246,11 +246,10 @@ impl DrumApp {
         }
         self.hear_tracks(&tracks);
 
-        let pressed = (top_bar.play_clicked || input.space).then_some(MenuAction::TogglePlay);
         let requests = input
             .requests
             .drain(..)
-            .chain(pressed)
+            .chain((top_bar.play_clicked || input.space).then_some(MenuAction::TogglePlay))
             .chain(top_bar.file_action);
         // Play waits until this frame's changes are known: a track muted in
         // the same frame as Play must be silent from the first beat. Stop
@@ -307,7 +306,8 @@ impl DrumApp {
         self.history
             .observe(&self.model, input.gesture(&ctx), self.host.now());
         // A deferred click can still cancel Play or mute its first hit.
-        if !input.press.holds_play() {
+        let press = input.press.after_controls(&ctx);
+        if !press.holds_play() {
             self.retry(Command::Play, now);
         }
         if transport_requested && command == Command::Play && self.pattern_revision == revision {
@@ -323,12 +323,12 @@ impl DrumApp {
             // An old edit cannot preview itself. A fresh Listen can arrive
             // in the same pass that finishes the edit on the new device.
             self.playback.hush();
-        } else if input.press == Press::None {
+        } else if press == Press::None {
             self.send_stroke(refused, &ctx);
         }
         // Only now, with everything this frame changed: a close that waited
         // for an export must not miss an edit made in the frame it ended.
-        self.close_if_waiting(&ctx, input.typed || input.press == Press::Queued);
+        self.close_if_waiting(&ctx, input.field_busy);
         self.update_title(&ctx);
         self.keep_copy(&ctx);
         self.keep_settings(&ctx);

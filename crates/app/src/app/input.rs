@@ -18,8 +18,8 @@ pub(super) struct Input {
     /// The control that lost the keyboard so that what was typed in it counts,
     /// and that is to get it back.
     pub(super) interrupted: Option<egui::Id>,
-    /// A key still belongs to the field until the next pass.
-    pub(super) typed: bool,
+    /// An edit or queued click still needs a pass before closing.
+    pub(super) field_busy: bool,
     /// What still has to settle before Play or a preview.
     pub(super) press: Press,
     /// A press outside a text field ended the typing in it.
@@ -49,7 +49,7 @@ impl DrumApp {
     ) -> Input {
         let waited = !self.window.deferred.is_empty() || self.agreed_after_export().is_some();
         let press = Press::current(ctx);
-        let waiting = press == Press::Queued;
+        let waiting = press == Press::BeforePlay;
         let (requests, typed) = self.early_requests(ctx, can_play, was_exporting, waiting);
         let left_field = leave_field_on_press(ctx);
         // What was typed or turned just now counts first: it belongs in the file
@@ -67,7 +67,7 @@ impl DrumApp {
             requests,
             space,
             interrupted,
-            typed,
+            field_busy: typed || waiting,
             press,
             left_field,
         }
