@@ -2,7 +2,7 @@
 
 use eframe::egui::{ComboBox, Ui, UiBuilder};
 use syzygy::widgets::{drop_down, whole_number};
-use syzygy_engine::{Swing, SwingAmount};
+use syzygy_engine::{ExactRatio, Swing, SwingAmount};
 
 use super::control_name;
 use super::pickers::unit_label;
@@ -27,8 +27,8 @@ fn picker(
     let (label, amount) = match current {
         None => ("Swing · Follow", None),
         Some(Swing::Straight) => ("Swing · Straight", None),
-        Some(Swing::Eighth(SwingAmount::TRIPLET)) => ("Swing · 1/8  2:1", None),
-        Some(Swing::Sixteenth(SwingAmount::TRIPLET)) => ("Swing · 1/16  2:1", None),
+        Some(Swing::Eighth(SwingAmount::Exact(ratio))) => (exact_labels(ratio).eighth, None),
+        Some(Swing::Sixteenth(SwingAmount::Exact(ratio))) => (exact_labels(ratio).sixteenth, None),
         Some(Swing::Eighth(value)) => ("Swing · 1/8", Some(value)),
         Some(Swing::Sixteenth(value)) => ("Swing · 1/16", Some(value)),
     };
@@ -49,22 +49,28 @@ fn picker(
         {
             picked = Some(None);
         }
-        for (setting, text) in [
-            (Swing::Straight, "Straight (50%)"),
-            (Swing::Eighth(percent), "1/8 swing"),
-            (Swing::Eighth(SwingAmount::TRIPLET), "1/8 swing · exact 2:1"),
-            (Swing::Sixteenth(percent), "1/16 swing"),
-            (
-                Swing::Sixteenth(SwingAmount::TRIPLET),
-                "1/16 swing · exact 2:1",
-            ),
-        ] {
+        let mut offer = |setting, text: &str| {
             if ui
                 .selectable_label(current == Some(setting), text)
                 .clicked()
             {
                 picked = Some(Some(setting));
             }
+        };
+        offer(Swing::Straight, "Straight (50%)");
+        offer(Swing::Eighth(percent), "1/8 swing");
+        for ratio in ExactRatio::ALL {
+            offer(
+                Swing::Eighth(SwingAmount::Exact(ratio)),
+                exact_labels(ratio).eighth_menu,
+            );
+        }
+        offer(Swing::Sixteenth(percent), "1/16 swing");
+        for ratio in ExactRatio::ALL {
+            offer(
+                Swing::Sixteenth(SwingAmount::Exact(ratio)),
+                exact_labels(ratio).sixteenth_menu,
+            );
         }
         picked
     });
@@ -73,8 +79,9 @@ fn picker(
     // Finish a typed number even when the press that ends it opens the
     // menu. A new menu choice still takes precedence.
     if let Some(Swing::Eighth(value) | Swing::Sixteenth(value)) = &mut next
-        && let Some(mut number) = value.percent()
+        && let SwingAmount::Percent(percent) = *value
     {
+        let mut number = percent.get();
         // The row keeps its scope when moved. Inserting tuplet or tempo
         // controls must never give them a delayed edit of this percentage.
         let id = ui.scope_id().with(("swing percentage", revision));
@@ -95,4 +102,22 @@ fn picker(
         ui.ctx().request_repaint();
     }
     next
+}
+
+struct Labels {
+    eighth: &'static str,
+    sixteenth: &'static str,
+    eighth_menu: &'static str,
+    sixteenth_menu: &'static str,
+}
+
+fn exact_labels(ratio: ExactRatio) -> Labels {
+    match ratio {
+        ExactRatio::Triplet => Labels {
+            eighth: "Swing · 1/8  2:1",
+            sixteenth: "Swing · 1/16  2:1",
+            eighth_menu: "1/8 swing · exact 2:1",
+            sixteenth_menu: "1/16 swing · exact 2:1",
+        },
+    }
 }
