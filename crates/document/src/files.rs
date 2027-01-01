@@ -165,8 +165,8 @@ pub(crate) fn same_destination(left: &Path, right: &Path) -> bool {
 pub(crate) struct FileLock(File);
 
 impl FileLock {
-    /// Recovery and ordinary saves must both notice an existing lock,
-    /// even if only its owner can write the empty file.
+    /// Recovery, the kit and instrument lists must honour existing locks
+    /// even if only the owner can write the empty file.
     pub(crate) fn open(name: &Path) -> Result<Self, fs::TryLockError> {
         // A linked neighbour could point at a song. Replacing that song
         // would let another writer lock a different file under the same name.
@@ -209,9 +209,9 @@ impl Drop for FileLock {
     }
 }
 
-/// Hold this file from the last read through the atomic replacement of a
-/// pattern or shared list. Locking the original would lock yesterday's file after
-/// a rename. Keep the empty neighbour so every writer sees the same lock.
+/// Hold the kit or instrument list's lock from the last read through the rename.
+/// Locking the original would leave the replacement unprotected. Keep the
+/// empty neighbour so every writer sees the same lock.
 pub(crate) fn lock_changes(path: &Path) -> std::io::Result<FileLock> {
     let name = lock_path(&real_path(path)?);
     FileLock::open(&name).map_err(|error| lock_error(&name, error))
@@ -514,15 +514,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_read_only_kit_lock_still_excludes_writers() -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let kit = dir.path().join("kit.json");
+        let lock = dir.path().join(".kit.json.lock");
+        fs::write(&lock, b"")?;
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o444))?;
+        let other = File::open(&lock)?;
+        other.try_lock()?;
+        let busy = lock_changes(&kit).err().ok_or("lost the lock")?;
+        assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);
+        other.unlock()?;
+        let _guard = lock_changes(&kit)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_lock_cannot_create_a_file_through_an_existing_link() -> Result<(), Box<dyn Error>> {
         let dir = tempfile::tempdir()?;
-        let song = dir.path().join("song.json");
+        let kit = dir.path().join("kit.json");
         let target = dir.path().join("settings.json");
-        std::os::unix::fs::symlink(&target, dir.path().join(".song.json.lock"))?;
-        assert!(lock_changes(&song).is_err());
+        std::os::unix::fs::symlink(&target, dir.path().join(".kit.json.lock"))?;
+        assert!(lock_changes(&kit).is_err());
         assert!(!target.exists());
         fs::write(&target, b"saved")?;
-        assert!(lock_changes(&song).is_err());
+        assert!(lock_changes(&kit).is_err());
         assert_eq!(fs::read(&target)?, b"saved");
         Ok(())
     }

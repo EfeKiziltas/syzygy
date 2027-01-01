@@ -535,15 +535,7 @@ fn save_writes_to_the_current_file_and_asks_only_when_there_is_none() -> Result<
         .map(|entry| entry.map(|file| file.file_name()))
         .collect::<Result<Vec<_>, _>>()?;
     files.sort_unstable();
-    assert_eq!(
-        files,
-        [
-            ".kept.json.lock",
-            ".other.json.lock",
-            "kept.json",
-            "other.json"
-        ]
-    );
+    assert_eq!(files, ["kept.json", "other.json"]);
     Ok(())
 }
 
@@ -561,6 +553,7 @@ fn cancelling_save_as_or_failing_to_save_keeps_the_edit() -> Result<(), Box<dyn 
     assert!(!app.save(&ctx));
     assert!(app.is_edited());
     assert!(app.save_point.path().is_none());
+    assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
     Ok(())
 }
 
@@ -571,63 +564,54 @@ fn a_file_that_something_else_changed_is_not_overwritten_by_save() -> Result<(),
     let ctx = egui::Context::default();
     let mut app = quiet();
     assert!(app.save_to(&path));
-    app.model.cycle_step(0, 0);
+    app.model.bpm = tempo(101);
     assert!(app.save(&ctx));
 
-    let other = std::fs::read_to_string(&path)?.replace("\"bpm\": ", "\"bpm\": 1");
-    std::fs::write(&path, &other)?;
-    app.model.cycle_step(0, 1);
+    let mut other = app.model.clone();
+    other.bpm = tempo(136);
+    storage::save(&path, &other)?;
+    let bytes = std::fs::read(&path)?;
+    app.model.bpm = tempo(73);
     assert!(!app.save(&ctx));
     assert!(status_text(&app)?.starts_with("Did not save groove.json: it was changed outside"));
-    assert_eq!(std::fs::read_to_string(&path)?, other);
+    assert!(app.is_edited());
+    assert_eq!(app.model.bpm, tempo(73));
+    assert_eq!(std::fs::read(&path)?, bytes);
     // Nor is one that cannot be read any more.
     std::fs::write(&path, "nothing")?;
     assert!(!app.save(&ctx));
+    assert_eq!(std::fs::read(&path)?, b"nothing");
+    assert!(app.is_edited());
     // One that is gone has nothing to lose, and Save as is a choice.
     std::fs::remove_file(&path)?;
     assert!(app.save(&ctx));
-    std::fs::write(&path, &other)?;
+    assert_eq!(storage::load(&path)?.bpm, tempo(73));
+    std::fs::write(&path, bytes)?;
     assert!(app.save_to(&path));
-    assert_ne!(std::fs::read_to_string(&path)?, other);
+    assert_eq!(storage::load(&path)?.bpm, tempo(73));
     Ok(())
 }
 
 #[test]
-fn save_respects_the_other_writers_lock_and_keeps_the_edit() -> Result<(), Box<dyn Error>> {
+fn save_and_save_as_ignore_old_pattern_locks_and_leave_them_alone() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("song.json");
-    let old_name = dir.path().join("song.json.lock");
-    std::fs::write(&old_name, b"keep")?;
-    let mut app = quiet();
-    assert!(app.save_to(&path));
-    let before = std::fs::read(&path)?;
-    let writer = std::fs::File::options()
-        .write(true)
-        .open(dir.path().join(".song.json.lock"))?;
-    assert_eq!(writer.metadata()?.len(), 0);
-    writer.try_lock()?;
-    let ctx = egui::Context::default();
-    app.model.bpm = tempo(73);
-    assert!(!app.save(&ctx));
-    assert!(app.is_edited());
-    assert!(status_text(&app)?.contains("another window"));
-    assert_eq!(std::fs::read(&path)?, before);
-    assert!(!app.save_to(&path));
-    assert!(app.is_edited());
-    assert_eq!(std::fs::read(&path)?, before);
-    let mut other = app.model.clone();
-    other.bpm = tempo(136);
-    storage::save(&path, &other)?;
-    assert!(!app.save(&ctx));
-    assert!(status_text(&app)?.contains("another window"));
-    writer.unlock()?;
-    assert!(!app.save(&ctx));
-    assert!(status_text(&app)?.contains("changed outside"));
-    assert_eq!(storage::load(&path)?.bpm, tempo(136));
-    assert!(app.is_edited());
-    assert!(app.save_to(&path));
-    assert_eq!(storage::load(&path)?.bpm, tempo(73));
-    assert_eq!(std::fs::read(old_name)?, b"keep");
+    for name in [".song.json.lock", "song.json.lock"] {
+        let lock = dir.path().join(name);
+        std::fs::write(&lock, b"keep")?;
+        let writer = std::fs::File::options().write(true).open(&lock)?;
+        writer.try_lock()?;
+        let mut app = quiet();
+        app.model.bpm = tempo(136);
+        assert!(app.save_to(&path));
+        assert_eq!(storage::load(&path)?.bpm, tempo(136));
+        app.model.bpm = tempo(73);
+        assert!(app.save(&egui::Context::default()));
+        assert!(!app.is_edited());
+        assert_eq!(storage::load(&path)?.bpm, tempo(73));
+        writer.unlock()?;
+        assert_eq!(std::fs::read(lock)?, b"keep");
+    }
     Ok(())
 }
 
@@ -640,6 +624,7 @@ fn saving_again_works_even_for_a_maximum_length_name() -> Result<(), Box<dyn Err
     app.model.bpm = tempo(73);
     assert!(app.save(&egui::Context::default()));
     assert_eq!(storage::load(&path)?.bpm, tempo(73));
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
     Ok(())
 }
 
@@ -1022,30 +1007,5 @@ fn a_refused_save_stays_refused_through_recovery_and_shutdown() -> Result<(), Bo
     app.keep_for_next_launch();
     assert_eq!(std::fs::read(&song)?, before);
     assert!(data.join("recovery.json").is_symlink());
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
-fn a_readable_lock_still_excludes_writers_in_a_shared_folder() -> Result<(), Box<dyn Error>> {
-    use std::fs::{File, Permissions, set_permissions};
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("lesson.json");
-    let lock = dir.path().join(".lesson.json.lock");
-    let mut app = quiet();
-    assert!(app.save_to(&path));
-    let before = std::fs::read(&path)?;
-    set_permissions(&lock, Permissions::from_mode(0o444))?;
-    let other = File::open(&lock)?;
-    other.try_lock()?;
-    let ctx = egui::Context::default();
-    app.model.bpm = tempo(123);
-    assert!(!app.save(&ctx));
-    assert!(status_text(&app)?.contains("another window"));
-    assert_eq!(std::fs::read(&path)?, before);
-    other.unlock()?;
-    assert!(app.save(&ctx));
-    assert_eq!(storage::load(&path)?.bpm, tempo(123));
     Ok(())
 }

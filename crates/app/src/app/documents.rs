@@ -152,8 +152,7 @@ impl DrumApp {
     /// Saves to the current file, or asks where to when there is none.
     /// Returns whether the pattern was saved.
     ///
-    /// A file that something else has changed since is left alone, and the user is
-    /// told: Save would undo that change without a word.
+    /// Warn and keep the edit if the check finds a change on disk.
     pub(super) fn save(&mut self, ctx: &egui::Context) -> bool {
         let SavePoint::File { path, holds } = &self.save_point else {
             return self.save_as(ctx);

@@ -834,13 +834,12 @@ pub fn reserved(path: &Path, folder: Option<&Path>) -> bool {
 /// [`StorageError::Io`] if the file cannot be written, or an error that says
 /// why the pattern cannot be written as text.
 pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
-    let real = real_path(path)?;
-    let text = save_text(&real, model)?;
-    Ok(write_exact(&real, text.as_bytes())?)
+    save_document(path, model, None)
 }
 
-/// Save a document under the same lock in all windows, including Save As.
-/// Only an explicit Save As may omit the last known contents.
+/// For Save, compare the file with the last known pattern before replacing it.
+/// Pass `None` for Save as, where the user chose the destination explicitly.
+/// A concurrent write between the check and the rename can still be lost.
 ///
 /// # Errors
 ///
@@ -853,7 +852,6 @@ pub fn save_document(
 ) -> Result<(), StorageError> {
     let real = real_path(path)?;
     let text = save_text(&real, model)?;
-    let _lock = crate::files::lock_changes(&real)?;
     if let Some(expected) = expected
         && holds_something_else(&real, expected).map_err(StorageError::Check)?
     {
@@ -2218,6 +2216,27 @@ mod tests {
             names.push(entry?.file_name());
         }
         assert_eq!(names, [std::ffi::OsString::from("kept.json")]);
+        Ok(())
+    }
+
+    #[test]
+    fn save_and_save_as_replace_the_pattern_without_changing_an_open_copy()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("groove.json");
+        let mut original = four_tracks();
+        original.bpm = Tempo::new(101)?;
+        let mut edited = original.clone();
+        edited.bpm = Tempo::new(73)?;
+
+        for expected in [Some(&original), None] {
+            save(&path, &original)?;
+            let before = std::fs::read_to_string(&path)?;
+            let reader = std::fs::File::open(&path)?;
+            save_document(&path, &edited, expected)?;
+            assert_eq!(std::io::read_to_string(reader)?, before);
+            assert_eq!(load(&path)?.bpm, Tempo::new(73)?);
+        }
         Ok(())
     }
 
