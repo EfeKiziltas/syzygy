@@ -594,9 +594,9 @@ fn a_file_that_something_else_changed_is_not_overwritten_by_save() -> Result<(),
 
 #[test]
 fn save_and_save_as_ignore_old_pattern_locks_and_leave_them_alone() -> Result<(), Box<dyn Error>> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("song.json");
     for name in [".song.json.lock", "song.json.lock"] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("song.json");
         let lock = dir.path().join(name);
         std::fs::write(&lock, b"keep")?;
         let writer = std::fs::File::options().write(true).open(&lock)?;
