@@ -323,18 +323,8 @@ Check the [oldest sufficient file version](CONTRIBUTING.md#add-a-kind-of-instrum
 and what happens to missing fields when defaults change. Check that opening a
 newer unsupported version fails. Repeat step 4 with the second writer replacing
 the open file with that version. Ordinary Save must protect it. **Save as** can
-explicitly replace a file. Hold the lock through the comparison and rename.
-Try both commands from a second window before releasing it. Neither may
-claim success. Once released, only Save as can overwrite changed contents.
-In a writable shared folder, leave the lock file readable but read-only.
-Where the system supports an exclusive lock on a read handle, hold one
-and try Save, then Save as. Both must refuse and preserve the original.
-Release it and save successfully. If locking fails, never write unlocked.
-Repeat with a write-only lock. Change the permissions on the recovery
-lock while the first window has a draft. Start a second window. Only
-the first may offer, replace or discard its copy. Try linked lock files
-with both present and missing targets. Refuse the save or warn and leave
-recovery alone. Remove the link and check the draft can still be offered.
+explicitly replace a file. Check the original bytes and the unsaved edit
+after a failed Save, then reopen the copy written with Save as.
 
 Check a maximum-length name and links in both directions between a pattern
 and a recovery file. Export must leave the recovery copy readable too.
@@ -371,26 +361,46 @@ failed save destinations inside the temporary folder so their neighbours
 are removed with it.
 
 1. In a fresh folder, save `groove.json`, edit, save again, then use
-   **Save as** for `lesson.json`. Quit and reopen. Finder should show
-   both patterns and no locks. Finder may hide the `.json` extensions.
-2. Show hidden files with **Command-Shift-Period**. Expect one empty
-   `.groove.json.lock` and one `.lesson.json.lock`. Ignore Finder's own
-   `.DS_Store`. Restore the previous view. Repeat with an existing
-   `groove.json.lock` from an older version. Leave that file untouched.
-3. Hold the hidden lock and repeat [both saves](crates/app/src/app/document_tests.rs).
-   Both must refuse until release. An alias must use the target's lock.
-   Include the leading dot when [checking the name limit](crates/document/src/files.rs).
-   Check the same naming rule for Sound Lab and saved instruments. Recovery
-   uses its own lock. Older versions use different names for ordinary saves
-   and cannot coordinate with this version.
+   **Save as** for `lesson.json`. Quit and reopen. Check both patterns.
+   Show hidden files with **Command-Shift-Period** in Finder. Expect only
+   the two patterns apart from Finder's own files. Restore the previous view.
+2. Repeat [both saves](crates/app/src/app/document_tests.rs) with a lock
+   held on each old name, `groove.json.lock` and `.groove.json.lock`.
+   Both saves should work and leave the old files untouched. Try a failed
+   save and a maximum-length name. Check for stray locks and temporary files.
+3. Change the pattern on disk before **Save**. Check the warning, the edit
+   and the other writer's bytes. Try a broken file too. Remove the file and
+   Save should recreate it. **Save as** may replace an explicitly chosen file.
+4. Pattern saves do not lock. A second write after the check can be lost.
+   In the [atomic write test](crates/document/src/files.rs), finish a second
+   write before the first rename. Expect one complete file after each rename.
+   Simultaneous saves of the same pattern are unsupported.
+5. Keep a reader open on the original across **Save** and again across
+   **Save as** to the same path. The old handle should still read the old
+   bytes. A new reader should see the new tempo. In a copy, replace the
+   atomic write in `save_document` with an in-place write. The
+   [pattern test](crates/document/src/storage.rs) should fail.
 
-On a volume that treats equivalent Unicode spellings as one name, also
-test 242 copies of `a` followed by `é.json`. Use a single `é` in one
-window and `e` plus a combining acute accent in the other. The names
-take 249 and 250 UTF-8 bytes. The byte limit can select different locks
-for one pattern. Verify on the actual volume that holding one lock blocks
-the other save before claiming this case works. A long parent path alone
-must never change the choice of lock.
+### Locks for shared instruments and recovery
+
+Hold the lock on the [instrument list](crates/document/src/instrument/shelf.rs)
+or [Sound Lab kit](crates/document/src/instrument/kit.rs) through comparison
+and rename. Try saving from another window. Check the busy message and
+unchanged bytes. Release the lock and retry. Repeat with a write-only lock
+and, where supported, a read-only lock. A lock failure must stop the write.
+An alias must use the target's lock. Include the leading dot when checking
+the name limit. On volumes that equate Unicode spellings, try a linked
+library whose target is 242 copies of `a` followed by `é.json`. A single
+`é` and an `e` with a combining acute accent give 249 and 250 UTF-8 bytes.
+The length fallback can select different locks. Verify exclusion on that
+volume before claiming it works. A long parent path alone must never
+change the choice of lock.
+
+Change the permissions on the recovery lock while the first window has
+a draft. Start a second window. Only the first may offer, replace or discard
+its copy. Try linked lock files with both present and missing targets.
+Refuse the shared instrument save or warn and leave recovery alone.
+Remove the link and check the draft can still be offered.
 
 ## A control survives while its contents change
 
@@ -497,7 +507,7 @@ Recheck at write time. Check the actual result
 and which prior bytes survive. When a recovery offer appears, try Restore and
 Discard in separate runs.
 
-For concurrent writers, check that a second writer sees a busy lock. On Unix,
+For files that use locks, check that a second writer sees a busy lock. On Unix,
 use `FileLock::inherited_handle` in a unit test to model a child holding the same
 handle. Drop the lock guard and try again with that handle still open. The
 second writer should acquire the lock immediately. This avoids timing guesses.

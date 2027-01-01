@@ -277,7 +277,9 @@ screens, scroll down to reach the lower tracks and the overview.
     or removing it there leaves existing patterns alone. If a different one
     has the same name, choose **Replace the saved one** or save under a new
     name. On macOS the list is
-    `~/Library/Application Support/Syzygy/instruments.json`.
+    `~/Library/Application Support/Syzygy/instruments.json`. Avoid editing
+    the same list from different versions of Syzygy at once. Older versions
+    can use a different lock file.
 - **Sound** is modelled on an acoustic kit. A harder hit is brighter as
   well as louder. Repeated hits on a track vary a little at the start.
   **Load WAV…** uses your own file (up to 10 seconds, uncompressed, with
@@ -358,15 +360,14 @@ screens, scroll down to reach the lower tracks and the overview.
   name the first time. The file dialogs start in the folder of the open
   pattern and propose its name for new files. The window title shows the file name and "(edited)"
   for work that still needs saving. Opening another pattern asks before
-  replacing unsaved work. Quit asks about new edits. Save checks for changes on disk
-  and leaves a changed file alone. Saving `groove.json` leaves an empty
-  `.groove.json.lock` beside it, hidden by default in Finder. Syzygy uses
-  it during saves to stop two windows writing at once. Leave it in place.
-  Older versions left visible files such as `groove.json.lock`. These stay
-  untouched. Avoid saving the same pattern or instrument library with old and
-  new versions at once, as they use different locks. Other programs may ignore the lock.
-  Save as can still replace a file you choose. With unfinished
-  notation, Save writes the last playable cell on that track and keeps the
+  replacing unsaved work. Quit asks about new edits.
+  **Save** checks the pattern on disk first. If it finds changes, your edits
+  stay open and the file stays untouched. **Save as** can replace a file you
+  choose. Syzygy writes the complete pattern to a temporary file before
+  replacing the original. It leaves no new lock file beside your pattern
+  and ignores any left by older versions. Avoid saving the same pattern
+  from two windows at once. Both can pass the check and the last save wins.
+  With unfinished notation, Save writes the last playable cell on that track and keeps the
   editor open so you can finish typing.
 - **Picking up where you left off**. The first launch shows the example
   groove. On later launches, playback starts stopped and Undo and Redo
