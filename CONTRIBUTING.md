@@ -28,8 +28,10 @@ hand. Try both stick and pedal sounds on the hi-hat.
 - **Copy code** puts the sound's design on the clipboard, for example to
   use for a metronome click.
 
-While the lab checks and writes a file, you can still stop playback. If
-another window has changed the same instrument, compare the two before
+Use one version of Sound Lab at a time to edit the same kit or instrument
+list. Different versions can use different locks and overwrite each other’s
+changes. While the lab checks and writes a file, you can still stop playback.
+If another window has changed the same instrument, compare the two before
 trying again. Rebuild the app to hear the changes there.
 
 The three kinds of sound live in `crates/audio/src/synth/design/`.
