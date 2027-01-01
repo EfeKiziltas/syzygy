@@ -13,6 +13,7 @@ use crate::audio_link::{Command, RETRY_INTERVAL, Wanted};
 use crate::ui::{SoundTarget, TrackListOutput};
 use syzygy::notice::{Notice, Topic};
 use syzygy_document::arrangement::{Problem, Snapshot, arrange};
+use syzygy_document::exports::EXPORT_SAMPLE_RATE;
 use syzygy_document::model::{Model, Position, RowId};
 use syzygy_document::save_point::SavePoint;
 use syzygy_document::settings::Settings;
@@ -166,6 +167,7 @@ impl DrumApp {
     /// [`replace_pattern`](Self::replace_pattern)).
     pub(super) fn build_arrangement(&mut self, wanted: &Snapshot, sample_rate: u32) -> Arrangement {
         let (arrangement, problems) = self.resolve_arrangement(wanted, sample_rate);
+        self.library.retain_rates(sample_rate, EXPORT_SAMPLE_RATE);
         let warning = match problems.as_slice() {
             [] => None,
             [one] => Some(format!("{}; using a synthesised sound instead", one.text)),

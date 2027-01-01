@@ -1788,3 +1788,77 @@ fn a_delayed_playhead_uses_the_published_tuplet_during_an_edit() -> Result<(), B
     assert!((wait - 0.6 / 7.0).abs() < 1e-9, "{wait}");
     Ok(())
 }
+
+fn switch_output(
+    app: &mut DrumApp,
+    old: &SharedOutput,
+    host: &SharedHost,
+    rate: u32,
+) -> SharedOutput {
+    old.borrow_mut().failed = true;
+    let output = fake::output();
+    output.borrow_mut().sample_rate = rate;
+    host.borrow_mut().outputs.push_back(Ok(Rc::clone(&output)));
+    fake::advance(host, crate::audio_link::RECONNECT_INTERVAL);
+    assert!(app.update_output(Some(app.host.now())));
+    assert!(!app.send_changes());
+    output
+}
+
+#[test]
+fn replacing_outputs_releases_only_obsolete_sample_rates() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let file = write_wav(dir.path(), "kick.wav")?;
+    let (mut app, mut output, host) = with_sound();
+    output.borrow_mut().sample_rate = 44_100;
+    app.set_custom_sound(0, file.clone());
+    assert!(!app.send_changes());
+    assert_eq!(app.library.cached_files(), 1);
+    for (rate, expected) in [
+        (96_000, 1),
+        (EXPORT_SAMPLE_RATE, 1),
+        (192_000, 2),
+        (192_000, 2),
+    ] {
+        let reads = app.library.reads();
+        let same_rate = output.borrow().sample_rate == rate;
+        if same_rate {
+            std::fs::remove_file(&file)?;
+        }
+        output = switch_output(&mut app, &output, &host, rate);
+        assert_eq!(app.library.cached_files(), expected, "at {rate} Hz");
+        assert_eq!(app.library.reads(), reads + usize::from(!same_rate));
+        assert!(matches!(app.sounds, Sounds::AsChosen));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wav_kept_for_a_missing_file_is_released_after_reload() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let file = write_wav(dir.path(), "kick.wav")?;
+    let (mut app, mut output, host) = with_sound();
+    output.borrow_mut().sample_rate = 44_100;
+    app.model.rows.truncate(1);
+    app.set_custom_sound(0, file.clone());
+    assert!(!app.send_changes());
+    std::fs::remove_file(&file)?;
+    output = switch_output(&mut app, &output, &host, 96_000);
+    assert!(matches!(app.sounds, Sounds::StandIn(_)));
+    let reads = app.library.reads();
+    output = switch_output(&mut app, &output, &host, 44_100);
+    assert_eq!(app.library.reads(), reads);
+    assert!(matches!(app.sounds, Sounds::AsChosen));
+
+    for rate in [96_000, 192_000] {
+        output = switch_output(&mut app, &output, &host, rate);
+        assert!(matches!(app.sounds, Sounds::StandIn(_)));
+        assert_eq!(app.library.cached_files(), 1);
+        replace_wav(&file)?;
+        app.press_transport(Some(Command::Play));
+        assert!(matches!(app.sounds, Sounds::AsChosen));
+        assert_eq!(app.library.cached_files(), 1);
+        std::fs::remove_file(&file)?;
+    }
+    Ok(())
+}

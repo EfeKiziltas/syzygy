@@ -342,6 +342,22 @@ impl SoundLibrary {
         different
     }
 
+    /// After building sounds for a new output, release buffers for rates
+    /// neither it nor WAV export uses. If a file is unavailable at the new
+    /// rate, keep its last good buffer for a return to the previous device.
+    pub fn retain_rates(&mut self, playback: u32, export: u32) {
+        let needed = |rate: u32| rate == playback || rate == export;
+        self.made.retain(|(_, rate, _)| needed(*rate));
+        self.failures.retain(|(_, rate), _| needed(*rate));
+        self.files.retain(|(file, rate), _| {
+            needed(*rate)
+                || self
+                    .failures
+                    .keys()
+                    .any(|(path, at)| *at == playback && path == file)
+        });
+    }
+
     /// Drops every cached file, failure and made sound that no row uses any more.
     ///
     /// Without this the cache would only grow: each WAV is up to 10 seconds of
@@ -1119,6 +1135,9 @@ mod tests {
         assert_eq!(library.own(row.stand_in(), 8_000), first);
         library.retain_used(std::slice::from_ref(&row));
         assert_eq!(library.made.len(), 2);
+        library.retain_rates(8_000, 48_000);
+        assert_eq!(library.made.len(), 1);
+        assert_eq!(library.own(row.stand_in(), 8_000), first);
         row.set_instrument(syzygy_engine::Instrument::Kick);
         library.retain_used(&[row]);
         assert_eq!(library.made.len(), 0);
