@@ -1431,3 +1431,26 @@ fn stop_after_a_number_cancels_the_waiting_play() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn disabled_lab_controls_stay_inactive_after_keeping_the_draft() -> TestResult {
+    let mut window = shown()?;
+    click(&mut window, "Lab duplicate sound");
+    close_requested(&mut window);
+    window.run();
+    let knob = window.get_by_label("Lab stick");
+    assert!(knob.accesskit_node().is_disabled());
+    let old = reader::delayed_value(knob, 0.4);
+    let listen = delayed_click(window.get_by_label("In the groove"));
+    click(&mut window, "Keep editing");
+    let before = window.state().lab.work.selected().design;
+    window.event(old);
+    window.event(listen);
+    window.run();
+    assert!(!window.state().lab.in_groove);
+    assert_eq!(window.state().lab.work.selected().design, before);
+    window.get_by_label("Lab stick").set_value_accesskit(0.4);
+    window.run();
+    assert_ne!(window.state().lab.work.selected().design, before);
+    Ok(())
+}

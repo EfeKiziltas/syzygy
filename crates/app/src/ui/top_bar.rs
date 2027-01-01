@@ -78,7 +78,7 @@ pub fn top_bar(
 ) -> TopBarOutput {
     let theme = theme::theme_of(ui);
     let visible = ui.clip_rect().intersect(ui.available_rect_before_wrap());
-    egui::Panel::top("top_bar")
+    egui::Panel::top(("top_bar", ui.is_enabled()))
         .show_separator_line(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin {
             left: 0,

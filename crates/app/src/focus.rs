@@ -311,6 +311,17 @@ pub fn keep_error_visible(ctx: &Context) {
     ctx.plugin_or_default::<WindowEvents>().lock().keep_open = true;
 }
 
+/// A delayed reader action from behind a question must not act after
+/// Cancel. Keep the enabled identity for focus, selection and Undo.
+#[must_use]
+pub fn editor_id(ui: &Ui, id: Id) -> Id {
+    if ui.is_enabled() {
+        id
+    } else {
+        id.with("disabled editor")
+    }
+}
+
 /// Disable the editor behind a question or a pending save. Lists live in
 /// their own areas, and egui's numeric widgets read accessibility actions
 /// even while disabled. Leave clicks for the question and transport.

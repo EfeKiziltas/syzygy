@@ -87,9 +87,10 @@ pub(super) fn maker_section(
         }
         // Undo can add or remove a Save as button just before Done.
         let done = ui
-            .scope_builder(egui::UiBuilder::new().scope_id(id.with("done")), |ui| {
-                ui.button("Done")
-            })
+            .scope_builder(
+                egui::UiBuilder::new().scope_id(syzygy::focus::editor_id(ui, id.with("done"))),
+                |ui| ui.button("Done"),
+            )
             .inner
             .accessible_name(format!("{scope} done with the instrument"));
         if closes_panel(&done) {

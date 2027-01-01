@@ -78,7 +78,8 @@ pub(super) struct CardOutput {
 /// handle is being dragged the whole card is drawn faintly.
 pub(super) fn row_ui(ui: &mut egui::Ui, context: RowContext<'_>, row: &mut TrackRow) -> RowOutput {
     let theme = theme::theme_of(ui);
-    let builder = egui::UiBuilder::new().scope_id(egui::Id::NULL.with(("row", row.id)));
+    let id = syzygy::focus::editor_id(ui, egui::Id::NULL.with(("row", row.id)));
+    let builder = egui::UiBuilder::new().scope_id(id);
     let card = ui.scope_builder(builder, |ui| {
         if is_held(ui.ctx(), row.id) {
             ui.multiply_opacity(DRAGGED_OPACITY);
@@ -291,7 +292,10 @@ fn notation_field(ui: &mut egui::Ui, index: usize, row: &TrackRow) -> Option<Str
     let mut draft = row.notation.clone();
     let response = ui.add(
         TextEdit::singleline(&mut draft)
-            .id(egui::Id::NULL.with(("notation", row.id)))
+            .id(syzygy::focus::editor_id(
+                ui,
+                egui::Id::NULL.with(("notation", row.id)),
+            ))
             .interactive(ui.is_enabled())
             .font(TextStyle::Monospace)
             .desired_width(128.0),

@@ -259,13 +259,15 @@ pub fn instrument_maker(
     kit: &Kit,
 ) -> PanelOutput {
     let version = DraftId::of(ui.ctx(), made);
-    let mut draft = Draft::resume(ui.ctx(), id, made);
+    let draft_id = id;
+    let mut draft = Draft::resume(ui.ctx(), draft_id, made);
+    let id = crate::focus::editor_id(ui, draft_id);
     // A queued click belongs to the instrument and sound that were on
     // screen, even when a picker or Undo changes them in the same frame.
     let chosen = chosen.map(|place| place.min(draft.made.sounds.last()));
     let first = draft.made.sounds.id(0);
     let mut sound = ui
-        .push_id(first, |ui| {
+        .push_id((first, ui.is_enabled()), |ui| {
             if let Parts::All(taken) = parts {
                 let others = Others {
                     what: "instrument of this pattern",
@@ -301,7 +303,7 @@ pub fn instrument_maker(
     let mut loaded = false;
     if let Some(place) = chosen {
         let slot = draft.made.sounds.id(place);
-        ui.push_id(slot, |ui| {
+        ui.push_id((slot, ui.is_enabled()), |ui| {
             let action = sound_controls(ui, (id, version), scope, &mut draft, place, kit, parts);
             let before = draft.made.sounds.get(place).file.is_some();
             (dragged, turned) = sound_body(ui, id, scope, &mut draft.made, place);
@@ -351,7 +353,7 @@ pub fn instrument_maker(
     if let Some(changed) = &changed {
         draft.of = changed.clone();
     }
-    draft.leave(ui.ctx(), id);
+    draft.leave(ui.ctx(), draft_id);
     PanelOutput {
         draft: version,
         loaded,

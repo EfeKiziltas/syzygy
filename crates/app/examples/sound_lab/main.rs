@@ -596,7 +596,15 @@ impl Session {
                 if matches!(self.closing, Closing::Confirm(_)) {
                     syzygy::focus::disable_editor(ui);
                 }
-                let (changed, picked) = self.listening(ui, space, player, status);
+                let editable = ui.is_enabled() && self.saving.is_none();
+                let (changed, picked) = ui
+                    .push_id(("listening", editable), |ui| {
+                        self.listening(ui, space, player, status)
+                    })
+                    .inner;
+                if !editable {
+                    ui.disable();
+                }
                 if picked.is_some() {
                     // Let the old editor commit even a knob the pointer still holds.
                     syzygy::focus::finish_edit(ui.ctx());

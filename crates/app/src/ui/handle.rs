@@ -139,7 +139,7 @@ pub(super) fn scroll_towards(ui: &egui::Ui, pointer: f32, cards: &[Extent]) {
 /// Worked out on the first frame of a drag and kept, in egui's temporary
 /// memory under the handle's id, until the drag has ended.
 pub(super) fn grab_of(ui: &egui::Ui, row: RowId, grip: Grip, card: Extent) -> f32 {
-    let id = grip_id(row);
+    let id = syzygy::focus::editor_id(ui, grip_id(row));
     let kept = ui.data(|data| data.get_temp::<f32>(id));
     if grip == Grip::Held {
         return kept.unwrap_or_else(|| {
@@ -205,7 +205,7 @@ pub(super) fn grip_handle(
     count: usize,
     row: RowId,
 ) -> GripOutput {
-    let id = grip_id(row);
+    let id = syzygy::focus::editor_id(ui, grip_id(row));
     let (_, rect) = ui.allocate_space(egui::vec2(GRIP_WIDTH, theme::CONTROL_HEIGHT));
     let response = ui.interact(rect, id, Sense::drag());
     let label = control_name(index, "handle");
