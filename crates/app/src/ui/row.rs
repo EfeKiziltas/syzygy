@@ -1,7 +1,7 @@
 //! One track of the list: its card, with the controls, the sections and the steps.
 
 use eframe::egui::{self, Align, Color32, Layout, Rect, TextEdit, TextStyle, Theme};
-use syzygy_engine::{Step, Tempo};
+use syzygy_engine::{Step, Swing, Tempo};
 
 use super::handle::{Grip, grab_of, grip_handle, is_held};
 use super::maker_section::{MakerOutput, closes_panel, maker_section};
@@ -35,6 +35,8 @@ pub(super) struct RowContext<'a> {
     pub(super) playhead: Option<usize>,
     /// The tempo of a track that has none of its own.
     pub(super) master_bpm: Tempo,
+    /// The feel inherited by tracks set to Follow pattern.
+    pub(super) pattern_swing: Swing,
     /// The instruments to choose from besides the kit.
     pub(super) choices: &'a Choices<'a>,
 }
@@ -264,6 +266,17 @@ fn row_controls(
         ui.expand_to_include_x(right);
     }
     super::swing::track_swing(ui, index, &mut row.swing);
+    if row.swing.unwrap_or(context.pattern_swing) != Swing::Straight
+        && row.timing(context.pattern_swing).swing() == Swing::Straight
+    {
+        ui.add(egui::Label::new("Straight on this grid").extend())
+            .on_hover_text(
+                "Your swing setting stays selected. It will apply on a compatible grid.",
+            );
+    } else {
+        // Keep length buttons on their screen-reader targets when the hint changes.
+        ui.skip_ahead_auto_ids(1);
+    }
     edits.extend(length_buttons(ui, index, row.cell.len().get()).map(RowEdit::SetLength));
     edits.extend(notation_field(ui, index, row).map(RowEdit::SetNotation));
     if row.instrument.made().is_some() {

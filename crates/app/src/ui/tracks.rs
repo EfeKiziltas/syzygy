@@ -242,6 +242,7 @@ fn rows_ui(
             audible: audible.get(index) == Some(&true),
             playhead: position.map(|position| position.playhead_step(index, row)),
             master_bpm,
+            pattern_swing: model.swing,
             choices: &choices,
         };
         let before = row.voice();

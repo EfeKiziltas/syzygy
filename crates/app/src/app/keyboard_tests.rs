@@ -915,3 +915,28 @@ fn cancelling_quit_does_not_enable_actions_from_the_disabled_editor() -> TestRes
     assert!(row(&h, 0)?.muted);
     Ok(())
 }
+
+#[test]
+fn the_grid_hint_keeps_queued_length_clicks_on_their_buttons() -> TestResult {
+    use super::test_support::delayed_click;
+    use syzygy_engine::{Swing, SwingAmount};
+    let mut model = four_tracks();
+    model.rows.first_mut().ok_or("track")?.step = StepChoice::Quarter;
+    let mut h = shown(model);
+    h.set_size(MIN_SIZE);
+    h.run();
+    let len = row(&h, 0)?.cell.len().get();
+    let longer = delayed_click(h.get_by_label("Track 1 longer cell"));
+    h.state_mut().model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    h.run();
+    h.event(longer);
+    h.run();
+    assert_eq!(row(&h, 0)?.cell.len().get(), len + 1);
+    let shorter = delayed_click(h.get_by_label("Track 1 shorter cell"));
+    h.state_mut().model.swing = Swing::Straight;
+    h.run();
+    h.event(shorter);
+    h.run();
+    assert_eq!(row(&h, 0)?.cell.len().get(), len);
+    Ok(())
+}

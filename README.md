@@ -147,6 +147,8 @@ screens, scroll down to reach the lower tracks and the overview.
   - Tracks start on **Follow pattern**. To keep the kick even, choose
     **Straight (50%)** on its own Swing menu. Give the ride its own amount
     in the same way. Choose **Follow pattern** to link it again.
+    **Straight on this grid** means the track keeps your choice but plays
+    evenly. Switch to a compatible grid to hear the swing again.
   - Each track uses its own beat. A swing edit starts on the next beat
     after the audio thread receives it. A full queue can delay the change.
     Changing the note length replaces the grid and its timing immediately.

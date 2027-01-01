@@ -490,6 +490,55 @@ fn moving_a_track_while_playing_changes_nothing_that_is_heard_and_keeps_every_cl
 }
 
 #[test]
+fn the_straight_grid_hint_follows_the_tracks_actual_timing() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount};
+    let shuffle = Swing::Sixteenth(SwingAmount::TRIPLET);
+    let mut model = sixteenths(&[(Instrument::Ride, "Xx")]);
+    model.swing = shuffle;
+    let mut rig = Rig::new(model)?;
+    let four = StepChoice::Tuplet {
+        strokes: 4,
+        beats: 1,
+    };
+    for (step, own, hint) in [
+        (StepChoice::Quarter, None, true),
+        (StepChoice::Eighth, None, true),
+        (StepChoice::Eighth, Some(Swing::Straight), false),
+        (
+            StepChoice::Eighth,
+            Some(Swing::Eighth(SwingAmount::DEFAULT)),
+            false,
+        ),
+        (StepChoice::EighthTriplet, Some(shuffle), true),
+        (four, Some(shuffle), true),
+        (StepChoice::Sixteenth, Some(shuffle), false),
+        (four, None, true),
+        (StepChoice::Sixteenth, None, false),
+    ] {
+        let track = rig
+            .harness
+            .state_mut()
+            .model
+            .rows
+            .first_mut()
+            .ok_or("ride")?;
+        track.step = step;
+        track.swing = own;
+        rig.run();
+        assert_eq!(
+            rig.harness
+                .query_by_label("Straight on this grid")
+                .is_some(),
+            hint,
+            "{step:?} {own:?}"
+        );
+        assert_eq!(row(&rig.harness, 0)?.swing, own);
+        assert_eq!(rig.harness.state().model.swing, shuffle);
+    }
+    Ok(())
+}
+
+#[test]
 fn swing_follows_the_pattern_until_overridden_and_undo_restores_the_link() -> TestResult {
     use syzygy_engine::{Swing, SwingAmount};
     let mut rig = Rig::new(sixteenths(&[
