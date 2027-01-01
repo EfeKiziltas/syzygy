@@ -185,6 +185,11 @@ Try both commands from a second window before releasing it. Neither may
 claim success. Once released, only Save as can overwrite changed contents.
 Check a maximum-length name and links in both directions between a pattern
 and a recovery file. Export must leave the recovery copy readable too.
+Make the data folder searchable by name but unreadable as a list. Add
+a link after choosing an export destination, before the worker writes.
+Point a saved pattern name at a different recovery copy before reopening.
+Restore must offer the interrupted edits. Discard must show the saved
+snapshot. Neither choice should keep the link as a Save destination.
 
 For small cases, enumerate the relationships. Four tracks assigned to four
 instrument labels give 256 assignments, including repeats of the same grouping.
@@ -215,6 +220,13 @@ in one frame. Mute and the number each take one Undo. Play starts with
 no extra hit. Listen plays once, also in Sound Lab. Repeat before Quit,
 during a device change and while opening a pattern. Check the first
 fresh action as well as a delayed click from a disabled control.
+
+Test raw mouse events separately from accessibility actions. Commit a
+number as a button moves or becomes enabled. Check which command actually
+ran and which file changed. Press the same slider and drag across another
+track. Undo should restore the typed number first, then its previous value.
+Queue Save As then Open behind the press. Check the dialog order and read
+the saved pattern back. Repeat with a held Space across Open.
 
 Make two undoable edits while stopped. Focus a surviving button. Try one Undo,
 then in separate runs two quick Undos and Undo followed by Redo. Check focus
@@ -300,6 +312,10 @@ Remove a track while its WAV rings and the queue is full. Export the
 remaining tracks. Undo before the removal is accepted. The old sample
 must finish without another file read. Repeat without Undo, accepting
 the removal or losing the device, and check that the sample is released.
+Reconnect at several rates. Count retained files and disk reads. Remove a
+WAV, switch rates and switch back. The previous buffer should still play.
+Restore the file at a new rate and press Play. Repeat and check that old
+rates no longer accumulate. Keep the buffers still used for WAV export.
 When stopped, let tails finish and vary latency without publishing the
 same clocks again. Edit the grid and check the first new publication.
 Check retained memory after repeated replacements and release of old resources.

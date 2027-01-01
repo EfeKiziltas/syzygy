@@ -68,7 +68,7 @@ it and the memory bound. Can existing state move or be reused? Test the first ch
 several changes before processing and the first frame that makes the old state obsolete.
 
 **Separate preparation from delivery.** Trace work on the window thread too. Name each costly
-result's owner, lifetime and inputs. Bound retained data. Volume changes reuse
+result's owner, lifetime and inputs. Bound retained data across device changes. Volume changes reuse
 clicks for the same sound and sample rate. In a copy, bypass reuse, then restore it and
 omit each cache key input in turn. Tests must catch both needless work and stale results.
 
@@ -93,16 +93,16 @@ Keep accepted rates across forced resends. Drain between UI reads and check labe
   For a fix, see the test fail for the right reason. Derive expected values independently.
   Check the exact error, conflict or stroke, affected tracks and what must stay unchanged.
 - Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a second writer before Save and
-  between check and write too. Test aliases both ways. Give data one fault. Reopen and edit equal and shared copies.
+  between check and write too. Test aliases both ways, even on resume. Give data one fault. Reopen and edit equal and shared copies.
 - Follow [TESTING.md](TESTING.md) across components. Combine failures, check UI promises
   against outcomes and try the next action. Vary relationships and test round trips.
 - Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.
 - Check both themes at and around drawing thresholds with focus and playhead.
   At the narrowest step a rest must still show and be less prominent than a ghost stroke.
 - `harness.run()` settles events. Use `step()` and `fake::advance` for frame and idle timing.
-  Mix fresh and queued events in one frame. Replay clicks from before and during a
-  drag, dialog or write. Commit the last character as a button appears. Replace a sound
-  between press and release. Try both panels of a shared instrument and a late knob turn.
+  Mix fresh and queued events. Replay clicks from before and during a drag, dialog or write.
+  Commit the last character as a button appears. Test raw pointer targets and reader actions.
+  Replace a sound between press and release. Try both panels of a shared instrument and a late knob turn.
 - **Test the gaps between events.** Act while a command waits and again after acceptance but
   before the first buffer. With an action pending, compare the original queue recovering with
   immediate and delayed replacement. Hold keys across both. Check which commands arrive, in
