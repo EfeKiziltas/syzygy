@@ -193,7 +193,14 @@ pub(crate) fn lock_changes(path: &Path) -> std::io::Result<FileLock> {
             if error.kind() == std::io::ErrorKind::AlreadyExists
                 && name.symlink_metadata()?.is_file()
             {
-                File::options().read(true).write(true).open(&name)
+                // A shared folder can have a read-only lock neighbour.
+                // Some file systems need write access for an exclusive lock.
+                let handle = File::options().read(true).write(true).open(&name);
+                if matches!(&handle, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied) {
+                    File::open(&name)
+                } else {
+                    handle
+                }
             } else {
                 Err(error)
             }

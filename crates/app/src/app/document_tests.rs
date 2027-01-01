@@ -1003,3 +1003,28 @@ fn a_refused_save_stays_refused_through_recovery_and_shutdown() -> Result<(), Bo
     assert!(data.join("recovery.json").is_symlink());
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_readable_lock_still_excludes_writers_in_a_shared_folder() -> Result<(), Box<dyn Error>> {
+    use std::fs::{File, Permissions, set_permissions};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("lesson.json");
+    let lock = path.with_added_extension("lock");
+    let mut app = quiet();
+    assert!(app.save_to(&path));
+    let before = std::fs::read(&path)?;
+    set_permissions(&lock, Permissions::from_mode(0o444))?;
+    let other = File::open(&lock)?;
+    other.try_lock()?;
+    let ctx = egui::Context::default();
+    app.model.bpm = tempo(123);
+    assert!(!app.save(&ctx));
+    assert!(status_text(&app)?.contains("another window"));
+    assert_eq!(std::fs::read(&path)?, before);
+    other.unlock()?;
+    assert!(app.save(&ctx));
+    assert_eq!(storage::load(&path)?.bpm, tempo(123));
+    Ok(())
+}
