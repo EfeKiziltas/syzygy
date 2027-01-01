@@ -65,17 +65,12 @@ fn fallback_path(path: &Path) -> PathBuf {
     path.with_file_name(FALLBACK_NAME)
 }
 
-/// Names used for recovery or for copies kept aside, in lower case.
-pub(crate) fn reserved_name(name: &str) -> bool {
-    matches!(name, FILE_NAME | LOCK_NAME | FALLBACK_NAME)
-        || name.strip_prefix(KEPT).is_some_and(|suffix| {
-            suffix == ".json"
-                || suffix
-                    .strip_prefix('-')
-                    .and_then(|s| s.strip_suffix(".json"))
-                    .and_then(|n| n.parse::<u32>().ok())
-                    .is_some_and(|n| (2..=MAX_KEPT).contains(&n) && name == kept_name(n))
-        })
+/// Every path that can hold recovery state, including copies kept aside.
+pub(crate) fn reserved_paths(folder: &Path) -> impl Iterator<Item = PathBuf> {
+    [FILE_NAME, LOCK_NAME, FALLBACK_NAME]
+        .into_iter()
+        .map(|name| folder.join(name))
+        .chain((1..=MAX_KEPT).map(|n| folder.join(kept_name(n))))
 }
 
 /// What [`read`] found.

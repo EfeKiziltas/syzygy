@@ -669,7 +669,7 @@ fn patterns_and_exports_cannot_replace_the_apps_files() -> Result<(), Box<dyn Er
 #[cfg(unix)]
 #[test]
 fn aliases_of_the_recovery_file_are_reserved_too() -> Result<(), Box<dyn Error>> {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = tempfile::tempdir()?;
     let data = dir.path().join("Syzygy");
     let host = fake::host([]);
@@ -706,12 +706,23 @@ fn aliases_of_the_recovery_file_are_reserved_too() -> Result<(), Box<dyn Error>>
 
     // The app's own name can be the link, too.
     let target = dir.path().join("outside.json");
+    answer(&host, target.clone());
+    app.request_export(Export::Midi, &ctx);
+    assert!(app.export.is_some());
     std::fs::rename(&copy, &target)?;
     symlink(&target, &copy)?;
+    // The export worker must recheck even if it cannot list the folder.
+    let permissions = std::fs::metadata(&data)?.permissions();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o300))?;
+    fake::run_jobs(&host);
+    let refused = app.collect_export();
+    let saved = app.save_to(&target);
+    std::fs::set_permissions(&data, permissions)?;
+    assert!(refused);
+    assert!(!saved);
     answer(&host, target.clone());
     app.request_export(Export::Midi, &ctx);
     assert!(app.export.is_none());
-    assert!(!app.save_to(&target));
     assert_eq!(storage::load(&copy)?, app.model);
     app.open_from(&target);
     assert_eq!(app.save_point.path(), None);
