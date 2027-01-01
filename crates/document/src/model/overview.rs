@@ -220,8 +220,8 @@ fn same_pedals(a: &TrackInstrument, b: &TrackInstrument) -> bool {
     std::ptr::eq(a.sounds(), b.sounds()) || pedals(a).eq(pedals(b))
 }
 
-// Both feet operate one pair of hats. A chick and a splash cannot close
-// and release it together, even at a different meeting from the conflict.
+// All strokes share one pair of hats. A tighter opening would silence
+// the other stroke, even at a later meeting in the cycle.
 fn pedal_fits(overview: &Overview, lane: usize, hat: Option<Hat>) -> bool {
     let Some(hat) = hat else {
         return true;
@@ -232,10 +232,7 @@ fn pedal_fits(overview: &Overview, lane: usize, hat: Option<Hat>) -> bool {
         .filter(|meeting| meeting.lanes.contains(&lane))
         .flat_map(|meeting| &meeting.lanes)
         .filter(|&&other| other != lane)
-        .filter_map(|&other| overview.lanes().get(other)?.part.articulation())
-        .map(Articulation::info)
-        .filter(|stroke| !stroke.limb.is_hand())
-        .filter_map(|stroke| stroke.hat)
+        .filter_map(|&other| overview.lanes().get(other)?.part.hat())
         .all(|other| other == hat)
 }
 

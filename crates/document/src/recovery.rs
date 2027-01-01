@@ -5,7 +5,7 @@
 //! copy is on disk while there are changes that would be lost, and the next
 //! launch offers to bring them back.
 
-use std::fs::{File, TryLockError};
+use std::fs::TryLockError;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -82,7 +82,7 @@ pub enum Found {
     Pattern(Model),
     /// A copy that cannot be read, which has this name now.
     Kept(String),
-    /// A copy that cannot be read and could not be moved, so it is still there.
+    /// An unreadable copy or a symbolic link that must stay in place.
     Blocked,
 }
 
@@ -118,7 +118,13 @@ impl RecoveryCopy {
             return;
         }
         let behind = wanted.is_some_and(|model| self.needs_write(model));
-        if behind && now < *self.due.get_or_insert(now + COPY_DELAY) {
+        if behind {
+            if now < *self.due.get_or_insert(now + COPY_DELAY) {
+                return;
+            }
+        } else if wanted.is_some() && self.due.is_none() && !self.failing {
+            // An unchanged frame must not check the disk. Undo cancelling a
+            // pending write and an explicit flush still check the copy.
             return;
         }
         self.write_now(wanted);
@@ -133,6 +139,10 @@ impl RecoveryCopy {
             return;
         };
         match wanted {
+            Some(_) if path.is_symlink() => {
+                self.holds = None;
+                self.failing = true;
+            }
             Some(model) if self.needs_write(model) => match write(path, model) {
                 Ok(()) => self.holds = Some(model.clone()),
                 Err(_) => self.failing = true,
@@ -173,8 +183,8 @@ impl RecoveryCopy {
         };
         (self.needs_write(wanted)
             && self.can_be_written()
-            && storage::prepare_save(path, wanted).is_ok())
-            || matches!(storage::file_matches(path, wanted), Ok(true))
+            && storage::save_text(path, wanted).is_ok())
+            || (!path.is_symlink() && matches!(storage::file_matches(path, wanted), Ok(true)))
     }
 
     /// Whether `path` is a file that the app keeps for the copy, also when it is
@@ -198,23 +208,22 @@ pub struct Startup {
     pub offer: Option<Model>,
     /// Why the ordinary recovery location was unavailable.
     pub warning: Option<String>,
-    /// Another Syzygy is open, which keeps the files for the next launch.
+    /// Another Syzygy owns the files for next launch, or the lock
+    /// is unsafe and this run must leave them alone just like a second one.
     pub is_second: bool,
 }
 
-/// Another Syzygy holds the lock.
-struct Taken;
-
-/// Locks the file at `path`, making it and its folder first. Where that cannot
-/// be done, such as on a file system without locks, the app goes on without.
-fn claim(path: &Path) -> Result<Option<FileLock>, Taken> {
-    // A folder that cannot be made shows when the file is opened.
+/// Keep the existing best effort on file systems without locks. A linked
+/// lock that we cannot take could belong to another running copy.
+fn claim(path: &Path) -> Result<Option<FileLock>, &'static str> {
     let _ = path.parent().map(std::fs::create_dir_all);
-    let Ok(file) = File::options().create(true).append(true).open(path) else {
-        return Ok(None);
-    };
-    match FileLock::acquire(file) {
-        Err(TryLockError::WouldBlock) => Err(Taken),
+    match FileLock::open(path) {
+        Err(TryLockError::WouldBlock) => Err(
+            "Another Syzygy was open when this one started, so this one keeps no copy of unsaved changes",
+        ),
+        Err(_) if path.is_symlink() => {
+            Err("The recovery lock is a link. Syzygy cannot keep a copy of unsaved changes")
+        }
         result => Ok(result.ok()),
     }
 }
@@ -233,19 +242,19 @@ pub fn prepare(primary: Option<PathBuf>) -> Startup {
     };
     let lock = primary.with_file_name(LOCK_NAME);
     let own = vec![fallback_path(&primary), primary.clone(), lock.clone()];
-    let Ok(held) = claim(&lock) else {
-        return Startup {
-            copy: RecoveryCopy {
-                own,
-                ..RecoveryCopy::default()
-            },
-            offer: None,
-            warning: Some(
-                "Another Syzygy was open when this one started, so this one keeps no copy of unsaved changes"
-                    .to_owned(),
-            ),
-            is_second: true,
-        };
+    let held = match claim(&lock) {
+        Ok(held) => held,
+        Err(warning) => {
+            return Startup {
+                copy: RecoveryCopy {
+                    own,
+                    ..RecoveryCopy::default()
+                },
+                offer: None,
+                warning: Some(warning.to_owned()),
+                is_second: true,
+            };
+        }
     };
     let (path, found, warning) = find(primary);
     let offer = match found {
@@ -307,12 +316,13 @@ fn find(primary: PathBuf) -> (Option<PathBuf>, Found, Option<String>) {
 /// # Errors
 ///
 /// The error of [`storage::save`], or [`StorageError::Io`] when the folder
-/// cannot be made.
+/// cannot be made or the copy is a symbolic link.
 pub fn write(path: &Path, model: &Model) -> Result<(), StorageError> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    storage::save(path, model)
+    let text = storage::save_text(path, model)?;
+    Ok(files::write_exact(path, text.as_bytes())?)
 }
 
 /// What is kept at `path`. A file that this version cannot read may still hold
@@ -320,9 +330,13 @@ pub fn write(path: &Path, model: &Model) -> Result<(), StorageError> {
 /// instrument or a setting that this one does not know. It is moved to a name of
 /// its own, so that neither the copy of this session nor a later one can overwrite
 /// it. If it cannot be moved it stays where it is, and the caller must not write
-/// or remove it.
+/// or remove it. A symbolic link is always left in place.
 #[must_use]
 pub fn read(path: &Path) -> Found {
+    // Neither offer someone else's pattern as a draft nor move its link.
+    if path.is_symlink() {
+        return Found::Blocked;
+    }
     if !path.exists() {
         return Found::Nothing;
     }
@@ -345,8 +359,11 @@ pub fn read(path: &Path) -> Found {
 /// just moved aside, the session's copy waits for a later launch, so that no
 /// copy is ever put in the place of another.
 fn read_or_adopt(path: &Path) -> Found {
+    let fallback = fallback_path(path);
     match read(path) {
-        Found::Nothing if std::fs::rename(fallback_path(path), path).is_ok() => read(path),
+        Found::Nothing if !fallback.is_symlink() && std::fs::rename(fallback, path).is_ok() => {
+            read(path)
+        }
         found => found,
     }
 }
@@ -354,7 +371,9 @@ fn read_or_adopt(path: &Path) -> Found {
 /// Removes the copy at `path`, if any.
 fn remove(path: &Path) {
     // Nothing to do if it is already gone or cannot be removed: it is only offered again.
-    let _ = std::fs::remove_file(path);
+    if !path.is_symlink() {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
@@ -365,20 +384,59 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_recovery_link_needs_a_writable_target() -> Result<(), Box<dyn Error>> {
+    fn a_link_cannot_redirect_either_recovery_copy() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join(FILE_NAME);
         let target = directory.path().join("elsewhere.json");
         std::os::unix::fs::symlink(&target, &path)?;
-        let mut copy = prepare(Some(path.clone())).copy;
-        assert!(!copy.can_be_written());
+        let mut startup = prepare(Some(path.clone()));
+        assert!(startup.offer.is_none());
         assert!(!target.exists());
-        std::fs::write(&target, "")?;
-        assert!(copy.can_be_written());
         let model = Model::default();
-        copy.write_now(Some(&model));
+        startup.copy.write_now(Some(&model));
+        let fallback = fallback_path(&path);
+        assert_eq!(storage::load(&fallback)?, model);
         assert!(path.is_symlink());
+
+        std::fs::rename(&fallback, &target)?;
+        std::os::unix::fs::symlink(&target, &fallback)?;
+        assert!(!startup.copy.can_be_written());
+        assert!(!startup.copy.can_offer(&model));
+        startup.copy.write_now(Some(&at_tempo(81)));
+        assert!(startup.copy.is_failing());
+        // Undo cannot bring back the copy that was replaced by the link.
+        let now = Instant::now();
+        startup.copy.keep(Some(&model), now);
+        assert!(startup.copy.is_failing());
+        assert!(startup.copy.wait(now).is_some());
         assert_eq!(storage::load(&target)?, model);
+        drop(startup);
+        let blocked = prepare(Some(path));
+        assert!(blocked.offer.is_none());
+        assert!(!blocked.copy.can_offer(&model));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_neither_adopts_nor_removes_a_link_to_another_file() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let fallback = fallback_path(&path);
+        let song = directory.path().join("song.json");
+        storage::save(&song, &at_tempo(105))?;
+        std::os::unix::fs::symlink(&song, &fallback)?;
+        let mut startup = prepare(Some(path.clone()));
+        assert!(fallback.is_symlink());
+        assert!(startup.offer.is_none());
+        startup.copy.write_now(Some(&at_tempo(155)));
+        assert_eq!(storage::load(&path)?, at_tempo(155));
+
+        std::fs::remove_file(&path)?;
+        std::os::unix::fs::symlink(&song, &path)?;
+        startup.copy.write_now(None);
+        assert!(path.is_symlink());
+        assert_eq!(storage::load(&song)?, at_tempo(105));
         Ok(())
     }
 
@@ -643,6 +701,109 @@ mod tests {
         assert!(lock.exists());
         let third = prepare(Some(path));
         assert_eq!((third.offer, third.warning), (Some(at_tempo(61)), None));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_before_the_copy_delay_does_not_hide_a_replaced_copy() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let song = directory.path().join("song.json");
+        let draft = at_tempo(121);
+        let mut copy = first_run(directory.path());
+        copy.write_now(Some(&draft));
+        std::fs::rename(&path, &song)?;
+        std::os::unix::fs::symlink(&song, &path)?;
+        let now = Instant::now();
+        copy.keep(Some(&at_tempo(155)), now);
+        copy.keep(Some(&draft), now);
+        assert!(copy.is_failing());
+        assert_eq!(copy.wait(now), Some(RETRY_DELAY));
+        std::fs::remove_file(&path)?;
+        copy.keep(Some(&draft), now + RETRY_DELAY);
+        assert_eq!(read(&path), Found::Pattern(draft));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_can_still_use_an_unchanged_read_only_copy() -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let mut copy = first_run(directory.path());
+        let draft = at_tempo(121);
+        copy.write_now(Some(&draft));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))?;
+        copy.write_now(Some(&at_tempo(155)));
+        assert!(copy.is_failing());
+        let now = Instant::now();
+        copy.keep(Some(&draft), now);
+        assert!(copy.can_offer(&draft));
+        assert!(!copy.is_failing());
+        assert_eq!(copy.wait(now), None);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_recovery_lock_still_protects_the_first_windows_draft()
+    -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let lock = directory.path().join(LOCK_NAME);
+        let mut first = first_run(directory.path());
+        first.write_now(Some(&at_tempo(107)));
+        for mode in [0o444, 0o222] {
+            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(mode))?;
+            let second = prepare(Some(path.clone()));
+            assert!(second.is_second);
+            assert!(second.offer.is_none());
+        }
+        drop(first);
+        assert_eq!(prepare(Some(path)).offer, Some(at_tempo(107)));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_lock_keeps_the_first_runs_draft_private() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let lock = directory.path().join(LOCK_NAME);
+        let target = directory.path().join("shared.lock");
+        let mut first = first_run(directory.path());
+        first.write_now(Some(&at_tempo(107)));
+        std::fs::rename(&lock, &target)?;
+        std::os::unix::fs::symlink(&target, &lock)?;
+        let mut second = prepare(Some(path.clone()));
+        assert!(second.is_second);
+        assert!(second.offer.is_none());
+        second.copy.write_now(None);
+        assert_eq!(read(&path), Found::Pattern(at_tempo(107)));
+        drop(first);
+
+        // A link cannot stand in for the lock even once the first window
+        // is gone. It might point to a song replaced during this session.
+        for exists in [true, false] {
+            if !exists {
+                std::fs::remove_file(&target)?;
+            }
+            let blocked = prepare(Some(path.clone()));
+            assert!(
+                blocked
+                    .warning
+                    .as_deref()
+                    .is_some_and(|text| text.contains("link"))
+            );
+            assert!(blocked.is_second);
+            assert!(blocked.offer.is_none());
+            assert_eq!(target.exists(), exists);
+        }
+        std::fs::remove_file(&lock)?;
+        assert_eq!(prepare(Some(path)).offer, Some(at_tempo(107)));
         Ok(())
     }
 

@@ -165,7 +165,34 @@ pub(crate) fn same_destination(left: &Path, right: &Path) -> bool {
 pub(crate) struct FileLock(File);
 
 impl FileLock {
-    pub(crate) fn acquire(file: File) -> Result<Self, fs::TryLockError> {
+    /// Recovery and ordinary saves must both notice an existing lock,
+    /// even if only its owner can write the empty file.
+    pub(crate) fn open(name: &Path) -> Result<Self, fs::TryLockError> {
+        // A linked neighbour could point at a song. Replacing that song
+        // would let another writer lock a different file under the same name.
+        File::create_new(name)
+            .or_else(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && name.symlink_metadata()?.is_file()
+                {
+                    // A shared folder can have a read-only lock neighbour.
+                    // Some file systems need write access for an exclusive lock.
+                    let handle = File::options().write(true).open(name);
+                    if matches!(&handle, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
+                    {
+                        File::open(name)
+                    } else {
+                        handle
+                    }
+                } else {
+                    Err(error)
+                }
+            })
+            .map_err(fs::TryLockError::Error)
+            .and_then(FileLock::acquire)
+    }
+
+    fn acquire(file: File) -> Result<Self, fs::TryLockError> {
         file.try_lock()?;
         Ok(Self(file))
     }
@@ -187,20 +214,7 @@ impl Drop for FileLock {
 /// a rename. Keep the empty neighbour so every writer sees the same lock.
 pub(crate) fn lock_changes(path: &Path) -> std::io::Result<FileLock> {
     let name = lock_path(&real_path(path)?);
-    // Never create a target through a dangling link or block on a pipe.
-    File::create_new(&name)
-        .or_else(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists
-                && name.symlink_metadata()?.is_file()
-            {
-                File::options().read(true).write(true).open(&name)
-            } else {
-                Err(error)
-            }
-        })
-        .map_err(fs::TryLockError::Error)
-        .and_then(FileLock::acquire)
-        .map_err(|error| lock_error(&name, error))
+    FileLock::open(&name).map_err(|error| lock_error(&name, error))
 }
 
 /// Long names can fill the whole 255-byte component. Serialise their
@@ -227,17 +241,22 @@ fn lock_error(name: &Path, error: fs::TryLockError) -> std::io::Error {
     }
 }
 
-/// The destination and its temporary neighbour, for both a write and the
-/// check before Quit. A rename could replace even a read-only file.
-fn write_paths(path: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
-    let path = real_path(path)?;
+/// Check the destination before both Quit and the write. Only a user-chosen
+/// name may follow a link, and the caller must already have resolved it.
+fn temporary_path(path: &Path) -> std::io::Result<PathBuf> {
     let name = path.file_name().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "the path has no file name",
         )
     })?;
-    if let Ok(metadata) = fs::metadata(&path) {
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        if metadata.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the destination is a symbolic link",
+            ));
+        }
         if metadata.is_dir() {
             return Err(std::io::ErrorKind::IsADirectory.into());
         }
@@ -248,8 +267,7 @@ fn write_paths(path: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
             ));
         }
     }
-    let temporary = path.with_file_name(temporary_name(name));
-    Ok((path, temporary))
+    Ok(path.with_file_name(temporary_name(name)))
 }
 
 /// Writes `bytes` to the file at `path`, replacing it if it exists.
@@ -296,7 +314,13 @@ pub fn write_atomically_with(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    write_and_sync(path, write, File::sync_all)
+    write_and_sync(&real_path(path)?, write, File::sync_all)
+}
+
+/// Write to this exact name, without following a link to another file.
+/// Use for automatic copies and for destinations already resolved by Save.
+pub(crate) fn write_exact(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_and_sync(path, |writer| writer.write_all(bytes), File::sync_all)
 }
 
 fn write_and_sync(
@@ -304,7 +328,7 @@ fn write_and_sync(
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
     sync: impl FnOnce(&File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let (path, temporary) = write_paths(path)?;
+    let temporary = temporary_path(path)?;
     // Only clean up a file we created, even if a stale name collides.
     let mut writer = BufWriter::new(File::create_new(&temporary)?);
     let synced = write(&mut writer).and_then(|()| {
@@ -314,8 +338,8 @@ fn write_and_sync(
     });
     drop(writer);
     let written = synced
-        .and_then(|()| copy_permissions(&path, &temporary))
-        .and_then(|()| fs::rename(&temporary, &path));
+        .and_then(|()| copy_permissions(path, &temporary))
+        .and_then(|()| fs::rename(&temporary, path));
     if written.is_err() {
         // Nothing to do if even the clean-up fails; the original error is the one to report.
         let _ = fs::remove_file(&temporary);
@@ -342,10 +366,10 @@ fn forgive_no_sync(synced: std::io::Result<()>) -> std::io::Result<()> {
 /// Check the destination and try the temporary file without replacing anything.
 #[must_use]
 pub(crate) fn can_be_written(path: &Path) -> bool {
-    let Ok((target, probe)) = write_paths(path) else {
+    let Ok(probe) = temporary_path(path) else {
         return false;
     };
-    fs::create_dir_all(target.parent().unwrap_or(Path::new("")))
+    fs::create_dir_all(path.parent().unwrap_or(Path::new("")))
         .and_then(|()| File::create_new(&probe))
         .and_then(|_| fs::remove_file(&probe))
         .is_ok()
@@ -467,6 +491,9 @@ mod tests {
         std::os::unix::fs::symlink(&target, song.with_added_extension("lock"))?;
         assert!(lock_changes(&song).is_err());
         assert!(!target.exists());
+        fs::write(&target, b"saved")?;
+        assert!(lock_changes(&song).is_err());
+        assert_eq!(fs::read(&target)?, b"saved");
         Ok(())
     }
 

@@ -68,6 +68,7 @@ struct WindowEvents {
     after_edit: Vec<egui::Event>,
     commit_pass: bool,
     press: FieldPress,
+    holding_audio_button: bool,
     output_revision: u64,
     old: OldInput,
     keep_open: bool,
@@ -150,6 +151,7 @@ impl egui::Plugin for WindowEvents {
     }
 
     fn input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        self.holding_audio_button = false;
         let committed = std::mem::take(&mut self.commit_pass);
         let drag = matches!(std::mem::take(&mut self.press), FieldPress::StartDrag);
         if drag || !self.after_edit.is_empty() {
@@ -232,11 +234,70 @@ pub fn press_waiting(ctx: &Context) -> bool {
         || (ctx.drag_started_id().is_some() && ctx.text_edit_focused())
 }
 
-/// A pending click may itself request Play or Listen. Let it decide
-/// whether the edit it finishes needs an automatic preview.
-#[must_use]
-pub fn hold_preview(ctx: &Context) -> bool {
-    ctx.input(|i| i.pointer.any_down()) || press_waiting(ctx)
+/// Stop, Mute and Solo can still change the first beat on release.
+/// Holding an unrelated button must not delay a retried Play.
+pub fn hold_play_on_press(button: &egui::Response) {
+    // egui clears the down flag on any release, even if a fresh press
+    // followed it in this frame. In that case check the new hit target.
+    if button.is_pointer_button_down_on()
+        || (button.enabled()
+            && button.contains_pointer()
+            && button
+                .ctx
+                .input(|i| i.pointer.any_released() && i.pointer.primary_pressed()))
+    {
+        let events = button.ctx.plugin_or_default::<WindowEvents>();
+        events.lock().holding_audio_button = true;
+    }
+}
+
+/// Which sounds must wait while a press finishes an edit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    /// There is no press to wait for.
+    None,
+    /// A drag or an unrelated press holds only the automatic preview.
+    Held,
+    /// A deferred click or a press on Stop, Mute or Solo could change the first beat.
+    BeforePlay,
+}
+
+impl Press {
+    /// Sample before the field gives up the keyboard. A queued press
+    /// must reach its control before Play or an automatic preview.
+    #[must_use]
+    pub fn current(ctx: &Context) -> Self {
+        if press_waiting(ctx) {
+            Self::BeforePlay
+        } else if ctx.input(|i| i.pointer.any_down()) {
+            Self::Held
+        } else {
+            Self::None
+        }
+    }
+
+    /// After drawing, distinguish a possible Stop, Mute or Solo click
+    /// from a drag or a press on a different control.
+    #[must_use]
+    pub fn after_controls(self, ctx: &Context) -> Self {
+        if self != Self::Held
+            || !ctx.input(|i| i.pointer.primary_down() && i.pointer.could_any_button_be_click())
+        {
+            return self;
+        }
+        let events = ctx.plugin_or_default::<WindowEvents>();
+        if events.lock().holding_audio_button {
+            Self::BeforePlay
+        } else {
+            Self::Held
+        }
+    }
+
+    /// Wait for a possible click, without waiting for a drag to finish.
+    #[must_use]
+    pub fn holds_play(self) -> bool {
+        self == Self::BeforePlay
+    }
 }
 
 /// Discard commands for the old pattern. Let egui see held transport keys
@@ -279,6 +340,17 @@ pub fn keep_error_visible(ctx: &Context) {
     ctx.plugin_or_default::<WindowEvents>().lock().keep_open = true;
 }
 
+/// A delayed reader action from behind a question must not act after
+/// Cancel. Keep the enabled identity for focus, selection and Undo.
+#[must_use]
+pub fn editor_id(ui: &Ui, id: Id) -> Id {
+    if ui.is_enabled() {
+        id
+    } else {
+        id.with("disabled editor")
+    }
+}
+
 /// Disable the editor behind a question or a pending save. Lists live in
 /// their own areas, and egui's numeric widgets read accessibility actions
 /// even while disabled. Leave clicks for the question and transport.
@@ -310,6 +382,22 @@ pub fn finish_edit(ctx: &Context) -> Option<Id> {
         memory.surrender_focus(focused);
         Some(focused)
     })
+}
+
+/// Gives the keyboard back to the control that was interrupted, once no question
+/// is open. For egui, a question is still in front of it for a frame after that.
+pub fn give_keyboard_back(ctx: &Context, interrupted: &mut Option<Id>) {
+    if interrupted.is_none() {
+        return;
+    }
+    ctx.memory_mut(|memory| {
+        if memory.top_modal_layer().is_none()
+            && let Some(control) = interrupted.take()
+        {
+            memory.request_focus(control);
+        }
+    });
+    ctx.request_repaint();
 }
 
 /// Takes the keyboard from a text field when the pointer is pressed outside it,

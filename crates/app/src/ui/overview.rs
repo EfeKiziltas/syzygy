@@ -68,12 +68,24 @@ pub(super) fn overview_panel(
         let heading = if matches!(cache.state(), OverviewState::Shown(_)) {
             // The picture has its own lines; an indent line beside it would be one too many.
             ui.visuals_mut().indent_has_left_vline = false;
+            // The disabled header needs a different click target. Read the
+            // real header's fold by its response ID, including egui's inner scope.
+            let enabled = ui.is_enabled();
+            let header = ui.scope_id().with("overview header");
+            let conflict = ui.scope_id().with("limb conflict");
+            let open = if enabled {
+                jump.then_some(true)
+            } else {
+                ui.data(|data| data.get_temp::<egui::Id>(header))
+                    .and_then(|id| egui::collapsing_header::CollapsingState::load(ui.ctx(), id))
+                    .map(|state| state.is_open())
+            };
             let panel = egui::CollapsingHeader::new(RichText::new(cache.summary()).strong())
-                .id_salt("overview")
+                .id_salt(("overview", enabled))
                 .default_open(true)
-                .open(jump.then_some(true))
+                .open(open)
                 .show(ui, |ui| {
-                    show_conflicts(ui, cache);
+                    show_conflicts(ui, cache, conflict);
                     let width = ui.available_width();
                     let beat = position.and_then(|at| cache.playhead(at));
                     cache.sheet(width).into_iter().for_each(|sheet| {
@@ -83,6 +95,9 @@ pub(super) fn overview_panel(
                         paint_overview(ui, sheet, model, beat);
                     });
                 });
+            if enabled && panel.header_response.changed() {
+                ui.data_mut(|data| data.insert_temp(header, panel.header_response.id));
+            }
             panel.header_response
         } else {
             ui.add(
@@ -98,12 +113,11 @@ pub(super) fn overview_panel(
     })
 }
 
-fn show_conflicts(ui: &mut egui::Ui, cache: &mut OverviewCache) {
+fn show_conflicts(ui: &mut egui::Ui, cache: &mut OverviewCache, id: egui::Id) {
     let count = cache.state().overview().map_or(0, |o| o.conflicts().len());
     let Some(last) = count.checked_sub(1) else {
         return;
     };
-    let id = ui.scope_id().with("limb conflict");
     let mut index = ui
         .data(|data| data.get_temp::<usize>(id).unwrap_or_default())
         .min(last);

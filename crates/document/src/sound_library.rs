@@ -144,6 +144,8 @@ struct Loaded {
     seen: Seen,
     /// The sound.
     sound: Sound,
+    /// Another playback rate has since been decoded from this file.
+    superseded: bool,
 }
 
 /// Hands out the sounds of tracks, remembering the files it has already read and
@@ -323,10 +325,19 @@ impl SoundLibrary {
             let seen = Seen::just_now(look.clone());
             match sound {
                 Ok(sound) => {
+                    // Refreshing every rate does not change which one replaced which.
+                    let superseded = old.as_ref().is_some_and(|loaded| loaded.superseded);
                     let same = old.filter(|old| old.sound == sound);
                     different |= same.is_none();
                     let sound = same.map_or(sound, |old| old.sound);
-                    self.files.insert(key, Loaded { seen, sound });
+                    self.files.insert(
+                        key,
+                        Loaded {
+                            seen,
+                            sound,
+                            superseded,
+                        },
+                    );
                 }
                 Err(failure) => {
                     self.failures.insert(key.clone(), (seen, failure));
@@ -342,20 +353,15 @@ impl SoundLibrary {
         different
     }
 
-    /// After building sounds for a new output, release buffers for rates
-    /// neither it nor WAV export uses. If a file is unavailable at the new
-    /// rate, keep its last good buffer for a return to the previous device.
+    /// Keep the export rate and the last usable playback buffer per file.
+    /// A cached export or an unselected sound tells us nothing about whether
+    /// the file can be read again on a return to the previous device.
     pub fn retain_rates(&mut self, playback: u32, export: u32) {
         let needed = |rate: u32| rate == playback || rate == export;
         self.made.retain(|(_, rate, _)| needed(*rate));
         self.failures.retain(|(_, rate), _| needed(*rate));
-        self.files.retain(|(file, rate), _| {
-            needed(*rate)
-                || self
-                    .failures
-                    .keys()
-                    .any(|(path, at)| *at == playback && path == file)
-        });
+        self.files
+            .retain(|(_, rate), loaded| needed(*rate) || !loaded.superseded);
     }
 
     /// Drops every cached file, failure and made sound that no row uses any more.
@@ -449,9 +455,19 @@ impl SoundLibrary {
         match Self::read(path).and_then(|bytes| Self::decode(path, &bytes, sample_rate)) {
             Ok(sound) => {
                 self.failures.remove(&key);
+                // Only a successful playback read can retire a previous rate.
+                // Export reads must leave even a disconnected device's sound alone.
+                if !require_current {
+                    for ((source, _), old) in &mut self.files {
+                        if source == path {
+                            old.superseded = true;
+                        }
+                    }
+                }
                 let loaded = Loaded {
                     seen,
                     sound: Arc::clone(&sound),
+                    superseded: false,
                 };
                 self.files.insert(key, loaded);
                 Ok(sound)
@@ -544,6 +560,22 @@ mod tests {
         assert!(sound.is_same(&library.sound_for(&row.voice(), 48_000)?));
         library.retain_used(&[]);
         assert!(!sound.is_same(&library.sound_for(&row.voice(), 48_000)?));
+        Ok(())
+    }
+
+    #[test]
+    fn refreshing_a_sample_does_not_revive_obsolete_output_rates() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = write_wav(directory.path(), "hit.wav")?;
+        let voice = Voice::File(path.clone());
+        let mut library = SoundLibrary::new();
+        for rate in [44_100, 96_000, 192_000] {
+            let sound = library.sound_for(&voice, rate)?;
+            library.reread(&path);
+            library.retain_rates(rate, 48_000);
+            assert_eq!(library.cached_files(), 1);
+            assert!(sound.is_same(&library.sound_for(&voice, rate)?));
+        }
         Ok(())
     }
 

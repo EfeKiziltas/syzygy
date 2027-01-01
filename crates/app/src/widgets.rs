@@ -121,6 +121,9 @@ pub fn play_button(ui: &mut egui::Ui, theme: Theme, command: crate::transport::C
     let (button, rect) = ui.allocate_space(theme::PLAY_SIZE);
     let button = button.with((crate::focus::output_revision(ui.ctx()), ui.is_enabled()));
     let response = ui.interact(rect, button.with(playing), Sense::click());
+    if playing {
+        crate::focus::hold_play_on_press(&response);
+    }
     if ui.memory(|memory| memory.has_focus(button.with(!playing))) {
         response.request_focus();
     }

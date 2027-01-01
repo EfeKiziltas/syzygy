@@ -3,6 +3,7 @@
 
 use std::time::Instant;
 
+use syzygy::focus::Press;
 use syzygy::transport::{Command, PendingCommand, RETRY_INTERVAL};
 use syzygy_audio::{Arrangement, Transport};
 use syzygy_engine::Step;
@@ -123,7 +124,7 @@ impl Playback {
         output: &mut impl Output,
         reported: Option<Transport>,
         now: Instant,
-        pointer_down: bool,
+        press: Press,
     ) {
         if reported.is_none() {
             self.stop_check = StopCheck::Idle;
@@ -167,13 +168,13 @@ impl Playback {
             current.unsent = Some(refused);
             return;
         }
-        if play {
+        if play && !press.holds_play() {
             self.preview = None;
             self.waiting
                 .record(Command::Play, &output.control(Command::Play), true, now);
         }
         if self.preview.is_some()
-            && !pointer_down
+            && press == Press::None
             && !matches!(output.listen(current.track), Err(AudioError::QueueFull))
         {
             self.preview = None;
@@ -221,14 +222,14 @@ mod tests {
         let now = Instant::now();
         let mut queue = Queue::default();
         let mut lab = Playback::new(mix(RideBell));
-        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.deliver(&mut queue, STOPPED, now, Press::None);
         lab.listen();
         queue.refuse = true;
-        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.deliver(&mut queue, STOPPED, now, Press::None);
         assert!(lab.busy());
         lab.replace(mix(RideBell), false);
-        lab.deliver(&mut queue, STOPPED, now, false);
-        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.deliver(&mut queue, STOPPED, now, Press::None);
+        lab.deliver(&mut queue, STOPPED, now, Press::None);
         assert_eq!(
             queue.calls,
             [
@@ -246,16 +247,16 @@ mod tests {
         let mut queue = Queue::default();
         let mut lab = Playback::new(mix(RideBow));
         lab.press(&mut queue, Command::Play, now);
-        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.deliver(&mut queue, STOPPED, now, Press::None);
         queue.calls.clear();
         lab.press(&mut queue, Command::Stop, now);
         lab.replace(mix(RideBell), true);
         // The sound took time to build. The frame still has the old report.
         let later = now + RETRY_INTERVAL;
-        lab.deliver(&mut queue, STOPPED, later, false);
+        lab.deliver(&mut queue, STOPPED, later, Press::None);
         assert_eq!(queue.calls, [Heard::Stop, Heard::Accepted]);
         assert!(lab.busy());
-        lab.deliver(&mut queue, STOPPED, later + RETRY_INTERVAL, false);
+        lab.deliver(&mut queue, STOPPED, later + RETRY_INTERVAL, Press::None);
         assert!(!lab.busy());
     }
 
@@ -269,16 +270,16 @@ mod tests {
             let now = Instant::now();
             let mut queue = Queue::default();
             let mut lab = Playback::new(mix(RideBow));
-            lab.deliver(&mut queue, STOPPED, now, false);
+            lab.deliver(&mut queue, STOPPED, now, Press::None);
             queue.refuse = refuse_play;
             lab.press(&mut queue, Command::Play, now);
-            lab.deliver(&mut queue, STOPPED, now, false);
+            lab.deliver(&mut queue, STOPPED, now, Press::None);
             queue.calls.clear();
             lab.press(&mut queue, Command::Stop, now);
             lab.replace(mix(RideBell), true);
             queue.refuse = refuse_mix;
-            lab.deliver(&mut queue, report, now, false);
-            lab.deliver(&mut queue, STOPPED, now + RETRY_INTERVAL, false);
+            lab.deliver(&mut queue, report, now, Press::None);
+            lab.deliver(&mut queue, STOPPED, now + RETRY_INTERVAL, Press::None);
             assert_eq!(queue.calls, [Heard::Stop, Heard::Accepted]);
             assert!(!lab.busy());
         }
@@ -290,13 +291,13 @@ mod tests {
         for play in [false, true] {
             let mut queue = Queue::default();
             let mut lab = Playback::new(mix(RideBow));
-            lab.deliver(&mut queue, STOPPED, now, false);
+            lab.deliver(&mut queue, STOPPED, now, Press::None);
             assert_eq!(queue.calls, [Heard::Accepted]);
             let (mix, place) = mix(RideBell)?;
             let original = mix.sound(place).ok_or("no Bell")?.clone();
             lab.replace(Ok((mix, place)), true);
             queue.refuse = true;
-            lab.deliver(&mut queue, STOPPED, now, false);
+            lab.deliver(&mut queue, STOPPED, now, Press::None);
             assert!(lab.busy());
             assert_eq!(queue.calls, [Heard::Accepted]);
             if play {
@@ -305,7 +306,7 @@ mod tests {
                 lab.listen();
             }
             for _ in 0..2 {
-                lab.deliver(&mut queue, STOPPED, now, false);
+                lab.deliver(&mut queue, STOPPED, now, Press::None);
             }
             assert!(
                 queue
@@ -328,20 +329,20 @@ mod tests {
         let mut queue = Queue::default();
         let mut lab = Playback::new(mix(RideBow));
         let now = Instant::now();
-        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.deliver(&mut queue, STOPPED, now, Press::None);
         queue.refuse = true;
         lab.press(&mut queue, Command::Play, now);
-        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.deliver(&mut queue, STOPPED, now, Press::None);
         assert_eq!(lab.button(Transport::Stopped), Command::Stop);
         lab.replace(mix(RideBell), true);
-        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.deliver(&mut queue, STOPPED, now, Press::None);
         assert_eq!(queue.calls, [Heard::Accepted, Heard::Accepted]);
         let later = now + RETRY_INTERVAL;
-        lab.deliver(&mut queue, STOPPED, later, false);
+        lab.deliver(&mut queue, STOPPED, later, Press::None);
         assert_eq!(lab.button(Transport::Stopped), Command::Stop);
         lab.replace(mix(HatPedal), true);
-        lab.deliver(&mut queue, STOPPED, later, false);
-        lab.deliver(&mut queue, Some(Transport::Playing), later, false);
+        lab.deliver(&mut queue, STOPPED, later, Press::None);
+        lab.deliver(&mut queue, Some(Transport::Playing), later, Press::None);
         assert_eq!(
             queue.calls,
             [
@@ -361,16 +362,16 @@ mod tests {
             let mut queue = Queue::default();
             let mut lab = Playback::new(mix(RideBow));
             lab.press(&mut queue, Command::Play, now);
-            lab.deliver(&mut queue, STOPPED, now, false);
+            lab.deliver(&mut queue, STOPPED, now, Press::None);
             assert_eq!(lab.button(Transport::Stopped), Command::Stop);
             queue.refuse = refuse;
             lab.press(&mut queue, Command::Stop, now);
-            lab.deliver(&mut queue, STOPPED, now, false);
+            lab.deliver(&mut queue, STOPPED, now, Press::None);
             assert!(lab.busy());
             let next = now + RETRY_INTERVAL;
-            lab.deliver(&mut queue, Some(Transport::Playing), next, false);
+            lab.deliver(&mut queue, Some(Transport::Playing), next, Press::None);
             assert!(lab.busy());
-            lab.deliver(&mut queue, STOPPED, next + RETRY_INTERVAL, false);
+            lab.deliver(&mut queue, STOPPED, next + RETRY_INTERVAL, Press::None);
             assert!(!lab.busy());
             assert_eq!(lab.button(Transport::Stopped), Command::Play);
             assert_eq!(queue.calls, [Heard::Accepted, Heard::Play, Heard::Stop]);
@@ -382,16 +383,16 @@ mod tests {
         let mut queue = Queue::default();
         let mut lab = Playback::new(mix(RideBow));
         let now = Instant::now();
-        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.deliver(&mut queue, STOPPED, now, Press::None);
         assert!(!lab.busy());
         for (command, old, new) in [
             (Command::Play, STOPPED, Some(Transport::Playing)),
             (Command::Stop, Some(Transport::Playing), STOPPED),
         ] {
             lab.press(&mut queue, command, now);
-            lab.deliver(&mut queue, old, now, false);
+            lab.deliver(&mut queue, old, now, Press::None);
             assert!(lab.busy(), "{command:?}");
-            lab.deliver(&mut queue, new, now + RETRY_INTERVAL, false);
+            lab.deliver(&mut queue, new, now + RETRY_INTERVAL, Press::None);
             assert!(!lab.busy(), "{command:?}");
         }
     }
@@ -407,13 +408,13 @@ mod tests {
             let now = Instant::now();
             lab.press(&mut queue, Command::Play, now);
             lab.listen();
-            lab.deliver(&mut queue, STOPPED, now, false);
+            lab.deliver(&mut queue, STOPPED, now, Press::None);
             if stop {
                 lab.press(&mut queue, Command::Stop, now);
             } else {
-                lab.deliver(&mut queue, None, now, false);
+                lab.deliver(&mut queue, None, now, Press::None);
             }
-            lab.deliver(&mut queue, STOPPED, now + RETRY_INTERVAL, false);
+            lab.deliver(&mut queue, STOPPED, now + RETRY_INTERVAL, Press::None);
             let mut expected = Vec::new();
             if stop {
                 expected.push(Heard::Stop);
@@ -429,19 +430,19 @@ mod tests {
         let mut queue = Queue::default();
         let mut lab = Playback::new(mix(RideBell));
         let now = Instant::now();
-        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.deliver(&mut queue, STOPPED, now, Press::None);
         lab.replace(Err("could not load".into()), true);
         lab.listen();
         lab.press(&mut queue, Command::Play, now);
-        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.deliver(&mut queue, STOPPED, now, Press::None);
         assert_eq!(lab.problem(), Some("could not load"));
         assert_eq!(queue.calls, [Heard::Accepted]);
         lab.replace(mix(HatPedal), true);
-        lab.deliver(&mut queue, STOPPED, now, true);
+        lab.deliver(&mut queue, STOPPED, now, Press::Held);
         queue.refuse = true;
-        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.deliver(&mut queue, STOPPED, now, Press::None);
         assert_eq!(queue.calls, [Heard::Accepted, Heard::Accepted]);
-        lab.deliver(&mut queue, STOPPED, now, false);
+        lab.deliver(&mut queue, STOPPED, now, Press::None);
         assert_eq!(
             queue.calls,
             [

@@ -22,6 +22,7 @@ mod work;
 use audition::{Audition, Comparison};
 use playback::{Output, Playback};
 use saving::{Files, Report, Save};
+use syzygy::focus::Press;
 use work::{Work, kit_instrument};
 
 use std::error::Error;
@@ -120,6 +121,7 @@ struct Session {
     /// Unsaved instruments available under Open for this session.
     drafts: Vec<Work>,
     closing: Closing,
+    interrupted: Option<Id>,
     in_groove: bool,
     comparison: Comparison,
     playback: Playback,
@@ -189,6 +191,7 @@ impl Session {
             work: made.into(),
             drafts: Vec::new(),
             closing: Closing::Editing,
+            interrupted: None,
             in_groove: false,
             comparison,
             playback: Playback::new(mix),
@@ -278,8 +281,13 @@ impl Session {
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
             let command = self.playback.button(status.unwrap_or_default());
+            // A save can finish between pressing and releasing Stop.
+            let transport = egui::UiBuilder::new().scope_id(Id::unique("lab transport"));
             let clicked = ui
-                .add_enabled_ui(status.is_some(), |ui| {
+                .scope_builder(transport, |ui| {
+                    if status.is_none() {
+                        ui.disable();
+                    }
                     play_button(ui, theme::theme_of(ui), command)
                 })
                 .inner;
@@ -539,6 +547,11 @@ impl Session {
                 .chain(&self.drafts)
                 .any(|work| work.touched && !self.files.is_saved(work))
             {
+                // Buttons keep focus through finish_edit so a successor can
+                // take it. Capture the one that survived the final draw.
+                self.interrupted = self
+                    .interrupted
+                    .or_else(|| ctx.memory(egui::Memory::focused));
                 self.closing = Closing::Confirm(ctx.cumulative_pass_nr());
             } else {
                 self.close(ctx);
@@ -575,13 +588,13 @@ impl Session {
         }
         let typing = ui.ctx().egui_wants_keyboard_input();
         let closing = self.closing == Closing::Requested && self.saving.is_none();
-        let wait_for_field = closing
-            && (ui.input(syzygy::focus::has_input_for_field)
-                || syzygy::focus::press_waiting(ui.ctx()));
+        let press = Press::current(ui.ctx());
+        let wait_for_field =
+            closing && (ui.input(syzygy::focus::has_input_for_field) || press == Press::BeforePlay);
         if wait_for_field {
             ui.ctx().request_repaint();
         } else if closing {
-            syzygy::focus::finish_edit(ui.ctx());
+            self.interrupted = syzygy::focus::finish_edit(ui.ctx());
         }
         syzygy::focus::leave_field_on_press(ui.ctx());
         let space = matches!(self.closing, Closing::Editing | Closing::Requested)
@@ -595,7 +608,15 @@ impl Session {
                 if matches!(self.closing, Closing::Confirm(_)) {
                     syzygy::focus::disable_editor(ui);
                 }
-                let (changed, picked) = self.listening(ui, space, player, status);
+                let editable = ui.is_enabled() && self.saving.is_none();
+                let (changed, picked) = ui
+                    .push_id(("listening", editable), |ui| {
+                        self.listening(ui, space, player, status)
+                    })
+                    .inner;
+                if !editable {
+                    ui.disable();
+                }
                 if picked.is_some() {
                     // Let the old editor commit even a knob the pointer still holds.
                     syzygy::focus::finish_edit(ui.ctx());
@@ -653,18 +674,17 @@ impl Session {
         if edit.listen && !is_other {
             self.playback.listen();
         }
-        self.playback.deliver(
-            player,
-            status,
-            Instant::now(),
-            syzygy::focus::hold_preview(ui.ctx()),
-        );
+        let press = press.after_controls(ui.ctx());
+        self.playback.deliver(player, status, Instant::now(), press);
         // The device wakes the window on loss. No timer for an idle panel.
         if status.is_some() && self.playback.busy() {
             ui.ctx().request_repaint_after(RETRY_INTERVAL);
         }
         if !wait_for_field {
             self.check_close(ui.ctx(), save_failed);
+        }
+        if self.closing == Closing::Editing {
+            syzygy::focus::give_keyboard_back(ui.ctx(), &mut self.interrupted);
         }
         job
     }

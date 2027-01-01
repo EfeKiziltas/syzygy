@@ -10,7 +10,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use syzygy_document::model::{Model, SoundChoice, StepChoice, TrackRow};
 use syzygy_engine::Instrument;
 
-use super::test_support::{glide, quiet_for, with_menu, with_model};
+use super::test_support::{delayed_value, glide, quiet_for, with_menu, with_model};
 use super::ui_tests::{in_sight, row, window};
 use super::{DrumApp, MenuAction, Section};
 use crate::fake;
@@ -647,18 +647,6 @@ fn the_swing_amount_stays_beside_its_menu_as_the_card_wraps() -> TestResult {
     Ok(())
 }
 
-/// Capture the target before the layout or document changes.
-fn delayed_value(node: egui_kittest::Node<'_>, value: f64) -> egui::Event {
-    use egui::accesskit::{Action, ActionData, ActionRequest};
-    let (target_node, target_tree) = node.accesskit_node().locate();
-    egui::Event::AccessKitActionRequest(ActionRequest {
-        action: Action::SetValue,
-        target_node,
-        target_tree,
-        data: Some(ActionData::NumericValue(value)),
-    })
-}
-
 #[test]
 fn queued_tempo_and_length_edits_survive_neighbouring_row_controls() -> TestResult {
     use super::test_support::delayed_click;
@@ -878,4 +866,52 @@ fn a_master_adjustment_survives_the_layout_breakpoint() {
         h.run();
         assert_eq!(h.state().model.master.eq.mid, -3, "resize from {from:?}");
     }
+}
+
+#[test]
+fn cancelling_quit_does_not_enable_actions_from_the_disabled_editor() -> TestResult {
+    use super::test_support::delayed_click;
+    use syzygy_engine::{Swing, SwingAmount};
+    let (mut h, menu, _, _) = with_menu();
+    h.state_mut().model.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    h.state_mut()
+        .model
+        .rows
+        .first_mut()
+        .ok_or("no track")?
+        .swing = Some(Swing::Eighth(SwingAmount::DEFAULT));
+    h.run();
+    menu.send(MenuAction::Quit)?;
+    h.run();
+    h.get_by_label("Unsaved changes");
+    let values = [
+        "Tempo in beats per minute",
+        "Master volume",
+        "Master equalizer mid",
+        "Pattern swing percentage",
+        "Track 1 swing percentage",
+        "Track 1 volume",
+    ]
+    .map(|label| {
+        let field = h.get_by_label(label);
+        assert!(field.accesskit_node().is_disabled(), "{label}");
+        (label, delayed_value(field, 71.0))
+    });
+    let clicks = ["Track 1 mute", "Remove track 2"].map(|label| {
+        let button = h.get_by_label(label);
+        assert!(button.accesskit_node().is_disabled(), "{label}");
+        (label, delayed_click(button))
+    });
+    h.get_by_label("Cancel").click();
+    h.run();
+    let before = h.state().model.clone();
+    for (label, event) in values.into_iter().chain(clicks) {
+        h.event(event);
+        h.run();
+        assert!(h.state().model == before, "{label}");
+    }
+    h.get_by_label("Track 1 mute").click_accesskit();
+    h.run();
+    assert!(row(&h, 0)?.muted);
+    Ok(())
 }

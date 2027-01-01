@@ -183,6 +183,16 @@ the open file with that version. Ordinary Save must protect it. **Save as** can
 explicitly replace a file. Hold the lock through the comparison and rename.
 Try both commands from a second window before releasing it. Neither may
 claim success. Once released, only Save as can overwrite changed contents.
+In a writable shared folder, leave the lock file readable but read-only.
+Where the system supports an exclusive lock on a read handle, hold one
+and try Save, then Save as. Both must refuse and preserve the original.
+Release it and save successfully. If locking fails, never write unlocked.
+Repeat with a write-only lock. Change the permissions on the recovery
+lock while the first window has a draft. Start a second window. Only
+the first may offer, replace or discard its copy. Try linked lock files
+with both present and missing targets. Refuse the save or warn and leave
+recovery alone. Remove the link and check the draft can still be offered.
+
 Check a maximum-length name and links in both directions between a pattern
 and a recovery file. Export must leave the recovery copy readable too.
 Make the data folder searchable by name but unreadable as a list. Add
@@ -190,6 +200,15 @@ a link after choosing an export destination, before the worker writes.
 Point a saved pattern name at a different recovery copy before reopening.
 Restore must offer the interrupted edits. Discard must show the saved
 snapshot. Neither choice should keep the link as a Save destination.
+
+With a named pattern open, point the recovery name at it. Edit the tempo
+and try Save. Compare the song bytes immediately, after the five-second
+copy delay and after a system Quit. Undo before and after the delay.
+A link cannot supply the old draft. Check the warning and next retry.
+An unchanged read-only copy can still supply it after Undo.
+Replace an existing copy with a link and discard the edits. Leave
+the link and its target alone. Repeat with the fallback name, including
+a launch with no primary copy. Check Restore and Discard after each failure.
 
 For small cases, enumerate the relationships. Four tracks assigned to four
 instrument labels give 256 assignments, including repeats of the same grouping.
@@ -220,6 +239,28 @@ in one frame. Mute and the number each take one Undo. Play starts with
 no extra hit. Listen plays once, also in Sound Lab. Repeat before Quit,
 during a device change and while opening a pattern. Check the first
 fresh action as well as a delayed click from a disabled control.
+
+Run the same sequence with Play already refused. Reopen the queue when
+the click that finishes typing BPM is due. Try Stop and Mute by reader,
+then with the mouse down and up together and in separate frames. Stop
+must cancel Play. The new tempo and zero gain must reach the player
+before a single Play. Render a buffer between commands to detect a stray
+hit. Release a previous click in the same frame as the new press. Hold
+a metronome sound choice while Play retries. Play must reach the queue
+before release and no extra preview may sound in the count-in.
+Repeat Stop in Sound Lab. A refused Stop still has priority.
+Finish a lab save between pressing and releasing Stop, and between
+capturing and delivering an enabled Stop by reader. Both must still work.
+
+Capture both clicks and numeric adjustments while Quit covers the
+editor. Cancel, then deliver them. Check tempo, swing, master and track
+levels, EQ, Mute and Remove. In Sound Lab try a knob and In the groove
+after Keep editing. Confirm the draft and settings survived, then try
+a fresh action on each control. Check focus after cancelling by moving
+the interrupted knob with an arrow key. Return to Duplicate with Enter
+and count the sounds. Repeat with the overview folded
+and on the second conflict. Check the fold and selected conflict both
+behind the question and after Cancel.
 
 Test raw mouse events separately from accessibility actions. Commit a
 number as a button moves or becomes enabled. Check which command actually
@@ -305,8 +346,14 @@ click buffers. Changing sample rate must supply suitable buffers for the new rat
 Changing a limb can change conflict markers while leaving the samples alone.
 Change only a MIDI note. Read back the new note from the file and check
 that playback and the overview drawing were reused. Then change a step
-and check that both respond. Test pedal advice against the other foot
-at every meeting in the cycle, including meetings after the first clash.
+and check that both respond.
+
+Test pedal advice against both feet and sticks throughout the cycle. Try
+ride `X.` and open hat `XX` on the right hand, snare `X.` and open edge
+`.X` on the left. A chick would free the hand on step one but silence
+the edge on step two. Change just the edge to closed and check that
+the compatible pedal choice returns. Apply the advice and listen for
+the other track as well as checking the conflict markers.
 
 Remove a track while its WAV rings and the queue is full. Export the
 remaining tracks. Undo before the removal is accepted. The old sample
@@ -314,8 +361,13 @@ must finish without another file read. Repeat without Undo, accepting
 the removal or losing the device, and check that the sample is released.
 Reconnect at several rates. Count retained files and disk reads. Remove a
 WAV, switch rates and switch back. The previous buffer should still play.
-Restore the file at a new rate and press Play. Repeat and check that old
-rates no longer accumulate. Keep the buffers still used for WAV export.
+At 44.1 kHz export a WAV first, disconnect the source, then switch to
+48 kHz and back. Repeat without exporting. Also select another sound of
+the same instrument for a trip to 96 kHz and back, then reselect the WAV.
+Compare the original samples and read counts. Export must still refuse a
+missing audible file. Restore the file at a new rate and press Play. Repeat
+with a reread before pruning and check that old rates no longer accumulate.
+Keep the buffers still used for WAV export.
 When stopped, let tails finish and vary latency without publishing the
 same clocks again. Edit the grid and check the first new publication.
 Check retained memory after repeated replacements and release of old resources.

@@ -103,7 +103,7 @@ pub fn write(path: &Path, model: &Model, file: Option<&Path>) -> Result<(), Stor
     let bytes = super::encoded(serde_json::to_vec(&session))?;
     super::check_size(bytes.len())?;
     std::fs::create_dir_all(dir)?;
-    Ok(files::write_atomically(path, &bytes)?)
+    Ok(files::write_exact(path, &bytes)?)
 }
 
 #[cfg(test)]

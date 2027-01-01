@@ -152,5 +152,6 @@ fn toggle_button(
         .on_hover_text(help)
         .accessible_name(name);
     ui.visuals_mut().selection = saved;
+    syzygy::focus::hold_play_on_press(&response);
     response.clicked()
 }

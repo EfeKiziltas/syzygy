@@ -287,9 +287,6 @@ impl DrumApp {
     /// frame. It is dropped when there is no output or no such track any more,
     /// so that it never waits for good.
     pub(super) fn send_stroke(&mut self, refused: bool, ctx: &egui::Context) {
-        if syzygy::focus::hold_preview(ctx) {
-            return;
-        }
         let Some(what) = self.playback.take_heard() else {
             return;
         };

@@ -4,7 +4,7 @@ use eframe::egui;
 
 use super::DrumApp;
 use crate::menu::MenuAction;
-use syzygy::focus::leave_field_on_press;
+use syzygy::focus::{Press, leave_field_on_press};
 use syzygy::widgets::space_was_pressed;
 use syzygy_document::history::{Field, Gesture};
 
@@ -18,8 +18,10 @@ pub(super) struct Input {
     /// The control that lost the keyboard so that what was typed in it counts,
     /// and that is to get it back.
     pub(super) interrupted: Option<egui::Id>,
-    /// A key still belongs to the field until the next pass.
+    /// An edit or queued click still needs a pass before closing.
     pub(super) field_busy: bool,
+    /// What still has to settle before Play or a preview.
+    pub(super) press: Press,
     /// A press outside a text field ended the typing in it.
     left_field: bool,
 }
@@ -46,7 +48,8 @@ impl DrumApp {
         was_exporting: bool,
     ) -> Input {
         let waited = !self.window.deferred.is_empty() || self.agreed_after_export().is_some();
-        let waiting = syzygy::focus::press_waiting(ctx);
+        let press = Press::current(ctx);
+        let waiting = press == Press::BeforePlay;
         let (requests, typed) = self.early_requests(ctx, can_play, was_exporting, waiting);
         let left_field = leave_field_on_press(ctx);
         // What was typed or turned just now counts first: it belongs in the file
@@ -65,24 +68,9 @@ impl DrumApp {
             space,
             interrupted,
             field_busy: typed || waiting,
+            press,
             left_field,
         }
-    }
-
-    /// Gives the keyboard back to the control that was interrupted, once no question
-    /// is open. For egui, a question is still in front of it for a frame after that.
-    pub(super) fn give_keyboard_back(&mut self, ctx: &egui::Context) {
-        if self.interrupted.is_none() || self.is_asking() {
-            return;
-        }
-        ctx.memory_mut(|memory| {
-            if memory.top_modal_layer().is_none()
-                && let Some(control) = self.interrupted.take()
-            {
-                memory.request_focus(control);
-            }
-        });
-        ctx.request_repaint();
     }
 
     /// What the keyboard and the menu bar asked for since the last frame.

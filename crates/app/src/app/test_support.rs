@@ -4,7 +4,7 @@
 #[path = "../../tests/support/reader.rs"]
 mod reader;
 
-pub(super) use reader::delayed_click;
+pub(super) use reader::{delayed_click, delayed_value};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;

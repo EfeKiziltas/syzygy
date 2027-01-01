@@ -23,6 +23,7 @@ use crate::audio_link::{AudioLink, Command};
 use crate::host::Host;
 use crate::menu::{MenuAction, WEBSITE};
 use crate::ui::{self, Request, Section, TopBarInfo, TopBarOutput, TrackListOutput};
+use syzygy::focus::Press;
 use syzygy::notice::{Notice, Notices, Topic};
 use syzygy::seen::SeenPlaces;
 use syzygy::theme;
@@ -245,11 +246,10 @@ impl DrumApp {
         }
         self.hear_tracks(&tracks);
 
-        let pressed = (top_bar.play_clicked || input.space).then_some(MenuAction::TogglePlay);
         let requests = input
             .requests
             .drain(..)
-            .chain(pressed)
+            .chain((top_bar.play_clicked || input.space).then_some(MenuAction::TogglePlay))
             .chain(top_bar.file_action);
         // Play waits until this frame's changes are known: a track muted in
         // the same frame as Play must be silent from the first beat. Stop
@@ -297,14 +297,19 @@ impl DrumApp {
         if revision != self.pattern_revision {
             syzygy::focus::forget_pattern_input(&ctx);
         }
-        self.give_keyboard_back(&ctx);
+        if !self.is_asking() {
+            syzygy::focus::give_keyboard_back(&ctx, &mut self.interrupted);
+        }
         // All edits are in. The overview and the output must see the same layout.
         let after = self.wanted();
         self.note_changes(&before, &after.pattern.tracks.layout, &ctx);
         self.history
             .observe(&self.model, input.gesture(&ctx), self.host.now());
-        // A Play that is tried again waits for them as well.
-        self.retry(Command::Play, now);
+        // A deferred click can still cancel Play or mute its first hit.
+        let press = input.press.after_controls(&ctx);
+        if !press.holds_play() {
+            self.retry(Command::Play, now);
+        }
         if transport_requested && command == Command::Play && self.pattern_revision == revision {
             self.perform_shown(MenuAction::TogglePlay, shown, &ctx, now);
         }
@@ -318,7 +323,7 @@ impl DrumApp {
             // An old edit cannot preview itself. A fresh Listen can arrive
             // in the same pass that finishes the edit on the new device.
             self.playback.hush();
-        } else {
+        } else if press == Press::None {
             self.send_stroke(refused, &ctx);
         }
         // Only now, with everything this frame changed: a close that waited

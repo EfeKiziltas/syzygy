@@ -65,7 +65,7 @@ use syzygy_audio::MAX_TRACKS;
 use syzygy_engine::{Cell, Instrument, Limb, Step, Swing, SwingAmount, Tempo};
 use thiserror::Error;
 
-use crate::files::{ReadError, read_limited, real_path, write_atomically};
+use crate::files::{ReadError, read_limited, real_path, write_exact};
 use crate::instrument::TrackInstrument;
 use crate::instrument::file::InstrumentDto;
 use crate::model::{
@@ -835,8 +835,9 @@ pub fn reserved(path: &Path, folder: Option<&Path>) -> bool {
 /// [`StorageError::Io`] if the file cannot be written, or an error that says
 /// why the pattern cannot be written as text.
 pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
-    let (real, text) = prepare_save(path, model)?;
-    Ok(write_atomically(&real, text.as_bytes())?)
+    let real = real_path(path)?;
+    let text = save_text(&real, model)?;
+    Ok(write_exact(&real, text.as_bytes())?)
 }
 
 /// Save a document under the same lock in all windows, including Save As.
@@ -851,22 +852,22 @@ pub fn save_document(
     model: &Model,
     expected: Option<&Model>,
 ) -> Result<(), StorageError> {
-    let (real, text) = prepare_save(path, model)?;
+    let real = real_path(path)?;
+    let text = save_text(&real, model)?;
     let _lock = crate::files::lock_changes(&real)?;
     if let Some(expected) = expected
         && holds_something_else(&real, expected).map_err(StorageError::Check)?
     {
         return Err(StorageError::Changed);
     }
-    Ok(write_atomically(&real, text.as_bytes())?)
+    Ok(write_exact(&real, text.as_bytes())?)
 }
 
 /// Quit checks the same encoding and size limits before offering recovery.
-pub(crate) fn prepare_save(path: &Path, model: &Model) -> Result<(PathBuf, String), StorageError> {
-    let real = real_path(path)?;
-    let text = to_json(model, &sound_folder(&real)?)?;
+pub(crate) fn save_text(path: &Path, model: &Model) -> Result<String, StorageError> {
+    let text = to_json(model, &sound_folder(path)?)?;
     check_size(text.len())?;
-    Ok((real, text))
+    Ok(text)
 }
 
 /// Both pattern and session readers bound their input. Never replace a
@@ -2588,7 +2589,7 @@ mod tests {
         let path = directory.path().join("practice.json");
         let longest = " ".repeat(usize::try_from(MAX_PATTERN_BYTES)?);
         check_size(longest.len())?;
-        write_atomically(&path, longest.as_bytes())?;
+        write_exact(&path, longest.as_bytes())?;
         // It is read, and only then found to be no pattern.
         assert!(matches!(load(&path), Err(StorageError::Json(_))));
         Ok(())
