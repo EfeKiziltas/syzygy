@@ -167,8 +167,9 @@ screens, scroll down to reach the lower tracks and the overview.
   - **Beats in a bar**, from 1 to 16. The first beat of a bar clicks higher, and
     the top bar counts in such bars when it says where the tracks realign.
   - **Count-in**: how much it counts before the tracks start when you press Play:
-    1 bar, 2 bars, or Off. The top bar shows the number, as in "Count-in 3". Stop
-    ends the count, and unticking the metronome starts the tracks at once. Another
+    1 bar, 2 bars, or Off. The top bar shows the beat. With two bars you see
+    “Count-in 3” in the first bar and “Last bar · 3” in the second. A one-bar
+    count starts at “Last bar · 1”. Stop ends the count, and unticking the metronome starts the tracks at once. Another
     length counts from the next Play on. Changing **Beats in a bar** during
     a count changes the numbering from the next click you hear.
   - **Click while playing**: untick it to hear only the count-in, and then the tracks

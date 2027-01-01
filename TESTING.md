@@ -142,7 +142,7 @@ conversion preserves, normalises, derives or drops.
     alignment. Undo before acceptance. Split the arrangement and master
     tempo across buffers, including two equal lengths in master beats
     that mean different local grids. Turn off a three-beat count at −2.5
-    beats. Expect Count-in 1 during a refusal and until the change is heard.
+    beats. Expect “Last bar · 1” during a refusal and until it is heard.
     Refuse a seven-beat bar before cancellation too. On acceptance check
     the old click, the next click and the downbeat through output delay.
     Let cancellation reach the callback between two reads in one UI frame.

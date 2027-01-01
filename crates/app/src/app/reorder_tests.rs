@@ -1281,7 +1281,7 @@ fn retry_cancellation(then: Option<Transport>) -> TestResult {
     h.get_by_label("Metronome").click();
     h.run();
     assert_eq!(out.borrow().calls, []);
-    assert!(h.query_by_label("Count-in 1").is_some());
+    assert!(h.query_by_label("Last bar · 1").is_some());
     fake::advance(&host, Duration::from_millis(100));
     // The callback may cancel the count before the next transport read.
     out.borrow_mut().then = then;
@@ -1289,7 +1289,7 @@ fn retry_cancellation(then: Option<Transport>) -> TestResult {
     h.run();
     assert_eq!(out.borrow().calls, [Call::Metronome(None)]);
     // A previous click can still be on its way after cancellation.
-    assert!(h.query_by_label("Count-in 1").is_some());
+    assert!(h.query_by_label("Last bar · 1").is_some());
     let wait = repaint_delay(&h).ok_or("no repaint")?;
     assert!(wait <= BUFFER + FRAME_INTERVAL, "waits {wait:?}");
     assert!(!h.state().playback.has_lost_alignment());
