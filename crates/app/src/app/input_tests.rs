@@ -1783,3 +1783,108 @@ fn quit_sees_the_mute_queued_behind_a_field_commit() -> TestResult {
     assert!(h.state().is_edited());
     Ok(())
 }
+
+#[test]
+fn file_commands_include_the_mute_queued_behind_a_field_commit() -> TestResult {
+    use crate::menu::Export;
+    use syzygy_document::exports::MidiFile;
+
+    let dir = tempfile::tempdir()?;
+    for action in [
+        MenuAction::Save,
+        MenuAction::SaveAs,
+        MenuAction::Export(Export::Midi),
+    ] {
+        let path = dir.path().join(format!("{action:?}"));
+        let (mut h, menu, _, host) = with_menu();
+        h.run();
+        if action == MenuAction::Save {
+            assert!(h.state_mut().save_to(&path));
+        } else {
+            answer(&host, path.clone());
+        }
+        h.get_by_label(TEMPO).click();
+        h.run();
+        type_text(&mut h, "9");
+        let mute = delayed_click(h.get_by_label("Track 1 mute"));
+        h.input_mut()
+            .events
+            .extend([egui::Event::Text("3".into()), mute]);
+        h.step();
+        menu.send(action)?;
+        h.run();
+        assert_eq!(host.borrow().asked.is_empty(), action == MenuAction::Save);
+        let model = &h.state().model;
+        assert_eq!(model.bpm.bpm(), 93);
+        assert!(row(&h, 0)?.muted);
+        if matches!(action, MenuAction::Export(_)) {
+            fake::run_jobs(&host);
+            let mut expected = Vec::new();
+            MidiFile::of(model)?.write(&mut expected)?;
+            assert_eq!(std::fs::read(path)?, expected);
+        } else {
+            assert_eq!(syzygy_document::storage::load(&path)?, *model, "{action:?}");
+            assert!(!h.state().is_edited());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn menu_play_and_undo_follow_the_mute_queued_behind_a_field_commit() -> TestResult {
+    for action in [MenuAction::TogglePlay, MenuAction::Undo] {
+        let (mut h, menu, output, _) = with_menu();
+        h.run();
+        h.get_by_label(TEMPO).click();
+        h.run();
+        type_text(&mut h, "93");
+        output.borrow_mut().calls.clear();
+        let mute = delayed_click(h.get_by_label("Track 1 mute"));
+        h.input_mut().events.push(mute);
+        menu.send(action)?;
+        h.run();
+        assert_eq!(h.state().model.bpm.bpm(), 93);
+        assert_eq!(row(&h, 0)?.muted, action == MenuAction::TogglePlay);
+        if action == MenuAction::TogglePlay {
+            let sent = calls(&output);
+            assert!(
+                matches!(sent.as_slice(),
+                    [Call::Tempo(93), Call::TrackStrip(0, strip), Call::Play]
+                    if strip.gain() < f32::EPSILON
+                ),
+                "{sent:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn open_cannot_overtake_a_save_as_waiting_for_a_click() -> TestResult {
+    use crate::host::FileRequest;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("saved.json");
+    let other = dir.path().join("other.json");
+    let (mut h, menu, _, host) = with_menu();
+    h.run();
+    let mut next = h.state().model.clone();
+    next.bpm = super::test_support::tempo(137);
+    syzygy_document::storage::save(&other, &next)?;
+    h.get_by_label(TEMPO).click();
+    h.run();
+    answer(&host, path.clone());
+    answer(&host, other);
+    let mute = delayed_click(h.get_by_label("Track 1 mute"));
+    h.input_mut().events.push(mute);
+    menu.send(MenuAction::SaveAs)?;
+    menu.send(MenuAction::Open)?;
+    steps(&mut h, 8);
+    assert_eq!(
+        host.borrow().asked,
+        [FileRequest::SavePattern, FileRequest::OpenPattern]
+    );
+    let saved = syzygy_document::storage::load(&path)?;
+    assert!(saved.rows.first().is_some_and(|track| track.muted));
+    assert_eq!(h.state().model, next);
+    Ok(())
+}
