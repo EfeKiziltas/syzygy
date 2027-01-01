@@ -577,11 +577,6 @@ fn a_file_that_something_else_changed_is_not_overwritten_by_save() -> Result<(),
     assert!(app.is_edited());
     assert_eq!(app.model.bpm, tempo(73));
     assert_eq!(std::fs::read(&path)?, bytes);
-    // Nor is one that cannot be read any more.
-    std::fs::write(&path, "nothing")?;
-    assert!(!app.save(&ctx));
-    assert_eq!(std::fs::read(&path)?, b"nothing");
-    assert!(app.is_edited());
     // One that is gone has nothing to lose, and Save as is a choice.
     std::fs::remove_file(&path)?;
     assert!(app.save(&ctx));
@@ -589,6 +584,35 @@ fn a_file_that_something_else_changed_is_not_overwritten_by_save() -> Result<(),
     std::fs::write(&path, bytes)?;
     assert!(app.save_to(&path));
     assert_eq!(storage::load(&path)?.bpm, tempo(73));
+    Ok(())
+}
+
+#[test]
+fn save_as_keeps_both_files_when_the_original_can_no_longer_be_opened() -> Result<(), Box<dyn Error>>
+{
+    for on_disk in [b"nothing".as_slice(), br#"{"version":99}"#] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("groove.json");
+        let copy = dir.path().join("practice.json");
+        let (mut app, host) = quiet_with_host();
+        app.model.bpm = tempo(101);
+        assert!(app.save_to(&path));
+        std::fs::write(&path, on_disk)?;
+        app.model.bpm = tempo(73);
+        let ctx = egui::Context::default();
+        assert!(!app.save(&ctx));
+        assert_eq!(
+            status_text(&app)?,
+            "Did not save groove.json: it was changed outside this window. Use Save as… with a new name to keep both files"
+        );
+        assert!(app.is_edited());
+        assert_eq!(std::fs::read(&path)?, on_disk);
+
+        answer(&host, copy.clone());
+        assert!(app.save_as(&ctx));
+        assert_eq!(storage::load(&copy)?.bpm, tempo(73));
+        assert_eq!(std::fs::read(&path)?, on_disk);
+    }
     Ok(())
 }
 

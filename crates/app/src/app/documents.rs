@@ -203,7 +203,7 @@ impl DrumApp {
         self.tell(match result {
             Ok(()) => saved_notice(path, &self.model.invalid_notation_rows()),
             Err(storage::StorageError::Changed) => Notice::error(format!(
-                "Did not save {name}: it was changed outside this window. Use Save as… to keep this pattern, or open {name} again to have the other one"
+                "Did not save {name}: it was changed outside this window. Use Save as… with a new name to keep both files"
             )),
             Err(storage::StorageError::Check(error)) => Notice::error(format!(
                 "Did not save {name}: could not see whether something else changed it ({error}). Use Save as… to keep this pattern"
