@@ -747,3 +747,43 @@ fn the_line_uses_the_row_boundary_when_a_repeat_rounds_to_this_sample() -> Resul
     assert_eq!(sheet.playhead(&at), Some(master));
     Ok(())
 }
+
+#[test]
+fn pedal_advice_preserves_a_later_stick_stroke() -> Result<(), Box<dyn Error>> {
+    use crate::instrument::kit::Kit;
+    use crate::model::SoundChoice;
+    use syzygy_engine::Articulation::{HatBowOpen, HatEdgeClosed, HatEdgeOpen};
+    use syzygy_engine::Instrument::{HiHat, Ride, Snare};
+    use syzygy_engine::Limb::{LeftHand, RightHand};
+    let kit = Kit::shipped();
+    let mut model = sixteenths(&[(Ride, "X."), (HiHat, "XX"), (Snare, "X."), (HiHat, ".X")]);
+    for (i, stroke) in [(1, HatBowOpen), (3, HatEdgeOpen)] {
+        model.set_sound(
+            i,
+            SoundChoice::builtin(kit.preset(stroke).ok_or("hat")?.variant()),
+        );
+    }
+    for (row, limb) in model
+        .rows
+        .iter_mut()
+        .zip([RightHand, RightHand, LeftHand, LeftHand])
+    {
+        row.limb = Some(limb);
+    }
+    let mut cache = OverviewCache::of(&model);
+    assert_eq!(
+        cache.conflict_at(0).ok_or("no hand conflict")?.suggestion,
+        "Move a hit to another step."
+    );
+    // A chick agrees with a closed stroke on that same second step.
+    model.set_sound(
+        3,
+        SoundChoice::builtin(kit.preset(HatEdgeClosed).ok_or("closed hat")?.variant()),
+    );
+    assert!(cache.refresh(&model.pattern(), &model));
+    assert_eq!(
+        cache.conflict_at(0).ok_or("no hand conflict")?.suggestion,
+        "Choose the sound Pedal · Chick on track 2."
+    );
+    Ok(())
+}
