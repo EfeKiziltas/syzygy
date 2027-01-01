@@ -113,7 +113,8 @@ impl DrumApp {
 
         // Consume a shortcut before looking for a key that still has to
         // reach a field. Forwarding Undo to the field adds such a key.
-        let mut typed = ctx.input(syzygy::focus::has_input_for_field);
+        let mut typed = ctx.input(syzygy::focus::has_input_for_field)
+            || (waiting && syzygy::focus::text_waiting(ctx));
         let mut requests = Vec::new();
         let mut deferred = false;
         actions.retain(|&action| {
