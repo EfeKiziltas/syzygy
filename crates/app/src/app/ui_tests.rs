@@ -2618,3 +2618,49 @@ fn disabled_add_buttons_stay_retired_when_a_track_is_removed() {
         assert!(!egui::Popup::is_any_open(&h.ctx));
     }
 }
+
+#[test]
+fn actions_behind_quit_cannot_move_or_close_the_overview() -> TestResult {
+    let (mut h, menu, _, _) = with_menu();
+    h.set_size(egui::vec2(1000., 1800.));
+    h.state_mut().model = syzygy_document::model::Model::default();
+    h.state_mut().model.set_sound(1, SoundChoice::builtin(2));
+    h.run();
+    let heading = h.state().overview.summary().to_owned();
+    let first = "Beat 2 · Tracks 1, 2, 3 need more than two hands";
+    h.get_by_label(first);
+    menu.send(MenuAction::Quit)?;
+    h.run();
+    let stale = ["Next conflict", heading.as_str()].map(|label| {
+        let control = h.get_by_label(label);
+        assert!(control.accesskit_node().is_disabled());
+        delayed_click(control)
+    });
+    h.get_by_label("Cancel").click_accesskit();
+    h.run();
+    for click in stale {
+        h.event(click);
+        h.run();
+        h.get_by_label(first);
+    }
+    h.get_by_label("Next conflict").click_accesskit();
+    h.run();
+    let second = "Beat 8 · Tracks 1, 2, 3 need more than two hands";
+    h.get_by_label(second);
+    menu.send(MenuAction::Quit)?;
+    h.run();
+    h.get_by_label(second);
+    h.get_by_label("Cancel").click_accesskit();
+    h.run();
+    h.get_by_label(second);
+    h.get_by_label(&heading).click_accesskit();
+    h.run();
+    assert!(h.query_by_label("Next conflict").is_none());
+    menu.send(MenuAction::Quit)?;
+    h.run();
+    assert!(h.query_by_label("Next conflict").is_none());
+    h.get_by_label("Cancel").click_accesskit();
+    h.run();
+    assert!(h.query_by_label("Next conflict").is_none());
+    Ok(())
+}
