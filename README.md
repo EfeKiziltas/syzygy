@@ -492,9 +492,9 @@ holds while presenting frames. One of the idle runs averaged 1.3% CPU. In
 other runs, such as those where another window covered the app for a moment,
 the memory varied more and reached 278 MB, even when idle.
 
-An idle window needs no continuous redraw. During playback, the next
-playhead or beat change sets the redraw deadline. The player publishes
-position once per audio buffer. With no output, the app checks for a
+An idle window needs no continuous redraw. During playback, the player
+publishes the position once per audio buffer. The next playhead or beat
+change sets the redraw deadline. With no output, the app checks for a
 device once per second.
 
 In a separate 16-track reference measurement, rendering one second of
