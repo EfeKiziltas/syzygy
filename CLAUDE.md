@@ -4,14 +4,14 @@ Syzygy is a Rust drum machine for practising polymetry and polyrhythm, built wit
 with what a drummer should see, hear or do. Keep the steps short, use plain words and write in British English.
 
 - [App, architecture and releases](README.md) · [Sounds, settings and file versions](CONTRIBUTING.md)
-- [Test scenarios](TESTING.md) · [Coverage command and exclusions](COVERAGE.md)
+- [Test scenarios](TESTING.md) · [Retrospective](TESTING.md#retrospective-on-223) · [Coverage command and exclusions](COVERAGE.md)
 
 ## Before every change
 
 Pin base and head. Check the full diff and preserve unrelated work. Before choosing types, state what
 must stay true, [pick contrasting cases](TESTING.md#test-both-sides-of-a-rule) and trace two likely additions. Ask at each step.
 
-1. **Whose job is it?** One type owns a rule and its state. Group fields that must stay in step.
+1. **Whose job is it?** One type owns a rule and its state. Group fields that must stay in step. Can callers split them?
    Trace every caller. Use the same rules to predict an outcome and carry it out.
 2. **Is it already said somewhere?** Sliders and files use one `knobs` list for names and ranges.
 3. **[One more value?](TESTING.md#try-one-more-value)** Prefer code where the compiler flags each place to change.
@@ -20,7 +20,7 @@ must stay true, [pick contrasting cases](TESTING.md#test-both-sides-of-a-rule) a
    Question new dependencies. Tests fake the clock, dialogs and output through `Host` and `AudioOutput`.
 5. **Is it simpler?** Avoid speculative abstractions. Judge a file by how many jobs it does.
 6. **What runs again?** Trace a slider drag, an unchanged frame and a full queue.
-   Which inputs changed and what work does that justify?
+   Which inputs changed and what work does that justify? Count builds, attempts and accepted commands separately.
 
 Fix the cause where the rule lives. For a recurrence, read the previous fix and its tests.
 Identify what escaped them and propose the smallest structural change that prevents it.
@@ -97,7 +97,7 @@ Keep accepted rates across forced resends. Drain between UI reads and check labe
 - Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.
 - Check both themes at and around drawing thresholds with focus and playhead.
   At the narrowest step a rest must still show and be less prominent than a ghost stroke.
-- `harness.run()` settles events. Use `step()` and `fake::advance` for frame and idle timing.
+- Check the first effect before `harness.run()` settles events. Use `step()` and `fake::advance` for frame and idle timing.
   Mix fresh and queued events. Replay clicks from before and during a drag, dialog or write.
   Type the first digit on mouse release. Commit the last character as a button appears. Test raw pointer and reader targets.
   Replace a sound between press and release. Try both panels of a shared instrument and a late knob turn.
@@ -172,11 +172,11 @@ the author's verdict. It works in a copy and changes, posts and starts nothing i
 
 | View | Asks |
 |---|---|
-| Drummer without software experience | Can I do it without being told? What do the words mean? |
+| Drummer without software experience | Give only the musical goal. Can I do it without being told? What do the words mean? |
 | QA engineer | Keys, screen reader, smallest window, Undo, crash, full disk, two windows |
 | Senior Rust developer | Errors, ownership, threads, invalid states, tests that prove nothing |
 | Performance | What gets built, copied, read or drawn on each edit or retry? Which measurement justifies it? |
-| Maintainer in five years | Borders, duplicated rules, what one more of each kind costs |
+| Maintainer in five years | Borders, duplicated rules, what one more of each kind costs. What does the trial justify fixing now? |
 | Tests | Break each rule, one at a time, old ones that moved too. Which does no test notice? |
 
 **Findings.** Give the location, user impact, evidence from a test or the code, and the smallest fix. If

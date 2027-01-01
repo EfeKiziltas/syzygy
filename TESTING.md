@@ -44,6 +44,45 @@ and when does it expire? A cached sample can play even if its file is gone.
 | [Reuse](#work-that-should-stay-done) | Switch away and back with and without an intervening export. Before dropping old data, distinguish a fresh read, a cache hit, a skipped read and a failure. |
 | [Musical advice](#work-that-should-stay-done) | Apply it. Check the other tracks through the full repeat, including hits silenced by a pedal. |
 
+## Retrospective on 2.2.3
+
+Before deciding what can wait, ask which mistakes would still pass the
+checks you have planned. The [nine cases below](#what-the-223-review-caught)
+illustrate five gaps in how we tested and prioritised changes.
+
+1. **Vary the timing of the same actions.** Even 100% line and function
+   coverage cannot tell us when a digit arrived. The tempo test waited
+   five frames after clicking and missed the lost digit.
+   [Start typing 170 on mouse release](#a-control-survives-while-its-contents-change),
+   then repeat with the first digit one frame later. Check that the first
+   tempo sent to the player and the value on screen both read 170.
+2. **Count the work even when delivery fails.** The log of accepted
+   commands showed the right order. It hid a second arrangement build
+   in the same pass when the queue was full. [Force a refusal](#work-that-should-stay-done)
+   and count builds, attempts and accepted commands separately. Check
+   the result again after the queue recovers.
+3. **Test what a public API lets a caller do.** The first review treated
+   snapshot protection as optional. No app failure had surfaced, yet a
+   caller could reverse just the track IDs and pass the length check.
+   [Try that and a valid move](#before-choosing-types). If callers can
+   break the pairing, recommend keeping the fields private and exposing
+   a consistent view. Say whether the app itself showed the fault.
+4. **Give the drummer a goal without naming the control.** An exact
+   offbeat tells us little about finding a shuffle. Ask for a triplet
+   shuffle without mentioning 2:1. Show beat three of each count-in
+   bar in isolation. Can the drummer tell when to come in? Check both
+   tasks against [the audible timing](#swing-through-the-next-edit).
+   Say who tried them. In this review an agent used a Linux window
+   with virtual audio. No drummer assessed the sound.
+5. **Decide on the safeguard separately from the feature.** The first
+   plan left the ratio safeguard for a future shuffle because every
+   shipped choice worked. The [trial 4:3 ratio](#try-one-more-value)
+   silently became 2:1 in the file and the player's published playhead.
+   The mixer and WAV still agreed. Recommend the smallest change that
+   makes an omission visible now. Leave the new ratio in the trial.
+   If the safeguard must wait, give the technical
+   reason and the test that would change the decision.
+
 ## What the 2.2.3 review caught
 
 [PR 31](https://github.com/EfeKiziltas/syzygy/pull/31) exposed several ways
@@ -60,7 +99,7 @@ Use the closest case below when planning a change.
 | Two hand-written lists covered every shipped value but skipped the trial ratio. | [Try one more value](#try-one-more-value) and prove that every consumer preserves it. |
 | A precise 2:1 label assumed the drummer already knew how to find a shuffle. | Ask someone to find a triplet shuffle without prompting them with a ratio. Check the offbeat against the triplet. |
 | A selected swing setting could be correct while the grid still played straight. Adding a hint then displaced a neighbouring reader target. | Compare the stored choice, effective timing and [queued button action](crates/app/src/app/keyboard_tests.rs) across a grid change. |
-| Counting 1–4 correctly twice left someone looking up at beat 3 unsure when to enter. | [Start observing mid-count](#swing-through-the-next-edit). Check the cue against the audible bar through a delayed edit. |
+| Both bars showed the same beat 3, so the display gave no cue about which bar was the last. | [Start observing mid-count](#swing-through-the-next-edit). Check the cue against the audible bar through a delayed edit. |
 
 ## Before choosing types
 
@@ -111,7 +150,7 @@ What will a new maintainer have to remember without a compiler error?
 On [the pre-2.2.3 code](https://github.com/EfeKiziltas/syzygy/tree/90d76894cf9b269d01a4e62c05f7d5e5288f9e67),
 nine focused tests passed with a trial 4:3 value. Two test lists repeated
 the assumption that 2:1 was the only exact ratio. Extending those lists showed
-that both the file writer and the player encoded 4:3 as 2:1. Existing ratios
+that the file and the published playhead both reported 2:1. Existing ratios
 worked, so the first plan tied the safeguard to a future feature. The trial
 had already shown what could go wrong. In 2.2.3 [the engine](crates/engine/src/swing.rs)
 names every exact choice. The compiler flags both writers and the existing
