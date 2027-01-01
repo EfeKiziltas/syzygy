@@ -8,8 +8,8 @@ with what a drummer should see, hear or do. Keep the steps short, use plain word
 
 ## Before every change
 
-Check base, head and the full diff. Preserve unrelated work. Before choosing types,
-state what must stay true and trace two likely additions. Ask at each step.
+Pin base and head. Check the full diff and preserve unrelated work. Before choosing types, state what
+must stay true, [pick contrasting cases](TESTING.md#test-both-sides-of-a-rule) and trace two likely additions. Ask at each step.
 
 1. **Whose job is it?** One type owns a rule and its state. Group fields that must stay in step.
    Trace every caller. Use the same rules to predict an outcome and carry it out.
@@ -22,8 +22,8 @@ state what must stay true and trace two likely additions. Ask at each step.
 6. **What runs again?** Trace a slider drag, an unchanged frame and a full queue.
    Which inputs changed and what work does that justify?
 
-Fix the cause where the rule lives. If the same kind of bug recurs, identify
-the structural cause and propose the smallest change that prevents it.
+Fix the cause where the rule lives. For a recurrence, read the previous fix and its tests.
+Identify what escaped them and propose the smallest structural change that prevents it.
 
 ## Rust, as it is done here
 
@@ -94,8 +94,8 @@ Keep accepted rates across forced resends. Drain between UI reads and check labe
   Check the exact error, conflict or stroke, affected tracks and what must stay unchanged.
 - Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a second writer before Save and
   between check and write too. Test aliases both ways, even on resume. Give data one fault. Reopen and edit equal and shared copies.
-- Follow [TESTING.md](TESTING.md) across components. Combine failures, check UI promises
-  against outcomes and try the next action. Vary relationships and test round trips.
+- Follow [TESTING.md](TESTING.md) across components. Combine features and failures. Check UI promises
+  against outcomes and try the next action. Vary relationships and test round trips. Run contrasting cases together.
 - Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.
 - Check both themes at and around drawing thresholds with focus and playhead.
   At the narrowest step a rest must still show and be less prominent than a ghost stroke.
@@ -134,8 +134,8 @@ Try visible changes in a real window with `HOME` set to an empty temporary folde
 With `UPDATE_SNAPSHOTS` unset, run `cargo test -p syzygy --bin syzygy --locked -- --ignored snapshot`.
 Inspect differences before changing the references.
 
-Report revision, checks, failures, risks and gaps. Separate native tests, cross-builds
-and virtual audio. Only a person can judge the sound. Say when nobody listened.
+[Report](TESTING.md#passing-work-to-another-reviewer) revision, checks, failures, risks and gaps.
+Separate native tests, cross-builds and virtual audio. Only a person can judge sound. Say when nobody listened.
 
 Make one compiling local commit per concern, e.g. `fix(app): …`. Push, open or merge a PR,
 tag or release only when the maintainer asks. No retries, polling or scheduled jobs unasked.
@@ -189,8 +189,8 @@ change and identify those the compiler misses. Give the cost, size, risk and tim
 start with a failing test and fix promptly. Recommend action on others. Defer only for
 technical reasons, never effort alone. If a weakness caused a bug, fix it now.
 
-**Learn from misses.** If the previous review could have caught a finding,
-replace the weaker check here or add a question about that class of mistake.
+**Learn from misses.** If a review could have caught a finding, strengthen the check or ask about that class of mistake.
+Compare guide edits rule by rule, check links and examples and keep this file within 200 lines.
 
 **Keep these choices unless there is new evidence.**
 

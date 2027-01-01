@@ -9,6 +9,40 @@ tests. If one you need has no test, add it. The [shared guide](CLAUDE.md#done-me
 lists the required checks. Keep fixtures in temporary folders and use fake clocks,
 dialogs and audio outputs for precise timing and failures.
 
+## Test both sides of a rule
+
+Before editing, find the existing tests for the behaviour, including those in
+other modules. For a repeat, check the original PR and later corrections.
+Which assumption made the old tests pass? Could one shared rule or a compiler
+check prevent the mistake? Use a small explicit pattern unless testing the starter.
+
+1. For a fix, reproduce the failure on the affected revision. Find the closest
+   passing case where the decision must go the other way. For a new feature,
+   state both outcomes up front. Run the pair after each change to the rule.
+2. Pick another operation that uses the same state. Put it between the two
+   events in the test. Try the same frame and separate frames where order
+   matters. Check what reaches the next consumer before the final state settles.
+3. If a fix needs a guard, try removing it and making it too broad in a copy,
+   one change at a time. Which assertion catches each change?
+
+For example, check the commands sent when a refused Play can go through.
+When [Mute ends a BPM edit](crates/app/src/app/input_tests.rs), the track
+must get zero gain before Play. With [Beep held down](crates/app/src/app/metronome_tests.rs),
+Play must go through before release. The output can still report Stopped
+after accepting Play. To check for a stray hit, render a buffer between commands.
+
+Look beyond the diff. Which fact permits the action, who can confirm it
+and when does it expire? A cached sample can play even if its file is gone.
+
+| What changed | What else uses that state? |
+|---|---|
+| [File protection](#sharing-that-survives-a-move) | Follow every writer to the destination, including delayed recovery and shutdown. Check bytes after each and [reopen](#what-discard-keeps). |
+| [Input](#a-control-survives-while-its-contents-change) | Find sibling controls in both windows. Which old actions expire, which stay valid and where does the next fresh key go? |
+| [Timing](#swing-through-the-next-edit) | Compare a fake's prediction with a rendered hit at the boundary. Check the listener's frame, the row, the overview and the next redraw. |
+| [Cost](#work-that-should-stay-done) | What multiplies the work? A few long steps can span many beats. Count the resulting shapes or frames and measure the busiest valid case in a release build. |
+| [Reuse](#work-that-should-stay-done) | Switch away and back with and without an intervening export. Before dropping old data, distinguish a fresh read, a cache hit, a skipped read and a failure. |
+| [Musical advice](#work-that-should-stay-done) | Apply it. Check the other tracks through the full repeat, including hits silenced by a pedal. |
+
 ## Before choosing types
 
 Write down what the drummer expects to change and what must stay the same. Name
@@ -378,3 +412,21 @@ and the next redraw. The second case reverses the rows while the output
 still plays the old order. Check the heard steps and deadline before
 timing. Keep separate figures for drawing and tessellation. If the
 workload changes, give it a new benchmark name.
+
+## Passing work to another reviewer
+
+Give the reviewer the goal and pinned revision first. Ask them to vary one
+assumption or try a caller outside the fix before comparing findings.
+Check suggested fixes against both cases, even if a reviewer tried the patch.
+
+In the handoff, give the steps or test filter, expected and actual results,
+and which revisions ran them. Use a commit link or include an unpublished
+probe inline so another workspace can reproduce it. Call something a regression
+only after comparing the same case on an earlier revision. If the comparison
+is missing, say so. Use separate build directories or verify that Cargo rebuilt
+the changed crates, especially with sources unpacked from archives.
+
+After further edits, rerun affected checks. Compare the PR summary and known
+limits with the final code. Label results that still belong to an older commit.
+Carry forward open findings and their acceptance tests. If a later review
+corrects a claim, say which observation settled it.
