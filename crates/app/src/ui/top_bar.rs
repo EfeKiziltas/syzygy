@@ -125,7 +125,11 @@ fn transport_card(
     glass_card(ui, theme, |ui| {
         let play_clicked = ui
             .horizontal_wrapped(|ui| {
-                let clicked = play_button(ui, theme, info.command);
+                let clicked = ui
+                    .push_id(("transport", info.pattern_revision), |ui| {
+                        play_button(ui, theme, info.command)
+                    })
+                    .inner;
                 ui.label(RichText::new("BPM").weak());
                 ui.push_id(("tempo", info.pattern_revision), |ui| {
                     tempo_control(ui, bpm).accessible_name("Tempo in beats per minute");
@@ -151,7 +155,13 @@ fn transport_card(
         if metronome.on {
             metronome_settings(ui, theme, metronome);
         }
-        let file_action = ui.horizontal(|ui| file_buttons(ui, info)).inner;
+        // The metronome settings can appear between a press and its release.
+        let files = ui.scope_id().with(("files", info.pattern_revision));
+        let file_action = ui
+            .scope_builder(egui::UiBuilder::new().scope_id(files), |ui| {
+                ui.horizontal(|ui| file_buttons(ui, info)).inner
+            })
+            .inner;
         (play_clicked, file_action)
     })
 }

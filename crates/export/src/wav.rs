@@ -121,7 +121,8 @@ pub fn wav_bytes(
 /// Returns [`ExportError::EmptyPattern`] when the arrangement has no tracks,
 /// [`ExportError::InvalidSampleRate`] when `sample_rate` is zero,
 /// [`ExportError::TooLong`] when the audio would overflow or exceed
-/// [`MAX_WAV_SECONDS`], and [`ExportError::Wav`] if the file cannot be written.
+/// [`MAX_WAV_SECONDS`], or the WAV size or byte rate would overflow, and
+/// [`ExportError::Wav`] if the file cannot be written.
 pub fn write_wav<W: Write + Seek>(
     out: W,
     arrangement: &Arrangement,
@@ -130,6 +131,9 @@ pub fn write_wav<W: Write + Seek>(
     sample_rate: u32,
     master: StripSettings,
 ) -> Result<(), ExportError> {
+    // Mono PCM16 needs two bytes per frame. Both byte rate and RIFF size
+    // (36 bytes of header plus all samples) must fit the file's 32-bit fields.
+    const MAX_FRAMES: u32 = (u32::MAX - 36) / 2;
     if arrangement.pattern().tracks.is_empty() {
         return Err(ExportError::EmptyPattern);
     }
@@ -138,8 +142,11 @@ pub fn write_wav<W: Write + Seek>(
     }
     let span_frames = frame_at(span, tempo, sample_rate).ok_or(ExportError::TooLong)?;
     let tail_frames = tail_frames(arrangement, sample_rate);
-    // Within the cap the frame counts are far below `u64::MAX`, so nothing below overflows.
-    if span_frames > u64::from(sample_rate) * MAX_WAV_SECONDS {
+    // The tail includes at least a second, so fitting the samples in
+    // the file also guarantees the byte rate fits.
+    if span_frames > u64::from(sample_rate) * MAX_WAV_SECONDS
+        || span_frames + tail_frames > u64::from(MAX_FRAMES)
+    {
         return Err(ExportError::TooLong);
     }
 
@@ -479,6 +486,26 @@ mod tests {
             StripSettings::NEUTRAL,
         );
         assert!(matches!(result, Err(ExportError::EmptyPattern)));
+        Ok(())
+    }
+
+    #[test]
+    fn the_wav_header_must_hold_both_byte_rate_and_ring_out() -> TestResult {
+        let mix = kick("X")?;
+        // At 1.2 million frames per second the span fits. Its one second tail does not.
+        for (rate, beats) in [(1 << 31, 1), (1_200_000, 3579)] {
+            let mut bytes = [0; 44];
+            let result = write_wav(
+                Cursor::new(&mut bytes[..]),
+                &mix,
+                Tempo::new(120)?,
+                Beats::from_integer(beats),
+                rate,
+                StripSettings::NEUTRAL,
+            );
+            assert!(matches!(result, Err(ExportError::TooLong)), "{result:?}");
+            assert_eq!(bytes, [0; 44]);
+        }
         Ok(())
     }
 

@@ -17,7 +17,6 @@ use syzygy::notice::{Notice, Topic};
 use syzygy_document::exports::{MidiFile, OverviewFile, Refusal, WavFile};
 use syzygy_document::files::{display_name, write_atomically_with};
 use syzygy_document::model::{mixed_number, unit};
-use syzygy_document::sound_library::Lost;
 
 /// The outcome of an export that ran on another thread: what to tell the user, or the problem.
 pub(super) type ExportResult = Result<String, String>;
@@ -68,12 +67,13 @@ impl DrumApp {
         let Some(path) = self.pick(ctx, request) else {
             return;
         };
-        // Only the files that a track still uses.
-        self.library.retain_used(&self.model.rows);
+        // An export can start while playback is still waiting for a track edit.
+        self.library
+            .retain_playback(&self.model.rows, self.audio.accepted_tracks());
         // Only a file that sounds different now, or one that could not be
         // loaded and may be back, is news for playback: the same sound keeps
         // its buffer, and what is ringing rings on.
-        if self.library.reread_changed(Lost::Keep) {
+        if self.library.refresh_for_export(&self.model.rows) {
             self.audio.forget_arrangement();
         }
         match WavFile::of(&self.model, &mut self.library) {
@@ -124,8 +124,17 @@ impl DrumApp {
         length: Option<String>,
         render: impl FnOnce(&mut BufWriter<File>) -> Result<(), ExportError> + Send + 'static,
     ) {
-        let (job, receiver) =
-            syzygy::background::for_window(ctx, move || export_file(&path, length, render));
+        // A link may be redirected between the picker and the worker.
+        let folder = self.host.data_folder();
+        let (job, receiver) = syzygy::background::for_window(ctx, move || {
+            if syzygy_document::storage::reserved(&path, folder.as_deref()) {
+                return Err(format!(
+                    "Could not export {}",
+                    super::documents::reserved_notice(&path)
+                ));
+            }
+            export_file(&path, length, render)
+        });
         self.host.spawn(job);
         self.export = Some(receiver);
         self.export_revision = self.export_revision.wrapping_add(1);

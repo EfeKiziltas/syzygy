@@ -26,7 +26,7 @@ pub fn primed_player(
     arrangement: syzygy_audio::Arrangement,
     tempo: syzygy_engine::Tempo,
 ) -> Result<Player, AudioError> {
-    let (mut callback, mut player) = player::connect(48_000, 2, tempo, None);
+    let (mut callback, mut player) = player::connect(48_000, 2, tempo, None)?;
     player.set_arrangement(arrangement)?;
     player.play()?;
     let delay = std::time::Duration::from_secs_f64(256.0 / 48_000.0);

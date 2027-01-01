@@ -12,6 +12,14 @@ use syzygy_document::instrument::SoundListError;
 use syzygy_document::save_point::SavePoint;
 use syzygy_document::storage;
 
+/// Shared wording for a chosen destination that the app itself maintains.
+pub(super) fn reserved_notice(path: &Path) -> String {
+    format!(
+        "{}: Syzygy keeps a file of its own there. Choose another name",
+        display_name(path)
+    )
+}
+
 impl DrumApp {
     /// A draft needs a file even if it matches the starter groove. A named
     /// pattern counts as edited while a notation field has unfinished text.
@@ -55,7 +63,15 @@ impl DrumApp {
     pub(super) fn pick(&mut self, ctx: &egui::Context, request: FileRequest) -> Option<PathBuf> {
         let path = self.ask_for_file(request);
         ctx.request_repaint();
-        path
+        let path = path?;
+        if matches!(request, FileRequest::Export(_)) && self.reserved_destination(&path) {
+            self.tell_about_export(Notice::error(format!(
+                "Could not export {}",
+                reserved_notice(&path)
+            )));
+            return None;
+        }
+        Some(path)
     }
 
     /// Shows the dialog for `request`, proposing a name and folder after the open file.
@@ -143,18 +159,11 @@ impl DrumApp {
             return self.save_as(ctx);
         };
         let path = path.clone();
-        let name = display_name(&path);
-        let why_not = match storage::holds_something_else(&path, holds) {
-            Ok(false) => return self.save_to(&path),
-            Ok(true) => format!(
-                "it was changed outside this window. Use Save as… to keep this pattern, or open {name} again to have the other one"
-            ),
-            Err(error) => format!(
-                "could not see whether something else changed it ({error}). Use Save as… to keep this pattern"
-            ),
-        };
-        self.tell(Notice::error(format!("Did not save {name}: {why_not}")));
-        false
+        if self.reserved_destination(&path) {
+            return self.refuse_destination(&path);
+        }
+        let result = storage::save_document(&path, &self.model, Some(holds));
+        self.finish_save(&path, result)
     }
 
     /// Asks where to save and saves there. Returns whether the pattern was saved.
@@ -163,29 +172,44 @@ impl DrumApp {
             .is_some_and(|path| self.save_to(&path))
     }
 
-    /// Writes the model to the file at `path` and tells the user.
-    /// Returns whether it worked, in which case this is now the current file.
-    ///
-    /// It cannot be the recovery copy, which the app removes when it has done
-    /// its duty, or the lock that goes with it.
+    fn reserved_destination(&self, path: &Path) -> bool {
+        storage::reserved(path, self.host.data_folder().as_deref())
+    }
+
+    /// Writes the model to the chosen file and makes it current on success.
     pub(super) fn save_to(&mut self, path: &Path) -> bool {
-        if self.copy.owns(path) {
-            self.tell(Notice::error(format!(
-                "Did not save {}: Syzygy keeps a file of its own there. Choose another name",
-                display_name(path)
-            )));
-            return false;
+        if self.reserved_destination(path) {
+            return self.refuse_destination(path);
         }
-        let result = storage::save(path, &self.model);
+        let result = storage::save_document(path, &self.model, None);
+        self.finish_save(path, result)
+    }
+
+    fn refuse_destination(&mut self, path: &Path) -> bool {
+        self.tell(Notice::error(format!(
+            "Did not save {}",
+            reserved_notice(path)
+        )));
+        false
+    }
+
+    fn finish_save(&mut self, path: &Path, result: Result<(), storage::StorageError>) -> bool {
         let saved = result.is_ok();
         if saved {
             self.save_point = SavePoint::in_file(path.to_owned(), &self.model);
             // Now, not only at the end: after a crash this file is opened again.
             self.write_session(false);
         }
+        let name = display_name(path);
         self.tell(match result {
             Ok(()) => saved_notice(path, &self.model.invalid_notation_rows()),
-            Err(error) => Notice::error(format!("Could not save {}: {error}", display_name(path))),
+            Err(storage::StorageError::Changed) => Notice::error(format!(
+                "Did not save {name}: it was changed outside this window. Use Save as… to keep this pattern, or open {name} again to have the other one"
+            )),
+            Err(storage::StorageError::Check(error)) => Notice::error(format!(
+                "Did not save {name}: could not see whether something else changed it ({error}). Use Save as… to keep this pattern"
+            )),
+            Err(error) => Notice::error(format!("Could not save {name}: {error}")),
         });
         saved
     }

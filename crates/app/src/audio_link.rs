@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use syzygy_audio::{Arrangement, ClickCache, StripSettings, Transport};
-use syzygy_document::arrangement::{Layout, Snapshot, Tracks};
+use syzygy_document::arrangement::{Snapshot, Tracks};
 use syzygy_document::metronome::MetronomeChoice;
 use syzygy_document::model::{Position, StripChoice};
 use syzygy_engine::{Step, Tempo};
@@ -22,6 +22,12 @@ pub use syzygy::transport::{Command, RETRY_INTERVAL};
 /// new one is tried at most this often, so a device that stays away cannot
 /// keep the program busy.
 pub const RECONNECT_INTERVAL: Duration = Duration::from_secs(1);
+const LOST: &str = "Audio device was lost. Trying to reconnect… You can still edit patterns.";
+
+fn no_sound(error: impl std::fmt::Display) -> String {
+    format!("No sound: {error}. You can still edit patterns.")
+}
+
 /// Everything that the audio thread is to have.
 #[derive(Debug, Clone)]
 pub struct Wanted {
@@ -59,7 +65,11 @@ impl Sent {
 
     /// Whether the arrangement given last is the one `wanted` asks for.
     fn has_arrangement(&self, wanted: &Snapshot) -> bool {
-        !self.rebuild && self.arrangement.as_ref() == Some(&wanted.tracks)
+        !self.rebuild
+            && self
+                .arrangement
+                .as_ref()
+                .is_some_and(|sent| sent.same_playback(&wanted.tracks))
     }
 
     /// Whether [`send`](Self::send) has something of `wanted` to give.
@@ -162,7 +172,7 @@ impl AudioLink {
     pub fn new(host: &mut dyn Host, tempo: Tempo) -> Self {
         let (output, error) = match host.open_audio(tempo) {
             Ok(output) => (Some(output), None),
-            Err(error) => (None, Some(error)),
+            Err(error) => (None, Some(no_sound(error))),
         };
         let last_reconnect = output.is_none().then(|| host.now());
         Self {
@@ -180,14 +190,6 @@ impl AudioLink {
         self.output.as_deref().filter(|output| !output.has_failed())
     }
 
-    /// Whether the sound output reported that it is gone, such as unplugged headphones.
-    #[must_use]
-    pub fn output_lost(&self) -> bool {
-        self.output
-            .as_ref()
-            .is_some_and(|output| output.has_failed())
-    }
-
     /// Whether there is no output that works, so a new one is being looked for.
     #[must_use]
     pub fn searching(&self) -> bool {
@@ -197,15 +199,24 @@ impl AudioLink {
     /// The sentence for the user, if there is a problem with the sound.
     #[must_use]
     pub fn notice(&self) -> Option<String> {
-        if self.output_lost() {
-            Some(
-                "Audio device was lost. Trying to reconnect… You can still edit patterns."
-                    .to_owned(),
-            )
+        if self
+            .output
+            .as_ref()
+            .is_some_and(|output| output.has_failed())
+        {
+            Some(LOST.to_owned())
         } else {
-            self.error
-                .as_ref()
-                .map(|error| format!("No sound: {error}. You can still edit patterns."))
+            self.error.clone()
+        }
+    }
+
+    /// The window can be hidden when the device goes away. Release the
+    /// stream even then, without waiting for the next reconnection attempt.
+    pub fn release_failed_output(&mut self) {
+        if self.output.take_if(|output| output.has_failed()).is_some() {
+            self.error = Some(LOST.to_owned());
+            self.waiting = PendingCommand::None;
+            self.sent = Sent::default();
         }
     }
 
@@ -215,11 +226,12 @@ impl AudioLink {
     /// The new output knows nothing yet, so everything is sent to it. It starts
     /// stopped: whoever was playing presses Play again. A command that was still
     /// waiting is given up, so that sound does not start on another device
-    /// without being asked for. Until it works, the old
-    /// output stays in place so the notice keeps saying why there is no sound.
+    /// without being asked for. Release the failed device before trying to
+    /// open another stream, keeping its explanation until one works.
     /// Returns whether a new output took its place.
     pub fn reconnect_if_needed(&mut self, host: &mut dyn Host, tempo: Tempo, now: Instant) -> bool {
-        if !self.searching() {
+        self.release_failed_output();
+        if self.output.is_some() {
             return false;
         }
         let too_soon = self
@@ -301,9 +313,9 @@ impl AudioLink {
             .map(AudioOutput::sample_rate)
     }
 
-    /// The clocks the device accepted, even if a later edit was refused.
-    pub fn accepted_layout(&self) -> Option<&Layout> {
-        self.sent.arrangement.as_ref().map(|tracks| &tracks.layout)
+    /// The clocks and voices the device accepted, even after a later refusal.
+    pub fn accepted_tracks(&self) -> Option<&Tracks> {
+        self.sent.arrangement.as_ref()
     }
 
     /// A new bar or cancellation warrants a fresh count reading.
@@ -363,6 +375,15 @@ impl AudioLink {
     /// Has everything of the pattern sent again, as to an output that was given
     /// nothing. The metronome is no part of it, and the output keeps the one it has.
     pub fn forget_pattern(&mut self) {
+        // Only a Play still waiting to be sent belongs to the old pattern.
+        // An accepted Play may need a Stop before the first buffer arrives.
+        if let PendingCommand::Retry {
+            command: Command::Play,
+            ..
+        } = self.waiting
+        {
+            self.waiting = PendingCommand::None;
+        }
         self.sent = Sent {
             tempo: self.sent.tempo,
             resend_tempo: true,
@@ -406,7 +427,7 @@ impl AudioLink {
     /// dropped, and held to be sent again. `retry` says whether this already is
     /// a second try. Returns whether the output accepted the command.
     pub fn send_transport(&mut self, command: Command, retry: bool, now: Instant) -> bool {
-        let Some(output) = self.output.as_mut() else {
+        let Some(output) = self.output.as_mut().filter(|output| !output.has_failed()) else {
             return false;
         };
         let result = match command {
@@ -434,7 +455,7 @@ impl AudioLink {
     fn report(&mut self, result: Result<(), AudioError>) {
         match result {
             Ok(()) | Err(AudioError::QueueFull) => {}
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => self.error = Some(no_sound(error)),
         }
     }
 
@@ -444,7 +465,7 @@ impl AudioLink {
         self.output.is_some()
     }
 
-    /// The problem the notice tells, without the words around it.
+    /// The last audio notice kept by the window.
     #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
@@ -517,6 +538,34 @@ mod tests {
         let mut wanted = of_model(model);
         wanted.metronome.on = true;
         wanted
+    }
+
+    #[test]
+    fn midi_edits_keep_the_accepted_arrangement_and_any_required_retry()
+    -> Result<(), Box<dyn Error>> {
+        let (mut link, output, _host) = linked();
+        let mut model = syzygy_document::fixtures::shared_ride(2)?;
+        let initial = of_model(&model);
+        assert!(!send(&mut link, &initial));
+        heard(&output);
+        for note in [46, 47] {
+            let before = model.made_of(0).ok_or("no ride")?;
+            let mut after = (*before).clone();
+            after.sounds.get_mut(0).key = syzygy_engine::PercussionKey::new(note).ok_or("note")?;
+            model.edit_instrument(0, &before, &after);
+            let wanted = of_model(&model);
+            assert!(!link.pending(&wanted));
+            assert!(!send(&mut link, &wanted));
+            assert_eq!(heard(&output), [] as [&str; 0]);
+        }
+        link.forget_arrangement();
+        output.borrow_mut().queue = Queue::Full(1);
+        assert!(send(&mut link, &of_model(&model)));
+        // Undoing the note edit must still let the fresh sounds through.
+        assert!(link.pending(&initial));
+        assert!(!send(&mut link, &initial));
+        assert_eq!(heard(&output), ["arrangement"]);
+        Ok(())
     }
 
     #[test]
@@ -766,6 +815,38 @@ mod tests {
         link.forget_pattern();
         send(&mut link, &wanted);
         assert_eq!(heard(&output), ["arrangement", "tempo", "master"]);
+    }
+
+    #[test]
+    fn a_lost_output_is_released_even_while_reconnection_waits() {
+        let (mut link, output, host) = linked();
+        let tempo = Tempo::clamped(100);
+        let now = host.borrow().clock;
+        let mut machine = FakeHost(Rc::clone(&host));
+        let next = fake::output();
+        host.borrow_mut().outputs.push_back(Ok(Rc::clone(&next)));
+
+        output.borrow_mut().failed = true;
+        let notice = link.notice();
+        assert!(!link.send_transport(Command::Play, false, now));
+        assert_eq!(output.borrow().calls, []);
+        assert!(link.reconnect_if_needed(&mut machine, tempo, now));
+        assert!(link.notice().is_none());
+        assert_eq!(Rc::strong_count(&output), 1);
+
+        // A second loss within one second cannot open another device yet.
+        next.borrow_mut().failed = true;
+        link.hold(Command::Play, now);
+        assert!(!link.reconnect_if_needed(&mut machine, tempo, now));
+        assert_eq!(Rc::strong_count(&next), 1);
+        assert_eq!(link.notice(), notice);
+        assert_eq!(link.retry_wait(now), None);
+        assert_eq!(host.borrow().open_attempts.len(), 2);
+
+        // A failed attempt leaves the original explanation in place.
+        assert!(!link.reconnect_if_needed(&mut machine, tempo, now + RECONNECT_INTERVAL));
+        assert_eq!(host.borrow().open_attempts.len(), 3);
+        assert_eq!(link.notice(), notice);
     }
 
     #[test]

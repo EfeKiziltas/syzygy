@@ -2,7 +2,9 @@
 
 use std::borrow::Cow;
 
-use syzygy_engine::{Assignment, Conflict, ConflictKind, Limb, Overview, OverviewError, Pattern};
+use syzygy_engine::{
+    Articulation, Assignment, Conflict, ConflictKind, Hat, Limb, Overview, OverviewError, Pattern,
+};
 use syzygy_export::{LayoutOptions, Sheet, layout, look};
 
 use super::{Model, Position, mixed_number, unit};
@@ -200,23 +202,41 @@ pub struct ConflictAdvice {
 
 // Changing from a stick stroke to a pedal releases a pinned hand. Use the
 // automatic foot and the actual menu label, including on made instruments.
-fn pedals(instrument: &TrackInstrument) -> impl Iterator<Item = (Assignment, Cow<'_, str>)> {
-    // Several sounds can use the same foot. Try that change just once.
-    Limb::ALL
+fn pedals(instrument: &TrackInstrument) -> impl Iterator<Item = (Articulation, Cow<'_, str>)> {
+    // Try each technique once. The chick and splash use the same foot.
+    Articulation::ALL
         .into_iter()
-        .filter(|limb| !limb.is_hand())
-        .filter_map(move |foot| {
-            let assignment = Assignment::Fixed(foot);
+        .filter(|stroke| !stroke.info().limb.is_hand())
+        .filter_map(move |stroke| {
             let variant = instrument
                 .sounds()
                 .iter()
-                .position(|sound| Assignment::automatic(sound.articulation) == assignment)?;
-            Some((assignment, instrument.sound_label(variant)))
+                .position(|sound| sound.articulation == Some(stroke))?;
+            Some((stroke, instrument.sound_label(variant)))
         })
 }
 
 fn same_pedals(a: &TrackInstrument, b: &TrackInstrument) -> bool {
     std::ptr::eq(a.sounds(), b.sounds()) || pedals(a).eq(pedals(b))
+}
+
+// Both feet operate one pair of hats. A chick and a splash cannot close
+// and release it together, even at a different meeting from the conflict.
+fn pedal_fits(overview: &Overview, lane: usize, hat: Option<Hat>) -> bool {
+    let Some(hat) = hat else {
+        return true;
+    };
+    overview
+        .meetings()
+        .iter()
+        .filter(|meeting| meeting.lanes.contains(&lane))
+        .flat_map(|meeting| &meeting.lanes)
+        .filter(|&&other| other != lane)
+        .filter_map(|&other| overview.lanes().get(other)?.part.articulation())
+        .map(Articulation::info)
+        .filter(|stroke| !stroke.limb.is_hand())
+        .filter_map(|stroke| stroke.hat)
+        .all(|other| other == hat)
 }
 
 fn suggestion(
@@ -225,26 +245,45 @@ fn suggestion(
     conflict: &Conflict,
     instruments: &[TrackInstrument],
 ) -> String {
-    for &lane in &conflict.lanes {
+    // Keep the sound if the limb menu offers a solution. A pad with no
+    // set technique can move between hands and feet.
+    let lanes = conflict
+        .lanes
+        .iter()
+        .filter_map(|&i| overview.lanes().get(i).map(|lane| (i, lane)));
+    for (lane, played) in lanes {
+        let stroke = played.part.articulation();
         let track = lane + 1;
-        let resolves = |assignment| overview.resolves(index, lane, assignment);
-        match conflict.kind {
-            ConflictKind::DoubleBooked(limb) => {
-                let (choice, label) = match limb {
-                    Limb::LeftHand | Limb::RightHand => (Assignment::EitherHand, "Either hand"),
-                    Limb::RightFoot => (Assignment::Fixed(Limb::LeftFoot), Limb::LeftFoot.name()),
-                    Limb::LeftFoot => (Assignment::Fixed(Limb::RightFoot), Limb::RightFoot.name()),
-                };
-                if resolves(choice) {
-                    return format!("Choose {label} on track {track}.");
-                }
+        if matches!(conflict.kind, ConflictKind::DoubleBooked(_))
+            && Assignment::automatic(stroke) == Assignment::EitherHand
+            && overview.resolves(index, lane, Assignment::EitherHand)
+        {
+            return format!("Choose Either hand on track {track}.");
+        }
+        for foot in Limb::ALL.into_iter().filter(|limb| !limb.is_hand()) {
+            let choice = Assignment::Fixed(foot);
+            if played.assignment != choice
+                && super::row::can_use(stroke, foot)
+                && overview.resolves(index, lane, choice)
+                && pedal_fits(overview, lane, played.part.hat())
+            {
+                return format!("Choose {} on track {track}.", foot.name());
             }
-            ConflictKind::TooManyHands => {
-                if let Some(instrument) = instruments.get(lane)
-                    && let Some((_, name)) = pedals(instrument).find(|&(foot, _)| resolves(foot))
-                {
-                    return format!("Choose the sound {name} on track {track}.");
-                }
+        }
+    }
+
+    // A pedal sound can also release a pinned hand, even when both
+    // hands are already busy. A change of pedal keeps a pinned foot.
+    if !matches!(conflict.kind, ConflictKind::DoubleBooked(limb) if !limb.is_hand()) {
+        for &lane in &conflict.lanes {
+            if let Some(instrument) = instruments.get(lane)
+                && let Some((_, name)) = pedals(instrument).find(|&(stroke, _)| {
+                    let foot = Assignment::automatic(Some(stroke));
+                    overview.resolves(index, lane, foot)
+                        && pedal_fits(overview, lane, stroke.info().hat)
+                })
+            {
+                return format!("Choose the sound {name} on track {}.", lane + 1);
             }
         }
     }
@@ -313,16 +352,32 @@ impl OverviewCache {
             .eq(model.rows.iter().map(|row| row.limb))
     }
 
-    /// Reuse the pattern already prepared for playback. Only a change to
-    /// that pattern, the tempo mode or a limb assignment needs a new score.
+    /// Returns whether the score or advice changed. A new MIDI note
+    /// updates the lane metadata without rebuilding the score or sheet.
     pub fn refresh(&mut self, pattern: &Pattern, model: &Model) -> bool {
         let own_tempo = matches!(self.state, OverviewState::OwnTempo);
-        if self.pattern != *pattern
+        let edited = self.pattern != *pattern;
+        if (edited && !self.pattern.same_score(pattern))
             || own_tempo != model.has_own_tempo()
             || !self.same_assignments(model)
         {
             *self = Self::new(pattern.clone(), model);
             return true;
+        }
+        if edited {
+            for (lane, (old, new)) in self
+                .pattern
+                .tracks
+                .iter_mut()
+                .zip(&pattern.tracks)
+                .enumerate()
+            {
+                let key = new.part.key();
+                old.part.set_key(key);
+                if let OverviewState::Shown(score) = &mut self.state {
+                    score.set_key(lane, key);
+                }
+            }
         }
         // An unselected sound can be renamed or changed to a pedal without
         // changing the score. Only the advice needs to be renewed then.

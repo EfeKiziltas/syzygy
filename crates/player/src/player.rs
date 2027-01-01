@@ -45,9 +45,8 @@ pub(crate) const REQUESTED_BUFFER_FRAMES: u32 = 256;
 /// Called when the audio system reports an error that ends the output, so
 /// the creator of a [`Player`] can react at once, for example by repainting.
 ///
-/// On a Mac, a separate thread reports a lost device. On Linux the thread
-/// that renders sound can report it. Keep the notifier short and use it
-/// only to wake the caller.
+/// Called at most once, on a separate thread. Use it only to wake the
+/// caller, which may already have replaced this player.
 pub type Notifier = Arc<dyn Fn() + Send + Sync>;
 
 /// Stored in [`Shared::latency_nanos`] until the first callback reports.
@@ -81,6 +80,9 @@ pub enum AudioError {
     /// The audio thread has too many commands waiting; try again shortly.
     #[error("the audio command queue is full")]
     QueueFull,
+    /// The thread that wakes the window on device loss could not start.
+    #[error("could not start the audio notifier: {0}")]
+    Notifier(#[from] std::io::Error),
     /// The audio system reported an error.
     #[error("audio system error: {0}")]
     Backend(#[from] cpal::Error),
@@ -180,6 +182,68 @@ impl SharedTrack {
     }
 }
 
+/// A device can fail on the rendering thread. Wake a parked thread once
+/// so the window's notifier can allocate or take a lock away from it.
+struct Failure {
+    state: Arc<AtomicU8>,
+    worker: Option<std::thread::Thread>,
+}
+
+impl Failure {
+    const OPEN: u8 = 0;
+    const FAILED: u8 = 1;
+    const CLOSED: u8 = 2;
+
+    fn new(notifier: Option<Notifier>) -> std::io::Result<Self> {
+        let state = Arc::new(AtomicU8::new(Self::OPEN));
+        let worker = if let Some(notify) = notifier {
+            let status = Arc::clone(&state);
+            let wait = move || {
+                if Self::wait_for_failure(&status, &mut std::thread::park) {
+                    notify();
+                }
+            };
+            let worker = std::thread::Builder::new().spawn(wait)?;
+            Some(worker.thread().clone())
+        } else {
+            None
+        };
+        Ok(Self { state, worker })
+    }
+
+    /// A wake can precede the first park or be spurious. Only the
+    /// recorded state decides whether to notify the window.
+    fn wait_for_failure(state: &AtomicU8, park: &mut dyn FnMut()) -> bool {
+        while state.load(Ordering::Acquire) == Self::OPEN {
+            park();
+        }
+        state.load(Ordering::Acquire) == Self::FAILED
+    }
+
+    fn report(&self) {
+        if self.state.swap(Self::FAILED, Ordering::Release) == Self::OPEN
+            && let Some(worker) = &self.worker
+        {
+            worker.unpark();
+        }
+    }
+
+    fn failed(&self) -> bool {
+        self.state.load(Ordering::Relaxed) == Self::FAILED
+    }
+}
+
+impl Drop for Failure {
+    fn drop(&mut self) {
+        // The worker never owns the stream. Release it even if opening
+        // failed before the first callback or the player closed normally.
+        if let Some(worker) = &self.worker {
+            self.state.store(Self::CLOSED, Ordering::Release);
+            worker.unpark();
+        }
+    }
+}
+
 /// Values the audio thread publishes for the UI to read without locking.
 pub(crate) struct Shared {
     /// Odd while the single writer publishes a new set of clocks.
@@ -201,17 +265,15 @@ pub(crate) struct Shared {
     /// The [`Transport`], as [`Shared::transport`] reads it.
     transport: AtomicU8,
     /// The audio system reported that the stream can no longer be used.
-    failed: AtomicBool,
+    failure: Failure,
     /// The output latency in nanoseconds, or [`LATENCY_UNKNOWN`].
     latency_nanos: AtomicU64,
     /// How many times the audio system reported that it ran short of data or time.
     overruns: AtomicU64,
-    /// Told when the stream can no longer be used.
-    notifier: Option<Notifier>,
 }
 
 impl Shared {
-    fn new(notifier: Option<Notifier>) -> Self {
+    fn new(failure: Failure) -> Self {
         Self {
             generation: AtomicU64::new(0),
             master_bpm: AtomicU16::new(0),
@@ -225,10 +287,9 @@ impl Shared {
             audible_start_bits: AtomicU64::new(0.0_f64.to_bits()),
             buffer_frames: AtomicU32::new(0),
             transport: AtomicU8::new(0),
-            failed: AtomicBool::new(false),
+            failure,
             latency_nanos: AtomicU64::new(LATENCY_UNKNOWN),
             overruns: AtomicU64::new(0),
-            notifier,
         }
     }
 
@@ -269,8 +330,8 @@ impl Shared {
     /// Called by the audio system's error callback.
     ///
     /// The callback can run on the real-time thread for an overload on a
-    /// Mac or a lost device on Linux. It updates atomics and calls the
-    /// [notifier](Notifier) only for an error that ends the output.
+    /// Mac or a lost device on Linux. Only a terminal failure wakes the
+    /// thread that runs the [notifier](Notifier).
     ///
     /// A buffer underrun is counted in [`Player::overruns`]. A refused
     /// real-time priority or an automatic switch to another device leave the
@@ -281,12 +342,7 @@ impl Shared {
                 self.overruns.fetch_add(1, Ordering::Relaxed);
             }
             ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged => {}
-            _ => {
-                self.failed.store(true, Ordering::Relaxed);
-                if let Some(notify) = &self.notifier {
-                    notify();
-                }
-            }
+            _ => self.failure.report(),
         }
     }
 }
@@ -302,6 +358,8 @@ pub(crate) struct Callback {
     pub(crate) shared: Arc<Shared>,
     scratch: Vec<f32>,
     channels: usize,
+    /// The last published clocks cannot move again without a command.
+    stopped_published: bool,
 }
 
 impl Callback {
@@ -313,7 +371,42 @@ impl Callback {
     /// Fills a device buffer. Publish the time until its first frame is
     /// heard together with the clocks for that same frame.
     pub(crate) fn process_with_latency(&mut self, data: &mut [f32], latency: Option<Duration>) {
+        // A backend may keep asking for buffers until the window drops
+        // the stream. Leave queued commands and ringing voices untouched.
+        if self.shared.failure.failed() {
+            data.fill(0.0);
+            return;
+        }
         self.handle_commands();
+        self.publish_clocks(latency);
+        let frames = data.len() / self.channels;
+        self.shared
+            .buffer_frames
+            .store(u32::try_from(frames).unwrap_or(u32::MAX), Ordering::Relaxed);
+        for chunk in data.chunks_mut(SCRATCH_FRAMES * self.channels) {
+            // A chunk is at most `SCRATCH_FRAMES` frames, so the scratch always covers it.
+            let mono = self
+                .scratch
+                .get_mut(..chunk.len() / self.channels)
+                .unwrap_or_default();
+            self.mixer.render(mono);
+            for (frame, sample) in chunk.chunks_exact_mut(self.channels).zip(mono.iter()) {
+                frame.fill(*sample);
+            }
+        }
+        self.shared
+            .record_transport(self.mixer.sequencer().transport());
+    }
+
+    fn publish_clocks(&mut self, latency: Option<Duration>) {
+        if self.stopped_published {
+            // A stopped clock ignores the device delay. The measurement
+            // itself can still change while a tail rings out.
+            if let Some(latency) = latency {
+                self.shared.record_latency(latency);
+            }
+            return;
+        }
         // The device delay is measured from the first frame of the buffer.
         // Keep its raw positions for callers that follow rendering directly.
         let generation = self.shared.generation.load(Ordering::Relaxed);
@@ -381,23 +474,7 @@ impl Callback {
         self.shared
             .generation
             .store(generation.wrapping_add(2), Ordering::Release);
-        let frames = data.len() / self.channels;
-        self.shared
-            .buffer_frames
-            .store(u32::try_from(frames).unwrap_or(u32::MAX), Ordering::Relaxed);
-        for chunk in data.chunks_mut(SCRATCH_FRAMES * self.channels) {
-            // A chunk is at most `SCRATCH_FRAMES` frames, so the scratch always covers it.
-            let mono = self
-                .scratch
-                .get_mut(..chunk.len() / self.channels)
-                .unwrap_or_default();
-            self.mixer.render(mono);
-            for (frame, sample) in chunk.chunks_exact_mut(self.channels).zip(mono.iter()) {
-                frame.fill(*sample);
-            }
-        }
-        self.shared
-            .record_transport(self.mixer.sequencer().transport());
+        self.stopped_published = sequencer.transport() == Transport::Stopped;
     }
 
     fn handle_commands(&mut self) {
@@ -411,6 +488,7 @@ impl Callback {
             let Ok(command) = self.commands.pop() else {
                 break;
             };
+            self.stopped_published = false;
             if let Some(replaced) = self.apply(command) {
                 self.retire(replaced);
             }
@@ -744,10 +822,15 @@ impl Player {
         })
     }
 
-    /// What the audio thread is doing, as of the end of the last buffer.
+    /// What the audio thread was doing at the end of the last buffer,
+    /// or Stopped if the stream has since failed.
     #[must_use]
     pub fn transport(&self) -> Transport {
-        self.shared.transport()
+        if self.has_failed() {
+            Transport::Stopped
+        } else {
+            self.shared.transport()
+        }
     }
 
     /// Whether the audio system has reported that the output can no longer be
@@ -756,7 +839,7 @@ impl Player {
     /// Once true it stays true: open a new [`Player`] to carry on.
     #[must_use]
     pub fn has_failed(&self) -> bool {
-        self.shared.failed.load(Ordering::Relaxed)
+        self.shared.failure.failed()
     }
 
     /// How many times the audio system has reported that the output ran short
@@ -809,10 +892,10 @@ pub(crate) fn connect(
     channels: usize,
     tempo: Tempo,
     notifier: Option<Notifier>,
-) -> (Callback, Player) {
+) -> Result<(Callback, Player), AudioError> {
     let (command_tx, command_rx) = RingBuffer::new(COMMAND_CAPACITY + STOP_RESERVE);
     let (retired_tx, retired_rx) = RingBuffer::new(RETIRED_CAPACITY);
-    let shared = Arc::new(Shared::new(notifier));
+    let shared = Arc::new(Shared::new(Failure::new(notifier)?));
     let callback = Callback {
         mixer: Mixer::new(sample_rate, tempo),
         commands: command_rx,
@@ -822,6 +905,7 @@ pub(crate) fn connect(
         scratch: vec![0.0; SCRATCH_FRAMES],
         // A device cannot have no channels; zero would divide by zero in `process`.
         channels: channels.max(1),
+        stopped_published: false,
     };
     let player = Player {
         _stream: Box::new(()),
@@ -840,14 +924,15 @@ pub(crate) fn connect(
         shared,
         sample_rate,
     };
-    (callback, player)
+    Ok((callback, player))
 }
 
 #[cfg(test)]
 mod tests {
     use std::env;
     use std::error::Error;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+    use std::thread::ThreadId;
     use std::time::Instant;
 
     use syzygy_audio::{ChannelStrip, ClickSound, CountIn, EqSettings, Sound};
@@ -870,7 +955,7 @@ mod tests {
 
     /// A callback and the player that controls it, with no device in between.
     fn wired() -> Result<(Callback, Player), Box<dyn Error>> {
-        Ok(connect(RATE, 2, Tempo::new(120)?, None))
+        Ok(connect(RATE, 2, Tempo::new(120)?, None)?)
     }
 
     /// One kick sound that is a single full-scale sample, so a stroke is easy to find.
@@ -1562,6 +1647,44 @@ mod tests {
     }
 
     #[test]
+    fn stopped_clocks_stay_put_while_tails_and_device_reports_continue() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        render(&mut callback, 64);
+        assert!(!player.playback().cached);
+        let track = Track {
+            part: Instrument::Kick.into(),
+            cell: "X".parse()?,
+            step: StepDuration::QUARTER,
+        };
+        player.set_arrangement(Arrangement::from_tracks([(
+            track,
+            Sound::from([0.25, 0.125, -0.5, 0.375]),
+        )])?)?;
+        player.play()?;
+        assert_eq!(render(&mut callback, 1), [0.25; 2]);
+        player.stop()?;
+        assert_eq!(render(&mut callback, 1), [0.125; 2]);
+        let stopped = player.playback();
+        assert_eq!(player.transport(), Transport::Stopped);
+        assert_eq!(stopped.beats, 1.0 / 24_000.0);
+        let generation = player.shared.generation.load(Ordering::Acquire);
+
+        let latency = Some(Duration::from_millis(12));
+        let mut out = [0.0; 4];
+        callback.process_with_latency(&mut out, latency);
+        assert_eq!(out, [-0.5, -0.5, 0.375, 0.375]);
+        assert_eq!(player.buffer_duration(), Some(Duration::from_nanos(41_666)));
+        assert_eq!(player.playback(), Playback { latency, ..stopped });
+        assert_eq!(player.shared.generation.load(Ordering::Acquire), generation);
+
+        player.set_tempo(Tempo::new(136)?)?;
+        render(&mut callback, 1);
+        assert_eq!(player.playback().tempo.bpm(), 136);
+        assert_eq!(player.playback().latency, latency);
+        Ok(())
+    }
+
+    #[test]
     fn stopped_replacement_publishes_the_new_tracks_clock_and_swing() -> TestResult {
         let (mut callback, mut player) = wired()?;
         let (own, master) = (Tempo::new(60)?, Tempo::new(120)?);
@@ -1747,7 +1870,7 @@ mod tests {
     #[test]
     fn a_stroke_is_copied_to_every_channel() -> TestResult {
         for channels in [1_usize, 2, 6] {
-            let (mut callback, mut player) = connect(RATE, channels, Tempo::new(120)?, None);
+            let (mut callback, mut player) = connect(RATE, channels, Tempo::new(120)?, None)?;
             player.set_arrangement(arrangement()?)?;
             player.play()?;
             let mut out = vec![-9.0_f32; channels * 100];
@@ -1766,7 +1889,7 @@ mod tests {
 
     #[test]
     fn a_device_with_no_channels_is_treated_as_mono() -> TestResult {
-        let (callback, _player) = connect(RATE, 0, Tempo::new(120)?, None);
+        let (callback, _player) = connect(RATE, 0, Tempo::new(120)?, None)?;
         assert_eq!(callback.channels, 1);
         Ok(())
     }
@@ -2042,29 +2165,32 @@ mod tests {
             ErrorKind::RealtimeDenied,
             ErrorKind::DeviceChanged,
         ] {
-            let (_callback, player) = wired()?;
+            let (mut callback, mut player) = wired()?;
+            player.set_arrangement(arrangement()?)?;
+            player.play()?;
             player.shared.record_error(&cpal::Error::new(kind));
             assert!(!player.has_failed(), "{kind:?}");
+            let out = render(&mut callback, 64);
+            assert!(out.first().is_some_and(|sample| *sample > 0.0));
+            assert_eq!(player.transport(), Transport::Playing);
         }
         Ok(())
     }
 
-    /// A notifier that counts how often it is called.
-    fn counting_notifier() -> (Notifier, Arc<AtomicUsize>) {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&calls);
-        let notifier = Arc::new(move || {
-            counter.fetch_add(1, Ordering::Relaxed);
+    fn recording_notifier() -> (Notifier, mpsc::Receiver<ThreadId>) {
+        let (sender, receiver) = mpsc::channel();
+        let notify: Notifier = Arc::new(move || {
+            let _ = sender.send(std::thread::current().id());
         });
-        (notifier, calls)
+        (notify, receiver)
     }
 
     /// The error callback can run on the real-time thread, where printing is
     /// not allowed: an overload only counts.
     #[test]
     fn an_overload_is_counted_and_nothing_else() -> TestResult {
-        let (notifier, calls) = counting_notifier();
-        let (_callback, player) = connect(RATE, 2, Tempo::new(120)?, Some(notifier));
+        let (notifier, calls) = recording_notifier();
+        let (_callback, player) = connect(RATE, 2, Tempo::new(120)?, Some(notifier))?;
         assert_eq!(player.overruns(), 0);
         for _ in 0..3 {
             player
@@ -2077,26 +2203,95 @@ mod tests {
         player
             .shared
             .record_error(&cpal::Error::new(ErrorKind::DeviceChanged));
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert!(calls.try_recv().is_err());
         Ok(())
     }
 
     #[test]
-    fn a_lost_device_wakes_the_creator() -> TestResult {
-        let (notifier, calls) = counting_notifier();
-        let (mut callback, mut player) = connect(RATE, 2, Tempo::new(120)?, Some(notifier));
-        // A successful buffer needs no notification.
+    fn a_failed_stream_cannot_play_or_take_another_command() -> TestResult {
+        for started in [false, true] {
+            let (mut callback, mut player) = wired()?;
+            player.set_arrangement(arrangement()?)?;
+            player.play()?;
+            if started {
+                let first = render(&mut callback, 64);
+                assert!(first.first().is_some_and(|sample| *sample > 0.0));
+                player.play()?;
+            }
+            let waiting = player.commands.slots();
+            let failure = cpal::Error::new(ErrorKind::BackendError);
+            let mut out = [1.0; BUFFER_FRAMES * 2];
+            let used = allocation_counter::measure(|| {
+                callback.shared.record_error(&failure);
+                callback.process(&mut out);
+            });
+            assert_eq!((used.count_total, used.count_current), (0, 0));
+            assert!(out.iter().all(|sample| *sample == 0.0));
+            assert_eq!(player.commands.slots(), waiting);
+            assert_eq!(player.transport(), Transport::Stopped);
+            assert_eq!(player.overruns(), 0);
+        }
+        Ok(())
+    }
+
+    /// The window can take locks and allocate. Neither is safe on the
+    /// thread that reports the failure, which can also render the sound.
+    #[test]
+    fn a_lost_device_wakes_the_creator_once_off_the_audio_thread() -> TestResult {
+        let (notify, receiver) = recording_notifier();
+        let (mut callback, mut player) = connect(RATE, 2, Tempo::new(120)?, Some(notify))?;
         player.set_arrangement(arrangement()?)?;
         player.play()?;
         render(&mut callback, 256);
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert!(receiver.try_recv().is_err());
 
-        player
-            .shared
-            .record_error(&cpal::Error::new(ErrorKind::DeviceNotAvailable));
+        let error = cpal::Error::new(ErrorKind::DeviceNotAvailable);
+        let used = allocation_counter::measure(|| {
+            for _ in 0..3 {
+                callback.shared.record_error(&error);
+            }
+        });
         assert!(player.has_failed());
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert_eq!(player.overruns(), 0);
+        assert_eq!((used.count_total, used.count_current), (0, 0));
+        assert_ne!(receive(&receiver)?, std::thread::current().id());
+        assert_eq!(
+            receive(&receiver),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        Ok(())
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "only the test waits for the notifier"
+    )]
+    fn receive(inbox: &mpsc::Receiver<ThreadId>) -> Result<ThreadId, mpsc::RecvTimeoutError> {
+        inbox.recv_timeout(Duration::from_secs(5))
+    }
+
+    #[test]
+    fn a_spurious_wake_leaves_the_notifier_waiting() {
+        let state = AtomicU8::new(Failure::OPEN);
+        let mut wakes = 0;
+        let failed = Failure::wait_for_failure(&state, &mut || {
+            wakes += 1;
+            if wakes == 2 {
+                state.store(Failure::FAILED, Ordering::Release);
+            }
+        });
+        assert!(failed);
+        assert_eq!(wakes, 2);
+    }
+
+    #[test]
+    fn closing_a_healthy_stream_releases_the_notifier_without_a_wake() -> TestResult {
+        let (notify, receiver) = recording_notifier();
+        let pair = connect(RATE, 2, Tempo::new(120)?, Some(notify))?;
+        drop(pair);
+        assert_eq!(
+            receive(&receiver),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
         Ok(())
     }
 
@@ -2114,6 +2309,11 @@ mod tests {
         assert_eq!(
             AudioError::QueueFull.to_string(),
             "the audio command queue is full"
+        );
+        let thread = AudioError::from(std::io::Error::other("no threads"));
+        assert_eq!(
+            thread.to_string(),
+            "could not start the audio notifier: no threads"
         );
         let backend = AudioError::from(cpal::Error::new(ErrorKind::DeviceBusy));
         assert!(backend.to_string().starts_with("audio system error: "));

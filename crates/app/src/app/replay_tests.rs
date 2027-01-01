@@ -946,3 +946,92 @@ fn the_overview_wraps_with_the_first_audible_frame_of_a_swung_repeat() -> TestRe
     }
     Ok(())
 }
+
+fn long_file(dir: &std::path::Path) -> Result<std::path::PathBuf, Box<dyn Error>> {
+    let wav = dir.join("long.wav");
+    let mut writer = hound::WavWriter::create(
+        &wav,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )?;
+    for _ in 0..RATE {
+        writer.write_sample(16384_i16)?;
+    }
+    writer.finalize()?;
+    Ok(wav)
+}
+
+#[test]
+fn undo_before_a_removal_is_accepted_keeps_the_ringing_file() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let wav = long_file(dir.path())?;
+    let mut model = sixteenths(&[(Instrument::Kick, "X..."), (Instrument::Snare, "....")]);
+    model.set_sound(0, SoundChoice::file(wav));
+    let mut rig = Rig::new(model)?;
+    rig.click("Play");
+    assert!(rig.render(0.03).iter().all(|sample| *sample > 0.0));
+    let before = rig.heard;
+    rig.output.borrow_mut().queue = fake::Queue::Full(100);
+    rig.click("Remove track 1");
+    assert_eq!(rig.heard, before);
+    assert_eq!(rig.harness.state().model.rows.len(), 1);
+    // Export has no reason to refresh a removed track's file.
+    std::fs::write(dir.path().join("long.wav"), b"no longer the same file")?;
+    super::test_support::answer(&rig.host, dir.path().join("take.wav"));
+    let ctx = rig.harness.ctx.clone();
+    rig.harness
+        .state_mut()
+        .request_export(crate::menu::Export::Wav, &ctx);
+    assert!(rig.harness.state().export.is_some());
+    assert_eq!(rig.harness.state().library.reads(), 1);
+    fake::run_jobs(&rig.host);
+    rig.click("Undo");
+    assert_eq!(rig.heard, before);
+    assert_eq!(rig.harness.state().model.rows.len(), 2);
+    rig.output.borrow_mut().queue = fake::Queue::Open;
+    rig.harness.step();
+    rig.run();
+    let samples = rig.render(0.1);
+    assert_eq!(samples.iter().filter(|x| **x > 0.0).count(), 800);
+    assert_eq!(rig.harness.state().library.reads(), 1);
+    rig.click("Remove track 1");
+    assert_eq!(rig.harness.state().library.cached_files(), 0);
+    Ok(())
+}
+
+#[test]
+fn files_kept_only_for_a_refused_removal_leave_with_the_device() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let wav = long_file(dir.path())?;
+    for hidden in [true, false] {
+        let mut model = sixteenths(&[(Instrument::Kick, "X..."), (Instrument::Snare, "....")]);
+        model.set_sound(0, SoundChoice::file(wav.clone()));
+        let mut rig = Rig::new(model)?;
+        assert_eq!(rig.harness.state().library.cached_files(), 1);
+        rig.output.borrow_mut().queue = fake::Queue::Full(100);
+        rig.click("Remove track 1");
+        assert_eq!(rig.harness.state().library.cached_files(), 1);
+        rig.output.borrow_mut().failed = true;
+        if hidden {
+            let _ = rig
+                .harness
+                .ctx
+                .clone()
+                .run_logic(&egui::RawInput::default(), |ctx| {
+                    eframe::App::logic(
+                        rig.harness.state_mut(),
+                        ctx,
+                        &mut eframe::Frame::_new_kittest(),
+                    );
+                });
+        } else {
+            rig.harness.step();
+        }
+        assert_eq!(rig.harness.state().library.cached_files(), 0);
+    }
+    Ok(())
+}

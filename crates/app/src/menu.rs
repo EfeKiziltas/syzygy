@@ -64,8 +64,8 @@ pub enum MenuAction {
 }
 
 impl MenuAction {
-    /// What can still run without changing the subject of an open question.
-    pub const fn allowed_during_question(self) -> bool {
+    /// Independent of the pattern, even while a question is open or a file is replaced.
+    pub const fn is_global(self) -> bool {
         match self {
             Self::OpenWebsite | Self::Quit => true,
             Self::Open

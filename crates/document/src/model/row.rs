@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use syzygy_audio::Design;
-use syzygy_engine::{Cell, Limb, Step, StepDuration, Swing, Tempo, Track};
+use syzygy_engine::{Articulation, Cell, Limb, Step, StepDuration, Swing, Tempo, Track};
 
 use super::{StripChoice, TUPLET_RANGE};
 use crate::files::display_name;
@@ -216,6 +216,11 @@ impl PartialEq for TrackRow {
     }
 }
 
+/// Shared by the limb menu and the overview's suggested changes.
+pub(super) fn can_use(stroke: Option<Articulation>, limb: Limb) -> bool {
+    stroke.is_none_or(|stroke| stroke.info().limb.is_hand() == limb.is_hand())
+}
+
 impl TrackRow {
     /// Builds a row from notation text such as `X..x`, or `None` if it is invalid.
     #[must_use]
@@ -275,9 +280,7 @@ impl TrackRow {
     /// A sound with no known technique can be played from any pad or pedal.
     #[must_use]
     pub fn can_use(&self, limb: Limb) -> bool {
-        self.selected_sound()
-            .articulation
-            .is_none_or(|stroke| stroke.info().limb.is_hand() == limb.is_hand())
+        can_use(self.selected_sound().articulation, limb)
     }
 
     /// What this row sounds like.

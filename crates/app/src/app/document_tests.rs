@@ -11,8 +11,8 @@ use syzygy_audio::Transport;
 use super::DrumApp;
 use super::closing::{Offer, Then};
 use super::test_support::{
-    age, answer, calls, fresh_sound, harness, harness_for, quiet, quiet_with_host, replace_wav,
-    silent, status_text, tempo, window_commands, with_menu, with_sound, write_wav,
+    age, answer, calls, delayed_click, fresh_sound, harness, harness_for, quiet, quiet_with_host,
+    replace_wav, silent, status_text, tempo, window_commands, with_menu, with_sound, write_wav,
 };
 use crate::fake::{self, Call, Queue};
 use crate::host::FileRequest;
@@ -574,5 +574,400 @@ fn a_file_that_something_else_changed_is_not_overwritten_by_save() -> Result<(),
     std::fs::write(&path, &other)?;
     assert!(app.save_to(&path));
     assert_ne!(std::fs::read_to_string(&path)?, other);
+    Ok(())
+}
+
+#[test]
+fn save_respects_the_other_writers_lock_and_keeps_the_edit() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("song.json");
+    let mut app = quiet();
+    assert!(app.save_to(&path));
+    let before = std::fs::read(&path)?;
+    let writer = std::fs::File::create(path.with_added_extension("lock"))?;
+    writer.try_lock()?;
+    let ctx = egui::Context::default();
+    app.model.bpm = tempo(73);
+    assert!(!app.save(&ctx));
+    assert!(app.is_edited());
+    assert!(status_text(&app)?.contains("another window"));
+    assert_eq!(std::fs::read(&path)?, before);
+    assert!(!app.save_to(&path));
+    assert!(app.is_edited());
+    assert_eq!(std::fs::read(&path)?, before);
+    let mut other = app.model.clone();
+    other.bpm = tempo(136);
+    storage::save(&path, &other)?;
+    assert!(!app.save(&ctx));
+    assert!(status_text(&app)?.contains("another window"));
+    writer.unlock()?;
+    assert!(!app.save(&ctx));
+    assert!(status_text(&app)?.contains("changed outside"));
+    assert_eq!(storage::load(&path)?.bpm, tempo(136));
+    assert!(app.is_edited());
+    assert!(app.save_to(&path));
+    assert_eq!(storage::load(&path)?.bpm, tempo(73));
+    Ok(())
+}
+
+#[test]
+fn saving_again_works_even_for_a_maximum_length_name() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(format!("{}.json", "a".repeat(250)));
+    let mut app = quiet();
+    assert!(app.save_to(&path));
+    app.model.bpm = tempo(73);
+    assert!(app.save(&egui::Context::default()));
+    assert_eq!(storage::load(&path)?.bpm, tempo(73));
+    Ok(())
+}
+
+#[test]
+fn patterns_and_exports_cannot_replace_the_apps_files() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("Syzygy");
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = Some(data.clone());
+    let mut app = DrumApp::new(Box::new(fake::FakeHost(Rc::clone(&host))));
+    let ctx = egui::Context::default();
+    app.model.bpm = tempo(127);
+    app.copy_now();
+    for name in [
+        "settings.json",
+        "instruments.json",
+        "instruments.json.lock",
+        "last-session.json",
+        "recovery.json",
+        "recovery-session.json",
+        "recovery.lock",
+        "Recovery-Kept.json",
+        "recovery-kept-2.json",
+    ] {
+        let path = data.join(name);
+        let before = std::fs::read(&path).ok();
+        answer(&host, path.clone());
+        assert!(!app.save_as(&ctx), "{name}");
+        assert!(app.is_edited());
+        for format in Export::ALL {
+            answer(&host, path.clone());
+            app.request_export(format, &ctx);
+            assert!(app.export.is_none(), "{name}");
+        }
+        assert_eq!(std::fs::read(&path).ok(), before);
+    }
+    for name in [
+        "recovery-kept-1.json",
+        "recovery-kept-02.json",
+        "recovery-kept-100.json",
+    ] {
+        assert!(!storage::reserved(&data.join(name), Some(&data)));
+    }
+    assert!(app.save_to(&dir.path().join("settings.json")));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn aliases_of_the_recovery_file_are_reserved_too() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("Syzygy");
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = Some(data.clone());
+    let mut app = DrumApp::new(Box::new(fake::FakeHost(Rc::clone(&host))));
+    let ctx = egui::Context::default();
+    app.model.bpm = tempo(127);
+    app.copy_now();
+    let copy = data.join("recovery.json");
+    let song = dir.path().join("song.json");
+    let folder = dir.path().join("music");
+    symlink(&copy, &song)?;
+    symlink(&data, &folder)?;
+    for path in [
+        song,
+        folder.join("recovery.json"),
+        data.join("../Syzygy/recovery.json"),
+    ] {
+        answer(&host, path.clone());
+        assert!(!app.save_as(&ctx));
+        assert!(app.is_edited());
+        answer(&host, path);
+        app.request_export(Export::Midi, &ctx);
+        assert!(app.export.is_none());
+        assert_eq!(storage::load(&copy)?, app.model);
+    }
+    let delayed = dir.path().join("export.mid");
+    answer(&host, delayed.clone());
+    app.request_export(Export::Midi, &ctx);
+    symlink(&copy, &delayed)?;
+    fake::run_jobs(&host);
+    assert!(app.collect_export());
+    assert_eq!(storage::load(&copy)?, app.model);
+
+    // The app's own name can be the link, too.
+    let target = dir.path().join("outside.json");
+    answer(&host, target.clone());
+    app.request_export(Export::Midi, &ctx);
+    assert!(app.export.is_some());
+    std::fs::rename(&copy, &target)?;
+    symlink(&target, &copy)?;
+    // The export worker must recheck even if it cannot list the folder.
+    let permissions = std::fs::metadata(&data)?.permissions();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o300))?;
+    fake::run_jobs(&host);
+    let refused = app.collect_export();
+    let saved = app.save_to(&target);
+    std::fs::set_permissions(&data, permissions)?;
+    assert!(refused);
+    assert!(!saved);
+    answer(&host, target.clone());
+    app.request_export(Export::Midi, &ctx);
+    assert!(app.export.is_none());
+    assert_eq!(storage::load(&copy)?, app.model);
+    app.open_from(&target);
+    assert_eq!(app.save_point.path(), None);
+    assert!(app.is_edited());
+    let library = dir.path().join("library.json");
+    std::fs::write(&library, b"[]")?;
+    symlink(&library, data.join("instruments.json"))?;
+    assert!(!app.save_to(&library.with_added_extension("lock")));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_song_cannot_become_the_target_of_a_recovery_link() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("Syzygy");
+    let host = fake::host([]);
+    host.borrow_mut().data_folder = Some(data.clone());
+    let mut app = DrumApp::new(Box::new(fake::FakeHost(Rc::clone(&host))));
+    std::fs::create_dir_all(&data)?;
+    std::os::unix::fs::symlink("../next.json", data.join("recovery.json"))?;
+    let song = dir.path().join("next.json");
+    assert!(!app.save_to(&song));
+    answer(&host, song.clone());
+    app.request_export(Export::Midi, &egui::Context::default());
+    assert!(app.export.is_none());
+    assert!(!song.exists());
+    Ok(())
+}
+
+#[test]
+fn reopening_retires_buttons_even_when_the_same_edits_are_available() -> Result<(), Box<dyn Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("take.json");
+    let (mut h, menu, output, host) = with_menu();
+    for label in ["Track 1 mute", "Track 2 mute", "Undo"] {
+        h.get_by_label(label).click_accesskit();
+        h.run();
+    }
+    answer(&host, path.clone());
+    menu.send(MenuAction::Save)?;
+    h.run();
+    let saved = std::fs::read(&path)?;
+    let labels = [
+        "Open…",
+        "Save",
+        "Save as…",
+        "Export MIDI…",
+        "Export WAV…",
+        "Export overview…",
+        "Undo",
+        "Redo",
+        "Play",
+        "Add track",
+        "New instrument",
+    ];
+    let stale = labels.map(|label| delayed_click(h.get_by_label(label)));
+    answer(&host, path.clone());
+    menu.send(MenuAction::Open)?;
+    h.run();
+    for label in ["Track 1 mute", "Track 2 mute", "Undo"] {
+        h.get_by_label(label).click_accesskit();
+        h.run();
+    }
+    let edited = h.state().model.clone();
+    assert!(h.state().is_edited());
+    assert!(h.state().history.can_undo() && h.state().history.can_redo());
+    host.borrow_mut().asked.clear();
+    output.borrow_mut().calls.clear();
+    for (label, event) in labels.into_iter().zip(stale) {
+        h.event(event);
+        h.run();
+        assert_eq!(h.state().pending_action(), None, "{label}");
+        assert_eq!(std::fs::read(&path)?, saved, "{label}");
+        assert!(host.borrow().asked.is_empty(), "{label}");
+        assert_eq!(h.state().model, edited, "{label}");
+        assert!(!calls(&output).contains(&Call::Play), "{label}");
+        assert!(!egui::Popup::is_any_open(&h.ctx), "{label}");
+    }
+    h.get_by_label("Save").click_accesskit();
+    h.run();
+    assert_eq!(storage::load(&path)?, edited);
+    h.get_by_label("Play").click_accesskit();
+    h.run();
+    assert!(calls(&output).contains(&Call::Play));
+    Ok(())
+}
+
+#[test]
+fn opening_retires_buttons_held_on_the_previous_pattern() -> Result<(), Box<dyn Error>> {
+    use super::test_support::mouse_button;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("other.json");
+    for label in ["Play", "Add track", "Export MIDI…"] {
+        let (mut h, menu, output, host) = with_menu();
+        h.run();
+        // Three passes of the harness take longer than a normal click.
+        h.ctx
+            .options_mut(|opt| opt.input_options.max_click_duration = 5.0);
+        let mut next = h.state().model.clone();
+        next.bpm = tempo(137);
+        storage::save(&path, &next)?;
+        let at = h.get_by_label(label).rect().center();
+        h.input_mut()
+            .events
+            .extend([egui::Event::PointerMoved(at), mouse_button(at, true)]);
+        h.step();
+        answer(&host, path.clone());
+        menu.send(MenuAction::Open)?;
+        h.step();
+        assert_eq!(h.state().model, next);
+        h.input_mut().events.push(mouse_button(at, false));
+        h.run();
+        assert_eq!(h.state().model, next, "{label}");
+        assert_eq!(host.borrow().asked, [FileRequest::OpenPattern], "{label}");
+        assert!(!calls(&output).contains(&Call::Play), "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn opening_expires_other_requests_from_the_same_pass() -> Result<(), Box<dyn Error>> {
+    use syzygy_document::instrument::kit::Preset;
+    use syzygy_engine::Instrument;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("other.json");
+    let (mut h, menu, output, host) = with_menu();
+    h.run();
+    let mut next = h.state().model.clone();
+    next.bpm = tempo(137);
+    storage::save(&path, &next)?;
+    answer(&host, path);
+    menu.send(MenuAction::TogglePlay)?;
+    menu.send(MenuAction::Open)?;
+    menu.send(MenuAction::NewInstrument(Preset::first(Instrument::Snare)))?;
+    menu.send(MenuAction::Export(Export::Wav))?;
+    let save = delayed_click(h.get_by_label("Save as…"));
+    h.input_mut().events.push(save);
+    h.run();
+    assert_eq!(h.state().model, next);
+    assert_eq!(host.borrow().asked, [FileRequest::OpenPattern]);
+    assert!(!calls(&output).contains(&Call::Play));
+    Ok(())
+}
+
+#[test]
+fn a_new_instrument_choice_cannot_follow_open_in_the_same_pass() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("other.json");
+    let (mut h, menu, _, host) = with_menu();
+    h.run();
+    let mut next = h.state().model.clone();
+    next.bpm = tempo(137);
+    storage::save(&path, &next)?;
+    for item in ["New instrument", "Tom presets"] {
+        h.get_by_label(item).click_accesskit();
+        h.run();
+    }
+    let choice = delayed_click(h.get_by_label("Tom · High · Centre"));
+    answer(&host, path);
+    menu.send(MenuAction::Open)?;
+    h.input_mut().events.push(choice);
+    h.run();
+    assert_eq!(h.state().model, next);
+    assert!(!h.state().history.can_undo());
+    Ok(())
+}
+
+#[test]
+fn a_refused_play_expires_when_its_pattern_is_reopened() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("other.json");
+    let (mut h, menu, output, host) = with_menu();
+    h.run();
+    assert!(h.state_mut().save_to(&path));
+    output.borrow_mut().queue = Queue::Full(1);
+    menu.send(MenuAction::TogglePlay)?;
+    h.step();
+    assert!(!calls(&output).contains(&Call::Play));
+    answer(&host, path);
+    menu.send(MenuAction::Open)?;
+    h.run();
+    assert!(!calls(&output).contains(&Call::Play));
+    h.get_by_label("Play").click_accesskit();
+    h.run();
+    assert_eq!(
+        calls(&output).iter().filter(|c| **c == Call::Play).count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn a_file_action_survives_opening_the_metronome_settings() {
+    let (mut h, _, _, host) = with_menu();
+    h.run();
+    let save = delayed_click(h.get_by_label("Save as…"));
+    h.get_by_label("Metronome").click_accesskit();
+    h.run();
+    h.event(save);
+    h.run();
+    assert_eq!(host.borrow().asked, [FileRequest::SavePattern]);
+}
+
+#[test]
+fn opening_drops_deferred_pattern_actions_but_keeps_quit() -> Result<(), Box<dyn Error>> {
+    use super::test_support::key_down;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("other.json");
+    let (mut h, menu, output, host) = with_menu();
+    h.run();
+    let mut next = h.state().model.clone();
+    next.bpm = tempo(137);
+    storage::save(&path, &next)?;
+    answer(&host, path);
+    menu.send(MenuAction::SaveAs)?;
+    menu.send(MenuAction::TogglePlay)?;
+    menu.send(MenuAction::Quit)?;
+    let open = delayed_click(h.get_by_label("Open…"));
+    h.input_mut().events.extend([key_down(egui::Key::A), open]);
+    h.step();
+    assert_eq!(h.state().model, next);
+    h.step();
+    assert_eq!(host.borrow().asked, [FileRequest::OpenPattern]);
+    assert!(!calls(&output).contains(&Call::Play));
+    assert!(window_commands(&h).contains(&egui::ViewportCommand::Close));
+    Ok(())
+}
+
+#[test]
+fn an_accepted_play_can_still_be_stopped_after_opening() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("other.json");
+    let (mut h, menu, output, host) = with_menu();
+    h.run();
+    storage::save(&path, &h.state().model)?;
+    menu.send(MenuAction::TogglePlay)?;
+    h.step();
+    assert_eq!(calls(&output), [Call::Play]);
+    answer(&host, path);
+    menu.send(MenuAction::Open)?;
+    h.run();
+    h.get_by_label("Stop").click_accesskit();
+    h.run();
+    assert_eq!(calls(&output).last(), Some(&Call::Stop));
     Ok(())
 }

@@ -14,20 +14,26 @@ pub(super) trait Output {
     fn listen(&mut self, track: usize) -> Result<(), AudioError>;
 }
 
-impl Output for Player {
+impl Output for Option<Player> {
     fn offer(&mut self, mix: Arrangement) -> Result<(), Arrangement> {
-        self.try_set_arrangement(mix)
+        let Some(player) = self else {
+            return Err(mix);
+        };
+        player.try_set_arrangement(mix)
     }
 
     fn control(&mut self, command: Command) -> Result<(), AudioError> {
+        let player = self.as_mut().ok_or(AudioError::NoOutputDevice)?;
         match command {
-            Command::Play => self.play(),
-            Command::Stop => self.stop(),
+            Command::Play => player.play(),
+            Command::Stop => player.stop(),
         }
     }
 
     fn listen(&mut self, track: usize) -> Result<(), AudioError> {
-        self.strike(track, Step::Accent)
+        self.as_mut()
+            .ok_or(AudioError::NoOutputDevice)?
+            .strike(track, Step::Accent)
     }
 }
 

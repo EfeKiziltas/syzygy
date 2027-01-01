@@ -11,7 +11,7 @@ use super::row_edit::RowEdit;
 use super::top_bar::tempo_control;
 use syzygy::maker::kit_sound_list;
 use syzygy::theme;
-use syzygy::widgets::{drop_down, list_choice, paint_dot, whole_number};
+use syzygy::widgets::{action_button, drop_down, list_choice, paint_dot, whole_number};
 use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_document::instrument::shelf::Shelf;
 use syzygy_document::instrument::{MadeInstrument, TrackInstrument};
@@ -419,8 +419,7 @@ pub(super) fn length_buttons(ui: &mut egui::Ui, index: usize, length: usize) -> 
         ui.end_row();
     }
     let mut new_length = None;
-    if ui
-        .add_enabled(length > 1, egui::Button::new("-"))
+    if action_button(ui, "-", length > 1)
         .on_hover_text("Shorter cell")
         .accessible_name(control_name(index, "shorter cell"))
         .clicked()
@@ -428,8 +427,7 @@ pub(super) fn length_buttons(ui: &mut egui::Ui, index: usize, length: usize) -> 
         new_length = Some(length.saturating_sub(1));
     }
     ui.label(RichText::new(label).weak());
-    if ui
-        .add_enabled(length < MAX_CELL_LEN, egui::Button::new("+"))
+    if action_button(ui, "+", length < MAX_CELL_LEN)
         .on_hover_text("Longer cell")
         .accessible_name(control_name(index, "longer cell"))
         .clicked()

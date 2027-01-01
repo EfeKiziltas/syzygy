@@ -18,8 +18,8 @@ use syzygy_document::model::{Model, SoundChoice, StepChoice};
 use super::closing::Then;
 use super::closing_tests::press_close;
 use super::test_support::{
-    answer, calls, delayed_click, quiet_for, window_commands, with_menu, with_model, with_sound,
-    with_sound_for,
+    answer, calls, delayed_click, mouse_button, quiet_for, window_commands, with_menu, with_model,
+    with_sound, with_sound_for,
 };
 use super::ui_tests::row;
 use super::{DrumApp, Phase};
@@ -106,14 +106,18 @@ fn type_text(harness: &mut Shown, text: &str) {
     }
 }
 
+/// A press and release delivered together, without a UI pass between them.
+fn quick_click(h: &mut Shown, at: egui::Pos2) {
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(at),
+        mouse_button(at, true),
+        mouse_button(at, false),
+    ]);
+}
+
 fn pointer(harness: &mut Shown, pos: egui::Pos2, pressed: bool) {
     harness.event(egui::Event::PointerMoved(pos));
-    harness.event(egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    });
+    harness.event(mouse_button(pos, pressed));
     steps(harness, 3);
 }
 
@@ -1293,8 +1297,6 @@ fn listen_keeps_the_keyboard_but_only_a_fresh_space_reaches_the_new_device() -> 
 
 #[test]
 fn a_new_device_ignores_old_play_and_listen_presses_until_a_fresh_one() -> TestResult {
-    use super::test_support::mouse_button;
-
     for label in ["Play", "Track 1 listen"] {
         for delayed in [false, true] {
             let (mut harness, old, host) = audible_maker()?;
@@ -1325,8 +1327,6 @@ fn a_new_device_ignores_old_play_and_listen_presses_until_a_fresh_one() -> TestR
 
 #[test]
 fn a_press_queued_behind_the_last_digit_commits_the_knob_silently_on_reconnect() -> TestResult {
-    use super::test_support::mouse_button;
-
     for label in ["Play", "Track 1 listen"] {
         for reader in [false, true] {
             let (mut harness, old, host) = audible_maker()?;
@@ -1434,8 +1434,6 @@ fn pressing_listen_while_playing_can_finish_a_knob_and_request_one_stroke() -> T
 
 #[test]
 fn the_first_press_on_the_new_device_is_not_lost_to_an_old_one() -> TestResult {
-    use super::test_support::mouse_button;
-
     for label in ["Play", "Track 1 listen"] {
         for (old_mouse, new_mouse) in [(false, false), (false, true), (true, false)] {
             let (mut harness, old, host) = audible_maker()?;
@@ -1535,7 +1533,7 @@ fn holding_space_through_a_reconnect_cannot_play_until_a_fresh_press() {
 
 #[test]
 fn enter_cannot_revive_an_old_click_on_play() {
-    use super::test_support::{key_down, mouse_button};
+    use super::test_support::key_down;
     let (mut harness, next) = replace_after_digit("93", |window| {
         let pos = window.get_by_label("Play").rect().center();
         vec![
@@ -1552,7 +1550,6 @@ fn enter_cannot_revive_an_old_click_on_play() {
 
 #[test]
 fn a_new_mouse_down_cannot_authorise_the_preceding_release() {
-    use super::test_support::mouse_button;
     for label in ["Play", TEMPO] {
         let (mut harness, next) = replace_after_digit("93", |window| {
             let pos = window.get_by_label("Play").rect().center();
@@ -1577,7 +1574,6 @@ fn a_new_mouse_down_cannot_authorise_the_preceding_release() {
 
 #[test]
 fn a_second_edit_on_the_new_device_keeps_its_own_play_press() {
-    use super::test_support::mouse_button;
     let (mut harness, next) = replace_after_digit("9", |window| {
         vec![delayed_click(window.get_by_label(TEMPO))]
     });
@@ -1638,4 +1634,362 @@ fn saving_a_sound_includes_the_last_letter_of_its_name() -> TestResult {
     let saved = harness.state().shelf.own().first().ok_or("lost Save")?;
     assert_eq!(saved.sounds.get(0).name.as_str(), "DryX");
     Ok(())
+}
+
+#[test]
+fn muting_with_a_screen_reader_gives_a_typed_number_its_own_undo_step() -> TestResult {
+    use syzygy_engine::{Swing, SwingAmount, Tempo};
+    let mut start = four_tracks();
+    start.swing = Swing::Sixteenth(SwingAmount::DEFAULT);
+    row_mut(&mut start, 0)?.swing = Some(start.swing);
+    let swing = Swing::Sixteenth(SwingAmount::new(71).ok_or("amount")?);
+    for label in [
+        TEMPO,
+        "Pattern swing percentage",
+        "Track 1 swing percentage",
+    ] {
+        let mut h = shown(quiet_for(start.clone()));
+        let mut typed = start.clone();
+        match label {
+            TEMPO => typed.bpm = Tempo::new(71)?,
+            "Pattern swing percentage" => typed.swing = swing,
+            _ => row_mut(&mut typed, 0)?.swing = Some(swing),
+        }
+        let mut muted = typed.clone();
+        row_mut(&mut muted, 0)?.muted = true;
+        h.get_by_label(label).click();
+        h.run();
+        type_text(&mut h, "7");
+        let click = delayed_click(h.get_by_label("Track 1 mute"));
+        h.input_mut()
+            .events
+            .extend([egui::Event::Text("1".into()), click]);
+        h.run();
+        assert_eq!(h.state().model, muted, "{label}");
+        for (button, expected) in [
+            ("Undo", &typed),
+            ("Undo", &start),
+            ("Redo", &typed),
+            ("Redo", &muted),
+        ] {
+            h.get_by_label(button).click_accesskit();
+            h.run();
+            assert_eq!(&h.state().model, expected, "{label} {button}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_quick_mute_and_a_typed_number_are_two_steps_to_undo() -> TestResult {
+    let mut h = shown(quiet_for(four_tracks()));
+    h.get_by_label(TEMPO).click();
+    h.run();
+    type_text(&mut h, "93");
+    let at = h.get_by_label("Track 1 mute").rect().center();
+    quick_click(&mut h, at);
+    h.run();
+    assert!(row(&h, 0)?.muted);
+    h.get_by_label("Undo").click();
+    h.run();
+    assert!(!row(&h, 0)?.muted);
+    assert_eq!(h.state().model.bpm.bpm(), 93);
+    Ok(())
+}
+
+#[test]
+fn a_reader_finishing_a_knob_with_play_or_listen_hears_only_that_action() -> TestResult {
+    for (label, wanted) in [
+        ("Play", Call::Play),
+        (
+            "Track 1 listen",
+            Call::Strike(0, syzygy_engine::Step::Accent),
+        ),
+    ] {
+        let (mut harness, output, _) = audible_maker()?;
+        type_stick(&mut harness, "35");
+        output.borrow_mut().calls.clear();
+        harness.get_by_label(label).click_accesskit();
+        steps(&mut harness, 6);
+        assert!((stick(&harness.state().model)? - 0.35).abs() < 1e-9);
+        let sounds: Vec<_> = calls(&output).into_iter().filter(makes_sound).collect();
+        assert_eq!(sounds, [wanted], "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn opening_retires_input_queued_behind_a_field_commit() -> TestResult {
+    for held in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("other.json");
+        let (mut h, menu, output, host) = with_menu();
+        h.run();
+        h.get_by_label(TEMPO).click();
+        h.run();
+        let mut next = h.state().model.clone();
+        next.bpm = super::test_support::tempo(137);
+        syzygy_document::storage::save(&path, &next)?;
+        answer(&host, path);
+        menu.send(MenuAction::Open)?;
+        let play = delayed_click(h.get_by_label("Play"));
+        let space = super::test_support::space_bar();
+        let mut release = space.clone();
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        h.input_mut().events.extend([play, space]);
+        if !held {
+            h.event(release);
+        }
+        h.run();
+        assert_eq!(h.state().model, next);
+        assert!(!calls(&output).iter().any(makes_sound));
+        if held {
+            h.key_down(egui::Key::Space);
+            h.step();
+            assert!(!calls(&output).iter().any(makes_sound));
+            h.key_up(egui::Key::Space);
+            h.run();
+        }
+        h.key_press(egui::Key::Space);
+        h.run();
+        assert!(calls(&output).contains(&Call::Play));
+    }
+    Ok(())
+}
+
+#[test]
+fn quit_sees_the_mute_queued_behind_a_field_commit() -> TestResult {
+    let (mut h, menu, _, _) = with_menu();
+    h.run();
+    h.get_by_label(TEMPO).click();
+    h.run();
+    let mute = delayed_click(h.get_by_label("Track 1 mute"));
+    h.input_mut().events.push(mute);
+    menu.send(MenuAction::Quit)?;
+    h.run();
+    assert_eq!(h.state().pending_action(), Some(Then::Quit));
+    assert!(h.state().is_edited());
+    Ok(())
+}
+
+#[test]
+fn the_slider_press_after_typing_has_its_own_undo_step() -> TestResult {
+    let (mut h, _, _, _) = with_menu();
+    h.run();
+    h.get_by_label(TEMPO).click();
+    h.run();
+    type_text(&mut h, "93");
+    let before = row(&h, 0)?.strip.volume;
+    let at = slider(&h, "Track 1 volume").rect().center() - egui::vec2(20.0, 0.0);
+    quick_click(&mut h, at);
+    h.run();
+    assert_eq!(h.state().model.bpm.bpm(), 93);
+    assert_ne!(row(&h, 0)?.strip.volume, before);
+    h.get_by_label("Undo").click();
+    h.run();
+    assert_eq!(row(&h, 0)?.strip.volume, before);
+    assert_eq!(h.state().model.bpm.bpm(), 93);
+    Ok(())
+}
+
+#[test]
+fn file_commands_include_the_mute_queued_behind_a_field_commit() -> TestResult {
+    use crate::menu::Export;
+    use syzygy_document::exports::MidiFile;
+
+    let dir = tempfile::tempdir()?;
+    for action in [
+        MenuAction::Save,
+        MenuAction::SaveAs,
+        MenuAction::Export(Export::Midi),
+    ] {
+        let path = dir.path().join(format!("{action:?}"));
+        let (mut h, menu, _, host) = with_menu();
+        h.run();
+        if action == MenuAction::Save {
+            assert!(h.state_mut().save_to(&path));
+        } else {
+            answer(&host, path.clone());
+        }
+        h.get_by_label(TEMPO).click();
+        h.run();
+        type_text(&mut h, "9");
+        let mute = delayed_click(h.get_by_label("Track 1 mute"));
+        h.input_mut()
+            .events
+            .extend([egui::Event::Text("3".into()), mute]);
+        h.step();
+        menu.send(action)?;
+        h.run();
+        assert_eq!(host.borrow().asked.is_empty(), action == MenuAction::Save);
+        let model = &h.state().model;
+        assert_eq!(model.bpm.bpm(), 93);
+        assert!(row(&h, 0)?.muted);
+        if matches!(action, MenuAction::Export(_)) {
+            fake::run_jobs(&host);
+            let mut expected = Vec::new();
+            MidiFile::of(model)?.write(&mut expected)?;
+            assert_eq!(std::fs::read(path)?, expected);
+        } else {
+            assert_eq!(syzygy_document::storage::load(&path)?, *model, "{action:?}");
+            assert!(!h.state().is_edited());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn menu_play_and_undo_follow_the_mute_queued_behind_a_field_commit() -> TestResult {
+    for action in [MenuAction::TogglePlay, MenuAction::Undo] {
+        let (mut h, menu, output, _) = with_menu();
+        h.run();
+        h.get_by_label(TEMPO).click();
+        h.run();
+        type_text(&mut h, "93");
+        output.borrow_mut().calls.clear();
+        let mute = delayed_click(h.get_by_label("Track 1 mute"));
+        h.input_mut().events.push(mute);
+        menu.send(action)?;
+        h.run();
+        assert_eq!(h.state().model.bpm.bpm(), 93);
+        assert_eq!(row(&h, 0)?.muted, action == MenuAction::TogglePlay);
+        if action == MenuAction::TogglePlay {
+            let sent = calls(&output);
+            assert!(
+                matches!(sent.as_slice(),
+                    [Call::Tempo(93), Call::TrackStrip(0, strip), Call::Play]
+                    if strip.gain() < f32::EPSILON
+                ),
+                "{sent:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+const MID: &str = "Master equalizer mid";
+
+fn typing_mid_band() -> Shown {
+    let (mut h, _, _, _) = with_menu();
+    h.run();
+    h.get_by(|node| node.role() != egui::Role::Slider && node.label().as_deref() == Some(MID))
+        .click();
+    h.run();
+    type_text(&mut h, "6");
+    assert!(h.state().model.master.eq.is_flat());
+    h
+}
+
+#[test]
+fn raw_pointer_on_a_disabled_reset_cannot_discard_the_number_it_commits() {
+    let mut h = typing_mid_band();
+    let at = h.get_by_label("Reset master equalizer").rect().center();
+    quick_click(&mut h, at);
+    steps(&mut h, 7);
+    assert_eq!(h.state().model.master.eq.mid, 6);
+    h.get_by_label("Reset master equalizer").click();
+    h.run();
+    assert!(h.state().model.master.eq.is_flat());
+}
+
+#[test]
+fn raw_pointer_drag_after_typing_stays_on_the_first_track_for_one_undo() -> TestResult {
+    for field in [TEMPO, "Track 1 notation"] {
+        let (mut h, _, _, _) = with_menu();
+        h.run();
+        h.get_by_label(field).click();
+        h.run();
+        if field == TEMPO {
+            type_text(&mut h, "93");
+        }
+        let first = row(&h, 0)?.strip.volume;
+        let second = row(&h, 1)?.strip.volume;
+        let start = slider(&h, "Track 1 volume").rect().center() - egui::vec2(20.0, 0.0);
+        let end = slider(&h, "Track 2 volume").rect().center();
+        h.input_mut()
+            .events
+            .extend([egui::Event::PointerMoved(start), mouse_button(start, true)]);
+        h.step();
+        h.event(egui::Event::PointerMoved(end));
+        steps(&mut h, 4);
+        h.event(mouse_button(end, false));
+        h.run();
+        assert_eq!(row(&h, 1)?.strip.volume, second, "{field}");
+        assert_ne!(row(&h, 0)?.strip.volume, first, "{field}");
+        h.get_by_label("Undo").click();
+        h.run();
+        assert_eq!(row(&h, 0)?.strip.volume, first, "{field}");
+        if field == TEMPO {
+            assert_eq!(h.state().model.bpm.bpm(), 93);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_save_requested_with_the_last_digit_waits_for_the_slider_press() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("saved.json");
+    let (mut h, menu, _, host) = with_menu();
+    h.run();
+    h.get_by_label(TEMPO).click();
+    h.run();
+    type_text(&mut h, "9");
+    let before = row(&h, 0)?.strip.volume;
+    let at = slider(&h, "Track 1 volume").rect().center();
+    h.input_mut().events.push(egui::Event::Text("3".into()));
+    quick_click(&mut h, at);
+    answer(&host, path.clone());
+    menu.send(MenuAction::Save)?;
+    steps(&mut h, 8);
+    assert_eq!(h.state().model.bpm.bpm(), 93);
+    assert_ne!(row(&h, 0)?.strip.volume, before);
+    assert_eq!(syzygy_document::storage::load(&path)?, h.state().model);
+    Ok(())
+}
+
+#[test]
+fn open_cannot_overtake_a_save_as_waiting_for_a_click() -> TestResult {
+    use crate::host::FileRequest;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("saved.json");
+    let other = dir.path().join("other.json");
+    let (mut h, menu, _, host) = with_menu();
+    h.run();
+    let mut next = h.state().model.clone();
+    next.bpm = super::test_support::tempo(137);
+    syzygy_document::storage::save(&other, &next)?;
+    h.get_by_label(TEMPO).click();
+    h.run();
+    answer(&host, path.clone());
+    answer(&host, other);
+    let mute = delayed_click(h.get_by_label("Track 1 mute"));
+    h.input_mut().events.push(mute);
+    menu.send(MenuAction::SaveAs)?;
+    menu.send(MenuAction::Open)?;
+    steps(&mut h, 8);
+    assert_eq!(
+        host.borrow().asked,
+        [FileRequest::SavePattern, FileRequest::OpenPattern]
+    );
+    let saved = syzygy_document::storage::load(&path)?;
+    assert!(saved.rows.first().is_some_and(|track| track.muted));
+    assert_eq!(h.state().model, next);
+    Ok(())
+}
+
+#[test]
+fn a_drag_on_the_same_equalizer_band_can_be_undone_back_to_the_typed_number() {
+    let mut h = typing_mid_band();
+    let at = slider(&h, MID).rect().center() - egui::vec2(20.0, 0.0);
+    quick_click(&mut h, at);
+    steps(&mut h, 8);
+    assert!(h.state().model.master.eq.mid < 0);
+    for expected in [6, 0] {
+        h.get_by_label("Undo").click();
+        h.run();
+        assert_eq!(h.state().model.master.eq.mid, expected);
+    }
 }

@@ -84,6 +84,25 @@ pub struct Tracks {
     pub voices: Vec<(Voice, Design)>,
 }
 
+impl Tracks {
+    /// Whether these tracks can keep the arrangement already playing.
+    #[must_use]
+    pub fn same_playback(&self, other: &Self) -> bool {
+        let Self { layout, voices } = self;
+        let Layout {
+            pattern,
+            ids,
+            own_tempos,
+            converted_for,
+        } = layout;
+        *ids == other.layout.ids
+            && *own_tempos == other.layout.own_tempos
+            && *converted_for == other.layout.converted_for
+            && pattern.same_score(&other.layout.pattern)
+            && *voices == other.voices
+    }
+}
+
 /// What a pattern asks of the audio at one moment: all of it that reaches the sound.
 /// An arrangement is built from this alone.
 #[derive(Debug, Clone)]
@@ -211,8 +230,25 @@ fn build(
 ) -> Result<Arrangement, Problem> {
     let wav = matches!(destination, Destination::Wav);
     let Tracks { layout, voices } = &wanted.tracks;
+    let count = layout.pattern.tracks.len();
+    // Public callers can supply a partial snapshot. A zip would silently drop tracks.
+    if [
+        voices.len(),
+        wanted.heard.len(),
+        wanted.strips.len(),
+        layout.ids.len(),
+        layout.own_tempos.len(),
+    ]
+    .into_iter()
+    .any(|length| length != count)
+    {
+        return Err(Problem {
+            file: None,
+            text: "the pattern cannot be played: the track counts disagree".to_owned(),
+        });
+    }
     let voices = voices.iter().zip(&wanted.heard);
-    let mut tracks = Vec::with_capacity(layout.pattern.tracks.len());
+    let mut tracks = Vec::with_capacity(count);
     for (track, ((voice, stand_in), heard)) in layout.pattern.tracks.iter().zip(voices) {
         let sound = if wav && !heard {
             SoundSet::from(Sound::from([]))
@@ -250,7 +286,7 @@ fn describe(error: &ArrangementError) -> String {
 mod tests {
     use std::error::Error;
 
-    use syzygy_engine::{Instrument, StepDuration, Track};
+    use syzygy_engine::StepDuration;
 
     use super::*;
     use crate::fixtures::four_tracks;
@@ -264,6 +300,87 @@ mod tests {
         let mut model = base.clone();
         model.set_own_bpm(0, Some(Tempo::new(bpm)?));
         Ok(model)
+    }
+
+    #[test]
+    fn an_inconsistent_snapshot_reports_an_error_before_resolving_sounds() -> TestResult {
+        let mut library = SoundLibrary::new();
+        let wanted = Snapshot::of(&four_tracks());
+        let faults: [fn(&mut Snapshot); 6] = [
+            |s| s.heard.clear(),
+            |s| s.tracks.voices.clear(),
+            |s| s.strips.clear(),
+            |s| s.tracks.layout.own_tempos.clear(),
+            |s| s.tracks.layout.ids.clear(),
+            |s| s.heard.push(true),
+        ];
+        for break_one in faults {
+            let mut broken = wanted.clone();
+            break_one(&mut broken);
+            let (arrangement, problems) = arrange(&broken, &mut library, RATE);
+            let problem = for_wav(&broken, &mut library, RATE)
+                .err()
+                .ok_or("accepted incomplete tracks")?;
+            assert!(problem.text.contains("track counts"));
+            assert_eq!(problems, [problem]);
+            assert_eq!(arrangement, Arrangement::default());
+        }
+        let (valid, problems) = arrange(&wanted, &mut library, RATE);
+        assert_eq!(problems, []);
+        assert_eq!(valid.pattern().tracks.len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn only_midi_notes_can_differ_in_the_same_playback() -> TestResult {
+        use syzygy_engine::{Articulation, PercussionKey, Track};
+        fn first(tracks: &mut Tracks) -> Result<&mut Track, &'static str> {
+            tracks.layout.pattern.tracks.first_mut().ok_or("no ride")
+        }
+        let model = crate::fixtures::shared_ride(2)?;
+        let original = Snapshot::of(&model).tracks;
+        let mut changed = model.clone();
+        let before = model.made_of(0).ok_or("no ride")?;
+        let mut after = (*before).clone();
+        after.sounds.get_mut(0).key = PercussionKey::new(47).ok_or("bad note")?;
+        changed.edit_instrument(0, &before, &after);
+        let other = Snapshot::of(&changed).tracks;
+        assert_ne!(original, other);
+        assert!(original.same_playback(&other));
+        // Keep the new key while varying one more thing at a time.
+        let differs = |edit: fn(&mut Tracks)| {
+            let mut tracks = other.clone();
+            edit(&mut tracks);
+            assert!(!original.same_playback(&tracks));
+        };
+        differs(|t| t.layout.ids.reverse());
+        let mut own_tempo = other.clone();
+        *own_tempo.layout.own_tempos.first_mut().ok_or("no tempo")? = Some(model.bpm);
+        assert!(!original.same_playback(&own_tempo));
+        differs(|t| t.layout.converted_for = Some(Tempo::clamped(120)));
+        differs(|t| t.voices.reverse());
+        differs(|t| {
+            t.layout.pattern.tracks.pop();
+        });
+        let mut stroke = other.clone();
+        let track = first(&mut stroke)?;
+        track.part = track
+            .part
+            .clone()
+            .with_articulation(Some(Articulation::RideBell));
+        assert!(!original.same_playback(&stroke));
+        let mut grid = other.clone();
+        first(&mut grid)?.step = StepDuration::QUARTER;
+        assert!(!original.same_playback(&grid));
+        let mut hit = other.clone();
+        first(&mut hit)?.cell = "X..xg".parse()?;
+        assert!(!original.same_playback(&hit));
+        let mut name = other;
+        let part = &mut first(&mut name)?.part;
+        *part =
+            syzygy_engine::Part::new("Cymbal", part.key()).with_articulation(part.articulation());
+        assert!(!original.same_playback(&name));
+        Ok(())
     }
 
     #[test]
@@ -321,11 +438,14 @@ mod tests {
     #[test]
     fn a_pattern_the_audio_cannot_play_is_reported_not_hidden() -> TestResult {
         let mut wanted = Snapshot::of(&four_tracks());
-        wanted.tracks.layout.pattern.tracks = vec![Track {
-            part: Instrument::Kick.into(),
-            cell: "X".parse()?,
-            step: StepDuration::new(1, 2_000_000)?,
-        }];
+        wanted
+            .tracks
+            .layout
+            .pattern
+            .tracks
+            .first_mut()
+            .ok_or("no track")?
+            .step = StepDuration::new(1, 2_000_000)?;
         let mut library = SoundLibrary::new();
         let (arrangement, problems) = arrange(&wanted, &mut library, RATE);
         assert_eq!(arrangement, Arrangement::default());

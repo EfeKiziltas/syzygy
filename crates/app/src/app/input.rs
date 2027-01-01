@@ -46,14 +46,15 @@ impl DrumApp {
         was_exporting: bool,
     ) -> Input {
         let waited = !self.window.deferred.is_empty() || self.agreed_after_export().is_some();
-        let (requests, typed) = self.early_requests(ctx, can_play, was_exporting);
+        let waiting = syzygy::focus::press_waiting(ctx);
+        let (requests, typed) = self.early_requests(ctx, can_play, was_exporting, waiting);
         let left_field = leave_field_on_press(ctx);
         // What was typed or turned just now counts first: it belongs in the file
         // that is about to be saved, and in the question about unsaved changes.
         // Settle a pending knob while the replacement is still silent. Leave
         // a text field alone unless there is a command that needs its value.
-        let finish =
-            (!typed && (waited || !requests.is_empty())) || (replaced && !ctx.text_edit_focused());
+        let finish = (!typed && !requests.is_empty())
+            || (!waiting && ((!typed && waited) || (replaced && !ctx.text_edit_focused())));
         let interrupted = (!self.is_asking() && finish)
             .then(|| syzygy::focus::finish_edit(ctx))
             .flatten();
@@ -63,7 +64,7 @@ impl DrumApp {
             requests,
             space,
             interrupted,
-            field_busy: typed,
+            field_busy: typed || waiting,
             left_field,
         }
     }
@@ -96,6 +97,7 @@ impl DrumApp {
         ctx: &egui::Context,
         can_play: bool,
         was_exporting: bool,
+        waiting: bool,
     ) -> (Vec<MenuAction>, bool) {
         let asking = self.is_asking();
         let quitting = self.pending_action() == Some(super::Then::Quit);
@@ -118,20 +120,29 @@ impl DrumApp {
         // A key such as Escape can dismiss the question in this very
         // pass. An action it blocked must not outlive it.
         if asking {
-            actions
-                .retain(|a| a.allowed_during_question() && !(quitting && *a == MenuAction::Quit));
+            actions.retain(|a| a.is_global() && !(quitting && *a == MenuAction::Quit));
         }
 
         // Consume a shortcut before looking for a key that still has to
         // reach a field. Forwarding Undo to the field adds such a key.
         let mut typed = ctx.input(syzygy::focus::has_input_for_field);
         let mut requests = Vec::new();
+        let mut deferred = false;
         actions.retain(|&action| {
+            // File commands, Play and Undo must see the gesture queued
+            // behind a field edit. Open retires it with the old pattern.
+            let stop = action == MenuAction::TogglePlay && !can_play;
+            if waiting
+                && !stop
+                && (deferred || !matches!(action, MenuAction::Open | MenuAction::OpenWebsite))
+            {
+                deferred = true;
+                return true;
+            }
             if !typed && typing && requests.is_empty() && forward_text_undo(ctx, action) {
                 typed = true;
                 return false;
             }
-            let stop = action == MenuAction::TogglePlay && !can_play;
             if typed && !stop {
                 return true;
             }

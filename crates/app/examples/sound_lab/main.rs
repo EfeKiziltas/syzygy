@@ -39,7 +39,7 @@ use syzygy::maker::{
 use syzygy::maker_footer::{listen_button, shelf_footer, write_button};
 use syzygy::theme;
 use syzygy::transport::RETRY_INTERVAL;
-use syzygy::widgets::{drop_down, play_button, space_was_pressed};
+use syzygy::widgets::{action_button, drop_down, play_button, space_was_pressed};
 use syzygy_audio::{Design, Transport};
 use syzygy_document::instrument::kit::{KIT_FILE, Kit, Preset};
 use syzygy_document::instrument::shelf::{SHIPPED_FILE, Shelf};
@@ -94,7 +94,7 @@ fn fresh(kit: &Kit, start: Preset, shelf: &Shelf) -> Arc<MadeInstrument> {
 struct Lab {
     #[cfg(target_os = "macos")]
     _menu: syzygy::apple_menu::MenuBar,
-    player: Player,
+    player: Option<Player>,
     session: Session,
 }
 
@@ -153,7 +153,7 @@ impl Lab {
             SHIPPED_FILE.into(),
         );
         Ok(Self {
-            player,
+            player: Some(player),
             session,
             #[cfg(target_os = "macos")]
             _menu: menu,
@@ -440,12 +440,8 @@ impl Session {
         let actions = ui
             .horizontal_wrapped(|ui| {
                 // The kit editor and its saved comparison can share a slot.
-                let sound = (
-                    draft,
-                    self.work_revision,
-                    self.comparison,
-                    self.work.made.sounds.id(self.work.chosen),
-                );
+                let selected = self.work.made.sounds.id(self.work.chosen);
+                let sound = (draft, self.work_revision, self.comparison, selected);
                 let listen = ui
                     .add_enabled_ui(online, |ui| listen_button(ui, "Lab", sound, true))
                     .inner;
@@ -458,8 +454,11 @@ impl Session {
                 if save.is_some() {
                     pass_to_chosen_sound(ui.ctx(), panel);
                 }
+                // Copy always uses the editor, even while listening to a comparison.
+                let copy = ("copy", self.work_revision, draft, selected);
                 if ui
-                    .button("Copy code")
+                    .push_id(copy, |ui| action_button(ui, "Copy code", true))
+                    .inner
                     .on_hover_text("For a sound that is no instrument")
                     .clicked()
                 {
@@ -576,7 +575,9 @@ impl Session {
         }
         let typing = ui.ctx().egui_wants_keyboard_input();
         let closing = self.closing == Closing::Requested && self.saving.is_none();
-        let wait_for_field = closing && ui.input(syzygy::focus::has_input_for_field);
+        let wait_for_field = closing
+            && (ui.input(syzygy::focus::has_input_for_field)
+                || syzygy::focus::press_waiting(ui.ctx()));
         if wait_for_field {
             ui.ctx().request_repaint();
         } else if closing {
@@ -656,7 +657,7 @@ impl Session {
             player,
             status,
             Instant::now(),
-            ui.input(|input| input.pointer.any_down()),
+            syzygy::focus::hold_preview(ui.ctx()),
         );
         // The device wakes the window on loss. No timer for an idle panel.
         if status.is_some() && self.playback.busy() {
@@ -671,11 +672,12 @@ impl Session {
 
 impl eframe::App for Lab {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.player.take_if(|player| player.has_failed());
         self.session.receive_close(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let status = (!self.player.has_failed()).then(|| self.player.transport());
+        let status = self.player.as_ref().map(Player::transport);
         if let Some(job) = self.session.show(ui, &mut self.player, status) {
             background::spawn(job);
         }

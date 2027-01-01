@@ -112,7 +112,8 @@ impl Track {
         to: Beats,
     ) -> impl Iterator<Item = IndexedStroke> + '_ {
         // Comparing a malformed fraction would divide by zero.
-        let first = if *to.denom() == 0 {
+        let first = if *to.denom() == 0 || !self.cell.steps().iter().any(|step| step.is_sounding())
+        {
             None
         } else {
             self.first_step_at_or_after(from)
@@ -238,6 +239,16 @@ mod tests {
         // Between steps 1 and 2: the next one is step 2.
         assert_eq!(ride.first_step_at_or_after(Beats::new(3, 8)), Some(2));
         assert_eq!(ride.first_step_at_or_after(Beats::from_integer(0)), Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn a_silent_cell_skips_the_whole_span() -> Result<(), crate::CellError> {
+        let silent = track("....", StepDuration::QUARTER)?;
+        let mut strokes = silent.indexed_strokes(Beats::from_integer(0), Beats::from_integer(4096));
+        // Already empty before next() could walk through any rests.
+        assert_eq!(strokes.size_hint(), (0, Some(0)));
+        assert!(strokes.next().is_none());
         Ok(())
     }
 

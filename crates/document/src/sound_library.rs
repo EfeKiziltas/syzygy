@@ -160,11 +160,17 @@ pub struct SoundLibrary {
     /// not, so it is not read again while it stays the same.
     failures: HashMap<FileKey, (Seen, String)>,
     /// The synthesised sounds, each at the sample rate it was made for. There are
-    /// at most as many as the instruments of the pattern have, for each of the few
-    /// sample rates in use, so a list is quick enough.
+    /// at most the pattern's designs and one accepted design per track while a
+    /// change waits, for each sample rate. Sound Lab can keep a comparison too.
     made: Vec<(Design, u32, SoundSet)>,
     /// How many times a file was read from the disk.
     reads: usize,
+}
+
+fn row_files(rows: &[TrackRow]) -> impl Iterator<Item = &Path> {
+    let tracks = rows.iter().filter_map(|row| row.sound.file.as_deref());
+    let sounds = rows.iter().flat_map(|row| row.instrument.sounds().iter());
+    tracks.chain(sounds.filter_map(|sound| sound.file.as_deref()))
 }
 
 impl SoundLibrary {
@@ -262,10 +268,23 @@ impl SoundLibrary {
     /// read. This is not done on every request: playing must not keep looking
     /// at the disk.
     pub fn reread_changed(&mut self, lost: Lost) -> bool {
+        self.refresh(lost, |_| true)
+    }
+
+    /// Like [`Self::reread_changed`], but leave files kept only for the
+    /// previous playback arrangement alone while an edit is pending.
+    pub fn refresh_for_export(&mut self, rows: &[TrackRow]) -> bool {
+        self.refresh(Lost::Keep, |path| row_files(rows).any(|file| file == path))
+    }
+
+    fn refresh(&mut self, lost: Lost, used: impl Fn(&Path) -> bool) -> bool {
         // The files to read again: how each looks now, and the rates it was loaded at.
         let mut stale: HashMap<PathBuf, (Look, Vec<u32>)> = HashMap::new();
         let mut looks: HashMap<&Path, Look> = HashMap::new();
         for ((path, sample_rate), loaded) in &self.files {
+            if !used(path) {
+                continue;
+            }
             let now = looks.entry(path).or_insert_with(|| look(path));
             if !loaded.seen.still_holds(now) {
                 let (_, rates) = stale
@@ -276,7 +295,7 @@ impl SoundLibrary {
         }
         let failures = self.failures.len();
         self.failures
-            .retain(|(path, _), (seen, _)| seen.still_holds(&look(path)));
+            .retain(|(path, _), (seen, _)| !used(path) || seen.still_holds(&look(path)));
         let mut different = self.failures.len() != failures;
 
         for (path, (look, rates)) in stale {
@@ -323,6 +342,22 @@ impl SoundLibrary {
         different
     }
 
+    /// After building sounds for a new output, release buffers for rates
+    /// neither it nor WAV export uses. If a file is unavailable at the new
+    /// rate, keep its last good buffer for a return to the previous device.
+    pub fn retain_rates(&mut self, playback: u32, export: u32) {
+        let needed = |rate: u32| rate == playback || rate == export;
+        self.made.retain(|(_, rate, _)| needed(*rate));
+        self.failures.retain(|(_, rate), _| needed(*rate));
+        self.files.retain(|(file, rate), _| {
+            needed(*rate)
+                || self
+                    .failures
+                    .keys()
+                    .any(|(path, at)| *at == playback && path == file)
+        });
+    }
+
     /// Drops every cached file, failure and made sound that no row uses any more.
     ///
     /// Without this the cache would only grow: each WAV is up to 10 seconds of
@@ -333,23 +368,46 @@ impl SoundLibrary {
     /// Every sound of an instrument in the pattern counts as used, so that going
     /// from one to another gives back the very same buffers.
     pub fn retain_used(&mut self, rows: &[TrackRow]) {
-        self.retain_used_with(rows, None);
+        self.retain(rows, None, &[]);
     }
 
     /// Keep a single comparison sound too, so switching back to it needs
     /// no synthesis. The most recent edit replaces the old comparison.
     pub fn retain_used_with(&mut self, rows: &[TrackRow], comparison: Option<Design>) {
+        self.retain(rows, comparison, &[]);
+    }
+
+    /// Keep the last accepted voices until their replacements reach the queue.
+    /// Undo can then give a still-ringing track its original buffer back.
+    pub fn retain_playback(
+        &mut self,
+        rows: &[TrackRow],
+        accepted: Option<&crate::arrangement::Tracks>,
+    ) {
+        self.retain(rows, None, accepted.map_or(&[], |tracks| &tracks.voices));
+    }
+
+    fn retain(
+        &mut self,
+        rows: &[TrackRow],
+        comparison: Option<Design>,
+        accepted: &[(Voice, Design)],
+    ) {
         let sounds = || rows.iter().flat_map(|row| row.instrument.sounds().iter());
-        let of_tracks = rows.iter().filter_map(|row| row.sound.file.as_deref());
-        let of_sounds = sounds().filter_map(|sound| sound.file.as_deref());
-        let files: Vec<&Path> = of_tracks.chain(of_sounds).collect();
+        let playing = accepted.iter().filter_map(|(voice, _)| match voice {
+            Voice::File(path) => Some(path.as_path()),
+            Voice::Own(_) => None,
+        });
+        let files: Vec<&Path> = row_files(rows).chain(playing).collect();
         self.files
             .retain(|(cached, _), _| files.contains(&cached.as_path()));
         self.failures
             .retain(|(failed, _), _| files.contains(&failed.as_path()));
         // Those of sounds with a file too: they stand in while it is not there.
         self.made.retain(|(known, _, _)| {
-            comparison == Some(*known) || sounds().any(|sound| sound.design == *known)
+            comparison == Some(*known)
+                || sounds().any(|sound| sound.design == *known)
+                || accepted.iter().any(|(_, design)| design == known)
         });
     }
 
@@ -1015,6 +1073,36 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_edit_keeps_only_the_requested_and_accepted_voices() -> TestResult {
+        use crate::arrangement::Snapshot;
+        let dir = tempfile::tempdir()?;
+        let mut library = SoundLibrary::new();
+        let mut model = crate::fixtures::four_tracks();
+        let accepted_file = write_wav(dir.path(), "playing.wav")?;
+        model.set_sound(0, SoundChoice::file(accepted_file));
+        let tracks = Snapshot::of(&model).tracks;
+        let mut heard = Vec::new();
+        for (voice, _) in &tracks.voices {
+            heard.push(library.sound_for(voice, 8000)?);
+        }
+        let mut row = row_with(SoundChoice::builtin(0))?;
+        for name in ["first.wav", "second.wav", "third.wav"] {
+            row.sound = SoundChoice::file(write_wav(dir.path(), name)?);
+            library.sound_for(&row.voice(), 8000)?;
+            library.retain_playback(std::slice::from_ref(&row), Some(&tracks));
+            assert_eq!(library.cached_files(), 2);
+        }
+        for ((voice, _), original) in tracks.voices.iter().zip(heard) {
+            assert!(library.sound_for(voice, 8000)?.is_same(&original));
+        }
+        assert_eq!(library.reads(), 4);
+        library.retain_used(&[]);
+        assert_eq!(library.cached_files(), 0);
+        assert_eq!(library.made, []);
+        Ok(())
+    }
+
+    #[test]
     fn what_stands_in_for_the_file_of_a_sound_is_made_once() -> TestResult {
         let mut made = crate::fixtures::shaker()?;
         made.sounds.get_mut(0).file = Some(PathBuf::from("/nothing.wav"));
@@ -1047,6 +1135,9 @@ mod tests {
         assert_eq!(library.own(row.stand_in(), 8_000), first);
         library.retain_used(std::slice::from_ref(&row));
         assert_eq!(library.made.len(), 2);
+        library.retain_rates(8_000, 48_000);
+        assert_eq!(library.made.len(), 1);
+        assert_eq!(library.own(row.stand_in(), 8_000), first);
         row.set_instrument(syzygy_engine::Instrument::Kick);
         library.retain_used(&[row]);
         assert_eq!(library.made.len(), 0);

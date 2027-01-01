@@ -60,6 +60,20 @@ impl Part {
         }
     }
 
+    pub(crate) fn same_stroke(&self, other: &Self) -> bool {
+        let Self {
+            name,
+            key: _,
+            articulation,
+        } = self;
+        *name == other.name && *articulation == other.articulation
+    }
+
+    /// Change the export note without changing the playing technique.
+    pub const fn set_key(&mut self, key: PercussionKey) {
+        self.key = key;
+    }
+
     /// The key in the General MIDI percussion map.
     #[must_use]
     pub const fn key(&self) -> PercussionKey {

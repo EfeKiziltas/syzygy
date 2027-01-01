@@ -137,20 +137,20 @@ fn sounds_that_no_track_uses_any_more_are_dropped_from_the_cache() -> Result<(),
     let directory = tempfile::tempdir()?;
     let first = write_wav(directory.path(), "one.wav")?;
     let second = write_wav(directory.path(), "two.wav")?;
-    let mut app = quiet();
+    let (mut app, _output, _host) = with_sound();
     app.set_custom_sound(0, first);
     app.set_custom_sound(1, second.clone());
-    let _ = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
+    assert!(!app.send_wanted(&app.wanted()));
     assert_eq!(app.library.cached_files(), 2);
 
     // Track 1 goes back to a built-in sound: its file is not needed.
     app.model.set_sound(1, SoundChoice::builtin(0));
-    let _ = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
+    assert!(!app.send_wanted(&app.wanted()));
     assert_eq!(app.library.cached_files(), 1);
 
     // Replacing the whole model (as opening a file does) frees the rest.
     app.model = four_tracks();
-    let _ = app.resolve_arrangement(&Snapshot::of(&app.model), EXPORT_SAMPLE_RATE);
+    assert!(!app.send_wanted(&app.wanted()));
     assert_eq!(app.library.cached_files(), 0);
     // A file that is used again is simply read again.
     app.set_custom_sound(0, second);
@@ -1355,7 +1355,17 @@ fn lost_device(
 
 #[test]
 fn a_lost_device_shows_a_warning_and_stops_pretending_to_play() {
-    let (mut harness, output, _host) = lost_device(vec![]);
+    let (mut harness, output, host) = lost_device(vec![]);
+    // Only logic runs while hidden. A lost stream must be released even
+    // then, without opening another one until the window returns.
+    let _ = harness
+        .ctx
+        .clone()
+        .run_logic(&egui::RawInput::default(), |ctx| {
+            eframe::App::logic(harness.state_mut(), ctx, &mut eframe::Frame::_new_kittest());
+        });
+    assert_eq!(Rc::strong_count(&output), 1);
+    assert_eq!(host.borrow().open_attempts.len(), 1);
     harness.step();
     harness.get_by_label_contains("Audio device was lost");
     // The dead output still says it is playing; the window does not believe it.
@@ -1776,5 +1786,79 @@ fn a_delayed_playhead_uses_the_published_tuplet_during_an_edit() -> Result<(), B
     assert_eq!(heard.playhead_step(0, kick), 5);
     let wait = seconds_until_visible_change(&heard, &model.rows, model.bpm).ok_or("redraw")?;
     assert!((wait - 0.6 / 7.0).abs() < 1e-9, "{wait}");
+    Ok(())
+}
+
+fn switch_output(
+    app: &mut DrumApp,
+    old: &SharedOutput,
+    host: &SharedHost,
+    rate: u32,
+) -> SharedOutput {
+    old.borrow_mut().failed = true;
+    let output = fake::output();
+    output.borrow_mut().sample_rate = rate;
+    host.borrow_mut().outputs.push_back(Ok(Rc::clone(&output)));
+    fake::advance(host, crate::audio_link::RECONNECT_INTERVAL);
+    assert!(app.update_output(Some(app.host.now())));
+    assert!(!app.send_changes());
+    output
+}
+
+#[test]
+fn replacing_outputs_releases_only_obsolete_sample_rates() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let file = write_wav(dir.path(), "kick.wav")?;
+    let (mut app, mut output, host) = with_sound();
+    output.borrow_mut().sample_rate = 44_100;
+    app.set_custom_sound(0, file.clone());
+    assert!(!app.send_changes());
+    assert_eq!(app.library.cached_files(), 1);
+    for (rate, expected) in [
+        (96_000, 1),
+        (EXPORT_SAMPLE_RATE, 1),
+        (192_000, 2),
+        (192_000, 2),
+    ] {
+        let reads = app.library.reads();
+        let same_rate = output.borrow().sample_rate == rate;
+        if same_rate {
+            std::fs::remove_file(&file)?;
+        }
+        output = switch_output(&mut app, &output, &host, rate);
+        assert_eq!(app.library.cached_files(), expected, "at {rate} Hz");
+        assert_eq!(app.library.reads(), reads + usize::from(!same_rate));
+        assert!(matches!(app.sounds, Sounds::AsChosen));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wav_kept_for_a_missing_file_is_released_after_reload() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let file = write_wav(dir.path(), "kick.wav")?;
+    let (mut app, mut output, host) = with_sound();
+    output.borrow_mut().sample_rate = 44_100;
+    app.model.rows.truncate(1);
+    app.set_custom_sound(0, file.clone());
+    assert!(!app.send_changes());
+    std::fs::remove_file(&file)?;
+    output = switch_output(&mut app, &output, &host, 96_000);
+    assert!(matches!(app.sounds, Sounds::StandIn(_)));
+    let reads = app.library.reads();
+    output = switch_output(&mut app, &output, &host, 44_100);
+    assert_eq!(app.library.reads(), reads);
+    assert!(matches!(app.sounds, Sounds::AsChosen));
+
+    for rate in [96_000, 192_000] {
+        output = switch_output(&mut app, &output, &host, rate);
+        assert!(matches!(app.sounds, Sounds::StandIn(_)));
+        assert_eq!(app.library.cached_files(), 1);
+        replace_wav(&file)?;
+        app.press_transport(Some(Command::Play));
+        assert!(matches!(app.sounds, Sounds::AsChosen));
+        assert_eq!(app.library.cached_files(), 1);
+        std::fs::remove_file(&file)?;
+    }
     Ok(())
 }

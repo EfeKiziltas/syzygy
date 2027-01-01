@@ -13,6 +13,7 @@ use crate::audio_link::{Command, RETRY_INTERVAL, Wanted};
 use crate::ui::{SoundTarget, TrackListOutput};
 use syzygy::notice::{Notice, Topic};
 use syzygy_document::arrangement::{Problem, Snapshot, arrange};
+use syzygy_document::exports::EXPORT_SAMPLE_RATE;
 use syzygy_document::model::{Model, Position, RowId};
 use syzygy_document::save_point::SavePoint;
 use syzygy_document::settings::Settings;
@@ -126,10 +127,7 @@ impl DrumApp {
         wanted: &Snapshot,
         sample_rate: u32,
     ) -> (Arrangement, Vec<Problem>) {
-        let arranged = arrange(wanted, &mut self.library, sample_rate);
-        // Sounds of tracks that were removed or changed are no longer needed.
-        self.library.retain_used(&self.model.rows);
-        arranged
+        arrange(wanted, &mut self.library, sample_rate)
     }
 
     /// Has the sounds given to the audio thread again, and what is wrong with them
@@ -143,6 +141,7 @@ impl DrumApp {
     /// no Undo back to the one before.
     pub(super) fn replace_pattern(&mut self, model: Model, save_point: SavePoint) {
         self.pattern_revision = self.pattern_revision.wrapping_add(1);
+        self.window.deferred.retain(|action| action.is_global());
         self.save_point = save_point;
         self.history.reset(&model);
         self.model = model;
@@ -168,6 +167,7 @@ impl DrumApp {
     /// [`replace_pattern`](Self::replace_pattern)).
     pub(super) fn build_arrangement(&mut self, wanted: &Snapshot, sample_rate: u32) -> Arrangement {
         let (arrangement, problems) = self.resolve_arrangement(wanted, sample_rate);
+        self.library.retain_rates(sample_rate, EXPORT_SAMPLE_RATE);
         let warning = match problems.as_slice() {
             [] => None,
             [one] => Some(format!("{}; using a synthesised sound instead", one.text)),
@@ -203,15 +203,28 @@ impl DrumApp {
             .arrangement_needed(&wanted.pattern)
             .map(|sample_rate| self.build_arrangement(&wanted.pattern, sample_rate));
         let layout = &wanted.pattern.tracks.layout;
-        let mut change = if arrangement.is_some() {
-            ClockChange::arrangement(self.audio.accepted_layout(), layout)
+        let built = arrangement.is_some();
+        let mut change = if built {
+            ClockChange::arrangement(
+                self.audio.accepted_tracks().map(|tracks| &tracks.layout),
+                layout,
+            )
         } else {
             ClockChange::Same
         };
         let previous = self.audio.accepted_tempo();
         let bar = self.audio.accepted_bar();
         let refused = self.audio.send(wanted, arrangement);
-        if self.audio.has_arrangement(&wanted.pattern) {
+        let accepted = self.audio.has_arrangement(&wanted.pattern);
+        if built {
+            if accepted {
+                self.library.retain_used(&self.model.rows);
+            } else {
+                self.library
+                    .retain_playback(&self.model.rows, self.audio.accepted_tracks());
+            }
+        }
+        if accepted {
             // The callback can finish a count between the first reading
             // and acceptance. Recheck even if it already reports Playing.
             if self.audio.accepted_tempo() != previous || self.audio.accepted_bar() != bar {
@@ -274,7 +287,7 @@ impl DrumApp {
     /// frame. It is dropped when there is no output or no such track any more,
     /// so that it never waits for good.
     pub(super) fn send_stroke(&mut self, refused: bool, ctx: &egui::Context) {
-        if ctx.input(|input| input.pointer.any_down()) {
+        if syzygy::focus::hold_preview(ctx) {
             return;
         }
         let Some(what) = self.playback.take_heard() else {

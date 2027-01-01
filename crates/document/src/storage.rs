@@ -97,6 +97,12 @@ const MAX_PATTERN_BYTES: u64 = 1024 * 1024;
 /// Reasons a pattern cannot be saved or loaded.
 #[derive(Debug, Error)]
 pub enum StorageError {
+    /// The pattern on disk is no longer the one the window opened.
+    #[error("the file was changed outside this window")]
+    Changed,
+    /// The comparison failed, so it is unsafe to replace the file.
+    #[error("could not check the file: {0}")]
+    Check(#[source] std::io::Error),
     /// The file says it uses a format version this app does not know.
     #[error("unsupported file version {0}")]
     UnsupportedVersion(u32),
@@ -762,6 +768,60 @@ fn sound_folder(path: &Path) -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
+/// In a small data folder one listing usually rules out every reverse
+/// link. Stop at a large listing or the first uncertainty and check the
+/// known names instead.
+fn no_links(folder: &Path) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|entries| {
+        entries.enumerate().all(|(index, entry)| {
+            index < 128
+                && entry
+                    .and_then(|e| e.file_type())
+                    .is_ok_and(|kind| !kind.is_symlink())
+        })
+    })
+}
+
+/// Patterns and exports must never replace a file managed by the app.
+/// Check both the chosen name and the target of an alias.
+#[must_use]
+pub fn reserved(path: &Path, folder: Option<&Path>) -> bool {
+    use crate::{files, instrument::shelf, recovery, settings};
+
+    let Some(folder) = folder else {
+        return false;
+    };
+    let target = files::destination(path);
+    let canonical = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
+    if path.parent() != Some(folder) && target.parent() != Some(&canonical) && no_links(folder) {
+        return false;
+    }
+    let library = canonical.join(shelf::FILE_NAME);
+    let managed = [
+        canonical.join(session::FILE_NAME),
+        canonical.join(settings::FILE_NAME),
+        files::lock_path(&library),
+        library,
+    ];
+    // A folder may allow opening its files by name but refuse listing.
+    // The work stays bounded even when the user keeps many patterns here.
+    managed
+        .into_iter()
+        .chain(recovery::reserved_paths(&canonical))
+        .any(|own| {
+            if files::same_destination(&own, path) || files::same_destination(&own, &target) {
+                return true;
+            }
+            if !own.is_symlink() {
+                return false;
+            }
+            let real = files::destination(&own);
+            files::same_destination(&real, &target)
+                || (own.ends_with(shelf::FILE_NAME)
+                    && files::same_destination(&files::lock_path(&real), &target))
+        })
+}
+
 /// Saves `model` to the file at `path`, replacing it if it exists.
 ///
 /// The text is written to a temporary file next to `path` and moved over it,
@@ -776,6 +836,28 @@ fn sound_folder(path: &Path) -> std::io::Result<PathBuf> {
 /// why the pattern cannot be written as text.
 pub fn save(path: &Path, model: &Model) -> Result<(), StorageError> {
     let (real, text) = prepare_save(path, model)?;
+    Ok(write_atomically(&real, text.as_bytes())?)
+}
+
+/// Save a document under the same lock in all windows, including Save As.
+/// Only an explicit Save As may omit the last known contents.
+///
+/// # Errors
+///
+/// [`StorageError::Changed`] if another writer changed the file,
+/// [`StorageError::Check`] if it cannot be checked, or a [`save`] error.
+pub fn save_document(
+    path: &Path,
+    model: &Model,
+    expected: Option<&Model>,
+) -> Result<(), StorageError> {
+    let (real, text) = prepare_save(path, model)?;
+    let _lock = crate::files::lock_changes(&real)?;
+    if let Some(expected) = expected
+        && holds_something_else(&real, expected).map_err(StorageError::Check)?
+    {
+        return Err(StorageError::Changed);
+    }
     Ok(write_atomically(&real, text.as_bytes())?)
 }
 
@@ -902,6 +984,58 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_session_link_protects_its_future_target() -> Result<(), Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data)?;
+        let link = data.join(session::FILE_NAME);
+        std::os::unix::fs::symlink("../draft.json", &link)?;
+        let target = dir.path().join("draft.json");
+        assert!(reserved(&target, Some(&data)));
+        assert!(!reserved(&data.join("draft.json"), Some(&data)));
+        assert!(!target.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_searchable_data_folder_protects_links_even_when_it_cannot_be_listed()
+    -> Result<(), Box<dyn Error>> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data)?;
+        let song = dir.path().join("song.json");
+        let kept = dir.path().join("kept.json");
+        symlink("../song.json", data.join(crate::recovery::FILE_NAME))?;
+        symlink("../kept.json", data.join("recovery-kept-99.json"))?;
+        let permissions = std::fs::metadata(&data)?.permissions();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o300))?;
+        let results =
+            [&song, &kept, &dir.path().join("other.json")].map(|path| reserved(path, Some(&data)));
+        std::fs::set_permissions(&data, permissions)?;
+        assert_eq!(results, [true, true, false]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_data_folder_reserves_its_files_before_the_first_write() -> Result<(), Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("data");
+        let pattern = dir.path().join(session::FILE_NAME);
+        let session = data.join(session::FILE_NAME);
+        assert!(reserved(&session, Some(&data)));
+        assert!(!reserved(&session, None));
+        assert!(!reserved(&pattern, Some(&data)));
+        let model = four_tracks();
+        save(&pattern, &model)?;
+        assert_eq!(load(&pattern)?, model);
+        assert!(!data.exists());
+        Ok(())
+    }
+
     #[test]
     fn equal_instruments_keep_separate_edit_groups_in_files_and_sessions()
     -> Result<(), Box<dyn Error>> {
@@ -918,26 +1052,52 @@ mod tests {
         {
             row.set_instrument(Arc::clone(made));
         }
-        save(&file, &model)?;
-        let text = std::fs::read_to_string(&file)?;
-        assert!(text.contains("\"version\": 4"));
-        assert!(!holds_something_else(&file, &model)?);
-        model.set_notation(1, "Xx?");
-        session::write(&session, &model, None)?;
-        let resumed = session::read(&session)?.ok_or("no session")?.model;
-        assert_eq!(resumed, model);
-        for mut opened in [load(&file)?, resumed] {
-            opened.add_sound(3);
-            let counts: Vec<_> = opened
-                .rows
-                .iter()
-                .map(|row| row.instrument.sounds().count())
-                .collect();
-            assert_eq!(counts, [1, 2, 1, 2]);
-            opened.add_sound(0);
-            assert_eq!(opened.made_instruments().len(), 2);
-            for row in &opened.rows {
-                assert_eq!(row.instrument.sounds().count(), 2);
+        let backup = dir.path().join("recovery.json");
+        // Swing must win over the copy labels when choosing the file version.
+        for (swing, choice, version) in [
+            (Swing::Straight, None, 4),
+            (
+                Swing::Sixteenth(SwingAmount::TRIPLET),
+                Some(Swing::Straight),
+                5,
+            ),
+            (
+                Swing::Straight,
+                Some(Swing::Eighth(SwingAmount::DEFAULT)),
+                5,
+            ),
+            (Swing::Straight, None, 4),
+        ] {
+            model.swing = swing;
+            crate::fixtures::row_mut(&mut model, 1)?.swing = choice;
+            save(&file, &model)?;
+            let text: serde_json::Value = serde_json::from_slice(&std::fs::read(&file)?)?;
+            assert_eq!(text.get("version"), Some(&serde_json::json!(version)));
+            assert!(!holds_something_else(&file, &model)?);
+            crate::recovery::write(&backup, &model)?;
+            let recovered = crate::recovery::prepare(Some(backup.clone()))
+                .offer
+                .ok_or("missing recovery pattern")?;
+            let mut draft = model.clone();
+            draft.set_notation(1, "Xx?");
+            session::write(&session, &draft, None)?;
+            let resumed = session::read(&session)?.ok_or("no session")?.model;
+            assert_eq!(resumed, draft);
+            for mut opened in [load(&file)?, resumed, recovered] {
+                assert_eq!(opened.swing, swing);
+                assert_eq!(opened.rows.get(1).ok_or("second row")?.swing, choice);
+                opened.add_sound(3);
+                let counts: Vec<_> = opened
+                    .rows
+                    .iter()
+                    .map(|row| row.instrument.sounds().count())
+                    .collect();
+                assert_eq!(counts, [1, 2, 1, 2]);
+                opened.add_sound(0);
+                assert_eq!(opened.made_instruments().len(), 2);
+                for row in &opened.rows {
+                    assert_eq!(row.instrument.sounds().count(), 2);
+                }
             }
         }
         Ok(())

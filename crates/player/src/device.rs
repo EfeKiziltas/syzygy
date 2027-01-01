@@ -33,13 +33,13 @@ impl Player {
     /// reports that the output can no longer be used, so the caller can wake
     /// up and look at [`Player::has_failed`].
     ///
-    /// On a Mac, a separate thread calls the notifier for a lost device.
-    /// On Linux the thread that renders sound can call it. A buffer
-    /// underrun alone never calls the notifier.
+    /// A separate thread calls the notifier at most once per stream.
+    /// A buffer underrun alone never calls the notifier.
     ///
     /// # Errors
     ///
-    /// The same as [`Player::new`].
+    /// The same as [`Player::new`], or [`AudioError::Notifier`] if the
+    /// notification thread could not start.
     pub fn with_notifier(tempo: Tempo, notifier: Notifier) -> Result<Self, AudioError> {
         Self::open_default(tempo, Some(notifier))
     }
@@ -77,7 +77,7 @@ fn open(
     notifier: Option<Notifier>,
 ) -> Result<Player, AudioError> {
     let channels = usize::from(config.channels);
-    let (mut callback, player) = connect(config.sample_rate, channels, tempo, notifier);
+    let (mut callback, player) = connect(config.sample_rate, channels, tempo, notifier)?;
     let shared = Arc::clone(&callback.shared);
     let stream = device.build_output_stream(
         config,

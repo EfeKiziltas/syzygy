@@ -246,6 +246,9 @@ impl SettingsFile {
 /// Writes `settings` to the file at `path`, and makes its folder if there is none.
 fn write(path: &Path, settings: Settings) -> Result<(), SettingsError> {
     std::fs::create_dir_all(path.parent().unwrap_or(Path::new("")))?;
+    // The file may have been replaced since launch. Only another readable
+    // settings file (or no file) is safe to replace.
+    read(path)?;
     write_atomically(path, settings.to_json()?.as_bytes())?;
     Ok(())
 }
@@ -403,8 +406,12 @@ mod tests {
         std::fs::write(&path, "of another window")?;
         file.keep(settings);
         assert_eq!(std::fs::read_to_string(&path)?, "of another window");
-        // Back to those of a first launch is a change like any other.
         file.keep(Settings::default());
+        assert!(file.problem().is_some());
+        assert_eq!(std::fs::read_to_string(&path)?, "of another window");
+        std::fs::write(&path, changed()?.to_json()?)?;
+        file.keep_now(Settings::default());
+        assert!(file.problem().is_none());
         assert_eq!(SettingsFile::open(Some(path)).0, Settings::default());
         Ok(())
     }
@@ -434,7 +441,10 @@ mod tests {
         // A folder is where the file is to go.
         std::fs::create_dir(&path)?;
         file.keep(changed()?);
-        assert!(matches!(file.problem(), Some(SettingsError::Write(_))));
+        assert!(matches!(
+            file.problem(),
+            Some(SettingsError::Read(ReadError::NotAFile))
+        ));
         // Back at what is kept there is nothing to write, so nothing is wrong.
         file.keep(first);
         assert!(file.problem().is_none());

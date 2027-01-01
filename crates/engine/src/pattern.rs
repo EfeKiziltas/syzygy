@@ -38,6 +38,18 @@ fn lcm_beats(first: Beats, second: Beats) -> Option<Beats> {
 }
 
 impl Pattern {
+    /// Are the tracks identical apart from their MIDI export notes?
+    /// The written score and playback both depend on the stroke itself.
+    #[must_use]
+    pub fn same_score(&self, other: &Self) -> bool {
+        let Self { tracks } = self;
+        tracks.len() == other.tracks.len()
+            && tracks.iter().zip(&other.tracks).all(|(track, next)| {
+                let Track { part, cell, step } = track;
+                *cell == next.cell && *step == next.step && part.same_stroke(&next.part)
+            })
+    }
+
     /// The time after which all cells and their swing phases start together.
     ///
     /// This is the least common multiple of the track cycles. Returns `None`

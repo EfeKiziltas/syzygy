@@ -117,6 +117,4 @@ jobs:
         with:
           tool: cargo-audit
       - name: Known vulnerabilities in dependencies
-        # AccessKit needs zbus 5 on Linux. Neither macOS target includes it.
-        # Remove this exception once AccessKit uses zbus 6.9 or later.
-        run: cargo audit --ignore RUSTSEC-2026-0724
+        run: cargo audit
