@@ -57,12 +57,52 @@ conversion preserves, normalises, derives or drops.
   expire? Make invalid combinations impossible in the type where practical.
   Remove, restore and reorder a track before another frame plays. Check that
   restoring its ID preserves its clock and a replacement gets a fresh one.
+- As a caller outside the module, try to shorten one collection in a
+  snapshot. In a fresh snapshot, reverse just the IDs without changing any lengths.
+  A length check catches only the first mistake. Can either mismatch reach
+  playback? Compare with a legitimate reorder through the model. If the
+  API lets a caller break the rule, recommend the narrowest fix at its
+  owner and name any callers that must migrate. Report separately whether
+  the app actually produced such a mismatch.
 - Does the engine supply each sounding step's absolute index, boundary and
   duration? Check playback, export and display against the same hand-counted
   pattern with rests. Use the nominal length for the editing grid.
 - Before adding history, can an existing owner keep or move the state instead?
   Name its owner and bound. Test what survives an empty buffer, what expires
   on the next frame and what a restart clears.
+
+## Try one more value
+
+Before deciding what can wait, try a likely addition in a disposable copy.
+Look for constants, reserved numbers and missing values as well as enums.
+What will a new maintainer have to remember without a compiler error?
+
+1. Pick a value already expressible and one that needs a new case. For
+   swing, 3:1 is already 75%. A 4:3 pair puts the offbeat at 4/7 of the
+   pair. Neither 57% nor an exact triplet preserves it.
+2. Extend the owner first. Record where compilation stops. Resolve one
+   boundary at a time until the other crates can be checked. Run each
+   consumer's tests separately if one crate still fails to build. Exercise
+   both directions of each conversion with the extra value. Check the
+   stored representation, the published timing and the selected menu item
+   against independent expectations. A round trip can hide two matching errors.
+3. If an old test passes, show that it exercised the extra value. In a copy,
+   map it to an existing choice in one writer at a time. Which assertion fails?
+   Record any caller that silently accepts the wrong value.
+
+On [the pre-2.2.3 code](https://github.com/EfeKiziltas/syzygy/tree/90d76894cf9b269d01a4e62c05f7d5e5288f9e67),
+nine focused tests passed with a trial 4:3 value. Two test lists repeated
+the assumption that 2:1 was the only exact ratio. Extending those lists showed
+that both the file writer and the player encoded 4:3 as 2:1. Existing ratios
+worked, so the first plan tied the safeguard to a future feature. The trial
+had already shown what could go wrong. In 2.2.3 [the engine](crates/engine/src/swing.rs)
+names every exact choice. The compiler flags both writers and the existing
+round-trip tests catch an incorrect mapping. The only exact choice remains 2:1.
+
+For each recommendation, say what failed today, what failed only in the
+trial and what remains a preference. Explain why a safeguard belongs in
+this change or what concrete constraint prevents it. Keep the trial feature
+out of the product unless requested.
 
 ## Swing through the next edit
 

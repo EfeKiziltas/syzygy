@@ -14,7 +14,7 @@ must stay true, [pick contrasting cases](TESTING.md#test-both-sides-of-a-rule) a
 1. **Whose job is it?** One type owns a rule and its state. Group fields that must stay in step.
    Trace every caller. Use the same rules to predict an outcome and carry it out.
 2. **Is it already said somewhere?** Sliders and files use one `knobs` list for names and ranges.
-3. **One more case?** Prefer code where the compiler flags each place to change.
+3. **[One more value?](TESTING.md#try-one-more-value)** Prefer code where the compiler flags each place to change.
 4. **Which way does it depend?** engine ← audio ← export ← document ← app, and audio ← player ← app.
    Only the player knows the sound card. Keep sound out of the engine and windows out of the document.
    Question new dependencies. Tests fake the clock, dialogs and output through `Host` and `AudioOutput`.
@@ -36,12 +36,10 @@ Fallible tests return `Result<(), Box<dyn Error>>` and use `?` and `ok_or`.
 of unit variants with `all_variants!`. `dead_code` can miss exported variants and those constructed elsewhere.
 
 **Use stable identities.** Equal settings can belong to independent copies. What survives replacement?
-Carry `RowId` across delays and use `Model::place_of` to detect moves and removal. Recheck
-the target before acting. Undo can put a different draft in the same sound slot.
-
-**Preserve identity across temporary absence.** Before processing advances, remove, restore, replace
-and reorder an ID. Try a new ID and restore after a frame. Delayed actions must survive neighbouring
-controls appearing and resizing, yet expire with their document. Reopen the same file and test adjacent controls.
+Carry `RowId` across delays. Use `Model::place_of` for moves and removal. Recheck the target before acting.
+Undo can change the draft in the same sound slot. Preserve identity across temporary absence. Remove, restore,
+replace and reorder an ID before processing advances. Try a new ID and restore after a frame. Delayed actions
+survive neighbours appearing and resizing but expire with their document. Reopen the same file and test adjacent controls.
 
 **Let the type hold the rule.** Validate once at construction, as `Tempo::new`
 does. Prefer an enum for flags that change together or when a third case is near.
@@ -101,7 +99,7 @@ Keep accepted rates across forced resends. Drain between UI reads and check labe
   At the narrowest step a rest must still show and be less prominent than a ghost stroke.
 - `harness.run()` settles events. Use `step()` and `fake::advance` for frame and idle timing.
   Mix fresh and queued events. Replay clicks from before and during a drag, dialog or write.
-  Commit the last character as a button appears. Test raw pointer targets and reader actions.
+  Type the first digit on mouse release. Commit the last character as a button appears. Test raw pointer and reader targets.
   Replace a sound between press and release. Try both panels of a shared instrument and a late knob turn.
 - **Test the gaps between events.** Act while a command waits and again after acceptance but
   before the first buffer. With an action pending, compare the original queue recovering with
@@ -146,10 +144,10 @@ Check the full diff again after fixes. Name each changed rule's owner, observabl
 and test or lint. Run strict Clippy on production code. Report gaps and partial checks.
 
 1. **Challenge promises** in code, commits, descriptions and this guide. Look for "cannot", "never",
-   "always" and "only". Try the smallest fix before weakening one. For a complete enum list, try a
-   new variant in a copy. Check states, loops and generators, including symbols in text. Test
-   promised order independently. Only when changing `all_variants!`, test omissions and repeats with
-   matching lengths. Pair each `compile_fail` with a passing twin. Stable rustdoc ignores error
+   "always" and "only". Try the smallest fix before weakening one. In a copy, add a variant to an enum
+   with a complete list. Try constants and special meanings of `None` too. Check states, loops, generators
+   and text symbols. Test promised order independently. Only when changing `all_variants!`, test omissions
+   and repeats with matching lengths. Pair each `compile_fail` with a passing twin. Stable rustdoc ignores error
    codes. To test validation, limit a setting in a copy, only in the reader. Save and reopen a
    pattern and session at the limit. Just over it, expect the error and both files unchanged.
 2. **Exercise the whole task.** When changing a model or how its fields travel, add a field in a disposable copy
@@ -185,9 +183,11 @@ the author's verdict. It works in a copy and changes, posts and starts nothing i
 there is no issue, say so and never invent one. For design, trace two likely additions, count the places to
 change and identify those the compiler misses. Give the cost, size, risk and timing of any recommendation.
 
-**Follow-up.** Verify findings in code. For defects in the change and recurring bugs,
-start with a failing test and fix promptly. Recommend action on others. Defer only for
-technical reasons, never effort alone. If a weakness caused a bug, fix it now.
+**Follow-up.** Verify each finding in code and account for it in the plan. For defects in the change
+and recurring bugs, start with a failing test and fix the cause promptly. If a weakness caused a bug, fix it now.
+If a realistic trial silently loses meaning or a public API allows inconsistent state, recommend the smallest
+safeguard now. Separate these risks from shipped bugs and the trial feature. Recommend action on other findings.
+Defer only for a technical reason, never effort alone. State the reason and the test that would justify revisiting it.
 
 **Learn from misses.** If a review could have caught a finding, strengthen the check or ask about that class of mistake.
 Compare guide edits rule by rule, check links and examples and keep this file within 200 lines.

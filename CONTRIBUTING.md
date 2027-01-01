@@ -112,6 +112,18 @@ with a percentage or an exact triplet, for example
 percentages with `SwingAmount::new`. Straight patterns without overrides
 still use the oldest version sufficient for the remaining settings.
 
+For a new feel, [try the value first](TESTING.md#try-one-more-value).
+Reuse an existing percentage when it is exact. For a new exact proportion,
+extend [`ExactRatio`](crates/engine/src/swing.rs) and its `ALL` list.
+Follow the compiler through timing, [labels](crates/app/src/ui/swing.rs),
+[storage](crates/document/src/storage.rs) and the [player](crates/player/src/player.rs).
+Check the reverse conversions too. A new byte can still decode as straight.
+Test both subdivisions, pattern and track overrides, and file version selection.
+Keep existing encodings readable. Require a newer file version only for
+patterns that use the new ratio, including a single track override.
+Try declaring such a file as version 5. The reader must refuse it. Check
+that correctly versioned patterns reopen through sessions and recovery.
+
 Apply `StepDuration::swung` before converting the track to master beats.
 Use `time_of` and `duration_at` for actual positions and widths. The nominal
 `beats` is for the editing grid. The cycle includes the swing phase as
@@ -176,6 +188,21 @@ When a release adds a new kind, knob, colour or track setting, check
 `crates/document/src/instrument/shelf.rs` for anything saved on the list.
 Raise each affected version once per release. Test reading the older files
 and refusing a newer version without overwriting it.
+
+## Playback snapshots
+
+Construct a [`Snapshot`](crates/document/src/arrangement.rs) with `Snapshot::of`.
+It keeps track IDs, local tempos, voices and mixer strips in the same row
+order. Use `Snapshot::playback()` to borrow them together. WAV preparation
+also needs the separate mute and solo decisions. A track with zero gain
+can still be unmuted.
+
+For redraw, `Layout::changes_clocks` checks IDs in order first. Once they
+match, comparing tempo slices is enough for the tempo part of that check.
+For alignment, a move alone need not change a track's clock. Keep matching
+by ID in `Layout::changes_track_tempo`. Move two rows at the same tempo,
+then repeat with only one row at its own, different tempo. Neither move
+should count as a tempo change. Also edit the tempo without moving a row.
 
 ## List every choice
 
@@ -253,11 +280,12 @@ there are up to you, and older releases call the file broken if they are wrong:
 
 The compiler does not say what else has to know of the setting:
 
-- **Playback and WAV**, if it changes the sound: they are given a `Snapshot`, in
-  `crates/document/src/arrangement.rs`. What takes a new arrangement goes into its
-  `Tracks`, and nothing more is needed. What can change while it plays has a place of
-  its own there. The compiler then asks for it in `crates/app/src/audio_link.rs`, which
-  sends it, and in `crates/document/src/exports.rs`, which writes the WAV file.
+- For **playback and WAV**, put changes that require a new arrangement in
+  `Tracks` and check `Tracks::same_playback`. Give independently adjustable
+  settings their own field in the [snapshot](#playback-snapshots).
+  When adding a field to the borrowed `Playback` view, follow the compiler
+  through `crates/app/src/audio_link.rs` and `crates/document/src/exports.rs`.
+  Check which changes rebuild the arrangement and which reuse it.
 - **MIDI and the overview**: they read the `Model` itself.
 
 For the app, add the field to `Settings` and follow the compiler. It stops where the
