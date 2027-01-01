@@ -417,7 +417,8 @@ fn saving_to_an_unwritable_place_is_an_error() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let mut app = silent();
     // A directory cannot be written as a file.
-    assert!(!app.save_to(directory.path()));
+    let folder = tempfile::tempdir_in(directory.path())?;
+    assert!(!app.save_to(folder.path()));
     assert!(status_text(&app)?.starts_with("Could not save"));
     assert_eq!(app.shown().map(|s| s.level), Some(Level::Error));
     assert!(app.save_point.path().is_none());
@@ -530,6 +531,19 @@ fn save_writes_to_the_current_file_and_asks_only_when_there_is_none() -> Result<
     harness.get_by_label("Save as…").click();
     harness.run();
     assert_eq!(harness.state().save_point.path(), Some(other.as_path()));
+    let mut files = std::fs::read_dir(directory.path())?
+        .map(|entry| entry.map(|file| file.file_name()))
+        .collect::<Result<Vec<_>, _>>()?;
+    files.sort_unstable();
+    assert_eq!(
+        files,
+        [
+            ".kept.json.lock",
+            ".other.json.lock",
+            "kept.json",
+            "other.json"
+        ]
+    );
     Ok(())
 }
 
@@ -542,7 +556,8 @@ fn cancelling_save_as_or_failing_to_save_keeps_the_edit() -> Result<(), Box<dyn 
     assert!(!app.save(&ctx));
     assert!(app.is_edited());
     // A folder cannot be written as a file.
-    answer(&host, directory.path().to_owned());
+    let folder = tempfile::tempdir_in(directory.path())?;
+    answer(&host, folder.path().to_owned());
     assert!(!app.save(&ctx));
     assert!(app.is_edited());
     assert!(app.save_point.path().is_none());
@@ -581,10 +596,15 @@ fn a_file_that_something_else_changed_is_not_overwritten_by_save() -> Result<(),
 fn save_respects_the_other_writers_lock_and_keeps_the_edit() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("song.json");
+    let old_name = dir.path().join("song.json.lock");
+    std::fs::write(&old_name, b"keep")?;
     let mut app = quiet();
     assert!(app.save_to(&path));
     let before = std::fs::read(&path)?;
-    let writer = std::fs::File::create(path.with_added_extension("lock"))?;
+    let writer = std::fs::File::options()
+        .write(true)
+        .open(dir.path().join(".song.json.lock"))?;
+    assert_eq!(writer.metadata()?.len(), 0);
     writer.try_lock()?;
     let ctx = egui::Context::default();
     app.model.bpm = tempo(73);
@@ -607,6 +627,7 @@ fn save_respects_the_other_writers_lock_and_keeps_the_edit() -> Result<(), Box<d
     assert!(app.is_edited());
     assert!(app.save_to(&path));
     assert_eq!(storage::load(&path)?.bpm, tempo(73));
+    assert_eq!(std::fs::read(old_name)?, b"keep");
     Ok(())
 }
 
@@ -635,7 +656,7 @@ fn patterns_and_exports_cannot_replace_the_apps_files() -> Result<(), Box<dyn Er
     for name in [
         "settings.json",
         "instruments.json",
-        "instruments.json.lock",
+        ".instruments.json.lock",
         "last-session.json",
         "recovery.json",
         "recovery-session.json",
@@ -730,7 +751,7 @@ fn aliases_of_the_recovery_file_are_reserved_too() -> Result<(), Box<dyn Error>>
     let library = dir.path().join("library.json");
     std::fs::write(&library, b"[]")?;
     symlink(&library, data.join("instruments.json"))?;
-    assert!(!app.save_to(&library.with_added_extension("lock")));
+    assert!(!app.save_to(&dir.path().join(".library.json.lock")));
     Ok(())
 }
 
@@ -1011,7 +1032,7 @@ fn a_readable_lock_still_excludes_writers_in_a_shared_folder() -> Result<(), Box
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("lesson.json");
-    let lock = path.with_added_extension("lock");
+    let lock = dir.path().join(".lesson.json.lock");
     let mut app = quiet();
     assert!(app.save_to(&path));
     let before = std::fs::read(&path)?;

@@ -959,10 +959,10 @@ mod tests {
 
     #[test]
     fn another_writer_can_finish_before_a_kit_save_is_retried() -> Result<(), Box<dyn Error>> {
-        let (_folder, file, mut kit) = one_each()?;
+        let (folder, file, mut kit) = one_each()?;
         let mut sounds = kit.sounds(Instrument::Ride).clone();
         sounds.get_mut(0).design = Kit::shipped().sounds(Instrument::Ride).get(1).design;
-        let writer = std::fs::File::create(file.with_added_extension("lock"))?;
+        let writer = std::fs::File::create(folder.path().join(".kit.json.lock"))?;
         writer.try_lock()?;
         let busy = kit.keep(&file, Instrument::Ride, &sounds);
         assert!(

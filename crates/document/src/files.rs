@@ -8,7 +8,7 @@
 //! path with `std::fs::read` would freeze the window or eat all the memory, so
 //! every read in the app goes through `read_limited`.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufWriter, Read, Write};
@@ -210,22 +210,26 @@ impl Drop for FileLock {
 }
 
 /// Hold this file from the last read through the atomic replacement of a
-/// shared list. Locking the list itself would lock yesterday's file after
+/// pattern or shared list. Locking the original would lock yesterday's file after
 /// a rename. Keep the empty neighbour so every writer sees the same lock.
 pub(crate) fn lock_changes(path: &Path) -> std::io::Result<FileLock> {
     let name = lock_path(&real_path(path)?);
     FileLock::open(&name).map_err(|error| lock_error(&name, error))
 }
 
-/// Long names can fill the whole 255-byte component. Serialise their
-/// saves on one short neighbour in that directory.
+/// Use the same hidden neighbour on every platform, including shared folders.
+/// Names that would exceed 255 bytes share one short lock in that directory.
 pub(crate) fn lock_path(path: &Path) -> PathBuf {
-    let name = path.with_added_extension("lock");
-    if name.file_name().is_some_and(|s| s.len() > 255) {
-        path.with_file_name(".syzygy-long-name.lock")
-    } else {
-        name
+    let Some(file) = path.file_name() else {
+        return path.to_owned();
+    };
+    let mut name = OsString::from(".");
+    name.push(file);
+    name.push(".lock");
+    if name.len() > 255 {
+        return path.with_file_name(".syzygy-long-name.lock");
     }
+    path.with_file_name(name)
 }
 
 fn lock_error(name: &Path, error: fs::TryLockError) -> std::io::Error {
@@ -453,10 +457,34 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_lock_counts_both_the_dot_and_suffix_towards_the_limit() {
+        let folder = Path::new("folder");
+        let fits = "a".repeat(249);
+        assert_eq!(
+            lock_path(&folder.join(&fits)),
+            folder.join(format!(".{fits}.lock"))
+        );
+        assert_eq!(
+            lock_path(&folder.join("a".repeat(250))),
+            folder.join(".syzygy-long-name.lock")
+        );
+        assert_eq!(lock_path(Path::new(".")), Path::new("."));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hidden_locks_preserve_the_exact_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = Path::new(OsStr::from_bytes(b"folder/.beat-\xff.json"));
+        let lock = OsStr::from_bytes(b"folder/..beat-\xff.json.lock");
+        assert_eq!(lock_path(path), Path::new(lock));
+    }
+
+    #[test]
     fn a_lock_error_is_preserved_when_the_file_system_does_not_support_locking() {
         let error = std::io::Error::from(std::io::ErrorKind::Unsupported);
         assert_eq!(
-            lock_error(Path::new("kit.json.lock"), fs::TryLockError::Error(error)).kind(),
+            lock_error(Path::new(".kit.json.lock"), fs::TryLockError::Error(error)).kind(),
             std::io::ErrorKind::Unsupported
         );
     }
@@ -470,6 +498,8 @@ mod tests {
         fs::write(&target, b"before")?;
         std::os::unix::fs::symlink(&target, &link)?;
         let guard = lock_changes(&link)?;
+        assert!(folder.path().join(".kit.json.lock").is_file());
+        assert!(!folder.path().join(".link.json.lock").exists());
         write_atomically(&target, b"after")?;
         let busy = lock_changes(&target).err().ok_or("lost the lock")?;
         assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);
@@ -488,7 +518,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let song = dir.path().join("song.json");
         let target = dir.path().join("settings.json");
-        std::os::unix::fs::symlink(&target, song.with_added_extension("lock"))?;
+        std::os::unix::fs::symlink(&target, dir.path().join(".song.json.lock"))?;
         assert!(lock_changes(&song).is_err());
         assert!(!target.exists());
         fs::write(&target, b"saved")?;

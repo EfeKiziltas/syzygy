@@ -648,7 +648,7 @@ mod tests {
         let one = named("One")?;
         shelf.keep(&one)?;
         let original = std::fs::read(&file)?;
-        let lock = file.with_added_extension("lock");
+        let lock = folder.path().join(".instruments.json.lock");
         std::fs::remove_file(&lock)?;
         std::fs::create_dir(&lock)?;
         let error = shelf
@@ -658,7 +658,7 @@ mod tests {
         assert_eq!(std::fs::read(&file)?, original);
         assert_eq!(shelf.own(), std::slice::from_ref(&one));
         assert!(
-            error.to_string().contains("instruments.json.lock"),
+            error.to_string().contains(".instruments.json.lock"),
             "{error}"
         );
         std::fs::remove_dir(&lock)?;
@@ -675,7 +675,9 @@ mod tests {
         let mut shelf = Shelf::open(Some(file.clone())).0;
         let one = named("One")?;
         shelf.keep(&one)?;
-        let writer = std::fs::File::create(file.with_added_extension("lock"))?;
+        let writer = std::fs::File::options()
+            .write(true)
+            .open(folder.path().join(".instruments.json.lock"))?;
         writer.try_lock()?;
         for result in [shelf.keep(named("Two")?.as_ref()), shelf.forget(&one)] {
             assert!(
