@@ -82,7 +82,7 @@ pub enum Found {
     Pattern(Model),
     /// A copy that cannot be read, which has this name now.
     Kept(String),
-    /// A copy that cannot be read and could not be moved, so it is still there.
+    /// An unreadable copy or a symbolic link that must stay in place.
     Blocked,
 }
 
@@ -135,7 +135,14 @@ impl RecoveryCopy {
         match wanted {
             Some(model) if self.needs_write(model) => match write(path, model) {
                 Ok(()) => self.holds = Some(model.clone()),
-                Err(_) => self.failing = true,
+                Err(_) => {
+                    // Undo must not clear the warning on the strength of a
+                    // copy that was replaced by a link.
+                    if path.is_symlink() {
+                        self.holds = None;
+                    }
+                    self.failing = true;
+                }
             },
             Some(_) => {}
             None => {
@@ -173,8 +180,8 @@ impl RecoveryCopy {
         };
         (self.needs_write(wanted)
             && self.can_be_written()
-            && storage::prepare_save(path, wanted).is_ok())
-            || matches!(storage::file_matches(path, wanted), Ok(true))
+            && storage::save_text(path, wanted).is_ok())
+            || (!path.is_symlink() && matches!(storage::file_matches(path, wanted), Ok(true)))
     }
 
     /// Whether `path` is a file that the app keeps for the copy, also when it is
@@ -307,12 +314,13 @@ fn find(primary: PathBuf) -> (Option<PathBuf>, Found, Option<String>) {
 /// # Errors
 ///
 /// The error of [`storage::save`], or [`StorageError::Io`] when the folder
-/// cannot be made.
+/// cannot be made or the copy is a symbolic link.
 pub fn write(path: &Path, model: &Model) -> Result<(), StorageError> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    storage::save(path, model)
+    let text = storage::save_text(path, model)?;
+    Ok(files::write_exact(path, text.as_bytes())?)
 }
 
 /// What is kept at `path`. A file that this version cannot read may still hold
@@ -320,9 +328,13 @@ pub fn write(path: &Path, model: &Model) -> Result<(), StorageError> {
 /// instrument or a setting that this one does not know. It is moved to a name of
 /// its own, so that neither the copy of this session nor a later one can overwrite
 /// it. If it cannot be moved it stays where it is, and the caller must not write
-/// or remove it.
+/// or remove it. A symbolic link is always left in place.
 #[must_use]
 pub fn read(path: &Path) -> Found {
+    // Neither offer someone else's pattern as a draft nor move its link.
+    if path.is_symlink() {
+        return Found::Blocked;
+    }
     if !path.exists() {
         return Found::Nothing;
     }
@@ -345,8 +357,11 @@ pub fn read(path: &Path) -> Found {
 /// just moved aside, the session's copy waits for a later launch, so that no
 /// copy is ever put in the place of another.
 fn read_or_adopt(path: &Path) -> Found {
+    let fallback = fallback_path(path);
     match read(path) {
-        Found::Nothing if std::fs::rename(fallback_path(path), path).is_ok() => read(path),
+        Found::Nothing if !fallback.is_symlink() && std::fs::rename(fallback, path).is_ok() => {
+            read(path)
+        }
         found => found,
     }
 }
@@ -354,7 +369,9 @@ fn read_or_adopt(path: &Path) -> Found {
 /// Removes the copy at `path`, if any.
 fn remove(path: &Path) {
     // Nothing to do if it is already gone or cannot be removed: it is only offered again.
-    let _ = std::fs::remove_file(path);
+    if !path.is_symlink() {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
@@ -365,20 +382,59 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_recovery_link_needs_a_writable_target() -> Result<(), Box<dyn Error>> {
+    fn a_link_cannot_redirect_either_recovery_copy() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join(FILE_NAME);
         let target = directory.path().join("elsewhere.json");
         std::os::unix::fs::symlink(&target, &path)?;
-        let mut copy = prepare(Some(path.clone())).copy;
-        assert!(!copy.can_be_written());
+        let mut startup = prepare(Some(path.clone()));
+        assert!(startup.offer.is_none());
         assert!(!target.exists());
-        std::fs::write(&target, "")?;
-        assert!(copy.can_be_written());
         let model = Model::default();
-        copy.write_now(Some(&model));
+        startup.copy.write_now(Some(&model));
+        let fallback = fallback_path(&path);
+        assert_eq!(storage::load(&fallback)?, model);
         assert!(path.is_symlink());
+
+        std::fs::rename(&fallback, &target)?;
+        std::os::unix::fs::symlink(&target, &fallback)?;
+        assert!(!startup.copy.can_be_written());
+        assert!(!startup.copy.can_offer(&model));
+        startup.copy.write_now(Some(&at_tempo(81)));
+        assert!(startup.copy.is_failing());
+        // Undo cannot bring back the copy that was replaced by the link.
+        let now = Instant::now();
+        startup.copy.keep(Some(&model), now);
+        assert!(startup.copy.is_failing());
+        assert!(startup.copy.wait(now).is_some());
         assert_eq!(storage::load(&target)?, model);
+        drop(startup);
+        let blocked = prepare(Some(path));
+        assert!(blocked.offer.is_none());
+        assert!(!blocked.copy.can_offer(&model));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_neither_adopts_nor_removes_a_link_to_another_file() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let fallback = fallback_path(&path);
+        let song = directory.path().join("song.json");
+        storage::save(&song, &at_tempo(105))?;
+        std::os::unix::fs::symlink(&song, &fallback)?;
+        let mut startup = prepare(Some(path.clone()));
+        assert!(fallback.is_symlink());
+        assert!(startup.offer.is_none());
+        startup.copy.write_now(Some(&at_tempo(155)));
+        assert_eq!(storage::load(&path)?, at_tempo(155));
+
+        std::fs::remove_file(&path)?;
+        std::os::unix::fs::symlink(&song, &path)?;
+        startup.copy.write_now(None);
+        assert!(path.is_symlink());
+        assert_eq!(storage::load(&song)?, at_tempo(105));
         Ok(())
     }
 
