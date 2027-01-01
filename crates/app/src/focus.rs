@@ -228,20 +228,23 @@ pub fn hold_preview(ctx: &Context) -> bool {
     ctx.input(|i| i.pointer.any_down()) || press_waiting(ctx)
 }
 
-/// A new pattern must not inherit clicks, shortcuts or typing queued for
-/// the old one. Keep releases so egui can retire keys and held buttons.
+/// Discard commands for the old pattern. Let egui see held transport keys
+/// and releases so the next repeat cannot start the new pattern.
 pub fn forget_pattern_input(ctx: &Context) {
     let events = ctx.plugin_or_default::<WindowEvents>();
     let mut events = events.lock();
     events.after_edit.retain(|event| {
         matches!(
             event,
-            egui::Event::Key { pressed: false, .. }
+            egui::Event::Key {
+                key: egui::Key::Space | egui::Key::Enter,
+                ..
+            } | egui::Event::Key { pressed: false, .. }
                 | egui::Event::PointerButton { pressed: false, .. }
         )
     });
     events.commit_pass = false;
-    events.old.waiting = events.old.waiting.min(events.after_edit.len());
+    events.old.waiting = events.after_edit.len();
 }
 
 /// Did the click released in this pass start on the current output?

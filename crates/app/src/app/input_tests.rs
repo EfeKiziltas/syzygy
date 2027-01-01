@@ -1730,30 +1730,42 @@ fn a_reader_finishing_a_knob_with_play_or_listen_hears_only_that_action() -> Tes
 
 #[test]
 fn opening_retires_input_queued_behind_a_field_commit() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("other.json");
-    let (mut h, menu, output, host) = with_menu();
-    h.run();
-    h.get_by_label(TEMPO).click();
-    h.run();
-    let mut next = h.state().model.clone();
-    next.bpm = super::test_support::tempo(137);
-    syzygy_document::storage::save(&path, &next)?;
-    answer(&host, path);
-    menu.send(MenuAction::Open)?;
-    let play = delayed_click(h.get_by_label("Play"));
-    let space = super::test_support::space_bar();
-    let mut release = space.clone();
-    if let egui::Event::Key { pressed, .. } = &mut release {
-        *pressed = false;
+    for held in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("other.json");
+        let (mut h, menu, output, host) = with_menu();
+        h.run();
+        h.get_by_label(TEMPO).click();
+        h.run();
+        let mut next = h.state().model.clone();
+        next.bpm = super::test_support::tempo(137);
+        syzygy_document::storage::save(&path, &next)?;
+        answer(&host, path);
+        menu.send(MenuAction::Open)?;
+        let play = delayed_click(h.get_by_label("Play"));
+        let space = super::test_support::space_bar();
+        let mut release = space.clone();
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        h.input_mut().events.extend([play, space]);
+        if !held {
+            h.event(release);
+        }
+        h.run();
+        assert_eq!(h.state().model, next);
+        assert!(!calls(&output).iter().any(makes_sound));
+        if held {
+            h.key_down(egui::Key::Space);
+            h.step();
+            assert!(!calls(&output).iter().any(makes_sound));
+            h.key_up(egui::Key::Space);
+            h.run();
+        }
+        h.key_press(egui::Key::Space);
+        h.run();
+        assert!(calls(&output).contains(&Call::Play));
     }
-    h.input_mut().events.extend([play, space, release]);
-    h.run();
-    assert_eq!(h.state().model, next);
-    assert!(!calls(&output).iter().any(makes_sound));
-    h.key_press(egui::Key::Space);
-    h.run();
-    assert!(calls(&output).contains(&Call::Play));
     Ok(())
 }
 
