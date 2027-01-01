@@ -81,6 +81,16 @@ For example, at `d5187f0` nine warnings referred to one getter,
 once and the golden tests four times. Removing both records exposed one
 uncovered function and three uncovered lines.
 
+Search for the function name **anywhere in the symbol**. In the local
+[2.2.3 review](https://github.com/EfeKiziltas/syzygy/pull/31), 33 warnings
+were eleven zero-hash mappings each for `low_db`, `mid_db` and `high_db`.
+The audio unit tests called each getter once and the golden tests four
+times. The document tests called `low_db` twice more under a symbol ending
+in the caller's crate name. Removing only the two records ending in
+`low_db` left those two calls. Removing all three records exposed one
+uncovered function and three lines. Removing all seven records for the
+three getters together exposed three uncovered functions and nine lines.
+
 ## What is not measured
 
 Whole files only, each one a thin layer over something that needs a real device or window.
