@@ -168,7 +168,8 @@ impl FileLock {
     /// Recovery and ordinary saves must both notice an existing lock,
     /// even if only its owner can write the empty file.
     pub(crate) fn open(name: &Path) -> Result<Self, fs::TryLockError> {
-        // Never create a target through a dangling link or block on a pipe.
+        // A linked neighbour could point at a song. Replacing that song
+        // would let another writer lock a different file under the same name.
         File::create_new(name)
             .or_else(|error| {
                 if error.kind() == std::io::ErrorKind::AlreadyExists
@@ -490,6 +491,9 @@ mod tests {
         std::os::unix::fs::symlink(&target, song.with_added_extension("lock"))?;
         assert!(lock_changes(&song).is_err());
         assert!(!target.exists());
+        fs::write(&target, b"saved")?;
+        assert!(lock_changes(&song).is_err());
+        assert_eq!(fs::read(&target)?, b"saved");
         Ok(())
     }
 

@@ -394,6 +394,10 @@ screens, scroll down to reach the lower tracks and the overview.
   or replaced by another pattern. If it cannot be written, a notice says so and
   Syzygy tries again every minute. A second Syzygy opened at the same time keeps
   no copy, says so, and leaves it to the first what the next launch starts with.
+  Syzygy leaves symbolic links at either recovery location untouched. If
+  `recovery.lock` itself is a symbolic link, Syzygy warns you and leaves
+  both the recovery copy and the last session alone. Use Save to keep
+  your work. Close all windows before moving the link aside and reopening.
   A copy that this version cannot read, such as one from a newer version, is
   moved to `recovery-kept.json` next to it (or `recovery-kept-2.json` and so on,
   so that none is replaced) and is not offered by itself.

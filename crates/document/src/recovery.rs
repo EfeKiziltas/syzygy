@@ -208,20 +208,22 @@ pub struct Startup {
     pub offer: Option<Model>,
     /// Why the ordinary recovery location was unavailable.
     pub warning: Option<String>,
-    /// Another Syzygy is open, which keeps the files for the next launch.
+    /// Another Syzygy owns the files for next launch, or the lock
+    /// is unsafe and this run must leave them alone just like a second one.
     pub is_second: bool,
 }
 
-/// Another Syzygy holds the lock.
-struct Taken;
-
-/// Locks the file at `path`, making it and its folder first. Where that cannot
-/// be done, such as on a file system without locks, the app goes on without.
-fn claim(path: &Path) -> Result<Option<FileLock>, Taken> {
-    // A folder that cannot be made shows when the file is opened.
+/// Keep the existing best effort on file systems without locks. A linked
+/// lock that we cannot take could belong to another running copy.
+fn claim(path: &Path) -> Result<Option<FileLock>, &'static str> {
     let _ = path.parent().map(std::fs::create_dir_all);
     match FileLock::open(path) {
-        Err(TryLockError::WouldBlock) => Err(Taken),
+        Err(TryLockError::WouldBlock) => Err(
+            "Another Syzygy was open when this one started, so this one keeps no copy of unsaved changes",
+        ),
+        Err(_) if path.is_symlink() => {
+            Err("The recovery lock is a link. Syzygy cannot keep a copy of unsaved changes")
+        }
         result => Ok(result.ok()),
     }
 }
@@ -240,19 +242,19 @@ pub fn prepare(primary: Option<PathBuf>) -> Startup {
     };
     let lock = primary.with_file_name(LOCK_NAME);
     let own = vec![fallback_path(&primary), primary.clone(), lock.clone()];
-    let Ok(held) = claim(&lock) else {
-        return Startup {
-            copy: RecoveryCopy {
-                own,
-                ..RecoveryCopy::default()
-            },
-            offer: None,
-            warning: Some(
-                "Another Syzygy was open when this one started, so this one keeps no copy of unsaved changes"
-                    .to_owned(),
-            ),
-            is_second: true,
-        };
+    let held = match claim(&lock) {
+        Ok(held) => held,
+        Err(warning) => {
+            return Startup {
+                copy: RecoveryCopy {
+                    own,
+                    ..RecoveryCopy::default()
+                },
+                offer: None,
+                warning: Some(warning.to_owned()),
+                is_second: true,
+            };
+        }
     };
     let (path, found, warning) = find(primary);
     let offer = match found {
@@ -761,6 +763,46 @@ mod tests {
             assert!(second.offer.is_none());
         }
         drop(first);
+        assert_eq!(prepare(Some(path)).offer, Some(at_tempo(107)));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_lock_keeps_the_first_runs_draft_private() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let lock = directory.path().join(LOCK_NAME);
+        let target = directory.path().join("shared.lock");
+        let mut first = first_run(directory.path());
+        first.write_now(Some(&at_tempo(107)));
+        std::fs::rename(&lock, &target)?;
+        std::os::unix::fs::symlink(&target, &lock)?;
+        let mut second = prepare(Some(path.clone()));
+        assert!(second.is_second);
+        assert!(second.offer.is_none());
+        second.copy.write_now(None);
+        assert_eq!(read(&path), Found::Pattern(at_tempo(107)));
+        drop(first);
+
+        // A link cannot stand in for the lock even once the first window
+        // is gone. It might point to a song replaced during this session.
+        for exists in [true, false] {
+            if !exists {
+                std::fs::remove_file(&target)?;
+            }
+            let blocked = prepare(Some(path.clone()));
+            assert!(
+                blocked
+                    .warning
+                    .as_deref()
+                    .is_some_and(|text| text.contains("link"))
+            );
+            assert!(blocked.is_second);
+            assert!(blocked.offer.is_none());
+            assert_eq!(target.exists(), exists);
+        }
+        std::fs::remove_file(&lock)?;
         assert_eq!(prepare(Some(path)).offer, Some(at_tempo(107)));
         Ok(())
     }
