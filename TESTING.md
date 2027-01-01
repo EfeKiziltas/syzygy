@@ -187,6 +187,9 @@ In a writable shared folder, leave the lock file readable but read-only.
 Where the system supports an exclusive lock on a read handle, hold one
 and try Save, then Save as. Both must refuse and preserve the original.
 Release it and save successfully. If locking fails, never write unlocked.
+Repeat with a write-only lock. Change the permissions on the recovery
+lock while the first window has a draft. Start a second window. Only
+the first may offer, replace or discard its copy.
 
 Check a maximum-length name and links in both directions between a pattern
 and a recovery file. Export must leave the recovery copy readable too.
@@ -198,8 +201,10 @@ snapshot. Neither choice should keep the link as a Save destination.
 
 With a named pattern open, point the recovery name at it. Edit the tempo
 and try Save. Compare the song bytes immediately, after the five-second
-copy delay and after a system Quit. Check the warning, Undo and the next
-retry. Replace an existing copy with a link and discard the edits. Leave
+copy delay and after a system Quit. Undo before and after the delay.
+A link cannot supply the old draft. Check the warning and next retry.
+An unchanged read-only copy can still supply it after Undo.
+Replace an existing copy with a link and discard the edits. Leave
 the link and its target alone. Repeat with the fallback name, including
 a launch with no primary copy. Check Restore and Discard after each failure.
 
@@ -239,12 +244,17 @@ then with the mouse down and up together and in separate frames. Stop
 must cancel Play. The new tempo and zero gain must reach the player
 before a single Play. Render a buffer between commands to detect a stray
 hit. Repeat Stop in Sound Lab. A refused Stop still has priority.
+Finish a lab save between pressing and releasing Stop, and between
+capturing and delivering an enabled Stop by reader. Both must still work.
 
 Capture both clicks and numeric adjustments while Quit covers the
 editor. Cancel, then deliver them. Check tempo, swing, master and track
 levels, EQ, Mute and Remove. In Sound Lab try a knob and In the groove
 after Keep editing. Confirm the draft and settings survived, then try
-a fresh action on each control. Check focus after cancelling.
+a fresh action on each control. Check focus after cancelling by moving
+the interrupted knob with an arrow key. Repeat with the overview folded
+and on the second conflict. Check the fold and selected conflict both
+behind the question and after Cancel.
 
 Test raw mouse events separately from accessibility actions. Commit a
 number as a button moves or becomes enabled. Check which command actually
