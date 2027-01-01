@@ -90,8 +90,8 @@ Keep accepted rates across forced resends. Drain between UI reads and check labe
 - State the setup, observable result, how to break it and what must survive a refactor.
   For a fix, see the test fail for the right reason. Derive expected values independently.
   Check the exact error, conflict or stroke, affected tracks and what must stay unchanged.
-- Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a second writer before Save and
-  between check and write too. Test aliases both ways, even on resume. Give data one fault. Reopen and edit equal and shared copies.
+- Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a second writer before Save and between check and write.
+  Test aliases both ways, even on resume. Give data one fault. Reopen and edit equal and shared copies. Check the folder as users see it.
 - Follow [TESTING.md](TESTING.md) across components. Combine features and failures. Check UI promises
   against outcomes and try the next action. Vary relationships and test round trips. Run contrasting cases together.
 - Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.

@@ -359,9 +359,13 @@ screens, scroll down to reach the lower tracks and the overview.
   pattern and propose its name for new files. The window title shows the file name and "(edited)"
   for work that still needs saving. Opening another pattern asks before
   replacing unsaved work. Quit asks about new edits. Save checks for changes on disk
-  and leaves a changed file alone. A small `.lock` file beside the pattern keeps
-  two Syzygy windows from saving over each other at the same time. Other programs
-  may ignore the lock. Save as can still replace a file you choose. With unfinished
+  and leaves a changed file alone. Saving `groove.json` leaves an empty
+  `.groove.json.lock` beside it, hidden by default in Finder. Syzygy uses
+  it during saves to stop two windows writing at once. Leave it in place.
+  Older versions left visible files such as `groove.json.lock`. These stay
+  untouched. Avoid saving the same pattern or instrument library with old and
+  new versions at once, as they use different locks. Other programs may ignore the lock.
+  Save as can still replace a file you choose. With unfinished
   notation, Save writes the last playable cell on that track and keeps the
   editor open so you can finish typing.
 - **Picking up where you left off**. The first launch shows the example

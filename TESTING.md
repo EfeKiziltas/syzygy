@@ -362,6 +362,36 @@ case for each failure.
 See the [picker tests](crates/app/src/app/maker_tests.rs) and
 [pattern reader and writer](crates/document/src/storage.rs).
 
+### What the drummer sees after saving
+
+The two-window test checked the pattern bytes and missed a visible lock
+beside every pattern. Inspect the folder after success, failure and Quit.
+Check both what the drummer sees and what remains on disk. Keep even
+failed save destinations inside the temporary folder so their neighbours
+are removed with it.
+
+1. In a fresh folder, save `groove.json`, edit, save again, then use
+   **Save as** for `lesson.json`. Quit and reopen. Finder should show
+   both patterns and no locks. Finder may hide the `.json` extensions.
+2. Show hidden files with **Command-Shift-Period**. Expect one empty
+   `.groove.json.lock` and one `.lesson.json.lock`. Ignore Finder's own
+   `.DS_Store`. Restore the previous view. Repeat with an existing
+   `groove.json.lock` from an older version. Leave that file untouched.
+3. Hold the hidden lock and repeat [both saves](crates/app/src/app/document_tests.rs).
+   Both must refuse until release. An alias must use the target's lock.
+   Include the leading dot when [checking the name limit](crates/document/src/files.rs).
+   Check the same naming rule for Sound Lab and saved instruments. Recovery
+   uses its own lock. Older versions use different names for ordinary saves
+   and cannot coordinate with this version.
+
+On a volume that treats equivalent Unicode spellings as one name, also
+test 242 copies of `a` followed by `é.json`. Use a single `é` in one
+window and `e` plus a combining acute accent in the other. The names
+take 249 and 250 UTF-8 bytes. The byte limit can select different locks
+for one pattern. Verify on the actual volume that holding one lock blocks
+the other save before claiming this case works. A long parent path alone
+must never change the choice of lock.
+
 ## A control survives while its contents change
 
 Use two audible tracks sharing an instrument and a third with its own sound.
