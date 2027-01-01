@@ -189,7 +189,9 @@ and try Save, then Save as. Both must refuse and preserve the original.
 Release it and save successfully. If locking fails, never write unlocked.
 Repeat with a write-only lock. Change the permissions on the recovery
 lock while the first window has a draft. Start a second window. Only
-the first may offer, replace or discard its copy.
+the first may offer, replace or discard its copy. Try linked lock files
+with both present and missing targets. Refuse the save or warn and leave
+recovery alone. Remove the link and check the draft can still be offered.
 
 Check a maximum-length name and links in both directions between a pattern
 and a recovery file. Export must leave the recovery copy readable too.
@@ -252,7 +254,8 @@ editor. Cancel, then deliver them. Check tempo, swing, master and track
 levels, EQ, Mute and Remove. In Sound Lab try a knob and In the groove
 after Keep editing. Confirm the draft and settings survived, then try
 a fresh action on each control. Check focus after cancelling by moving
-the interrupted knob with an arrow key. Repeat with the overview folded
+the interrupted knob with an arrow key. Return to Duplicate with Enter
+and count the sounds. Repeat with the overview folded
 and on the second conflict. Check the fold and selected conflict both
 behind the question and after Cancel.
 
