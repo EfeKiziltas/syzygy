@@ -64,8 +64,8 @@ sound with an existing technique needs no new code.
 **Append only.** A pattern stores a kit sound by position. The lab protects
 existing names, positions and techniques. The tests in
 `crates/document/src/instrument/kit.rs` check the slot order, technique and
-note. The tests in `crates/document/src/storage.rs` also open older patterns,
-including the former separate ride bell.
+note. The [pattern tests](crates/document/src/storage.rs) verify that
+the file ID `ride_bell` selects the corresponding Ride sound.
 
 ## Add a kind of instrument
 
@@ -81,48 +81,60 @@ all of it is in one folder, `crates/audio/src/synth/design/`:
 3. The name of the struct in the `pub use` lines of `design.rs` and, one folder
    up, of `synth.rs`.
 
-The names of kinds and knobs are in saved files, so they can never change after a
-release. A new knob of an old kind must change nothing at its lowest, since that
-is where it stands in older files and in `kit.json`. Add it to the test that lists the
-released ones.
+Keep published kind and knob names stable. They are file keys. A missing
+knob takes its minimum value, so that value must leave the sound unchanged
+in saved instruments and `kit.json`. Add the knob to the test of published
+keys. Changes to synthesis affect both the kit and user instruments. For
+an intentional change, update the reference values in `design.rs` and
+describe the audible difference in the release notes.
 
-What a kind makes of its knobs is what the kit sounds like, and every instrument that
-somebody made. A test in `design.rs` holds it to what it was. If you change it on
-purpose, change the numbers there and say so in the release notes.
+## Choose a file format
 
-Choose the oldest file version that carries all the settings. In
-`crates/document/src/storage.rs`, `version_for` uses pattern version 3 for
-an explicit limb, a WAV over a non-first kit sound, or a made instrument
-that needs the new format. The latter uses **Body**, a name that follows
-the preset, a named technique or different MIDI notes across sounds.
-`MadeInstrument::needs_new_format`
-also selects version 2 of the instrument list. A kit preset alone saves
-its index, even if its design uses **Body**.
-Only independent copies with identical settings need pattern version 4.
-They carry a local `instrument_copy` label so edits stay separate after
-reopening. Tracks sharing one instrument keep the same label. The first
-copy has no label, as in older files.
+[`version_for`](crates/document/src/storage.rs) writes the lowest pattern
+version that preserves every setting. Use the highest requirement present
+in the pattern.
 
-Pattern version 5 carries swing. The pattern and each track can have a
-`swing` field. Omit it for a straight pattern or a track following the
-pattern. Store an explicit straight track as `"straight"`, even if the
-pattern is straight too. The other choices use `"eighth"` or `"sixteenth"`
-with a percentage or an exact triplet, for example
-`{"eighth":{"percent":60}}` or `{"sixteenth":"triplet"}`. Validate whole
-percentages with `SwingAmount::new`. Straight patterns without overrides
-still use the oldest version sufficient for the remaining settings.
+| Minimum version | When it applies |
+|---|---|
+| 1 | The instruments, sounds, steps and strokes in `version_for`'s fixed base set. |
+| 2 | Instruments or sound slots outside that set, including user instruments. |
+| 3 | An explicit limb, a WAV over a non-first kit sound or a user instrument that needs the extended format. |
+| 4 | Independent copies of a user instrument whose saved settings match. |
+| 5 | Pattern swing or any track swing override, including an explicit straight track. |
 
-For a new feel, [try the value first](TESTING.md#try-one-more-value).
-Reuse an existing percentage when it is exact. For a new exact proportion,
-extend [`ExactRatio`](crates/engine/src/swing.rs) and its `ALL` list.
-Follow the compiler through timing, [labels](crates/app/src/ui/swing.rs),
-[storage](crates/document/src/storage.rs) and the [player](crates/player/src/player.rs).
-Check the reverse conversions too. A new byte can still decode as straight.
-Test both subdivisions, pattern and track overrides, and file version selection.
-Keep existing encodings readable. Require a newer file version only for
-patterns that use the new ratio, including a single track override.
-Try declaring such a file as version 5. The reader must refuse it. Check
-that correctly versioned patterns reopen through sessions and recovery.
+- [`MadeInstrument::needs_new_format`](crates/document/src/instrument/file.rs)
+  checks **Body**, a name that follows the preset, a named technique and
+  different MIDI notes across sounds. Any of these also requires version 2
+  of the instrument list. A kit preset saves its index even when it uses **Body**.
+- `instrument_copy` is local to the pattern. Shared tracks need the same
+  label. The first copy has no label. Reopen and edit a copy to test independence.
+- Omit `swing` on a straight pattern and on tracks following the pattern.
+  Write `"straight"` for a track fixed to straight, even when the pattern
+  is straight. Examples for the two subdivisions are
+  `{"eighth":{"percent":60}}` and `{"sixteenth":"triplet"}`.
+  Validate whole percentages with `SwingAmount::new`.
+
+When adding a kind, knob, colour or track setting, check `FORMAT_VERSION`
+and, for saved instruments, [`LIST_VERSION`](crates/document/src/instrument/shelf.rs).
+Raise each affected version once per release. Test reading existing files
+and refusing a newer version without overwriting it.
+
+## Add a swing choice
+
+[Try the value in a copy](TESTING.md#try-one-more-value). Reuse a percentage
+if it represents the feel exactly. For a new exact proportion, extend
+[`ExactRatio`](crates/engine/src/swing.rs) and its `ALL` list.
+
+1. Follow compiler errors through timing, [labels](crates/app/src/ui/swing.rs),
+   [storage](crates/document/src/storage.rs) and the [player](crates/player/src/player.rs).
+   Check each decoder independently. An unknown byte can decode as straight.
+2. Test both subdivisions at pattern and track level. Preserve existing
+   encodings. Require the new file version only when the ratio is used,
+   including a single track override.
+3. Declare the new ratio in a version 5 file and check that the reader
+   refuses it. Reopen correctly versioned files through sessions and recovery.
+
+## Timing and the playhead
 
 Apply `StepDuration::swung` before converting the track to master beats.
 Use `time_of` and `duration_at` for actual positions and widths. The nominal
@@ -183,26 +195,17 @@ buffer. A length edit can change the answer even at a steady tempo.
 While either clock predates its retained history, no shift can be
 confirmed. The next reading within both rings restores the comparison.
 
-When a release adds a new kind, knob, colour or track setting, check
-`FORMAT_VERSION` there and `LIST_VERSION` in
-`crates/document/src/instrument/shelf.rs` for anything saved on the list.
-Raise each affected version once per release. Test reading the older files
-and refusing a newer version without overwriting it.
-
 ## Playback snapshots
 
-Construct a [`Snapshot`](crates/document/src/arrangement.rs) with `Snapshot::of`.
-It keeps track IDs, local tempos, voices and mixer strips in the same row
-order. Use `Snapshot::playback()` to borrow them together. WAV preparation
-also needs the separate mute and solo decisions. A track with zero gain
-can still be unmuted.
+Use [`Snapshot::of`](crates/document/src/arrangement.rs) to collect track IDs,
+local tempos, voices and mixer strips in row order. Borrow them together
+with `Snapshot::playback()`. WAV preparation also needs the mute and solo
+decisions. A track with zero gain can still be unmuted.
 
-For redraw, `Layout::changes_clocks` checks IDs in order first. Once they
-match, comparing tempo slices is enough for the tempo part of that check.
-For alignment, a move alone need not change a track's clock. Keep matching
-by ID in `Layout::changes_track_tempo`. Move two rows at the same tempo,
-then repeat with only one row at its own, different tempo. Neither move
-should count as a tempo change. Also edit the tempo without moving a row.
+| Decision | Compare | Check |
+|---|---|---|
+| Redraw | `Layout::changes_clocks` compares IDs in order. With matching order it can compare tempo slices directly. | Swap two equal-tempo rows. Redraw must notice. |
+| Alignment | `Layout::changes_track_tempo` matches tempos by ID. | Repeat the swap with one independent tempo. Neither move changes a track's tempo. Edit the tempo in place and expect a change. |
 
 ## List every choice
 
@@ -239,9 +242,9 @@ in the starter groove.
    The tests tell you which colours are too close. Bright green marks
    where tracks meet.
 
-Update the instrument list in `README.md`. Leave the original instruments
-and sounds in `version_for` alone. They describe what versions up to 0.5.5
-could open. Later readers can report an unknown instrument or sound.
+Update the instrument list in `README.md`. Keep the base set in
+`version_for` fixed. A file that understates its [required version](#choose-a-file-format)
+can be mistaken for a broken file, putting recovery copies at risk.
 
 ## Make a sound that is not an instrument
 
@@ -258,56 +261,40 @@ as [below](#add-a-setting).
 
 ## Add a setting
 
-First decide whose it is. That is hard to change once it has been released:
+Choose the owner by asking what should travel with the pattern.
 
-| If you pass the pattern on to a friend, … | It belongs to | Where |
+| Scope | Owner | Persistence |
 |---|---|---|
-| they should hear or see it as you do | the track or the pattern | `TrackRow` or `Model` in `crates/document/src/model` |
-| it is no business of theirs: it is how *you* practise | the app | `Settings` in `crates/document/src/settings.rs` |
-| there is nothing to pass on: it is how the window looks just now | the window | a field in `crates/app`, saved nowhere |
+| What another drummer should hear or see | `TrackRow` or `Model` | Pattern, Undo, edited flag and recovery |
+| How the user practises | `Settings` | App settings only |
+| Temporary window state | A field in `crates/app` | None |
 
-Undo, the "edited" mark and the recovery copy come by themselves with the first
-kind, and must not know of the others.
+### Pattern and track settings
 
-For a track or a pattern, add the field and follow the compiler. It stops where the
-setting is written to the file, where it is read, and at `version_for`. Two things
-there are up to you, and older releases call the file broken if they are wrong:
+Follow the compiler through reading, writing and [file version selection](#choose-a-file-format).
+Write the field only when used, as for `muted`. Raise the required version
+only for patterns that use it. Check the consumers the compiler can miss.
 
-- A pattern that uses the setting needs a version that no release knows yet: raise
-  `FORMAT_VERSION` in `crates/document/src/storage.rs`, unless that was done since the
-  last release. Every other pattern keeps the version it has now.
-- Write the field only when it is used, as `muted` is.
+- **Playback and WAV** use [snapshots](#playback-snapshots). Put changes
+  that require a new arrangement in `Tracks` and check `Tracks::same_playback`.
+  Give independently adjustable settings their own snapshot field. Follow
+  changes to the borrowed `Playback` view through `crates/app/src/audio_link.rs`
+  and `crates/document/src/exports.rs`. Check which edits rebuild or reuse the arrangement.
+- **MIDI and the overview** read `Model` directly.
 
-The compiler does not say what else has to know of the setting:
+### App settings
 
-- For **playback and WAV**, put changes that require a new arrangement in
-  `Tracks` and check `Tracks::same_playback`. Give independently adjustable
-  settings their own field in the [snapshot](#playback-snapshots).
-  When adding a field to the borrowed `Playback` view, follow the compiler
-  through `crates/app/src/audio_link.rs` and `crates/document/src/exports.rs`.
-  Check which changes rebuild the arrangement and which reuse it.
-- **MIDI and the overview**: they read the `Model` itself.
+Add the field to [`Settings`](crates/document/src/settings.rs) and update
+both reader and writer. Raise `VERSION` once per release, including when
+adding a possible value. Give new fields `#[serde(default)]`. Test a file
+without the field and one at the new version.
 
-For the app, add the field to `Settings` and follow the compiler. It stops where the
-file is written and where it is read. Again, two things are up to you:
-
-- Raise `VERSION` in `settings.rs`, unless that was done since the last release. This
-  goes for a new value of a setting too. The tests then want a file of the new version.
-- Give a new field of the file a `#[serde(default)]`, since older files do not have it.
-  The test of the older files fails without it.
-
-The window draws the setting and changes `self.settings`. Nothing has to be told to
-keep it. If the audio thread needs it, put it into `Wanted` in
-`crates/app/src/audio_link.rs`, and the compiler asks for the rest.
+The window edits `self.settings`. Persistence follows automatically. If
+audio needs the setting, add it to `Wanted` in `crates/app/src/audio_link.rs`
+and follow the compiler.
 
 ## Before you commit
 
-```bash
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --no-fail-fast
-```
-
-CI also holds production code at 100% line and function coverage. Sounds and
-instruments added as above need no new tests for that. The README's
-[Development](README.md#development) section has the rest.
+Run the [required checks](CLAUDE.md#done-means), including the
+[coverage gate](COVERAGE.md#command). See [Development](README.md#development)
+for the tests that need a display or audio output.

@@ -4,23 +4,23 @@ Syzygy is a Rust drum machine for practising polymetry and polyrhythm, built wit
 with what a drummer should see, hear or do. Keep the steps short, use plain words and write in British English.
 
 - [App, architecture and releases](README.md) · [Sounds, settings and file versions](CONTRIBUTING.md)
-- [Test scenarios](TESTING.md) · [Retrospective](TESTING.md#retrospective-on-223) · [Coverage command and exclusions](COVERAGE.md)
+- [Choose tests by risk](TESTING.md#choose-checks-by-risk) · [Coverage command and exclusions](COVERAGE.md)
 
 ## Before every change
 
-Pin base and head. Check the full diff and preserve unrelated work. Before choosing types, state what
-must stay true, [pick contrasting cases](TESTING.md#test-both-sides-of-a-rule) and trace two likely additions. Ask at each step.
+Pin base and head. Check the full diff and preserve unrelated work. State what must stay true.
+[Pick contrasting cases](TESTING.md#test-both-sides-of-a-rule) and trace two likely additions before choosing types.
 
-1. **Whose job is it?** One type owns a rule and its state. Group fields that must stay in step. Can callers split them?
-   Trace every caller. Use the same rules to predict an outcome and carry it out.
-2. **Is it already said somewhere?** Sliders and files use one `knobs` list for names and ranges.
-3. **[One more value?](TESTING.md#try-one-more-value)** Prefer code where the compiler flags each place to change.
-4. **Which way does it depend?** engine ← audio ← export ← document ← app, and audio ← player ← app.
+1. **Ownership.** Give each rule and its state one owner. Can callers split fields that must stay together?
+   Trace every caller. Use the same rule to predict the result and carry out the action.
+2. **Duplication.** Reuse one definition, as sliders and files do with `knobs` for names and ranges.
+3. **Extension.** [Try one more value](TESTING.md#try-one-more-value). Prefer code where the compiler flags each place to change.
+4. **Dependencies.** engine ← audio ← export ← document ← app, and audio ← player ← app.
    Only the player knows the sound card. Keep sound out of the engine and windows out of the document.
    Question new dependencies. Tests fake the clock, dialogs and output through `Host` and `AudioOutput`.
-5. **Is it simpler?** Avoid speculative abstractions. Judge a file by how many jobs it does.
-6. **What runs again?** Trace a slider drag, an unchanged frame and a full queue.
-   Which inputs changed and what work does that justify? Count builds, attempts and accepted commands separately.
+5. **Simplicity.** Avoid speculative abstractions. Judge a file by how many jobs it does.
+6. **Repeated work.** Trace a slider drag, an unchanged frame and a full queue. Which inputs changed?
+   Justify the work they trigger. Count builds, delivery attempts and accepted commands separately.
 
 Fix the cause where the rule lives. For a recurrence, read the previous fix and its tests.
 Identify what escaped them and propose the smallest structural change that prevents it.
@@ -90,14 +90,14 @@ Keep accepted rates across forced resends. Drain between UI reads and check labe
 - State the setup, observable result, how to break it and what must survive a refactor.
   For a fix, see the test fail for the right reason. Derive expected values independently.
   Check the exact error, conflict or stroke, affected tracks and what must stay unchanged.
-- Use `tempfile` and fakes. Leave user files, devices and folders alone. Try a second writer before Save and between check and write.
-  Test aliases both ways, even on resume. Give data one fault. Reopen and edit equal and shared copies. Check the folder as users see it.
-- Follow [TESTING.md](TESTING.md) across components. Combine features and failures. Check UI promises
-  against outcomes and try the next action. Vary relationships and test round trips. Run contrasting cases together.
-- Test scrolling at `OPENING_SIZE` and `MIN_SIZE` with `glide` as in the app.
-- Check both themes at and around drawing thresholds with focus and playhead.
-  At the narrowest step a rest must still show and be less prominent than a ghost stroke.
-- Check the first effect before `harness.run()` settles events. Use `step()` and `fake::advance` for frame and idle timing.
+- **Files.** Use `tempfile` and fakes. Leave user files, devices and folders alone. Give data one fault.
+  Try another writer before Save and between check and write. [Inspect the folder](TESTING.md#what-the-drummer-sees-after-saving).
+  Test aliases both ways, even on resume. Reopen and edit independent equal copies and shared copies.
+- **Workflows.** Follow [TESTING.md](TESTING.md) across components. Run contrasting cases together.
+  Combine features and failures. Check UI promises against outcomes. Try the next action, vary relationships and test round trips.
+- **Layout.** Test scrolling with `glide` at `OPENING_SIZE` and `MIN_SIZE`. Check both themes at and around
+  drawing thresholds with focus and playhead. At the narrowest step a rest must be visible and less prominent than a ghost stroke.
+- **Input.** Use `step()` and `fake::advance` for frame and idle timing. Check the first effect before `harness.run()` settles.
   Mix fresh and queued events. Replay clicks from before and during a drag, dialog or write.
   Type the first digit on mouse release. Commit the last character as a button appears. Test raw pointer and reader targets.
   Replace a sound between press and release. Try both panels of a shared instrument and a late knob turn.
@@ -143,32 +143,32 @@ tag or release only when the maintainer asks. No retries, polling or scheduled j
 Check the full diff again after fixes. Name each changed rule's owner, observable effect
 and test or lint. Run strict Clippy on production code. Report gaps and partial checks.
 
-1. **Challenge promises** in code, commits, descriptions and this guide. Look for "cannot", "never",
-   "always" and "only". Try the smallest fix before weakening one. In a copy, add a variant to an enum
-   with a complete list. Try constants and special meanings of `None` too. Check states, loops, generators
-   and text symbols. Test promised order independently. Only when changing `all_variants!`, test omissions
-   and repeats with matching lengths. Pair each `compile_fail` with a passing twin. Stable rustdoc ignores error
-   codes. To test validation, limit a setting in a copy, only in the reader. Save and reopen a
-   pattern and session at the limit. Just over it, expect the error and both files unchanged.
-2. **Exercise the whole task.** When changing a model or how its fields travel, add a field in a disposable copy
-   and trace it through edits, saves and playback. Test public APIs for empty input, repeats and recovery. Document caller needs.
-3. **Trace callers** of changed APIs, modes and helpers across the workspace. Separate production paths, including
-   Mac-only ones, from examples and tests. Check the public contract before removing test-only paths. After moving
-   tests or changing generators, check filters and compare inputs replayed by `proptest-regressions`.
-4. **Measure changed work** on first use, unchanged updates, repeated edits and retries. Match
-   workload, build profile and sample rate. Exclude setup. Verify the production path and its result. Test
-   stable counts and benchmark timing. Report the thread, repetitions, units and costs before and
-   after. Distinguish cumulative allocations from peak memory, CPU and GPU time, and audio latency.
+- **Promises.** Look for "cannot", "never", "always" and "only" in code, commits, descriptions and this guide.
+  Try the smallest fix before weakening a promise.
+- **Completeness.** In a copy, add a variant to an enum with a complete list. Try constants and special meanings
+  of `None` too. Check states, loops, generators and text symbols. Test promised order independently.
+  Only when changing `all_variants!`, test omissions and repeats with matching lengths. Pair each
+  `compile_fail` with a passing twin. Stable rustdoc ignores error codes.
+- **Validation.** In a disposable copy, tighten only the reader's limit. Save and reopen a pattern and a session
+  at the limit. Just over it, check the exact error and unchanged bytes of both files.
+- **Model.** When changing a model or its data flow, add a field in a copy. Trace it through edits, saves and
+  playback. Test public APIs for empty input, repeats and recovery. Document caller obligations.
+- **Callers.** Trace changed APIs, modes and helpers across the workspace. Separate production paths including
+  Mac-only code from examples and tests. Check public contracts before removing test-only paths. After moving
+  tests or changing generators, check filters and compare inputs replayed by `proptest-regressions`.
+- **Cost.** Measure first use, unchanged updates, repeated edits and retries. Match profile, sample rate and workload.
+  Exclude setup. Verify results on the production path. Test stable counts. Benchmark before and after, giving thread,
+  repetitions and units. Separate cumulative allocations, peak memory, CPU time, GPU time and audio latency.
 
 ## Reviews
 
-Review each feature, fix and refactor, and review again if fixes change the design. One relevant view
-suffices for a small change. Split a large one. Give its model or groundwork a pull request of its own
-when it can stand alone. Review the model before building on it, storage and performance as soon as
-testable, then the full diff and user journeys. Include Tests from the first review of a large change
-or move. Include Performance from the first review for new or moved work per frame, edit, buffer or
-retry. Choose the views needed. Give a fresh agent on the strongest model the code and goal without
-the author's verdict. It works in a copy and changes, posts and starts nothing in the project itself.
+Review each feature, fix and refactor. Repeat when fixes change the design. Give a fresh agent on the
+strongest model the goal and code without the author's verdict. It works in a copy and changes, posts
+and starts nothing in the project itself. One relevant view suffices for a small change.
+- Split large changes. Give a model or other groundwork its own PR when it can stand alone. Review the model
+  before building on it, storage and performance as soon as testable, then the full diff and user journeys.
+- Include Tests from the first review of a large change or move. Include Performance from the first
+  review for new or moved work per frame, edit, buffer or retry.
 
 | View | Asks |
 |---|---|
@@ -176,18 +176,18 @@ the author's verdict. It works in a copy and changes, posts and starts nothing i
 | QA engineer | Keys, screen reader, smallest window, Undo, crash, full disk, two windows |
 | Senior Rust developer | Errors, ownership, threads, invalid states, tests that prove nothing |
 | Performance | What gets built, copied, read or drawn on each edit or retry? Which measurement justifies it? |
-| Maintainer in five years | Borders, duplicated rules, what one more of each kind costs. What does the trial justify fixing now? |
+| Long-term maintainer | What does one more of each kind cost? Which boundaries and duplicated rules justify action now? |
 | Tests | Break each rule, one at a time, old ones that moved too. Which does no test notice? |
 
 **Findings.** Give the location, user impact, evidence from a test or the code, and the smallest fix. If
 there is no issue, say so and never invent one. For design, trace two likely additions, count the places to
 change and identify those the compiler misses. Give the cost, size, risk and timing of any recommendation.
 
-**Follow-up.** Verify each finding in code and account for it in the plan. For defects in the change
-and recurring bugs, start with a failing test and fix the cause promptly. If a weakness caused a bug, fix it now.
-If a realistic trial silently loses meaning or a public API allows inconsistent state, recommend the smallest
-safeguard now. Separate these risks from shipped bugs and the trial feature. Recommend action on other findings.
-Defer only for a technical reason, never effort alone. State the reason and the test that would justify revisiting it.
+**Follow-up.** Verify every finding in code and account for it in the plan.
+- For defects in the change or recurring bugs, start with a failing test. Fix the underlying cause now.
+- If a realistic trial silently loses meaning or a public API allows inconsistent state, recommend the smallest
+  safeguard now. Distinguish that risk from a shipped bug and from the trial feature.
+- Recommend action on the rest. To defer, give a technical reason (never effort alone) and a test for revisiting it.
 
 **Learn from misses.** If a review could have caught a finding, strengthen the check or ask about that class of mistake.
 Compare guide edits rule by rule, check links and examples and keep this file within 200 lines.

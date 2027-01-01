@@ -32,74 +32,34 @@ must get zero gain before Play. If the queue reopens while the drummer is
 before release. The output can still report Stopped after accepting Play.
 To check for a stray hit, render a buffer between commands.
 
-Look beyond the diff. Which fact permits the action, who can confirm it
-and when does it expire? A cached sample can play even if its file is gone.
+## Choose checks by risk
 
-| What changed | What else uses that state? |
+Follow the changed state to its next consumer. What authorises an action,
+who can confirm it and when does that permission expire? Pick the relevant
+checks below. A passing test should distinguish the intended behaviour from
+a plausible mistake.
+
+| Risk | What to observe |
 |---|---|
-| [File protection](#sharing-that-survives-a-move) | Follow every writer to the destination, including delayed recovery and shutdown. Check bytes after each and [reopen](#what-discard-keeps). |
-| [Input](#a-control-survives-while-its-contents-change) | Find sibling controls in both windows. Which old actions expire, which stay valid and where does the next fresh key go? |
-| [Timing](#swing-through-the-next-edit) | Compare a fake's prediction with a rendered hit at the boundary. Check the listener's frame, the row, the overview and the next redraw. |
-| [Cost](#work-that-should-stay-done) | What multiplies the work? A few long steps can span many beats. Count the resulting shapes or frames and measure the busiest valid case in a release build. |
-| [Reuse](#work-that-should-stay-done) | Switch away and back with and without an intervening export. Before dropping old data, distinguish a fresh read, a cache hit, a skipped read and a failure. |
-| [Musical advice](#work-that-should-stay-done) | Apply it. Check the other tracks through the full repeat, including hits silenced by a pedal. |
+| [Input timing](#a-control-survives-while-its-contents-change) | Change the order and spacing of events. Check the first value sent, focus and the next key in both the app and Sound Lab. |
+| [Discoverability](#test-the-musical-goal) | Give a drummer only the musical goal. Can they find the control and tell when the choice takes effect? |
+| [Playback timing](#swing-through-the-next-edit) | Compare a fake's prediction with a rendered hit. Check the listener's frame, the row, the overview and the next redraw. |
+| [Public API](#before-choosing-types) | Try to separate values that belong together. Equal lengths alone cannot establish that tracks and sounds match. |
+| [New values](#try-one-more-value) | Trace a trial value through every consumer. A round trip can hide two matching errors. |
+| [File protection](#what-the-drummer-sees-after-saving) | Follow every writer, including delayed recovery and shutdown. Inspect the folder and bytes after each write. [Reopen](#what-discard-keeps) and compare the result with the warning. |
+| [Cost and retries](#work-that-should-stay-done) | Count preparation, delivery attempts and accepted commands separately. A few long steps can span many beats. Count shapes or frames and measure the busiest valid case in a release build. |
+| [Reuse](#sample-reuse-and-release) | A [missing WAV](#from-a-missing-wav-to-the-first-hit) can still play from a buffer. Switch rates with and without an export. Distinguish reads, cache hits, skipped reads and failures before releasing data. |
+| [Musical advice](#pedal-advice) | Apply it. Check all tracks through the full repeat, including hits silenced by a pedal. |
 
-## Retrospective on 2.2.3
+## Test the musical goal
 
-Before deciding what can wait, ask which mistakes would still pass the
-checks you have planned. The [nine cases below](#what-the-223-review-caught)
-illustrate five gaps in how we tested and prioritised changes.
-
-1. **Vary the timing of the same actions.** Even 100% line and function
-   coverage cannot tell us when a digit arrived. The tempo test waited
-   five frames after clicking and missed the lost digit.
-   [Start typing 170 on mouse release](#a-control-survives-while-its-contents-change),
-   then repeat with the first digit one frame later. Check that the first
-   tempo sent to the player and the value on screen both read 170.
-2. **Count the work even when delivery fails.** The log of accepted
-   commands showed the right order. It hid a second arrangement build
-   in the same pass when the queue was full. [Force a refusal](#work-that-should-stay-done)
-   and count builds, attempts and accepted commands separately. Check
-   the result again after the queue recovers.
-3. **Test what a public API lets a caller do.** The first review treated
-   snapshot protection as optional. No app failure had surfaced, yet a
-   caller could reverse just the track IDs and pass the length check.
-   [Try that and a valid move](#before-choosing-types). If callers can
-   break the pairing, recommend keeping the fields private and exposing
-   a consistent view. Say whether the app itself showed the fault.
-4. **Give the drummer a goal without naming the control.** An exact
-   offbeat tells us little about finding a shuffle. Ask for a triplet
-   shuffle without mentioning 2:1. Show beat three of each count-in
-   bar in isolation. Can the drummer tell when to come in? Check both
-   tasks against [the audible timing](#swing-through-the-next-edit).
-   Say who tried them. In this review an agent used a Linux window
-   with virtual audio. No drummer assessed the sound.
-5. **Decide on the safeguard separately from the feature.** The first
-   plan left the ratio safeguard for a future shuffle because every
-   shipped choice worked. The [trial 4:3 ratio](#try-one-more-value)
-   silently became 2:1 in the file and the player's published playhead.
-   The mixer and WAV still agreed. Recommend the smallest change that
-   makes an omission visible now. Leave the new ratio in the trial.
-   If the safeguard must wait, give the technical
-   reason and the test that would change the decision.
-
-## What the 2.2.3 review caught
-
-[PR 31](https://github.com/EfeKiziltas/syzygy/pull/31) exposed several ways
-the final result could look right while an earlier decision was wrong.
-Use the closest case below when planning a change.
-
-| What the earlier check missed | What to check next time |
-|---|---|
-| A tempo test waited five frames after clicking. Typing 170 immediately could give 70. | [Start typing on release](#a-control-survives-while-its-contents-change). Check the first tempo sent, even if the field later looks right. |
-| Quit checked the destination. A writable folder said nothing about whether the writer could encode a draft. | [Vary the draft](#what-discard-keeps) while keeping the folder writable. Compare the warning with what reopens. |
-| The arrangement builder rejected unequal lengths. An external caller could still reverse just the IDs. No failure in the app was demonstrated. | Borrow from [one snapshot](CONTRIBUTING.md#playback-snapshots). Move a row and change the mix. Check both the old snapshot and the new one. |
-| Looking up every tempo by ID made sense for alignment across moves. The redraw check already treated any move as a change. | In [`Layout`](crates/document/src/arrangement.rs), swap two equal-tempo tracks. Redraw must notice the move. Alignment still follows identity. |
-| Accepted commands arrived in order even when a refusal caused two builds in one frame. | [Count attempts and builds](#work-that-should-stay-done) separately from accepted commands. |
-| Two hand-written lists covered every shipped value but skipped the trial ratio. | [Try one more value](#try-one-more-value) and prove that every consumer preserves it. |
-| A precise 2:1 label assumed the drummer already knew how to find a shuffle. | Ask someone to find a triplet shuffle without prompting them with a ratio. Check the offbeat against the triplet. |
-| A selected swing setting could be correct while the grid still played straight. Adding a hint then displaced a neighbouring reader target. | Compare the stored choice, effective timing and [queued button action](crates/app/src/app/keyboard_tests.rs) across a grid change. |
-| Both bars showed the same beat 3, so the display gave no cue about which bar was the last. | [Start observing mid-count](#swing-through-the-next-edit). Check the cue against the audible bar through a delayed edit. |
+Ask a drummer to find a triplet shuffle without naming the menu, button
+or ratio. Check the offbeat against the triplet. Switch to a grid that
+plays straight. Can they tell what is selected and what they hear?
+Show beat three of each count-in bar in isolation. Can they tell when
+to come in? Compare their answers with the [audible timing](#shuffle-and-count-in-cues).
+Report who tried the task, the platform, the audio output and whether
+anyone listened. An agent can check labels and rendered timing.
 
 ## Before choosing types
 
@@ -117,10 +77,12 @@ conversion preserves, normalises, derives or drops.
 - As a caller outside the module, try to shorten one collection in a
   snapshot. In a fresh snapshot, reverse just the IDs without changing any lengths.
   A length check catches only the first mistake. Can either mismatch reach
-  playback? Compare with a legitimate reorder through the model. If the
-  API lets a caller break the rule, recommend the narrowest fix at its
-  owner and name any callers that must migrate. Report separately whether
-  the app actually produced such a mismatch.
+  playback? Move a row through the model and change the mix. Check both
+  [snapshots](CONTRIBUTING.md#playback-snapshots). Redraw must detect a
+  reorder even at equal tempos. Alignment follows each ID. If callers can
+  split the data, keep the fields private and expose a consistent view.
+  Identify affected callers. Report separately whether the app can reach
+  the invalid state.
 - Does the engine supply each sounding step's absolute index, boundary and
   duration? Check playback, export and display against the same hand-counted
   pattern with rests. Use the nominal length for the editing grid.
@@ -143,25 +105,24 @@ What will a new maintainer have to remember without a compiler error?
    both directions of each conversion with the extra value. Check the
    stored representation, the published timing and the selected menu item
    against independent expectations. A round trip can hide two matching errors.
-3. If an old test passes, show that it exercised the extra value. In a copy,
+3. If an existing test passes, show that it exercised the extra value. In a copy,
    map it to an existing choice in one writer at a time. Which assertion fails?
    Record any caller that silently accepts the wrong value.
 
-On [the pre-2.2.3 code](https://github.com/EfeKiziltas/syzygy/tree/90d76894cf9b269d01a4e62c05f7d5e5288f9e67),
-nine focused tests passed with a trial 4:3 value. Two test lists repeated
-the assumption that 2:1 was the only exact ratio. Extending those lists showed
-that the file and the published playhead both reported 2:1. Existing ratios
-worked, so the first plan tied the safeguard to a future feature. The trial
-had already shown what could go wrong. In 2.2.3 [the engine](crates/engine/src/swing.rs)
-names every exact choice. The compiler flags both writers and the existing
-round-trip tests catch an incorrect mapping. The only exact choice remains 2:1.
+For the 4:3 trial, use [the engine's complete list](crates/engine/src/swing.rs)
+in tests. Deliberately encode 4:3 as 2:1 in the file writer and then, in a
+separate run, in the player's published timing. Both mistakes must fail a
+test even if playback and WAV agree. See [adding a swing choice](CONTRIBUTING.md#add-a-swing-choice).
 
-For each recommendation, say what failed today, what failed only in the
-trial and what remains a preference. Explain why a safeguard belongs in
-this change or what concrete constraint prevents it. Keep the trial feature
-out of the product unless requested.
+Separate a shipped defect, a risk exposed by the trial and a design
+preference. Recommend the smallest safeguard now if the trial loses
+meaning silently. Keep the trial feature in the copy unless requested.
+If a technical constraint prevents the safeguard, give the reason and
+the test that would justify revisiting it.
 
 ## Swing through the next edit
+
+### Groove and export
 
 1. Set the starter to 1/16 swing at 60%. Expect 52 meetings in 42 beats.
    Keep the kick straight and check for 40 meetings. Undo, redo, move the
@@ -178,6 +139,9 @@ out of the product unless requested.
 4. Compare 1/8 swing at exact 2:1 with 67% against a triplet. Only exact
    2:1 meets the last triplet. Check the limb warning, on-screen overview
    and SVG. Try an explicit four-over-one tuplet too. It stays even.
+
+### Live edits and queued actions
+
 5. Put a straight and a swung track on eighths. Move the swung track
    while the queue is full. At 0.6 beats with 75% swing, the straight
    track should show step two and the swung one step one. Check again
@@ -202,6 +166,9 @@ out of the product unless requested.
 10. Save the screen reader target for a track's swing amount. Choose a
     tuplet and send 71 to the old target. The percentage must change to 71
     and the tuplet must stay at five over four. Try a move as well.
+
+### Tempo and output delay
+
 11. With half a beat of the count left at 20 BPM, change to 400 BPM.
     For 46 ms buffers the window should check again within 63 ms of
     acceptance, even after a full queue. Check the first audible downbeat
@@ -247,6 +214,9 @@ out of the product unless requested.
     drains. Undo before rendering, then repeat with a real buffer between
     edits. Check the warning against the published phase through a refused
     rejoin, a forced resend of the same BPM and the next Play.
+
+### Document and track identity
+
 17. Save the screen reader target for 60% pattern swing. Open a pattern
     at 65% and send 71 to the old target. The new pattern must remain at
     65% and unedited. Repeat for tempo, master volume and EQ, including
@@ -267,6 +237,9 @@ out of the product unless requested.
 20. Remove an independent track for a buffer and restore it mid-beat.
     With 100 ms delay, the first publication must already announce its
     first audible frame. Check the warning one frame before and on it.
+
+### Grid changes and MIDI resolution
+
 21. At 120 BPM with 100 ms of output delay, lengthen `X...` on
     sixteenths 525 ms after Play. After another 80 ms the listener
     hears the first step of the old repeat. The first square should
@@ -284,12 +257,16 @@ out of the product unless requested.
     MIDI header for 108 ticks per beat and starts at 0, 18, 36 and 48.
     In a copy, use only the first or the second pair to pick the tick
     rate. Each change should fail this check.
+
+### Shuffle and count-in cues
+
 24. With eighths `Xx` at 60 BPM and 48 kHz, choose 1/8 shuffle. Expect
     the offbeat on frame 32,000, compared with 32,160 at 67%. Choose 1/16
     shuffle. The offbeat returns to 24,000 and “Straight on this grid”
     appears. Switch to sixteenths without reselecting shuffle. The hint
     goes away. Try Follow pattern and a track override. At minimum width,
-    capture a reader click on “Track 1 longer cell” before the hint appears.
+    capture a [reader click](crates/app/src/app/keyboard_tests.rs) on
+    “Track 1 longer cell” before the hint appears.
     Deliver it after the hint appears. Only that track should gain one step.
 25. With two bars of four, check beat 3 of each bar. Expect “Count-in 3”
     then “Last bar · 3”. With one bar, start at “Last bar · 1”. In both
@@ -319,7 +296,7 @@ groups independent of model equality, file labels and menu code.
    the first window and use **Save**. Check the warning and compare the file
    bytes with the second writer's copy.
 
-Check the [oldest sufficient file version](CONTRIBUTING.md#add-a-kind-of-instrument)
+Check [file version selection](CONTRIBUTING.md#choose-a-file-format)
 and what happens to missing fields when defaults change. Check that opening a
 newer unsupported version fails. Repeat step 4 with the second writer replacing
 the open file with that version. Ordinary Save must protect it. **Save as** can
@@ -354,20 +331,19 @@ See the [picker tests](crates/app/src/app/maker_tests.rs) and
 
 ### What the drummer sees after saving
 
-The two-window test checked the pattern bytes and missed a visible lock
-beside every pattern. Inspect the folder after success, failure and Quit.
-Check both what the drummer sees and what remains on disk. Keep even
-failed save destinations inside the temporary folder so their neighbours
-are removed with it.
+Inspect the folder after success, failure and Quit. Check both the normal
+view and hidden files. Keep every destination inside the temporary folder,
+including paths where a save should fail.
 
 1. In a fresh folder, save `groove.json`, edit, save again, then use
    **Save as** for `lesson.json`. Quit and reopen. Check both patterns.
    Show hidden files with **Command-Shift-Period** in Finder. Expect only
    the two patterns apart from Finder's own files. Restore the previous view.
-2. Repeat [both saves](crates/app/src/app/document_tests.rs) with a lock
-   held on each old name, `groove.json.lock` and `.groove.json.lock`.
-   Both saves should work and leave the old files untouched. Try a failed
-   save and a maximum-length name. Check for stray locks and temporary files.
+2. Hold `groove.json.lock`. Use **Save as** to write `groove.json`, edit
+   and use **Save** on that same file. [Both saves](crates/app/src/app/document_tests.rs)
+   must succeed and leave the lock untouched. Repeat separately with
+   `.groove.json.lock`. Try a failed save and a maximum-length name.
+   Check for stray locks and temporary files.
 3. Change the pattern on disk before **Save**. Check the warning, the edit
    and the other writer's bytes. Try a broken file too. Remove the file and
    Save should recreate it. **Save as** may replace an explicitly chosen file.
@@ -378,8 +354,8 @@ are removed with it.
 5. Keep a reader open on the original across **Save** and again across
    **Save as** to the same path. The old handle should still read the old
    bytes. A new reader should see the new tempo. In a copy, replace the
-   atomic write in `save_document` with an in-place write. The
-   [pattern test](crates/document/src/storage.rs) should fail.
+   atomic write in [`save_document`](crates/document/src/storage.rs) with an
+   in-place write. Verify that the open reader assertion fails for each command.
 
 ### Locks for shared instruments and recovery
 
@@ -419,7 +395,8 @@ Count preview requests separately from the groove as in the
 
 Start with 100 BPM. Release the mouse on the field and deliver the first
 digit of 170 in that same frame. Repeat with a one-frame gap and with an
-immediate pointer move. Play must receive 170 before it starts. Try 71
+immediate pointer move. Check 170 on screen and in the first tempo sent
+to the player before Play. Try 71
 on Own tempo and both swing percentages, then 11 beside the volume slider.
 
 Batch a click, a paste of 137 into BPM and Open. The unsaved edit must
@@ -507,7 +484,7 @@ Recheck at write time. Check the actual result
 and which prior bytes survive. When a recovery offer appears, try Restore and
 Discard in separate runs.
 
-For files that use locks, check that a second writer sees a busy lock. On Unix,
+For shared instruments and recovery, check that a second writer sees a busy lock. On Unix,
 use `FileLock::inherited_handle` in a unit test to model a child holding the same
 handle. Drop the lock guard and try again with that handle still open. The
 second writer should acquire the lock immediately. This avoids timing guesses.
@@ -545,6 +522,8 @@ repeated path, name the thread, owner, lifetime and inputs. Count work during
 first use, an idle frame, a drag and a refused command. Change each input alone,
 then change an unrelated setting. Check the delivered result alongside the count.
 
+### Queue pressure
+
 For [Play and its retry](crates/app/src/app/playback_tests.rs), edit a cell,
 change the tempo and press Play in the same frame. Refuse the arrangement.
 On the next pass accept the arrangement but refuse the tempo. Reopen the
@@ -554,12 +533,16 @@ waits and expect no Play. Count snapshots, builds, attempts and accepted
 commands separately. Expect one final snapshot and at most one arrangement
 build per pass. Never resend an accepted part just because another failed.
 
-For example, changing metronome volume must change the gain while reusing the
+### Which edits require new work?
+
+Changing metronome volume must change the gain while reusing the
 click buffers. Changing sample rate must supply suitable buffers for the new rate.
 Changing a limb can change conflict markers while leaving the samples alone.
 Change only a MIDI note. Read back the new note from the file and check
 that playback and the overview drawing were reused. Then change a step
 and check that both respond.
+
+### Pedal advice
 
 Test pedal advice against both feet and sticks throughout the cycle. Try
 ride `X.` and open hat `XX` on the right hand, snare `X.` and open edge
@@ -567,6 +550,8 @@ ride `X.` and open hat `XX` on the right hand, snare `X.` and open edge
 the edge on step two. Change just the edge to closed and check that
 the compatible pedal choice returns. Apply the advice and listen for
 the other track as well as checking the conflict markers.
+
+### Sample reuse and release
 
 Remove a track while its WAV rings and the queue is full. Export the
 remaining tracks. Undo before the removal is accepted. The old sample
@@ -581,6 +566,9 @@ Compare the original samples and read counts. Export must still refuse a
 missing audible file. Restore the file at a new rate and press Play. Repeat
 with a reread before pruning and check that old rates no longer accumulate.
 Keep the buffers still used for WAV export.
+
+### Playhead cost
+
 When stopped, let tails finish and vary latency without publishing the
 same clocks again. Edit the grid and check the first new publication.
 Check retained memory after repeated replacements and release of old resources.
@@ -598,14 +586,14 @@ Give the reviewer the goal and pinned revision first. Ask them to vary one
 assumption or try a caller outside the fix before comparing findings.
 Check suggested fixes against both cases, even if a reviewer tried the patch.
 
-In the handoff, give the steps or test filter, expected and actual results,
-and which revisions ran them. Use a commit link or include an unpublished
-probe inline so another workspace can reproduce it. Call something a regression
-only after comparing the same case on an earlier revision. If the comparison
-is missing, say so. Give concurrent copies separate `CARGO_TARGET_DIR` paths.
-Even different source directories can reuse a trial build of the same
-crate version. Check which crates Cargo rebuilt, especially for archived
-sources. Confirm expected compiler errors point to the intended change.
+- Give concurrent copies separate `CARGO_TARGET_DIR` paths. Check which
+  crates Cargo rebuilt, especially with archives and identical crate versions.
+  Confirm expected compiler errors point to the intended change.
+- Give the steps or test filter, expected and actual results and revisions.
+  Link the commit or include an unpublished probe inline so another workspace
+  can reproduce it.
+- Call a failure a regression only after running the same case on an earlier
+  revision. State when the comparison is missing.
 
 After further edits, rerun affected checks. Compare the PR summary and known
 limits with the final code. Label results that still belong to an older commit.

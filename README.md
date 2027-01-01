@@ -155,9 +155,10 @@ screens, scroll down to reach the lower tracks and the overview.
   - Rests count and the pair continues across the end of the cell. With
     1/16 swing, a three-step kick repeats its complete timing after six
     steps. Saving, Undo, MIDI and WAV all keep the feel.
-  - Patterns with swing or a track override need file version 5. To share
-    a pattern with Syzygy 2.1, set the pattern to **Straight** and all
-    tracks to **Follow pattern** first.
+  - To share with someone whose app reads up to [pattern format 4](CONTRIBUTING.md#choose-a-file-format),
+    choose **Straight (50%)** for the pattern and **Follow pattern** for
+    every track. Use **Save as** to save the straight copy under a new
+    name and keep the original groove.
 - **Metronome and count-in**: tick "Metronome" in the top bar to set a
   count-in, a click while playing, or both. Hover over the switch for a reminder.
   The click marks each quarter note. The switch starts off. Tick it to see
@@ -199,8 +200,8 @@ screens, scroll down to reach the lower tracks and the overview.
 - **Mute and solo**: hover over **M** (mute) or **S** (solo) on any track
   for a reminder. A muted track is silent, even if soloed. While any track
   is soloed, only the soloed tracks are heard. Volume and equalizer are
-  not changed. Both are saved in the pattern (older pattern files load with
-  both off) and WAV export applies them. MIDI export leaves out silent
+  not changed. The pattern saves both switches. Each defaults to off when
+  missing. WAV export applies them and MIDI export leaves out silent
   tracks. A silent track starts no sounds at all, so it never takes a voice
   from one that is still ringing.
 - **Track order**: drag a track by the handle at its left to move it up or
@@ -277,9 +278,8 @@ screens, scroll down to reach the lower tracks and the overview.
     or removing it there leaves existing patterns alone. If a different one
     has the same name, choose **Replace the saved one** or save under a new
     name. On macOS the list is
-    `~/Library/Application Support/Syzygy/instruments.json`. Avoid editing
-    the same list from different versions of Syzygy at once. Older versions
-    can use a different lock file.
+    `~/Library/Application Support/Syzygy/instruments.json`. Use one
+    version of Syzygy at a time when editing the same instrument list.
 - **Sound** is modelled on an acoustic kit. A harder hit is brighter as
   well as louder. Repeated hits on a track vary a little at the start.
   **Load WAV…** uses your own file (up to 10 seconds, uncompressed, with
@@ -361,14 +361,15 @@ screens, scroll down to reach the lower tracks and the overview.
   pattern and propose its name for new files. The window title shows the file name and "(edited)"
   for work that still needs saving. Opening another pattern asks before
   replacing unsaved work. Quit asks about new edits.
-  **Save** checks the pattern on disk first. If it finds changes, your edits
-  stay open and the file stays untouched. **Save as** can replace a file you
-  choose. Syzygy writes the complete pattern to a temporary file before
-  replacing the original. It leaves no new lock file beside your pattern
-  and ignores any left by older versions. Avoid saving the same pattern
-  from two windows at once. Both can pass the check and the last save wins.
-  With unfinished notation, Save writes the last playable cell on that track and keeps the
-  editor open so you can finish typing.
+  - **Save** checks the pattern on disk. If it finds changes, your edits
+    stay open and the file stays untouched. **Save as** lets you save a
+    separate copy or replace a file you choose.
+  - Syzygy writes the complete pattern before replacing the file. Saving
+    creates no lock file and leaves existing locks untouched. Avoid saving
+    the same pattern from two windows at once. Both can pass the check
+    and the last save wins.
+  - With unfinished notation, Save writes the last playable cell on that
+    track and keeps the editor open so you can finish typing.
 - **Picking up where you left off**. The first launch shows the example
   groove. On later launches, playback starts stopped and Undo and Redo
   start empty.
@@ -474,12 +475,11 @@ Two rules shape the code:
 
 ## Resource use
 
-These figures predate the new sounds and limb checks. They come from
-twelve runs of a release build on an Apple Silicon
-Mac (M4 Pro, macOS 27.3.1) at the opening window size of 1000 × 736 points.
-Each run started fresh with the four-track starter playing an open hi-hat
-in place of today's pedal chick. Six runs were idle and six were playing.
-No other window covered the app during the runs.
+**Reference workload.** These figures apply to a four-track groove with
+an open hi-hat and no limb checks. The starter uses a pedal hi-hat and
+checks limbs, so its resource use may differ. The measurements cover
+twelve fresh launches on an M4 Pro running macOS 27.3.1, six idle and
+six playing, with an unobscured 1000 × 736 point window in a release build.
 
 | State | CPU | Memory footprint |
 |---|---|---|
@@ -491,12 +491,14 @@ holds while presenting frames. One of the idle runs averaged 1.3% CPU. In
 other runs, such as those where another window covered the app for a moment,
 the memory varied more and reached 278 MB, even when idle.
 
-While nothing moves the window is not redrawn at all. While playing it is
-redrawn at the next moment a playhead square or the beat readout moves on, as
-far as the audio thread's position, which is read once per audio buffer, can
-tell. Without a sound output it looks for one once a second. In the earlier
-measurements, rendering one second of audio took about 0.28 ms for 16
-tracks and about 2.4 ms when all 16 used their volume and equalizer.
+An idle window needs no continuous redraw. During playback, the next
+playhead or beat change sets the redraw deadline. The player publishes
+position once per audio buffer. With no output, the app checks for a
+device once per second.
+
+In a separate 16-track reference measurement, rendering one second of
+audio took about 0.28 ms, or 2.4 ms with volume and EQ on every track.
+Use the [benchmarks](#latency) to measure a particular build.
 
 ### Latency
 
@@ -521,30 +523,19 @@ cargo bench --workspace
 
 ## Development
 
-```bash
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
+Start with the [contributor guide](CONTRIBUTING.md) and
+[required checks](CLAUDE.md#done-means). CI runs on Linux. It checks
+formatting, strict Clippy, documentation links, tests, the minimum Rust
+version, the dependency audit and [production coverage](COVERAGE.md#command).
+The coverage gate requires 100% of lines and functions.
 
-Production code is held at 100% line and function coverage, checked in CI.
-CI also builds the docs, and a link in a comment that leads nowhere fails it.
-CI and the release workflow run on Linux, where a machine is free within
-seconds. Nothing there runs on a Mac. The tests are the same on every
-platform, the audio test that compares bit for bit included. The macOS code
-for the menu and the available screen space is linted there, but not run: try
-both by opening the app on a Mac.
-[COVERAGE.md](COVERAGE.md) has the command and the few files left out because
-they need a real audio device, window, file dialog or menu bar.
-[CONTRIBUTING.md](CONTRIBUTING.md) shows how to make a sound or an instrument by
-ear with sliders, and how to add it to the app.
-
-Some tests are ignored by default because they need real hardware: two use
-the real audio output, and the others render the screenshots in
-`crates/app/tests/snapshots`:
+CI cross-checks the macOS target with Clippy. On a Mac, run the same
+tests locally, including the bit-for-bit audio checks. Try the native menu
+and check that the window fits the screen. To exercise the audio device
+and render the pictures in `crates/app/tests/snapshots`, run the ignored tests.
 
 ```bash
-cargo test -p syzygy -- --ignored
+cargo test -p syzygy --bin syzygy --locked -- --ignored
 ```
 
 ### Releasing

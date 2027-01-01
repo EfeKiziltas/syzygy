@@ -43,12 +43,12 @@ builds may be mixed, repeat the coverage command with a fresh
 
 Set `profile` to the path after `-instr-profile=` in `$work/log`, `exe` to a test
 binary from the original Cargo `Running` lines and `file` to the source
-path. Replace `mid_db` with a distinctive part of the symbol. Run each
+path. Replace `low_db` with a distinctive part of the symbol. Run each
 relevant test binary separately with a fresh profile.
 
 ```sh
 tools="$(rustc --print target-libdir)/../bin"
-"$tools/llvm-profdata" show --counts --function=mid_db "$profile"
+"$tools/llvm-profdata" show --counts --function=low_db "$profile"
 trial=$(mktemp -d)
 LLVM_PROFILE_FILE="$trial/%p.profraw" "$exe"
 "$tools/llvm-profdata" merge -sparse "$trial"/*.profraw -o "$trial/test.profdata"
@@ -76,20 +76,18 @@ Repeat only the second merge and report again. The function and its
 lines should now be uncovered. Investigate any unexplained mismatch,
 especially a nonzero hash, before accepting the result.
 
-For example, at `d5187f0` nine warnings referred to one getter,
-[`EqSettings::mid_db`](crates/audio/src/eq.rs). The audio unit tests called it
-once and the golden tests four times. Removing both records exposed one
-uncovered function and three uncovered lines.
+### Functions with several symbols
 
-Search for the function name **anywhere in the symbol**. In the local
-[2.2.3 review](https://github.com/EfeKiziltas/syzygy/pull/31), 33 warnings
-were eleven zero-hash mappings each for `low_db`, `mid_db` and `high_db`.
-The audio unit tests called each getter once and the golden tests four
-times. The document tests called `low_db` twice more under a symbol ending
-in the caller's crate name. Removing only the two records ending in
-`low_db` left those two calls. Removing all three records exposed one
-uncovered function and three lines. Removing all seven records for the
-three getters together exposed three uncovered functions and nine lines.
+Search for the name **anywhere in the symbol**. Rust can append the calling
+crate's name. A suffix search for `low_db` can miss calls from the document
+crate, leaving the getter covered after you remove the audio records.
+
+For [`EqSettings::low_db`](crates/audio/src/eq.rs), add the hits from the
+audio, golden and document test binaries. Include any other callers.
+Compare the sum with the combined report. Removing every record in a copy
+should uncover the getter and its three lines. For multiple affected
+functions, repeat individually and together. Count distinct functions and
+lines, regardless of how many binaries emit warnings.
 
 ## What is not measured
 
