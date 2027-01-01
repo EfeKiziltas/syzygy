@@ -90,6 +90,18 @@ keys. Changes to synthesis affect both the kit and user instruments. For
 an intentional change, update the reference values in `design.rs` and
 describe the audible difference in the release notes.
 
+### Add a knob to an existing kind
+
+Follow **Body** in [`SoundDto::of` and `MadeInstrument::needs_new_format`](crates/document/src/instrument/file.rs).
+Omit the new key at its minimum. A reader that does not know the key
+rejects it even at that value. Above the minimum, write the key and
+[require a format that supports it](#choose-a-file-format).
+
+Test both values in a pattern and an [instrument list](crates/document/src/instrument/shelf.rs).
+Check the key and version in the JSON before reopening. Keep files that
+use only existing settings at their current versions. Raising `LIST_VERSION`
+alone upgrades every list that uses the extended format.
+
 ## Choose a file format
 
 [`version_for`](crates/document/src/storage.rs) writes the lowest pattern

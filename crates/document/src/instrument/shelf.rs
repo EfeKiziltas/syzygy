@@ -426,14 +426,19 @@ mod tests {
         let sounds = &mut Arc::make_mut(&mut notes).sounds;
         let place = sounds.add_like(0).ok_or("no room")?;
         sounds.get_mut(place).key = syzygy_engine::Instrument::Ride.key();
-        for (instruments, expected) in [
-            (vec![Arc::clone(&plain), resonant], 2),
-            (vec![played], 2),
-            (vec![notes], 2),
-            (vec![plain], 1),
+        for (instruments, expected, body) in [
+            (vec![Arc::clone(&plain), Arc::clone(&resonant)], 2, None),
+            (vec![resonant], 2, Some(0.6)),
+            (vec![played], 2, None),
+            (vec![notes], 2, None),
+            (vec![plain], 1, None),
         ] {
             let text = list_to_json(&instruments)?;
             let json: serde_json::Value = serde_json::from_str(&text)?;
+            assert_eq!(
+                json.pointer("/instruments/0/sounds/0/knobs/body"),
+                body.map(serde_json::Value::from).as_ref()
+            );
             assert_eq!(
                 json.get("version").and_then(serde_json::Value::as_u64),
                 Some(expected)
