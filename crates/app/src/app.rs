@@ -222,7 +222,7 @@ impl DrumApp {
         // A second Stop can arrive while the first is being retried.
         // Accepting the first cannot turn the second into a new Play.
         let accept_toggle = !replaced && !self.audio.stopping();
-        self.retry(Command::Stop, now);
+        self.retry_stop(now);
         let reported = self.audio.transport();
         let shown = reported.map(|state| self.audio.button(state));
         // A text field reads the keys of this frame as it is drawn.
@@ -273,7 +273,7 @@ impl DrumApp {
                     continue;
                 }
                 transport_requested = true;
-                if command == Command::Play {
+                if shown == Some(Command::Play) {
                     continue;
                 }
             }
@@ -307,13 +307,10 @@ impl DrumApp {
             .observe(&self.model, input.gesture(&ctx), self.host.now());
         // A deferred click can still cancel Play or mute its first hit.
         let press = input.press.after_controls(&ctx);
-        if !press.holds_play() {
-            self.retry(Command::Play, now);
-        }
-        if transport_requested && command == Command::Play && self.pattern_revision == revision {
-            self.perform_shown(MenuAction::TogglePlay, shown, &ctx, now);
-        }
-        let refused = self.send_wanted(&after);
+        let play = transport_requested
+            && shown == Some(Command::Play)
+            && self.pattern_revision == revision;
+        let refused = self.deliver_frame(&after, play, press, now);
         if refused && transport == Transport::Stopped {
             // Playback already schedules a frame. A timing edit has no
             // preview to wake a stopped window.

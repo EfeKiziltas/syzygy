@@ -72,7 +72,8 @@ impl Sent {
                 .is_some_and(|sent| sent.same_playback(wanted.playback().tracks))
     }
 
-    /// Whether [`send`](Self::send) has something of `wanted` to give.
+    /// Tests compare the accepted state independently of the next delivery.
+    #[cfg(test)]
     fn lacks(&self, wanted: &Wanted) -> bool {
         let Wanted { pattern, metronome } = wanted;
         // Every part by its name, so that a new one cannot be forgotten here.
@@ -340,6 +341,7 @@ impl AudioLink {
     }
 
     /// Whether there is something in `wanted` the audio thread has not been given yet.
+    #[cfg(test)]
     #[must_use]
     pub fn pending(&self, wanted: &Wanted) -> bool {
         self.sent.lacks(wanted)
