@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use closing::{Phase, Then, Window};
 use eframe::egui;
-use exports::ExportResult;
+use exports::RunningExport;
 use playback::Sounds;
 use playback_notes::PlaybackNotes;
 
@@ -87,7 +87,7 @@ pub struct DrumApp {
     /// The window title last sent, so it is only sent when it changes.
     title: String,
     /// Where the result of an export that is running arrives.
-    export: Option<syzygy::background::Reply<ExportResult>>,
+    export: Option<RunningExport>,
     /// Opening a different pattern retires delayed edits of the previous one.
     pattern_revision: u64,
     /// Each export retires the buttons that could start it.
@@ -602,9 +602,9 @@ impl eframe::App for DrumApp {
             self.window.request_quit();
         }
         if matches!(self.window.phase, Phase::AfterExport(_))
-            && let Some(reply) = &mut self.export
+            && let Some(export) = &mut self.export
         {
-            reply.show_when_ready(ctx);
+            export.reply.show_when_ready(ctx);
         }
         if ctx.input(|i| i.viewport().visible() == Some(false)) {
             self.deliver_hidden(ctx);

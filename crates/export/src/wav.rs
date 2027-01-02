@@ -33,6 +33,7 @@ fn render_into<W: Write + Seek>(
     mixer: &mut Mixer,
     writer: &mut WavWriter<W>,
     frames: u64,
+    written: &mut impl FnMut(u64),
 ) -> Result<(), ExportError> {
     let mut buffer = [0.0_f32; CHUNK_FRAMES];
     let mut remaining = frames;
@@ -44,7 +45,9 @@ fn render_into<W: Write + Seek>(
         for sample in chunk.iter() {
             writer.write_sample(to_pcm(*sample))?;
         }
-        remaining = remaining.saturating_sub(u64::try_from(wanted).unwrap_or(u64::MAX));
+        let count = u64::try_from(wanted).unwrap_or(u64::MAX);
+        remaining = remaining.saturating_sub(count);
+        written(count);
     }
     Ok(())
 }
@@ -131,6 +134,25 @@ pub fn write_wav<W: Write + Seek>(
     sample_rate: u32,
     master: StripSettings,
 ) -> Result<(), ExportError> {
+    write_wav_with_progress(out, arrangement, tempo, span, sample_rate, master, |_| {})
+}
+
+/// Like [`write_wav`], reporting changes in the whole percentage of frames
+/// written, including the tail. A final chunk can still fail to flush or
+/// replace the destination, so only report 1 through 99.
+///
+/// # Errors
+///
+/// The same as [`write_wav`].
+pub fn write_wav_with_progress<W: Write + Seek>(
+    out: W,
+    arrangement: &Arrangement,
+    tempo: Tempo,
+    span: Beats,
+    sample_rate: u32,
+    master: StripSettings,
+    mut progress: impl FnMut(u8),
+) -> Result<(), ExportError> {
     // Mono PCM16 needs two bytes per frame. Both byte rate and RIFF size
     // (36 bytes of header plus all samples) must fit the file's 32-bit fields.
     const MAX_FRAMES: u32 = (u32::MAX - 36) / 2;
@@ -162,9 +184,21 @@ pub fn write_wav<W: Write + Seek>(
         sample_format: SampleFormat::Int,
     };
     let mut writer = WavWriter::new(out, spec)?;
-    render_into(&mut mixer, &mut writer, span_frames)?;
+    let total = span_frames + tail_frames;
+    let mut done = 0;
+    let mut last = 0;
+    let mut written = |count: u64| {
+        done += count;
+        // The size limit bounds the product and the tail is at least one frame.
+        let percent = u8::try_from(done * 100 / total).unwrap_or(100);
+        if percent > last && percent < 100 {
+            last = percent;
+            progress(percent);
+        }
+    };
+    render_into(&mut mixer, &mut writer, span_frames, &mut written)?;
     mixer.sequencer_mut().finish_export(span);
-    render_into(&mut mixer, &mut writer, tail_frames)?;
+    render_into(&mut mixer, &mut writer, tail_frames, &mut written)?;
     writer.finalize()?;
     Ok(())
 }
@@ -630,6 +664,55 @@ mod tests {
         let neutral = StripSettings::NEUTRAL;
         let (_, quiet) = read(wav_bytes(&flat_hit()?, tempo, span, RATE, neutral)?)?;
         assert_eq!(quiet.first(), Some(&16_384));
+        Ok(())
+    }
+
+    #[test]
+    fn progress_counts_the_tail_once_and_leaves_completion_to_the_caller() -> TestResult {
+        let arrangement = flat_hit()?;
+        let tempo = Tempo::new(120)?;
+        for (rate, expected) in [
+            // One second of music and one second of tail, two chunks each.
+            (8192, vec![25, 50, 75]),
+            // One extra frame ends each phase with a partial chunk.
+            (8193, vec![24, 49, 50, 74, 99]),
+            // Several chunks per percent, including the first and last.
+            (480_000, (1..100).collect()),
+        ] {
+            let span = Beats::from_integer(2);
+            let mut cursor = Cursor::new(Vec::new());
+            let mut seen = Vec::new();
+            write_wav_with_progress(
+                &mut cursor,
+                &arrangement,
+                tempo,
+                span,
+                rate,
+                StripSettings::NEUTRAL,
+                |n| seen.push(n),
+            )?;
+            assert_eq!(seen, expected);
+            let reference = wav_bytes(&arrangement, tempo, span, rate, StripSettings::NEUTRAL)?;
+            assert!(cursor.into_inner() == reference);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_partial_chunk_does_not_count_as_written() -> TestResult {
+        let mut bytes = vec![0_u8; 44 + 2 * CHUNK_FRAMES + 10];
+        let mut seen = Vec::new();
+        let result = write_wav_with_progress(
+            Cursor::new(&mut bytes[..]),
+            &flat_hit()?,
+            Tempo::new(120)?,
+            Beats::from_integer(2),
+            8192,
+            StripSettings::NEUTRAL,
+            |n| seen.push(n),
+        );
+        assert!(matches!(result, Err(ExportError::Wav(_))));
+        assert_eq!(seen, [25]);
         Ok(())
     }
 

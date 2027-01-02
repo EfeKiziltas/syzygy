@@ -439,9 +439,10 @@ screens, scroll down to reach the lower tracks and the overview.
   strokes when they coincide. How they ring depends on the receiving kit.
   WAV preserves the sounds, hit variations, hi-hat closures, volume and EQ.
   The window checks the files and prepares any missing sounds for WAV
-  export first. The export then runs in the background. A notice says
-  "Exporting…" and
-  the export buttons wait until it is done. Once the sounds are ready,
+  export first. The export then runs in the background. During a long WAV
+  export, the notice shows the percentage rendered, including the last
+  sounds ringing out. Wait for “Exported” before using the file. The
+  export buttons wait until it is done. Once the sounds are ready,
   writing a WAV file takes only a few megabytes of extra memory, even for
   a long recording. MIDI export holds the notes of one track at a time
   and can need more memory for patterns with very many strokes.

@@ -13,7 +13,7 @@ use syzygy_audio::{Arrangement, StripSettings};
 use syzygy_engine::{Beats, Overview, Pattern, Tempo};
 use syzygy_export::{
     Colour, ExportError, HEADER_HEIGHT, SheetStyle, export_span, ring_out, write_midi,
-    write_overview_svg, write_wav,
+    write_overview_svg, write_wav_with_progress,
 };
 use thiserror::Error;
 
@@ -182,15 +182,29 @@ impl WavFile {
     ///
     /// # Errors
     ///
-    /// Those of [`write_wav`].
+    /// Those of [`syzygy_export::write_wav`].
     pub fn write(&self, out: impl Write + Seek) -> Result<(), ExportError> {
-        write_wav(
+        self.write_with_progress(out, |_| {})
+    }
+
+    /// Write the file and report whole percentages below 100 as frames are written.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`write_wav_with_progress`].
+    pub fn write_with_progress(
+        &self,
+        out: impl Write + Seek,
+        progress: impl FnMut(u8),
+    ) -> Result<(), ExportError> {
+        write_wav_with_progress(
             out,
             &self.arrangement,
             self.tempo,
             self.span,
             EXPORT_SAMPLE_RATE,
             self.master,
+            progress,
         )
     }
 }
