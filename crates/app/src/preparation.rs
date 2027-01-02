@@ -150,6 +150,25 @@ mod tests {
     }
 
     #[test]
+    fn two_exports_leave_a_finished_batch_at_another_rate_for_playback() -> TestResult {
+        let wanted = Snapshot::of(&four_tracks());
+        let work = SoundLibrary::new()
+            .synthesis(wanted.playback().tracks, 8000)
+            .ok_or("no synthesis")?;
+        let (job, reply) = queued(&egui::Context::default(), work);
+        let mut prep = Preparation {
+            running: Some(reply),
+        };
+        job();
+        assert!(prep.take_for_export().is_none());
+        assert!(prep.take_for_export().is_none());
+        let batch = prep.take_finished().ok_or("lost playback batch")??;
+        assert_eq!(batch.sample_rate(), 8000);
+        assert!(prep.take_finished().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn a_lost_worker_leaves_the_synchronous_path_available() -> TestResult {
         let model = four_tracks();
         let wanted = Snapshot::of(&model);

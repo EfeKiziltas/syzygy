@@ -682,17 +682,11 @@ mod tests {
             let span = Beats::from_integer(2);
             let mut cursor = Cursor::new(Vec::new());
             let mut seen = Vec::new();
-            write_wav_with_progress(
-                &mut cursor,
-                &arrangement,
-                tempo,
-                span,
-                rate,
-                StripSettings::NEUTRAL,
-                |n| seen.push(n),
-            )?;
+            let master = StripSettings::NEUTRAL;
+            let record = |percent| seen.push(percent);
+            write_wav_with_progress(&mut cursor, &arrangement, tempo, span, rate, master, record)?;
             assert_eq!(seen, expected);
-            let reference = wav_bytes(&arrangement, tempo, span, rate, StripSettings::NEUTRAL)?;
+            let reference = wav_bytes(&arrangement, tempo, span, rate, master)?;
             assert!(cursor.into_inner() == reference);
         }
         Ok(())
