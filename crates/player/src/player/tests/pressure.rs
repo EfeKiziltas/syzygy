@@ -4,67 +4,7 @@
 use super::*;
 use syzygy_engine::Beats;
 
-fn percentile(sorted: &[Duration], percent: usize) -> Duration {
-    let rank = (sorted.len() * percent).div_ceil(100);
-    sorted
-        .get(rank.saturating_sub(1))
-        .copied()
-        .unwrap_or_default()
-}
-
-#[expect(clippy::disallowed_macros, reason = "report after the last callback")]
-pub(super) fn report(times: &mut [Duration]) -> Duration {
-    times.sort_unstable();
-    let median = percentile(times, 50);
-    eprintln!(
-        "{} buffers: median {median:?}, p95 {:?}, p99 {:?}, worst {:?}",
-        times.len(),
-        percentile(times, 95),
-        percentile(times, 99),
-        percentile(times, 100)
-    );
-    median
-}
-
-#[test]
-fn the_slowest_buffer_does_not_disappear_into_the_median() {
-    let mut times: Vec<_> = (1..=2000).rev().map(Duration::from_micros).collect();
-    assert_eq!(report(&mut times), Duration::from_micros(1000));
-    for (p, us) in [(95, 1900), (99, 1980), (100, 2000)] {
-        assert_eq!(percentile(&times, p), Duration::from_micros(us));
-    }
-}
-
-#[derive(Default)]
-struct Deadlines {
-    late_start: usize,
-    slow_render: usize,
-    missed: usize,
-}
-
-impl Deadlines {
-    fn record(&mut self, delay: Duration, work: Duration, period: Duration) {
-        self.late_start += usize::from(delay >= period);
-        self.slow_render += usize::from(work >= period);
-        self.missed += usize::from(delay + work >= period);
-    }
-}
-
-#[test]
-fn a_miss_can_be_in_the_render_the_start_delay_or_both() {
-    let mut counts = Deadlines::default();
-    for (delay, work) in [(0, 4), (5, 1), (0, 5), (2, 3), (6, 6), (0, 6)] {
-        counts.record(
-            Duration::from_millis(delay),
-            Duration::from_millis(work),
-            Duration::from_millis(5),
-        );
-    }
-    assert_eq!(
-        (counts.late_start, counts.slow_render, counts.missed),
-        (2, 3, 5)
-    );
-}
+pub(super) use crate::timing::report;
 
 fn grid(lane: usize) -> StepDuration {
     StepDuration::SIXTEENTH.swung(if lane.is_multiple_of(2) {
@@ -146,7 +86,6 @@ fn paced_buffers_during_edits_and_export() -> TestResult {
     let beats = if full { 512_u32 } else { 8 };
     let period = Duration::from_secs(1) * REQUESTED_BUFFER_FRAMES / RATE;
     let mut intervals = Vec::with_capacity(count);
-    let mut counts = Deadlines::default();
     let mut stopped = 0;
     std::thread::scope(|scope| -> TestResult {
         let export = scope.spawn(|| {
@@ -169,15 +108,14 @@ fn paced_buffers_during_edits_and_export() -> TestResult {
             callback.process(&mut out);
             let work = began.elapsed();
             stopped += usize::from(player.transport() == Transport::Stopped);
-            intervals.push((began, work));
-            counts.record(began.duration_since(target), work, period);
+            intervals.push((began, began.duration_since(target), work));
         }
         let (from, until, wav) = export.join().or(Err("export worker failed"))?;
         let wav = wav?;
         let mut concurrent: Vec<_> = intervals
             .iter()
-            .filter(|(at, work)| *at < until && *at + *work > from)
-            .map(|(_, work)| *work)
+            .filter(|(at, _, work)| *at < until && *at + *work > from)
+            .map(|(_, _, work)| *work)
             .collect();
         eprintln!("During WAV export ({:?}):", until - from);
         assert!(
@@ -197,12 +135,9 @@ fn paced_buffers_during_edits_and_export() -> TestResult {
     })?;
     assert_eq!(stopped, count / 50);
     assert!(out.iter().any(|sample| *sample != 0.0));
-    let mut times: Vec<_> = intervals.into_iter().map(|(_, work)| work).collect();
-    eprintln!("Whole run:");
-    report(&mut times);
-    eprintln!(
-        "budget {period:?}, missed {}, started a full period late {}, slow renders {}",
-        counts.missed, counts.late_start, counts.slow_render
+    crate::timing::report_paced(
+        intervals.into_iter().map(|(_, delay, work)| (delay, work)),
+        period,
     );
     Ok(())
 }

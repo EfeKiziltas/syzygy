@@ -12,6 +12,8 @@
 
 mod device;
 mod player;
+#[cfg(test)]
+mod timing;
 
 pub use player::{AudioError, Notifier, Playback, Player, TrackPosition};
 
