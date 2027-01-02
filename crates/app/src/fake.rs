@@ -299,6 +299,8 @@ pub struct HostState {
     /// The jobs that were handed over to run on another thread, oldest first.
     /// A test runs them when it wants to, or never.
     pub jobs: Vec<syzygy::background::Job>,
+    /// A worker finishing while the window waits for a file choice.
+    pub during_picker: Option<syzygy::background::Job>,
     pub synthesis: SynthesisMode,
 }
 
@@ -318,6 +320,7 @@ pub fn host(outputs: impl IntoIterator<Item = Result<SharedOutput, String>>) -> 
         clock: Instant::now(),
         data_folder: None,
         jobs: Vec::new(),
+        during_picker: None,
         synthesis: SynthesisMode::Immediate,
     }))
 }
@@ -353,6 +356,9 @@ impl Host for FakeHost {
     fn pick_file(&mut self, request: FileRequest, suggestion: &Suggestion) -> Option<PathBuf> {
         let mut state = self.0.borrow_mut();
         state.asked.push(request);
+        if let Some(job) = state.during_picker.take() {
+            job();
+        }
         let heard = state
             .watched
             .as_ref()

@@ -5,6 +5,7 @@ use crate::background::{self, Reply};
 use eframe::egui;
 use syzygy_audio::Design;
 use syzygy_document::arrangement::Tracks;
+use syzygy_document::exports::EXPORT_SAMPLE_RATE;
 use syzygy_document::sound_library::{Prepared, SoundLibrary, Synthesis};
 
 /// The model itself is the next request. Intermediate edits never queue up.
@@ -53,6 +54,16 @@ impl Preparation {
             library.accept(batch, Some(tracks), rate, comparison);
         }
         true
+    }
+
+    /// WAV export can use a finished batch. A failed job still belongs
+    /// to playback, which must fall back once even for tracks muted in the WAV.
+    pub fn take_for_export(&mut self) -> Option<Prepared> {
+        let batch = self.running.as_mut()?.poll()?.as_ref().ok()?;
+        if batch.sample_rate() != EXPORT_SAMPLE_RATE {
+            return None;
+        }
+        self.take_finished()?.ok()
     }
 
     /// Collect late work after returning to a cached selection. Sound Lab
@@ -114,6 +125,27 @@ mod tests {
                     .sounds(8000)
             )
         );
+        Ok(())
+    }
+
+    #[test]
+    fn export_leaves_pending_and_failed_work_for_playback() -> TestResult {
+        let model = four_tracks();
+        let wanted = Snapshot::of(&model);
+        let tracks = wanted.playback().tracks;
+        let mut library = SoundLibrary::new();
+        let mut prep = Preparation::default();
+        let ctx = egui::Context::default();
+        let mut job = None;
+        assert!(!prep.ready(&mut library, tracks, 8000, None, |work| {
+            let (start, reply) = queued(&ctx, work);
+            job = Some(start);
+            reply
+        }));
+        assert!(prep.take_for_export().is_none());
+        drop(job.take().ok_or("no worker")?);
+        assert!(prep.take_for_export().is_none());
+        assert!(matches!(prep.take_finished(), Some(Err(_))));
         Ok(())
     }
 

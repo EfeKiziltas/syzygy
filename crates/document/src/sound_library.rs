@@ -161,6 +161,14 @@ pub struct Prepared {
     rate: u32,
 }
 
+impl Prepared {
+    /// The output rate these buffers were built for.
+    #[must_use]
+    pub const fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+}
+
 impl Synthesis {
     /// Make the missing sounds without accessing the library.
     #[must_use]
@@ -195,6 +203,8 @@ pub struct SoundLibrary {
     made: Vec<(Design, u32, SoundSet)>,
     /// How many times a file was read from the disk.
     reads: usize,
+    #[cfg(feature = "test-support")]
+    synchronous_builds: usize,
 }
 
 fn row_files(rows: &[TrackRow]) -> impl Iterator<Item = &Path> {
@@ -317,6 +327,10 @@ impl SoundLibrary {
     pub(crate) fn own(&mut self, design: Design, sample_rate: u32) -> SoundSet {
         if let Some(sounds) = self.known(design, sample_rate) {
             return sounds.clone();
+        }
+        #[cfg(feature = "test-support")]
+        {
+            self.synchronous_builds += 1;
         }
         let sounds = design.sounds(sample_rate);
         self.made.push((design, sample_rate, sounds.clone()));
@@ -521,6 +535,13 @@ impl SoundLibrary {
     #[must_use]
     pub fn cached_files(&self) -> usize {
         self.files.len()
+    }
+
+    /// Cache misses built by the caller instead of a preparation job.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn synchronous_builds(&self) -> usize {
+        self.synchronous_builds
     }
 
     /// How many times a file was read from the disk so far.

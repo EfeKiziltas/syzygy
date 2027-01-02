@@ -675,3 +675,77 @@ fn a_worker_that_cannot_start_still_delivers_the_first_hit_once() -> TestResult 
     );
     Ok(())
 }
+
+fn finish_in_picker(host: &SharedHost) -> TestResult {
+    let mut state = host.borrow_mut();
+    state.during_picker = Some(state.jobs.pop().ok_or("no synthesis job")?);
+    Ok(())
+}
+
+#[test]
+fn a_refused_wav_still_leaves_the_finished_batch_for_playback() -> TestResult {
+    let (mut app, output, host) = delayed();
+    output.borrow_mut().sample_rate = syzygy_document::exports::EXPORT_SAMPLE_RATE;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("take.wav");
+    std::fs::write(&path, b"old take")?;
+    app.toggle_play();
+    finish_in_picker(&host)?;
+    app.model
+        .set_sound(0, SoundChoice::file(directory.path().join("gone.wav")));
+    super::test_support::export(&mut app, &host, crate::menu::Export::Wav, &path);
+    assert_eq!(frame(&mut app), Delivery::Complete);
+    assert_eq!(calls(&output).last(), Some(&Call::Play));
+    assert_eq!(app.library.synchronous_builds(), 0);
+    assert!(host.borrow().jobs.is_empty());
+    assert!(super::test_support::status_text(&app)?.starts_with("Could not export take.wav"));
+    assert_eq!(std::fs::read(path)?, b"old take");
+    Ok(())
+}
+
+#[test]
+fn wav_export_reuses_the_finished_playback_batch_only_at_the_matching_rate() -> TestResult {
+    use syzygy_document::exports::{EXPORT_SAMPLE_RATE, WavFile};
+    for (rate, changed, expected) in [
+        (EXPORT_SAMPLE_RATE, false, 0),
+        (EXPORT_SAMPLE_RATE, true, 1),
+        (96_000, false, 4),
+    ] {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("groove.wav");
+        let (mut app, output, host) = delayed();
+        output.borrow_mut().sample_rate = rate;
+        app.toggle_play();
+        finish_in_picker(&host)?;
+        if changed {
+            app.model.set_sound(0, SoundChoice::builtin(1));
+        }
+        super::test_support::export(&mut app, &host, crate::menu::Export::Wav, &path);
+        assert_eq!(app.library.synchronous_builds(), expected);
+        let mut reference = std::io::Cursor::new(Vec::new());
+        WavFile::of(
+            &app.model,
+            &mut syzygy_document::sound_library::SoundLibrary::new(),
+        )?
+        .write(&mut reference)?;
+        assert!(std::fs::read(path)? == reference.into_inner());
+        assert_eq!(frame(&mut app), Delivery::Complete);
+        let events = calls(&output);
+        let [
+            Call::Arrangement(mix),
+            Call::Tempo(_),
+            Call::Master(_),
+            Call::Play,
+        ] = events.as_slice()
+        else {
+            return Err("export lost the pending start".into());
+        };
+        assert_eq!(
+            mix.sound(0),
+            Some(&row(&app.model, 0)?.stand_in().sounds(rate))
+        );
+        assert_eq!(app.library.synchronous_builds(), expected);
+        assert!(host.borrow().jobs.is_empty());
+    }
+    Ok(())
+}

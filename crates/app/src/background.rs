@@ -37,13 +37,18 @@ impl<T> Reply<T> {
         }
     }
 
+    /// Peek without taking the result away from the original caller.
+    pub(crate) fn poll(&mut self) -> Option<&Result<T, RecvError>> {
+        if self.held.is_none() {
+            self.held = self.read();
+        }
+        self.held.as_ref()
+    }
+
     /// When Quit is waiting for this job, bring the window back once
     /// on completion. Leave a window hidden while the job is running.
     pub fn show_when_ready(&mut self, ctx: &egui::Context) {
-        if self.held.is_none()
-            && let Some(result) = self.read()
-        {
-            self.held = Some(result);
+        if self.held.is_none() && self.poll().is_some() {
             crate::focus::restore_hidden(ctx);
         }
     }

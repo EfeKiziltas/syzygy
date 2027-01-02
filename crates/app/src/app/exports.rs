@@ -76,7 +76,10 @@ impl DrumApp {
         if self.library.refresh_for_export(&self.model.rows) {
             self.audio.forget_arrangement();
         }
-        match WavFile::of(&self.model, &mut self.library) {
+        // Playback may have finished synthesising while the file dialog was open.
+        // Leave other rates for playback, and never wait for the worker here.
+        let prepared = self.preparation.take_for_export();
+        match WavFile::with_prepared(&self.model, &mut self.library, prepared) {
             Ok(file) => {
                 let tail = file.ring_out().as_secs_f64();
                 let length = format!("{}, plus {tail:.1} s to ring out,", beats(file.span()));
