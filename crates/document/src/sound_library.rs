@@ -303,9 +303,7 @@ impl SoundLibrary {
         if prepared.rate != rate {
             return;
         }
-        let voices = tracks
-            .map(crate::arrangement::Tracks::voices)
-            .unwrap_or_default();
+        let voices = tracks.map_or_default(crate::arrangement::Tracks::voices);
         for (design, sounds) in prepared.sounds {
             let wanted =
                 comparison == Some(design) || voices.iter().any(|(_, current)| *current == design);
