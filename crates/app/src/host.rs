@@ -47,6 +47,18 @@ pub trait AudioOutput {
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
     fn set_tempo(&mut self, tempo: Tempo) -> Result<(), AudioError>;
 
+    /// Replace the playing document, its tempo and master in one command.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    fn open_pattern(
+        &mut self,
+        arrangement: Arrangement,
+        tempo: Tempo,
+        master: StripSettings,
+    ) -> Result<(), AudioError>;
+
     /// Swaps the pattern and its sounds without losing the musical position.
     ///
     /// # Errors
@@ -103,6 +115,8 @@ pub trait AudioOutput {
 
     /// How long a sound takes from being rendered to being heard, once known.
     fn output_latency(&self) -> Option<Duration>;
+    /// Underruns and overloads reported since this output opened.
+    fn overruns(&self) -> u64;
 
     /// The sample rate of the output device, in Hz.
     fn sample_rate(&self) -> u32;
@@ -213,6 +227,12 @@ pub trait Host {
     /// recovery copy and the user's instruments. `None` when there is no place
     /// for them.
     fn data_folder(&self) -> Option<PathBuf>;
+
+    /// Start a batch of missing sounds and wake the window when ready.
+    fn synthesise(
+        &mut self,
+        work: syzygy_document::sound_library::Synthesis,
+    ) -> syzygy::background::Reply<syzygy_document::sound_library::Prepared>;
 
     /// Runs `job` on another thread, so that slow work does not freeze the window.
     fn spawn(&mut self, job: syzygy::background::Job);

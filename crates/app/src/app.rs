@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use closing::{Phase, Then, Window};
 use eframe::egui;
-use exports::ExportResult;
+use exports::RunningExport;
 use playback::Sounds;
 use playback_notes::PlaybackNotes;
 
@@ -33,8 +33,7 @@ use syzygy_document::history::History;
 use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_document::instrument::shelf::{self, Shelf};
 use syzygy_document::model::{
-    Model, OverviewCache, Position, latency_text, place_text, realignment_after_play_text,
-    realignment_text,
+    Model, OverviewCache, Position, place_text, realignment_after_play_text, realignment_text,
 };
 use syzygy_document::recovery::{self, RecoveryCopy};
 use syzygy_document::save_point::{Opening, SavePoint};
@@ -54,8 +53,10 @@ pub struct DrumApp {
     host: Box<dyn Host>,
     /// The sound output and what it was last given.
     audio: AudioLink,
+    output_text: Option<ui::OutputText>,
     /// Ready-made sounds, shared between playback and export.
     library: SoundLibrary,
+    preparation: syzygy::preparation::Preparation,
     /// The instruments that any pattern can use.
     shelf: Shelf,
     /// Whether the sounds last built for playback are the ones asked for.
@@ -86,13 +87,15 @@ pub struct DrumApp {
     /// The window title last sent, so it is only sent when it changes.
     title: String,
     /// Where the result of an export that is running arrives.
-    export: Option<syzygy::background::Reply<ExportResult>>,
+    export: Option<RunningExport>,
     /// Opening a different pattern retires delayed edits of the previous one.
     pattern_revision: u64,
     /// Each export retires the buttons that could start it.
     export_revision: u64,
     /// The overview of the pattern, built again only when the pattern changes.
     overview: OverviewCache,
+    /// A view choice for this pattern, independent of edits and Undo.
+    follow: bool,
 }
 
 impl DrumApp {
@@ -141,10 +144,13 @@ impl DrumApp {
             save_point,
             history: History::new(&model),
             overview: OverviewCache::of(&model),
+            follow: false,
             model,
             host,
             audio,
+            output_text: None,
             library: SoundLibrary::new(),
+            preparation: syzygy::preparation::Preparation::default(),
             shelf,
             sounds: Sounds::AsChosen,
             playback: PlaybackNotes::default(),
@@ -226,8 +232,11 @@ impl DrumApp {
         let reported = self.audio.transport();
         let shown = reported.map(|state| self.audio.button(state));
         // A text field reads the keys of this frame as it is drawn.
-        let can_play = accept_toggle && shown == Some(Command::Play);
+        let quitting = self.window.quitting();
+        let can_play = !quitting && accept_toggle && shown == Some(Command::Play);
         let mut input = self.read_input(&ctx, can_play, replaced, was_exporting);
+        // A key can both defer a menu Quit and ask for Play.
+        let quitting = quitting || self.window.quitting();
         let before = Layout::of(&self.model);
         let settings_before = self.settings;
         self.overview.refresh(before.pattern(), &self.model);
@@ -238,6 +247,7 @@ impl DrumApp {
         let awaiting_play = self.audio.awaiting_play();
         let position = self.observe_output(transport, now);
 
+        syzygy::focus::closing(&ctx, quitting);
         let revision = self.pattern_revision;
         let (top_bar, tracks) = self.draw(ui, &before, command, position.as_ref());
         self.hear_metronome(settings_before);
@@ -287,8 +297,7 @@ impl DrumApp {
         // Keep the controls behind the question inactive through this
         // frame's input, even when an export error dismisses the question.
         if export_failed {
-            self.window.export_failed();
-            syzygy::focus::keep_error_visible(&ctx);
+            self.export_failed(&ctx, quitting || quit);
         } else if quit {
             self.perform_shown(MenuAction::Quit, shown, &ctx, now);
         }
@@ -305,13 +314,17 @@ impl DrumApp {
         self.note_changes(&before, after.pattern.playback().tracks.layout(), &ctx);
         self.history
             .observe(&self.model, input.gesture(&ctx), self.host.now());
+        // Only now, with everything this frame changed: a close that waited
+        // for an export must not miss an edit made in the frame it ended.
+        self.close_if_waiting(&ctx, input.field_busy);
         // A deferred click can still cancel Play or mute its first hit.
         let press = input.press.after_controls(&ctx);
         let play = transport_requested
+            && !(quitting || quit)
             && shown == Some(Command::Play)
             && self.pattern_revision == revision;
-        let refused = self.deliver_frame(&after, play, press, now);
-        if refused && transport == Transport::Stopped {
+        let delivery = self.deliver_frame(&after, play, press, now);
+        if delivery == playback::Delivery::QueueFull && transport == Transport::Stopped {
             // Playback already schedules a frame. A timing edit has no
             // preview to wake a stopped window.
             ctx.request_repaint_after(crate::audio_link::RETRY_INTERVAL);
@@ -320,12 +333,9 @@ impl DrumApp {
             // An old edit cannot preview itself. A fresh Listen can arrive
             // in the same pass that finishes the edit on the new device.
             self.playback.hush();
-        } else if press == Press::None {
-            self.send_stroke(refused, &ctx);
+        } else if press == Press::None && delivery != playback::Delivery::Preparing {
+            self.send_stroke(delivery == playback::Delivery::QueueFull, &ctx);
         }
-        // Only now, with everything this frame changed: a close that waited
-        // for an export must not miss an edit made in the frame it ended.
-        self.close_if_waiting(&ctx, input.field_busy);
         self.update_title(&ctx);
         self.keep_copy(&ctx);
         self.keep_settings(&ctx);
@@ -343,6 +353,9 @@ impl DrumApp {
             self.audio.release_failed_output();
             false
         };
+        if replaced || self.audio.searching() {
+            self.playback.hush();
+        }
         if had_tracks && self.audio.accepted_tracks().is_none() {
             self.library.retain_used(&self.model.rows);
         }
@@ -376,7 +389,7 @@ impl DrumApp {
         }
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
         let realignment = self.realignment(before, position.is_some());
-        let latency = latency_text(self.audio.latency());
+        ui::OutputText::refresh(&mut self.output_text, self.audio.output_info());
         // Turning the metronome off changes the default bar for the overview.
         // Clicks still on their way to the speakers keep their count.
         let place =
@@ -387,7 +400,7 @@ impl DrumApp {
             place: place.as_deref(),
             realignment: &realignment,
             limbs: self.overview.limb_notice(),
-            latency: latency.as_deref(),
+            output: self.output_text.as_ref(),
             exports: self.exports(),
             notices: &self.notices,
             can_undo: self.history.can_undo(),
@@ -408,6 +421,7 @@ impl DrumApp {
             position.filter(|position| !position.is_counting_in()),
             &mut self.overview,
             self.pattern_revision,
+            &mut self.follow,
         );
         (top_bar, tracks)
     }
@@ -589,9 +603,12 @@ impl eframe::App for DrumApp {
             self.window.request_quit();
         }
         if matches!(self.window.phase, Phase::AfterExport(_))
-            && let Some(reply) = &mut self.export
+            && let Some(export) = &mut self.export
         {
-            reply.show_when_ready(ctx);
+            export.reply.show_when_ready(ctx);
+        }
+        if ctx.input(|i| i.viewport().visible() == Some(false)) {
+            self.deliver_hidden(ctx);
         }
         self.keep_copy(ctx);
     }
@@ -657,3 +674,6 @@ mod ui_tests;
 
 #[cfg(test)]
 mod window_tests;
+
+#[cfg(test)]
+mod synthesis_tests;

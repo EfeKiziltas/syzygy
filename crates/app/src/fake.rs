@@ -23,6 +23,7 @@ pub enum Call {
     Stop,
     Tempo(u16),
     Arrangement(Arrangement),
+    OpenPattern(Arrangement, u16, StripSettings),
     Master(StripSettings),
     TrackStrip(usize, StripSettings),
     Strike(usize, Step),
@@ -31,9 +32,9 @@ pub enum Call {
 }
 
 impl Call {
-    /// The arrangement of a [`Call::Arrangement`].
+    /// The tracks sent on an edit or Open.
     pub fn arrangement(&self) -> Option<&Arrangement> {
-        if let Self::Arrangement(arrangement) = self {
+        if let Self::Arrangement(arrangement) | Self::OpenPattern(arrangement, ..) = self {
             Some(arrangement)
         } else {
             None
@@ -88,6 +89,8 @@ pub struct OutputState {
     pub sample_rate: u32,
     /// What the output reports as its latency; `None` is not known yet.
     pub latency: Option<Duration>,
+    /// Overruns reported by this device.
+    pub overruns: u64,
     pub cached: bool,
     pub grid_change: Option<Duration>,
     pub queue: Queue,
@@ -115,6 +118,7 @@ pub fn output() -> SharedOutput {
         failed: false,
         sample_rate: 44_100,
         latency: None,
+        overruns: 0,
         cached: false,
         grid_change: None,
         queue: Queue::Open,
@@ -163,6 +167,14 @@ impl AudioOutput for FakeOutput {
     }
     fn set_tempo(&mut self, tempo: Tempo) -> Result<(), AudioError> {
         self.accept(Call::Tempo(tempo.bpm()))
+    }
+    fn open_pattern(
+        &mut self,
+        arrangement: Arrangement,
+        tempo: Tempo,
+        master: StripSettings,
+    ) -> Result<(), AudioError> {
+        self.accept(Call::OpenPattern(arrangement, tempo.bpm(), master))
     }
     fn set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), AudioError> {
         self.accept(Call::Arrangement(arrangement))
@@ -253,9 +265,20 @@ impl AudioOutput for FakeOutput {
     fn output_latency(&self) -> Option<Duration> {
         self.0.borrow().latency
     }
+    fn overruns(&self) -> u64 {
+        self.0.borrow().overruns
+    }
     fn sample_rate(&self) -> u32 {
         self.0.borrow().sample_rate
     }
+}
+
+/// Control when the window sees a result, including failure to start.
+#[derive(Clone)]
+pub enum SynthesisMode {
+    Immediate,
+    Delayed(eframe::egui::Context),
+    Disconnected,
 }
 
 /// What the fake host was asked and what it will answer.
@@ -285,6 +308,9 @@ pub struct HostState {
     /// The jobs that were handed over to run on another thread, oldest first.
     /// A test runs them when it wants to, or never.
     pub jobs: Vec<syzygy::background::Job>,
+    /// A worker finishing while the window waits for a file choice.
+    pub during_picker: Option<syzygy::background::Job>,
+    pub synthesis: SynthesisMode,
 }
 
 /// A fake host that is shared with the test.
@@ -303,6 +329,8 @@ pub fn host(outputs: impl IntoIterator<Item = Result<SharedOutput, String>>) -> 
         clock: Instant::now(),
         data_folder: None,
         jobs: Vec::new(),
+        during_picker: None,
+        synthesis: SynthesisMode::Immediate,
     }))
 }
 
@@ -337,6 +365,9 @@ impl Host for FakeHost {
     fn pick_file(&mut self, request: FileRequest, suggestion: &Suggestion) -> Option<PathBuf> {
         let mut state = self.0.borrow_mut();
         state.asked.push(request);
+        if let Some(job) = state.during_picker.take() {
+            job();
+        }
         let heard = state
             .watched
             .as_ref()
@@ -352,6 +383,26 @@ impl Host for FakeHost {
 
     fn data_folder(&self) -> Option<PathBuf> {
         self.0.borrow().data_folder.clone()
+    }
+
+    fn synthesise(
+        &mut self,
+        work: syzygy_document::sound_library::Synthesis,
+    ) -> syzygy::background::Reply<syzygy_document::sound_library::Prepared> {
+        let mode = self.0.borrow().synthesis.clone();
+        let ctx = match &mode {
+            SynthesisMode::Delayed(ctx) => ctx,
+            SynthesisMode::Immediate | SynthesisMode::Disconnected => {
+                &eframe::egui::Context::default()
+            }
+        };
+        let (job, reply) = syzygy::background::for_window(ctx, move || work.run());
+        match mode {
+            SynthesisMode::Immediate => job(),
+            SynthesisMode::Delayed(_) => self.spawn(job),
+            SynthesisMode::Disconnected => drop(job),
+        }
+        reply
     }
 
     fn spawn(&mut self, job: syzygy::background::Job) {

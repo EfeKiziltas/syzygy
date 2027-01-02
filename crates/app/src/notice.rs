@@ -46,6 +46,7 @@ pub struct Notice {
     pub text: String,
     /// How long it stays, if not until it is dismissed or replaced.
     shown_for: Option<Duration>,
+    job: Option<u64>,
 }
 
 impl Notice {
@@ -55,12 +56,28 @@ impl Notice {
             // It may quote a file, which can have anything in it.
             text: safe_to_show(&text.into()),
             shown_for: level.shown_for(),
+            job: None,
         }
     }
 
     /// Something went as it should.
     pub fn info(text: impl Into<String>) -> Self {
         Self::new(Level::Info, text)
+    }
+
+    /// One dismissible notice for a job, even while its text changes.
+    pub fn progress(job: u64, text: impl Into<String>) -> Self {
+        Self {
+            job: Some(job),
+            ..Self::info(text).until_replaced()
+        }
+    }
+
+    /// Keep a pending dismiss click through progress updates, but never
+    /// let it reach the final result or a later job.
+    #[must_use]
+    pub fn dismiss_key(&self) -> impl std::hash::Hash + std::fmt::Debug {
+        self.job.ok_or(self.text.as_str())
     }
 
     /// Something is not quite as the user asked, but it goes on.

@@ -255,6 +255,11 @@ screens, scroll down to reach the lower tracks and the overview.
     slider or a moment after the last key press. **Body** brings out the
     resonance of the head or metal. **Listen** plays the sound unless its
     track is muted or another track plays solo.
+  - Syzygy builds new drum sounds in the background. You can keep editing
+    and playing with the current sound while the next one is being made.
+    Opening a different pattern fades out the old groove. **Play** and
+    **Listen** wait for the latest sound. **Stop** cancels a pending start.
+    Loading a WAV file can still briefly pause the window.
   - **Add from kit…** adds another stroke or sound. **Duplicate** gives you
     a copy to experiment with. Choose which sound each track plays. Edits
     to a sound reach every track using it, and Undo takes them back.
@@ -327,6 +332,10 @@ screens, scroll down to reach the lower tracks and the overview.
   cycle, until every track and swing pair return to the start together.
   Each track is a lane of boxes as wide as its steps last, so a triplet
   step is wider than a sixteenth.
+  - On a cycle that spans several lines, tick **Follow playback** to keep the
+    line you hear in view. Scroll by hand to stop following. Click the
+    realignment link to return to the checkbox. Opening another pattern
+    starts with following off.
   - Strokes that land at exactly the same time get a green ring, joined by a
     soft green band. A track that rests in between is spanned but not ringed.
   - A slash at the bottom of a ring marks a looser hi-hat stroke written
@@ -429,8 +438,11 @@ screens, scroll down to reach the lower tracks and the overview.
   42, 44 and 46. Some techniques share a note. MIDI sends both hi-hat
   strokes when they coincide. How they ring depends on the receiving kit.
   WAV preserves the sounds, hit variations, hi-hat closures, volume and EQ.
-  Exports run in the background, a notice says "Exporting…", and
-  the export buttons wait until it is done. Once the sounds are ready,
+  The window checks the files and prepares any missing sounds for WAV
+  export first. The export then runs in the background. During a long WAV
+  export, the notice shows the percentage rendered, including the last
+  sounds ringing out. Wait for “Exported” before using the file. The
+  export buttons wait until it is done. Once the sounds are ready,
   writing a WAV file takes only a few megabytes of extra memory, even for
   a long recording. MIDI export holds the notes of one track at a time
   and can need more memory for patterns with very many strokes.
@@ -507,9 +519,14 @@ The app asks the audio device for a 256-frame buffer (5.3 ms at 48 kHz) and
 falls back to the device's default if that is refused. The measured output
 latency is shown in the top bar (7.6 ms on the built-in output of the test
 machine), and the playhead is delayed by it so it matches what is heard.
-Bluetooth output adds its own delay, typically 100 ms or more.
+Hover over the latency (or **Audio output** while it is unknown) to check
+the sample rate, buffer duration and number of overruns since this output
+opened. An overrun can sound like a click or a gap. Bluetooth output adds
+its own delay, typically 100 ms or more.
 
-The local timing test measures 2,000 busy buffers. The median time to render
+The local timing test reports the median, 95th percentile, 99th percentile
+and worst rendering time for 2,000 busy buffers. A [paced test](TESTING.md#buffer-deadlines)
+separates late starts from rendering cost during edits and a WAV export. The median time to render
 one must stay below a quarter of its deadline. CI and coverage runs render
 the same buffers without enforcing that limit. The hardware test runs only
 when requested and fails if the reported output latency exceeds 20 ms.

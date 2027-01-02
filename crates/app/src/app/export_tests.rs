@@ -801,8 +801,16 @@ fn an_export_runs_in_the_background_and_reports_when_it_is_done() -> Result<(), 
             .is_disabled()
     );
 
-    // The other thread finishes; the next frame shows the result.
+    // One delayed wake for all the progress, then immediate completion.
+    let (wake, requests) = std::sync::mpsc::channel();
+    harness.ctx.set_repaint_observer(move |request| {
+        let _ = wake.send(request.delay);
+    });
     fake::run_jobs(&host);
+    assert_eq!(
+        requests.try_iter().filter(|delay| !delay.is_zero()).count(),
+        1
+    );
     harness.run();
     harness.get_by_label("Exported 15 beats, plus 2.2 s to ring out, to beat.wav");
     assert!(std::fs::read(&path)?.starts_with(b"RIFF"));

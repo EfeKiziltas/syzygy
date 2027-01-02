@@ -15,6 +15,8 @@ type Window = Harness<'static, Bench>;
 struct Bench {
     lab: Session,
     job: Option<Job>,
+    delay_synthesis: bool,
+    synthesis: Option<Job>,
     audio: Queue,
     status: Option<Transport>,
     folder: tempfile::TempDir,
@@ -33,6 +35,8 @@ fn shown() -> Result<Window, Box<dyn Error>> {
     let state = Bench {
         lab,
         job: None,
+        delay_synthesis: false,
+        synthesis: None,
         audio: Queue::default(),
         status: Some(Transport::Stopped),
         folder,
@@ -43,7 +47,16 @@ fn shown() -> Result<Window, Box<dyn Error>> {
         .build_ui_state(
             |ui, state: &mut Bench| {
                 state.lab.receive_close(ui.ctx());
-                if let Some(job) = state.lab.show(ui, &mut state.audio, state.status) {
+                let ctx = ui.ctx().clone();
+                if let Some(job) = state.lab.show(ui, &mut state.audio, state.status, |work| {
+                    let (job, reply) = background::for_window(&ctx, move || work.run());
+                    if state.delay_synthesis {
+                        assert!(state.synthesis.replace(job).is_none());
+                    } else {
+                        job();
+                    }
+                    reply
+                }) {
                     assert!(state.job.replace(job).is_none());
                 }
             },
@@ -1529,5 +1542,225 @@ fn keep_editing_returns_enter_to_the_interrupted_lab_button() -> TestResult {
     window.key_press(egui::Key::Enter);
     window.run();
     assert_eq!(window.state().lab.work.made.sounds.count(), count + 1);
+    Ok(())
+}
+
+fn slow_bell() -> Result<Window, Box<dyn Error>> {
+    let mut w = shown()?;
+    w.state_mut().delay_synthesis = true;
+    w.state_mut().audio.calls.clear();
+    click(&mut w, "Comparison sound");
+    click(&mut w, "Ride · Bell · Ping");
+    assert!(w.state().synthesis.is_some());
+    assert_eq!(w.state().audio.calls, []);
+    assert!(!w.state().lab.playback.busy());
+    Ok(w)
+}
+
+fn finish_sound(w: &mut Window) -> TestResult {
+    w.state_mut().synthesis.take().ok_or("no synthesis")?();
+    w.step();
+    Ok(())
+}
+
+#[test]
+fn slow_comparisons_offer_only_the_last_groove_before_listen() -> TestResult {
+    let mut w = slow_bell()?;
+    click(&mut w, "In the groove");
+    click(&mut w, "Lab playing technique");
+    click(&mut w, "Ride · Edge");
+    click(&mut w, "Lab listen");
+    finish_sound(&mut w)?;
+    assert_eq!(w.state().audio.calls, []);
+    w.state_mut().audio.refuse = true;
+    finish_sound(&mut w)?;
+    assert_eq!(w.state().audio.calls, []);
+    w.run_steps(3);
+    assert_eq!(
+        w.state().audio.calls,
+        [Heard::Accepted, Heard::Listen(Some(Articulation::RideEdge))]
+    );
+    assert!(w.state().audio.mixed.pattern().tracks.len() > 1);
+    Ok(())
+}
+
+#[test]
+fn play_waits_for_the_bell_but_stop_and_device_loss_both_cancel_it() -> TestResult {
+    for cancel in [None, Some("Stop"), Some("device"), Some("close")] {
+        let mut w = slow_bell()?;
+        click(&mut w, "Play");
+        assert!(!w.state().lab.playback.busy());
+        match cancel {
+            Some("Stop") => click(&mut w, "Stop"),
+            Some("device") => w.state_mut().status = None,
+            Some(_) => close_requested(&mut w),
+            None => (),
+        }
+        finish_sound(&mut w)?;
+        w.run_steps(2);
+        let expected: &[Heard] = match cancel {
+            Some("Stop") => &[Heard::Stop, Heard::Accepted],
+            Some(_) => &[],
+            None => &[Heard::Accepted, Heard::Play],
+        };
+        assert_eq!(w.state().audio.calls, expected, "{cancel:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_save_and_a_listen_can_complete_in_either_order() -> TestResult {
+    for save_first in [true, false] {
+        let mut w = slow_bell()?;
+        click(&mut w, "Lab listen");
+        click(&mut w, "Lab save to the app");
+        assert!(w.state().job.is_some());
+        if save_first {
+            complete_save(&mut w)?;
+            finish_sound(&mut w)?;
+        } else {
+            finish_sound(&mut w)?;
+            complete_save(&mut w)?;
+        }
+        w.run_steps(2);
+        assert_eq!(
+            w.state().audio.calls,
+            [Heard::Accepted, Heard::Listen(Some(Articulation::RideBell))]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn intermediate_edits_never_evict_the_still_playing_ride() -> TestResult {
+    let mut w = slow_bell()?;
+    let ride = w.state().audio.mixed.sound(0).ok_or("no Ride")?.clone();
+    click(&mut w, "Comparison sound");
+    click(&mut w, "Ride · Bow · Dark");
+    click(&mut w, "This instrument");
+    assert_eq!(
+        w.state().audio.calls.as_slice(),
+        [Heard::Accepted, Heard::Listen(Some(Articulation::RideBow))]
+    );
+    finish_sound(&mut w)?;
+    assert!(w.state().synthesis.is_none());
+    assert!(
+        w.state()
+            .audio
+            .mixed
+            .sound(0)
+            .is_some_and(|b| b.is_same(&ride))
+    );
+    Ok(())
+}
+
+#[test]
+fn returning_to_a_finished_comparison_never_needs_another_worker() -> TestResult {
+    for (finished_first, new_backing) in [(false, false), (true, false), (false, true)] {
+        let mut w = slow_bell()?;
+        if finished_first {
+            w.state_mut().synthesis.take().ok_or("no Bell")?();
+        }
+        let lab = &mut w.state_mut().lab;
+        lab.comparison = Comparison::Own(Instrument::Ride);
+        lab.in_groove = new_backing;
+        lab.refresh(true);
+        w.step();
+        if !finished_first {
+            finish_sound(&mut w)?;
+        }
+        if new_backing {
+            finish_sound(&mut w)?;
+        }
+        w.state_mut().audio.calls.clear();
+        click(&mut w, "Comparison sound");
+        click(&mut w, "Ride · Bell · Ping");
+        assert_eq!(
+            w.state().audio.calls,
+            [Heard::Accepted, Heard::Listen(Some(Articulation::RideBell))],
+            "finished first {finished_first}, groove {new_backing}"
+        );
+        assert!(w.state().synthesis.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_accepted_ride_survives_a_refused_replacement() -> TestResult {
+    let mut w = slow_bell()?;
+    let ride = w.state().audio.mixed.sound(0).ok_or("no Ride")?.clone();
+    w.state_mut().audio.refuse = true;
+    finish_sound(&mut w)?;
+    assert_eq!(w.state().audio.calls, []);
+    let lab = &mut w.state_mut().lab;
+    lab.comparison = Comparison::Kit(Preset::first(Instrument::Kick));
+    lab.refresh(true);
+    w.step();
+    let lab = &mut w.state_mut().lab;
+    lab.comparison = Comparison::Own(Instrument::Ride);
+    lab.refresh(true);
+    w.step();
+    assert_eq!(
+        w.state().audio.calls,
+        [Heard::Accepted, Heard::Listen(Some(Articulation::RideBow))]
+    );
+    assert!(
+        w.state()
+            .audio
+            .mixed
+            .sound(0)
+            .is_some_and(|b| b.is_same(&ride))
+    );
+    Ok(())
+}
+
+#[test]
+fn hiding_the_lab_with_stop_held_cannot_release_a_pending_play() -> TestResult {
+    let mut w = slow_bell()?;
+    click(&mut w, "Play");
+    let at = w.get_by_label("Stop").rect().center();
+    w.drag_at(at);
+    w.run_steps(2);
+    w.state_mut().synthesis.take().ok_or("no synthesis")?();
+    let ctx = w.ctx.clone();
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .occluded = Some(true);
+    let _ = ctx.run_logic(&input, |ctx| {
+        let state = w.state_mut();
+        let press = Press::current(ctx);
+        assert!(press == Press::Held);
+        state
+            .lab
+            .deliver(ctx, &mut state.audio, state.status, press, |work| {
+                syzygy::preparation::start(ctx, work)
+            });
+    });
+    assert!(!w.state().audio.calls.contains(&Heard::Play));
+    w.drop_at(at);
+    w.run_steps(3);
+    assert_eq!(w.state().audio.calls, [Heard::Stop, Heard::Accepted]);
+    Ok(())
+}
+
+#[test]
+fn waiting_to_quit_blocks_play_until_the_save_fails() -> TestResult {
+    let mut w = shown()?;
+    click(&mut w, "Lab save to the app");
+    close_requested(&mut w);
+    w.step();
+    assert!(w.get_by_label("Play").accesskit_node().is_disabled());
+    w.state_mut().status = Some(Transport::Playing);
+    w.step();
+    assert!(!w.get_by_label("Stop").accesskit_node().is_disabled());
+    click(&mut w, "Stop");
+    assert_eq!(w.state().audio.calls.last(), Some(&Heard::Stop));
+    w.state_mut().status = Some(Transport::Stopped);
+    drop(w.state_mut().job.take().ok_or("lost save")?);
+    w.run_steps(3);
+    assert!(!w.get_by_label("Play").accesskit_node().is_disabled());
     Ok(())
 }

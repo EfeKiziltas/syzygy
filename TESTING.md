@@ -525,6 +525,48 @@ repeated path, name the thread, owner, lifetime and inputs. Count work during
 first use, an idle frame, a drag and a refused command. Change each input alone,
 then change an unrelated setting. Check the delivered result alongside the count.
 
+### Sounds that finish after another edit
+
+Hold the [synthesis job](crates/app/src/app/synthesis_tests.rs) past the
+last timed repaint. Finish it with no further input. Check one wake, the
+first delivered mix and one Play. Repeat while minimised, with a pending
+menu Stop, a full queue, a close decision and a replacement device.
+A blocked start must neither play nor keep waking a hidden window.
+
+Change two sounds in turn so that every result is only partly useful.
+Count retained files and jobs **before** the mix settles. Go back to the
+ringing voice and compare the actual shared buffers. While waiting, mute
+a moved row, stop the click during count-in and open a muted pattern with
+a louder master. Neither the old row nor the outgoing groove may get louder.
+
+Check the [rendered samples](crates/player/src/player.rs) as well as command
+order. Try a fresh device and a used one, an immediate switch and a wait for
+silence. Change both gain and EQ. Check the first hit, the outgoing peak and
+the last sample of the fade. Count allocations and frees through the swap.
+
+Minimise with Listen pending, then refuse the mix and the strike separately.
+Check that a failed write re-enables Play without replaying a blocked press.
+In [Sound Lab](crates/app/examples/sound_lab/window_tests.rs), switch sides,
+change the backing and finish a save on either side of Listen.
+
+Measure cold, warm and rapid edits separately. Report window work, time
+to a usable mix and callback deadlines under concurrent synthesis. A fast
+dispatch alone says nothing about when the first hit reaches a drummer.
+
+### Two consumers of a finished sound
+
+Finish a playback job inside the WAV file picker. With matching designs
+and rate, count zero extra builds and check both the file and first hit.
+Change one sound, switch rate, leave the job pending, disconnect it and
+remove a required file in turn. Playback still owns unfinished work,
+failure and other rates. Export still checks files and protects an old take.
+
+For [WAV progress](crates/export/src/wav.rs), count whole chunks from the
+first beat through the tail. Vary chunks per percent in both directions.
+Dismiss the notice, then Quit during a second export. Fail the last write
+or replacement. Only the final result may announce success or let Quit
+finish. Check that progress cannot obscure that result or reopen a notice.
+
 ### Queue pressure
 
 For [Play and its retry](crates/app/src/app/playback_tests.rs), edit a cell,
@@ -569,6 +611,71 @@ Compare the original samples and read counts. Export must still refuse a
 missing audible file. Restore the file at a new rate and press Play. Repeat
 with a reread before pruning and check that old rates no longer accumulate.
 Keep the buffers still used for WAV export.
+
+### Buffer deadlines
+
+Run these separately on a quiet machine without coverage. Both use the
+player callback without opening a device.
+
+```sh
+cargo test --release --locked -p syzygy-player a_busy_buffer -- --nocapture
+SYZYGY_PACED=1 cargo test --release --locked -p syzygy-player paced_buffers -- --nocapture
+```
+
+The first renders straight sixteenths back to back. The second schedules
+2,000 stereo buffers of 256 frames at 48 kHz. Half of the 16 tracks use
+an independent tempo and eighth shuffle, the rest use sixteenth swing.
+Change a fader every third buffer and tempo every 25. Stop for one buffer
+in every 50. A worker encodes a 512-beat WAV from the original mix in memory.
+Without `SYZYGY_PACED`, the test uses 100 buffers and an eight-beat export.
+
+Compare the median, p95, p99 and worst callback time with the 5.33 ms budget.
+A missed deadline includes both the delay before starting and the rendering
+time. Either cost can exceed a whole period, or both can contribute.
+Report late starts and slow renders separately. Check the number and timings
+of callbacks that overlapped the export. Start delay includes preparation
+of commands, previous callbacks and scheduling. A shared runner can pause
+the process, so the paced test checks output and transport without a timing
+threshold. Measure allocations separately from timings.
+
+Count consecutive misses as one episode until a buffer meets its deadline.
+Report the longest run and how often the first callback of an episode was
+already a whole period late. One long pause can delay many buffers.
+
+For a matched comparison, run the [preparation example](crates/app/examples/prepare_sounds.rs).
+
+```sh
+cargo run --release --locked -p syzygy --example prepare_sounds
+```
+
+It sends 14 identical Ride brightness edits per run through the player
+queue, preparing on the caller or a worker. It repeats both with a
+512-beat WAV encoding and reverses the order. Each run has 750 scheduled
+callbacks. Compare whole-run medians for caller work (excluding the wait)
+and time until the mix is queued. Check how many edits and callbacks the
+encoder actually overlapped. Separate these measurements from painting,
+device latency and the first audible hit.
+
+Repeat paired runs before drawing conclusions. Extra CPU load and moving
+the same work to another thread answer different questions. Before changing
+scheduling or buffer size, repeat on the same physical output at the same
+rate and actual buffer size. Include playback alone and Sound Lab comparisons.
+Record device overruns, first audible stroke and responsiveness separately.
+
+### Following a long cycle
+
+Use a cycle longer than the list can show. Try both window sizes with
+scroll animation enabled. Check the last line and the first line on
+either side of a repeat with output delay. Only move when the audible
+line leaves the view. Scroll by wheel, drag and a click above the thumb.
+Focus a visible editor or conflict button before the next line. Each
+should give control back to the drummer. Re-enable Follow, open another
+pattern and deliver a delayed click from the old one.
+
+Vary output latency within one displayed tenth of a millisecond and across
+it. Count allocations just for preparing the text. Change the sample rate,
+buffer and overrun count separately. Check the tooltip and screen reader
+description before the first buffer, on replacement and on device loss.
 
 ### Playhead cost
 

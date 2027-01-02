@@ -140,17 +140,17 @@ fn sounds_that_no_track_uses_any_more_are_dropped_from_the_cache() -> Result<(),
     let (mut app, _output, _host) = with_sound();
     app.set_custom_sound(0, first);
     app.set_custom_sound(1, second.clone());
-    assert!(!app.send_wanted(&app.wanted()));
+    assert!(!app.send_changes());
     assert_eq!(app.library.cached_files(), 2);
 
     // Track 1 goes back to a built-in sound: its file is not needed.
     app.model.set_sound(1, SoundChoice::builtin(0));
-    assert!(!app.send_wanted(&app.wanted()));
+    assert!(!app.send_changes());
     assert_eq!(app.library.cached_files(), 1);
 
     // Replacing the whole model (as opening a file does) frees the rest.
     app.model = four_tracks();
-    assert!(!app.send_wanted(&app.wanted()));
+    assert!(!app.send_changes());
     assert_eq!(app.library.cached_files(), 0);
     // A file that is used again is simply read again.
     app.set_custom_sound(0, second);
@@ -818,7 +818,10 @@ fn a_restored_pattern_is_given_to_the_audio_thread_whole() {
     app.send_changes();
     assert!(matches!(
         calls(&output).as_slice(),
-        [Call::Arrangement(_), Call::Tempo(_), Call::Master(_)]
+        [Call::OpenPattern(mix, bpm, master)]
+            if *mix.pattern() == app.model.pattern()
+                && *bpm == app.model.bpm.bpm()
+                && *master == app.model.master.to_settings()
     ));
 }
 
@@ -1335,6 +1338,43 @@ fn the_output_latency_is_shown_once_known() {
     assert!(harness.query_by_label_contains("Output latency").is_none());
 }
 
+#[test]
+fn the_latency_label_explains_the_connected_output_on_hover_and_to_a_screen_reader() {
+    let (app, output, _) = with_sound();
+    let mut harness = harness_for(app);
+    harness.step();
+    let before = "Sample rate 44100 Hz\nBuffer unknown\nOverruns since opening this output: 0\nAn overrun can cause a click or gap.";
+    assert_eq!(
+        harness
+            .get_by_label("Audio output")
+            .accesskit_node()
+            .description()
+            .as_deref(),
+        Some(before)
+    );
+    {
+        let mut state = output.borrow_mut();
+        state.sample_rate = 48_000;
+        state.buffer = Some(Duration::from_micros(5333));
+        state.latency = Some(Duration::from_micros(7600));
+        state.overruns = 3;
+    }
+    harness.run_steps(2);
+    let latency = harness.get_by_label("Output latency 7.6 ms");
+    let help = "Sample rate 48000 Hz\nBuffer 5.3 ms\nOverruns since opening this output: 3\nAn overrun can cause a click or gap.";
+    assert_eq!(
+        latency.accesskit_node().description().as_deref(),
+        Some(help)
+    );
+    latency.hover();
+    harness.run_steps(8);
+    harness.get_by_label(help);
+    output.borrow_mut().failed = true;
+    harness.run_steps(2);
+    assert!(harness.query_by_label(help).is_none());
+    assert!(harness.query_by_label("Audio output").is_none());
+}
+
 // ---- losing the sound device ------------------------------------------
 
 /// Plays on a fake output that then goes away, with `spare` outputs queued to replace it.
@@ -1742,7 +1782,7 @@ fn swing_wakes_at_the_published_rate_until_the_first_new_buffer() -> Result<(), 
         ];
         state.transport = Transport::Playing;
         drop(state);
-        assert!(!app.send_wanted(&app.wanted()));
+        assert!(!app.send_changes());
         if independent {
             app.model.set_own_bpm(0, Some(tempo(20)));
         } else {
@@ -1752,11 +1792,11 @@ fn swing_wakes_at_the_published_rate_until_the_first_new_buffer() -> Result<(), 
             app.repaint_wait(activity(Transport::Playing, app.heard_position().as_ref()))
         };
         output.borrow_mut().queue = Queue::Full(1);
-        assert!(app.send_wanted(&app.wanted()));
+        assert!(app.send_changes());
         // From .60 to .75 beats at 400 BPM, even while the edit waits.
         assert_eq!(wait(&app), Some(Duration::from_micros(22_500)));
         output.borrow_mut().queue = Queue::Open;
-        assert!(!app.send_wanted(&app.wanted()));
+        assert!(!app.send_changes());
         assert_eq!(wait(&app), Some(Duration::from_micros(22_500)));
         output.borrow_mut().track_tempos = vec![tempo(20)];
         output.borrow_mut().tempo = tempo(20);

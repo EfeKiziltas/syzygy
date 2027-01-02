@@ -10,7 +10,7 @@ use crate::strip::ChannelStrip;
 
 /// The end of one or more sounds, already faded, waiting to be played.
 #[derive(Debug)]
-pub(super) struct Tail {
+pub(crate) struct Tail {
     /// The track slot it belongs to.
     pub(super) track: usize,
     samples: Box<[f32]>,
@@ -20,7 +20,7 @@ pub(super) struct Tail {
 }
 
 impl Tail {
-    fn silent(frames: u16) -> Self {
+    pub(super) fn silent(frames: u16) -> Self {
         let samples = vec![0.0; usize::from(frames)].into_boxed_slice();
         Self {
             track: 0,
@@ -46,7 +46,7 @@ impl Tail {
     }
 
     /// Adds the next samples to `target`, and moves on.
-    pub(super) fn add_to(&mut self, target: &mut [f32]) {
+    pub(crate) fn add_to(&mut self, target: &mut [f32]) {
         let rest = self.samples.get(self.played..).unwrap_or_default();
         for (slot, sample) in target.iter_mut().zip(rest) {
             *slot += sample;
@@ -139,6 +139,18 @@ impl Tails {
     /// The tail that goes through no strip, to add the end of a sound to.
     pub(super) fn open_loose(&mut self) -> &mut [f32] {
         self.loose.open()
+    }
+
+    /// The finished fade belongs to the outgoing master. Several quick
+    /// replacements can contribute to the same few milliseconds.
+    pub(super) fn finish(&mut self, master: &mut ChannelStrip, outgoing: &mut Tail) {
+        if !master.is_bypassed() {
+            // The equalizer can still be ringing after the voice faded.
+            let end = self.loose.open();
+            master.process(end);
+            fade(end);
+        }
+        self.loose.add_to(outgoing.open());
     }
 
     /// Adds the next samples of the tail that goes through no strip to `out`.

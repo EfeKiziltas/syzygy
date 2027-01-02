@@ -4210,6 +4210,7 @@ dependencies = [
  "rtrb",
  "syzygy-audio",
  "syzygy-engine",
+ "syzygy-export",
  "thiserror 2.0.31",
 ]
 

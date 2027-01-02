@@ -36,6 +36,7 @@ fn panel(height: f32) -> Harness<'static, Panel> {
                     None,
                     &mut panel.overview,
                     0,
+                    &mut false,
                 );
             },
             panel,

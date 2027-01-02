@@ -37,13 +37,24 @@ impl<T> Reply<T> {
         }
     }
 
+    /// Peek without taking the result away from the original caller.
+    pub(crate) fn poll(&mut self) -> Option<&Result<T, RecvError>> {
+        if self.held.is_none() {
+            self.held = self.read();
+        }
+        self.held.as_ref()
+    }
+
+    /// Take the outcome once, including one held for a hidden window.
+    /// Drop the reply after receiving the outcome.
+    pub fn try_take(&mut self) -> Option<Result<T, RecvError>> {
+        self.held.take().or_else(|| self.read())
+    }
+
     /// When Quit is waiting for this job, bring the window back once
     /// on completion. Leave a window hidden while the job is running.
     pub fn show_when_ready(&mut self, ctx: &egui::Context) {
-        if self.held.is_none()
-            && let Some(result) = self.read()
-        {
-            self.held = Some(result);
+        if self.held.is_none() && self.poll().is_some() {
             crate::focus::restore_hidden(ctx);
         }
     }
@@ -52,7 +63,7 @@ impl<T> Reply<T> {
 /// Take a finished job out of its slot. Leave it there while it runs.
 pub fn collect<T>(slot: &mut Option<Reply<T>>) -> Option<Result<T, RecvError>> {
     let reply = slot.as_mut()?;
-    let outcome = reply.held.take().or_else(|| reply.read())?;
+    let outcome = reply.try_take()?;
     *slot = None;
     Some(outcome)
 }

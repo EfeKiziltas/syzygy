@@ -110,16 +110,21 @@ pub fn paint_focus(ui: &egui::Ui, response: &Response, rect: Rect, radius: f32) 
     }
 }
 
-/// The big Play/Stop pill with its glyph. Returns whether it was clicked.
+/// The big Play/Stop pill with its glyph. Use a scope of its own so it can
+/// be disabled while closing. Returns whether it was clicked.
 ///
 /// The glyph is drawn as a shape, not text, so it never depends on a font.
 pub fn play_button(ui: &mut egui::Ui, theme: Theme, command: crate::transport::Command) -> bool {
     let playing = command == crate::transport::Command::Stop;
+    let output = crate::focus::output_controls(ui.ctx());
+    if !playing && output.closing {
+        ui.disable();
+    }
     let label = if playing { "Stop" } else { "Play" };
     // A press on Stop belongs to Stop, even if a replacement device is
     // ready to play before the press reaches this frame.
     let (button, rect) = ui.allocate_space(theme::PLAY_SIZE);
-    let button = button.with((crate::focus::output_revision(ui.ctx()), ui.is_enabled()));
+    let button = button.with((output.revision, ui.is_enabled()));
     let response = ui.interact(rect, button.with(playing), Sense::click());
     if playing {
         crate::focus::hold_play_on_press(&response);

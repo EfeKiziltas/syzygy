@@ -40,6 +40,14 @@ impl AudioOutput for Player {
     fn set_tempo(&mut self, tempo: Tempo) -> Result<(), AudioError> {
         Self::set_tempo(self, tempo)
     }
+    fn open_pattern(
+        &mut self,
+        arrangement: Arrangement,
+        tempo: Tempo,
+        master: StripSettings,
+    ) -> Result<(), AudioError> {
+        Self::open_pattern(self, arrangement, tempo, master)
+    }
     fn set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), AudioError> {
         Self::set_arrangement(self, arrangement)
     }
@@ -73,6 +81,9 @@ impl AudioOutput for Player {
     fn output_latency(&self) -> Option<Duration> {
         Self::output_latency(self)
     }
+    fn overruns(&self) -> u64 {
+        Self::overruns(self)
+    }
     fn sample_rate(&self) -> u32 {
         Self::sample_rate(self)
     }
@@ -84,8 +95,8 @@ impl AudioOutput for Player {
 struct NativeHost {
     #[cfg(target_os = "macos")]
     _menu: Option<syzygy::apple_menu::MenuBar>,
-    /// The window, which a sound device that stops working wakes up: an idle
-    /// window would not notice the loss until something else made it draw.
+    /// Device loss and completed synthesis both wake this window. An idle
+    /// window otherwise waits for input.
     ctx: eframe::egui::Context,
 }
 
@@ -111,6 +122,13 @@ impl Host for NativeHost {
             std::env::var_os("XDG_DATA_HOME"),
             cfg!(target_os = "macos"),
         )
+    }
+
+    fn synthesise(
+        &mut self,
+        work: syzygy_document::sound_library::Synthesis,
+    ) -> syzygy::background::Reply<syzygy_document::sound_library::Prepared> {
+        syzygy::preparation::start(&self.ctx, work)
     }
 
     fn spawn(&mut self, job: syzygy::background::Job) {

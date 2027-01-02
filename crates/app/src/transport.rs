@@ -31,6 +31,8 @@ pub enum PendingCommand {
         /// The first instant when it may be sent again.
         next_try: Instant,
     },
+    /// The worker wakes the window. No retry timer is needed.
+    PreparingPlay,
     /// Play is in the queue, but the audio thread has yet to report it.
     PlaySent,
 }
@@ -51,6 +53,18 @@ impl PendingCommand {
     #[must_use]
     pub fn can_preview(&self, transport: Option<Transport>) -> bool {
         matches!(self, Self::None) && transport == Some(Transport::Stopped)
+    }
+
+    /// Cancel an unsent start. Leave an accepted Play and a pending Stop alone.
+    pub fn cancel_play(&mut self) {
+        if let PendingCommand::PreparingPlay
+        | PendingCommand::Retry {
+            command: Command::Play,
+            ..
+        } = *self
+        {
+            *self = PendingCommand::None;
+        }
     }
 
     /// Keeps `command` to be sent at `next_try`, in place of one that was waiting.
@@ -82,7 +96,7 @@ impl PendingCommand {
         match *self {
             Self::None => None,
             Self::Retry { command, .. } => Some(command),
-            Self::PlaySent => Some(Command::Play),
+            Self::PreparingPlay | Self::PlaySent => Some(Command::Play),
         }
     }
 
@@ -96,7 +110,8 @@ impl PendingCommand {
             *self = PendingCommand::None;
             return None;
         }
-        (self.retry_wait(now)? == Duration::ZERO).then_some(command)
+        (matches!(self, Self::PreparingPlay) || self.retry_wait(now)? == Duration::ZERO)
+            .then_some(command)
     }
 
     /// How long from `now` until the waiting command is sent again, if one waits.
@@ -104,7 +119,7 @@ impl PendingCommand {
     pub fn retry_wait(&self, now: Instant) -> Option<Duration> {
         match *self {
             PendingCommand::Retry { next_try, .. } => Some(next_try.saturating_duration_since(now)),
-            PendingCommand::PlaySent | PendingCommand::None => None,
+            PendingCommand::PreparingPlay | PendingCommand::PlaySent | PendingCommand::None => None,
         }
     }
 }

@@ -8,7 +8,7 @@ use syzygy_audio::{
 use syzygy_engine::{Pattern, Tempo};
 
 use crate::instrument::Voice;
-use crate::model::{Model, StripChoice};
+use crate::model::{Model, StripChoice, TrackRow};
 use crate::sound_library::SoundLibrary;
 
 /// Everything of the model that goes into the arrangement besides the sounds and strips.
@@ -172,7 +172,30 @@ pub struct Playback<'a> {
     pub strips: &'a [StripSettings],
 }
 
+fn playback_voice(row: &TrackRow) -> (Voice, Design) {
+    let playable = crate::sound_library::sound_key(row.stand_in());
+    let voice = match row.voice() {
+        Voice::Own(_) => Voice::Own(playable),
+        file @ Voice::File(_) => file,
+    };
+    (voice, playable)
+}
+
 impl Snapshot {
+    /// The current strip for a track still playing at its previously
+    /// accepted index. A move preserves its identity, removal silences it.
+    #[must_use]
+    pub fn strip_for(&self, accepted: &Tracks, index: usize) -> Option<StripSettings> {
+        let id = accepted.layout.ids.get(index)?;
+        let place = self
+            .tracks
+            .layout
+            .ids
+            .iter()
+            .position(|current| current == id)?;
+        self.strips.get(place).copied()
+    }
+
     /// Playback uses the mixed strips. WAV preparation also needs the
     /// separate mute and solo decisions, even when gain is zero.
     #[must_use]
@@ -199,11 +222,7 @@ impl Snapshot {
         Self {
             tracks: Tracks {
                 layout: Layout::of(model),
-                voices: model
-                    .rows
-                    .iter()
-                    .map(|row| (row.voice(), row.stand_in()))
-                    .collect(),
+                voices: model.rows.iter().map(playback_voice).collect(),
             },
             heard,
             bpm: model.bpm,

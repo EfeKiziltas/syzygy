@@ -104,7 +104,7 @@ fn published_frames(criterion: &mut Criterion) -> Result<(), Box<dyn std::error:
     let (arrangement, problems) =
         arrange(&Snapshot::of(&playing), &mut SoundLibrary::new(), 48_000);
     assert_eq!(problems.len(), 0, "{problems:?}");
-    let player = syzygy_player::primed_player(arrangement, playing.bpm)?;
+    let (player, _) = syzygy_player::timing::primed(arrangement, playing.bpm)?;
     let mut moved = playing.clone();
     moved.rows.reverse();
     for (name, model, expected) in [

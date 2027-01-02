@@ -169,7 +169,7 @@ pub(super) fn key_down(key: egui::Key) -> egui::Event {
 impl DrumApp {
     /// Sends the current state when a test drives the model without a frame.
     pub(super) fn send_changes(&mut self) -> bool {
-        self.send_wanted(&self.wanted())
+        self.send_wanted(&self.wanted()) == super::playback::Delivery::QueueFull
     }
 }
 

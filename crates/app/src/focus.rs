@@ -87,7 +87,7 @@ struct WindowEvents {
     commit_pass: bool,
     press: FieldPress,
     holding_audio_button: bool,
-    output_revision: u64,
+    output: OutputControls,
     old: OldInput,
     keep_open: bool,
 }
@@ -258,7 +258,7 @@ pub fn silence_old_input(ctx: &Context, replaced: bool) -> bool {
         let plugin = ctx.plugin_or_default::<WindowEvents>();
         let mut events = plugin.lock();
         if replaced {
-            events.output_revision = events.output_revision.wrapping_add(1);
+            events.output.revision = events.output.revision.wrapping_add(1);
             events.old.waiting = events.after_edit.len();
         }
         (events.old.replayed, events.old.waiting)
@@ -384,12 +384,25 @@ pub(crate) fn current_release(ctx: &Context) -> bool {
     !ctx.plugin_or_default::<WindowEvents>().lock().old.released
 }
 
-/// Scope Play and Listen to the device the user saw when pressing them.
-#[must_use]
-pub fn output_revision(ctx: &Context) -> u64 {
+/// Play and Listen belong to the output the drummer saw. While the
+/// window waits to quit only Stop can still act.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct OutputControls {
+    pub revision: u64,
+    pub closing: bool,
+}
+
+/// Set before drawing either window, including on the first frame after
+/// a failed write cancels the close.
+pub fn closing(ctx: &Context, closing: bool) {
     ctx.plugin_or_default::<WindowEvents>()
         .lock()
-        .output_revision
+        .output
+        .closing = closing;
+}
+
+pub(crate) fn output_controls(ctx: &Context) -> OutputControls {
+    ctx.plugin_or_default::<WindowEvents>().lock().output
 }
 
 /// A menu or shortcut can have issued Close before a worker reported a
@@ -594,13 +607,49 @@ impl Reminder {
 ///
 /// What does not fit is shown from its top: left to itself, egui stays where it is
 /// when something is cut off at both ends.
-pub fn scroll_list(ui: &Ui, shown: Option<Rect>) {
+///
+/// Returns true when the user has taken over from playback.
+#[must_use]
+pub fn scroll_list(ui: &Ui, shown: Option<Rect>, playing: Option<Rect>) -> bool {
     // Always looked at, so that this control does not count as a new one later.
     let arrived = arrived(ui);
     if let Some(rect) = shown.or(arrived) {
         let fits = rect.height() <= ui.clip_rect().height();
         ui.scroll_to_rect(rect, (!fits).then_some(Align::Min));
+        return true;
     }
+    let view = ui.clip_rect();
+    // A click in the scrollbar track can move the list without a drag.
+    let bar = view.right() - ui.spacing().scroll.bar_width;
+    if ui.input(|input| {
+        let pointer = &input.pointer;
+        pointer.interact_pos().is_some_and(|point| {
+            view.y_range().contains(point.y)
+                && (input.is_scrolling()
+                    || pointer.is_decidedly_dragging()
+                    || (pointer.any_pressed() && point.x >= bar))
+        })
+    }) {
+        return true;
+    }
+    if ui.is_enabled()
+        && let Some(line) = playing
+        && !ui.input(|input| input.pointer.any_down())
+    {
+        // A tall line can never fit. Leave it at the top once it arrives.
+        let tall = line.height() > view.height();
+        if line.top() < view.top()
+            || (line.bottom() > view.bottom()
+                && (!tall || line.top() > view.top() + ui.spacing().item_spacing.y + 1.0))
+        {
+            ui.scroll_to_rect_animation(
+                line,
+                Some(Align::Min),
+                egui::style::ScrollAnimation::none(),
+            );
+        }
+    }
+    false
 }
 
 /// The place of the control that the keyboard has just come to, if that is cut off

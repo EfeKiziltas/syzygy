@@ -37,7 +37,7 @@ use syzygy_document::model::Model;
 
 pub use handle::pass_to_handle;
 pub use section::Section;
-pub use top_bar::{Exports, TopBarInfo, TopBarOutput, top_bar};
+pub use top_bar::{Exports, OutputText, TopBarInfo, TopBarOutput, top_bar};
 pub use tracks::{Request, SoundTarget, TrackListOutput, track_list};
 
 /// The cards need the mix before editing. Read it again afterwards so

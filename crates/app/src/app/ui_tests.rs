@@ -2664,3 +2664,182 @@ fn actions_behind_quit_cannot_move_or_close_the_overview() -> TestResult {
     assert!(h.query_by_label("Next conflict").is_none());
     Ok(())
 }
+
+#[test]
+fn follow_playback_keeps_the_audible_line_in_view_through_the_repeat() {
+    for size in [crate::MIN_SIZE, crate::OPENING_SIZE] {
+        for theme in theme::THEMES {
+            let mut model = three_lines();
+            model.set_notation(3, "X........");
+            let (app, output, _) = with_sound_for(model);
+            let mut h = window(app, size.x, theme);
+            h.set_size(size);
+            super::test_support::glide(&h, 0.75);
+            h.run_steps(3);
+            output.borrow_mut().transport = Transport::Playing;
+            output.borrow_mut().latency = Some(std::time::Duration::from_millis(120));
+            output.borrow_mut().position = 125.5;
+            h.run_steps(3);
+            let visible = |h: &Harness<'static, DrumApp>| {
+                h.output().shapes.iter().any(|clip|matches!(&clip.shape,
+                    egui::Shape::LineSegment {points:[a,b],stroke} if *stroke==theme::playhead_ring(theme)
+                    && clip.clip_rect.contains(*a) && clip.clip_rect.contains(*b)))
+            };
+            assert!(!visible(&h));
+            h.get_by_label_contains("Realigns every").click();
+            h.run_steps(6);
+            assert!(in_sight(&h, "Follow playback"));
+            h.get_by_label("Follow playback").click();
+            h.run_steps(4);
+            assert!(h.state().follow);
+            assert!(visible(&h), "{size:?} {theme:?} last line");
+            let top =
+                |h: &Harness<'static, DrumApp>| h.get_by_label("Follow playback").rect().top();
+            let last = top(&h);
+            // The renderer has crossed the boundary but the listener has not.
+            output.borrow_mut().position = 126.05;
+            h.run_steps(4);
+            assert!((top(&h) - last).abs() < 0.1);
+            output.borrow_mut().position = 126.4;
+            h.run_steps(3);
+            assert!(visible(&h), "{size:?} {theme:?} first line");
+            assert!(top(&h) > last, "{size:?} {theme:?}, {last}, {}", top(&h));
+            let first = top(&h);
+            output.borrow_mut().position = 126.5;
+            h.run_steps(4);
+            assert!((top(&h) - first).abs() < 0.1);
+            h.hover_at(egui::pos2(480.0, 400.0));
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., 900.),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            });
+            h.run_steps(8);
+            assert!(!h.state().follow);
+            output.borrow_mut().position = 251.5;
+            h.run_steps(4);
+            assert!(!visible(&h));
+            h.get_by_label("Follow playback").click_accesskit();
+            h.run_steps(4);
+            assert!(visible(&h));
+            h.get_by_label("Track 1 handle").focus();
+            h.run_steps(6);
+            assert!(!h.state().follow);
+            assert!(in_sight(&h, "Track 1 handle"));
+        }
+    }
+}
+
+#[test]
+fn follow_playback_is_a_view_choice_that_cannot_cross_documents() {
+    let (app, _, _) = with_sound_for(three_lines());
+    let mut h = tall(app);
+    let stale = delayed_click(h.get_by_label("Follow playback"));
+    h.get_by_label("Follow playback").click();
+    h.run_steps(3);
+    assert!(h.state().follow);
+    assert!(is_off(&h, "Undo"));
+    h.get_by_label("Follow playback").click();
+    h.run_steps(3);
+    assert!(!h.state().follow);
+    h.get_by_label("Follow playback").click_accesskit();
+    h.run_steps(3);
+    assert!(h.state().follow);
+    let next = three_lines();
+    h.state_mut().replace_pattern(
+        next.clone(),
+        syzygy_document::save_point::SavePoint::Untitled(next),
+    );
+    h.run_steps(3);
+    assert!(!h.state().follow);
+    h.event(stale);
+    h.run_steps(3);
+    assert!(!h.state().follow);
+    h.get_by_label("Follow playback").click_accesskit();
+    h.run_steps(3);
+    assert!(h.state().follow);
+    h.get_by_label_contains("Overview: ").click_accesskit();
+    h.run_steps(3);
+    assert!(!h.state().follow);
+}
+
+#[test]
+fn follow_playback_yields_to_a_visible_editor_but_not_to_scrolling_over_the_transport() {
+    let (app, output, _) = with_sound_for(three_lines());
+    let mut h = tall(app);
+    h.get_by_label("Follow playback").click_accesskit();
+    h.run_steps(3);
+    h.get_by_label("Play").hover();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0., -50.),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(3);
+    assert!(h.state().follow);
+    h.get_by_label("Track 1 notation").focus();
+    h.run_steps(2);
+    assert!(!h.state().follow);
+    h.set_size(crate::OPENING_SIZE);
+    output.borrow_mut().transport = Transport::Playing;
+    output.borrow_mut().position = 41.5;
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(5);
+    assert!(in_sight(&h, "Track 1 notation"));
+    assert!(
+        h.get_by_label("Track 1 notation")
+            .accesskit_node()
+            .is_focused()
+    );
+}
+
+#[test]
+fn a_click_in_the_scrollbar_trough_stops_follow_playback() {
+    let (app, output, _) = with_sound_for(three_lines());
+    let mut h = window(app, crate::MIN_SIZE.x, egui::Theme::Dark);
+    h.set_size(crate::MIN_SIZE);
+    output.borrow_mut().transport = Transport::Playing;
+    output.borrow_mut().position = 41.5;
+    h.run_steps(3);
+    h.get_by_label("Follow playback").click_accesskit();
+    h.run_steps(4);
+    assert!(h.state().follow);
+    let bar = h.get_by(|node| node.role() == egui::Role::ScrollBar).rect();
+    let point = egui::pos2(bar.center().x, bar.top() + 3.0);
+    h.hover_at(point);
+    h.step();
+    for down in [true, false] {
+        h.event(super::test_support::mouse_button(point, down));
+        h.step();
+    }
+    h.run_steps(4);
+    assert!(!h.state().follow);
+    assert!(in_sight(&h, "Track 1 handle"));
+}
+
+#[test]
+fn follow_playback_leaves_the_conflict_controls_in_reach_of_the_keyboard() {
+    let mut model = syzygy_document::model::Model::default();
+    model.set_sound(1, SoundChoice::builtin(2));
+    let (app, output, _) = with_sound_for(model);
+    let mut h = window(app, crate::OPENING_SIZE.x, egui::Theme::Dark);
+    h.set_size(crate::OPENING_SIZE);
+    h.run_steps(3);
+    h.get_by_label_contains("Realigns every").click();
+    h.run_steps(6);
+    h.get_by_label("Follow playback").click_accesskit();
+    h.run_steps(3);
+    assert!(h.state().follow);
+    assert!(in_sight(&h, "Next conflict"));
+    h.get_by_label("Next conflict").focus();
+    h.run_steps(2);
+    output.borrow_mut().transport = Transport::Playing;
+    output.borrow_mut().position = 41.5;
+    h.run_steps(5);
+    assert!(in_sight(&h, "Next conflict"));
+    assert!(!h.state().follow);
+}

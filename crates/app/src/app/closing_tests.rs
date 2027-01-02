@@ -1257,3 +1257,98 @@ fn discard_checks_the_draft_even_in_a_writable_folder() -> Result<(), Box<dyn Er
     }
     Ok(())
 }
+
+#[test]
+fn waiting_to_quit_blocks_new_starts_until_the_export_fails() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let (app, output, host) = super::test_support::with_sound_for(model);
+    let mut h = harness_for(app);
+    h.set_size(egui::vec2(1100.0, 1700.0));
+    h.run();
+    h.get_by_label("Track 1 edit the instrument").click();
+    h.run();
+    answer(&host, dir.path().join("waiting.mid"));
+    h.get_by_label("Export MIDI…").click();
+    h.run();
+    press_close(&mut h);
+    h.run();
+    assert!(matches!(h.state().window.phase, Phase::AfterExport(_)));
+    for label in ["Play", "Track 1 listen"] {
+        assert!(
+            h.get_by_label(label).accesskit_node().is_disabled(),
+            "{label}"
+        );
+    }
+    output.borrow_mut().transport = syzygy_audio::Transport::Playing;
+    h.step();
+    assert!(!h.get_by_label("Stop").accesskit_node().is_disabled());
+    h.get_by_label("Stop").click();
+    h.run();
+    assert!(output.borrow().calls.contains(&fake::Call::Stop));
+    output.borrow_mut().transport = syzygy_audio::Transport::Stopped;
+    host.borrow_mut().jobs.clear();
+    h.run_steps(3);
+    for label in ["Play", "Track 1 listen"] {
+        assert!(
+            !h.get_by_label(label).accesskit_node().is_disabled(),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_play_behind_a_field_edit_cannot_survive_quit_and_export_failure() -> Result<(), Box<dyn Error>>
+{
+    for space in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let (mut h, menu, output, host) = with_menu();
+        answer(&host, dir.path().join("waiting.mid"));
+        menu.send(MenuAction::Export(crate::menu::Export::Midi))?;
+        h.run();
+        assert_eq!(host.borrow().jobs.len(), 1);
+        host.borrow_mut().jobs.clear();
+        let event = if space {
+            super::test_support::space_bar()
+        } else {
+            menu.send(MenuAction::TogglePlay)?;
+            egui::Event::Text("x".into())
+        };
+        menu.send(MenuAction::Quit)?;
+        h.input_mut().events.push(event);
+        h.run_steps(3);
+        assert_eq!(h.state().window.phase, Phase::Editing);
+        assert!(
+            !output.borrow().calls.contains(&fake::Call::Play),
+            "space={space}"
+        );
+        menu.send(MenuAction::TogglePlay)?;
+        h.run_steps(2);
+        assert!(output.borrow().calls.contains(&fake::Call::Play));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_menu_play_during_quit_cannot_survive_the_export_error() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, menu, output, host) = with_menu();
+    answer(&host, dir.path().join("waiting.mid"));
+    h.get_by_label("Export MIDI…").click();
+    h.run();
+    press_close(&mut h);
+    h.run();
+    assert!(matches!(h.state().window.phase, Phase::AfterExport(_)));
+    host.borrow_mut().jobs.clear();
+    menu.send(MenuAction::TogglePlay)?;
+    h.input_mut().events.push(egui::Event::Text("x".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().window.phase, Phase::Editing);
+    assert!(!output.borrow().calls.contains(&fake::Call::Play));
+    menu.send(MenuAction::TogglePlay)?;
+    h.run_steps(2);
+    assert!(output.borrow().calls.contains(&fake::Call::Play));
+    Ok(())
+}

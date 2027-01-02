@@ -13,14 +13,14 @@ use syzygy_audio::{Arrangement, StripSettings};
 use syzygy_engine::{Beats, Overview, Pattern, Tempo};
 use syzygy_export::{
     Colour, ExportError, HEADER_HEIGHT, SheetStyle, export_span, ring_out, write_midi,
-    write_overview_svg, write_wav,
+    write_overview_svg, write_wav_with_progress,
 };
 use thiserror::Error;
 
 use crate::arrangement::{Playback, Problem, Snapshot, for_wav};
 use crate::colours::{MEETING, Paint, TEXT};
 use crate::model::{Model, OverviewState, mixed_number, overview_sheet, unit};
-use crate::sound_library::SoundLibrary;
+use crate::sound_library::{Prepared, SoundLibrary};
 
 /// The sample rate of exported WAV files, in frames per second.
 pub const EXPORT_SAMPLE_RATE: u32 = 48_000;
@@ -125,8 +125,30 @@ impl WavFile {
     /// silent, and [`Refusal::Sound`] when a track that is heard would not sound as
     /// it should.
     pub fn of(model: &Model, library: &mut SoundLibrary) -> Result<Self, Refusal> {
-        needs_a_heard_track(model)?;
+        Self::with_prepared(model, library, None)
+    }
+
+    /// Like [`Self::of`], reusing any finished playback sounds for the same
+    /// tracks and sample rate. Even a refused export leaves them for Play.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::of`].
+    pub fn with_prepared(
+        model: &Model,
+        library: &mut SoundLibrary,
+        prepared: Option<Prepared>,
+    ) -> Result<Self, Refusal> {
         let wanted = Snapshot::of(model);
+        if let Some(batch) = prepared {
+            library.accept(
+                batch,
+                Some(wanted.playback().tracks),
+                EXPORT_SAMPLE_RATE,
+                None,
+            );
+        }
+        needs_a_heard_track(model)?;
         let arrangement = for_wav(&wanted, library, EXPORT_SAMPLE_RATE).map_err(Refusal::Sound)?;
         // By its name, so that a new part of it cannot be missing from the file. The
         // sounds of the tracks and their strips are in the arrangement.
@@ -160,15 +182,29 @@ impl WavFile {
     ///
     /// # Errors
     ///
-    /// Those of [`write_wav`].
+    /// Those of [`syzygy_export::write_wav`].
     pub fn write(&self, out: impl Write + Seek) -> Result<(), ExportError> {
-        write_wav(
+        self.write_with_progress(out, |_| {})
+    }
+
+    /// Write the file and report whole percentages below 100 as frames are written.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`write_wav_with_progress`].
+    pub fn write_with_progress(
+        &self,
+        out: impl Write + Seek,
+        progress: impl FnMut(u8),
+    ) -> Result<(), ExportError> {
+        write_wav_with_progress(
             out,
             &self.arrangement,
             self.tempo,
             self.span,
             EXPORT_SAMPLE_RATE,
             self.master,
+            progress,
         )
     }
 }

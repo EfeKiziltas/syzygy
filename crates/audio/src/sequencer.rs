@@ -17,6 +17,7 @@ use clock::{Before, Clock, Count, Lane, Listener, Spacing, Timing};
 use num_traits::{CheckedSub as _, ToPrimitive as _};
 use std::time::Duration;
 use syzygy_engine::{Beats, BeatsPerBar, Hat, Part, Step, StepDuration, Tempo, Track};
+pub(crate) use tail::Tail;
 use tail::Tails;
 use voice::{Voice, add_fading_voice, add_voice, fade_out, gain, mix_voice, start_voice};
 
@@ -207,6 +208,9 @@ pub struct Sequencer {
     metronome: Option<Metronome>,
     /// How many beats were counted, or still are, before beat 0 of the pattern.
     count: u64,
+    /// Initial strip settings take effect at once until this set of tracks
+    /// has rendered. Stop alone can leave a voice ringing.
+    sounded: bool,
     /// The click that is ringing. It belongs to no track.
     click: Voice,
     /// A manual click due at the next sample, unless a beat takes its place.
@@ -254,6 +258,7 @@ impl Sequencer {
             beats: Lane::idle(clock),
             metronome: None,
             count: 0,
+            sounded: false,
             click: Voice::IDLE,
             preview_click: false,
             voices: [Voice::IDLE; MAX_VOICES],
@@ -443,13 +448,33 @@ impl Sequencer {
     /// memory is not allowed on the audio thread. The caller should drop it elsewhere.
     #[must_use = "drop the old arrangement off the audio thread"]
     pub fn set_arrangement(&mut self, arrangement: Arrangement) -> Arrangement {
-        self.rebase(self.clock.tempo);
+        self.replace_tracks(arrangement, None)
+    }
+
+    /// Opening a document preserves the master position, but even equal
+    /// track IDs name different tracks on opposite sides of the switch.
+    #[must_use = "drop the old arrangement off the audio thread"]
+    pub(crate) fn replace_tracks(
+        &mut self,
+        arrangement: Arrangement,
+        opening_at: Option<Tempo>,
+    ) -> Arrangement {
+        if opening_at.is_some() {
+            self.before_edits = Some([None; MAX_TRACKS]);
+            self.cancel_previews();
+        }
+        self.rebase(opening_at.unwrap_or(self.clock.tempo));
         let old = mem::replace(&mut self.arrangement, arrangement);
-        let sources = sources(&self.arrangement, |slot| {
-            (slot < old.pattern().tracks.len()).then(|| old.track_id(slot))
-        });
+        let sources = if opening_at.is_some() {
+            [None; MAX_TRACKS]
+        } else {
+            sources(&self.arrangement, |slot| {
+                (slot < old.pattern().tracks.len()).then(|| old.track_id(slot))
+            })
+        };
         // The sounds first: those of a removed track need its old strip.
         self.carry_voices(&old, &sources);
+        self.sounded &= sources.iter().any(Option::is_some);
         self.carry_strips(&sources);
         match self.transport {
             Transport::Playing | Transport::Stopped => self.place_lanes(Edit::Arrangement),
@@ -464,7 +489,9 @@ impl Sequencer {
         for (index, strip) in self.strips.iter_mut().enumerate() {
             let settings = self.arrangement.strip(index);
             let source = sources.get(index).copied().flatten();
-            if let Some(previous) = source.and_then(|slot| before.get(slot)) {
+            if self.sounded
+                && let Some(previous) = source.and_then(|slot| before.get(slot))
+            {
                 strip.clone_from(previous);
                 strip.set(settings);
             } else {
@@ -509,14 +536,34 @@ impl Sequencer {
         self.tails.carry(sources, &mut self.strips);
     }
 
-    /// Changes the volume and equalizer of one track, sliding to the new volume.
+    pub(crate) const fn sounded(&self) -> bool {
+        self.sounded
+    }
+
+    pub(crate) fn silent_tail(&self) -> Tail {
+        Tail::silent(self.fade_frames)
+    }
+
+    /// All previous tracks have left the mix. Finish the outgoing click
+    /// and loose ends through the master they belonged to.
+    pub(crate) fn finish_mix(&mut self, master: &mut ChannelStrip, outgoing: &mut Tail) {
+        self.end_click();
+        self.tails.finish(master, outgoing);
+    }
+
+    /// Changes the volume and equalizer of one track. After the first stroke,
+    /// the volume slides to avoid clicks.
     ///
     /// Does nothing for a track number past [`MAX_TRACKS`]. The change lasts
     /// until the next [`set_arrangement`](Self::set_arrangement), which brings
     /// the strips of its own arrangement.
     pub fn set_track_strip(&mut self, track: usize, settings: StripSettings) {
         if let Some(strip) = self.strips.get_mut(track) {
-            strip.set(settings);
+            if self.sounded {
+                strip.set(settings);
+            } else {
+                strip.snap(settings);
+            }
             if strip.is_silent() {
                 self.previews.retain(|hit| hit.track != track);
             }
@@ -781,6 +828,9 @@ impl Sequencer {
     pub fn render(&mut self, out: &mut [f32]) {
         // An empty output buffer processes commands without advancing a frame.
         if !out.is_empty() {
+            self.sounded |= self.transport != Transport::Stopped
+                || !self.previews.is_empty()
+                || self.preview_click;
             if self.transport == Transport::Playing && self.beats.base == self.elapsed {
                 self.record_clocks();
             }

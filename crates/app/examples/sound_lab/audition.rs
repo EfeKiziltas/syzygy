@@ -3,12 +3,14 @@
 //! the player changes one sound.
 
 use super::{ALONE, kit_instrument};
+use syzygy::background::Reply;
+use syzygy::preparation::Preparation;
 use syzygy_audio::{Arrangement, Design};
-use syzygy_document::arrangement::{Snapshot, arrange};
+use syzygy_document::arrangement::{Snapshot, Tracks, arrange};
 use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_document::instrument::{MadeSound, TrackInstrument};
 use syzygy_document::model::{Model, StepChoice, TrackRow};
-use syzygy_document::sound_library::SoundLibrary;
+use syzygy_document::sound_library::{Prepared, SoundLibrary, Synthesis};
 use syzygy_engine::{Assignment, CellError, Instrument, Tempo};
 
 /// Both sides play the same part with the same backing.
@@ -34,7 +36,21 @@ impl Comparison {
     }
 }
 
+/// Only the current comparison has a place to play. The worker sees
+/// just the missing designs, never a track number or a draft.
+pub(super) struct Plan {
+    pattern: Snapshot,
+    place: usize,
+}
+
+pub(super) struct Mix {
+    pub(super) arrangement: Arrangement,
+    pub(super) place: usize,
+    pub(super) tracks: Tracks,
+}
+
 pub(super) struct Audition {
+    preparation: Preparation,
     starter: Model,
     alone: TrackRow,
     fill: TrackRow,
@@ -46,6 +62,7 @@ pub(super) struct Audition {
 impl Audition {
     pub(super) fn new() -> Result<Self, CellError> {
         Ok(Self {
+            preparation: Preparation::default(),
             starter: Model::default(),
             alone: TrackRow::from_cell(Instrument::Ride, ALONE.parse()?, StepChoice::Sixteenth),
             // Leave a hand free for the snare on the second and fourth beats.
@@ -100,14 +117,14 @@ impl Audition {
     }
 
     /// The audio, technique and note come from one slot.
-    pub(super) fn prepare(
+    pub(super) fn plan(
         &mut self,
         kit: &Kit,
         comparison: Comparison,
         own: &MadeSound,
         in_groove: bool,
-        rate: u32,
-    ) -> Result<(Arrangement, usize), String> {
+        accepted: Option<&Tracks>,
+    ) -> Plan {
         let rival = comparison.instrument();
         let selected = comparison.heard(kit, own);
         let (mut model, place) = if in_groove {
@@ -136,12 +153,60 @@ impl Audition {
         if *last != Some(selected.design) {
             *other = last.replace(selected.design);
         }
-        self.sounds.retain_used_with(&model.rows, *other);
-        let (mix, problems) = arrange(&Snapshot::of(&model), &mut self.sounds, rate);
+        self.sounds.retain_used_with(&model.rows, *other, accepted);
+        Plan {
+            pattern: Snapshot::of(&model),
+            place,
+        }
+    }
+
+    pub(super) fn ready(
+        &mut self,
+        plan: &Plan,
+        rate: u32,
+        launch: impl FnOnce(Synthesis) -> Reply<Prepared>,
+    ) -> bool {
+        let [_, other] = self.recent;
+        self.preparation.ready(
+            &mut self.sounds,
+            plan.pattern.playback().tracks,
+            rate,
+            other,
+            launch,
+        )
+    }
+
+    pub(super) fn keep_comparison(&mut self, rate: u32) {
+        if let Some(Ok(result)) = self.preparation.take_finished() {
+            let [_, other] = self.recent;
+            self.sounds.accept(result, None, rate, other);
+        }
+    }
+
+    pub(super) fn finish(&mut self, plan: &Plan, rate: u32) -> Result<Mix, String> {
+        let (mix, problems) = arrange(&plan.pattern, &mut self.sounds, rate);
         if let Some(problem) = problems.into_iter().next() {
             return Err(problem.text);
         }
-        Ok((mix, place))
+        Ok(Mix {
+            arrangement: mix,
+            place: plan.place,
+            tracks: plan.pattern.playback().tracks.clone(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn prepare(
+        &mut self,
+        kit: &Kit,
+        comparison: Comparison,
+        own: &MadeSound,
+        in_groove: bool,
+        rate: u32,
+    ) -> Result<(Arrangement, usize), String> {
+        let plan = self.plan(kit, comparison, own, in_groove, None);
+        let mix = self.finish(&plan, rate)?;
+        Ok((mix.arrangement, mix.place))
     }
 }
 

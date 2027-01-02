@@ -148,6 +148,42 @@ struct Loaded {
     superseded: bool,
 }
 
+/// Distinct missing designs for one output. No pattern, file or device
+/// state crosses the thread boundary.
+pub struct Synthesis {
+    designs: Vec<Design>,
+    rate: u32,
+}
+
+/// A finished batch. Only [`Synthesis::run`] can associate buffers with a key.
+pub struct Prepared {
+    sounds: Vec<(Design, SoundSet)>,
+    rate: u32,
+}
+
+impl Prepared {
+    /// The output rate these buffers were built for.
+    #[must_use]
+    pub const fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+}
+
+impl Synthesis {
+    /// Make the missing sounds without accessing the library.
+    #[must_use]
+    pub fn run(self) -> Prepared {
+        let Self { designs, rate } = self;
+        Prepared {
+            sounds: designs
+                .into_iter()
+                .map(|design| (design, design.sounds(rate)))
+                .collect(),
+            rate,
+        }
+    }
+}
+
 /// Hands out the sounds of tracks, remembering the files it has already read and
 /// the sounds it has already made.
 ///
@@ -167,12 +203,24 @@ pub struct SoundLibrary {
     made: Vec<(Design, u32, SoundSet)>,
     /// How many times a file was read from the disk.
     reads: usize,
+    #[cfg(feature = "test-support")]
+    synchronous_builds: usize,
 }
 
 fn row_files(rows: &[TrackRow]) -> impl Iterator<Item = &Path> {
     let tracks = rows.iter().filter_map(|row| row.sound.file.as_deref());
     let sounds = rows.iter().flat_map(|row| row.instrument.sounds().iter());
     tracks.chain(sounds.filter_map(|sound| sound.file.as_deref()))
+}
+
+/// Rust callers can pass NaN even though the editor and files cannot.
+/// Use the synthesiser's limits for a key that would never match itself.
+pub(crate) fn sound_key(design: Design) -> Design {
+    if design.eq(&design) {
+        design
+    } else {
+        design.settled()
+    }
 }
 
 impl SoundLibrary {
@@ -218,14 +266,83 @@ impl SoundLibrary {
         }
     }
 
+    fn known(&self, design: Design, sample_rate: u32) -> Option<&SoundSet> {
+        self.made.iter().find_map(|(known, rate, set)| {
+            (*known == design && *rate == sample_rate).then_some(set)
+        })
+    }
+
+    /// Can an edit or Undo bypass a busy worker without touching the disk?
+    /// A failed file still needs a fresh check before using its stand-in.
+    #[must_use]
+    pub fn cached(&self, tracks: &crate::arrangement::Tracks, rate: u32) -> bool {
+        tracks.voices().iter().all(|(voice, _)| match voice {
+            Voice::Own(design) => self.known(*design, rate).is_some(),
+            Voice::File(path) => self
+                .files
+                .keys()
+                .any(|(file, at)| file == path && *at == rate),
+        })
+    }
+
+    /// What still needs synthesising for playback, including stand-ins for
+    /// unreadable files. A usable file needs no synthesis. File loading and
+    /// failure caching follow the same rules as [`Self::sound_for`].
+    pub fn synthesis(
+        &mut self,
+        tracks: &crate::arrangement::Tracks,
+        rate: u32,
+    ) -> Option<Synthesis> {
+        let mut designs = Vec::new();
+        for (voice, stand_in) in tracks.voices() {
+            // The stand-in is also the design of a voice without a file.
+            // If it is ready, either outcome of a file check can play.
+            if self.known(*stand_in, rate).is_some() || designs.contains(stand_in) {
+                continue;
+            }
+            if let Voice::File(path) = voice
+                && self.file(path, rate, false).is_ok()
+            {
+                continue;
+            }
+            designs.push(*stand_in);
+        }
+        (!designs.is_empty()).then_some(Synthesis { designs, rate })
+    }
+
+    /// Keep just the current tracks and the other side of a comparison.
+    /// An export may have populated the cache meanwhile. Preserve that
+    /// buffer's identity even if the worker has finished another copy.
+    pub fn accept(
+        &mut self,
+        prepared: Prepared,
+        tracks: Option<&crate::arrangement::Tracks>,
+        rate: u32,
+        comparison: Option<Design>,
+    ) {
+        if prepared.rate != rate {
+            return;
+        }
+        let comparison = comparison.map(sound_key);
+        let voices = tracks.map_or_default(crate::arrangement::Tracks::voices);
+        for (design, sounds) in prepared.sounds {
+            let wanted =
+                comparison == Some(design) || voices.iter().any(|(_, current)| *current == design);
+            if wanted && self.known(design, rate).is_none() {
+                self.made.push((design, rate, sounds));
+            }
+        }
+    }
+
     /// The sound that `design` describes, made now or before.
     pub(crate) fn own(&mut self, design: Design, sample_rate: u32) -> SoundSet {
-        let known = self
-            .made
-            .iter()
-            .find(|(known, rate, _)| *known == design && *rate == sample_rate);
-        if let Some((_, _, sounds)) = known {
+        let design = sound_key(design);
+        if let Some(sounds) = self.known(design, sample_rate) {
             return sounds.clone();
+        }
+        #[cfg(feature = "test-support")]
+        {
+            self.synchronous_builds += 1;
         }
         let sounds = design.sounds(sample_rate);
         self.made.push((design, sample_rate, sounds.clone()));
@@ -379,8 +496,17 @@ impl SoundLibrary {
 
     /// Keep a single comparison sound too, so switching back to it needs
     /// no synthesis. The most recent edit replaces the old comparison.
-    pub fn retain_used_with(&mut self, rows: &[TrackRow], comparison: Option<Design>) {
-        self.retain(rows, comparison, &[]);
+    pub fn retain_used_with(
+        &mut self,
+        rows: &[TrackRow],
+        comparison: Option<Design>,
+        accepted: Option<&crate::arrangement::Tracks>,
+    ) {
+        self.retain(
+            rows,
+            comparison,
+            accepted.map_or(&[], |tracks| tracks.voices()),
+        );
     }
 
     /// Keep the last accepted voices until their replacements reach the queue.
@@ -390,7 +516,7 @@ impl SoundLibrary {
         rows: &[TrackRow],
         accepted: Option<&crate::arrangement::Tracks>,
     ) {
-        self.retain(rows, None, accepted.map_or(&[], |tracks| tracks.voices()));
+        self.retain_used_with(rows, None, accepted);
     }
 
     fn retain(
@@ -399,6 +525,7 @@ impl SoundLibrary {
         comparison: Option<Design>,
         accepted: &[(Voice, Design)],
     ) {
+        let comparison = comparison.map(sound_key);
         let sounds = || rows.iter().flat_map(|row| row.instrument.sounds().iter());
         let playing = accepted.iter().filter_map(|(voice, _)| match voice {
             Voice::File(path) => Some(path.as_path()),
@@ -412,7 +539,7 @@ impl SoundLibrary {
         // Those of sounds with a file too: they stand in while it is not there.
         self.made.retain(|(known, _, _)| {
             comparison == Some(*known)
-                || sounds().any(|sound| sound.design == *known)
+                || sounds().any(|sound| sound_key(sound.design) == *known)
                 || accepted.iter().any(|(_, design)| design == known)
         });
     }
@@ -421,6 +548,13 @@ impl SoundLibrary {
     #[must_use]
     pub fn cached_files(&self) -> usize {
         self.files.len()
+    }
+
+    /// Cache misses built by the caller instead of a preparation job.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn synchronous_builds(&self) -> usize {
+        self.synchronous_builds
     }
 
     /// How many times a file was read from the disk so far.
@@ -543,6 +677,128 @@ mod tests {
             .ok_or("bad notation")?;
         row.sound = sound;
         Ok(row)
+    }
+
+    #[test]
+    fn synthesis_only_prepares_distinct_misses_still_needed_at_this_rate() -> TestResult {
+        use crate::arrangement::{Snapshot, arrange};
+        use crate::fixtures::sixteenths;
+        let mut model = sixteenths(&[(Instrument::Ride, "X"), (Instrument::Ride, "x")]);
+        let wanted = Snapshot::of(&model);
+        let tracks = wanted.playback().tracks;
+        let mut library = SoundLibrary::new();
+        let work = library.synthesis(tracks, 8000).ok_or("missing work")?;
+        assert_eq!(work.designs.len(), 1);
+        library.accept(work.run(), Some(tracks), 16000, None);
+        assert_eq!(library.made, []);
+        let work = library.synthesis(tracks, 8000).ok_or("wrong rate cached")?;
+        model.set_sound(0, SoundChoice::builtin(1));
+        model.set_sound(1, SoundChoice::builtin(1));
+        library.accept(
+            work.run(),
+            Some(Snapshot::of(&model).playback().tracks),
+            8000,
+            None,
+        );
+        assert_eq!(library.made, []);
+        let work = library
+            .synthesis(tracks, 8000)
+            .ok_or("obsolete sound cached")?;
+        let (mix, _) = arrange(&wanted, &mut library, 8000);
+        library.accept(work.run(), Some(tracks), 8000, None);
+        assert_eq!(library.made.len(), 1);
+        assert!(library.synthesis(tracks, 8000).is_none());
+        assert!(library.synthesis(tracks, 16000).is_some());
+        assert!(
+            mix.sound(0)
+                .ok_or("ride")?
+                .is_same(&library.own(tracks.voices().first().ok_or("voice")?.1, 8000))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_late_comparison_only_keeps_the_other_side_at_its_own_rate() -> TestResult {
+        use crate::arrangement::Snapshot;
+        use crate::fixtures::{row, sixteenths};
+        let model = sixteenths(&[(Instrument::Ride, "X"), (Instrument::Kick, "x")]);
+        let wanted = Snapshot::of(&model);
+        let mut library = SoundLibrary::new();
+        let other = row(&model, 0)?.stand_in();
+        for rate in [16000, 8000] {
+            let work = library
+                .synthesis(wanted.playback().tracks, 8000)
+                .ok_or("no work")?;
+            library.accept(work.run(), None, rate, Some(other));
+            assert_eq!(library.made.len(), usize::from(rate == 8000));
+        }
+        assert!(library.known(other, 8000).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_partial_edit_reuses_the_finished_buffers_for_surviving_voices() -> TestResult {
+        use crate::arrangement::{Snapshot, arrange};
+        use crate::fixtures::sixteenths;
+        use Instrument::{Kick, Ride, Snare};
+        let mut model = sixteenths(&[(Ride, "X"), (Kick, "x"), (Ride, "X"), (Snare, "g")]);
+        let wanted = Snapshot::of(&model);
+        let mut library = SoundLibrary::new();
+        let batch = library
+            .synthesis(wanted.playback().tracks, 8000)
+            .ok_or("no work")?
+            .run();
+        assert_eq!(batch.sounds.len(), 3);
+        model.set_sound(1, SoundChoice::builtin(1));
+        let current = Snapshot::of(&model);
+        let tracks = current.playback().tracks;
+        let old = batch.sounds.clone();
+        library.accept(batch, Some(tracks), 8000, None);
+        assert_eq!(library.made.len(), 2);
+        assert!(!library.cached(tracks, 8000));
+        let replacement = library.synthesis(tracks, 8000).ok_or("no replacement")?;
+        assert_eq!(
+            replacement.designs,
+            [crate::fixtures::row(&model, 1)?.stand_in()]
+        );
+        library.accept(replacement.run(), Some(tracks), 8000, None);
+        assert!(library.cached(tracks, 8000));
+        let (mix, _) = arrange(&current, &mut library, 8000);
+        for (original, index) in [(0, 0), (0, 2), (2, 3)] {
+            assert!(
+                old.get(original)
+                    .ok_or("no original")?
+                    .1
+                    .is_same(mix.sound(index).ok_or("no sound")?)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_failed_file_needs_a_synthesised_stand_in() -> TestResult {
+        use crate::arrangement::{Snapshot, arrange};
+        use crate::fixtures::{row_mut, sixteenths};
+        let folder = tempfile::tempdir()?;
+        let mut model = sixteenths(&[(Instrument::Kick, "X"), (Instrument::Snare, "x")]);
+        let file = write_wav(folder.path(), "kick.wav")?;
+        row_mut(&mut model, 0)?.sound = SoundChoice::file(file);
+        let snare = row_mut(&mut model, 1)?;
+        snare.sound = SoundChoice::file(folder.path().join("gone.wav"));
+        let design = snare.stand_in();
+        let wanted = Snapshot::of(&model);
+        let tracks = wanted.playback().tracks;
+        let mut library = SoundLibrary::new();
+        assert!(!library.cached(tracks, 8000));
+        let work = library.synthesis(tracks, 8000).ok_or("no stand-in")?;
+        assert_eq!(work.designs, [design]);
+        library.accept(work.run(), Some(tracks), 8000, None);
+        assert!(library.synthesis(tracks, 8000).is_none());
+        let (mix, problems) = arrange(&wanted, &mut library, 8000);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(mix.sound(1), Some(&design.sounds(8000)));
+        assert_eq!(library.reads(), 2);
+        Ok(())
     }
 
     #[test]
@@ -1002,7 +1258,15 @@ mod tests {
         std::fs::remove_file(&path)?;
         // Nothing that is heard is different, but the file is not there.
         assert!(!library.reread_changed(Lost::Keep));
-        assert_eq!(library.sound_for(&row.voice(), 48_000)?, before);
+        let model = crate::model::Model {
+            rows: vec![row.clone()],
+            ..crate::model::Model::default()
+        };
+        let wanted = crate::arrangement::Snapshot::of(&model);
+        let tracks = wanted.playback().tracks;
+        assert!(library.cached(tracks, 48_000));
+        assert!(library.synthesis(tracks, 48_000).is_none());
+        assert!(library.sound_for(&row.voice(), 48_000)?.is_same(&before));
         let voice = row.voice();
         let (failed_path, failure) = library
             .resolve(&voice, 48_000, true)

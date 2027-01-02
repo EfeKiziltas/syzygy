@@ -7,7 +7,10 @@ use super::glass_card;
 use super::metronome::{metronome_settings, metronome_switch};
 use super::notices::notice_chips;
 use super::strip::{equalizer, volume_slider};
+use crate::audio_link::OutputInfo;
 use crate::menu::{Export, MenuAction};
+use std::sync::Arc;
+use std::time::Duration;
 use syzygy::notice::{Notices, Topic};
 use syzygy::theme;
 use syzygy::transport::Command;
@@ -29,6 +32,75 @@ pub struct Exports {
     pub overview_shown: bool,
 }
 
+/// Keep the transport compact. The label's description also reaches screen readers.
+#[derive(Debug)]
+pub struct OutputText {
+    shown: OutputInfo,
+    label: Arc<RichText>,
+    help: Arc<RichText>,
+}
+
+impl OutputText {
+    /// Only the latest reading is useful. Ignore jitter below the displayed
+    /// precision here, leaving the audible clocks at their full precision.
+    pub fn refresh(saved: &mut Option<Self>, reading: Option<OutputInfo>) {
+        let Some(mut info) = reading else {
+            *saved = None;
+            return;
+        };
+        info.latency = info.latency.map(tenth_ms);
+        info.buffer = info.buffer.map(tenth_ms);
+        if saved.as_ref().is_some_and(|text| text.shown == info) {
+            return;
+        }
+
+        let OutputInfo {
+            latency,
+            buffer,
+            sample_rate,
+            overruns,
+        } = info;
+        let label = || {
+            let text = syzygy_document::model::latency_text(latency)
+                .unwrap_or_else(|| "Audio output".into());
+            Arc::new(RichText::new(text).small().weak())
+        };
+        let help = || {
+            let length = buffer.map_or_else(
+                || "unknown".into(),
+                |duration| format!("{:.1} ms", duration.as_secs_f64() * 1000.0),
+            );
+            Arc::new(RichText::new(format!(
+                "Sample rate {sample_rate} Hz\nBuffer {length}\nOverruns since opening this output: {overruns}\nAn overrun can cause a click or gap."
+            )))
+        };
+        if let Some(text) = saved {
+            if text.shown.latency != latency {
+                text.label = label();
+            }
+            if text.shown.buffer != buffer
+                || text.shown.sample_rate != sample_rate
+                || text.shown.overruns != overruns
+            {
+                text.help = help();
+            }
+            text.shown = info;
+        } else {
+            *saved = Some(Self {
+                shown: info,
+                label: label(),
+                help: help(),
+            });
+        }
+    }
+}
+
+fn tenth_ms(time: Duration) -> Duration {
+    let tenths = (time.subsec_micros() + 50) / 100;
+    Duration::from_secs(time.as_secs())
+        .saturating_add(Duration::from_micros(u64::from(tenths) * 100))
+}
+
 /// What the top bar shows besides the controls.
 #[derive(Debug, Clone, Copy)]
 pub struct TopBarInfo<'a> {
@@ -42,8 +114,8 @@ pub struct TopBarInfo<'a> {
     pub realignment: &'a str,
     /// A link to the score when limb checks need attention.
     pub limbs: Option<&'a str>,
-    /// The output latency, in words, once known.
-    pub latency: Option<&'a str>,
+    /// Device details while a working output is connected.
+    pub output: Option<&'a OutputText>,
     /// What there is to tell the user.
     pub notices: &'a Notices,
     /// Which of the export buttons can be pressed.
@@ -146,8 +218,9 @@ fn transport_card(
                 if let Some(label) = info.limbs {
                     super::overview::limb_link(ui, label);
                 }
-                if let Some(latency) = info.latency {
-                    ui.add(egui::Label::new(RichText::new(latency).small().weak()).extend());
+                if let Some(output) = info.output {
+                    ui.add(egui::Label::new(output.label.clone()).extend())
+                        .on_hover_text(output.help.clone());
                 }
                 clicked
             })
@@ -236,4 +309,47 @@ fn master_card(ui: &mut egui::Ui, theme: Theme, master: &mut StripChoice) {
             ui.horizontal(|ui| eq(ui, master));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_change_the_drummer_can_see_rebuilds_the_output_text()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut info = OutputInfo {
+            latency: Some(Duration::from_micros(5311)),
+            buffer: Some(Duration::from_micros(5349)),
+            sample_rate: 48_000,
+            overruns: 0,
+        };
+        let mut saved = None;
+        OutputText::refresh(&mut saved, Some(info));
+        info.latency = Some(Duration::from_micros(5349));
+        info.buffer = Some(Duration::from_micros(5300));
+        let used = allocation_counter::measure(|| OutputText::refresh(&mut saved, Some(info)));
+        assert_eq!((used.count_total, used.count_current), (0, 0));
+        let mut update = |reading| -> Result<_, Box<dyn std::error::Error>> {
+            OutputText::refresh(&mut saved, Some(reading));
+            let text = saved.as_ref().ok_or("missing output")?;
+            Ok((text.label.clone(), text.help.clone()))
+        };
+        let (_, previous_help) = update(info)?;
+        info.latency = Some(Duration::from_micros(5350));
+        let (label, help) = update(info)?;
+        assert_eq!(label.text(), "Output latency 5.4 ms");
+        assert!(Arc::ptr_eq(&previous_help, &help));
+        info.buffer = None;
+        assert!(update(info)?.1.text().contains("Buffer unknown"));
+        info.overruns = 1;
+        let (same, help) = update(info)?;
+        assert!(help.text().contains("output: 1"));
+        assert!(Arc::ptr_eq(&same, &label));
+        info.sample_rate = 96_000;
+        assert!(update(info)?.1.text().contains("96000 Hz"));
+        OutputText::refresh(&mut saved, None);
+        assert!(saved.is_none());
+        Ok(())
+    }
 }

@@ -96,6 +96,7 @@ enum Command {
     SetTrackStrip(usize, StripSettings),
     SetMaster(StripSettings),
     SetArrangement(Arrangement),
+    OpenPattern(Arrangement, Tempo, StripSettings),
     SetMetronome(Option<Metronome>),
     Strike(usize, Step),
     Click,
@@ -517,8 +518,12 @@ impl Callback {
             Command::SetMaster(settings) => self.mixer.set_master(settings),
             Command::Strike(track, step) => self.mixer.sequencer_mut().strike(track, step),
             Command::Click => self.mixer.sequencer_mut().click(),
+            Command::OpenPattern(arrangement, tempo, master) => {
+                let replaced = self.mixer.open_pattern(arrangement, tempo, master);
+                return Some(Retired::Arrangement(replaced));
+            }
             Command::SetArrangement(arrangement) => {
-                let replaced = self.mixer.sequencer_mut().set_arrangement(arrangement);
+                let replaced = self.mixer.set_arrangement(arrangement);
                 return Some(Retired::Arrangement(replaced));
             }
             Command::SetMetronome(metronome) => {
@@ -661,7 +666,8 @@ impl Player {
     }
 
     /// Changes the volume and equalizer of the whole mix, after the tracks'
-    /// own. Neutral settings leave the sound untouched.
+    /// own. Settings before the first rendered stroke apply immediately.
+    /// Later changes slide to avoid a click.
     ///
     /// # Errors
     ///
@@ -671,7 +677,7 @@ impl Player {
     }
 
     /// Changes the volume and equalizer of one track, without a new
-    /// arrangement. The volume slides to its new value, so a slider can be
+    /// arrangement. After playback begins the volume slides, so a slider can be
     /// dragged without clicks.
     ///
     /// A track number past [`MAX_TRACKS`] is ignored. The
@@ -686,6 +692,24 @@ impl Player {
         settings: StripSettings,
     ) -> Result<(), AudioError> {
         self.send(Command::SetTrackStrip(track, settings))
+    }
+
+    /// Switch documents in one command. A buffer between the arrangement
+    /// and master changes could otherwise sound the new tracks at the old gain.
+    /// Supply sounds at [`Self::sample_rate`]. Track IDs are local to the new
+    /// document. Use [`Self::set_arrangement`] for edits within a document.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] without changing any of the three.
+    pub fn open_pattern(
+        &mut self,
+        arrangement: Arrangement,
+        tempo: Tempo,
+        master: StripSettings,
+    ) -> Result<(), AudioError> {
+        self.replace(Command::OpenPattern(arrangement, tempo, master))
+            .or(Err(AudioError::QueueFull))
     }
 
     /// Swaps the pattern and its sounds without losing the musical position.
@@ -938,6 +962,8 @@ pub(crate) fn connect(
 
 #[cfg(test)]
 mod tests {
+    mod pressure;
+
     use std::env;
     use std::error::Error;
     use std::sync::mpsc;
@@ -951,7 +977,7 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn Error>>;
 
-    const RATE: u32 = 48_000;
+    use crate::timing::RATE;
     /// The buffer size the app asks the device for.
     const BUFFER_FRAMES: usize = REQUESTED_BUFFER_FRAMES as usize;
     /// The most of its deadline a buffer may take (median). The busy buffer of
@@ -983,35 +1009,61 @@ mod tests {
     /// Sixteen tracks of dense sixteenths, each with a one second tail, a volume and
     /// a tone setting, and every other one with a tempo of its own.
     fn busy_arrangement() -> Result<Arrangement, Box<dyn Error>> {
-        let cell = "XxXxXxXx".parse::<Cell>()?;
-        let tracks = (0..16)
-            .map(|_| Track {
-                part: Instrument::Snare.into(),
-                cell: cell.clone(),
-                step: StepDuration::SIXTEENTH,
-            })
-            .collect();
-        let sounds = (0..16)
-            .map(|index| {
-                let tail: Vec<f32> = (0..RATE)
-                    .map(|i| {
-                        f32::from(u16::try_from((i + index * 7) % 100).unwrap_or(0)) / 100.0 - 0.5
-                    })
-                    .collect();
-                Arc::from(tail)
-            })
-            .collect();
-        let strips = (0..16_u8)
-            .map(|index| {
-                StripSettings::new(0.9, EqSettings::new(3.0, f32::from(index) - 8.0, -4.0))
-            })
-            .collect();
-        let own = (0..16)
-            .map(|index| (index % 2 == 0).then(|| Tempo::clamped(290)))
-            .collect();
-        Ok(Arrangement::new(Pattern { tracks }, sounds)?
-            .with_strips(strips)
-            .with_own_tempo_tracks(Tempo::clamped(300), own))
+        DenseMix::new().arrange(Tempo::new(300)?, |_| StepDuration::SIXTEENTH)
+    }
+
+    struct DenseMix {
+        sounds: Vec<Sound>,
+        strips: Vec<StripSettings>,
+    }
+
+    impl DenseMix {
+        fn new() -> Self {
+            let sounds = (0..16)
+                .map(|index| {
+                    let tail: Vec<f32> = (0..RATE)
+                        .map(|i| {
+                            f32::from(u16::try_from((i + index * 7) % 100).unwrap_or(0)) / 100.0
+                                - 0.5
+                        })
+                        .collect();
+                    Arc::from(tail)
+                })
+                .collect();
+            let strips = (0..16_u8)
+                .map(|index| {
+                    StripSettings::new(0.9, EqSettings::new(3.0, f32::from(index) - 8.0, -4.0))
+                })
+                .collect();
+            Self { sounds, strips }
+        }
+
+        fn arrange(
+            &self,
+            master: Tempo,
+            grid: impl Fn(usize) -> StepDuration,
+        ) -> Result<Arrangement, Box<dyn Error>> {
+            let cell = "XxXxXxXx".parse::<Cell>()?;
+            let mut tracks = Vec::new();
+            let mut own = Vec::new();
+            for lane in 0..self.sounds.len() {
+                let tempo = lane.is_multiple_of(2).then(|| Tempo::clamped(290));
+                let local = grid(lane);
+                let step = match tempo {
+                    Some(bpm) => local.at_tempo(bpm, master).ok_or("grid")?,
+                    None => local,
+                };
+                tracks.push(Track {
+                    part: Instrument::Snare.into(),
+                    cell: cell.clone(),
+                    step,
+                });
+                own.push(tempo);
+            }
+            Ok(Arrangement::new(Pattern { tracks }, self.sounds.clone())?
+                .with_strips(self.strips.clone())
+                .with_own_tempo_tracks(master, own))
+        }
     }
 
     /// Runs the callback for `frames` stereo frames and returns what it wrote.
@@ -1064,6 +1116,7 @@ mod tests {
             Command::SetTrackStrip(..) => "SetTrackStrip",
             Command::SetMaster(_) => "SetMaster",
             Command::SetArrangement(_) => "SetArrangement",
+            Command::OpenPattern(..) => "OpenPattern",
             Command::SetMetronome(_) => "SetMetronome",
             Command::Strike(..) => "Strike",
             Command::Click => "Click",
@@ -1101,6 +1154,7 @@ mod tests {
             // Tracks that keep their place while they play, and then all but one go.
             Command::SetArrangement(busy_arrangement()?),
             Command::SetArrangement(arrangement()?),
+            Command::OpenPattern(steady_ride(0.25)?, Tempo::new(120)?, settings),
             // Clicks beside the tracks, another sound while one rings, and then the count.
             Command::SetMetronome(Some(metronome(ClickSound::Beep, 1)?)),
             Command::SetMetronome(Some(metronome(ClickSound::Click, 4)?)),
@@ -1326,6 +1380,10 @@ mod tests {
         ));
         assert!(matches!(
             player.set_arrangement(arrangement()?),
+            Err(AudioError::QueueFull)
+        ));
+        assert!(matches!(
+            player.open_pattern(arrangement()?, Tempo::new(90)?, StripSettings::NEUTRAL),
             Err(AudioError::QueueFull)
         ));
         render(&mut callback, 64);
@@ -1929,6 +1987,224 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_device_obeys_the_master_before_the_first_hit_and_listen() -> TestResult {
+        for play in [true, false] {
+            for gain in [0.0, 0.25] {
+                let (mut callback, mut player) = wired()?;
+                // Empty buffers can pass while the window waits for synthesis.
+                render(&mut callback, 4096);
+                player.set_arrangement(arrangement()?)?;
+                player.set_master(StripSettings::new(gain, EqSettings::FLAT))?;
+                if play {
+                    player.play()?;
+                } else {
+                    player.strike(0, Step::Accent)?;
+                }
+                let out = render(&mut callback, 32);
+                let first = *out.first().ok_or("no frame")?;
+                assert!(
+                    (first - gain).abs() < 1e-6,
+                    "play={play}, gain={gain}, first sample={first}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changing_the_master_after_a_hit_still_slides_even_after_stop() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let track = Track {
+            part: Instrument::Ride.into(),
+            cell: "X".parse()?,
+            step: StepDuration::QUARTER,
+        };
+        let long: Sound = Arc::from(vec![0.4_f32; 4800]);
+        player.set_arrangement(Arrangement::from_tracks([(track, long)])?)?;
+        player.strike(0, Step::Accent)?;
+        render(&mut callback, 64);
+        player.stop()?;
+        player.set_master(StripSettings::new(0.0, EqSettings::FLAT))?;
+        let out = render(&mut callback, 512);
+        assert!(out.first().is_some_and(|s| *s > 0.39));
+        assert!(out.iter().skip(512).all(|s| *s == 0.0));
+        Ok(())
+    }
+
+    // A flat signal makes level jumps easy to measure. A different ID
+    // forces the old voice through the outgoing fade.
+    fn steady_ride(level: f32) -> Result<Arrangement, Box<dyn Error>> {
+        let track = Track {
+            part: Instrument::Ride.into(),
+            cell: "X".parse()?,
+            step: StepDuration::QUARTER,
+        };
+        let sound: Sound = Arc::from(vec![level; 4800]);
+        Ok(Arrangement::from_tracks([(track, sound)])?.with_track_ids(vec![TrackId(7)]))
+    }
+
+    fn muted_replacement() -> Result<Arrangement, Box<dyn Error>> {
+        let silent = StripSettings::new(0.0, EqSettings::FLAT);
+        Ok(arrangement()?
+            .with_track_ids(vec![TrackId(8)])
+            .with_strips(vec![silent]))
+    }
+
+    #[test]
+    fn a_silent_document_cannot_expose_the_previous_muted_tail() -> TestResult {
+        for eq in [EqSettings::FLAT, EqSettings::new(6.0, -3.0, 6.0)] {
+            let (mut callback, mut player) = wired()?;
+            player.set_arrangement(steady_ride(0.4)?)?;
+            player.set_master(StripSettings::new(0.0, eq))?;
+            render(&mut callback, 512);
+            player.play()?;
+            assert!(render(&mut callback, 512).iter().all(|s| *s == 0.0));
+            player.set_arrangement(muted_replacement()?)?;
+            player.set_master(StripSettings::NEUTRAL)?;
+            let out = render(&mut callback, 512);
+            assert!(out.iter().all(|s| *s == 0.0));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn one_free_slot_changes_the_groove_before_its_first_sample() -> TestResult {
+        for (old, new, id) in [
+            (0.0, 0.25, 0),
+            (0.25, 0.0, 0),
+            (0.0, 0.25, 8),
+            (0.25, 0.0, 8),
+        ] {
+            // Different documents can both have default, positional track IDs.
+            let (mut callback, mut player) = wired()?;
+            player.set_arrangement(arrangement()?)?;
+            player.set_master(StripSettings::new(old, EqSettings::FLAT))?;
+            player.play()?;
+            // At 120 BPM the next quarter note starts in the next buffer.
+            render(&mut callback, 24_000);
+            for _ in 1..COMMAND_CAPACITY {
+                player.set_tempo(Tempo::new(120)?)?;
+            }
+            let mix = arrangement()?.with_track_ids(vec![TrackId(id)]);
+            let tempo = Tempo::new(180)?;
+            let master = StripSettings::new(new, EqSettings::FLAT);
+            player.open_pattern(mix, tempo, master)?;
+            assert!(matches!(
+                player.set_master(master),
+                Err(AudioError::QueueFull)
+            ));
+            let mut out = [0.0; 32];
+            let used = allocation_counter::measure(|| callback.process(&mut out));
+            assert_eq!((used.count_total, used.count_current), (0, 0));
+            let hit = out.first().ok_or("no frame")?;
+            assert!((hit - new).abs() < 1e-6, "first sample {hit}, wanted {new}");
+            assert_eq!(player.playback().tempo, tempo);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn opening_with_the_same_track_id_restarts_an_independent_clock_at_the_master() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let (master, own) = (Tempo::new(120)?, Tempo::new(60)?);
+        let step = StepDuration::QUARTER
+            .at_tempo(own, master)
+            .ok_or("no step")?;
+        let mix = one_step(step)?.with_own_tempo_tracks(master, vec![Some(own)]);
+        player.set_arrangement(mix.clone())?;
+        player.play()?;
+        render(&mut callback, 24_000);
+        // Master beat one, halfway through the old track's first beat.
+        player.open_pattern(mix, master, StripSettings::NEUTRAL)?;
+        let out = render(&mut callback, 16);
+        assert!(out.first().is_some_and(|s| *s > 0.9));
+        assert_eq!(player.track_position_beats(0), 1.0);
+        Ok(())
+    }
+
+    #[test]
+    fn opening_after_a_cold_wait_starts_the_next_hit_at_its_own_level() -> TestResult {
+        for play in [true, false] {
+            let (mut callback, mut player) = wired()?;
+            player.set_arrangement(arrangement()?.with_track_ids(vec![TrackId(7)]))?;
+            player.play()?;
+            render(&mut callback, 16);
+            player.stop()?;
+            player.set_master(StripSettings::new(0.0, EqSettings::FLAT))?;
+            render(&mut callback, 512);
+            player.set_arrangement(arrangement()?.with_track_ids(vec![TrackId(8)]))?;
+            player.set_master(StripSettings::new(0.25, EqSettings::FLAT))?;
+            if play {
+                player.play()?;
+            } else {
+                player.strike(0, Step::Accent)?;
+            }
+            let out = render(&mut callback, 8);
+            let first = *out.first().ok_or("no frame")?;
+            assert!((first - 0.25).abs() < 1e-6, "play={play}, first={first}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_replacement_in_one_buffer_keeps_the_outgoing_level_through_its_fade() -> TestResult {
+        for wait in [0, 4, 512] {
+            let (mut callback, mut player) = wired()?;
+            player.set_arrangement(steady_ride(0.4)?)?;
+            player.set_master(StripSettings::new(0.05, EqSettings::FLAT))?;
+            player.play()?;
+            let last = *render(&mut callback, 512).last().ok_or("no sample")?;
+            player.set_master(StripSettings::new(0.0, EqSettings::FLAT))?;
+            if wait > 0 {
+                render(&mut callback, wait);
+            }
+            player.set_arrangement(muted_replacement()?)?;
+            player.set_master(StripSettings::NEUTRAL)?;
+            let out = render(&mut callback, 512);
+            let peak = out.iter().copied().fold(0.0_f32, f32::max);
+            assert!(peak <= last + 1e-6, "{wait} frames, {last} -> {peak}");
+            if wait == 0 {
+                assert!(peak > last * 0.7);
+            }
+            assert!(out.iter().skip(512).all(|s| *s == 0.0));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_queued_strip_change_before_the_first_play_sets_the_first_sample() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(arrangement()?)?;
+        player.set_track_strip(0, StripSettings::new(0.25, EqSettings::FLAT))?;
+        player.play()?;
+        let first = *render(&mut callback, 8).first().ok_or("no frame")?;
+        assert!((first - 0.25).abs() < 1e-6, "{first}");
+        Ok(())
+    }
+
+    #[test]
+    fn opening_a_new_groove_fades_the_outgoing_master_eq_to_silence() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(steady_ride(0.1)?)?;
+        player.set_master(StripSettings::new(1.0, EqSettings::new(12.0, 0.0, 0.0)))?;
+        player.play()?;
+        let last = *render(&mut callback, 512).last().ok_or("no frame")?;
+        player.set_arrangement(muted_replacement()?)?;
+        player.set_master(StripSettings::NEUTRAL)?;
+        let mut out = [0.0; 1024];
+        let used = allocation_counter::measure(|| callback.process(&mut out));
+        assert_eq!((used.count_total, used.count_current), (0, 0));
+        let mut previous = last;
+        assert!(last > 0.38);
+        for sample in out.iter().step_by(2) {
+            assert!((sample - previous).abs() < 0.01, "{previous} -> {sample}");
+            previous = *sample;
+        }
+        assert_eq!(previous.to_bits(), 0.0_f32.to_bits());
+        Ok(())
+    }
+
+    #[test]
     fn the_master_command_changes_the_sound() -> TestResult {
         let strokes = |settings: Option<StripSettings>| -> Result<Vec<f32>, Box<dyn Error>> {
             let (mut callback, mut player) = wired()?;
@@ -1975,8 +2251,7 @@ mod tests {
         player.set_arrangement(loud()?)?;
         player.play()?;
         let out = render(&mut callback, 2_000);
-        // Past the 240-frame slide of the master volume, on both channels.
-        assert!(out.iter().skip(2 * 300).all(|s| (s - 0.4).abs() < 1e-6));
+        assert!(out.iter().all(|s| (s - 0.4).abs() < 1e-6));
 
         // With no master volume, the same mix is limited to below full scale.
         let (mut callback, mut player) = wired()?;
@@ -2121,10 +2396,9 @@ mod tests {
             times.push(start.elapsed());
         }
         assert!(out.iter().any(|sample| *sample != 0.0));
-        times.sort_unstable();
-        let median = times.get(times.len() / 2).copied().ok_or("no timings")?;
+        let median = crate::timing::report(&mut times);
         let deadline = Duration::from_secs(1) * REQUESTED_BUFFER_FRAMES / RATE;
-        eprintln!("median {median:?} of a {deadline:?} deadline");
+        eprintln!("buffer deadline {deadline:?}");
         let quiet_machine =
             env::var_os("CI").is_none() && env::var_os("LLVM_PROFILE_FILE").is_none();
         assert!(
