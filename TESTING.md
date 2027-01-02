@@ -538,6 +538,14 @@ Count retained files and jobs **before** the mix settles. Go back to the
 ringing voice and compare the actual shared buffers. While waiting, mute
 a moved row, stop the click during count-in and open a muted pattern with
 a louder master. Neither the old row nor the outgoing groove may get louder.
+
+Check the [rendered samples](crates/player/src/player.rs) as well as command
+order. Try a fresh device and a used one, an immediate switch and a wait for
+silence. Change both gain and EQ. Check the first hit, the outgoing peak and
+the last sample of the fade. Count allocations and frees through the swap.
+
+Minimise with Listen pending, then refuse the mix and the strike separately.
+Check that a failed write re-enables Play without replaying a blocked press.
 In [Sound Lab](crates/app/examples/sound_lab/window_tests.rs), switch sides,
 change the backing and finish a save on either side of Listen.
 

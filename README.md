@@ -255,10 +255,11 @@ screens, scroll down to reach the lower tracks and the overview.
     slider or a moment after the last key press. **Body** brings out the
     resonance of the head or metal. **Listen** plays the sound unless its
     track is muted or another track plays solo.
-  - The first time you use a sound, Syzygy prepares it in the background.
-    You can keep editing. The current groove plays until the new one is
-    ready. **Play** and **Listen** wait for the latest sound. **Stop**
-    cancels a pending start.
+  - Syzygy builds new drum sounds in the background. You can keep editing
+    and playing with the current sound while the next one is being made.
+    Opening a different pattern fades out the old groove. **Play** and
+    **Listen** wait for the latest sound. **Stop** cancels a pending start.
+    Loading a WAV file can still briefly pause the window.
   - **Add from kit…** adds another stroke or sound. **Duplicate** gives you
     a copy to experiment with. Choose which sound each track plays. Edits
     to a sound reach every track using it, and Undo takes them back.
@@ -438,7 +439,8 @@ screens, scroll down to reach the lower tracks and the overview.
   strokes when they coincide. How they ring depends on the receiving kit.
   WAV preserves the sounds, hit variations, hi-hat closures, volume and EQ.
   The window checks the files and prepares any missing sounds for WAV
-  export first. The export then runs in the background. A notice says "Exporting…" and
+  export first. The export then runs in the background. A notice says
+  "Exporting…" and
   the export buttons wait until it is done. Once the sounds are ready,
   writing a WAV file takes only a few megabytes of extra memory, even for
   a long recording. MIDI export holds the notes of one track at a time
