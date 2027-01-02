@@ -99,7 +99,7 @@ pub(super) fn overview_panel(
                     show_conflicts(ui, cache, conflict);
                     let width = ui.available_width();
                     let beat = position.and_then(|at| cache.playhead(at));
-                    if let Some(sheet) = cache.sheet(width) {
+                    scroll.line = cache.sheet(width).and_then(|sheet| {
                         if sheet.lines().len() > 1 {
                             ui.push_id(("follow", pattern_revision, enabled), |ui| {
                                 let button = ui.checkbox(follow, "Follow playback");
@@ -112,8 +112,8 @@ pub(super) fn overview_panel(
                         if let Some(legend) = sheet.hat_legend() {
                             ui.label(legend);
                         }
-                        scroll.line = paint_overview(ui, sheet, model, beat);
-                    }
+                        paint_overview(ui, sheet, model, beat)
+                    });
                 });
             if !panel.fully_open() {
                 scroll.follow_button = None;
