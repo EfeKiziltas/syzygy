@@ -53,6 +53,7 @@ pub struct DrumApp {
     host: Box<dyn Host>,
     /// The sound output and what it was last given.
     audio: AudioLink,
+    output_text: Option<ui::OutputText>,
     /// Ready-made sounds, shared between playback and export.
     library: SoundLibrary,
     /// The instruments that any pattern can use.
@@ -143,6 +144,7 @@ impl DrumApp {
             model,
             host,
             audio,
+            output_text: None,
             library: SoundLibrary::new(),
             shelf,
             sounds: Sounds::AsChosen,
@@ -375,11 +377,7 @@ impl DrumApp {
         }
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
         let realignment = self.realignment(before, position.is_some());
-        let output = self
-            .audio
-            .output_info()
-            .filter(|info| info.buffer.is_some() || info.latency.is_some())
-            .map(ui::OutputText::new);
+        ui::OutputText::refresh(&mut self.output_text, self.audio.output_info());
         // Turning the metronome off changes the default bar for the overview.
         // Clicks still on their way to the speakers keep their count.
         let place =
@@ -390,7 +388,7 @@ impl DrumApp {
             place: place.as_deref(),
             realignment: &realignment,
             limbs: self.overview.limb_notice(),
-            output: output.as_ref(),
+            output: self.output_text.as_ref(),
             exports: self.exports(),
             notices: &self.notices,
             can_undo: self.history.can_undo(),

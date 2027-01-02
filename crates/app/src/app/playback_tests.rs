@@ -1340,9 +1340,7 @@ fn the_latency_label_explains_the_connected_output_on_hover_and_to_a_screen_read
     let (app, output, _) = with_sound();
     let mut harness = harness_for(app);
     harness.step();
-    output.borrow_mut().buffer = Some(Duration::from_millis(10));
-    harness.step();
-    let before = "Sample rate 44100 Hz\nBuffer 10.0 ms\nOverruns since opening this output: 0";
+    let before = "Sample rate 44100 Hz\nBuffer unknown\nOverruns since opening this output: 0\nAn overrun can cause a click or gap.";
     assert_eq!(
         harness
             .get_by_label("Audio output")
@@ -1360,7 +1358,7 @@ fn the_latency_label_explains_the_connected_output_on_hover_and_to_a_screen_read
     }
     harness.run_steps(2);
     let latency = harness.get_by_label("Output latency 7.6 ms");
-    let help = "Sample rate 48000 Hz\nBuffer 5.3 ms\nOverruns since opening this output: 3";
+    let help = "Sample rate 48000 Hz\nBuffer 5.3 ms\nOverruns since opening this output: 3\nAn overrun can cause a click or gap.";
     assert_eq!(
         latency.accesskit_node().description().as_deref(),
         Some(help)
