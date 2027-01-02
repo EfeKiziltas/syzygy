@@ -609,3 +609,38 @@ fn hiding_the_window_preserves_listen_until_delivered_or_stopped() -> TestResult
     }
     Ok(())
 }
+
+#[test]
+fn a_menu_play_while_hidden_waits_for_the_window_and_the_current_mix() -> TestResult {
+    use crate::menu::MenuAction;
+    use eframe::egui;
+    let (app, output, host) = delayed();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = app.with_menu_events(rx);
+    assert_eq!(frame(&mut app), Delivery::Preparing);
+    tx.send(MenuAction::TogglePlay)?;
+    fake::run_jobs(&host);
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .minimized = Some(true);
+    let _ = ctx.run_logic(&input, |ctx| {
+        eframe::App::logic(&mut app, ctx, &mut eframe::Frame::_new_kittest());
+    });
+    assert_eq!(calls(&output), []);
+    assert_eq!(app.window.deferred, [MenuAction::TogglePlay]);
+    harness_for(app).run_steps(3);
+    assert!(matches!(
+        calls(&output).as_slice(),
+        [
+            Call::Arrangement(_),
+            Call::Tempo(_),
+            Call::Master(_),
+            Call::Play
+        ]
+    ));
+    Ok(())
+}

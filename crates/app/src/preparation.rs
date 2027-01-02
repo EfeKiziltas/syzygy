@@ -72,6 +72,10 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn Error>>;
 
+    fn queued(ctx: &egui::Context, work: Synthesis) -> (background::Job, Reply<Prepared>) {
+        background::for_window(ctx, move || work.run())
+    }
+
     #[test]
     fn one_worker_finishes_the_current_edit_after_many_replacements() -> TestResult {
         let mut model = four_tracks();
@@ -82,7 +86,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut request = |wanted: &Snapshot, jobs: &mut Vec<background::Job>| {
             prep.ready(&mut library, wanted.playback().tracks, 8000, None, |work| {
-                let (job, reply) = background::for_window(&ctx, move || work.run());
+                let (job, reply) = queued(&ctx, work);
                 jobs.push(job);
                 reply
             })
@@ -121,21 +125,21 @@ mod tests {
         let mut library = SoundLibrary::new();
         let mut prep = Preparation::default();
         let ctx = egui::Context::default();
-        let lost = |work: Synthesis| background::for_window(&ctx, move || work.run()).1;
-        assert!(prep.ready(&mut library, tracks, 8000, None, lost));
+        let mut launches = 0;
+        let mut lost = |work| {
+            launches += 1;
+            queued(&ctx, work).1
+        };
+        assert!(prep.ready(&mut library, tracks, 8000, None, &mut lost));
         let mut waiting = None;
         assert!(!prep.ready(&mut library, tracks, 8000, None, |work| {
-            let (job, reply) = background::for_window(&ctx, move || work.run());
+            let (job, reply) = queued(&ctx, work);
             waiting = Some(job);
             reply
         }));
         drop(waiting);
-        let mut launched = false;
-        assert!(prep.ready(&mut library, tracks, 8000, None, |work| {
-            launched = true;
-            lost(work)
-        }));
-        assert!(!launched);
+        assert!(prep.ready(&mut library, tracks, 8000, None, lost));
+        assert_eq!(launches, 1);
         let (mix, _) = arrange(&wanted, &mut library, 8000);
         assert_eq!(
             mix.sound(0),
@@ -185,8 +189,7 @@ mod tests {
         let mut pending = None;
         let mut ask = |job: &mut Option<background::Job>| {
             prep.ready(&mut lib, tracks, 8000, None, |work| {
-                let (run, reply) =
-                    background::for_window(&egui::Context::default(), move || work.run());
+                let (run, reply) = queued(&egui::Context::default(), work);
                 *job = Some(run);
                 reply
             })
