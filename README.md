@@ -509,7 +509,9 @@ latency is shown in the top bar (7.6 ms on the built-in output of the test
 machine), and the playhead is delayed by it so it matches what is heard.
 Bluetooth output adds its own delay, typically 100 ms or more.
 
-The local timing test measures 2,000 busy buffers. The median time to render
+The local timing test reports the median, 95th percentile, 99th percentile
+and worst rendering time for 2,000 busy buffers. A [paced test](TESTING.md#buffer-deadlines)
+separates late starts from rendering cost during edits and a WAV export. The median time to render
 one must stay below a quarter of its deadline. CI and coverage runs render
 the same buffers without enforcing that limit. The hardware test runs only
 when requested and fails if the reported output latency exceeds 20 ms.

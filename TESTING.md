@@ -570,6 +570,32 @@ missing audible file. Restore the file at a new rate and press Play. Repeat
 with a reread before pruning and check that old rates no longer accumulate.
 Keep the buffers still used for WAV export.
 
+### Buffer deadlines
+
+Run these separately on a quiet machine without coverage. Both use the
+player callback without opening a device.
+
+```sh
+cargo test --release --locked -p syzygy-player a_busy_buffer -- --nocapture
+SYZYGY_PACED=1 cargo test --release --locked -p syzygy-player paced_buffers -- --nocapture
+```
+
+The first renders straight sixteenths back to back. The second schedules
+2,000 stereo buffers of 256 frames at 48 kHz. Half of the 16 tracks use
+an independent tempo and eighth shuffle, the rest use sixteenth swing.
+Change a fader every third buffer and tempo every 25. Stop for one buffer
+in every 50. A worker encodes a 512-beat WAV from the original mix in memory.
+Without `SYZYGY_PACED`, the test uses 100 buffers and an eight-beat export.
+
+Compare the median, p95, p99 and worst callback time with the 5.33 ms budget.
+A missed deadline includes both the delay before starting and the rendering
+time. Either cost can exceed a whole period, or both can contribute.
+Report late starts and slow renders separately. Check the number and timings
+of callbacks that overlapped the export. Start delay includes preparation
+of commands, previous callbacks and scheduling. A shared runner can pause
+the process, so the paced test checks output and transport without a timing
+threshold. Measure allocations separately from timings.
+
 ### Playhead cost
 
 When stopped, let tails finish and vary latency without publishing the

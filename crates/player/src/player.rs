@@ -938,6 +938,8 @@ pub(crate) fn connect(
 
 #[cfg(test)]
 mod tests {
+    mod pressure;
+
     use std::env;
     use std::error::Error;
     use std::sync::mpsc;
@@ -983,35 +985,61 @@ mod tests {
     /// Sixteen tracks of dense sixteenths, each with a one second tail, a volume and
     /// a tone setting, and every other one with a tempo of its own.
     fn busy_arrangement() -> Result<Arrangement, Box<dyn Error>> {
-        let cell = "XxXxXxXx".parse::<Cell>()?;
-        let tracks = (0..16)
-            .map(|_| Track {
-                part: Instrument::Snare.into(),
-                cell: cell.clone(),
-                step: StepDuration::SIXTEENTH,
-            })
-            .collect();
-        let sounds = (0..16)
-            .map(|index| {
-                let tail: Vec<f32> = (0..RATE)
-                    .map(|i| {
-                        f32::from(u16::try_from((i + index * 7) % 100).unwrap_or(0)) / 100.0 - 0.5
-                    })
-                    .collect();
-                Arc::from(tail)
-            })
-            .collect();
-        let strips = (0..16_u8)
-            .map(|index| {
-                StripSettings::new(0.9, EqSettings::new(3.0, f32::from(index) - 8.0, -4.0))
-            })
-            .collect();
-        let own = (0..16)
-            .map(|index| (index % 2 == 0).then(|| Tempo::clamped(290)))
-            .collect();
-        Ok(Arrangement::new(Pattern { tracks }, sounds)?
-            .with_strips(strips)
-            .with_own_tempo_tracks(Tempo::clamped(300), own))
+        DenseMix::new().arrange(Tempo::new(300)?, |_| StepDuration::SIXTEENTH)
+    }
+
+    struct DenseMix {
+        sounds: Vec<Sound>,
+        strips: Vec<StripSettings>,
+    }
+
+    impl DenseMix {
+        fn new() -> Self {
+            let sounds = (0..16)
+                .map(|index| {
+                    let tail: Vec<f32> = (0..RATE)
+                        .map(|i| {
+                            f32::from(u16::try_from((i + index * 7) % 100).unwrap_or(0)) / 100.0
+                                - 0.5
+                        })
+                        .collect();
+                    Arc::from(tail)
+                })
+                .collect();
+            let strips = (0..16_u8)
+                .map(|index| {
+                    StripSettings::new(0.9, EqSettings::new(3.0, f32::from(index) - 8.0, -4.0))
+                })
+                .collect();
+            Self { sounds, strips }
+        }
+
+        fn arrange(
+            &self,
+            master: Tempo,
+            grid: impl Fn(usize) -> StepDuration,
+        ) -> Result<Arrangement, Box<dyn Error>> {
+            let cell = "XxXxXxXx".parse::<Cell>()?;
+            let mut tracks = Vec::new();
+            let mut own = Vec::new();
+            for lane in 0..self.sounds.len() {
+                let tempo = lane.is_multiple_of(2).then(|| Tempo::clamped(290));
+                let local = grid(lane);
+                let step = match tempo {
+                    Some(bpm) => local.at_tempo(bpm, master).ok_or("grid")?,
+                    None => local,
+                };
+                tracks.push(Track {
+                    part: Instrument::Snare.into(),
+                    cell: cell.clone(),
+                    step,
+                });
+                own.push(tempo);
+            }
+            Ok(Arrangement::new(Pattern { tracks }, self.sounds.clone())?
+                .with_strips(self.strips.clone())
+                .with_own_tempo_tracks(master, own))
+        }
     }
 
     /// Runs the callback for `frames` stereo frames and returns what it wrote.
@@ -2121,10 +2149,9 @@ mod tests {
             times.push(start.elapsed());
         }
         assert!(out.iter().any(|sample| *sample != 0.0));
-        times.sort_unstable();
-        let median = times.get(times.len() / 2).copied().ok_or("no timings")?;
+        let median = pressure::report(&mut times);
         let deadline = Duration::from_secs(1) * REQUESTED_BUFFER_FRAMES / RATE;
-        eprintln!("median {median:?} of a {deadline:?} deadline");
+        eprintln!("buffer deadline {deadline:?}");
         let quiet_machine =
             env::var_os("CI").is_none() && env::var_os("LLVM_PROFILE_FILE").is_none();
         assert!(
