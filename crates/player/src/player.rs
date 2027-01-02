@@ -369,9 +369,6 @@ pub(crate) struct Callback {
     channels: usize,
     /// The last published clocks cannot move again without a command.
     stopped_published: bool,
-    /// Until the first Play, strike or click, gain changes are initial
-    /// settings. Stopping later can leave voices ringing.
-    started: bool,
 }
 
 impl Callback {
@@ -510,10 +507,6 @@ impl Callback {
     /// Carries out one command, and returns what it replaced, if anything, which
     /// must go back to the UI thread to be dropped there.
     fn apply(&mut self, command: Command) -> Option<Retired> {
-        self.started |= matches!(
-            command,
-            Command::Play | Command::Strike(..) | Command::Click
-        );
         match command {
             Command::Play => self.mixer.sequencer_mut().play(),
             Command::Stop => self.mixer.sequencer_mut().stop(),
@@ -521,12 +514,11 @@ impl Callback {
             Command::SetTrackStrip(track, settings) => {
                 self.mixer.sequencer_mut().set_track_strip(track, settings);
             }
-            Command::SetMaster(settings) if !self.started => self.mixer.snap_master(settings),
             Command::SetMaster(settings) => self.mixer.set_master(settings),
             Command::Strike(track, step) => self.mixer.sequencer_mut().strike(track, step),
             Command::Click => self.mixer.sequencer_mut().click(),
             Command::SetArrangement(arrangement) => {
-                let replaced = self.mixer.sequencer_mut().set_arrangement(arrangement);
+                let replaced = self.mixer.set_arrangement(arrangement);
                 return Some(Retired::Arrangement(replaced));
             }
             Command::SetMetronome(metronome) => {
@@ -669,7 +661,7 @@ impl Player {
     }
 
     /// Changes the volume and equalizer of the whole mix, after the tracks'
-    /// own. Settings before the first Play or preview apply immediately.
+    /// own. Settings before the first rendered stroke apply immediately.
     /// Later changes slide to avoid a click.
     ///
     /// # Errors
@@ -680,7 +672,7 @@ impl Player {
     }
 
     /// Changes the volume and equalizer of one track, without a new
-    /// arrangement. The volume slides to its new value, so a slider can be
+    /// arrangement. After playback begins the volume slides, so a slider can be
     /// dragged without clicks.
     ///
     /// A track number past [`MAX_TRACKS`] is ignored. The
@@ -924,7 +916,6 @@ pub(crate) fn connect(
         // A device cannot have no channels; zero would divide by zero in `process`.
         channels: channels.max(1),
         stopped_published: false,
-        started: false,
     };
     let player = Player {
         _stream: Box::new(()),
@@ -2042,6 +2033,79 @@ mod tests {
                 out.iter().map(|s| s.abs()).fold(0.0_f32, f32::max)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn opening_after_a_cold_wait_starts_the_next_hit_at_its_own_level() -> TestResult {
+        for play in [true, false] {
+            let (mut callback, mut player) = wired()?;
+            player.set_arrangement(arrangement()?.with_track_ids(vec![TrackId(7)]))?;
+            player.play()?;
+            render(&mut callback, 16);
+            player.stop()?;
+            player.set_master(StripSettings::new(0.0, EqSettings::FLAT))?;
+            render(&mut callback, 512);
+            player.set_arrangement(arrangement()?.with_track_ids(vec![TrackId(8)]))?;
+            player.set_master(StripSettings::new(0.25, EqSettings::FLAT))?;
+            if play {
+                player.play()?;
+            } else {
+                player.strike(0, Step::Accent)?;
+            }
+            let out = render(&mut callback, 8);
+            let first = *out.first().ok_or("no frame")?;
+            assert!((first - 0.25).abs() < 1e-6, "play={play}, first={first}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_replacement_in_one_buffer_keeps_the_outgoing_level_through_its_fade() -> TestResult {
+        for wait in [0, 4, 512] {
+            let (mut callback, mut player) = wired()?;
+            let track = Track {
+                part: Instrument::Ride.into(),
+                cell: "X".parse()?,
+                step: StepDuration::QUARTER,
+            };
+            let sound: Sound = Arc::from(vec![0.4_f32; 4800]);
+            player.set_arrangement(
+                Arrangement::from_tracks([(track, sound)])?.with_track_ids(vec![TrackId(7)]),
+            )?;
+            player.set_master(StripSettings::new(0.05, EqSettings::FLAT))?;
+            player.play()?;
+            let last = *render(&mut callback, 512).last().ok_or("no sample")?;
+            player.set_master(StripSettings::new(0.0, EqSettings::FLAT))?;
+            if wait > 0 {
+                render(&mut callback, wait);
+            }
+            let silent = StripSettings::new(0.0, EqSettings::FLAT);
+            player.set_arrangement(
+                arrangement()?
+                    .with_track_ids(vec![TrackId(8)])
+                    .with_strips(vec![silent]),
+            )?;
+            player.set_master(StripSettings::NEUTRAL)?;
+            let out = render(&mut callback, 512);
+            let peak = out.iter().copied().fold(0.0_f32, f32::max);
+            assert!(peak <= last + 1e-6, "{wait} frames, {last} -> {peak}");
+            if wait == 0 {
+                assert!(peak > last * 0.7);
+            }
+            assert!(out.iter().skip(512).all(|s| *s == 0.0));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_queued_strip_change_before_the_first_play_sets_the_first_sample() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        player.set_arrangement(arrangement()?)?;
+        player.set_track_strip(0, StripSettings::new(0.25, EqSettings::FLAT))?;
+        player.play()?;
+        let first = *render(&mut callback, 8).first().ok_or("no frame")?;
+        assert!((first - 0.25).abs() < 1e-6, "{first}");
         Ok(())
     }
 

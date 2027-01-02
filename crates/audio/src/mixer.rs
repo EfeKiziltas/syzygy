@@ -2,8 +2,9 @@
 
 use syzygy_engine::Tempo;
 
+use crate::arrangement::Arrangement;
 use crate::limiter::limit;
-use crate::sequencer::Sequencer;
+use crate::sequencer::{Sequencer, Tail};
 use crate::strip::{ChannelStrip, StripSettings};
 
 /// A [`Sequencer`] followed by the master strip and the limiter, in that order.
@@ -18,14 +19,18 @@ pub struct Mixer {
     /// Volume and tone control for the whole mix, after every track's own; a
     /// true bypass while neutral.
     master: ChannelStrip,
+    /// Already through the previous master, before the final limiter.
+    outgoing: Tail,
 }
 
 impl Mixer {
     /// A stopped mixer with nothing to play and a neutral master.
     #[must_use]
     pub fn new(sample_rate: u32, tempo: Tempo) -> Self {
+        let sequencer = Sequencer::new(sample_rate, tempo);
         Self {
-            sequencer: Sequencer::new(sample_rate, tempo),
+            outgoing: sequencer.silent_tail(),
+            sequencer,
             master: ChannelStrip::new(sample_rate),
         }
     }
@@ -41,15 +46,28 @@ impl Mixer {
         &mut self.sequencer
     }
 
-    /// Changes the master strip, sliding to the new volume.
-    pub fn set_master(&mut self, settings: StripSettings) {
-        if self.master.at_zero() && settings.gain() > 0.0 {
-            // Raising a muted master must not reveal a removed track or
-            // the old equalizer's tail. Live voices still ramp up normally.
-            self.sequencer.discard_detached_tail();
-            self.master.snap(StripSettings::new(0.0, settings.eq()));
+    /// Replaces the tracks for live playback. When no track carries
+    /// across, the old fade keeps its own gain and EQ even if a different
+    /// master and the first hit arrive before the next buffer.
+    #[must_use = "drop the old arrangement off the audio thread"]
+    pub fn set_arrangement(&mut self, arrangement: Arrangement) -> Arrangement {
+        let sounded = self.sequencer.sounded();
+        let old = self.sequencer.set_arrangement(arrangement);
+        if sounded && !self.sequencer.sounded() {
+            self.sequencer
+                .finish_mix(&mut self.master, &mut self.outgoing);
+            self.master.snap(self.master.settings());
         }
-        self.master.set(settings);
+        old
+    }
+
+    /// Initial settings take effect at once. Live changes slide.
+    pub fn set_master(&mut self, settings: StripSettings) {
+        if self.sequencer.sounded() {
+            self.master.set(settings);
+        } else {
+            self.master.snap(settings);
+        }
     }
 
     /// Changes the master strip at once, for before the first sample.
@@ -62,6 +80,7 @@ impl Mixer {
     pub fn render(&mut self, out: &mut [f32]) {
         self.sequencer.render(out);
         self.master.process(out);
+        self.outgoing.add_to(out);
         for sample in out {
             *sample = limit(*sample);
         }
@@ -76,7 +95,6 @@ mod tests {
     use syzygy_engine::{Instrument, StepDuration, Track};
 
     use super::*;
-    use crate::arrangement::Arrangement;
     use crate::eq::EqSettings;
     use crate::sound::Sound;
     use crate::transport::Transport;
