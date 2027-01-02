@@ -213,6 +213,16 @@ fn row_files(rows: &[TrackRow]) -> impl Iterator<Item = &Path> {
     tracks.chain(sounds.filter_map(|sound| sound.file.as_deref()))
 }
 
+/// Rust callers can pass NaN even though the editor and files cannot.
+/// Use the synthesiser's limits for a key that would never match itself.
+pub(crate) fn sound_key(design: Design) -> Design {
+    if design.eq(&design) {
+        design
+    } else {
+        design.settled()
+    }
+}
+
 impl SoundLibrary {
     /// An empty library.
     #[must_use]
@@ -313,6 +323,7 @@ impl SoundLibrary {
         if prepared.rate != rate {
             return;
         }
+        let comparison = comparison.map(sound_key);
         let voices = tracks.map_or_default(crate::arrangement::Tracks::voices);
         for (design, sounds) in prepared.sounds {
             let wanted =
@@ -325,6 +336,7 @@ impl SoundLibrary {
 
     /// The sound that `design` describes, made now or before.
     pub(crate) fn own(&mut self, design: Design, sample_rate: u32) -> SoundSet {
+        let design = sound_key(design);
         if let Some(sounds) = self.known(design, sample_rate) {
             return sounds.clone();
         }
@@ -513,6 +525,7 @@ impl SoundLibrary {
         comparison: Option<Design>,
         accepted: &[(Voice, Design)],
     ) {
+        let comparison = comparison.map(sound_key);
         let sounds = || rows.iter().flat_map(|row| row.instrument.sounds().iter());
         let playing = accepted.iter().filter_map(|(voice, _)| match voice {
             Voice::File(path) => Some(path.as_path()),
@@ -526,7 +539,7 @@ impl SoundLibrary {
         // Those of sounds with a file too: they stand in while it is not there.
         self.made.retain(|(known, _, _)| {
             comparison == Some(*known)
-                || sounds().any(|sound| sound.design == *known)
+                || sounds().any(|sound| sound_key(sound.design) == *known)
                 || accepted.iter().any(|(_, design)| design == known)
         });
     }

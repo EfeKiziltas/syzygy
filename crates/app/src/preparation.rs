@@ -205,6 +205,33 @@ mod tests {
     }
 
     #[test]
+    fn retaining_two_unsettled_designs_between_batches_keeps_both_results() -> TestResult {
+        let mut model = four_tracks();
+        let mut library = SoundLibrary::new();
+        let mut first = None;
+        for i in [0, 1] {
+            model.make_instrument(i, &|_| false);
+            let before = model.made_of(i).ok_or("no instrument")?;
+            let mut made = (*before).clone();
+            let design = &mut made.sounds.get_mut(0).design;
+            *syzygy_document::fixtures::knob(design, "brightness")? = f64::NAN;
+            model.edit_instrument(i, &before, &made);
+            if i == 0 {
+                first = library.synthesis(Snapshot::of(&model).playback().tracks, 8000);
+            }
+        }
+        let wanted = Snapshot::of(&model);
+        let tracks = wanted.playback().tracks;
+        library.accept(first.ok_or("first batch")?.run(), Some(tracks), 8000, None);
+        let second = library.synthesis(tracks, 8000).ok_or("second batch")?;
+        library.retain_playback(&model.rows, None);
+        library.accept(second.run(), Some(tracks), 8000, None);
+        library.retain_playback(&model.rows, None);
+        assert!(library.cached(tracks, 8000));
+        Ok(())
+    }
+
+    #[test]
     fn a_nonfinite_knob_from_a_rust_caller_cannot_keep_a_worker_busy_forever() -> TestResult {
         let mut model = four_tracks();
         model.make_instrument(0, &|_| false);
@@ -232,6 +259,18 @@ mod tests {
         assert!(pending.is_none());
         let (mix, _) = arrange(&wanted, &mut lib, 8000);
         assert_eq!(mix.sound(0), Some(&expected));
+        // A comparison can only name the original, unsettled design.
+        let raw = syzygy_document::fixtures::row(&model, 0)?.stand_in();
+        let mut comparison = SoundLibrary::new();
+        let prepared = comparison
+            .synthesis(tracks, 8000)
+            .ok_or("no comparison")?
+            .run();
+        comparison.accept(prepared, None, 8000, Some(raw));
+        comparison.retain_used_with(&[], Some(raw), None);
+        let saved = comparison.sound_for(&syzygy_document::instrument::Voice::Own(raw), 8000)?;
+        assert_eq!(saved, expected);
+        assert_eq!(comparison.synchronous_builds(), 0);
         let folder = tempfile::tempdir()?;
         model.set_sound(0, SoundChoice::file(folder.path().join("missing.wav")));
         let file = Snapshot::of(&model);

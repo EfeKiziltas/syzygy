@@ -172,15 +172,8 @@ pub struct Playback<'a> {
     pub strips: &'a [StripSettings],
 }
 
-/// A caller can construct a design with NaN, even though the editor and
-/// files cannot. Such a key would reject every worker reply. Apply the
-/// synthesiser's knob limits only when the key cannot match itself.
 fn playback_voice(row: &TrackRow) -> (Voice, Design) {
-    let design = row.stand_in();
-    if design.eq(&design) {
-        return (row.voice(), design);
-    }
-    let playable = design.settled();
+    let playable = crate::sound_library::sound_key(row.stand_in());
     let voice = match row.voice() {
         Voice::Own(_) => Voice::Own(playable),
         file @ Voice::File(_) => file,
