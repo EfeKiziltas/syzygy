@@ -509,6 +509,11 @@ impl Sequencer {
         self.tails.carry(sources, &mut self.strips);
     }
 
+    /// A removed track or click has no remaining strip to keep it muted.
+    pub(crate) fn discard_detached_tail(&mut self) {
+        self.tails.discard_loose();
+    }
+
     /// Changes the volume and equalizer of one track, sliding to the new volume.
     ///
     /// Does nothing for a track number past [`MAX_TRACKS`]. The change lasts

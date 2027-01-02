@@ -151,6 +151,11 @@ impl ChannelStrip {
         self.target <= 0.0
     }
 
+    /// Has the slide actually reached silence?
+    pub(crate) fn at_zero(&self) -> bool {
+        self.current <= 0.0
+    }
+
     /// Whether the strip has nothing left to do for silent input: the volume
     /// has arrived and the equalizer has no tail still ringing. Processing a
     /// block of silence through it would only write zeros.

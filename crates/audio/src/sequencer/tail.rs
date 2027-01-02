@@ -141,6 +141,10 @@ impl Tails {
         self.loose.open()
     }
 
+    pub(super) fn discard_loose(&mut self) {
+        self.loose.played = self.loose.samples.len();
+    }
+
     /// Adds the next samples of the tail that goes through no strip to `out`.
     pub(super) fn add_loose_to(&mut self, out: &mut [f32]) {
         self.loose.add_to(out);

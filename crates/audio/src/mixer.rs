@@ -43,6 +43,12 @@ impl Mixer {
 
     /// Changes the master strip, sliding to the new volume.
     pub fn set_master(&mut self, settings: StripSettings) {
+        if self.master.at_zero() && settings.gain() > 0.0 {
+            // Raising a muted master must not reveal a removed track or
+            // the old equalizer's tail. Live voices still ramp up normally.
+            self.sequencer.discard_detached_tail();
+            self.master.snap(StripSettings::new(0.0, settings.eq()));
+        }
         self.master.set(settings);
     }
 

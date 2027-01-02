@@ -2012,6 +2012,40 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_document_cannot_expose_the_previous_muted_tail() -> TestResult {
+        for eq in [EqSettings::FLAT, EqSettings::new(6.0, -3.0, 6.0)] {
+            let (mut callback, mut player) = wired()?;
+            let track = Track {
+                part: Instrument::Ride.into(),
+                cell: "X".parse()?,
+                step: StepDuration::QUARTER,
+            };
+            let sound: Sound = Arc::from(vec![0.4_f32; 4800]);
+            player.set_arrangement(
+                Arrangement::from_tracks([(track, sound)])?.with_track_ids(vec![TrackId(7)]),
+            )?;
+            player.set_master(StripSettings::new(0.0, eq))?;
+            render(&mut callback, 512);
+            player.play()?;
+            assert!(render(&mut callback, 512).iter().all(|s| *s == 0.0));
+            let silent = StripSettings::new(0.0, EqSettings::FLAT);
+            player.set_arrangement(
+                arrangement()?
+                    .with_track_ids(vec![TrackId(8)])
+                    .with_strips(vec![silent]),
+            )?;
+            player.set_master(StripSettings::NEUTRAL)?;
+            let out = render(&mut callback, 512);
+            assert!(
+                out.iter().all(|s| *s == 0.0),
+                "peak {}",
+                out.iter().map(|s| s.abs()).fold(0.0_f32, f32::max)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn the_master_command_changes_the_sound() -> TestResult {
         let strokes = |settings: Option<StripSettings>| -> Result<Vec<f32>, Box<dyn Error>> {
             let (mut callback, mut player) = wired()?;
