@@ -107,7 +107,12 @@ impl DrumApp {
             self.playback.hush();
             return Delivery::Complete;
         }
-        if play && !self.is_asking() {
+        if self.is_asking() {
+            self.audio.cancel_play();
+            self.playback.hush();
+            return self.send_wanted(wanted);
+        }
+        if play {
             self.playback.expect_transport_update(now);
             self.send_and_play(wanted, Play::Pressed)
         } else if !press.holds_play() && self.audio.due(Command::Play, now) {

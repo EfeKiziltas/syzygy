@@ -316,3 +316,75 @@ fn undoing_the_whole_edit_drops_its_temporary_wav() -> TestResult {
     assert_eq!(app.library.cached_files(), 0);
     Ok(())
 }
+
+#[test]
+fn a_question_or_final_export_close_cancels_an_unsent_start_or_preview() -> TestResult {
+    use super::closing::{Phase, Then};
+    for asking in [true, false] {
+        for play in [true, false] {
+            let (mut app, output, host) = delayed();
+            app.model.set_notation(0, "x.x.");
+            if play {
+                app.toggle_play();
+            } else {
+                app.hear_change(Some(row(&app.model, 0)?.id));
+                frame(&mut app);
+            }
+            if asking {
+                app.ask_first(Then::Quit, &eframe::egui::Context::default());
+                assert!(app.is_asking());
+            } else {
+                app.window.phase = Phase::AfterExport(Box::new(app.model.clone()));
+            }
+            fake::run_jobs(&host);
+            let mut h = harness_for(app);
+            h.step();
+            if asking {
+                h.state_mut().window.phase = Phase::Editing;
+                h.step();
+                assert_eq!(h.state().audio.button(Transport::Stopped), Command::Play);
+            } else {
+                assert_eq!(h.state().window.phase, Phase::Closing);
+            }
+            assert!(
+                !calls(&output)
+                    .iter()
+                    .any(|c| matches!(c, Call::Play | Call::Strike(..)))
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_hidden_window_finishes_a_delayed_play_and_retries_a_refused_mix() -> TestResult {
+    use eframe::egui;
+    let (mut app, output, host) = delayed();
+    app.toggle_play();
+    fake::advance(&host, Duration::from_secs(2));
+    fake::run_jobs(&host);
+    output.borrow_mut().queue = Queue::Full(1);
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .ok_or("missing window")?
+        .occluded = Some(true);
+    for _ in 0..3 {
+        let _ = ctx.run_logic(&input, |ctx| {
+            eframe::App::logic(&mut app, ctx, &mut eframe::Frame::_new_kittest());
+        });
+        fake::advance(&host, RETRY_INTERVAL);
+    }
+    assert!(matches!(
+        calls(&output).as_slice(),
+        [
+            Call::Arrangement(_),
+            Call::Tempo(_),
+            Call::Master(_),
+            Call::Play
+        ]
+    ));
+    Ok(())
+}
