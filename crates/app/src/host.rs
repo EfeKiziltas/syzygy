@@ -216,6 +216,12 @@ pub trait Host {
     /// for them.
     fn data_folder(&self) -> Option<PathBuf>;
 
+    /// Start a batch of missing sounds and wake the window when ready.
+    fn synthesise(
+        &mut self,
+        work: syzygy_document::sound_library::Synthesis,
+    ) -> syzygy::background::Reply<syzygy_document::sound_library::Prepared>;
+
     /// Runs `job` on another thread, so that slow work does not freeze the window.
     fn spawn(&mut self, job: syzygy::background::Job);
 }

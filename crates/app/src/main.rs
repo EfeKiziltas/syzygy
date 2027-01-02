@@ -116,6 +116,13 @@ impl Host for NativeHost {
         )
     }
 
+    fn synthesise(
+        &mut self,
+        work: syzygy_document::sound_library::Synthesis,
+    ) -> syzygy::background::Reply<syzygy_document::sound_library::Prepared> {
+        syzygy::preparation::start(&self.ctx, work)
+    }
+
     fn spawn(&mut self, job: syzygy::background::Job) {
         syzygy::background::spawn(job);
     }

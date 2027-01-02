@@ -56,6 +56,7 @@ pub struct DrumApp {
     output_text: Option<ui::OutputText>,
     /// Ready-made sounds, shared between playback and export.
     library: SoundLibrary,
+    preparation: syzygy::preparation::Preparation,
     /// The instruments that any pattern can use.
     shelf: Shelf,
     /// Whether the sounds last built for playback are the ones asked for.
@@ -149,6 +150,7 @@ impl DrumApp {
             audio,
             output_text: None,
             library: SoundLibrary::new(),
+            preparation: syzygy::preparation::Preparation::default(),
             shelf,
             sounds: Sounds::AsChosen,
             playback: PlaybackNotes::default(),
@@ -314,8 +316,8 @@ impl DrumApp {
         let play = transport_requested
             && shown == Some(Command::Play)
             && self.pattern_revision == revision;
-        let refused = self.deliver_frame(&after, play, press, now);
-        if refused && transport == Transport::Stopped {
+        let delivery = self.deliver_frame(&after, play, press, now);
+        if delivery == playback::Delivery::QueueFull && transport == Transport::Stopped {
             // Playback already schedules a frame. A timing edit has no
             // preview to wake a stopped window.
             ctx.request_repaint_after(crate::audio_link::RETRY_INTERVAL);
@@ -324,8 +326,8 @@ impl DrumApp {
             // An old edit cannot preview itself. A fresh Listen can arrive
             // in the same pass that finishes the edit on the new device.
             self.playback.hush();
-        } else if press == Press::None {
-            self.send_stroke(refused, &ctx);
+        } else if press == Press::None && delivery != playback::Delivery::Preparing {
+            self.send_stroke(delivery == playback::Delivery::QueueFull, &ctx);
         }
         // Only now, with everything this frame changed: a close that waited
         // for an export must not miss an edit made in the frame it ended.
@@ -347,6 +349,9 @@ impl DrumApp {
             self.audio.release_failed_output();
             false
         };
+        if replaced || self.audio.searching() {
+            self.playback.hush();
+        }
         if had_tracks && self.audio.accepted_tracks().is_none() {
             self.library.retain_used(&self.model.rows);
         }
@@ -662,3 +667,6 @@ mod ui_tests;
 
 #[cfg(test)]
 mod window_tests;
+
+#[cfg(test)]
+mod synthesis_tests;

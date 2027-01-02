@@ -39,6 +39,13 @@ impl Host for RealSound {
     fn data_folder(&self) -> Option<PathBuf> {
         None
     }
+    fn synthesise(
+        &mut self,
+        work: syzygy_document::sound_library::Synthesis,
+    ) -> syzygy::background::Reply<syzygy_document::sound_library::Prepared> {
+        self.0.synthesise(work)
+    }
+
     fn spawn(&mut self, job: syzygy::background::Job) {
         self.0.spawn(job);
     }
@@ -54,6 +61,27 @@ fn silent() -> DrumApp {
     DrumApp::new(Box::new(FakeHost(fake::host([]))))
 }
 
+/// Keep providing UI passes while the worker runs. Start the musical
+/// observation interval when the device has actually begun playing.
+fn playing_window() -> Harness<'static, DrumApp> {
+    let mut harness = Harness::builder().with_size(OPENING_SIZE).build_ui_state(
+        |ui, app: &mut DrumApp| app.show(ui),
+        DrumApp::new(Box::new(native())),
+    );
+    harness.step();
+    harness.get_by_label("Play").click();
+    let start = Instant::now();
+    while harness.state().audio.transport() != Some(Transport::Playing) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "playback did not start"
+        );
+        harness.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    harness
+}
+
 /// Presses Play against the real sound output and checks the UI follows.
 ///
 /// Ignored because it needs an audio device and makes a short sound: run
@@ -61,14 +89,7 @@ fn silent() -> DrumApp {
 #[test]
 #[ignore = "needs an audio output device and is audible"]
 fn plays_through_the_real_output() {
-    let mut harness = Harness::builder().with_size(OPENING_SIZE).build_ui_state(
-        |ui, app: &mut DrumApp| app.show(ui),
-        DrumApp::new(Box::new(native())),
-    );
-    harness.step();
-    harness.get_by_label("Play").click();
-    harness.step();
-    // Give the audio thread time to pick up the command and advance.
+    let mut harness = playing_window();
     std::thread::sleep(std::time::Duration::from_millis(700));
     harness.step();
     harness.step();
@@ -90,9 +111,9 @@ const MAX_OUTPUT_LATENCY: std::time::Duration = std::time::Duration::from_millis
 #[test]
 #[ignore = "needs an audio output device and is audible"]
 fn reports_a_small_latency_through_the_real_output() {
-    let mut app = DrumApp::new(Box::new(native()));
+    let harness = playing_window();
+    let app = harness.state();
     assert!(app.audio.error().is_none(), "{:?}", app.audio.error());
-    app.toggle_play();
     std::thread::sleep(std::time::Duration::from_millis(500));
     let latency = app.audio.output_info().and_then(|output| output.latency);
     println!("measured output latency: {latency:?} (limit {MAX_OUTPUT_LATENCY:?})");

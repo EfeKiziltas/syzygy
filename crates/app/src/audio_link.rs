@@ -397,7 +397,8 @@ impl AudioLink {
     pub fn forget_pattern(&mut self) {
         // Only a Play still waiting to be sent belongs to the old pattern.
         // An accepted Play may need a Stop before the first buffer arrives.
-        if let PendingCommand::Retry {
+        if let PendingCommand::PreparingPlay
+        | PendingCommand::Retry {
             command: Command::Play,
             ..
         } = self.waiting
@@ -436,6 +437,11 @@ impl AudioLink {
         let refused = matches!(result, Err(AudioError::QueueFull));
         self.report(result);
         refused
+    }
+
+    /// The current sounds must be ready before Play, even on the first beat.
+    pub fn wait_for_sounds(&mut self) {
+        self.waiting = PendingCommand::PreparingPlay;
     }
 
     /// Keeps `command` to be sent at `next_try`, in place of one that was waiting.

@@ -39,6 +39,14 @@ impl Sounds {
     }
 }
 
+/// Only a full queue calls for a timed retry. Synthesis wakes the window itself.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Delivery {
+    Complete,
+    Preparing,
+    QueueFull,
+}
+
 /// A fresh press refreshes missing sounds. A retry already asked for
 /// them and backs off from the time of this frame if the queue is full.
 #[derive(Clone, Copy)]
@@ -94,7 +102,11 @@ impl DrumApp {
         play: bool,
         press: syzygy::focus::Press,
         now: Instant,
-    ) -> bool {
+    ) -> Delivery {
+        if self.window.phase == super::Phase::Closing {
+            self.playback.hush();
+            return Delivery::Complete;
+        }
         if play && !self.is_asking() {
             self.playback.expect_transport_update(now);
             self.send_and_play(wanted, Play::Pressed)
@@ -107,7 +119,7 @@ impl DrumApp {
 
     /// Give the device the final edits once. A queue refusal holds back
     /// Play and any preview. Other problems keep their own notices.
-    fn send_and_play(&mut self, wanted: &Wanted, play: Play) -> bool {
+    fn send_and_play(&mut self, wanted: &Wanted, play: Play) -> Delivery {
         if let Play::Pressed = play {
             self.playback.starts();
             // The file may be back on disk even without an edit.
@@ -115,25 +127,29 @@ impl DrumApp {
                 self.ask_for_sounds();
             }
         }
-        let refused = self.send_wanted(wanted);
-        if refused {
-            let next = match play {
-                Play::Pressed => self.host.now(),
-                Play::Retry(now) => now + RETRY_INTERVAL,
-            };
-            self.audio.hold(Command::Play, next);
-        } else {
-            let retry = matches!(play, Play::Retry(_));
-            if self
-                .audio
-                .send_transport(Command::Play, retry, self.host.now())
-                && retry
-            {
-                // A late first buffer may arrive after the original press stopped waking the window.
-                self.playback.expect_transport_update(self.host.now());
+        let delivery = self.send_wanted(wanted);
+        match delivery {
+            Delivery::Preparing => self.audio.wait_for_sounds(),
+            Delivery::QueueFull => {
+                let next = match play {
+                    Play::Pressed => self.host.now(),
+                    Play::Retry(now) => now + RETRY_INTERVAL,
+                };
+                self.audio.hold(Command::Play, next);
+            }
+            Delivery::Complete => {
+                let retry = matches!(play, Play::Retry(_));
+                if self
+                    .audio
+                    .send_transport(Command::Play, retry, self.host.now())
+                    && retry
+                {
+                    // A late first buffer may arrive after the original press stopped waking the window.
+                    self.playback.expect_transport_update(self.host.now());
+                }
             }
         }
-        refused
+        delivery
     }
 
     /// Everything that the audio thread is to have now.
@@ -171,6 +187,7 @@ impl DrumApp {
         self.history.reset(&model);
         self.model = model;
         self.playback.replaced();
+        self.playback.hush();
         // A sound file of this pattern replaced since it was read is read again.
         self.library.retain_used(&self.model.rows);
         self.library.reread_changed(Lost::Drop);
@@ -219,14 +236,27 @@ impl DrumApp {
     }
 
     /// Gives the audio thread any pattern, sounds, tempo, volume, equalizer or
-    /// metronome it has not seen yet (see [`AudioLink::send`](crate::audio_link::AudioLink::send)). Returns whether the
-    /// queue refused something.
-    pub(super) fn send_wanted(&mut self, wanted: &Wanted) -> bool {
-        // In two steps: building the arrangement needs `self` as a whole.
-        let arrangement = self
-            .audio
-            .arrangement_needed(&wanted.pattern)
-            .map(|sample_rate| self.build_arrangement(&wanted.pattern, sample_rate));
+    /// metronome it has not seen yet. Recheck the latest tracks before
+    /// delivery, even if the worker has just finished a different edit.
+    pub(super) fn send_wanted(&mut self, wanted: &Wanted) -> Delivery {
+        let arrangement = if let Some(rate) = self.audio.arrangement_needed(&wanted.pattern) {
+            let tracks = wanted.pattern.playback().tracks;
+            if !self
+                .preparation
+                .ready(&mut self.library, tracks, rate, |work| {
+                    self.host.synthesise(work)
+                })
+            {
+                self.library
+                    .retain_playback(&self.model.rows, self.audio.accepted_tracks());
+                self.library.retain_rates(rate, EXPORT_SAMPLE_RATE);
+                return Delivery::Preparing;
+            }
+            Some(self.build_arrangement(&wanted.pattern, rate))
+        } else {
+            self.preparation.discard_finished();
+            None
+        };
         let layout = wanted.pattern.playback().tracks.layout();
         let built = arrangement.is_some();
         let mut change = if built {
@@ -261,7 +291,11 @@ impl DrumApp {
             let transport = self.audio.transport().unwrap_or_default();
             self.playback.accepted(transport, seen_by, change);
         }
-        refused
+        if refused {
+            Delivery::QueueFull
+        } else {
+            Delivery::Complete
+        }
     }
 }
 

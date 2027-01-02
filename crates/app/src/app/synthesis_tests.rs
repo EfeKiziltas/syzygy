@@ -1,0 +1,210 @@
+//! Hold the real synthesis job across edits, transport and output changes.
+
+use std::{error::Error, rc::Rc, time::Duration};
+
+use super::playback::Delivery;
+use super::test_support::{calls, harness_for, tempo, with_sound};
+use super::{DrumApp, SavePoint};
+use crate::audio_link::{Command, RETRY_INTERVAL};
+use crate::fake::{self, Call, Queue, SharedHost, SharedOutput};
+use syzygy::focus::Press;
+use syzygy_audio::Transport;
+use syzygy_document::fixtures::{row, row_mut};
+use syzygy_document::model::SoundChoice;
+use syzygy_engine::{Step, Swing, SwingAmount};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+fn delayed() -> (DrumApp, SharedOutput, SharedHost) {
+    let (app, output, host) = with_sound();
+    host.borrow_mut().delay_synthesis = true;
+    (app, output, host)
+}
+
+fn frame(app: &mut DrumApp) -> Delivery {
+    let now = app.host.now();
+    app.retry_stop(now);
+    app.deliver_frame(&app.wanted(), false, Press::None, now)
+}
+
+#[test]
+fn the_first_hit_uses_the_final_groove_and_mix_even_after_a_queue_refusal() -> TestResult {
+    let (mut app, output, host) = delayed();
+    app.toggle_play();
+    assert_eq!(host.borrow().jobs.len(), 1);
+    assert_eq!(app.audio.retry_wait(app.host.now()), None);
+    assert_eq!(app.audio.button(Transport::Stopped), Command::Stop);
+    app.model.bpm = tempo(145);
+    app.model.swing = Swing::Eighth(SwingAmount::TRIPLET);
+    app.model.move_row(0, 3);
+    row_mut(&mut app.model, 3)?.muted = true;
+    assert_eq!(frame(&mut app), Delivery::Preparing);
+    assert_eq!(calls(&output), []);
+    fake::run_jobs(&host);
+    output.borrow_mut().queue = Queue::Full(1);
+    assert_eq!(frame(&mut app), Delivery::QueueFull);
+    assert_eq!(calls(&output), []);
+    fake::advance(&host, RETRY_INTERVAL);
+    assert_eq!(frame(&mut app), Delivery::Complete);
+    frame(&mut app);
+    let events = calls(&output);
+    let [
+        Call::Arrangement(mix),
+        Call::Tempo(145),
+        Call::Master(_),
+        Call::Play,
+    ] = events.as_slice()
+    else {
+        return Err("expected one complete batch before Play".into());
+    };
+    assert_eq!(mix.pattern(), &app.model.pattern());
+    assert_eq!(mix.strip(3).gain(), 0.0);
+    assert_eq!(
+        mix.sound(3),
+        Some(&row(&app.model, 3)?.stand_in().sounds(44_100))
+    );
+    assert_eq!(host.borrow().jobs.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn stop_and_a_fresh_play_while_waiting_do_not_queue_up() {
+    for restart in [false, true] {
+        let (mut app, output, host) = delayed();
+        app.toggle_play();
+        output.borrow_mut().queue = Queue::Full(1);
+        app.toggle_play();
+        assert_eq!(frame(&mut app), Delivery::Preparing);
+        assert_eq!(calls(&output), [Call::Stop]);
+        if restart {
+            app.toggle_play();
+        }
+        fake::run_jobs(&host);
+        frame(&mut app);
+        frame(&mut app);
+        assert_eq!(
+            calls(&output).iter().filter(|c| **c == Call::Play).count(),
+            usize::from(restart)
+        );
+    }
+}
+
+#[test]
+fn same_or_different_rate_reconnection_cancels_the_waiting_play_and_preview() -> TestResult {
+    for (rate, delay) in [(44_100, false), (96_000, true)] {
+        for play in [true, false] {
+            let (mut app, output, host) = delayed();
+            if play {
+                app.toggle_play();
+            } else {
+                app.hear_change(Some(row(&app.model, 0)?.id));
+                frame(&mut app);
+            }
+            let mut h = harness_for(app);
+            let fresh = fake::output();
+            fresh.borrow_mut().sample_rate = rate;
+            output.borrow_mut().failed = true;
+            if delay {
+                h.step();
+                fake::advance(&host, Duration::from_secs(2));
+            }
+            host.borrow_mut().outputs.push_back(Ok(Rc::clone(&fresh)));
+            h.step();
+            fake::run_jobs(&host);
+            h.step();
+            assert_eq!(host.borrow().jobs.len(), usize::from(rate != 44_100));
+            fake::run_jobs(&host);
+            h.run_steps(2);
+            let sent = calls(&fresh);
+            let [Call::Arrangement(mix), Call::Tempo(_), Call::Master(_)] = sent.as_slice() else {
+                return Err("replacement must start silently".into());
+            };
+            assert_eq!(
+                mix.sound(0),
+                Some(&row(&h.state().model, 0)?.stand_in().sounds(rate))
+            );
+            h.state_mut().toggle_play();
+            assert_eq!(calls(&fresh).last(), Some(&Call::Play));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reopened_pattern_cannot_inherit_a_late_play_or_listen() -> TestResult {
+    for play in [true, false] {
+        let (mut app, output, host) = delayed();
+        if play {
+            app.toggle_play();
+        } else {
+            app.hear_change(Some(row(&app.model, 0)?.id));
+            frame(&mut app);
+        }
+        let same = app.model.clone();
+        app.replace_pattern(same.clone(), SavePoint::Untitled(same));
+        fake::run_jobs(&host);
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        assert!(matches!(
+            calls(&output).as_slice(),
+            [Call::Arrangement(_), Call::Tempo(_), Call::Master(_)]
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_late_preview_follows_the_row_and_respects_mute() -> TestResult {
+    for mute in [false, true] {
+        let (mut app, output, host) = delayed();
+        app.hear_change(Some(row(&app.model, 0)?.id));
+        let mut h = harness_for(app);
+        h.run_steps(2);
+        h.state_mut().model.move_row(0, 2);
+        row_mut(&mut h.state_mut().model, 2)?.muted = mute;
+        fake::run_jobs(&host);
+        h.run_steps(3);
+        let strikes: Vec<_> = calls(&output)
+            .into_iter()
+            .filter(|c| matches!(c, Call::Strike(..)))
+            .collect();
+        assert_eq!(
+            strikes,
+            if mute {
+                vec![]
+            } else {
+                vec![Call::Strike(2, Step::Accent)]
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn undo_uses_the_ringing_buffer_even_while_an_obsolete_job_runs() -> TestResult {
+    let (mut app, output, host) = delayed();
+    frame(&mut app);
+    fake::run_jobs(&host);
+    frame(&mut app);
+    let first = calls(&output);
+    let ride = first
+        .first()
+        .and_then(Call::arrangement)
+        .and_then(|a| a.sound(0))
+        .ok_or("no Ride")?;
+    output.borrow_mut().calls.clear();
+    app.model.set_sound(0, SoundChoice::builtin(1));
+    assert_eq!(frame(&mut app), Delivery::Preparing);
+    app.model.set_sound(0, SoundChoice::builtin(0));
+    app.model.set_notation(2, "Xxx.");
+    assert_eq!(frame(&mut app), Delivery::Complete);
+    fake::run_jobs(&host);
+    frame(&mut app);
+    let sent = calls(&output);
+    let [Call::Arrangement(mix)] = sent.as_slice() else {
+        return Err("obsolete edit delivered".into());
+    };
+    assert!(ride.is_same(mix.sound(0).ok_or("missing Ride")?));
+    assert_eq!(host.borrow().jobs.len(), 0);
+    Ok(())
+}

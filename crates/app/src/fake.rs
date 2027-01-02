@@ -291,6 +291,8 @@ pub struct HostState {
     /// The jobs that were handed over to run on another thread, oldest first.
     /// A test runs them when it wants to, or never.
     pub jobs: Vec<syzygy::background::Job>,
+    /// Complete synthesis in the same frame unless the test controls delivery.
+    pub delay_synthesis: bool,
 }
 
 /// A fake host that is shared with the test.
@@ -309,6 +311,7 @@ pub fn host(outputs: impl IntoIterator<Item = Result<SharedOutput, String>>) -> 
         clock: Instant::now(),
         data_folder: None,
         jobs: Vec::new(),
+        delay_synthesis: false,
     }))
 }
 
@@ -358,6 +361,20 @@ impl Host for FakeHost {
 
     fn data_folder(&self) -> Option<PathBuf> {
         self.0.borrow().data_folder.clone()
+    }
+
+    fn synthesise(
+        &mut self,
+        work: syzygy_document::sound_library::Synthesis,
+    ) -> syzygy::background::Reply<syzygy_document::sound_library::Prepared> {
+        let (job, reply) =
+            syzygy::background::for_window(&eframe::egui::Context::default(), move || work.run());
+        if self.0.borrow().delay_synthesis {
+            self.spawn(job);
+        } else {
+            job();
+        }
+        reply
     }
 
     fn spawn(&mut self, job: syzygy::background::Job) {
