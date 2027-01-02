@@ -603,22 +603,8 @@ impl eframe::App for DrumApp {
         {
             reply.show_when_ready(ctx);
         }
-        // Minimise can consume the only wake from synthesis. Finish the
-        // latest groove here, but never start a preview on return or get
-        // ahead of a visible frame's Stop, mute or pending close.
         if ctx.input(|i| i.viewport().visible() == Some(false)) {
-            let now = self.host.now();
-            self.retry_stop(now);
-            self.playback.hush();
-            if self.window.phase == Phase::Editing && self.window.deferred.is_empty() {
-                let delivery = self.deliver_frame(&self.wanted(), false, Press::current(ctx), now);
-                if delivery == playback::Delivery::QueueFull {
-                    ctx.request_repaint_after(crate::audio_link::RETRY_INTERVAL);
-                }
-            }
-            if let Some(wait) = self.audio.retry_wait(now) {
-                ctx.request_repaint_after(wait);
-            }
+            self.deliver_hidden(ctx);
         }
         self.keep_copy(ctx);
     }

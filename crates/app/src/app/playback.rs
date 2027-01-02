@@ -94,6 +94,43 @@ impl DrumApp {
         }
     }
 
+    /// A minimised window can consume the only wake from synthesis.
+    /// Finish a groove here, but let the visible controls settle edits
+    /// and file decisions. A menu Stop still takes priority.
+    pub(super) fn deliver_hidden(&mut self, ctx: &egui::Context) {
+        use crate::menu::MenuAction;
+        let now = self.host.now();
+        let shown = self.audio.transport().map(|state| self.audio.button(state));
+        let mut stop = false;
+        for action in self.menu_events.iter().flat_map(|events| events.try_iter()) {
+            if action == MenuAction::TogglePlay && shown != Some(Command::Play) {
+                stop = shown == Some(Command::Stop);
+            } else {
+                self.window.deferred.push(action);
+            }
+        }
+        if stop && !self.audio.stopping() {
+            self.press_transport(Some(Command::Stop));
+        } else {
+            self.retry_stop(now);
+        }
+        self.playback.hush();
+        let can_deliver = self.window.deferred.is_empty()
+            && self.window.phase == super::Phase::Editing
+            && syzygy::focus::Press::current(ctx) == syzygy::focus::Press::None;
+        if can_deliver
+            && self.deliver_frame(&self.wanted(), false, syzygy::focus::Press::None, now)
+                == Delivery::QueueFull
+        {
+            ctx.request_repaint_after(RETRY_INTERVAL);
+        }
+        if (can_deliver || self.audio.stopping())
+            && let Some(wait) = self.audio.retry_wait(now)
+        {
+            ctx.request_repaint_after(wait);
+        }
+    }
+
     /// Deliver edits once, whether Play is new, due for retry or still
     /// waiting for a deferred gesture that can cancel it.
     pub(super) fn deliver_frame(
@@ -107,7 +144,13 @@ impl DrumApp {
             self.playback.hush();
             return Delivery::Complete;
         }
-        if self.is_asking() {
+        if self.is_asking()
+            || matches!(self.window.phase, super::Phase::AfterExport(_))
+            || self
+                .window
+                .deferred
+                .contains(&crate::menu::MenuAction::Quit)
+        {
             self.audio.cancel_play();
             self.playback.hush();
             return self.send_wanted(wanted);

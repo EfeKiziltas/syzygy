@@ -439,3 +439,51 @@ fn opening_a_silent_pattern_does_not_turn_up_the_outgoing_groove() {
         matches!(calls(&output).as_slice(), [..,Call::Arrangement(mix),Call::Tempo(_),Call::Master(m)] if mix.strip(0).gain()==0.0 && m.gain()>0.0)
     );
 }
+
+#[test]
+fn a_menu_stop_while_minimised_precedes_worker_completion_and_is_consumed_once() -> TestResult {
+    use crate::menu::MenuAction;
+    use eframe::egui;
+    let (app, output, host) = delayed();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = app.with_menu_events(rx);
+    app.toggle_play();
+    tx.send(MenuAction::TogglePlay)?;
+    fake::run_jobs(&host);
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .minimized = Some(true);
+    let _ = ctx.run_logic(&input, |ctx| {
+        eframe::App::logic(&mut app, ctx, &mut eframe::Frame::_new_kittest())
+    });
+    assert_eq!(calls(&output).first(), Some(&Call::Stop));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let commands: Vec<_> = calls(&output)
+        .into_iter()
+        .filter(|c| matches!(c, Call::Play | Call::Stop))
+        .collect();
+    assert_eq!(commands, [Call::Stop]);
+    Ok(())
+}
+
+#[test]
+fn pending_quit_keeps_play_quiet_even_before_the_question_can_open() {
+    for exporting in [false, true] {
+        let (mut app, output, host) = delayed();
+        app.toggle_play();
+        if exporting {
+            app.window.phase = super::Phase::AfterExport(Box::new(app.model.clone()));
+        } else {
+            app.window.request_quit();
+        }
+        fake::run_jobs(&host);
+        frame(&mut app);
+        assert!(!calls(&output).contains(&Call::Play));
+        assert_eq!(app.audio.button(Transport::Stopped), Command::Play);
+    }
+}
