@@ -168,6 +168,10 @@ impl Playback {
             .record(Command::Stop, &output.control(Command::Stop), retry, now);
     }
 
+    pub(super) fn stopping(&self) -> bool {
+        self.waiting.command() == Some(Command::Stop)
+    }
+
     pub(super) fn deliver(
         &mut self,
         output: &mut impl Output,

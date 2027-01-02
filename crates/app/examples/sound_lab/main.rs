@@ -692,6 +692,15 @@ impl Session {
         if self.closing != Closing::Editing {
             self.playback.cancel_start();
         }
+        // A hidden window cannot tell whether a held press is on Stop.
+        // Wait for the controls to decide, but keep retrying a refused Stop.
+        if status.is_some()
+            && press != Press::None
+            && ctx.input(|i| i.viewport().visible() == Some(false))
+            && !self.playback.stopping()
+        {
+            return;
+        }
         if status.is_some() {
             self.playback
                 .prepare(&mut self.audition, self.sample_rate, launch);

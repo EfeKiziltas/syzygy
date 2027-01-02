@@ -1713,3 +1713,35 @@ fn the_accepted_ride_survives_a_refused_replacement() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn hiding_the_lab_with_stop_held_cannot_release_a_pending_play() -> TestResult {
+    let mut w = slow_bell()?;
+    click(&mut w, "Play");
+    let at = w.get_by_label("Stop").rect().center();
+    w.drag_at(at);
+    w.run_steps(2);
+    w.state_mut().synthesis.take().ok_or("no synthesis")?();
+    let ctx = w.ctx.clone();
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .occluded = Some(true);
+    let _ = ctx.run_logic(&input, |ctx| {
+        let state = w.state_mut();
+        let press = Press::current(ctx);
+        assert!(press == Press::Held);
+        state
+            .lab
+            .deliver(ctx, &mut state.audio, state.status, press, |work| {
+                syzygy::preparation::start(ctx, work)
+            });
+    });
+    assert!(!w.state().audio.calls.contains(&Heard::Play));
+    w.drop_at(at);
+    w.run_steps(3);
+    assert_eq!(w.state().audio.calls, [Heard::Stop, Heard::Accepted]);
+    Ok(())
+}
