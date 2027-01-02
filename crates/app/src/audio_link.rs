@@ -65,8 +65,9 @@ struct Sent {
     /// Last rate accepted by this device, even during a forced resend.
     tempo: Option<Tempo>,
     resend_tempo: bool,
-    /// The master volume and equalizer.
+    /// Keep the accepted gain and EQ until the output takes new ones.
     master: Option<StripChoice>,
+    resend_master: bool,
     /// The strip of each track. An arrangement carries every one, so this has
     /// one entry per track of the arrangement.
     strips: Vec<StripSettings>,
@@ -77,6 +78,10 @@ struct Sent {
 impl Sent {
     fn needs_tempo(&self, bpm: Tempo) -> bool {
         self.resend_tempo || self.tempo != Some(bpm)
+    }
+
+    fn needs_master(&self, master: StripChoice) -> bool {
+        self.resend_master || self.master != Some(master)
     }
 
     /// Whether the arrangement given last is the one `wanted` asks for.
@@ -101,7 +106,7 @@ impl Sent {
         } = pattern.playback();
         !self.has_arrangement(pattern)
             || self.needs_tempo(bpm)
-            || self.master != Some(master)
+            || self.needs_master(master)
             || self.strips != strips
             || self.metronome != switched_on(*metronome)
     }
@@ -135,11 +140,9 @@ impl Sent {
             self.rebuild = true;
             output.set_arrangement(arrangement)?;
             self.rebuild = false;
-            if self.arrangement.is_none() {
-                // Now the new pattern can install its own master, even if
-                // the tempo command has to be retried first.
-                self.master = None;
-            }
+            // Install a new document's master even when it equals the last
+            // one. Another Open before the retry still needs the old EQ.
+            self.resend_master |= self.arrangement.is_none();
             self.arrangement = Some(tracks.clone());
             // The new arrangement carries every track's strip.
             strips.clone_into(&mut self.strips);
@@ -159,9 +162,10 @@ impl Sent {
         } else {
             return Ok(());
         };
-        if self.master != Some(master) {
+        if self.needs_master(master) {
             output.set_master(master.to_settings())?;
             self.master = Some(master);
+            self.resend_master = false;
         }
         for (index, sent) in self.strips.iter_mut().enumerate() {
             let strip = if preparing {
@@ -863,6 +867,33 @@ mod tests {
         assert!(!link.pending(&wanted));
         assert!(!send(&mut link, &wanted));
         assert_eq!(output.borrow().calls, []);
+    }
+
+    #[test]
+    fn opening_again_before_tempo_or_master_retry_preserves_the_accepted_eq() {
+        for accepted in [1, 2] {
+            let (mut link, output, _host) = linked();
+            let mut model = four_tracks();
+            model.master.eq.high = -12;
+            send(&mut link, &of_model(&model));
+            let muted = StripChoice::new(0, model.master.eq);
+            model.master.eq.high = 12;
+            let next = of_model(&model);
+            link.forget_pattern();
+            output.borrow_mut().queue = Queue::FullAfter(accepted);
+            assert!(send(&mut link, &next));
+            heard(&output);
+            link.forget_pattern();
+            assert!(!link.send(&next, Update::Preparing));
+            assert_eq!(output.borrow().calls, [Call::Master(muted.to_settings())]);
+            heard(&output);
+            assert!(!send(&mut link, &next));
+            assert_eq!(
+                output.borrow().calls.last(),
+                Some(&Call::Master(model.master.to_settings()))
+            );
+            assert!(!link.pending(&next));
+        }
     }
 
     #[test]
