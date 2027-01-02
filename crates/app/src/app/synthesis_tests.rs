@@ -554,3 +554,51 @@ fn a_hidden_close_never_polls_a_blocked_start_but_retries_stop() {
     output.borrow_mut().queue = Queue::Full(1);
     assert_eq!(pass(&mut app), [RETRY_INTERVAL]);
 }
+
+#[test]
+fn hiding_the_window_preserves_listen_until_delivered_or_stopped() -> TestResult {
+    use eframe::egui;
+    for (queue, stop) in [
+        (Queue::Open, false),
+        (Queue::Full(1), false),
+        (Queue::FullAfter(3), false),
+        (Queue::Open, true),
+    ] {
+        let (mut app, output, host) = delayed();
+        app.hear_tracks(&crate::ui::TrackListOutput {
+            listen: Some(row(&app.model, 0)?.id),
+            changed: None,
+            request: None,
+        });
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .ok_or("no viewport")?
+            .occluded = Some(true);
+        output.borrow_mut().queue = queue;
+        for stage in 0..4 {
+            if stage == 1 {
+                if stop {
+                    app.press_transport(Some(Command::Stop));
+                }
+                fake::run_jobs(&host);
+            }
+            let _ = ctx.run_logic(&input, |ctx| {
+                eframe::App::logic(&mut app, ctx, &mut eframe::Frame::_new_kittest())
+            });
+            fake::advance(&host, RETRY_INTERVAL);
+        }
+        let count = || {
+            calls(&output)
+                .iter()
+                .filter(|c| matches!(c, Call::Strike(0, Step::Accent)))
+                .count()
+        };
+        assert_eq!(count(), usize::from(!stop));
+        harness_for(app).run_steps(2);
+        assert_eq!(count(), usize::from(!stop));
+    }
+    Ok(())
+}

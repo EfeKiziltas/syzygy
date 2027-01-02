@@ -114,15 +114,18 @@ impl DrumApp {
         } else {
             self.retry_stop(now);
         }
-        self.playback.hush();
         let can_deliver = self.window.deferred.is_empty()
             && self.window.phase == super::Phase::Editing
             && syzygy::focus::Press::current(ctx) == syzygy::focus::Press::None;
-        if can_deliver
-            && self.deliver_frame(&self.wanted(), false, syzygy::focus::Press::None, now)
-                == Delivery::QueueFull
-        {
-            ctx.request_repaint_after(RETRY_INTERVAL);
+        if can_deliver {
+            let delivery =
+                self.deliver_frame(&self.wanted(), false, syzygy::focus::Press::None, now);
+            if delivery == Delivery::QueueFull {
+                ctx.request_repaint_after(RETRY_INTERVAL);
+            }
+            if delivery == Delivery::Complete {
+                self.send_stroke(false, ctx);
+            }
         }
         if (can_deliver || self.audio.stopping())
             && let Some(wait) = self.audio.retry_wait(now)
