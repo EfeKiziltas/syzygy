@@ -264,6 +264,14 @@ impl AudioOutput for FakeOutput {
     }
 }
 
+/// Control when the window sees a result, including failure to start.
+#[derive(Clone)]
+pub enum SynthesisMode {
+    Immediate,
+    Delayed(eframe::egui::Context),
+    Disconnected,
+}
+
 /// What the fake host was asked and what it will answer.
 pub struct HostState {
     /// The answers to the next attempts to open the sound output, oldest
@@ -291,8 +299,7 @@ pub struct HostState {
     /// The jobs that were handed over to run on another thread, oldest first.
     /// A test runs them when it wants to, or never.
     pub jobs: Vec<syzygy::background::Job>,
-    /// Complete synthesis in the same frame unless the test controls delivery.
-    pub synthesis_window: Option<eframe::egui::Context>,
+    pub synthesis: SynthesisMode,
 }
 
 /// A fake host that is shared with the test.
@@ -311,7 +318,7 @@ pub fn host(outputs: impl IntoIterator<Item = Result<SharedOutput, String>>) -> 
         clock: Instant::now(),
         data_folder: None,
         jobs: Vec::new(),
-        synthesis_window: None,
+        synthesis: SynthesisMode::Immediate,
     }))
 }
 
@@ -367,14 +374,18 @@ impl Host for FakeHost {
         &mut self,
         work: syzygy_document::sound_library::Synthesis,
     ) -> syzygy::background::Reply<syzygy_document::sound_library::Prepared> {
-        let window = self.0.borrow().synthesis_window.clone();
-        let delayed = window.is_some();
-        let (job, reply) =
-            syzygy::background::for_window(&window.unwrap_or_default(), move || work.run());
-        if delayed {
-            self.spawn(job);
-        } else {
-            job();
+        let mode = self.0.borrow().synthesis.clone();
+        let ctx = match &mode {
+            SynthesisMode::Delayed(ctx) => ctx,
+            SynthesisMode::Immediate | SynthesisMode::Disconnected => {
+                &eframe::egui::Context::default()
+            }
+        };
+        let (job, reply) = syzygy::background::for_window(ctx, move || work.run());
+        match mode {
+            SynthesisMode::Immediate => job(),
+            SynthesisMode::Delayed(_) => self.spawn(job),
+            SynthesisMode::Disconnected => drop(job),
         }
         reply
     }

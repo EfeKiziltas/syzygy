@@ -17,7 +17,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 fn delayed() -> (DrumApp, SharedOutput, SharedHost) {
     let (app, output, host) = with_sound();
-    host.borrow_mut().synthesis_window = Some(eframe::egui::Context::default());
+    host.borrow_mut().synthesis = fake::SynthesisMode::Delayed(eframe::egui::Context::default());
     (app, output, host)
 }
 
@@ -508,7 +508,7 @@ fn an_idle_play_wakes_once_then_follows_the_first_buffer() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = tx.send(info.delay);
     });
-    host.borrow_mut().synthesis_window = Some(ctx);
+    host.borrow_mut().synthesis = fake::SynthesisMode::Delayed(ctx);
     let now = app.host.now();
     assert_eq!(
         app.deliver_frame(&app.wanted(), true, Press::None, now),
@@ -642,5 +642,36 @@ fn a_menu_play_while_hidden_waits_for_the_window_and_the_current_mix() -> TestRe
             Call::Play
         ]
     ));
+    Ok(())
+}
+
+#[test]
+fn a_worker_that_cannot_start_still_delivers_the_first_hit_once() -> TestResult {
+    let (mut app, output, host) = with_sound();
+    host.borrow_mut().synthesis = fake::SynthesisMode::Disconnected;
+    output.borrow_mut().queue = Queue::Full(1);
+    app.toggle_play();
+    assert_eq!(calls(&output), []);
+    // The failed launch must have populated the cache synchronously.
+    // Hold any duplicate work. It would leave the first beat waiting.
+    host.borrow_mut().synthesis = fake::SynthesisMode::Delayed(eframe::egui::Context::default());
+    fake::advance(&host, RETRY_INTERVAL);
+    assert_eq!(frame(&mut app), Delivery::Complete);
+    frame(&mut app);
+    assert_eq!(host.borrow().jobs.len(), 0);
+    let events = calls(&output);
+    let [
+        Call::Arrangement(mix),
+        Call::Tempo(_),
+        Call::Master(_),
+        Call::Play,
+    ] = events.as_slice()
+    else {
+        return Err("expected one mix and one Play after the refusal".into());
+    };
+    assert_eq!(
+        mix.sound(0),
+        Some(&row(&app.model, 0)?.stand_in().sounds(44_100))
+    );
     Ok(())
 }
