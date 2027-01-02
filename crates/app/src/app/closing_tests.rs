@@ -1298,3 +1298,25 @@ fn waiting_to_quit_blocks_new_starts_until_the_export_fails() -> Result<(), Box<
     }
     Ok(())
 }
+
+#[test]
+fn a_menu_play_during_quit_cannot_survive_the_export_error() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, menu, output, host) = with_menu();
+    answer(&host, dir.path().join("waiting.mid"));
+    h.get_by_label("Export MIDI…").click();
+    h.run();
+    press_close(&mut h);
+    h.run();
+    assert!(matches!(h.state().window.phase, Phase::AfterExport(_)));
+    host.borrow_mut().jobs.clear();
+    menu.send(MenuAction::TogglePlay)?;
+    h.input_mut().events.push(egui::Event::Text("x".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().window.phase, Phase::Editing);
+    assert!(!output.borrow().calls.contains(&fake::Call::Play));
+    menu.send(MenuAction::TogglePlay)?;
+    h.run_steps(2);
+    assert!(output.borrow().calls.contains(&fake::Call::Play));
+    Ok(())
+}

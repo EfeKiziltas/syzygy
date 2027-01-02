@@ -232,7 +232,8 @@ impl DrumApp {
         let reported = self.audio.transport();
         let shown = reported.map(|state| self.audio.button(state));
         // A text field reads the keys of this frame as it is drawn.
-        let can_play = accept_toggle && shown == Some(Command::Play);
+        let quitting = self.window.quitting();
+        let can_play = !quitting && accept_toggle && shown == Some(Command::Play);
         let mut input = self.read_input(&ctx, can_play, replaced, was_exporting);
         let before = Layout::of(&self.model);
         let settings_before = self.settings;
@@ -244,7 +245,6 @@ impl DrumApp {
         let awaiting_play = self.audio.awaiting_play();
         let position = self.observe_output(transport, now);
 
-        let quitting = self.window.quitting();
         syzygy::focus::closing(&ctx, quitting);
         let revision = self.pattern_revision;
         let (top_bar, tracks) = self.draw(ui, &before, command, position.as_ref());
