@@ -65,15 +65,15 @@ intent, never what the code already says. Leave change history to commits.
 it and the memory bound. Can existing state move or be reused? Test the first change,
 several changes before processing and the first frame that makes the old state obsolete.
 
-**Separate preparation from delivery.** Trace work on the window thread too. Name each costly
-result's owner, lifetime and inputs. Bound retained data across device changes. Volume changes reuse
-clicks for the same sound and sample rate. In a copy, bypass reuse, then restore it and
-omit each cache key input in turn. Tests must catch both needless work and stale results.
+**Separate preparation from delivery.** Trace window work too. Name each costly result's owner, lifetime
+and inputs across consumers. Bound retention across devices. Volume edits reuse clicks at the same sound
+and rate. In a copy, bypass reuse, then restore it and omit each key input in turn. Catch extra work and
+stale results. [Compare equal work](TESTING.md#buffer-deadlines) and check what actually overlapped.
 
 **Waiting, accepted, reported and audible are distinct.** Stopped can follow acceptance of Play.
 Never retry accepted commands. Retry only on a full queue while still wanted. Stop takes priority.
 A replacement starts silent with current settings and pattern. Discard all old Play requests and previews.
-Keep accepted rates across forced resends. Drain between UI reads and check labels against audible clicks.
+Keep accepted rates across resends. Drain between commands and UI reads. Check labels against audible clicks.
 
 ### egui
 

@@ -553,6 +553,20 @@ Measure cold, warm and rapid edits separately. Report window work, time
 to a usable mix and callback deadlines under concurrent synthesis. A fast
 dispatch alone says nothing about when the first hit reaches a drummer.
 
+### Two consumers of a finished sound
+
+Finish a playback job inside the WAV file picker. With matching designs
+and rate, count zero extra builds and check both the file and first hit.
+Change one sound, switch rate, leave the job pending, disconnect it and
+remove a required file in turn. Playback still owns unfinished work,
+failure and other rates. Export still checks files and protects an old take.
+
+For [WAV progress](crates/export/src/wav.rs), count whole chunks from the
+first beat through the tail. Vary chunks per percent in both directions.
+Dismiss the notice, then Quit during a second export. Fail the last write
+or replacement. Only the final result may announce success or let Quit
+finish. Check that progress cannot obscure that result or reopen a notice.
+
 ### Queue pressure
 
 For [Play and its retry](crates/app/src/app/playback_tests.rs), edit a cell,
@@ -623,6 +637,30 @@ of callbacks that overlapped the export. Start delay includes preparation
 of commands, previous callbacks and scheduling. A shared runner can pause
 the process, so the paced test checks output and transport without a timing
 threshold. Measure allocations separately from timings.
+
+Count consecutive misses as one episode until a buffer meets its deadline.
+Report the longest run and how often the first callback of an episode was
+already a whole period late. One long pause can delay many buffers.
+
+For a matched comparison, run the [preparation example](crates/app/examples/prepare_sounds.rs).
+
+```sh
+cargo run --release --locked -p syzygy --example prepare_sounds
+```
+
+It sends 14 identical Ride brightness edits per run through the player
+queue, preparing on the caller or a worker. It repeats both with a
+512-beat WAV encoding and reverses the order. Each run has 750 scheduled
+callbacks. Compare whole-run medians for caller work (excluding the wait)
+and time until the mix is queued. Check how many edits and callbacks the
+encoder actually overlapped. Separate these measurements from painting,
+device latency and the first audible hit.
+
+Repeat paired runs before drawing conclusions. Extra CPU load and moving
+the same work to another thread answer different questions. Before changing
+scheduling or buffer size, repeat on the same physical output at the same
+rate and actual buffer size. Include playback alone and Sound Lab comparisons.
+Record device overruns, first audible stroke and responsiveness separately.
 
 ### Following a long cycle
 
