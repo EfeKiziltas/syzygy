@@ -8,7 +8,7 @@ use syzygy_audio::{
 use syzygy_engine::{Pattern, Tempo};
 
 use crate::instrument::Voice;
-use crate::model::{Model, StripChoice};
+use crate::model::{Model, StripChoice, TrackRow};
 use crate::sound_library::SoundLibrary;
 
 /// Everything of the model that goes into the arrangement besides the sounds and strips.
@@ -172,6 +172,22 @@ pub struct Playback<'a> {
     pub strips: &'a [StripSettings],
 }
 
+/// A caller can construct a design with NaN, even though the editor and
+/// files cannot. Such a key would reject every worker reply. Apply the
+/// synthesiser's knob limits only when the key cannot match itself.
+fn playback_voice(row: &TrackRow) -> (Voice, Design) {
+    let design = row.stand_in();
+    if design.eq(&design) {
+        return (row.voice(), design);
+    }
+    let playable = design.settled();
+    let voice = match row.voice() {
+        Voice::Own(_) => Voice::Own(playable),
+        file @ Voice::File(_) => file,
+    };
+    (voice, playable)
+}
+
 impl Snapshot {
     /// The current strip for a track still playing at its previously
     /// accepted index. A move preserves its identity, removal silences it.
@@ -213,11 +229,7 @@ impl Snapshot {
         Self {
             tracks: Tracks {
                 layout: Layout::of(model),
-                voices: model
-                    .rows
-                    .iter()
-                    .map(|row| (row.voice(), row.stand_in()))
-                    .collect(),
+                voices: model.rows.iter().map(playback_voice).collect(),
             },
             heard,
             bpm: model.bpm,

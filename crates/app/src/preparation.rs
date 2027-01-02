@@ -31,7 +31,7 @@ impl Preparation {
         rate: u32,
         launch: impl FnOnce(Synthesis) -> Reply<Prepared>,
     ) -> bool {
-        if let Some(result) = background::collect(&mut self.running) {
+        if let Some(result) = self.take_finished() {
             let Ok(batch) = result else { return true };
             library.accept(batch, tracks, rate);
         }
@@ -44,7 +44,7 @@ impl Preparation {
         };
         self.running = Some(launch(work));
         // A fast worker or a test host can finish in this frame.
-        let Some(result) = background::collect(&mut self.running) else {
+        let Some(result) = self.take_finished() else {
             return false;
         };
         if let Ok(batch) = result {
@@ -55,8 +55,8 @@ impl Preparation {
 
     /// Collect late work after returning to a cached selection. Sound Lab
     /// can still use the other side of a comparison without playing it.
-    pub fn take_finished(&mut self) -> Option<Prepared> {
-        background::collect(&mut self.running)?.ok()
+    pub fn take_finished(&mut self) -> Option<Result<Prepared, std::sync::mpsc::RecvError>> {
+        background::collect(&mut self.running)
     }
 }
 
@@ -163,6 +163,49 @@ mod tests {
         let result = background::collect(&mut reply).ok_or("no reply")??;
         library.accept(result, tracks, 8000);
         assert!(library.cached(tracks, 8000));
+        Ok(())
+    }
+
+    #[test]
+    fn a_nonfinite_knob_from_a_rust_caller_cannot_keep_a_worker_busy_forever() -> TestResult {
+        let mut model = four_tracks();
+        model.make_instrument(0, &|_| false);
+        let before = model.made_of(0).ok_or("no Ride")?;
+        let mut made = (*before).clone();
+        let design = &mut made.sounds.get_mut(0).design;
+        *syzygy_document::fixtures::knob(design, "brightness")? = f64::NAN;
+        let expected = design.sounds(8000);
+        model.edit_instrument(0, &before, &made);
+        let wanted = Snapshot::of(&model);
+        let tracks = wanted.playback().tracks;
+        let mut prep = Preparation::default();
+        let mut lib = SoundLibrary::new();
+        let mut pending = None;
+        let mut ask = |job: &mut Option<background::Job>| {
+            prep.ready(&mut lib, tracks, 8000, |work| {
+                let (run, reply) =
+                    background::for_window(&egui::Context::default(), move || work.run());
+                *job = Some(run);
+                reply
+            })
+        };
+        assert!(!ask(&mut pending));
+        pending.take().ok_or("no work")?();
+        assert!(ask(&mut pending));
+        assert!(pending.is_none());
+        let (mix, _) = arrange(&wanted, &mut lib, 8000);
+        assert_eq!(mix.sound(0), Some(&expected));
+        let folder = tempfile::tempdir()?;
+        model.set_sound(0, SoundChoice::file(folder.path().join("missing.wav")));
+        let file = Snapshot::of(&model);
+        let (fallback, problems) = arrange(&file, &mut lib, 8000);
+        assert_eq!(problems.len(), 1);
+        assert!(
+            fallback
+                .sound(0)
+                .ok_or("no stand-in")?
+                .is_same(mix.sound(0).ok_or("no Ride")?)
+        );
         Ok(())
     }
 }

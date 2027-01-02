@@ -175,7 +175,7 @@ impl Audition {
     }
 
     pub(super) fn keep_comparison(&mut self, rate: u32) {
-        if let Some(result) = self.preparation.take_finished()
+        if let Some(Ok(result)) = self.preparation.take_finished()
             && let [_, Some(other)] = self.recent
         {
             self.sounds.accept_comparison(result, other, rate);
