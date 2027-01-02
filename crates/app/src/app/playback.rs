@@ -293,13 +293,16 @@ impl DrumApp {
             return Update::Unchanged;
         };
         let mut started = false;
-        if self
-            .preparation
-            .ready(&mut self.library, pattern.playback().tracks, rate, |work| {
+        if self.preparation.ready(
+            &mut self.library,
+            pattern.playback().tracks,
+            rate,
+            None,
+            |work| {
                 started = true;
                 self.host.synthesise(work)
-            })
-        {
+            },
+        ) {
             return Update::Replace(self.build_arrangement(pattern, rate));
         }
         // Each batch may add files and partial results, even if a series

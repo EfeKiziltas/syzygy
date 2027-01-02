@@ -458,7 +458,7 @@ fn a_menu_stop_while_minimised_precedes_worker_completion_and_is_consumed_once()
         .or_default()
         .minimized = Some(true);
     let _ = ctx.run_logic(&input, |ctx| {
-        eframe::App::logic(&mut app, ctx, &mut eframe::Frame::_new_kittest())
+        eframe::App::logic(&mut app, ctx, &mut eframe::Frame::_new_kittest());
     });
     assert_eq!(calls(&output).first(), Some(&Call::Stop));
     let mut h = harness_for(app);
@@ -489,7 +489,7 @@ fn pending_quit_keeps_play_quiet_even_before_the_question_can_open() {
 }
 
 #[test]
-fn an_idle_play_wakes_once_then_follows_the_first_buffer() -> TestResult {
+fn an_idle_play_wakes_once_then_follows_the_first_buffer() {
     use super::{
         redraw::{FRAME_INTERVAL, MAX_WAIT},
         test_support::activity,
@@ -530,7 +530,6 @@ fn an_idle_play_wakes_once_then_follows_the_first_buffer() -> TestResult {
         calls(&output).iter().filter(|c| **c == Call::Play).count(),
         1
     );
-    Ok(())
 }
 
 #[test]

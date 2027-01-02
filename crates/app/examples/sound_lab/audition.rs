@@ -166,19 +166,20 @@ impl Audition {
         rate: u32,
         launch: impl FnOnce(Synthesis) -> Reply<Prepared>,
     ) -> bool {
+        let [_, other] = self.recent;
         self.preparation.ready(
             &mut self.sounds,
             plan.pattern.playback().tracks,
             rate,
+            other,
             launch,
         )
     }
 
     pub(super) fn keep_comparison(&mut self, rate: u32) {
-        if let Some(Ok(result)) = self.preparation.take_finished()
-            && let [_, Some(other)] = self.recent
-        {
-            self.sounds.accept_comparison(result, other, rate);
+        if let Some(Ok(result)) = self.preparation.take_finished() {
+            let [_, other] = self.recent;
+            self.sounds.accept(result, None, rate, other);
         }
     }
 

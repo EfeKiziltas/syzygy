@@ -3,6 +3,7 @@
 
 use crate::background::{self, Reply};
 use eframe::egui;
+use syzygy_audio::Design;
 use syzygy_document::arrangement::Tracks;
 use syzygy_document::sound_library::{Prepared, SoundLibrary, Synthesis};
 
@@ -29,11 +30,12 @@ impl Preparation {
         library: &mut SoundLibrary,
         tracks: &Tracks,
         rate: u32,
+        comparison: Option<Design>,
         launch: impl FnOnce(Synthesis) -> Reply<Prepared>,
     ) -> bool {
         if let Some(result) = self.take_finished() {
             let Ok(batch) = result else { return true };
-            library.accept(batch, tracks, rate);
+            library.accept(batch, Some(tracks), rate, comparison);
         }
         if self.running.is_some() {
             // Undo can return to a cached sound while an obsolete edit runs.
@@ -48,7 +50,7 @@ impl Preparation {
             return false;
         };
         if let Ok(batch) = result {
-            library.accept(batch, tracks, rate);
+            library.accept(batch, Some(tracks), rate, comparison);
         }
         true
     }
@@ -79,7 +81,7 @@ mod tests {
         let mut jobs = Vec::new();
         let ctx = egui::Context::default();
         let mut request = |wanted: &Snapshot, jobs: &mut Vec<background::Job>| {
-            prep.ready(&mut library, wanted.playback().tracks, 8000, |work| {
+            prep.ready(&mut library, wanted.playback().tracks, 8000, None, |work| {
                 let (job, reply) = background::for_window(&ctx, move || work.run());
                 jobs.push(job);
                 reply
@@ -120,16 +122,16 @@ mod tests {
         let mut prep = Preparation::default();
         let ctx = egui::Context::default();
         let lost = |work: Synthesis| background::for_window(&ctx, move || work.run()).1;
-        assert!(prep.ready(&mut library, tracks, 8000, lost));
+        assert!(prep.ready(&mut library, tracks, 8000, None, lost));
         let mut waiting = None;
-        assert!(!prep.ready(&mut library, tracks, 8000, |work| {
+        assert!(!prep.ready(&mut library, tracks, 8000, None, |work| {
             let (job, reply) = background::for_window(&ctx, move || work.run());
             waiting = Some(job);
             reply
         }));
         drop(waiting);
         let mut launched = false;
-        assert!(prep.ready(&mut library, tracks, 8000, |work| {
+        assert!(prep.ready(&mut library, tracks, 8000, None, |work| {
             launched = true;
             lost(work)
         }));
@@ -161,7 +163,7 @@ mod tests {
         let mut reply = Some(start(&ctx, work));
         receiver.recv_timeout(std::time::Duration::from_secs(10))?;
         let result = background::collect(&mut reply).ok_or("no reply")??;
-        library.accept(result, tracks, 8000);
+        library.accept(result, Some(tracks), 8000, None);
         assert!(library.cached(tracks, 8000));
         Ok(())
     }
@@ -182,7 +184,7 @@ mod tests {
         let mut lib = SoundLibrary::new();
         let mut pending = None;
         let mut ask = |job: &mut Option<background::Job>| {
-            prep.ready(&mut lib, tracks, 8000, |work| {
+            prep.ready(&mut lib, tracks, 8000, None, |work| {
                 let (run, reply) =
                     background::for_window(&egui::Context::default(), move || work.run());
                 *job = Some(run);

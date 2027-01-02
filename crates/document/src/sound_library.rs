@@ -290,28 +290,27 @@ impl SoundLibrary {
         (!designs.is_empty()).then_some(Synthesis { designs, rate })
     }
 
-    /// Keep a result only if the current playback still uses it. An export
-    /// may have populated the cache meanwhile. Preserve that buffer's identity.
-    pub fn accept(&mut self, prepared: Prepared, tracks: &crate::arrangement::Tracks, rate: u32) {
-        self.accept_matching(prepared, rate, |design| {
-            tracks
-                .voices()
-                .iter()
-                .any(|(_, current)| *current == design)
-        });
-    }
-
-    /// Keep a late comparison without bringing along its obsolete backing.
-    pub fn accept_comparison(&mut self, prepared: Prepared, other: Design, rate: u32) {
-        self.accept_matching(prepared, rate, |design| design == other);
-    }
-
-    fn accept_matching(&mut self, prepared: Prepared, rate: u32, wanted: impl Fn(Design) -> bool) {
-        if prepared.rate == rate {
-            for (design, sounds) in prepared.sounds {
-                if wanted(design) && self.known(design, rate).is_none() {
-                    self.made.push((design, rate, sounds));
-                }
+    /// Keep just the current tracks and the other side of a comparison.
+    /// An export may have populated the cache meanwhile. Preserve that
+    /// buffer's identity even if the worker has finished another copy.
+    pub fn accept(
+        &mut self,
+        prepared: Prepared,
+        tracks: Option<&crate::arrangement::Tracks>,
+        rate: u32,
+        comparison: Option<Design>,
+    ) {
+        if prepared.rate != rate {
+            return;
+        }
+        let voices = tracks
+            .map(crate::arrangement::Tracks::voices)
+            .unwrap_or_default();
+        for (design, sounds) in prepared.sounds {
+            let wanted =
+                comparison == Some(design) || voices.iter().any(|(_, current)| *current == design);
+            if wanted && self.known(design, rate).is_none() {
+                self.made.push((design, rate, sounds));
             }
         }
     }
@@ -658,18 +657,23 @@ mod tests {
         let mut library = SoundLibrary::new();
         let work = library.synthesis(tracks, 8000).ok_or("missing work")?;
         assert_eq!(work.designs.len(), 1);
-        library.accept(work.run(), tracks, 16000);
+        library.accept(work.run(), Some(tracks), 16000, None);
         assert_eq!(library.made, []);
         let work = library.synthesis(tracks, 8000).ok_or("wrong rate cached")?;
         model.set_sound(0, SoundChoice::builtin(1));
         model.set_sound(1, SoundChoice::builtin(1));
-        library.accept(work.run(), Snapshot::of(&model).playback().tracks, 8000);
+        library.accept(
+            work.run(),
+            Some(Snapshot::of(&model).playback().tracks),
+            8000,
+            None,
+        );
         assert_eq!(library.made, []);
         let work = library
             .synthesis(tracks, 8000)
             .ok_or("obsolete sound cached")?;
         let (mix, _) = arrange(&wanted, &mut library, 8000);
-        library.accept(work.run(), tracks, 8000);
+        library.accept(work.run(), Some(tracks), 8000, None);
         assert_eq!(library.made.len(), 1);
         assert!(library.synthesis(tracks, 8000).is_none());
         assert!(library.synthesis(tracks, 16000).is_some());
@@ -693,7 +697,7 @@ mod tests {
             let work = library
                 .synthesis(wanted.playback().tracks, 8000)
                 .ok_or("no work")?;
-            library.accept_comparison(work.run(), other, rate);
+            library.accept(work.run(), None, rate, Some(other));
             assert_eq!(library.made.len(), usize::from(rate == 8000));
         }
         assert!(library.known(other, 8000).is_some());
@@ -717,7 +721,7 @@ mod tests {
         let current = Snapshot::of(&model);
         let tracks = current.playback().tracks;
         let old = batch.sounds.clone();
-        library.accept(batch, tracks, 8000);
+        library.accept(batch, Some(tracks), 8000, None);
         assert_eq!(library.made.len(), 2);
         assert!(!library.cached(tracks, 8000));
         let replacement = library.synthesis(tracks, 8000).ok_or("no replacement")?;
@@ -725,7 +729,7 @@ mod tests {
             replacement.designs,
             [crate::fixtures::row(&model, 1)?.stand_in()]
         );
-        library.accept(replacement.run(), tracks, 8000);
+        library.accept(replacement.run(), Some(tracks), 8000, None);
         assert!(library.cached(tracks, 8000));
         let (mix, _) = arrange(&current, &mut library, 8000);
         for (original, index) in [(0, 0), (0, 2), (2, 3)] {
@@ -756,7 +760,7 @@ mod tests {
         assert!(!library.cached(tracks, 8000));
         let work = library.synthesis(tracks, 8000).ok_or("no stand-in")?;
         assert_eq!(work.designs, [design]);
-        library.accept(work.run(), tracks, 8000);
+        library.accept(work.run(), Some(tracks), 8000, None);
         assert!(library.synthesis(tracks, 8000).is_none());
         let (mix, problems) = arrange(&wanted, &mut library, 8000);
         assert_eq!(problems.len(), 1);

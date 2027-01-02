@@ -1655,18 +1655,33 @@ fn intermediate_edits_never_evict_the_still_playing_ride() -> TestResult {
 }
 
 #[test]
-fn the_other_side_of_a_comparison_can_finish_while_the_first_is_selected() -> TestResult {
-    let mut w = slow_bell()?;
-    click(&mut w, "This instrument");
-    finish_sound(&mut w)?;
-    w.state_mut().audio.calls.clear();
-    click(&mut w, "Comparison sound");
-    click(&mut w, "Ride · Bell · Ping");
-    assert_eq!(
-        w.state().audio.calls,
-        [Heard::Accepted, Heard::Listen(Some(Articulation::RideBell))]
-    );
-    assert!(w.state().synthesis.is_none());
+fn returning_to_a_finished_comparison_never_needs_another_worker() -> TestResult {
+    for (finished_first, new_backing) in [(false, false), (true, false), (false, true)] {
+        let mut w = slow_bell()?;
+        if finished_first {
+            w.state_mut().synthesis.take().ok_or("no Bell")?();
+        }
+        let lab = &mut w.state_mut().lab;
+        lab.comparison = Comparison::Own(Instrument::Ride);
+        lab.in_groove = new_backing;
+        lab.refresh(true);
+        w.step();
+        if !finished_first {
+            finish_sound(&mut w)?;
+        }
+        if new_backing {
+            finish_sound(&mut w)?;
+        }
+        w.state_mut().audio.calls.clear();
+        click(&mut w, "Comparison sound");
+        click(&mut w, "Ride · Bell · Ping");
+        assert_eq!(
+            w.state().audio.calls,
+            [Heard::Accepted, Heard::Listen(Some(Articulation::RideBell))],
+            "finished first {finished_first}, groove {new_backing}"
+        );
+        assert!(w.state().synthesis.is_none());
+    }
     Ok(())
 }
 
