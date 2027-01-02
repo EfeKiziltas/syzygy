@@ -99,6 +99,30 @@ impl Sent {
             || self.metronome != switched_on(*metronome)
     }
 
+    fn mix(
+        &mut self,
+        output: &mut dyn AudioOutput,
+        master: StripChoice,
+        strip_at: impl Fn(usize, &Tracks) -> Option<StripSettings>,
+    ) -> Result<(), AudioError> {
+        let Some(accepted) = &self.arrangement else {
+            return Ok(());
+        };
+        if self.master != Some(master) {
+            output.set_master(master.to_settings())?;
+            self.master = Some(master);
+        }
+        for (index, sent) in self.strips.iter_mut().enumerate() {
+            let strip =
+                strip_at(index, accepted).unwrap_or_else(|| StripSettings::new(0.0, (*sent).eq()));
+            if *sent != strip {
+                output.set_track_strip(index, strip)?;
+                *sent = strip;
+            }
+        }
+        Ok(())
+    }
+
     /// Gives `output` what differs from `wanted`: the `arrangement`, if one is
     /// given, then the tempo, the master, the strips and the metronome. Stops at the first
     /// refusal, and counts only what was accepted as sent.
@@ -136,17 +160,7 @@ impl Sent {
             self.tempo = Some(bpm);
             self.resend_tempo = false;
         }
-        if self.master != Some(master) {
-            output.set_master(master.to_settings())?;
-            self.master = Some(master);
-        }
-        let strips = self.strips.iter_mut().zip(strips);
-        for (index, (sent, &strip)) in strips.enumerate() {
-            if *sent != strip {
-                output.set_track_strip(index, strip)?;
-                *sent = strip;
-            }
-        }
+        self.mix(output, master, |index, _| strips.get(index).copied())?;
         let wanted = switched_on(*metronome);
         if self.metronome != wanted {
             output.set_metronome(metronome.to_play_with(output.sample_rate(), clicks))?;
@@ -383,6 +397,19 @@ impl AudioLink {
         let refused = matches!(result, Err(AudioError::QueueFull));
         self.report(result);
         refused
+    }
+
+    /// Keep the mixer responsive while synthesis delays a new arrangement.
+    /// Its tempo and converted tracks still have to arrive together.
+    pub fn mix_while_preparing(&mut self, snapshot: &Snapshot) {
+        if let Some(output) = self.output.as_mut().filter(|output| !output.has_failed()) {
+            let result = self.sent.mix(
+                output.as_mut(),
+                snapshot.playback().master,
+                |i, accepted| snapshot.strip_for(accepted, i),
+            );
+            self.report(result);
+        }
     }
 
     /// Has the arrangement sent again although the model may not have changed:

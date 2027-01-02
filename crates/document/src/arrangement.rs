@@ -173,6 +173,20 @@ pub struct Playback<'a> {
 }
 
 impl Snapshot {
+    /// The current strip for a track still playing at its previously
+    /// accepted index. A move preserves its identity, removal silences it.
+    #[must_use]
+    pub fn strip_for(&self, accepted: &Tracks, index: usize) -> Option<StripSettings> {
+        let id = accepted.layout.ids.get(index)?;
+        let place = self
+            .tracks
+            .layout
+            .ids
+            .iter()
+            .position(|current| current == id)?;
+        self.strips.get(place).copied()
+    }
+
     /// Playback uses the mixed strips. WAV preparation also needs the
     /// separate mute and solo decisions, even when gain is zero.
     #[must_use]

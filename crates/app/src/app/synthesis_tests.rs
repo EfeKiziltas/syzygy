@@ -208,3 +208,49 @@ fn undo_uses_the_ringing_buffer_even_while_an_obsolete_job_runs() -> TestResult 
     assert_eq!(host.borrow().jobs.len(), 0);
     Ok(())
 }
+
+#[test]
+fn the_old_mix_obeys_live_faders_and_mutes_by_track_id_until_the_new_one_arrives() -> TestResult {
+    use syzygy_document::volume::Volume;
+    let (mut app, output, host) = delayed();
+    frame(&mut app);
+    fake::run_jobs(&host);
+    frame(&mut app);
+    output.borrow_mut().calls.clear();
+    output.borrow_mut().transport = Transport::Playing;
+    app.model.set_sound(0, SoundChoice::builtin(1));
+    app.model.move_row(0, 3);
+    row_mut(&mut app.model, 3)?.muted = true;
+    row_mut(&mut app.model, 0)?.strip.volume = Volume::clamped(40);
+    app.model.master.volume = Volume::clamped(35);
+    app.model.bpm = tempo(113);
+    output.borrow_mut().queue = Queue::FullAfter(1);
+    frame(&mut app);
+    assert!(
+        matches!(calls(&output).as_slice(), [Call::Master(m)] if *m == app.model.master.to_settings())
+    );
+    frame(&mut app);
+    frame(&mut app);
+    let events = calls(&output);
+    let [
+        Call::Master(_),
+        Call::TrackStrip(0, ride),
+        Call::TrackStrip(1, hat),
+    ] = events.as_slice()
+    else {
+        return Err("wrong order or duplicate strip command".into());
+    };
+    assert_eq!(ride.gain(), 0.0);
+    assert_eq!(*hat, row(&app.model, 0)?.strip.to_settings());
+    app.model.remove_row(0);
+    frame(&mut app);
+    assert!(
+        matches!(calls(&output).last(), Some(Call::TrackStrip(1, removed)) if removed.gain() == 0.0)
+    );
+    fake::run_jobs(&host);
+    frame(&mut app);
+    assert!(
+        matches!(calls(&output).as_slice(), [.., Call::Arrangement(mix), Call::Tempo(113)] if mix.strip(2).gain()==0.0)
+    );
+    Ok(())
+}

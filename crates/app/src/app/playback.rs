@@ -250,6 +250,7 @@ impl DrumApp {
                 self.library
                     .retain_playback(&self.model.rows, self.audio.accepted_tracks());
                 self.library.retain_rates(rate, EXPORT_SAMPLE_RATE);
+                self.audio.mix_while_preparing(&wanted.pattern);
                 return Delivery::Preparing;
             }
             Some(self.build_arrangement(&wanted.pattern, rate))
