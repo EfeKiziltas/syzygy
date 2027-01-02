@@ -235,6 +235,8 @@ impl DrumApp {
         let quitting = self.window.quitting();
         let can_play = !quitting && accept_toggle && shown == Some(Command::Play);
         let mut input = self.read_input(&ctx, can_play, replaced, was_exporting);
+        // A key can both defer a menu Quit and ask for Play.
+        let quitting = quitting || self.window.quitting();
         let before = Layout::of(&self.model);
         let settings_before = self.settings;
         self.overview.refresh(before.pattern(), &self.model);
@@ -295,8 +297,7 @@ impl DrumApp {
         // Keep the controls behind the question inactive through this
         // frame's input, even when an export error dismisses the question.
         if export_failed {
-            self.window.export_failed();
-            syzygy::focus::keep_error_visible(&ctx);
+            self.export_failed(&ctx, quitting || quit);
         } else if quit {
             self.perform_shown(MenuAction::Quit, shown, &ctx, now);
         }
@@ -319,7 +320,7 @@ impl DrumApp {
         // A deferred click can still cancel Play or mute its first hit.
         let press = input.press.after_controls(&ctx);
         let play = transport_requested
-            && !quitting
+            && !(quitting || quit)
             && shown == Some(Command::Play)
             && self.pattern_revision == revision;
         let delivery = self.deliver_frame(&after, play, press, now);

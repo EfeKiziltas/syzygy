@@ -1300,6 +1300,38 @@ fn waiting_to_quit_blocks_new_starts_until_the_export_fails() -> Result<(), Box<
 }
 
 #[test]
+fn a_play_behind_a_field_edit_cannot_survive_quit_and_export_failure() -> Result<(), Box<dyn Error>>
+{
+    for space in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let (mut h, menu, output, host) = with_menu();
+        answer(&host, dir.path().join("waiting.mid"));
+        menu.send(MenuAction::Export(crate::menu::Export::Midi))?;
+        h.run();
+        assert_eq!(host.borrow().jobs.len(), 1);
+        host.borrow_mut().jobs.clear();
+        let event = if space {
+            super::test_support::space_bar()
+        } else {
+            menu.send(MenuAction::TogglePlay)?;
+            egui::Event::Text("x".into())
+        };
+        menu.send(MenuAction::Quit)?;
+        h.input_mut().events.push(event);
+        h.run_steps(3);
+        assert_eq!(h.state().window.phase, Phase::Editing);
+        assert!(
+            !output.borrow().calls.contains(&fake::Call::Play),
+            "space={space}"
+        );
+        menu.send(MenuAction::TogglePlay)?;
+        h.run_steps(2);
+        assert!(output.borrow().calls.contains(&fake::Call::Play));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_menu_play_during_quit_cannot_survive_the_export_error() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let (mut h, menu, output, host) = with_menu();

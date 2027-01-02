@@ -87,22 +87,31 @@ impl Window {
             Phase::Editing | Phase::AfterExport(_) | Phase::Closing => None,
         }
     }
+}
 
-    /// Keep the export error visible and leave any question about Open alone.
-    pub(super) fn export_failed(&mut self) {
-        self.deferred.retain(|a| *a != MenuAction::Quit);
-        let quitting = match self.phase {
+impl DrumApp {
+    /// An error cancels Quit. Keep the error visible and leave any Open
+    /// question alone. A Play or Listen from before Quit must stay cancelled
+    /// even if its sounds arrive in this frame.
+    pub(super) fn export_failed(&mut self, ctx: &egui::Context, quit_requested: bool) {
+        let closing = match self.window.phase {
             Phase::Editing | Phase::Closing => false,
             Phase::AfterExport(_) => true,
             Phase::Asking(question) => question.then == Then::Quit,
         };
-        if quitting {
-            self.phase = Phase::Editing;
+        if closing {
+            self.window.phase = Phase::Editing;
         }
+        if closing || quit_requested {
+            self.window
+                .deferred
+                .retain(|a| !matches!(a, MenuAction::Quit | MenuAction::TogglePlay));
+            self.audio.cancel_play();
+            self.playback.hush();
+        }
+        syzygy::focus::keep_error_visible(ctx);
     }
-}
 
-impl DrumApp {
     /// Whether a question is on the screen, or is about to be.
     pub(super) fn is_asking(&self) -> bool {
         self.window.question().is_some() || self.recovered.is_some()

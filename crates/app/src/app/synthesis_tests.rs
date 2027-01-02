@@ -749,3 +749,48 @@ fn wav_export_reuses_the_finished_playback_batch_only_at_the_matching_rate() -> 
     }
     Ok(())
 }
+
+#[test]
+fn a_failed_export_on_the_quit_frame_cannot_release_a_pending_play_or_preview() -> TestResult {
+    use crate::menu::{Export, MenuAction};
+    for (play, typing) in [(true, true), (false, true), (true, false), (false, false)] {
+        let directory = tempfile::tempdir()?;
+        let (mut app, output, host) = delayed();
+        if play {
+            app.toggle_play();
+        } else {
+            app.hear_change(Some(row(&app.model, 0)?.id));
+            assert_eq!(frame(&mut app), Delivery::Preparing);
+        }
+        let missing = directory.path().join("gone").join("beat.mid");
+        super::test_support::answer(&host, missing);
+        app.request_export(Export::Midi, &eframe::egui::Context::default());
+        assert_eq!(host.borrow().jobs.len(), 2);
+        let (menu, events) = std::sync::mpsc::channel();
+        let mut h = harness_for(app.with_menu_events(events));
+        fake::run_jobs(&host);
+        if typing {
+            menu.send(MenuAction::Quit)?;
+            h.input_mut()
+                .events
+                .push(eframe::egui::Event::Text("x".into()));
+        } else {
+            h.state_mut().window.request_quit();
+        }
+        h.run_steps(3);
+        assert!(
+            super::test_support::status_text(h.state())?.starts_with("Could not export beat.mid")
+        );
+        let events = calls(&output);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Call::Play | Call::Strike(..))),
+            "pending Play={play}, typing={typing}"
+        );
+        output.borrow_mut().calls.clear();
+        h.state_mut().toggle_play();
+        assert_eq!(calls(&output), [Call::Play]);
+    }
+    Ok(())
+}
