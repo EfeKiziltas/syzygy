@@ -18,6 +18,12 @@ to compare the same part with the same backing. The backing uses the starter
 groove, leaving out parts that would double the instrument or need a third
 hand. Try both stick and pedal sounds on the hi-hat.
 
+The app and Sound Lab share [sound preparation](crates/app/src/preparation.rs).
+Each window owns its sound library and runs at most one batch of missing
+designs at a time. The worker gets only designs and a sample rate. When it
+finishes, the window checks the current selection and assembles the latest
+mix. Keep file checks, playback commands and notices out of the worker.
+
 - **Save Ride to the kit**, for example, writes the Ride sounds to
   `crates/document/assets/kit.json`. This changes how existing patterns
   sound for everyone who installs the next build. Mention it in release notes.

@@ -525,6 +525,26 @@ repeated path, name the thread, owner, lifetime and inputs. Count work during
 first use, an idle frame, a drag and a refused command. Change each input alone,
 then change an unrelated setting. Check the delivered result alongside the count.
 
+### Sounds that finish after another edit
+
+Hold the [synthesis job](crates/app/src/app/synthesis_tests.rs) past the
+last timed repaint. Finish it with no further input. Check one wake, the
+first delivered mix and one Play. Repeat while minimised, with a pending
+menu Stop, a full queue, a close decision and a replacement device.
+A blocked start must neither play nor keep waking a hidden window.
+
+Change two sounds in turn so that every result is only partly useful.
+Count retained files and jobs **before** the mix settles. Go back to the
+ringing voice and compare the actual shared buffers. While waiting, mute
+a moved row, stop the click during count-in and open a muted pattern with
+a louder master. Neither the old row nor the outgoing groove may get louder.
+In [Sound Lab](crates/app/examples/sound_lab/window_tests.rs), switch sides,
+change the backing and finish a save on either side of Listen.
+
+Measure cold, warm and rapid edits separately. Report window work, time
+to a usable mix and callback deadlines under concurrent synthesis. A fast
+dispatch alone says nothing about when the first hit reaches a drummer.
+
 ### Queue pressure
 
 For [Play and its retry](crates/app/src/app/playback_tests.rs), edit a cell,
