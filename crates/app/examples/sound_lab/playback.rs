@@ -1,9 +1,10 @@
 //! The latest sound must reach the player before Listen or Play.
 //! Stop uses its reserved space even while a comparison is waiting.
 
-use super::audition::{Audition, Plan};
+use super::audition::{Audition, Mix, Plan};
 use std::time::Instant;
 use syzygy::background::Reply;
+use syzygy_document::arrangement::Tracks;
 use syzygy_document::sound_library::{Prepared, Synthesis};
 
 use syzygy::focus::Press;
@@ -51,7 +52,7 @@ pub(super) enum Selection {
     Preparing(Plan),
     Ready {
         track: usize,
-        unsent: Option<Arrangement>,
+        unsent: Option<(Arrangement, Tracks)>,
     },
     Failed(String),
 }
@@ -66,6 +67,7 @@ enum StopCheck {
 
 pub(super) struct Playback {
     selection: Selection,
+    accepted: Option<Tracks>,
     waiting: PendingCommand,
     preview: Option<Preview>,
     stop_check: StopCheck,
@@ -75,10 +77,15 @@ impl Playback {
     pub(super) fn new(mix: impl Into<Selection>) -> Self {
         Self {
             selection: mix.into(),
+            accepted: None,
             waiting: PendingCommand::None,
             preview: None,
             stop_check: StopCheck::Idle,
         }
+    }
+
+    pub(super) fn accepted(&self) -> Option<&Tracks> {
+        self.accepted.as_ref()
     }
 
     pub(super) fn prepare(
@@ -92,7 +99,7 @@ impl Playback {
                 self.selection = audition.finish(plan, rate).into();
             }
         } else {
-            audition.discard_finished();
+            audition.keep_comparison(rate);
         }
     }
 
@@ -205,11 +212,12 @@ impl Playback {
             }
             Selection::Ready { track, unsent } => (*track, unsent),
         };
-        if let Some(mix) = unsent.take()
-            && let Err(refused) = output.offer(mix)
-        {
-            *unsent = Some(refused);
-            return;
+        if let Some((mix, tracks)) = unsent.take() {
+            if let Err(refused) = output.offer(mix) {
+                *unsent = Some((refused, tracks));
+                return;
+            }
+            self.accepted = Some(tracks);
         }
         if play && !press.holds_play() {
             self.preview = None;
@@ -225,12 +233,12 @@ impl Playback {
     }
 }
 
-impl From<Result<(Arrangement, usize), String>> for Selection {
-    fn from(result: Result<(Arrangement, usize), String>) -> Self {
+impl From<Result<Mix, String>> for Selection {
+    fn from(result: Result<Mix, String>) -> Self {
         match result {
-            Ok((mix, track)) => Self::Ready {
-                track,
-                unsent: Some(mix),
+            Ok(mix) => Self::Ready {
+                track: mix.place,
+                unsent: Some((mix.arrangement, mix.tracks)),
             },
             Err(text) => Self::Failed(text),
         }
@@ -250,17 +258,18 @@ mod tests {
 
     use crate::fake::{Heard, Queue};
 
-    fn mix(stroke: Articulation) -> Result<(Arrangement, usize), String> {
+    fn mix(stroke: Articulation) -> Result<Mix, String> {
         let kit = Kit::shipped();
         let selected = kit.preset(stroke).ok_or("no stroke")?.sound(kit);
         let mut stage = Audition::new().map_err(|error| error.to_string())?;
-        stage.prepare(
+        let plan = stage.plan(
             kit,
             Comparison::Own(stroke.info().instrument),
             selected,
             true,
-            8000,
-        )
+            None,
+        );
+        stage.finish(&plan, 8000)
     }
 
     #[test]
@@ -339,9 +348,10 @@ mod tests {
             let mut lab = Playback::new(mix(RideBow));
             lab.deliver(&mut queue, STOPPED, now, Press::None);
             assert_eq!(queue.calls, [Heard::Accepted]);
-            let (mix, place) = mix(RideBell)?;
-            let original = mix.sound(place).ok_or("no Bell")?.clone();
-            lab.replace(Ok((mix, place)), true);
+            let mix = mix(RideBell)?;
+            let place = mix.place;
+            let original = mix.arrangement.sound(place).ok_or("no Bell")?.clone();
+            lab.replace(Ok(mix), true);
             queue.refuse = true;
             lab.deliver(&mut queue, STOPPED, now, Press::None);
             assert!(lab.busy());

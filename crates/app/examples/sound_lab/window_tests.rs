@@ -1630,3 +1630,71 @@ fn a_save_and_a_listen_can_complete_in_either_order() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn intermediate_edits_never_evict_the_still_playing_ride() -> TestResult {
+    let mut w = slow_bell()?;
+    let ride = w.state().audio.mixed.sound(0).ok_or("no Ride")?.clone();
+    click(&mut w, "Comparison sound");
+    click(&mut w, "Ride · Bow · Bright");
+    click(&mut w, "This instrument");
+    assert!(matches!(
+        w.state().audio.calls.as_slice(),
+        [Heard::Accepted, Heard::Listen(Some(Articulation::RideBow))]
+    ));
+    finish_sound(&mut w)?;
+    assert!(w.state().synthesis.is_none());
+    assert!(
+        w.state()
+            .audio
+            .mixed
+            .sound(0)
+            .is_some_and(|b| b.is_same(&ride))
+    );
+    Ok(())
+}
+
+#[test]
+fn the_other_side_of_a_comparison_can_finish_while_the_first_is_selected() -> TestResult {
+    let mut w = slow_bell()?;
+    click(&mut w, "This instrument");
+    finish_sound(&mut w)?;
+    w.state_mut().audio.calls.clear();
+    click(&mut w, "Comparison sound");
+    click(&mut w, "Ride · Bell · Ping");
+    assert_eq!(
+        w.state().audio.calls,
+        [Heard::Accepted, Heard::Listen(Some(Articulation::RideBell))]
+    );
+    assert!(w.state().synthesis.is_none());
+    Ok(())
+}
+
+#[test]
+fn the_accepted_ride_survives_a_refused_replacement() -> TestResult {
+    let mut w = slow_bell()?;
+    let ride = w.state().audio.mixed.sound(0).ok_or("no Ride")?.clone();
+    w.state_mut().audio.refuse = true;
+    finish_sound(&mut w)?;
+    assert_eq!(w.state().audio.calls, []);
+    let lab = &mut w.state_mut().lab;
+    lab.comparison = Comparison::Kit(Preset::first(Instrument::Kick));
+    lab.refresh(true);
+    w.step();
+    let lab = &mut w.state_mut().lab;
+    lab.comparison = Comparison::Own(Instrument::Ride);
+    lab.refresh(true);
+    w.step();
+    assert_eq!(
+        w.state().audio.calls,
+        [Heard::Accepted, Heard::Listen(Some(Articulation::RideBow))]
+    );
+    assert!(
+        w.state()
+            .audio
+            .mixed
+            .sound(0)
+            .is_some_and(|b| b.is_same(&ride))
+    );
+    Ok(())
+}

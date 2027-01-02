@@ -175,7 +175,7 @@ impl Session {
         let rival = Instrument::Ride;
         let made = fresh(&files.kit, Preset::first(rival), &files.shelf);
         let comparison = Comparison::Own(rival);
-        let plan = audition.plan(&files.kit, comparison, made.sounds.get(0), false);
+        let plan = audition.plan(&files.kit, comparison, made.sounds.get(0), false, None);
         Self {
             sample_rate,
             audition,
@@ -204,6 +204,7 @@ impl Session {
             self.comparison,
             self.work.selected(),
             self.in_groove,
+            self.playback.accepted(),
         );
         self.playback.replace(Selection::Preparing(plan), changed);
     }

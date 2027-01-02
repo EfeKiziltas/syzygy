@@ -6,7 +6,7 @@ use super::{ALONE, kit_instrument};
 use syzygy::background::Reply;
 use syzygy::preparation::Preparation;
 use syzygy_audio::{Arrangement, Design};
-use syzygy_document::arrangement::{Snapshot, arrange};
+use syzygy_document::arrangement::{Snapshot, Tracks, arrange};
 use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_document::instrument::{MadeSound, TrackInstrument};
 use syzygy_document::model::{Model, StepChoice, TrackRow};
@@ -41,6 +41,12 @@ impl Comparison {
 pub(super) struct Plan {
     pattern: Snapshot,
     place: usize,
+}
+
+pub(super) struct Mix {
+    pub(super) arrangement: Arrangement,
+    pub(super) place: usize,
+    pub(super) tracks: Tracks,
 }
 
 pub(super) struct Audition {
@@ -117,6 +123,7 @@ impl Audition {
         comparison: Comparison,
         own: &MadeSound,
         in_groove: bool,
+        accepted: Option<&Tracks>,
     ) -> Plan {
         let rival = comparison.instrument();
         let selected = comparison.heard(kit, own);
@@ -146,7 +153,7 @@ impl Audition {
         if *last != Some(selected.design) {
             *other = last.replace(selected.design);
         }
-        self.sounds.retain_used_with(&model.rows, *other);
+        self.sounds.retain_used_with(&model.rows, *other, accepted);
         Plan {
             pattern: Snapshot::of(&model),
             place,
@@ -167,20 +174,24 @@ impl Audition {
         )
     }
 
-    pub(super) fn discard_finished(&mut self) {
-        self.preparation.discard_finished();
+    pub(super) fn keep_comparison(&mut self, rate: u32) {
+        if let Some(result) = self.preparation.take_finished()
+            && let [_, Some(other)] = self.recent
+        {
+            self.sounds.accept_comparison(result, other, rate);
+        }
     }
 
-    pub(super) fn finish(
-        &mut self,
-        plan: &Plan,
-        rate: u32,
-    ) -> Result<(Arrangement, usize), String> {
+    pub(super) fn finish(&mut self, plan: &Plan, rate: u32) -> Result<Mix, String> {
         let (mix, problems) = arrange(&plan.pattern, &mut self.sounds, rate);
         if let Some(problem) = problems.into_iter().next() {
             return Err(problem.text);
         }
-        Ok((mix, plan.place))
+        Ok(Mix {
+            arrangement: mix,
+            place: plan.place,
+            tracks: plan.pattern.playback().tracks.clone(),
+        })
     }
 
     #[cfg(test)]
@@ -192,8 +203,9 @@ impl Audition {
         in_groove: bool,
         rate: u32,
     ) -> Result<(Arrangement, usize), String> {
-        let plan = self.plan(kit, comparison, own, in_groove);
-        self.finish(&plan, rate)
+        let plan = self.plan(kit, comparison, own, in_groove, None);
+        let mix = self.finish(&plan, rate)?;
+        Ok((mix.arrangement, mix.place))
     }
 }
 

@@ -293,14 +293,23 @@ impl SoundLibrary {
     /// Keep a result only if the current playback still uses it. An export
     /// may have populated the cache meanwhile. Preserve that buffer's identity.
     pub fn accept(&mut self, prepared: Prepared, tracks: &crate::arrangement::Tracks, rate: u32) {
+        self.accept_matching(prepared, rate, |design| {
+            tracks
+                .voices()
+                .iter()
+                .any(|(_, current)| *current == design)
+        });
+    }
+
+    /// Keep a late comparison without bringing along its obsolete backing.
+    pub fn accept_comparison(&mut self, prepared: Prepared, other: Design, rate: u32) {
+        self.accept_matching(prepared, rate, |design| design == other);
+    }
+
+    fn accept_matching(&mut self, prepared: Prepared, rate: u32, wanted: impl Fn(Design) -> bool) {
         if prepared.rate == rate {
             for (design, sounds) in prepared.sounds {
-                if tracks
-                    .voices()
-                    .iter()
-                    .any(|(_, current)| *current == design)
-                    && self.known(design, rate).is_none()
-                {
+                if wanted(design) && self.known(design, rate).is_none() {
                     self.made.push((design, rate, sounds));
                 }
             }
@@ -464,8 +473,17 @@ impl SoundLibrary {
 
     /// Keep a single comparison sound too, so switching back to it needs
     /// no synthesis. The most recent edit replaces the old comparison.
-    pub fn retain_used_with(&mut self, rows: &[TrackRow], comparison: Option<Design>) {
-        self.retain(rows, comparison, &[]);
+    pub fn retain_used_with(
+        &mut self,
+        rows: &[TrackRow],
+        comparison: Option<Design>,
+        accepted: Option<&crate::arrangement::Tracks>,
+    ) {
+        self.retain(
+            rows,
+            comparison,
+            accepted.map_or(&[], |tracks| tracks.voices()),
+        );
     }
 
     /// Keep the last accepted voices until their replacements reach the queue.
@@ -475,7 +493,7 @@ impl SoundLibrary {
         rows: &[TrackRow],
         accepted: Option<&crate::arrangement::Tracks>,
     ) {
-        self.retain(rows, None, accepted.map_or(&[], |tracks| tracks.voices()));
+        self.retain_used_with(rows, None, accepted);
     }
 
     fn retain(
@@ -660,6 +678,25 @@ mod tests {
                 .ok_or("ride")?
                 .is_same(&library.own(tracks.voices().first().ok_or("voice")?.1, 8000))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_late_comparison_only_keeps_the_other_side_at_its_own_rate() -> TestResult {
+        use crate::arrangement::Snapshot;
+        use crate::fixtures::{row, sixteenths};
+        let model = sixteenths(&[(Instrument::Ride, "X"), (Instrument::Kick, "x")]);
+        let wanted = Snapshot::of(&model);
+        let mut library = SoundLibrary::new();
+        let other = row(&model, 0)?.stand_in();
+        for rate in [16000, 8000] {
+            let work = library
+                .synthesis(wanted.playback().tracks, 8000)
+                .ok_or("no work")?;
+            library.accept_comparison(work.run(), other, rate);
+            assert_eq!(library.made.len(), usize::from(rate == 8000));
+        }
+        assert!(library.known(other, 8000).is_some());
         Ok(())
     }
 

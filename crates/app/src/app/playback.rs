@@ -285,7 +285,7 @@ impl DrumApp {
 
     fn arrangement_update(&mut self, pattern: &Snapshot) -> Update {
         let Some(rate) = self.audio.arrangement_needed(pattern) else {
-            if self.preparation.discard_finished() {
+            if self.preparation.take_finished().is_some() {
                 // Undo can return to the exact accepted mix after a new
                 // WAV was decoded for an edit that never reached the queue.
                 self.library.retain_used(&self.model.rows);

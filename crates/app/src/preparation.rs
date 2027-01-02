@@ -53,11 +53,10 @@ impl Preparation {
         true
     }
 
-    /// The window no longer needs a replacement. Keep the one-worker bound
-    /// until any outstanding job has actually finished.
-    /// Returns true once so the caller can release any temporary files.
-    pub fn discard_finished(&mut self) -> bool {
-        background::collect(&mut self.running).is_some()
+    /// Collect late work after returning to a cached selection. Sound Lab
+    /// can still use the other side of a comparison without playing it.
+    pub fn take_finished(&mut self) -> Option<Prepared> {
+        background::collect(&mut self.running)?.ok()
     }
 }
 
