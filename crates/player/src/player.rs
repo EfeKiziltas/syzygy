@@ -369,6 +369,9 @@ pub(crate) struct Callback {
     channels: usize,
     /// The last published clocks cannot move again without a command.
     stopped_published: bool,
+    /// Until the first Play, strike or click, gain changes are initial
+    /// settings. Stopping later can leave voices ringing.
+    started: bool,
 }
 
 impl Callback {
@@ -507,6 +510,10 @@ impl Callback {
     /// Carries out one command, and returns what it replaced, if anything, which
     /// must go back to the UI thread to be dropped there.
     fn apply(&mut self, command: Command) -> Option<Retired> {
+        self.started |= matches!(
+            command,
+            Command::Play | Command::Strike(..) | Command::Click
+        );
         match command {
             Command::Play => self.mixer.sequencer_mut().play(),
             Command::Stop => self.mixer.sequencer_mut().stop(),
@@ -514,6 +521,7 @@ impl Callback {
             Command::SetTrackStrip(track, settings) => {
                 self.mixer.sequencer_mut().set_track_strip(track, settings);
             }
+            Command::SetMaster(settings) if !self.started => self.mixer.snap_master(settings),
             Command::SetMaster(settings) => self.mixer.set_master(settings),
             Command::Strike(track, step) => self.mixer.sequencer_mut().strike(track, step),
             Command::Click => self.mixer.sequencer_mut().click(),
@@ -661,7 +669,8 @@ impl Player {
     }
 
     /// Changes the volume and equalizer of the whole mix, after the tracks'
-    /// own. Neutral settings leave the sound untouched.
+    /// own. Settings before the first Play or preview apply immediately.
+    /// Later changes slide to avoid a click.
     ///
     /// # Errors
     ///
@@ -915,6 +924,7 @@ pub(crate) fn connect(
         // A device cannot have no channels; zero would divide by zero in `process`.
         channels: channels.max(1),
         stopped_published: false,
+        started: false,
     };
     let player = Player {
         _stream: Box::new(()),
@@ -1957,6 +1967,51 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_device_obeys_the_master_before_the_first_hit_and_listen() -> TestResult {
+        for play in [true, false] {
+            for gain in [0.0, 0.25] {
+                let (mut callback, mut player) = wired()?;
+                // Empty buffers can pass while the window waits for synthesis.
+                render(&mut callback, 4096);
+                player.set_arrangement(arrangement()?)?;
+                player.set_master(StripSettings::new(gain, EqSettings::FLAT))?;
+                if play {
+                    player.play()?;
+                } else {
+                    player.strike(0, Step::Accent)?;
+                }
+                let out = render(&mut callback, 32);
+                let first = *out.first().ok_or("no frame")?;
+                assert!(
+                    (first - gain).abs() < 1e-6,
+                    "play={play}, gain={gain}, first sample={first}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changing_the_master_after_a_hit_still_slides_even_after_stop() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let track = Track {
+            part: Instrument::Ride.into(),
+            cell: "X".parse()?,
+            step: StepDuration::QUARTER,
+        };
+        let long: Sound = Arc::from(vec![0.4_f32; 4800]);
+        player.set_arrangement(Arrangement::from_tracks([(track, long)])?)?;
+        player.strike(0, Step::Accent)?;
+        render(&mut callback, 64);
+        player.stop()?;
+        player.set_master(StripSettings::new(0.0, EqSettings::FLAT))?;
+        let out = render(&mut callback, 512);
+        assert!(out.first().is_some_and(|s| *s > 0.39));
+        assert!(out.iter().skip(512).all(|s| *s == 0.0));
+        Ok(())
+    }
+
+    #[test]
     fn the_master_command_changes_the_sound() -> TestResult {
         let strokes = |settings: Option<StripSettings>| -> Result<Vec<f32>, Box<dyn Error>> {
             let (mut callback, mut player) = wired()?;
@@ -2003,8 +2058,7 @@ mod tests {
         player.set_arrangement(loud()?)?;
         player.play()?;
         let out = render(&mut callback, 2_000);
-        // Past the 240-frame slide of the master volume, on both channels.
-        assert!(out.iter().skip(2 * 300).all(|s| (s - 0.4).abs() < 1e-6));
+        assert!(out.iter().all(|s| (s - 0.4).abs() < 1e-6));
 
         // With no master volume, the same mix is limited to below full scale.
         let (mut callback, mut player) = wired()?;
