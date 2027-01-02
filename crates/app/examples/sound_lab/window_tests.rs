@@ -15,6 +15,8 @@ type Window = Harness<'static, Bench>;
 struct Bench {
     lab: Session,
     job: Option<Job>,
+    delay_synthesis: bool,
+    synthesis: Option<Job>,
     audio: Queue,
     status: Option<Transport>,
     folder: tempfile::TempDir,
@@ -33,6 +35,8 @@ fn shown() -> Result<Window, Box<dyn Error>> {
     let state = Bench {
         lab,
         job: None,
+        delay_synthesis: false,
+        synthesis: None,
         audio: Queue::default(),
         status: Some(Transport::Stopped),
         folder,
@@ -43,7 +47,16 @@ fn shown() -> Result<Window, Box<dyn Error>> {
         .build_ui_state(
             |ui, state: &mut Bench| {
                 state.lab.receive_close(ui.ctx());
-                if let Some(job) = state.lab.show(ui, &mut state.audio, state.status) {
+                let ctx = ui.ctx().clone();
+                if let Some(job) = state.lab.show(ui, &mut state.audio, state.status, |work| {
+                    let (job, reply) = background::for_window(&ctx, move || work.run());
+                    if state.delay_synthesis {
+                        assert!(state.synthesis.replace(job).is_none());
+                    } else {
+                        job();
+                    }
+                    reply
+                }) {
                     assert!(state.job.replace(job).is_none());
                 }
             },
@@ -1529,5 +1542,91 @@ fn keep_editing_returns_enter_to_the_interrupted_lab_button() -> TestResult {
     window.key_press(egui::Key::Enter);
     window.run();
     assert_eq!(window.state().lab.work.made.sounds.count(), count + 1);
+    Ok(())
+}
+
+fn slow_bell() -> Result<Window, Box<dyn Error>> {
+    let mut w = shown()?;
+    w.state_mut().delay_synthesis = true;
+    w.state_mut().audio.calls.clear();
+    click(&mut w, "Comparison sound");
+    click(&mut w, "Ride · Bell · Ping");
+    assert!(w.state().synthesis.is_some());
+    assert!(w.state().audio.calls.is_empty());
+    assert!(!w.state().lab.playback.busy());
+    Ok(w)
+}
+
+fn finish_sound(w: &mut Window) -> TestResult {
+    w.state_mut().synthesis.take().ok_or("no synthesis")?();
+    w.step();
+    Ok(())
+}
+
+#[test]
+fn slow_comparisons_offer_only_the_last_groove_before_listen() -> TestResult {
+    let mut w = slow_bell()?;
+    click(&mut w, "In the groove");
+    click(&mut w, "Lab playing technique");
+    click(&mut w, "Ride · Edge");
+    click(&mut w, "Lab listen");
+    finish_sound(&mut w)?;
+    assert!(w.state().audio.calls.is_empty());
+    w.state_mut().audio.refuse = true;
+    finish_sound(&mut w)?;
+    assert!(w.state().audio.calls.is_empty());
+    w.run_steps(3);
+    assert_eq!(
+        w.state().audio.calls,
+        [Heard::Accepted, Heard::Listen(Some(Articulation::RideEdge))]
+    );
+    assert!(w.state().audio.mixed.pattern().tracks.len() > 1);
+    Ok(())
+}
+
+#[test]
+fn play_waits_for_the_bell_but_stop_and_device_loss_both_cancel_it() -> TestResult {
+    for cancel in [None, Some("Stop"), Some("device"), Some("close")] {
+        let mut w = slow_bell()?;
+        click(&mut w, "Play");
+        assert!(!w.state().lab.playback.busy());
+        match cancel {
+            Some("Stop") => click(&mut w, "Stop"),
+            Some("device") => w.state_mut().status = None,
+            Some(_) => close_requested(&mut w),
+            None => (),
+        }
+        finish_sound(&mut w)?;
+        w.run_steps(2);
+        let expected: &[Heard] = match cancel {
+            Some("Stop") => &[Heard::Stop, Heard::Accepted],
+            Some(_) => &[],
+            None => &[Heard::Accepted, Heard::Play],
+        };
+        assert_eq!(w.state().audio.calls, expected, "{cancel:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_save_and_a_listen_can_complete_in_either_order() -> TestResult {
+    for save_first in [true, false] {
+        let mut w = slow_bell()?;
+        click(&mut w, "Lab listen");
+        click(&mut w, "Lab save to the app");
+        assert!(w.state().job.is_some());
+        if save_first {
+            complete_save(&mut w)?;
+            finish_sound(&mut w)?;
+        } else {
+            finish_sound(&mut w)?;
+            complete_save(&mut w)?;
+        }
+        w.run_steps(2);
+        assert_eq!(
+            w.state().audio.calls,
+            [Heard::Accepted, Heard::Listen(Some(Articulation::RideBell))]
+        );
+    }
     Ok(())
 }

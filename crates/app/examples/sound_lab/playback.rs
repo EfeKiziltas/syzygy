@@ -1,7 +1,10 @@
 //! The latest sound must reach the player before Listen or Play.
 //! Stop uses its reserved space even while a comparison is waiting.
 
+use super::audition::{Audition, Plan};
 use std::time::Instant;
+use syzygy::background::Reply;
+use syzygy_document::sound_library::{Prepared, Synthesis};
 
 use syzygy::focus::Press;
 use syzygy::transport::{Command, PendingCommand, RETRY_INTERVAL};
@@ -44,9 +47,13 @@ enum Preview {
     Listen,
 }
 
-struct Selection {
-    track: usize,
-    unsent: Option<Arrangement>,
+pub(super) enum Selection {
+    Preparing(Plan),
+    Ready {
+        track: usize,
+        unsent: Option<Arrangement>,
+    },
+    Failed(String),
 }
 
 /// A report from the frame of the press may predate even the preceding Play.
@@ -58,35 +65,70 @@ enum StopCheck {
 }
 
 pub(super) struct Playback {
-    selection: Result<Selection, String>,
+    selection: Selection,
     waiting: PendingCommand,
     preview: Option<Preview>,
     stop_check: StopCheck,
 }
 
 impl Playback {
-    pub(super) fn new(mix: Result<(Arrangement, usize), String>) -> Self {
+    pub(super) fn new(mix: impl Into<Selection>) -> Self {
         Self {
-            selection: mix.map(Selection::from),
+            selection: mix.into(),
             waiting: PendingCommand::None,
             preview: None,
             stop_check: StopCheck::Idle,
         }
     }
 
+    pub(super) fn prepare(
+        &mut self,
+        audition: &mut Audition,
+        rate: u32,
+        launch: impl FnOnce(Synthesis) -> Reply<Prepared>,
+    ) {
+        if let Selection::Preparing(plan) = &self.selection {
+            if audition.ready(plan, rate, launch) {
+                self.selection = audition.finish(plan, rate).into();
+            }
+        } else {
+            audition.discard_finished();
+        }
+    }
+
     pub(super) fn busy(&self) -> bool {
-        !matches!(self.stop_check, StopCheck::Idle)
-            || self.selection.as_ref().is_ok_and(|s| s.unsent.is_some())
-            || self.preview.is_some()
-            || !matches!(self.waiting, PendingCommand::None)
+        if !matches!(self.stop_check, StopCheck::Idle)
+            || matches!(self.waiting, PendingCommand::PlaySent)
+        {
+            return true;
+        }
+        // A synthesis result wakes the window. Only the queue needs a timer.
+        !matches!(self.selection, Selection::Preparing(_))
+            && (matches!(
+                self.selection,
+                Selection::Ready {
+                    unsent: Some(_),
+                    ..
+                }
+            ) || self.preview.is_some()
+                || !matches!(self.waiting, PendingCommand::None))
     }
 
     pub(super) fn problem(&self) -> Option<&str> {
-        self.selection.as_ref().err().map(String::as_str)
+        if let Selection::Failed(text) = &self.selection {
+            Some(text)
+        } else {
+            None
+        }
     }
 
-    pub(super) fn replace(&mut self, mix: Result<(Arrangement, usize), String>, changed: bool) {
-        self.selection = mix.map(Selection::from);
+    pub(super) fn cancel_start(&mut self) {
+        self.preview = None;
+        self.waiting.cancel_play();
+    }
+
+    pub(super) fn replace(&mut self, mix: impl Into<Selection>, changed: bool) {
+        self.selection = mix.into();
         // Updating the MIDI note or backing groove leaves this stroke alone.
         if changed {
             self.preview = Some(Preview::OnChange);
@@ -155,17 +197,18 @@ impl Playback {
             self.preview = None;
         }
         let play = due == Some(Command::Play);
-        let Ok(current) = &mut self.selection else {
-            self.preview = None;
-            if play {
-                self.waiting = PendingCommand::None;
+        let (track, unsent) = match &mut self.selection {
+            Selection::Preparing(_) => return,
+            Selection::Failed(_) => {
+                self.cancel_start();
+                return;
             }
-            return;
+            Selection::Ready { track, unsent } => (*track, unsent),
         };
-        if let Some(mix) = current.unsent.take()
+        if let Some(mix) = unsent.take()
             && let Err(refused) = output.offer(mix)
         {
-            current.unsent = Some(refused);
+            *unsent = Some(refused);
             return;
         }
         if play && !press.holds_play() {
@@ -175,18 +218,21 @@ impl Playback {
         }
         if self.preview.is_some()
             && press == Press::None
-            && !matches!(output.listen(current.track), Err(AudioError::QueueFull))
+            && !matches!(output.listen(track), Err(AudioError::QueueFull))
         {
             self.preview = None;
         }
     }
 }
 
-impl From<(Arrangement, usize)> for Selection {
-    fn from((mix, track): (Arrangement, usize)) -> Self {
-        Self {
-            track,
-            unsent: Some(mix),
+impl From<Result<(Arrangement, usize), String>> for Selection {
+    fn from(result: Result<(Arrangement, usize), String>) -> Self {
+        match result {
+            Ok((mix, track)) => Self::Ready {
+                track,
+                unsent: Some(mix),
+            },
+            Err(text) => Self::Failed(text),
         }
     }
 }

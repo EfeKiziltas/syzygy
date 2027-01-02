@@ -20,9 +20,10 @@ mod window_tests;
 mod work;
 
 use audition::{Audition, Comparison};
-use playback::{Output, Playback};
+use playback::{Output, Playback, Selection};
 use saving::{Files, Report, Save};
 use syzygy::focus::Press;
+use syzygy_document::sound_library::{Prepared, Synthesis};
 use work::{Work, kit_instrument};
 
 use std::error::Error;
@@ -174,13 +175,7 @@ impl Session {
         let rival = Instrument::Ride;
         let made = fresh(&files.kit, Preset::first(rival), &files.shelf);
         let comparison = Comparison::Own(rival);
-        let mix = audition.prepare(
-            &files.kit,
-            comparison,
-            made.sounds.get(0),
-            false,
-            sample_rate,
-        );
+        let plan = audition.plan(&files.kit, comparison, made.sounds.get(0), false);
         Self {
             sample_rate,
             audition,
@@ -194,7 +189,7 @@ impl Session {
             interrupted: None,
             in_groove: false,
             comparison,
-            playback: Playback::new(mix),
+            playback: Playback::new(Selection::Preparing(plan)),
             said: None,
         }
     }
@@ -204,14 +199,13 @@ impl Session {
     }
 
     fn refresh(&mut self, changed: bool) {
-        let mix = self.audition.prepare(
+        let plan = self.audition.plan(
             &self.files.kit,
             self.comparison,
             self.work.selected(),
             self.in_groove,
-            self.sample_rate,
         );
-        self.playback.replace(mix, changed);
+        self.playback.replace(Selection::Preparing(plan), changed);
     }
 
     /// Goes on with `work`. An instrument with changes that were not saved can be
@@ -582,6 +576,7 @@ impl Session {
         ui: &mut egui::Ui,
         player: &mut impl Output,
         status: Option<Transport>,
+        launch: impl FnOnce(Synthesis) -> Reply<Prepared>,
     ) -> Option<Job> {
         if self.closing == Closing::Approved {
             return None;
@@ -675,11 +670,7 @@ impl Session {
             self.playback.listen();
         }
         let press = press.after_controls(ui.ctx());
-        self.playback.deliver(player, status, Instant::now(), press);
-        // The device wakes the window on loss. No timer for an idle panel.
-        if status.is_some() && self.playback.busy() {
-            ui.ctx().request_repaint_after(RETRY_INTERVAL);
-        }
+        self.deliver(ui.ctx(), player, status, press, launch);
         if !wait_for_field {
             self.check_close(ui.ctx(), save_failed);
         }
@@ -688,17 +679,48 @@ impl Session {
         }
         job
     }
+
+    fn deliver(
+        &mut self,
+        ctx: &egui::Context,
+        player: &mut impl Output,
+        status: Option<Transport>,
+        press: Press,
+        launch: impl FnOnce(Synthesis) -> Reply<Prepared>,
+    ) {
+        if self.closing != Closing::Editing {
+            self.playback.cancel_start();
+        }
+        if status.is_some() {
+            self.playback
+                .prepare(&mut self.audition, self.sample_rate, launch);
+        }
+        self.playback.deliver(player, status, Instant::now(), press);
+        if status.is_some() && self.playback.busy() {
+            ctx.request_repaint_after(RETRY_INTERVAL);
+        }
+    }
 }
 
 impl eframe::App for Lab {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.player.take_if(|player| player.has_failed());
         self.session.receive_close(ctx);
+        if ctx.input(|i| i.viewport().visible() == Some(false)) {
+            let status = self.player.as_ref().map(Player::transport);
+            self.session
+                .deliver(ctx, &mut self.player, status, Press::current(ctx), |work| {
+                    syzygy::preparation::start(ctx, work)
+                });
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let status = self.player.as_ref().map(Player::transport);
-        if let Some(job) = self.session.show(ui, &mut self.player, status) {
+        let ctx = ui.ctx().clone();
+        if let Some(job) = self.session.show(ui, &mut self.player, status, |work| {
+            syzygy::preparation::start(&ctx, work)
+        }) {
             background::spawn(job);
         }
     }

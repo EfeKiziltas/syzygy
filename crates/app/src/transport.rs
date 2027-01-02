@@ -55,6 +55,18 @@ impl PendingCommand {
         matches!(self, Self::None) && transport == Some(Transport::Stopped)
     }
 
+    /// Cancel an unsent start. Leave an accepted Play and a pending Stop alone.
+    pub fn cancel_play(&mut self) {
+        if let PendingCommand::PreparingPlay
+        | PendingCommand::Retry {
+            command: Command::Play,
+            ..
+        } = *self
+        {
+            *self = PendingCommand::None;
+        }
+    }
+
     /// Keeps `command` to be sent at `next_try`, in place of one that was waiting.
     pub fn hold(&mut self, command: Command, next_try: Instant) {
         *self = PendingCommand::Retry { command, next_try };

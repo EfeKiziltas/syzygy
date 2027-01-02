@@ -414,14 +414,7 @@ impl AudioLink {
 
     /// An accepted Play may still need a Stop before the first buffer.
     pub fn cancel_play(&mut self) {
-        if let PendingCommand::PreparingPlay
-        | PendingCommand::Retry {
-            command: Command::Play,
-            ..
-        } = self.waiting
-        {
-            self.waiting = PendingCommand::None;
-        }
+        self.waiting.cancel_play();
     }
 
     /// Has everything of the pattern sent again, as to an output that was given
