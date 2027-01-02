@@ -1688,9 +1688,13 @@ fn a_tempo_of_the_restored_pattern_reaches_the_audio() -> TestResult {
     harness.run();
     harness.get_by_label("Restore it").hover();
     harness.run();
+    output.borrow_mut().calls.clear();
     harness.get_by_label("Restore it").click();
     harness.run();
-    assert!(output.borrow().calls.contains(&Call::Tempo(133)));
+    assert!(matches!(
+        output.borrow().calls.as_slice(),
+        [Call::OpenPattern(_, 133, master)] if *master == lost.master.to_settings()
+    ));
     Ok(())
 }
 

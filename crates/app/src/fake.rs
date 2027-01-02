@@ -23,6 +23,7 @@ pub enum Call {
     Stop,
     Tempo(u16),
     Arrangement(Arrangement),
+    OpenPattern(Arrangement, u16, StripSettings),
     Master(StripSettings),
     TrackStrip(usize, StripSettings),
     Strike(usize, Step),
@@ -31,9 +32,9 @@ pub enum Call {
 }
 
 impl Call {
-    /// The arrangement of a [`Call::Arrangement`].
+    /// The tracks sent on an edit or Open.
     pub fn arrangement(&self) -> Option<&Arrangement> {
-        if let Self::Arrangement(arrangement) = self {
+        if let Self::Arrangement(arrangement) | Self::OpenPattern(arrangement, ..) = self {
             Some(arrangement)
         } else {
             None
@@ -166,6 +167,14 @@ impl AudioOutput for FakeOutput {
     }
     fn set_tempo(&mut self, tempo: Tempo) -> Result<(), AudioError> {
         self.accept(Call::Tempo(tempo.bpm()))
+    }
+    fn open_pattern(
+        &mut self,
+        arrangement: Arrangement,
+        tempo: Tempo,
+        master: StripSettings,
+    ) -> Result<(), AudioError> {
+        self.accept(Call::OpenPattern(arrangement, tempo.bpm(), master))
     }
     fn set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), AudioError> {
         self.accept(Call::Arrangement(arrangement))

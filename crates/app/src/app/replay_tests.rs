@@ -85,6 +85,10 @@ impl Rig {
             Call::Arrangement(arrangement) => {
                 let _ = self.sequencer.set_arrangement(arrangement.clone());
             }
+            Call::OpenPattern(arrangement, bpm, _) => {
+                let _ = self.sequencer.set_arrangement(arrangement.clone());
+                self.sequencer.set_tempo(Tempo::clamped(*bpm));
+            }
             Call::Master(_) => {}
             Call::TrackStrip(track, settings) => {
                 self.sequencer.set_track_strip(*track, *settings);
@@ -186,6 +190,24 @@ fn assert_close(actual: f64, expected: f64) {
         (actual - expected).abs() < 1e-3,
         "{actual} is not {expected}"
     );
+}
+
+#[test]
+fn opening_a_pattern_during_playback_updates_both_clocks_with_one_slot() -> TestResult {
+    let mut rig = Rig::new(one_track())?;
+    rig.click("Play");
+    let mut next = one_track();
+    next.bpm = Tempo::new(180)?;
+    next.set_own_bpm(0, Some(Tempo::new(90)?));
+    rig.output.borrow_mut().queue = fake::Queue::FullAfter(1);
+    rig.harness
+        .state_mut()
+        .replace_pattern(next, super::SavePoint::Recovered);
+    rig.run();
+    let (master, track) = rig.beats_per_second();
+    assert_close(master, 3.0);
+    assert_close(track, 1.5);
+    Ok(())
 }
 
 #[test]

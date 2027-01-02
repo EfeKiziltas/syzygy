@@ -52,11 +52,38 @@ impl Mixer {
     /// master and the first hit arrive before the next buffer.
     #[must_use = "drop the old arrangement off the audio thread"]
     pub fn set_arrangement(&mut self, arrangement: Arrangement) -> Arrangement {
+        self.replace(arrangement, None)
+    }
+
+    /// Open a new document at the current beat, with fresh track identities
+    /// and its own master from the first sample.
+    #[must_use = "drop the old arrangement off the audio thread"]
+    pub fn open_pattern(
+        &mut self,
+        arrangement: Arrangement,
+        tempo: Tempo,
+        master: StripSettings,
+    ) -> Arrangement {
+        self.replace(arrangement, Some((tempo, master)))
+    }
+
+    fn replace(
+        &mut self,
+        arrangement: Arrangement,
+        opening: Option<(Tempo, StripSettings)>,
+    ) -> Arrangement {
         let sounded = self.sequencer.sounded();
-        let old = self.sequencer.set_arrangement(arrangement);
-        if sounded && !self.sequencer.sounded() {
+        let old = self
+            .sequencer
+            .replace_tracks(arrangement, opening.map(|(tempo, _)| tempo));
+        let outgoing = sounded && !self.sequencer.sounded();
+        if outgoing {
             self.sequencer
                 .finish_mix(&mut self.master, &mut self.outgoing);
+        }
+        if let Some((_, master)) = opening {
+            self.master.snap(master);
+        } else if outgoing {
             self.master.snap(self.master.settings());
         }
         old

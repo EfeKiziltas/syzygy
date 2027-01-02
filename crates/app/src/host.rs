@@ -47,6 +47,18 @@ pub trait AudioOutput {
     /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
     fn set_tempo(&mut self, tempo: Tempo) -> Result<(), AudioError>;
 
+    /// Replace the playing document, its tempo and master in one command.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] when the audio thread is behind.
+    fn open_pattern(
+        &mut self,
+        arrangement: Arrangement,
+        tempo: Tempo,
+        master: StripSettings,
+    ) -> Result<(), AudioError>;
+
     /// Swaps the pattern and its sounds without losing the musical position.
     ///
     /// # Errors

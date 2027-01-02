@@ -54,13 +54,16 @@ fn save_then_open_restores_the_model() -> Result<(), Box<dyn Error>> {
     // Everything is sent again, the master too, although it did not change.
     assert!(matches!(
         calls(&output).as_slice(),
-        [Call::Arrangement(_), Call::Tempo(87), Call::Master(_)]
+        [Call::OpenPattern(_, 87, master)] if *master == saver.model.master.to_settings()
     ));
     // So is a pattern that equals the one already playing.
     output.borrow_mut().calls.clear();
     opener.open_from(&path);
     opener.send_changes();
-    assert_eq!(calls(&output).len(), 3);
+    assert!(matches!(
+        calls(&output).as_slice(),
+        [Call::OpenPattern(_, 87, _)]
+    ));
     assert_eq!(status_text(&opener)?, "Opened pattern.json");
     assert_eq!(opener.shown().map(|s| s.level), Some(Level::Info));
     Ok(())

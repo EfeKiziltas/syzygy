@@ -96,6 +96,7 @@ enum Command {
     SetTrackStrip(usize, StripSettings),
     SetMaster(StripSettings),
     SetArrangement(Arrangement),
+    OpenPattern(Arrangement, Tempo, StripSettings),
     SetMetronome(Option<Metronome>),
     Strike(usize, Step),
     Click,
@@ -517,6 +518,10 @@ impl Callback {
             Command::SetMaster(settings) => self.mixer.set_master(settings),
             Command::Strike(track, step) => self.mixer.sequencer_mut().strike(track, step),
             Command::Click => self.mixer.sequencer_mut().click(),
+            Command::OpenPattern(arrangement, tempo, master) => {
+                let replaced = self.mixer.open_pattern(arrangement, tempo, master);
+                return Some(Retired::Arrangement(replaced));
+            }
             Command::SetArrangement(arrangement) => {
                 let replaced = self.mixer.set_arrangement(arrangement);
                 return Some(Retired::Arrangement(replaced));
@@ -687,6 +692,24 @@ impl Player {
         settings: StripSettings,
     ) -> Result<(), AudioError> {
         self.send(Command::SetTrackStrip(track, settings))
+    }
+
+    /// Switch documents in one command. A buffer between the arrangement
+    /// and master changes could otherwise sound the new tracks at the old gain.
+    /// Supply sounds at [`Self::sample_rate`]. Track IDs are local to the new
+    /// document. Use [`Self::set_arrangement`] for edits within a document.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::QueueFull`] without changing any of the three.
+    pub fn open_pattern(
+        &mut self,
+        arrangement: Arrangement,
+        tempo: Tempo,
+        master: StripSettings,
+    ) -> Result<(), AudioError> {
+        self.replace(Command::OpenPattern(arrangement, tempo, master))
+            .or(Err(AudioError::QueueFull))
     }
 
     /// Swaps the pattern and its sounds without losing the musical position.
@@ -1093,6 +1116,7 @@ mod tests {
             Command::SetTrackStrip(..) => "SetTrackStrip",
             Command::SetMaster(_) => "SetMaster",
             Command::SetArrangement(_) => "SetArrangement",
+            Command::OpenPattern(..) => "OpenPattern",
             Command::SetMetronome(_) => "SetMetronome",
             Command::Strike(..) => "Strike",
             Command::Click => "Click",
@@ -1130,6 +1154,7 @@ mod tests {
             // Tracks that keep their place while they play, and then all but one go.
             Command::SetArrangement(busy_arrangement()?),
             Command::SetArrangement(arrangement()?),
+            Command::OpenPattern(steady_ride(0.25)?, Tempo::new(120)?, settings),
             // Clicks beside the tracks, another sound while one rings, and then the count.
             Command::SetMetronome(Some(metronome(ClickSound::Beep, 1)?)),
             Command::SetMetronome(Some(metronome(ClickSound::Click, 4)?)),
@@ -1355,6 +1380,10 @@ mod tests {
         ));
         assert!(matches!(
             player.set_arrangement(arrangement()?),
+            Err(AudioError::QueueFull)
+        ));
+        assert!(matches!(
+            player.open_pattern(arrangement()?, Tempo::new(90)?, StripSettings::NEUTRAL),
             Err(AudioError::QueueFull)
         ));
         render(&mut callback, 64);
@@ -2035,6 +2064,61 @@ mod tests {
             let out = render(&mut callback, 512);
             assert!(out.iter().all(|s| *s == 0.0));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn one_free_slot_changes_the_groove_before_its_first_sample() -> TestResult {
+        for (old, new, id) in [
+            (0.0, 0.25, 0),
+            (0.25, 0.0, 0),
+            (0.0, 0.25, 8),
+            (0.25, 0.0, 8),
+        ] {
+            // Different documents can both have default, positional track IDs.
+            let (mut callback, mut player) = wired()?;
+            player.set_arrangement(arrangement()?)?;
+            player.set_master(StripSettings::new(old, EqSettings::FLAT))?;
+            player.play()?;
+            // At 120 BPM the next quarter note starts in the next buffer.
+            render(&mut callback, 24_000);
+            for _ in 1..COMMAND_CAPACITY {
+                player.set_tempo(Tempo::new(120)?)?;
+            }
+            let mix = arrangement()?.with_track_ids(vec![TrackId(id)]);
+            let tempo = Tempo::new(180)?;
+            let master = StripSettings::new(new, EqSettings::FLAT);
+            player.open_pattern(mix, tempo, master)?;
+            assert!(matches!(
+                player.set_master(master),
+                Err(AudioError::QueueFull)
+            ));
+            let mut out = [0.0; 32];
+            let used = allocation_counter::measure(|| callback.process(&mut out));
+            assert_eq!((used.count_total, used.count_current), (0, 0));
+            let hit = out.first().ok_or("no frame")?;
+            assert!((hit - new).abs() < 1e-6, "first sample {hit}, wanted {new}");
+            assert_eq!(player.playback().tempo, tempo);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn opening_with_the_same_track_id_restarts_an_independent_clock_at_the_master() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let (master, own) = (Tempo::new(120)?, Tempo::new(60)?);
+        let step = StepDuration::QUARTER
+            .at_tempo(own, master)
+            .ok_or("no step")?;
+        let mix = one_step(step)?.with_own_tempo_tracks(master, vec![Some(own)]);
+        player.set_arrangement(mix.clone())?;
+        player.play()?;
+        render(&mut callback, 24_000);
+        // Master beat one, halfway through the old track's first beat.
+        player.open_pattern(mix, master, StripSettings::NEUTRAL)?;
+        let out = render(&mut callback, 16);
+        assert!(out.first().is_some_and(|s| *s > 0.9));
+        assert_eq!(player.track_position_beats(0), 1.0);
         Ok(())
     }
 

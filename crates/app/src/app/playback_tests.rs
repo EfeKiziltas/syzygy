@@ -818,7 +818,10 @@ fn a_restored_pattern_is_given_to_the_audio_thread_whole() {
     app.send_changes();
     assert!(matches!(
         calls(&output).as_slice(),
-        [Call::Arrangement(_), Call::Tempo(_), Call::Master(_)]
+        [Call::OpenPattern(mix, bpm, master)]
+            if *mix.pattern() == app.model.pattern()
+                && *bpm == app.model.bpm.bpm()
+                && *master == app.model.master.to_settings()
     ));
 }
 

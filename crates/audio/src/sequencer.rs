@@ -448,11 +448,30 @@ impl Sequencer {
     /// memory is not allowed on the audio thread. The caller should drop it elsewhere.
     #[must_use = "drop the old arrangement off the audio thread"]
     pub fn set_arrangement(&mut self, arrangement: Arrangement) -> Arrangement {
-        self.rebase(self.clock.tempo);
+        self.replace_tracks(arrangement, None)
+    }
+
+    /// Opening a document preserves the master position, but even equal
+    /// track IDs name different tracks on opposite sides of the switch.
+    #[must_use = "drop the old arrangement off the audio thread"]
+    pub(crate) fn replace_tracks(
+        &mut self,
+        arrangement: Arrangement,
+        opening_at: Option<Tempo>,
+    ) -> Arrangement {
+        if opening_at.is_some() {
+            self.before_edits = Some([None; MAX_TRACKS]);
+            self.cancel_previews();
+        }
+        self.rebase(opening_at.unwrap_or(self.clock.tempo));
         let old = mem::replace(&mut self.arrangement, arrangement);
-        let sources = sources(&self.arrangement, |slot| {
-            (slot < old.pattern().tracks.len()).then(|| old.track_id(slot))
-        });
+        let sources = if opening_at.is_some() {
+            [None; MAX_TRACKS]
+        } else {
+            sources(&self.arrangement, |slot| {
+                (slot < old.pattern().tracks.len()).then(|| old.track_id(slot))
+            })
+        };
         // The sounds first: those of a removed track need its old strip.
         self.carry_voices(&old, &sources);
         self.sounded &= sources.iter().any(Option::is_some);

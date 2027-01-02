@@ -1390,6 +1390,7 @@ fn a_retry_of_the_same_master_across_the_downbeat_keeps_alignment() -> TestResul
     let model = four_tracks();
     let mut next = model.clone();
     next.set_own_bpm(0, Some(Tempo::new(72)?));
+    next.master.volume = Volume::clamped(40);
     let bpm = model.bpm;
     let (mut app, out, host) = with_sound_for(model);
     app.settings.metronome.on = true;
@@ -1403,7 +1404,7 @@ fn a_retry_of_the_same_master_across_the_downbeat_keeps_alignment() -> TestResul
         state.start = -4.0;
         state.position = -0.5;
         state.tempo = bpm;
-        state.queue = Queue::FullAfter(1);
+        state.queue = Queue::Full(1);
         state.calls.clear();
     }
     let folder = tempfile::tempdir()?;
@@ -1414,26 +1415,25 @@ fn a_retry_of_the_same_master_across_the_downbeat_keeps_alignment() -> TestResul
     h.step();
     assert_eq!(h.state().model.bpm, bpm);
     assert_eq!(row(&h, 0)?.own_bpm, Some(Tempo::new(72)?));
-    assert_eq!(
-        out.borrow()
-            .calls
-            .iter()
-            .filter_map(Call::arrangement)
-            .count(),
-        1
-    );
-    assert_eq!(out.borrow().calls.len(), 1);
+    assert_eq!(out.borrow().calls, []);
+    assert_eq!(out.borrow().queue, Queue::Open);
+    assert_eq!(h.state().audio.accepted_tempo(), Some(bpm));
     assert!(!h.state().playback.has_lost_alignment());
     fake::advance(&host, Duration::from_secs_f64(30.0 / f64::from(bpm.bpm())));
     {
         let mut state = out.borrow_mut();
         state.position = 0.02;
         state.transport = Transport::Playing;
-        state.queue = Queue::Open;
     }
     h.run();
     assert_eq!(h.state().audio.accepted_tempo(), Some(bpm));
-    assert_eq!(out.borrow().calls.get(1), Some(&Call::Tempo(bpm.bpm())));
+    assert!(matches!(
+        out.borrow().calls.as_slice(),
+        [Call::OpenPattern(mix, sent, master)]
+            if *sent == bpm.bpm()
+                && *mix.pattern() == h.state().model.pattern()
+                && *master == next.master.to_settings()
+    ));
     assert!(
         !h.state().playback.has_lost_alignment(),
         "unchanged master {} BPM",

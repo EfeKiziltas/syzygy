@@ -295,9 +295,8 @@ fn a_new_document_can_quiet_the_old_groove_without_reusing_its_track_ids() -> Te
     assert_eq!(calls(&output), [Call::Master(muted.to_settings())]);
     fake::run_jobs(&host);
     assert_eq!(frame(&mut app), Delivery::Complete);
-    assert_eq!(
-        calls(&output).last(),
-        Some(&Call::Master(app.model.master.to_settings()))
+    assert!(
+        matches!(calls(&output).last(), Some(Call::OpenPattern(_,_,master)) if *master == app.model.master.to_settings())
     );
     Ok(())
 }
@@ -443,7 +442,7 @@ fn opening_a_silent_pattern_does_not_turn_up_the_outgoing_groove() {
     fake::run_jobs(&host);
     frame(&mut app);
     assert!(
-        matches!(calls(&output).as_slice(), [..,Call::Arrangement(mix),Call::Tempo(_),Call::Master(m)] if mix.strip(0).gain()==0.0 && m.gain()>0.0)
+        matches!(calls(&output).as_slice(), [..,Call::OpenPattern(mix,_,m)] if mix.strip(0).gain()==0.0 && m.gain()>0.0)
     );
 }
 

@@ -40,6 +40,14 @@ impl AudioOutput for Player {
     fn set_tempo(&mut self, tempo: Tempo) -> Result<(), AudioError> {
         Self::set_tempo(self, tempo)
     }
+    fn open_pattern(
+        &mut self,
+        arrangement: Arrangement,
+        tempo: Tempo,
+        master: StripSettings,
+    ) -> Result<(), AudioError> {
+        Self::open_pattern(self, arrangement, tempo, master)
+    }
     fn set_arrangement(&mut self, arrangement: Arrangement) -> Result<(), AudioError> {
         Self::set_arrangement(self, arrangement)
     }

@@ -64,10 +64,8 @@ struct Sent {
     rebuild: bool,
     /// Last rate accepted by this device, even during a forced resend.
     tempo: Option<Tempo>,
-    resend_tempo: bool,
     /// Keep the accepted gain and EQ until the output takes new ones.
     master: Option<StripChoice>,
-    resend_master: bool,
     /// The strip of each track. An arrangement carries every one, so this has
     /// one entry per track of the arrangement.
     strips: Vec<StripSettings>,
@@ -76,14 +74,6 @@ struct Sent {
 }
 
 impl Sent {
-    fn needs_tempo(&self, bpm: Tempo) -> bool {
-        self.resend_tempo || self.tempo != Some(bpm)
-    }
-
-    fn needs_master(&self, master: StripChoice) -> bool {
-        self.resend_master || self.master != Some(master)
-    }
-
     /// Whether the arrangement given last is the one `wanted` asks for.
     fn has_arrangement(&self, wanted: &Snapshot) -> bool {
         !self.rebuild
@@ -105,15 +95,14 @@ impl Sent {
             strips,
         } = pattern.playback();
         !self.has_arrangement(pattern)
-            || self.needs_tempo(bpm)
-            || self.needs_master(master)
+            || self.tempo != Some(bpm)
+            || self.master != Some(master)
             || self.strips != strips
             || self.metronome != switched_on(*metronome)
     }
 
-    /// Gives `output` what differs from `wanted`: the `arrangement`, if one is
-    /// given, then the tempo, the master, the strips and the metronome. Stops at the first
-    /// refusal, and counts only what was accepted as sent.
+    /// Give the output a new document as a whole, or send only the changes
+    /// to the current one. Stop at the first refusal and remember each acceptance.
     ///
     /// An arrangement that is refused is asked for again, even if the model
     /// goes back to what the output has. Building one says which sound files
@@ -138,19 +127,23 @@ impl Sent {
         let preparing = matches!(update, Update::Preparing);
         if let Update::Replace(arrangement) = update {
             self.rebuild = true;
-            output.set_arrangement(arrangement)?;
+            // On Open the previous document may still be playing. A fresh
+            // device stays silent until its first Play or preview is accepted.
+            if self.arrangement.is_none() && self.tempo.is_some() {
+                output.open_pattern(arrangement, bpm, master.to_settings())?;
+                self.tempo = Some(bpm);
+                self.master = Some(master);
+            } else {
+                output.set_arrangement(arrangement)?;
+            }
             self.rebuild = false;
-            // Install a new document's master even when it equals the last
-            // one. Another Open before the retry still needs the old EQ.
-            self.resend_master |= self.arrangement.is_none();
             self.arrangement = Some(tracks.clone());
             // The new arrangement carries every track's strip.
             strips.clone_into(&mut self.strips);
         }
-        if !preparing && self.needs_tempo(bpm) {
+        if !preparing && self.tempo != Some(bpm) {
             output.set_tempo(bpm)?;
             self.tempo = Some(bpm);
-            self.resend_tempo = false;
         }
         // A fresh device has no groove or tails to control yet. On Open
         // the old groove can still sound, but its row IDs are unrelated.
@@ -162,10 +155,9 @@ impl Sent {
         } else {
             return Ok(());
         };
-        if self.needs_master(master) {
+        if self.master != Some(master) {
             output.set_master(master.to_settings())?;
             self.master = Some(master);
-            self.resend_master = false;
         }
         for (index, sent) in self.strips.iter_mut().enumerate() {
             let strip = if preparing {
@@ -437,7 +429,6 @@ impl AudioLink {
         self.cancel_play();
         self.sent = Sent {
             tempo: self.sent.tempo,
-            resend_tempo: true,
             master: self.sent.master,
             metronome: self.sent.metronome,
             ..Sent::default()
@@ -584,6 +575,7 @@ mod tests {
                 Call::Stop => "stop",
                 Call::Tempo(_) => "tempo",
                 Call::Arrangement(_) => "arrangement",
+                Call::OpenPattern(..) => "open",
                 Call::Master(_) => "master",
                 Call::TrackStrip(..) => "strip",
                 Call::Strike(..) => "strike",
@@ -700,15 +692,12 @@ mod tests {
         link.forget_pattern();
         // Switched off in the same frame: the output still has the one from before.
         send(&mut link, &of_model(&model));
-        assert_eq!(
-            heard(&output),
-            ["arrangement", "tempo", "master", "metronome"]
-        );
+        assert_eq!(heard(&output), ["open", "metronome"]);
         send(&mut link, &wanted);
         link.forget_pattern();
         heard(&output);
         send(&mut link, &wanted);
-        assert_eq!(heard(&output), ["arrangement", "tempo", "master"]);
+        assert_eq!(heard(&output), ["open"]);
 
         output.borrow_mut().failed = true;
         let next = fake::output();
@@ -851,49 +840,55 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_pattern_keeps_the_accepted_rate_until_the_retry_succeeds() {
+    fn one_free_slot_is_enough_to_switch_tracks_tempo_and_master_together() {
         let (mut link, output, _host) = linked();
-        let wanted = of_model(&four_tracks());
-        send(&mut link, &wanted);
+        send(&mut link, &of_model(&four_tracks()));
         heard(&output);
+        let mut model = four_tracks();
+        model.master.volume = Volume::clamped(0);
+        model.bpm = Tempo::clamped(180);
         link.forget_pattern();
         output.borrow_mut().queue = Queue::FullAfter(1);
-        assert!(send(&mut link, &wanted));
-        assert_eq!(heard(&output), ["arrangement"]);
-        assert_eq!(link.accepted_tempo(), Some(wanted.pattern.playback().bpm));
-        assert!(link.pending(&wanted));
-        assert!(!send(&mut link, &wanted));
-        assert_eq!(heard(&output), ["tempo", "master"]);
-        assert!(!link.pending(&wanted));
-        assert!(!send(&mut link, &wanted));
-        assert_eq!(output.borrow().calls, []);
+        let next = of_model(&model);
+        assert!(!send(&mut link, &next));
+        assert_eq!(link.accepted_tempo(), Some(model.bpm));
+        assert!(!link.pending(&next));
+        assert!(
+            matches!(output.borrow().calls.as_slice(), [Call::OpenPattern(_,180,master)] if *master == model.master.to_settings())
+        );
     }
 
     #[test]
-    fn opening_again_before_tempo_or_master_retry_preserves_the_accepted_eq() {
-        for accepted in [1, 2] {
-            let (mut link, output, _host) = linked();
-            let mut model = four_tracks();
-            model.master.eq.high = -12;
-            send(&mut link, &of_model(&model));
-            let muted = StripChoice::new(0, model.master.eq);
-            model.master.eq.high = 12;
-            let next = of_model(&model);
-            link.forget_pattern();
-            output.borrow_mut().queue = Queue::FullAfter(accepted);
-            assert!(send(&mut link, &next));
-            heard(&output);
-            link.forget_pattern();
-            assert!(!link.send(&next, Update::Preparing));
-            assert_eq!(output.borrow().calls, [Call::Master(muted.to_settings())]);
-            heard(&output);
-            assert!(!send(&mut link, &next));
-            assert_eq!(
-                output.borrow().calls.last(),
-                Some(&Call::Master(model.master.to_settings()))
-            );
-            assert!(!link.pending(&next));
-        }
+    fn opening_a_pattern_keeps_the_accepted_rate_and_eq_until_the_retry_succeeds() {
+        let (mut link, output, _host) = linked();
+        let mut model = four_tracks();
+        model.master.eq.high = -12;
+        send(&mut link, &of_model(&model));
+        let muted = StripChoice::new(0, model.master.eq);
+        let tempo = model.bpm;
+        heard(&output);
+        model.bpm = Tempo::clamped(180);
+        model.master.eq.high = 12;
+        let next = of_model(&model);
+        link.forget_pattern();
+        output.borrow_mut().queue = Queue::Full(1);
+        assert!(send(&mut link, &next));
+        assert_eq!(output.borrow().calls, []);
+        assert_eq!(link.accepted_tempo(), Some(tempo));
+        assert!(link.pending(&next));
+        // A second Open arrives before the retry. Only the original EQ was accepted.
+        link.forget_pattern();
+        assert!(!link.send(&next, Update::Preparing));
+        assert_eq!(output.borrow().calls, [Call::Master(muted.to_settings())]);
+        heard(&output);
+        assert!(!send(&mut link, &next));
+        assert!(
+            matches!(output.borrow().calls.as_slice(), [Call::OpenPattern(_,180,master)] if *master == model.master.to_settings())
+        );
+        assert!(!link.pending(&next));
+        heard(&output);
+        assert!(!send(&mut link, &next));
+        assert_eq!(output.borrow().calls, []);
     }
 
     #[test]
@@ -907,7 +902,7 @@ mod tests {
         assert_eq!(heard(&output), ["arrangement"]);
         link.forget_pattern();
         send(&mut link, &wanted);
-        assert_eq!(heard(&output), ["arrangement", "tempo", "master"]);
+        assert_eq!(heard(&output), ["open"]);
     }
 
     #[test]
