@@ -73,6 +73,9 @@ impl AudioOutput for Player {
     fn output_latency(&self) -> Option<Duration> {
         Self::output_latency(self)
     }
+    fn overruns(&self) -> u64 {
+        Self::overruns(self)
+    }
     fn sample_rate(&self) -> u32 {
         Self::sample_rate(self)
     }

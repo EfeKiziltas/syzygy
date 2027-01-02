@@ -88,6 +88,8 @@ pub struct OutputState {
     pub sample_rate: u32,
     /// What the output reports as its latency; `None` is not known yet.
     pub latency: Option<Duration>,
+    /// Overruns reported by this device.
+    pub overruns: u64,
     pub cached: bool,
     pub grid_change: Option<Duration>,
     pub queue: Queue,
@@ -115,6 +117,7 @@ pub fn output() -> SharedOutput {
         failed: false,
         sample_rate: 44_100,
         latency: None,
+        overruns: 0,
         cached: false,
         grid_change: None,
         queue: Queue::Open,
@@ -252,6 +255,9 @@ impl AudioOutput for FakeOutput {
     }
     fn output_latency(&self) -> Option<Duration> {
         self.0.borrow().latency
+    }
+    fn overruns(&self) -> u64 {
+        self.0.borrow().overruns
     }
     fn sample_rate(&self) -> u32 {
         self.0.borrow().sample_rate

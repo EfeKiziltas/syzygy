@@ -94,7 +94,7 @@ fn reports_a_small_latency_through_the_real_output() {
     assert!(app.audio.error().is_none(), "{:?}", app.audio.error());
     app.toggle_play();
     std::thread::sleep(std::time::Duration::from_millis(500));
-    let latency = app.audio.latency();
+    let latency = app.audio.output_info().and_then(|output| output.latency);
     println!("measured output latency: {latency:?} (limit {MAX_OUTPUT_LATENCY:?})");
     assert!(latency.is_some(), "the output reported no latency");
     assert!(

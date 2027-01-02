@@ -29,6 +29,32 @@ pub struct Exports {
     pub overview_shown: bool,
 }
 
+/// Keep the transport compact. The label's description also reaches screen readers.
+#[derive(Debug)]
+pub struct OutputText {
+    label: String,
+    help: std::sync::Arc<RichText>,
+}
+
+impl OutputText {
+    pub fn new(info: crate::audio_link::OutputInfo) -> Self {
+        let label = syzygy_document::model::latency_text(info.latency)
+            .unwrap_or_else(|| "Audio output".into());
+        let buffer = info.buffer.map_or_else(
+            || "unknown".into(),
+            |duration| format!("{:.1} ms", duration.as_secs_f64() * 1000.0),
+        );
+        let help = format!(
+            "Sample rate {} Hz\nBuffer {buffer}\nOverruns since opening this output: {}",
+            info.sample_rate, info.overruns
+        );
+        Self {
+            label,
+            help: RichText::new(help).into(),
+        }
+    }
+}
+
 /// What the top bar shows besides the controls.
 #[derive(Debug, Clone, Copy)]
 pub struct TopBarInfo<'a> {
@@ -42,8 +68,8 @@ pub struct TopBarInfo<'a> {
     pub realignment: &'a str,
     /// A link to the score when limb checks need attention.
     pub limbs: Option<&'a str>,
-    /// The output latency, in words, once known.
-    pub latency: Option<&'a str>,
+    /// Device details while a working output is connected.
+    pub output: Option<&'a OutputText>,
     /// What there is to tell the user.
     pub notices: &'a Notices,
     /// Which of the export buttons can be pressed.
@@ -146,8 +172,9 @@ fn transport_card(
                 if let Some(label) = info.limbs {
                     super::overview::limb_link(ui, label);
                 }
-                if let Some(latency) = info.latency {
-                    ui.add(egui::Label::new(RichText::new(latency).small().weak()).extend());
+                if let Some(output) = info.output {
+                    ui.add(egui::Label::new(RichText::new(&output.label).small().weak()).extend())
+                        .on_hover_text(output.help.clone());
                 }
                 clicked
             })

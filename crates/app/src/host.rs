@@ -103,6 +103,8 @@ pub trait AudioOutput {
 
     /// How long a sound takes from being rendered to being heard, once known.
     fn output_latency(&self) -> Option<Duration>;
+    /// Underruns and overloads reported since this output opened.
+    fn overruns(&self) -> u64;
 
     /// The sample rate of the output device, in Hz.
     fn sample_rate(&self) -> u32;

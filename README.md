@@ -507,7 +507,10 @@ The app asks the audio device for a 256-frame buffer (5.3 ms at 48 kHz) and
 falls back to the device's default if that is refused. The measured output
 latency is shown in the top bar (7.6 ms on the built-in output of the test
 machine), and the playhead is delayed by it so it matches what is heard.
-Bluetooth output adds its own delay, typically 100 ms or more.
+Hover over the latency (or **Audio output** while it is unknown) to check
+the sample rate, buffer duration and number of overruns since this output
+opened. An overrun can sound like a click or a gap. Bluetooth output adds
+its own delay, typically 100 ms or more.
 
 The local timing test reports the median, 95th percentile, 99th percentile
 and worst rendering time for 2,000 busy buffers. A [paced test](TESTING.md#buffer-deadlines)

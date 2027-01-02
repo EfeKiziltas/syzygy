@@ -28,6 +28,15 @@ fn no_sound(error: impl std::fmt::Display) -> String {
     format!("No sound: {error}. You can still edit patterns.")
 }
 
+/// Device readings for display. The sequencer already compensates the playhead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputInfo {
+    pub latency: Option<Duration>,
+    pub buffer: Option<Duration>,
+    pub sample_rate: u32,
+    pub overruns: u64,
+}
+
 /// Everything that the audio thread is to have.
 #[derive(Debug, Clone)]
 pub struct Wanted {
@@ -293,10 +302,16 @@ impl AudioLink {
         Some(syzygy::transport::heard_position(&clocks, model))
     }
 
-    /// How long a sound takes to be heard, if an output that works knows.
+    /// Show readings only for the current working output.
     #[must_use]
-    pub fn latency(&self) -> Option<Duration> {
-        self.usable().and_then(AudioOutput::output_latency)
+    pub fn output_info(&self) -> Option<OutputInfo> {
+        let output = self.usable()?;
+        Some(OutputInfo {
+            latency: output.output_latency(),
+            buffer: output.buffer_duration(),
+            sample_rate: output.sample_rate(),
+            overruns: output.overruns(),
+        })
     }
 
     /// How often the positions are published; zero while that is not known.

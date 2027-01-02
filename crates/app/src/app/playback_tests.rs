@@ -1335,6 +1335,45 @@ fn the_output_latency_is_shown_once_known() {
     assert!(harness.query_by_label_contains("Output latency").is_none());
 }
 
+#[test]
+fn the_latency_label_explains_the_connected_output_on_hover_and_to_a_screen_reader() {
+    let (app, output, _) = with_sound();
+    let mut harness = harness_for(app);
+    harness.step();
+    output.borrow_mut().buffer = Some(Duration::from_millis(10));
+    harness.step();
+    let before = "Sample rate 44100 Hz\nBuffer 10.0 ms\nOverruns since opening this output: 0";
+    assert_eq!(
+        harness
+            .get_by_label("Audio output")
+            .accesskit_node()
+            .description()
+            .as_deref(),
+        Some(before)
+    );
+    {
+        let mut state = output.borrow_mut();
+        state.sample_rate = 48_000;
+        state.buffer = Some(Duration::from_micros(5333));
+        state.latency = Some(Duration::from_micros(7600));
+        state.overruns = 3;
+    }
+    harness.run_steps(2);
+    let latency = harness.get_by_label("Output latency 7.6 ms");
+    let help = "Sample rate 48000 Hz\nBuffer 5.3 ms\nOverruns since opening this output: 3";
+    assert_eq!(
+        latency.accesskit_node().description().as_deref(),
+        Some(help)
+    );
+    latency.hover();
+    harness.run_steps(8);
+    harness.get_by_label(help);
+    output.borrow_mut().failed = true;
+    harness.run_steps(2);
+    assert!(harness.query_by_label(help).is_none());
+    assert!(harness.query_by_label("Audio output").is_none());
+}
+
 // ---- losing the sound device ------------------------------------------
 
 /// Plays on a fake output that then goes away, with `spare` outputs queued to replace it.

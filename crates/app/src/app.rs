@@ -33,8 +33,7 @@ use syzygy_document::history::History;
 use syzygy_document::instrument::kit::{Kit, Preset};
 use syzygy_document::instrument::shelf::{self, Shelf};
 use syzygy_document::model::{
-    Model, OverviewCache, Position, latency_text, place_text, realignment_after_play_text,
-    realignment_text,
+    Model, OverviewCache, Position, place_text, realignment_after_play_text, realignment_text,
 };
 use syzygy_document::recovery::{self, RecoveryCopy};
 use syzygy_document::save_point::{Opening, SavePoint};
@@ -376,7 +375,11 @@ impl DrumApp {
         }
         theme::paint_backdrop(ui.painter(), theme::theme_of(ui), ui.ctx().content_rect());
         let realignment = self.realignment(before, position.is_some());
-        let latency = latency_text(self.audio.latency());
+        let output = self
+            .audio
+            .output_info()
+            .filter(|info| info.buffer.is_some() || info.latency.is_some())
+            .map(ui::OutputText::new);
         // Turning the metronome off changes the default bar for the overview.
         // Clicks still on their way to the speakers keep their count.
         let place =
@@ -387,7 +390,7 @@ impl DrumApp {
             place: place.as_deref(),
             realignment: &realignment,
             limbs: self.overview.limb_notice(),
-            latency: latency.as_deref(),
+            output: output.as_ref(),
             exports: self.exports(),
             notices: &self.notices,
             can_undo: self.history.can_undo(),
