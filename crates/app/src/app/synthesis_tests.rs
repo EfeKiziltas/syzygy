@@ -388,3 +388,54 @@ fn a_hidden_window_finishes_a_delayed_play_and_retries_a_refused_mix() -> TestRe
     ));
     Ok(())
 }
+
+#[test]
+fn successive_partial_batches_release_files_without_waiting_for_a_complete_mix() -> TestResult {
+    let (mut app, output, host) = delayed();
+    let folder = tempfile::tempdir()?;
+    row_mut(&mut app.model, 0)?.set_instrument(syzygy_engine::Instrument::Cowbell);
+    for (n, name) in ["a.wav", "b.wav", "c.wav"].into_iter().enumerate() {
+        let path = super::test_support::write_wav(folder.path(), name)?;
+        app.model.set_sound(0, SoundChoice::file(path));
+        app.model.set_sound(2, SoundChoice::builtin(n));
+        fake::run_jobs(&host);
+        assert_eq!(frame(&mut app), Delivery::Preparing);
+        assert_eq!(app.library.reads(), n + 1);
+        assert_eq!(app.library.cached_files(), 1);
+        assert_eq!(host.borrow().jobs.len(), 1);
+    }
+    assert_eq!(calls(&output), []);
+    fake::run_jobs(&host);
+    assert_eq!(frame(&mut app), Delivery::Complete);
+    Ok(())
+}
+
+#[test]
+fn opening_a_silent_pattern_does_not_turn_up_the_outgoing_groove() {
+    use syzygy_document::volume::Volume;
+    let (mut app, output, host) = delayed();
+    app.model.master.volume = Volume::clamped(0);
+    frame(&mut app);
+    fake::run_jobs(&host);
+    frame(&mut app);
+    output.borrow_mut().calls.clear();
+    output.borrow_mut().transport = Transport::Playing;
+    let mut next = app.model.clone();
+    next.master.volume = Volume::clamped(100);
+    next.set_sound(0, SoundChoice::builtin(1));
+    for track in &mut next.rows {
+        track.muted = true;
+    }
+    app.replace_pattern(next.clone(), SavePoint::Untitled(next));
+    assert_eq!(frame(&mut app), Delivery::Preparing);
+    assert!(
+        !calls(&output)
+            .iter()
+            .any(|c| matches!(c,Call::Master(m) if m.gain()>0.0))
+    );
+    fake::run_jobs(&host);
+    frame(&mut app);
+    assert!(
+        matches!(calls(&output).as_slice(), [..,Call::Arrangement(mix),Call::Tempo(_),Call::Master(m)] if mix.strip(0).gain()==0.0 && m.gain()>0.0)
+    );
+}

@@ -240,30 +240,40 @@ impl DrumApp {
         arrangement
     }
 
-    /// Gives the audio thread any pattern, sounds, tempo, volume, equalizer or
-    /// metronome it has not seen yet. Recheck the latest tracks before
-    /// delivery, even if the worker has just finished a different edit.
-    pub(super) fn send_wanted(&mut self, wanted: &Wanted) -> Delivery {
-        let update = if let Some(rate) = self.audio.arrangement_needed(&wanted.pattern) {
-            let tracks = wanted.pattern.playback().tracks;
-            if self
-                .preparation
-                .ready(&mut self.library, tracks, rate, |work| {
-                    self.host.synthesise(work)
-                })
-            {
-                Update::Replace(self.build_arrangement(&wanted.pattern, rate))
-            } else {
-                Update::Preparing
-            }
-        } else {
+    fn arrangement_update(&mut self, pattern: &Snapshot) -> Update {
+        let Some(rate) = self.audio.arrangement_needed(pattern) else {
             if self.preparation.discard_finished() {
                 // Undo can return to the exact accepted mix after a new
                 // WAV was decoded for an edit that never reached the queue.
                 self.library.retain_used(&self.model.rows);
             }
-            Update::Unchanged
+            return Update::Unchanged;
         };
+        let mut started = false;
+        if self
+            .preparation
+            .ready(&mut self.library, pattern.playback().tracks, rate, |work| {
+                started = true;
+                self.host.synthesise(work)
+            })
+        {
+            return Update::Replace(self.build_arrangement(pattern, rate));
+        }
+        // Each batch may add files and partial results, even if a series
+        // of edits never lets us finish a mix. Idle passes add nothing.
+        if started {
+            self.library
+                .retain_playback(&self.model.rows, self.audio.accepted_tracks());
+            self.library.retain_rates(rate, EXPORT_SAMPLE_RATE);
+        }
+        Update::Preparing
+    }
+
+    /// Gives the audio thread any pattern, sounds, tempo, volume, equalizer or
+    /// metronome it has not seen yet. Recheck the latest tracks before
+    /// delivery, even if the worker has just finished a different edit.
+    pub(super) fn send_wanted(&mut self, wanted: &Wanted) -> Delivery {
+        let update = self.arrangement_update(&wanted.pattern);
         let layout = wanted.pattern.playback().tracks.layout();
         let built = matches!(update, Update::Replace(_));
         let preparing = matches!(update, Update::Preparing);
@@ -289,10 +299,11 @@ impl DrumApp {
                     .retain_playback(&self.model.rows, self.audio.accepted_tracks());
             }
         }
-        if accepted || self.audio.accepted_bar() != bar {
+        let bar_changed = self.audio.accepted_bar() != bar;
+        if accepted || bar_changed {
             // The callback can finish a count between the first reading
             // and acceptance. Recheck even if it already reports Playing.
-            if self.audio.accepted_tempo() != previous || self.audio.accepted_bar() != bar {
+            if self.audio.accepted_tempo() != previous || bar_changed {
                 change = ClockChange::Redraw;
             }
             let seen_by = self.host.now() + self.audio.buffer_duration() + FRAME_INTERVAL;

@@ -146,9 +146,14 @@ impl Sent {
         }
         // A fresh device has no groove or tails to control yet. On Open
         // the old groove can still sound, but its row IDs are unrelated.
-        if self.arrangement.is_none() && self.tempo.is_none() {
+        let master = if self.arrangement.is_some() {
+            master
+        } else if self.tempo.is_some() {
+            // Never raise the outgoing groove to the next document's gain.
+            StripChoice::new(0, master.eq)
+        } else {
             return Ok(());
-        }
+        };
         if self.master != Some(master) {
             output.set_master(master.to_settings())?;
             self.master = Some(master);
