@@ -2002,36 +2002,38 @@ mod tests {
         Ok(())
     }
 
+    // A flat signal makes level jumps easy to measure. A different ID
+    // forces the old voice through the outgoing fade.
+    fn steady_ride(level: f32) -> Result<Arrangement, Box<dyn Error>> {
+        let track = Track {
+            part: Instrument::Ride.into(),
+            cell: "X".parse()?,
+            step: StepDuration::QUARTER,
+        };
+        let sound: Sound = Arc::from(vec![level; 4800]);
+        Ok(Arrangement::from_tracks([(track, sound)])?.with_track_ids(vec![TrackId(7)]))
+    }
+
+    fn muted_replacement() -> Result<Arrangement, Box<dyn Error>> {
+        let silent = StripSettings::new(0.0, EqSettings::FLAT);
+        Ok(arrangement()?
+            .with_track_ids(vec![TrackId(8)])
+            .with_strips(vec![silent]))
+    }
+
     #[test]
     fn a_silent_document_cannot_expose_the_previous_muted_tail() -> TestResult {
         for eq in [EqSettings::FLAT, EqSettings::new(6.0, -3.0, 6.0)] {
             let (mut callback, mut player) = wired()?;
-            let track = Track {
-                part: Instrument::Ride.into(),
-                cell: "X".parse()?,
-                step: StepDuration::QUARTER,
-            };
-            let sound: Sound = Arc::from(vec![0.4_f32; 4800]);
-            player.set_arrangement(
-                Arrangement::from_tracks([(track, sound)])?.with_track_ids(vec![TrackId(7)]),
-            )?;
+            player.set_arrangement(steady_ride(0.4)?)?;
             player.set_master(StripSettings::new(0.0, eq))?;
             render(&mut callback, 512);
             player.play()?;
             assert!(render(&mut callback, 512).iter().all(|s| *s == 0.0));
-            let silent = StripSettings::new(0.0, EqSettings::FLAT);
-            player.set_arrangement(
-                arrangement()?
-                    .with_track_ids(vec![TrackId(8)])
-                    .with_strips(vec![silent]),
-            )?;
+            player.set_arrangement(muted_replacement()?)?;
             player.set_master(StripSettings::NEUTRAL)?;
             let out = render(&mut callback, 512);
-            assert!(
-                out.iter().all(|s| *s == 0.0),
-                "peak {}",
-                out.iter().map(|s| s.abs()).fold(0.0_f32, f32::max)
-            );
+            assert!(out.iter().all(|s| *s == 0.0));
         }
         Ok(())
     }
@@ -2064,15 +2066,7 @@ mod tests {
     fn a_replacement_in_one_buffer_keeps_the_outgoing_level_through_its_fade() -> TestResult {
         for wait in [0, 4, 512] {
             let (mut callback, mut player) = wired()?;
-            let track = Track {
-                part: Instrument::Ride.into(),
-                cell: "X".parse()?,
-                step: StepDuration::QUARTER,
-            };
-            let sound: Sound = Arc::from(vec![0.4_f32; 4800]);
-            player.set_arrangement(
-                Arrangement::from_tracks([(track, sound)])?.with_track_ids(vec![TrackId(7)]),
-            )?;
+            player.set_arrangement(steady_ride(0.4)?)?;
             player.set_master(StripSettings::new(0.05, EqSettings::FLAT))?;
             player.play()?;
             let last = *render(&mut callback, 512).last().ok_or("no sample")?;
@@ -2080,12 +2074,7 @@ mod tests {
             if wait > 0 {
                 render(&mut callback, wait);
             }
-            let silent = StripSettings::new(0.0, EqSettings::FLAT);
-            player.set_arrangement(
-                arrangement()?
-                    .with_track_ids(vec![TrackId(8)])
-                    .with_strips(vec![silent]),
-            )?;
+            player.set_arrangement(muted_replacement()?)?;
             player.set_master(StripSettings::NEUTRAL)?;
             let out = render(&mut callback, 512);
             let peak = out.iter().copied().fold(0.0_f32, f32::max);
@@ -2112,23 +2101,11 @@ mod tests {
     #[test]
     fn opening_a_new_groove_fades_the_outgoing_master_eq_to_silence() -> TestResult {
         let (mut callback, mut player) = wired()?;
-        let track = Track {
-            part: Instrument::Ride.into(),
-            cell: "X".parse()?,
-            step: StepDuration::QUARTER,
-        };
-        let sound: Sound = Arc::from(vec![0.1_f32; 4800]);
-        player.set_arrangement(
-            Arrangement::from_tracks([(track, sound)])?.with_track_ids(vec![TrackId(7)]),
-        )?;
+        player.set_arrangement(steady_ride(0.1)?)?;
         player.set_master(StripSettings::new(1.0, EqSettings::new(12.0, 0.0, 0.0)))?;
         player.play()?;
         let last = *render(&mut callback, 512).last().ok_or("no frame")?;
-        player.set_arrangement(
-            arrangement()?
-                .with_track_ids(vec![TrackId(8)])
-                .with_strips(vec![StripSettings::new(0.0, EqSettings::FLAT)]),
-        )?;
+        player.set_arrangement(muted_replacement()?)?;
         player.set_master(StripSettings::NEUTRAL)?;
         let mut out = [0.0; 1024];
         let used = allocation_counter::measure(|| callback.process(&mut out));
