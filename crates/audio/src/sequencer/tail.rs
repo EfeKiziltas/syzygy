@@ -144,7 +144,12 @@ impl Tails {
     /// The finished fade belongs to the outgoing master. Several quick
     /// replacements can contribute to the same few milliseconds.
     pub(super) fn finish(&mut self, master: &mut ChannelStrip, outgoing: &mut Tail) {
-        master.process(self.loose.open());
+        if !master.is_bypassed() {
+            // The equalizer can still be ringing after the voice faded.
+            let end = self.loose.open();
+            master.process(end);
+            fade(end);
+        }
         self.loose.add_to(outgoing.open());
     }
 

@@ -2110,6 +2110,40 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_new_groove_fades_the_outgoing_master_eq_to_silence() -> TestResult {
+        let (mut callback, mut player) = wired()?;
+        let track = Track {
+            part: Instrument::Ride.into(),
+            cell: "X".parse()?,
+            step: StepDuration::QUARTER,
+        };
+        let sound: Sound = Arc::from(vec![0.1_f32; 4800]);
+        player.set_arrangement(
+            Arrangement::from_tracks([(track, sound)])?.with_track_ids(vec![TrackId(7)]),
+        )?;
+        player.set_master(StripSettings::new(1.0, EqSettings::new(12.0, 0.0, 0.0)))?;
+        player.play()?;
+        let last = *render(&mut callback, 512).last().ok_or("no frame")?;
+        player.set_arrangement(
+            arrangement()?
+                .with_track_ids(vec![TrackId(8)])
+                .with_strips(vec![StripSettings::new(0.0, EqSettings::FLAT)]),
+        )?;
+        player.set_master(StripSettings::NEUTRAL)?;
+        let mut out = [0.0; 1024];
+        let used = allocation_counter::measure(|| callback.process(&mut out));
+        assert_eq!((used.count_total, used.count_current), (0, 0));
+        let mut previous = last;
+        assert!(last > 0.38);
+        for sample in out.iter().step_by(2) {
+            assert!((sample - previous).abs() < 0.01, "{previous} -> {sample}");
+            previous = *sample;
+        }
+        assert_eq!(previous.to_bits(), 0.0_f32.to_bits());
+        Ok(())
+    }
+
+    #[test]
     fn the_master_command_changes_the_sound() -> TestResult {
         let strokes = |settings: Option<StripSettings>| -> Result<Vec<f32>, Box<dyn Error>> {
             let (mut callback, mut player) = wired()?;

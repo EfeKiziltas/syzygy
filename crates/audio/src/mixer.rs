@@ -41,7 +41,8 @@ impl Mixer {
         &self.sequencer
     }
 
-    /// What plays the tracks, to control.
+    /// What plays the tracks, to control. Use [`Self::set_arrangement`]
+    /// for a live swap so the previous fade keeps its own master.
     pub const fn sequencer_mut(&mut self) -> &mut Sequencer {
         &mut self.sequencer
     }
