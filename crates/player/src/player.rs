@@ -954,7 +954,7 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn Error>>;
 
-    const RATE: u32 = 48_000;
+    use crate::timing::RATE;
     /// The buffer size the app asks the device for.
     const BUFFER_FRAMES: usize = REQUESTED_BUFFER_FRAMES as usize;
     /// The most of its deadline a buffer may take (median). The busy buffer of
@@ -2312,7 +2312,7 @@ mod tests {
             times.push(start.elapsed());
         }
         assert!(out.iter().any(|sample| *sample != 0.0));
-        let median = pressure::report(&mut times);
+        let median = crate::timing::report(&mut times);
         let deadline = Duration::from_secs(1) * REQUESTED_BUFFER_FRAMES / RATE;
         eprintln!("buffer deadline {deadline:?}");
         let quiet_machine =

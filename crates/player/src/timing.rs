@@ -1,6 +1,44 @@
 //! Offline timing reports for the simulated audio device.
 
+use crate::{
+    AudioError, Player,
+    player::{REQUESTED_BUFFER_FRAMES, connect},
+};
 use std::time::Duration;
+
+/// Sample rate of the simulated stereo device.
+pub const RATE: u32 = 48_000;
+
+/// Time at the start of a buffer, without accumulating rounding errors.
+#[must_use]
+pub fn offset(buffers: u32) -> Duration {
+    Duration::from_secs(u64::from(buffers)) * REQUESTED_BUFFER_FRAMES / RATE
+}
+
+/// Play for about a second without opening a device. Keep the callback
+/// to continue playback one buffer at a time, or drop it for a still reading.
+///
+/// # Errors
+///
+/// Returns the error if the player refuses the arrangement or Play.
+pub fn primed(
+    arrangement: syzygy_audio::Arrangement,
+    tempo: syzygy_engine::Tempo,
+) -> Result<(Player, impl FnMut() + Send), AudioError> {
+    let (mut callback, mut player) = connect(RATE, 2, tempo, None)?;
+    player.set_arrangement(arrangement)?;
+    player.play()?;
+    let delay = offset(1);
+    let mut buffer = [0.0; REQUESTED_BUFFER_FRAMES as usize * 2];
+    let mut render = move || {
+        callback.process_with_latency(&mut buffer, Some(delay));
+        std::hint::black_box(&buffer);
+    };
+    for _ in 0..RATE.div_ceil(REQUESTED_BUFFER_FRAMES) {
+        render();
+    }
+    Ok((player, render))
+}
 
 fn percentile(sorted: &[Duration], percent: usize) -> Duration {
     let rank = (sorted.len() * percent).div_ceil(100);
@@ -10,10 +48,15 @@ fn percentile(sorted: &[Duration], percent: usize) -> Duration {
         .unwrap_or_default()
 }
 
+/// Sort the samples and return the nearest-rank median, or zero for no samples.
+pub fn median(times: &mut [Duration]) -> Duration {
+    times.sort_unstable();
+    percentile(times, 50)
+}
+
 #[expect(clippy::disallowed_macros, reason = "report after the last callback")]
 pub(crate) fn report(times: &mut [Duration]) -> Duration {
-    times.sort_unstable();
-    let median = percentile(times, 50);
+    let median = median(times);
     eprintln!(
         "{} buffers: median {median:?}, p95 {:?}, p99 {:?}, worst {:?}",
         times.len(),
@@ -106,7 +149,7 @@ fn a_recovered_buffer_separates_stalls_even_when_the_last_run_is_unfinished() {
 /// Report start delays and render times after the last callback. Each pair
 /// is the delay from the scheduled start and the duration of the callback.
 #[expect(clippy::disallowed_macros, reason = "report after the last callback")]
-pub(crate) fn report_paced(samples: impl Iterator<Item = (Duration, Duration)>, period: Duration) {
+pub fn report_paced(samples: impl Iterator<Item = (Duration, Duration)>, period: Duration) {
     let mut counts = Deadlines::default();
     let (mut delays, mut times): (Vec<_>, Vec<_>) = samples
         .inspect(|&(delay, work)| {

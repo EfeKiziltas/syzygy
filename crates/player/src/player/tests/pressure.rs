@@ -4,7 +4,7 @@
 use super::*;
 use syzygy_engine::Beats;
 
-pub(super) use crate::timing::report;
+use crate::timing::{offset, report};
 
 fn grid(lane: usize) -> StepDuration {
     StepDuration::SIXTEENTH.swung(if lane.is_multiple_of(2) {
@@ -84,7 +84,7 @@ fn paced_buffers_during_edits_and_export() -> TestResult {
     let full = env::var_os("SYZYGY_PACED").is_some();
     let count = if full { 2000 } else { 100 };
     let beats = if full { 512_u32 } else { 8 };
-    let period = Duration::from_secs(1) * REQUESTED_BUFFER_FRAMES / RATE;
+    let period = offset(1);
     let mut intervals = Vec::with_capacity(count);
     let mut stopped = 0;
     std::thread::scope(|scope| -> TestResult {
@@ -97,8 +97,7 @@ fn paced_buffers_during_edits_and_export() -> TestResult {
         let start = Instant::now() + period;
         for i in 0..count {
             edit(&mut player, &mut mix, i)?;
-            let target = start
-                + Duration::from_secs(1) * (u32::try_from(i)? * REQUESTED_BUFFER_FRAMES) / RATE;
+            let target = start + offset(u32::try_from(i)?);
             #[expect(
                 clippy::disallowed_methods,
                 reason = "the simulated device waits outside the callback"
