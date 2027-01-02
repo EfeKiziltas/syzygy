@@ -147,13 +147,7 @@ impl DrumApp {
             self.playback.hush();
             return Delivery::Complete;
         }
-        if self.is_asking()
-            || matches!(self.window.phase, super::Phase::AfterExport(_))
-            || self
-                .window
-                .deferred
-                .contains(&crate::menu::MenuAction::Quit)
-        {
+        if self.is_asking() || self.window.quitting() {
             self.audio.cancel_play();
             self.playback.hush();
             return self.send_wanted(wanted);

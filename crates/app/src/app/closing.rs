@@ -70,6 +70,11 @@ pub(super) struct Window {
 }
 
 impl Window {
+    pub(super) fn quitting(&self) -> bool {
+        matches!(self.phase, Phase::AfterExport(_) | Phase::Closing)
+            || self.deferred.contains(&MenuAction::Quit)
+    }
+
     pub(super) fn request_quit(&mut self) {
         if !self.deferred.contains(&MenuAction::Quit) {
             self.deferred.push(MenuAction::Quit);

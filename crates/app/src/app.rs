@@ -244,6 +244,8 @@ impl DrumApp {
         let awaiting_play = self.audio.awaiting_play();
         let position = self.observe_output(transport, now);
 
+        let quitting = self.window.quitting();
+        syzygy::focus::closing(&ctx, quitting);
         let revision = self.pattern_revision;
         let (top_bar, tracks) = self.draw(ui, &before, command, position.as_ref());
         self.hear_metronome(settings_before);
@@ -317,6 +319,7 @@ impl DrumApp {
         // A deferred click can still cancel Play or mute its first hit.
         let press = input.press.after_controls(&ctx);
         let play = transport_requested
+            && !quitting
             && shown == Some(Command::Play)
             && self.pattern_revision == revision;
         let delivery = self.deliver_frame(&after, play, press, now);

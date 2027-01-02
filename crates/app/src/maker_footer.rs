@@ -93,14 +93,15 @@ pub fn listen_button(
     sound: impl egui::AsIdSalt,
     audible: bool,
 ) -> bool {
-    let output = crate::focus::output_revision(ui.ctx());
+    let output = crate::focus::output_controls(ui.ctx());
+    let enabled = audible && !output.closing;
     let place = ui.scope_id().with("listen");
     let button = ui
-        .push_id((output, sound), |ui| {
-            if audible {
+        .push_id((output.revision, sound), |ui| {
+            if enabled {
                 keep_button_focus(ui, place);
             }
-            action_button(ui, "Listen", audible)
+            action_button(ui, "Listen", enabled)
         })
         .inner
         .accessible_name(format!("{scope} listen"));

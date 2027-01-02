@@ -286,7 +286,9 @@ impl Session {
                     play_button(ui, theme::theme_of(ui), command)
                 })
                 .inner;
-            if clicked || (space && status.is_some()) {
+            let can_press =
+                self.closing == Closing::Editing || command == syzygy::transport::Command::Stop;
+            if clicked || (space && status.is_some() && can_press) {
                 self.playback.press(player, command, Instant::now());
                 ui.ctx().request_repaint();
             }
@@ -582,6 +584,7 @@ impl Session {
         if self.closing == Closing::Approved {
             return None;
         }
+        syzygy::focus::closing(ui.ctx(), self.closing != Closing::Editing);
         let typing = ui.ctx().egui_wants_keyboard_input();
         let closing = self.closing == Closing::Requested && self.saving.is_none();
         let press = Press::current(ui.ctx());

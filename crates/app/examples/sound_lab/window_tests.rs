@@ -1745,3 +1745,22 @@ fn hiding_the_lab_with_stop_held_cannot_release_a_pending_play() -> TestResult {
     assert_eq!(w.state().audio.calls, [Heard::Stop, Heard::Accepted]);
     Ok(())
 }
+
+#[test]
+fn waiting_to_quit_blocks_play_until_the_save_fails() -> TestResult {
+    let mut w = shown()?;
+    click(&mut w, "Lab save to the app");
+    close_requested(&mut w);
+    w.step();
+    assert!(w.get_by_label("Play").accesskit_node().is_disabled());
+    w.state_mut().status = Some(Transport::Playing);
+    w.step();
+    assert!(!w.get_by_label("Stop").accesskit_node().is_disabled());
+    click(&mut w, "Stop");
+    assert_eq!(w.state().audio.calls.last(), Some(&Heard::Stop));
+    w.state_mut().status = Some(Transport::Stopped);
+    drop(w.state_mut().job.take().ok_or("lost save")?);
+    w.run_steps(3);
+    assert!(!w.get_by_label("Play").accesskit_node().is_disabled());
+    Ok(())
+}

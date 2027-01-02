@@ -87,7 +87,7 @@ struct WindowEvents {
     commit_pass: bool,
     press: FieldPress,
     holding_audio_button: bool,
-    output_revision: u64,
+    output: OutputControls,
     old: OldInput,
     keep_open: bool,
 }
@@ -258,7 +258,7 @@ pub fn silence_old_input(ctx: &Context, replaced: bool) -> bool {
         let plugin = ctx.plugin_or_default::<WindowEvents>();
         let mut events = plugin.lock();
         if replaced {
-            events.output_revision = events.output_revision.wrapping_add(1);
+            events.output.revision = events.output.revision.wrapping_add(1);
             events.old.waiting = events.after_edit.len();
         }
         (events.old.replayed, events.old.waiting)
@@ -384,12 +384,25 @@ pub(crate) fn current_release(ctx: &Context) -> bool {
     !ctx.plugin_or_default::<WindowEvents>().lock().old.released
 }
 
-/// Scope Play and Listen to the device the user saw when pressing them.
-#[must_use]
-pub fn output_revision(ctx: &Context) -> u64 {
+/// Play and Listen belong to the output the drummer saw. While the
+/// window waits to quit only Stop can still act.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct OutputControls {
+    pub revision: u64,
+    pub closing: bool,
+}
+
+/// Set before drawing either window, including on the first frame after
+/// a failed write cancels the close.
+pub fn closing(ctx: &Context, closing: bool) {
     ctx.plugin_or_default::<WindowEvents>()
         .lock()
-        .output_revision
+        .output
+        .closing = closing;
+}
+
+pub(crate) fn output_controls(ctx: &Context) -> OutputControls {
+    ctx.plugin_or_default::<WindowEvents>().lock().output
 }
 
 /// A menu or shortcut can have issued Close before a worker reported a

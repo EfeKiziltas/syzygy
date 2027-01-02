@@ -1257,3 +1257,44 @@ fn discard_checks_the_draft_even_in_a_writable_folder() -> Result<(), Box<dyn Er
     }
     Ok(())
 }
+
+#[test]
+fn waiting_to_quit_blocks_new_starts_until_the_export_fails() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut model = four_tracks();
+    model.make_instrument(0, &|_| false);
+    let (app, output, host) = super::test_support::with_sound_for(model);
+    let mut h = harness_for(app);
+    h.set_size(egui::vec2(1100.0, 1700.0));
+    h.run();
+    h.get_by_label("Track 1 edit the instrument").click();
+    h.run();
+    answer(&host, dir.path().join("waiting.mid"));
+    h.get_by_label("Export MIDI…").click();
+    h.run();
+    press_close(&mut h);
+    h.run();
+    assert!(matches!(h.state().window.phase, Phase::AfterExport(_)));
+    for label in ["Play", "Track 1 listen"] {
+        assert!(
+            h.get_by_label(label).accesskit_node().is_disabled(),
+            "{label}"
+        );
+    }
+    output.borrow_mut().transport = syzygy_audio::Transport::Playing;
+    h.step();
+    assert!(!h.get_by_label("Stop").accesskit_node().is_disabled());
+    h.get_by_label("Stop").click();
+    h.run();
+    assert!(output.borrow().calls.contains(&fake::Call::Stop));
+    output.borrow_mut().transport = syzygy_audio::Transport::Stopped;
+    host.borrow_mut().jobs.clear();
+    h.run_steps(3);
+    for label in ["Play", "Track 1 listen"] {
+        assert!(
+            !h.get_by_label(label).accesskit_node().is_disabled(),
+            "{label}"
+        );
+    }
+    Ok(())
+}
