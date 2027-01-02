@@ -135,6 +135,11 @@ impl Sent {
             self.rebuild = true;
             output.set_arrangement(arrangement)?;
             self.rebuild = false;
+            if self.arrangement.is_none() {
+                // Now the new pattern can install its own master, even if
+                // the tempo command has to be retried first.
+                self.master = None;
+            }
             self.arrangement = Some(tracks.clone());
             // The new arrangement carries every track's strip.
             strips.clone_into(&mut self.strips);
@@ -149,8 +154,8 @@ impl Sent {
         let master = if self.arrangement.is_some() {
             master
         } else if self.tempo.is_some() {
-            // Never raise the outgoing groove to the next document's gain.
-            StripChoice::new(0, master.eq)
+            // Even a boost to just one band can turn the old groove up.
+            StripChoice::new(0, self.master.map_or_default(|sent| sent.eq))
         } else {
             return Ok(());
         };
@@ -429,6 +434,7 @@ impl AudioLink {
         self.sent = Sent {
             tempo: self.sent.tempo,
             resend_tempo: true,
+            master: self.sent.master,
             metronome: self.sent.metronome,
             ..Sent::default()
         };

@@ -276,6 +276,9 @@ fn the_click_can_cancel_a_count_before_the_worker_finishes() {
 #[test]
 fn a_new_document_can_quiet_the_old_groove_without_reusing_its_track_ids() -> TestResult {
     let (mut app, output, host) = delayed();
+    app.model.master.eq.high = -12;
+    let mut muted = app.model.master;
+    muted.volume = syzygy_document::volume::Volume::clamped(0);
     frame(&mut app);
     fake::run_jobs(&host);
     frame(&mut app);
@@ -283,14 +286,18 @@ fn a_new_document_can_quiet_the_old_groove_without_reusing_its_track_ids() -> Te
     let mut next = app.model.clone();
     next.set_sound(0, SoundChoice::builtin(1));
     row_mut(&mut next, 0)?.muted = true;
+    next.master.eq.high = 12;
     next.master.volume = syzygy_document::volume::Volume::clamped(0);
     app.replace_pattern(next.clone(), SavePoint::Untitled(next));
     output.borrow_mut().queue = Queue::Full(1);
     assert_eq!(frame(&mut app), Delivery::QueueFull);
     assert_eq!(frame(&mut app), Delivery::Preparing);
+    assert_eq!(calls(&output), [Call::Master(muted.to_settings())]);
+    fake::run_jobs(&host);
+    assert_eq!(frame(&mut app), Delivery::Complete);
     assert_eq!(
-        calls(&output),
-        [Call::Master(app.model.master.to_settings())]
+        calls(&output).last(),
+        Some(&Call::Master(app.model.master.to_settings()))
     );
     Ok(())
 }
@@ -586,7 +593,7 @@ fn hiding_the_window_preserves_listen_until_delivered_or_stopped() -> TestResult
                 fake::run_jobs(&host);
             }
             let _ = ctx.run_logic(&input, |ctx| {
-                eframe::App::logic(&mut app, ctx, &mut eframe::Frame::_new_kittest())
+                eframe::App::logic(&mut app, ctx, &mut eframe::Frame::_new_kittest());
             });
             fake::advance(&host, RETRY_INTERVAL);
         }
