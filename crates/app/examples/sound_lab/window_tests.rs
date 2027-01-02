@@ -1552,7 +1552,7 @@ fn slow_bell() -> Result<Window, Box<dyn Error>> {
     click(&mut w, "Comparison sound");
     click(&mut w, "Ride · Bell · Ping");
     assert!(w.state().synthesis.is_some());
-    assert!(w.state().audio.calls.is_empty());
+    assert_eq!(w.state().audio.calls, []);
     assert!(!w.state().lab.playback.busy());
     Ok(w)
 }
@@ -1571,10 +1571,10 @@ fn slow_comparisons_offer_only_the_last_groove_before_listen() -> TestResult {
     click(&mut w, "Ride · Edge");
     click(&mut w, "Lab listen");
     finish_sound(&mut w)?;
-    assert!(w.state().audio.calls.is_empty());
+    assert_eq!(w.state().audio.calls, []);
     w.state_mut().audio.refuse = true;
     finish_sound(&mut w)?;
-    assert!(w.state().audio.calls.is_empty());
+    assert_eq!(w.state().audio.calls, []);
     w.run_steps(3);
     assert_eq!(
         w.state().audio.calls,
