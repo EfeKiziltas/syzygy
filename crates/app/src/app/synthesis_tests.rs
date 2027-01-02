@@ -254,3 +254,65 @@ fn the_old_mix_obeys_live_faders_and_mutes_by_track_id_until_the_new_one_arrives
     );
     Ok(())
 }
+
+#[test]
+fn the_click_can_cancel_a_count_before_the_worker_finishes() {
+    let (mut app, output, host) = delayed();
+    app.settings.metronome.on = true;
+    frame(&mut app);
+    fake::run_jobs(&host);
+    frame(&mut app);
+    output.borrow_mut().calls.clear();
+    output.borrow_mut().transport = Transport::CountingIn;
+    app.model.set_sound(0, SoundChoice::builtin(1));
+    app.settings.metronome.on = false;
+    output.borrow_mut().queue = Queue::Full(1);
+    assert_eq!(frame(&mut app), Delivery::QueueFull);
+    assert_eq!(frame(&mut app), Delivery::Preparing);
+    assert_eq!(calls(&output), [Call::Metronome(None)]);
+    assert!(app.playback.look_again(app.host.now()).is_some());
+}
+
+#[test]
+fn a_new_document_can_quiet_the_old_groove_without_reusing_its_track_ids() -> TestResult {
+    let (mut app, output, host) = delayed();
+    frame(&mut app);
+    fake::run_jobs(&host);
+    frame(&mut app);
+    output.borrow_mut().calls.clear();
+    let mut next = app.model.clone();
+    next.set_sound(0, SoundChoice::builtin(1));
+    row_mut(&mut next, 0)?.muted = true;
+    next.master.volume = syzygy_document::volume::Volume::clamped(0);
+    app.replace_pattern(next.clone(), SavePoint::Untitled(next));
+    output.borrow_mut().queue = Queue::Full(1);
+    assert_eq!(frame(&mut app), Delivery::QueueFull);
+    assert_eq!(frame(&mut app), Delivery::Preparing);
+    assert_eq!(
+        calls(&output),
+        [Call::Master(app.model.master.to_settings())]
+    );
+    Ok(())
+}
+
+#[test]
+fn undoing_the_whole_edit_drops_its_temporary_wav() -> TestResult {
+    let (mut app, _, host) = delayed();
+    frame(&mut app);
+    fake::run_jobs(&host);
+    frame(&mut app);
+    let initial = app.model.clone();
+    let folder = tempfile::tempdir()?;
+    let file = super::test_support::write_wav(folder.path(), "sample.wav")?;
+    row_mut(&mut app.model, 0)?.set_instrument(syzygy_engine::Instrument::Cowbell);
+    app.model.set_sound(0, SoundChoice::file(file));
+    app.model.set_sound(2, SoundChoice::builtin(1));
+    assert_eq!(frame(&mut app), Delivery::Preparing);
+    assert_eq!(app.library.cached_files(), 1);
+    app.model = initial;
+    assert_eq!(frame(&mut app), Delivery::Complete);
+    fake::run_jobs(&host);
+    frame(&mut app);
+    assert_eq!(app.library.cached_files(), 0);
+    Ok(())
+}

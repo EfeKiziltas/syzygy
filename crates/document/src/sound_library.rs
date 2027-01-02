@@ -258,7 +258,10 @@ impl SoundLibrary {
     pub fn cached(&self, tracks: &crate::arrangement::Tracks, rate: u32) -> bool {
         tracks.voices().iter().all(|(voice, _)| match voice {
             Voice::Own(design) => self.known(*design, rate).is_some(),
-            Voice::File(path) => self.files.contains_key(&(path.clone(), rate)),
+            Voice::File(path) => self
+                .files
+                .keys()
+                .any(|(file, at)| file == path && *at == rate),
         })
     }
 

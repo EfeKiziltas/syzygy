@@ -55,8 +55,9 @@ impl Preparation {
 
     /// The window no longer needs a replacement. Keep the one-worker bound
     /// until any outstanding job has actually finished.
-    pub fn discard_finished(&mut self) {
-        let _ = background::collect(&mut self.running);
+    /// Returns true once so the caller can release any temporary files.
+    pub fn discard_finished(&mut self) -> bool {
+        background::collect(&mut self.running).is_some()
     }
 }
 

@@ -9,7 +9,7 @@ use syzygy_engine::Step;
 use super::DrumApp;
 use super::playback_notes::{ClockChange, Heard};
 use super::redraw::FRAME_INTERVAL;
-use crate::audio_link::{Command, RETRY_INTERVAL, Wanted};
+use crate::audio_link::{Command, RETRY_INTERVAL, Update, Wanted};
 use crate::ui::{SoundTarget, TrackListOutput};
 use syzygy::notice::{Notice, Topic};
 use syzygy_document::arrangement::{Problem, Snapshot, arrange};
@@ -239,27 +239,29 @@ impl DrumApp {
     /// metronome it has not seen yet. Recheck the latest tracks before
     /// delivery, even if the worker has just finished a different edit.
     pub(super) fn send_wanted(&mut self, wanted: &Wanted) -> Delivery {
-        let arrangement = if let Some(rate) = self.audio.arrangement_needed(&wanted.pattern) {
+        let update = if let Some(rate) = self.audio.arrangement_needed(&wanted.pattern) {
             let tracks = wanted.pattern.playback().tracks;
-            if !self
+            if self
                 .preparation
                 .ready(&mut self.library, tracks, rate, |work| {
                     self.host.synthesise(work)
                 })
             {
-                self.library
-                    .retain_playback(&self.model.rows, self.audio.accepted_tracks());
-                self.library.retain_rates(rate, EXPORT_SAMPLE_RATE);
-                self.audio.mix_while_preparing(&wanted.pattern);
-                return Delivery::Preparing;
+                Update::Replace(self.build_arrangement(&wanted.pattern, rate))
+            } else {
+                Update::Preparing
             }
-            Some(self.build_arrangement(&wanted.pattern, rate))
         } else {
-            self.preparation.discard_finished();
-            None
+            if self.preparation.discard_finished() {
+                // Undo can return to the exact accepted mix after a new
+                // WAV was decoded for an edit that never reached the queue.
+                self.library.retain_used(&self.model.rows);
+            }
+            Update::Unchanged
         };
         let layout = wanted.pattern.playback().tracks.layout();
-        let built = arrangement.is_some();
+        let built = matches!(update, Update::Replace(_));
+        let preparing = matches!(update, Update::Preparing);
         let mut change = if built {
             ClockChange::arrangement(
                 self.audio
@@ -272,7 +274,7 @@ impl DrumApp {
         };
         let previous = self.audio.accepted_tempo();
         let bar = self.audio.accepted_bar();
-        let refused = self.audio.send(wanted, arrangement);
+        let refused = self.audio.send(wanted, update);
         let accepted = self.audio.has_arrangement(&wanted.pattern);
         if built {
             if accepted {
@@ -282,7 +284,7 @@ impl DrumApp {
                     .retain_playback(&self.model.rows, self.audio.accepted_tracks());
             }
         }
-        if accepted {
+        if accepted || self.audio.accepted_bar() != bar {
             // The callback can finish a count between the first reading
             // and acceptance. Recheck even if it already reports Playing.
             if self.audio.accepted_tempo() != previous || self.audio.accepted_bar() != bar {
@@ -294,6 +296,8 @@ impl DrumApp {
         }
         if refused {
             Delivery::QueueFull
+        } else if preparing {
+            Delivery::Preparing
         } else {
             Delivery::Complete
         }
