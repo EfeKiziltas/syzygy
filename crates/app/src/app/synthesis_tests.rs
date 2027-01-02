@@ -17,7 +17,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 fn delayed() -> (DrumApp, SharedOutput, SharedHost) {
     let (app, output, host) = with_sound();
-    host.borrow_mut().delay_synthesis = true;
+    host.borrow_mut().synthesis_window = Some(eframe::egui::Context::default());
     (app, output, host)
 }
 
@@ -486,4 +486,72 @@ fn pending_quit_keeps_play_quiet_even_before_the_question_can_open() {
         assert!(!calls(&output).contains(&Call::Play));
         assert_eq!(app.audio.button(Transport::Stopped), Command::Play);
     }
+}
+
+#[test]
+fn an_idle_play_wakes_once_then_follows_the_first_buffer() -> TestResult {
+    use super::{
+        redraw::{FRAME_INTERVAL, MAX_WAIT},
+        test_support::activity,
+    };
+    use eframe::egui;
+    let (mut app, output, host) = delayed();
+    let ctx = egui::Context::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    ctx.set_request_repaint_callback(move |info| {
+        let _ = tx.send(info.delay);
+    });
+    host.borrow_mut().synthesis_window = Some(ctx);
+    let now = app.host.now();
+    assert_eq!(
+        app.deliver_frame(&app.wanted(), true, Press::None, now),
+        Delivery::Preparing
+    );
+    let wait = |app: &DrumApp| {
+        let mut state = activity(Transport::Stopped, None);
+        state.awaiting_play = app.audio.awaiting_play();
+        state.settling = app.playback.is_settling();
+        state.retrying = app.audio.retry_wait(app.host.now());
+        app.repaint_wait(state)
+    };
+    fake::advance(&host, Duration::from_secs(2));
+    app.playback.expire(app.host.now());
+    assert_eq!(wait(&app), None);
+    assert_eq!(rx.try_iter().count(), 0);
+    fake::run_jobs(&host);
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Duration::ZERO]);
+    frame(&mut app);
+    assert_eq!(wait(&app), Some(FRAME_INTERVAL));
+    fake::advance(&host, Duration::from_secs(2));
+    app.playback.expire(app.host.now());
+    frame(&mut app);
+    assert_eq!(wait(&app), Some(MAX_WAIT));
+    assert_eq!(
+        calls(&output).iter().filter(|c| **c == Call::Play).count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn a_hidden_close_never_polls_a_blocked_start_but_retries_stop() {
+    use eframe::egui;
+    let (mut app, output, _) = delayed();
+    let ctx = egui::Context::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    ctx.set_request_repaint_callback(move |info| {
+        let _ = tx.send(info.delay);
+    });
+    let pass = |app: &mut DrumApp| {
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.deliver_hidden(ctx));
+        rx.try_iter().collect::<Vec<_>>()
+    };
+    app.window.phase = super::Phase::AfterExport(Box::new(app.model.clone()));
+    app.audio.hold(Command::Play, app.host.now());
+    pass(&mut app);
+    assert_eq!(pass(&mut app), []);
+    assert_eq!(calls(&output), []);
+    app.audio.hold(Command::Stop, app.host.now());
+    output.borrow_mut().queue = Queue::Full(1);
+    assert_eq!(pass(&mut app), [RETRY_INTERVAL]);
 }

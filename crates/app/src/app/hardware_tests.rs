@@ -51,11 +51,6 @@ impl Host for RealSound {
     }
 }
 
-/// The real machine, as far as these tests need it.
-fn native() -> RealSound {
-    RealSound(NativeHost::default())
-}
-
 /// An app without sound output, for the pictures.
 fn silent() -> DrumApp {
     DrumApp::new(Box::new(FakeHost(fake::host([]))))
@@ -64,10 +59,16 @@ fn silent() -> DrumApp {
 /// Keep providing UI passes while the worker runs. Start the musical
 /// observation interval when the device has actually begun playing.
 fn playing_window() -> Harness<'static, DrumApp> {
-    let mut harness = Harness::builder().with_size(OPENING_SIZE).build_ui_state(
-        |ui, app: &mut DrumApp| app.show(ui),
-        DrumApp::new(Box::new(native())),
-    );
+    let mut harness = Harness::builder()
+        .with_size(OPENING_SIZE)
+        .build_eframe(|cc| {
+            let host = NativeHost {
+                ctx: cc.egui_ctx.clone(),
+                #[cfg(target_os = "macos")]
+                _menu: None,
+            };
+            DrumApp::new(Box::new(RealSound(host)))
+        });
     harness.step();
     harness.get_by_label("Play").click();
     let start = Instant::now();

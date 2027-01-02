@@ -87,8 +87,8 @@ impl AudioOutput for Player {
 struct NativeHost {
     #[cfg(target_os = "macos")]
     _menu: Option<syzygy::apple_menu::MenuBar>,
-    /// The window, which a sound device that stops working wakes up: an idle
-    /// window would not notice the loss until something else made it draw.
+    /// Device loss and completed synthesis both wake this window. An idle
+    /// window otherwise waits for input.
     ctx: eframe::egui::Context,
 }
 

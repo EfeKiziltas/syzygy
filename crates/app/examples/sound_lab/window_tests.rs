@@ -1636,12 +1636,12 @@ fn intermediate_edits_never_evict_the_still_playing_ride() -> TestResult {
     let mut w = slow_bell()?;
     let ride = w.state().audio.mixed.sound(0).ok_or("no Ride")?.clone();
     click(&mut w, "Comparison sound");
-    click(&mut w, "Ride · Bow · Bright");
+    click(&mut w, "Ride · Bow · Dark");
     click(&mut w, "This instrument");
-    assert!(matches!(
+    assert_eq!(
         w.state().audio.calls.as_slice(),
         [Heard::Accepted, Heard::Listen(Some(Articulation::RideBow))]
-    ));
+    );
     finish_sound(&mut w)?;
     assert!(w.state().synthesis.is_none());
     assert!(
