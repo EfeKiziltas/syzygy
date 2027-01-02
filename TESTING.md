@@ -596,6 +596,21 @@ of commands, previous callbacks and scheduling. A shared runner can pause
 the process, so the paced test checks output and transport without a timing
 threshold. Measure allocations separately from timings.
 
+### Following a long cycle
+
+Use a cycle longer than the list can show. Try both window sizes with
+scroll animation enabled. Check the last line and the first line on
+either side of a repeat with output delay. Only move when the audible
+line leaves the view. Scroll by wheel, drag and a click above the thumb.
+Focus a visible editor or conflict button before the next line. Each
+should give control back to the drummer. Re-enable Follow, open another
+pattern and deliver a delayed click from the old one.
+
+Vary output latency within one displayed tenth of a millisecond and across
+it. Count allocations just for preparing the text. Change the sample rate,
+buffer and overrun count separately. Check the tooltip and screen reader
+description before the first buffer, on replacement and on device loss.
+
 ### Playhead cost
 
 When stopped, let tails finish and vary latency without publishing the

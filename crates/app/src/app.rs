@@ -93,6 +93,8 @@ pub struct DrumApp {
     export_revision: u64,
     /// The overview of the pattern, built again only when the pattern changes.
     overview: OverviewCache,
+    /// A view choice for this pattern, independent of edits and Undo.
+    follow: bool,
 }
 
 impl DrumApp {
@@ -141,6 +143,7 @@ impl DrumApp {
             save_point,
             history: History::new(&model),
             overview: OverviewCache::of(&model),
+            follow: false,
             model,
             host,
             audio,
@@ -409,6 +412,7 @@ impl DrumApp {
             position.filter(|position| !position.is_counting_in()),
             &mut self.overview,
             self.pattern_revision,
+            &mut self.follow,
         );
         (top_bar, tracks)
     }

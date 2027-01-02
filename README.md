@@ -327,6 +327,10 @@ screens, scroll down to reach the lower tracks and the overview.
   cycle, until every track and swing pair return to the start together.
   Each track is a lane of boxes as wide as its steps last, so a triplet
   step is wider than a sixteenth.
+  - On a cycle that spans several lines, tick **Follow playback** to keep the
+    line you hear in view. Scroll by hand to stop following. Click the
+    realignment link to return to the checkbox. Opening another pattern
+    starts with following off.
   - Strokes that land at exactly the same time get a green ring, joined by a
     soft green band. A track that rests in between is spanned but not ringed.
   - A slash at the bottom of a ring marks a looser hi-hat stroke written

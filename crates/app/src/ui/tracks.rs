@@ -122,13 +122,22 @@ pub fn track_list(
     position: Option<&Position>,
     overview: &mut OverviewCache,
     pattern_revision: u64,
+    follow: &mut bool,
 ) -> TrackListOutput {
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
         .show(ui, |ui| {
             ScrollArea::vertical()
                 .show(ui, |ui| {
-                    list_ui(ui, model, shelf, position, overview, pattern_revision)
+                    list_ui(
+                        ui,
+                        model,
+                        shelf,
+                        position,
+                        overview,
+                        pattern_revision,
+                        follow,
+                    )
                 })
                 .inner
         })
@@ -143,6 +152,7 @@ fn list_ui(
     position: Option<&Position>,
     overview: &mut OverviewCache,
     pattern_revision: u64,
+    follow: &mut bool,
 ) -> TrackListOutput {
     ui.spacing_mut().item_spacing.y = theme::GRID;
     let mut rows = rows_ui(ui, model, shelf, position);
@@ -163,9 +173,31 @@ fn list_ui(
     }
     let changed = first_changed(model, &rows.touched);
     let new = add_controls(ui, model, pattern_revision);
-    let score = overview_panel(ui, overview, model, position);
+    let score = overview_panel(ui, overview, model, position, pattern_revision, follow);
+    // Keep a newly focused control in sight even if it fits right now.
+    // The Follow switch itself invites the view to move.
+    if *follow
+        && let Some(control) = ui
+            .memory(egui::Memory::focused)
+            .and_then(|id| ui.ctx().read_response(id))
+        && Some(control.id) != score.follow_button
+        && control.gained_focus()
+        && control.layer_id == ui.layer_id()
+        && ui
+            .min_rect()
+            .intersect(ui.clip_rect())
+            .contains(control.rect.center())
+    {
+        *follow = false;
+    }
     ui.add_space(theme::GRID);
-    scroll_list(ui, score.or(rows.shown));
+    if scroll_list(
+        ui,
+        score.heading.or(rows.shown),
+        score.line.filter(|_| *follow),
+    ) {
+        *follow = false;
+    }
     if let Some(drag) = lifted {
         scroll_towards(ui, drag.pointer, &rows.cards);
     }

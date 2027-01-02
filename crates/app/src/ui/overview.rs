@@ -48,23 +48,34 @@ pub(super) fn limb_link(ui: &mut egui::Ui, label: &str) {
     }
 }
 
+/// The list chooses once between an explicit jump, focus and playback.
+#[derive(Default)]
+pub(super) struct OverviewScroll {
+    pub heading: Option<Rect>,
+    pub line: Option<Rect>,
+    pub follow_button: Option<egui::Id>,
+}
+
 /// Draws the overview below the rows, or says why there is none.
 ///
 /// The picture is painted from the [`Sheet`] that the SVG file is written
 /// from, only moved to where the panel is. A screen reader cannot see it, so
 /// the heading of the panel says in words what it shows. `position` is the
-/// audible position while playing. Returns the part of
-/// the list to show when the player follows the link in the transport.
+/// audible position while playing. Returns the target of an explicit jump
+/// from the transport and the line containing the audible beat.
 pub(super) fn overview_panel(
     ui: &mut egui::Ui,
     cache: &mut OverviewCache,
     model: &Model,
     position: Option<&Position>,
-) -> Option<Rect> {
+    pattern_revision: u64,
+    follow: &mut bool,
+) -> OverviewScroll {
     let theme = theme::theme_of(ui);
     let jump = reveal().take(ui.ctx());
 
     glass_card(ui, theme, |ui| {
+        let mut scroll = OverviewScroll::default();
         let heading = if matches!(cache.state(), OverviewState::Shown(_)) {
             // The picture has its own lines; an indent line beside it would be one too many.
             ui.visuals_mut().indent_has_left_vline = false;
@@ -88,13 +99,25 @@ pub(super) fn overview_panel(
                     show_conflicts(ui, cache, conflict);
                     let width = ui.available_width();
                     let beat = position.and_then(|at| cache.playhead(at));
-                    cache.sheet(width).into_iter().for_each(|sheet| {
+                    if let Some(sheet) = cache.sheet(width) {
+                        if sheet.lines().len() > 1 {
+                            ui.push_id(("follow", pattern_revision, enabled), |ui| {
+                                let button = ui.checkbox(follow, "Follow playback");
+                                scroll.follow_button = Some(button.id);
+                                button.on_hover_text(
+                                    "Keep the playing line in view. Scroll by hand to stop following.",
+                                );
+                            });
+                        }
                         if let Some(legend) = sheet.hat_legend() {
                             ui.label(legend);
                         }
-                        paint_overview(ui, sheet, model, beat);
-                    });
+                        scroll.line = paint_overview(ui, sheet, model, beat);
+                    }
                 });
+            if !panel.fully_open() {
+                scroll.follow_button = None;
+            }
             if enabled && panel.header_response.changed() {
                 ui.data_mut(|data| data.insert_temp(header, panel.header_response.id));
             }
@@ -106,10 +129,12 @@ pub(super) fn overview_panel(
             )
         };
         paint_focus(ui, &heading, heading.rect, 4.0);
-        jump.then(|| {
+        *follow &= scroll.follow_button.is_some();
+        scroll.heading = jump.then(|| {
             syzygy::focus::pass_to(ui.ctx(), heading.id);
             ui.min_rect()
-        })
+        });
+        scroll
     })
 }
 
@@ -142,7 +167,12 @@ fn show_conflicts(ui: &mut egui::Ui, cache: &mut OverviewCache, id: egui::Id) {
 }
 
 /// Paints `sheet` where the next free space is. Only the lines in view are painted.
-fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<f64>) {
+fn paint_overview(
+    ui: &mut egui::Ui,
+    sheet: &Sheet,
+    model: &Model,
+    beat: Option<f64>,
+) -> Option<Rect> {
     let theme = theme::theme_of(ui);
     let colours = theme::palette(theme);
     let (area, _) =
@@ -238,11 +268,11 @@ fn paint_overview(ui: &mut egui::Ui, sheet: &Sheet, model: &Model, beat: Option<
             }
         }
     }
-    if let Some(head) = beat.and_then(|beat| sheet.playhead(beat)) {
-        let x = origin.x + head.x;
-        let span = origin.y + head.top..=origin.y + head.bottom;
-        painter.vline(x, span, theme::playhead_ring(theme));
-    }
+    let head = sheet.playhead(beat?)?;
+    let x = origin.x + head.x;
+    let span = origin.y + head.top..=origin.y + head.bottom;
+    painter.vline(x, span.clone(), theme::playhead_ring(theme));
+    Some(Rect::from_x_y_ranges(x..=x, span))
 }
 
 /// Writes `text` at the left of `rect`, in the middle of its height.

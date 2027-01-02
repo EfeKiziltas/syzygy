@@ -594,13 +594,49 @@ impl Reminder {
 ///
 /// What does not fit is shown from its top: left to itself, egui stays where it is
 /// when something is cut off at both ends.
-pub fn scroll_list(ui: &Ui, shown: Option<Rect>) {
+///
+/// Returns true when the user has taken over from playback.
+#[must_use]
+pub fn scroll_list(ui: &Ui, shown: Option<Rect>, playing: Option<Rect>) -> bool {
     // Always looked at, so that this control does not count as a new one later.
     let arrived = arrived(ui);
     if let Some(rect) = shown.or(arrived) {
         let fits = rect.height() <= ui.clip_rect().height();
         ui.scroll_to_rect(rect, (!fits).then_some(Align::Min));
+        return true;
     }
+    let view = ui.clip_rect();
+    // A click in the scrollbar track can move the list without a drag.
+    let bar = view.right() - ui.spacing().scroll.bar_width;
+    if ui.input(|input| {
+        let pointer = &input.pointer;
+        pointer.interact_pos().is_some_and(|point| {
+            view.y_range().contains(point.y)
+                && (input.is_scrolling()
+                    || pointer.is_decidedly_dragging()
+                    || (pointer.any_pressed() && point.x >= bar))
+        })
+    }) {
+        return true;
+    }
+    if ui.is_enabled()
+        && let Some(line) = playing
+        && !ui.input(|input| input.pointer.any_down())
+    {
+        // A tall line can never fit. Leave it at the top once it arrives.
+        let tall = line.height() > view.height();
+        if line.top() < view.top()
+            || (line.bottom() > view.bottom()
+                && (!tall || line.top() > view.top() + ui.spacing().item_spacing.y + 1.0))
+        {
+            ui.scroll_to_rect_animation(
+                line,
+                Some(Align::Min),
+                egui::style::ScrollAnimation::none(),
+            );
+        }
+    }
+    false
 }
 
 /// The place of the control that the keyboard has just come to, if that is cut off

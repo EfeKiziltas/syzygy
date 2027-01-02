@@ -222,7 +222,7 @@ fn snapshot_while_counting_in() {
 #[test]
 #[ignore = "needs a GPU"]
 fn snapshot_of_the_whole_window_while_playing() {
-    snapshot_playing(egui::Theme::Dark, egui::vec2(1000.0, 1210.0), "readme_ui");
+    snapshot_playing(egui::Theme::Dark, egui::vec2(1000.0, 1250.0), "readme_ui");
 }
 
 /// A track with its equalizer section open, in the dark theme; see

@@ -165,6 +165,7 @@ impl DrumApp {
     /// no Undo back to the one before.
     pub(super) fn replace_pattern(&mut self, model: Model, save_point: SavePoint) {
         self.pattern_revision = self.pattern_revision.wrapping_add(1);
+        self.follow = false;
         self.window.deferred.retain(|action| action.is_global());
         self.save_point = save_point;
         self.history.reset(&model);
